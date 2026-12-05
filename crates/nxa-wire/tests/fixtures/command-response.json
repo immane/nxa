@@ -1,0 +1,104 @@
+{
+  "error": {
+    "category": "timeout",
+    "message": "deadline exceeded",
+    "retry": "do-not-retry"
+  },
+  "reply": "accepted",
+  "request": "req-response",
+  "restored_history": [
+    {
+      "text": "hello",
+      "type": "user-text"
+    },
+    {
+      "images": [
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "mime": "image/png"
+        }
+      ],
+      "text": "look",
+      "type": "user-image"
+    },
+    {
+      "follow_up": true,
+      "job_id": "req-child",
+      "parent_run": "run-1",
+      "status": "completed",
+      "text": "child result",
+      "truncated": false,
+      "type": "child-completion",
+      "usage": {
+        "cache_read": 3,
+        "cache_write": 2,
+        "finality": "Final",
+        "input": 11,
+        "output": 7
+      }
+    },
+    {
+      "item": "item-1",
+      "reasoning": "reasoning",
+      "text": "answer",
+      "type": "assistant-text"
+    },
+    {
+      "call": {
+        "args": "{\"path\":\"src\"}",
+        "call": "call-1",
+        "run": "run-1",
+        "tool": {
+          "name": "host_read",
+          "revision": 0
+        },
+        "turn": "turn-1"
+      },
+      "item": "item-2",
+      "provider_ref": "provider-ref-1",
+      "reasoning": "plan",
+      "type": "assistant-call"
+    },
+    {
+      "call": "call-1",
+      "candidate": {
+        "args": "{\"path\":\"x\"}",
+        "item": "item-3",
+        "provider_ref": "provider-ref-2",
+        "tool": "host_write"
+      },
+      "reasoning": "refused",
+      "type": "assistant-denied-call"
+    },
+    {
+      "reasoning": "thought",
+      "type": "assistant-reasoning"
+    },
+    {
+      "call": "call-1",
+      "item": "item-4",
+      "outcome": {
+        "content": "tool output",
+        "effect": "KnownApplied",
+        "evidence": "HostObserved",
+        "status": "Succeeded",
+        "truncated": false
+      },
+      "provider_ref": "provider-ref-3",
+      "tool": {
+        "name": "host_read",
+        "revision": 0
+      },
+      "type": "tool-result"
+    }
+  ],
+  "restored_omitted_items": 2,
+  "restored_session": "sess-1",
+  "run": "run-1",
+  "sessions": [
+    {
+      "logical_revision": 42,
+      "session": "sess-1"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "kind": "event",
+  "payload": {
+    "follow_up": true,
+    "job_id": "req-child",
+    "parent_run": "run-1",
+    "status": "completed",
+    "text": "child result",
+    "truncated": false,
+    "type": "child-completion",
+    "usage": {
+      "cache_read": 3,
+      "cache_write": 2,
+      "finality": "Final",
+      "input": 11,
+      "output": 7
+    }
+  },
+  "run": "run-1",
+  "seq": 2,
+  "session": "sess-1",
+  "v": 1
+}

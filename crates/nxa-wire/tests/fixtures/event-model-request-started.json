@@ -1,0 +1,21 @@
+{
+  "kind": "event",
+  "payload": {
+    "compaction_strategy": "summarize",
+    "context_target_percent": 10,
+    "context_trigger_percent": 65,
+    "context_window_tokens": 16384,
+    "estimate_scale_millis": 500,
+    "estimated_input_tokens": 900,
+    "max_output_tokens": 2048,
+    "projected_tool_outputs": 2,
+    "purpose": "summary",
+    "raw_estimated_input_tokens": 1800,
+    "turn": "turn-1",
+    "type": "model-request-started"
+  },
+  "run": "run-1",
+  "seq": 6,
+  "session": "sess-1",
+  "v": 1
+}

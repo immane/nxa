@@ -1,0 +1,18 @@
+{
+  "kind": "event",
+  "payload": {
+    "call": "call-1",
+    "outcome": {
+      "content": "tool output",
+      "effect": "KnownApplied",
+      "evidence": "HostObserved",
+      "status": "Succeeded",
+      "truncated": false
+    },
+    "type": "tool-finished"
+  },
+  "run": "run-1",
+  "seq": 13,
+  "session": "sess-1",
+  "v": 1
+}

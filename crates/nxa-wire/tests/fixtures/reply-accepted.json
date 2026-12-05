@@ -1,0 +1,9 @@
+{
+  "id": "id-reply",
+  "kind": "reply",
+  "reply": "accepted",
+  "result": {
+    "run": "run-1"
+  },
+  "v": 1
+}

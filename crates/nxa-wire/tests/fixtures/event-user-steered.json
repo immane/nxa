@@ -1,0 +1,12 @@
+{
+  "kind": "event",
+  "payload": {
+    "id": "req-steer",
+    "text": "continue",
+    "type": "user-steered"
+  },
+  "run": "run-1",
+  "seq": 1,
+  "session": "sess-1",
+  "v": 1
+}

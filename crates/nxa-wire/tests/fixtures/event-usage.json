@@ -1,0 +1,15 @@
+{
+  "kind": "event",
+  "payload": {
+    "cache_read": 2,
+    "cache_write": null,
+    "finality": "Provisional",
+    "input": 10,
+    "output": 5,
+    "type": "usage"
+  },
+  "run": "run-1",
+  "seq": 14,
+  "session": "sess-1",
+  "v": 1
+}

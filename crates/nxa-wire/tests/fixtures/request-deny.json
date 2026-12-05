@@ -1,0 +1,10 @@
+{
+  "approval": "appr-1",
+  "call": "call-1",
+  "id": "id-deny",
+  "kind": "request",
+  "op": "deny",
+  "request": "req-deny",
+  "run": "run-1",
+  "v": 1
+}

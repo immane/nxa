@@ -1,0 +1,11 @@
+{
+  "category": "storage-failure",
+  "correlation": [
+    {
+      "key": "call",
+      "value": "call-1"
+    }
+  ],
+  "message": "session store requires reopening",
+  "retry": "do-not-retry"
+}

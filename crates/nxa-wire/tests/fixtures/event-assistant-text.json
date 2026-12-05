@@ -1,0 +1,13 @@
+{
+  "kind": "event",
+  "payload": {
+    "item": "item-1",
+    "text": "hello",
+    "turn": "turn-1",
+    "type": "assistant-text"
+  },
+  "run": "run-1",
+  "seq": 3,
+  "session": "sess-1",
+  "v": 1
+}

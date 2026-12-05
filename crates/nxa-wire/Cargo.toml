@@ -1,0 +1,18 @@
+[package]
+name = "nxa-wire"
+version = "0.4.0-beta.2"
+edition = "2024"
+publish = false
+autotests = false
+
+[lib]
+name = "nxa_wire"
+path = "src/lib.rs"
+
+[[test]]
+name = "behavior"
+path = "tests/behavior.rs"
+
+[dependencies]
+nxa-core = { path = "../nxa-core" }
+serde_json = "1"

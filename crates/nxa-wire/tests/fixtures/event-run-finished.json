@@ -1,0 +1,22 @@
+{
+  "kind": "event",
+  "payload": {
+    "error": {
+      "category": "timeout",
+      "message": "run deadline exceeded",
+      "retry": "do-not-retry"
+    },
+    "outcome": "failed",
+    "persistence": "SaveFailed",
+    "persistence_error": {
+      "category": "storage-failure",
+      "message": "save failed",
+      "retry": "do-not-retry"
+    },
+    "type": "run-finished"
+  },
+  "run": "run-1",
+  "seq": 15,
+  "session": "sess-1",
+  "v": 1
+}

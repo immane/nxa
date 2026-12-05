@@ -1,0 +1,6 @@
+{
+  "id": "id-history-import",
+  "kind": "request",
+  "op": "history.import",
+  "v": 1
+}

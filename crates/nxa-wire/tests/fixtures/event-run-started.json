@@ -1,0 +1,11 @@
+{
+  "kind": "event",
+  "payload": {
+    "request": "req-run",
+    "type": "run-started"
+  },
+  "run": "run-1",
+  "seq": 0,
+  "session": "sess-1",
+  "v": 1
+}

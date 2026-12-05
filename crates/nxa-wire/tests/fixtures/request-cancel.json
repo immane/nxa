@@ -1,0 +1,8 @@
+{
+  "id": "id-cancel",
+  "kind": "request",
+  "op": "cancel",
+  "request": "req-cancel",
+  "run": "run-1",
+  "v": 1
+}

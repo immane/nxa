@@ -1,0 +1,19 @@
+{
+  "content_truncated": true,
+  "known_outcomes": [
+    {
+      "call": "call-1",
+      "effect": "KnownApplied",
+      "evidence": "HostObserved",
+      "status": "Succeeded"
+    }
+  ],
+  "last_sequence": 7,
+  "lifecycle": "finalized",
+  "outcome": "completed",
+  "pending_approvals": [
+    "appr-1"
+  ],
+  "run": "run-1",
+  "session": "sess-1"
+}

@@ -1,0 +1,10 @@
+{
+  "approval": "appr-1",
+  "call": "call-1",
+  "id": "id-approve-session-directory",
+  "kind": "request",
+  "op": "approve-session-directory",
+  "request": "req-approve-directory",
+  "run": "run-1",
+  "v": 1
+}

@@ -1,0 +1,13 @@
+{
+  "kind": "event",
+  "payload": {
+    "item": "item-2",
+    "text": "thinking",
+    "turn": "turn-1",
+    "type": "assistant-reasoning"
+  },
+  "run": "run-1",
+  "seq": 4,
+  "session": "sess-1",
+  "v": 1
+}

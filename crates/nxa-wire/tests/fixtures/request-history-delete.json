@@ -1,0 +1,7 @@
+{
+  "id": "id-history-delete",
+  "kind": "request",
+  "op": "history.delete",
+  "target": "sess-1",
+  "v": 1
+}

@@ -1,0 +1,16 @@
+{
+  "kind": "event",
+  "payload": {
+    "byte_limit": 8192,
+    "item_limit": 16,
+    "method": "summary-failed",
+    "removed_items": 3,
+    "retained_bytes": 4096,
+    "retained_items": 9,
+    "type": "context-reduced"
+  },
+  "run": "run-1",
+  "seq": 5,
+  "session": "sess-1",
+  "v": 1
+}

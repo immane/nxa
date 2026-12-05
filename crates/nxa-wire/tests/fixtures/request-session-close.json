@@ -1,0 +1,7 @@
+{
+  "id": "id-session-close",
+  "kind": "request",
+  "op": "session.close",
+  "session": "sess-1",
+  "v": 1
+}

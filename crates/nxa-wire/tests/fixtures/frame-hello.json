@@ -1,0 +1,9 @@
+{
+  "client": "nxa-tui/0.4.0",
+  "kind": "hello",
+  "protocol": {
+    "max": 1,
+    "min": 1
+  },
+  "v": 1
+}
