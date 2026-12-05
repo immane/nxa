@@ -336,6 +336,7 @@ pub fn frames() -> Vec<(String, Frame)> {
                 },
                 workspace: Some(WorkspaceInfo {
                     root: Some("/tmp/project".to_owned()),
+                    execution: None,
                 }),
             },
         ),

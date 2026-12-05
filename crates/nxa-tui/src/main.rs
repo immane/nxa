@@ -192,6 +192,9 @@ struct StdioLaunch {
     diagnostics: Option<PathBuf>,
     tools_root: Option<PathBuf>,
     strict_tools: bool,
+    execution: ExecutionMode,
+    gateway_image: Option<String>,
+    workload_image: Option<String>,
     network: Option<bool>,
     demo: bool,
 }
@@ -265,12 +268,6 @@ fn load_session_config() -> io::Result<LoadedSession> {
         resolve_tools_root(args.tools_root.clone()).is_some(),
         cfg!(feature = "container"),
     )?;
-    if args.backend == BackendMode::Stdio && args.execution == ExecutionMode::Container {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "container execution is not supported by the experimental stdio backend",
-        ));
-    }
     session.tools_root = resolve_tools_root(args.tools_root);
     session.demo = args.demo;
     session.strict_tools = args.strict_tools;
@@ -306,6 +303,9 @@ fn load_session_config() -> io::Result<LoadedSession> {
             },
             tools_root: session.tools_root.clone(),
             strict_tools: session.strict_tools,
+            execution: session.execution,
+            gateway_image: session.gateway_image.clone(),
+            workload_image: session.workload_image.clone(),
             network: args.network_access,
             demo: session.demo,
         })
@@ -468,6 +468,18 @@ fn stdio_child_args(launch: &StdioLaunch) -> Vec<OsString> {
     }
     if launch.strict_tools {
         args.push(OsString::from("--strict-tools"));
+    }
+    if launch.execution == ExecutionMode::Container {
+        args.push(OsString::from("--execution"));
+        args.push(OsString::from("container"));
+        if let Some(image) = &launch.gateway_image {
+            args.push(OsString::from("--gateway-image"));
+            args.push(image.into());
+        }
+        if let Some(image) = &launch.workload_image {
+            args.push(OsString::from("--workload-image"));
+            args.push(image.into());
+        }
     }
     if let Some(enabled) = launch.network {
         args.push(OsString::from("--network"));
@@ -4045,30 +4057,31 @@ async fn interactive(
         );
     }
     #[cfg(feature = "container")]
-    let (backend_session, streams) = if session_config.execution == ExecutionMode::Container {
-        let Some((built, resolved_config)) = prepare_live_runtime_with_progress(
-            session_config.clone(),
-            process_backend.clone(),
-            &mut terminal,
-            &mut front,
-        )
-        .await?
-        else {
-            return Ok(InteractiveReport {
-                result: Ok(()),
-                unresolved_blocking: false,
-                close_warnings: Vec::new(),
-            });
+    let (backend_session, streams) =
+        if session_config.execution == ExecutionMode::Container && stdio.is_none() {
+            let Some((built, resolved_config)) = prepare_live_runtime_with_progress(
+                session_config.clone(),
+                process_backend.clone(),
+                &mut terminal,
+                &mut front,
+            )
+            .await?
+            else {
+                return Ok(InteractiveReport {
+                    result: Ok(()),
+                    unresolved_blocking: false,
+                    close_warnings: Vec::new(),
+                });
+            };
+            session_config = resolved_config;
+            session_config.active_model = front.active_model.clone();
+            front
+                .state
+                .set_toast("Container ready".to_owned(), TOAST_TTL);
+            built
+        } else {
+            process_backend.create_session(&session_config)?
         };
-        session_config = resolved_config;
-        session_config.active_model = front.active_model.clone();
-        front
-            .state
-            .set_toast("Container ready".to_owned(), TOAST_TTL);
-        built
-    } else {
-        process_backend.create_session(&session_config)?
-    };
     #[cfg(not(feature = "container"))]
     let (backend_session, streams) = process_backend.create_session(&session_config)?;
     let process_backend = process_backend.with_template(session_config.clone());
@@ -4210,7 +4223,7 @@ async fn cancel_slots_before_reconcile(slots: &mut [SessionSlot]) -> Vec<bool> {
     cancel_unknown
 }
 
-#[cfg(feature = "container")]
+#[cfg(all(unix, feature = "container"))]
 fn resolve_container_images(session_config: &mut SessionConfig) -> io::Result<()> {
     let resolve = |image: Option<String>, label: &str| -> io::Result<String> {
         let image = image.ok_or_else(|| {
@@ -4219,7 +4232,7 @@ fn resolve_container_images(session_config: &mut SessionConfig) -> io::Result<()
                 format!("container mode requires {label} image; set it in user config or pass its image flag"),
             )
         })?;
-        nxa_container::resolve_local_image(&image).map_err(|error| {
+        nxa_bootstrap::resolve_local_image(&image).map_err(|error| {
             io::Error::other(format!(
                 "{label} image resolution failed: {error}; check Docker on PATH, the local default context, daemon availability, and the installed image reference (no image was pulled)"
             ))
@@ -4229,6 +4242,14 @@ fn resolve_container_images(session_config: &mut SessionConfig) -> io::Result<()
     session_config.workload_image =
         Some(resolve(session_config.workload_image.clone(), "workload")?);
     Ok(())
+}
+
+#[cfg(all(not(unix), feature = "container"))]
+fn resolve_container_images(_session_config: &mut SessionConfig) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "container execution is not enabled on this platform",
+    ))
 }
 
 #[cfg(feature = "container")]
@@ -8450,7 +8471,10 @@ mod cov_main_topup {
         };
         assert!(!backend::ready_supports_restore(&old));
         let current = nxa_wire::ReadyInfo {
-            workspace: Some(nxa_wire::WorkspaceInfo { root: None }),
+            workspace: Some(nxa_wire::WorkspaceInfo {
+                root: None,
+                execution: None,
+            }),
             ..old
         };
         assert!(backend::ready_supports_restore(&current));
@@ -11775,6 +11799,9 @@ mod stdio_backend_tests {
             diagnostics: Some(PathBuf::from("/data/logs/tui-runtime.log")),
             tools_root: Some(PathBuf::from("/workspace")),
             strict_tools: true,
+            execution: ExecutionMode::Local,
+            gateway_image: None,
+            workload_image: None,
             network: Some(false),
             demo: true,
         };
@@ -11805,6 +11832,46 @@ mod stdio_backend_tests {
                 "--diagnostics-log",
                 "/data/logs/tui-runtime.log",
                 "--scripted-provider",
+            ]
+        );
+    }
+
+    #[test]
+    fn container_launch_settings_map_to_execution_and_image_flags() {
+        let launch = StdioLaunch {
+            child: PathBuf::from("/install/nxa-headless"),
+            config: None,
+            base_config: None,
+            config_overlays: Vec::new(),
+            history: None,
+            diagnostics: None,
+            tools_root: Some(PathBuf::from("/workspace")),
+            strict_tools: false,
+            execution: ExecutionMode::Container,
+            gateway_image: Some("sha256:gateway".to_owned()),
+            workload_image: Some("sha256:workload".to_owned()),
+            network: Some(true),
+            demo: false,
+        };
+        let args: Vec<String> = stdio_child_args(&launch)
+            .into_iter()
+            .map(|arg| arg.into_string().expect("test arguments are UTF-8"))
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "--stdio",
+                "--tools-root",
+                "/workspace",
+                "--execution",
+                "container",
+                "--gateway-image",
+                "sha256:gateway",
+                "--workload-image",
+                "sha256:workload",
+                "--network",
+                "enabled",
+                "--local-reasoning",
             ]
         );
     }
@@ -11962,11 +12029,11 @@ mod stdio_backend_tests {
         assert_eq!(backend::helpers_notice(&capable, Some(&enabled)), None);
         assert_eq!(
             backend::helpers_notice(&capable, Some(&disabled)).as_deref(),
-            Some("Helpers are unavailable in stdio mode; container execution is not supported")
+            Some("Helpers are unavailable in stdio mode")
         );
         assert_eq!(
             backend::helpers_notice(&old, Some(&enabled)).as_deref(),
-            Some("Helpers are unavailable in stdio mode; container execution is not supported")
+            Some("Helpers are unavailable in stdio mode")
         );
     }
 }

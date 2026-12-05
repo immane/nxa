@@ -14,7 +14,7 @@ use nxa_core::error::{
 use nxa_core::{AgentError, CorrelationData, ErrorBuildError, ErrorCategory, RetryGuidance};
 
 /// Every public category paired with its stable `as_str` label.
-const ALL_CATEGORIES: [(ErrorCategory, &str); 13] = [
+const ALL_CATEGORIES: [(ErrorCategory, &str); 14] = [
     (ErrorCategory::InvalidInput, "invalid-input"),
     (
         ErrorCategory::UnsupportedCapability,
@@ -27,6 +27,7 @@ const ALL_CATEGORIES: [(ErrorCategory, &str); 13] = [
     (ErrorCategory::Timeout, "timeout"),
     (ErrorCategory::Cancelled, "cancelled"),
     (ErrorCategory::ResourceLimit, "resource-limit"),
+    (ErrorCategory::Unavailable, "unavailable"),
     (ErrorCategory::ToolFailure, "tool-failure"),
     (ErrorCategory::StorageFailure, "storage-failure"),
     (ErrorCategory::UncertainOutcome, "uncertain-outcome"),
@@ -67,7 +68,11 @@ fn every_category_has_a_stable_unique_label() {
         assert!(!seen.contains(&label), "label {label:?} is duplicated");
         seen.push(label);
     }
-    assert_eq!(seen.len(), 13, "every category is covered exactly once");
+    assert_eq!(
+        seen.len(),
+        ALL_CATEGORIES.len(),
+        "every category is covered exactly once"
+    );
 }
 
 #[test]

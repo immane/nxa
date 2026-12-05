@@ -27,9 +27,10 @@ Invocation:
 
 ```text
 nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]...
-                     [--tools-root DIR] [--strict-tools] [--network enabled|disabled]
-                     [--history DIR] [--local-reasoning] [--diagnostics-log FILE]
-                     [--scripted-provider]
+                     [--tools-root DIR] [--strict-tools]
+                     [--execution local|container] [--gateway-image REF] [--workload-image REF]
+                     [--network enabled|disabled] [--history DIR] [--local-reasoning]
+                     [--diagnostics-log FILE] [--scripted-provider]
 ```
 
 `--history DIR` opens that directory store with its writer lock; without it
@@ -40,6 +41,19 @@ no provider and `submit` is rejected with a static error whose message is
 `no model configured: add a model`; no run starts. A live selection never
 falls back to a scripted run. Usage errors exit `2` before any frame is
 written.
+
+`--execution container` runs each session's tools in the child-owned container
+environment instead of the local workspace. It requires `--tools-root`, the
+development tool policy (not `--strict-tools`), both `--gateway-image` and
+`--workload-image`, and a child built with the `container` feature. Images must already be present in the local
+Docker daemon: the child resolves each reference to its immutable `sha256:`
+image ID with the same resolver as the in-process TUI and never pulls. The
+startup rules and static diagnostics match the in-process TUI. Container
+startup failures are a `protocol-error` with code `startup-failed` before any
+other frame; details go to stderr. `--execution local` is the default and
+rejects image flags. `--execution container` over `--stdio` requires an
+interactive terminal on the client, exactly like the in-process path; Helpers
+remain unavailable in container mode.
 
 `--local-reasoning` enables sensitive reasoning events on every session
 runtime the child creates. It is only for a client that owns and displays the
@@ -72,7 +86,7 @@ through `diagnostics.status`.
 
 1. The client writes `{"v":1,"kind":"hello","protocol":{"min":1,"max":1},"client":"nxa-tui/<version>"}`.
 2. The child answers with
-   `{"v":1,"kind":"ready","protocol":1,"server":"nxa-headless/<version>","capabilities":[...],"limits":{...},"workspace":{"root":<canonical tools root or null>}}`
+   `{"v":1,"kind":"ready","protocol":1,"server":"nxa-headless/<version>","capabilities":[...],"limits":{...},"workspace":{"root":<canonical tools root or null>,"execution":"local"|"container"}}`
    only after configuration, the history store (if any) and the runtime
    executor are ready to accept a command. `limits` reports
    `max_frame_bytes`, `max_pending_requests` and `max_sessions`. `workspace`
@@ -158,6 +172,14 @@ run starts and no per-run binding is retained. An accepted submit result is
 session created without a model (which rejects `submit` unless
 `--scripted-provider`). A later picker or `submit.model` change affects only
 later runs, never an accepted one.
+
+`session.create` prepares a container session when the child was started with
+`--execution container`. Preparation happens inside the request's own task, so
+other requests stay responsive while it runs. If the container environment
+cannot be prepared, the request is `rejected` with `error.category`
+`unavailable`, a static message, and host-side details only on stderr; this is
+the stdio equivalent of the Server's `503` response. The result otherwise
+matches the in-process container session, and Helpers remain unavailable.
 
 `session.create.helpers` defaults to false. When true and the child has a tools
 root, local execution, and a per-run model, it registers the same read-only

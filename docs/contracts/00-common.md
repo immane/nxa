@@ -40,7 +40,7 @@ Authorization, cancellation, deadlines, and revocation can change while awaiting
 
 ## Errors and Outcomes
 
-`AgentError` carries a typed category, a safe message, optional bounded correlation data, and retry guidance. Relevant categories include invalid input, unsupported capability, authentication, permission denial, rate limiting, protocol failure, timeout, cancellation, resource limit, tool failure, storage failure, uncertain outcome, and internal failure.
+`AgentError` carries a typed category, a safe message, optional bounded correlation data, and retry guidance. Relevant categories include invalid input, unsupported capability, authentication, permission denial, rate limiting, protocol failure, timeout, cancellation, resource limit, unavailable dependency, tool failure, storage failure, uncertain outcome, and internal failure.
 
 Diagnostics containing secrets or unrestricted payloads MUST NOT cross the public error boundary. Retry guidance is advisory; host policy and known effect state still govern retries.
 

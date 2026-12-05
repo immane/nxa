@@ -10,6 +10,10 @@ path = "src/main.rs"
 
 [features]
 default = []
+# Container-backed sessions over `--stdio`. Forwards to the shared bootstrap,
+# which enables the same nxa-container worker/keeper features and tool wiring
+# the in-process TUI uses.
+container = ["nxa-bootstrap/container"]
 # Mirrors the shared bootstrap's native Windows selection so the session tool
 # request keeps the same shape when feature unification enables it.
 windows-beta = [

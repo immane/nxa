@@ -30,6 +30,9 @@ pub struct ProtocolRange {
 pub struct WorkspaceInfo {
     /// Canonical tools root, if any.
     pub root: Option<String>,
+    /// Execution mode reported by the child (`"local"` or `"container"`).
+    /// `None` for older children.
+    pub execution: Option<String>,
 }
 
 /// Ready-advertised limits.
@@ -300,7 +303,12 @@ pub fn encode(frame: &Frame) -> Value {
                 }),
             );
             if let Some(workspace) = workspace {
-                map.insert("workspace".to_owned(), json!({ "root": workspace.root }));
+                let mut workspace_map = serde_json::Map::new();
+                workspace_map.insert("root".to_owned(), json!(workspace.root));
+                if let Some(execution) = workspace.execution.as_deref() {
+                    workspace_map.insert("execution".to_owned(), json!(execution));
+                }
+                map.insert("workspace".to_owned(), Value::Object(workspace_map));
             }
             Value::Object(map)
         }
@@ -397,6 +405,7 @@ fn decode_ready(map: &Map<String, Value>) -> Result<Frame, DecodeError> {
         None | Some(Value::Null) => None,
         Some(Value::Object(workspace)) => Some(WorkspaceInfo {
             root: optional_str(workspace, "root")?.map(str::to_owned),
+            execution: optional_str(workspace, "execution")?.map(str::to_owned),
         }),
         Some(_) => return Err(DecodeError::InvalidField("workspace")),
     };
@@ -776,6 +785,7 @@ pub(crate) fn parse_category(name: &str) -> Result<ErrorCategory, DecodeError> {
         "timeout" | "Timeout" => Ok(ErrorCategory::Timeout),
         "cancelled" | "Cancelled" => Ok(ErrorCategory::Cancelled),
         "resource-limit" | "ResourceLimit" => Ok(ErrorCategory::ResourceLimit),
+        "unavailable" | "Unavailable" => Ok(ErrorCategory::Unavailable),
         "tool-failure" | "ToolFailure" => Ok(ErrorCategory::ToolFailure),
         "storage-failure" | "StorageFailure" => Ok(ErrorCategory::StorageFailure),
         "uncertain-outcome" | "UncertainOutcome" => Ok(ErrorCategory::UncertainOutcome),

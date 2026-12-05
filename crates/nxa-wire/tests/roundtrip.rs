@@ -100,9 +100,17 @@ fn session_create_helpers_is_optional_and_round_trips() {
 fn ready_workspace_is_optional_and_round_trips() {
     for workspace in [
         None,
-        Some(nxa_wire::WorkspaceInfo { root: None }),
+        Some(nxa_wire::WorkspaceInfo {
+            root: None,
+            execution: None,
+        }),
         Some(nxa_wire::WorkspaceInfo {
             root: Some("/tmp/project".to_owned()),
+            execution: None,
+        }),
+        Some(nxa_wire::WorkspaceInfo {
+            root: Some("/tmp/project".to_owned()),
+            execution: Some("container".to_owned()),
         }),
     ] {
         let frame = nxa_wire::Frame::Ready {

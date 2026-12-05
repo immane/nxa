@@ -565,6 +565,16 @@ fn valid_image_reference(image: &str) -> bool {
         && digest[7..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Resolves a mutable local Docker reference to the immutable local image ID.
+///
+/// This inspects only the local daemon and never pulls or builds an image. The
+/// same resolver is used by the in-process TUI and the `--stdio` child so both
+/// transports accept the same startup references.
+#[cfg(all(unix, feature = "container"))]
+pub fn resolve_local_image(reference: &str) -> Result<String, String> {
+    nxa_container::resolve_local_image(reference).map_err(|error| error.to_string())
+}
+
 /// Opens the explicitly selected `FileSessionStore` and wraps it for runtimes.
 /// The store's single-writer lock is held by the returned handle.
 pub fn open_session_store(

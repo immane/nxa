@@ -84,6 +84,11 @@ impl StdioChild {
             .env("XDG_CONFIG_HOME", home.path.join("config"))
             .env("XDG_DATA_HOME", home.path.join("data"))
             .env_remove("NXA_CONFIG")
+            .env_remove("DOCKER_HOST")
+            .env_remove("DOCKER_CONTEXT")
+            .env_remove("DOCKER_TLS_VERIFY")
+            .env_remove("DOCKER_CERT_PATH")
+            .env_remove("DOCKER_CONFIG")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -537,6 +542,10 @@ fn handshake_reports_ready_fields_and_history_capability() {
         Value::Null,
         "no --tools-root reports a null workspace"
     );
+    assert_eq!(
+        ready["workspace"]["execution"], "local",
+        "ready reports the execution mode"
+    );
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }
@@ -569,6 +578,14 @@ fn usage_errors_exit_two_with_empty_stdout() {
         vec!["--stdio", "--unknown"],
         vec!["--stdio", "--config"],
         vec!["--stdio", "--network", "maybe"],
+        vec!["--stdio", "--execution", "remote"],
+        vec![
+            "--stdio",
+            "--execution",
+            "container",
+            "--execution",
+            "local",
+        ],
         vec!["--stdio", "--strict-tools", "--strict-tools"],
     ] {
         let output = Command::new(bin())
@@ -583,6 +600,298 @@ fn usage_errors_exit_two_with_empty_stdout() {
         let stderr = String::from_utf8(output.stderr).expect("stderr utf-8");
         assert!(stderr.contains("usage:"), "{args:?}: {stderr}");
     }
+}
+
+/// Runs `--stdio` far enough to capture a startup failure.
+fn startup_output(label: &str, args: &[&str], envs: &[(&str, &str)]) -> std::process::Output {
+    let home = TempDir::new(label);
+    let mut command = Command::new(bin());
+    command
+        .args(["--stdio"])
+        .args(args)
+        .env("HOME", &home.path)
+        .env("XDG_CONFIG_HOME", home.path.join("config"))
+        .env("XDG_DATA_HOME", home.path.join("data"))
+        .env_remove("NXA_CONFIG")
+        .env_remove("DOCKER_HOST")
+        .env_remove("DOCKER_CONTEXT")
+        .env_remove("DOCKER_TLS_VERIFY")
+        .env_remove("DOCKER_CERT_PATH")
+        .env_remove("DOCKER_CONFIG");
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().expect("binary runs")
+}
+
+fn assert_startup_failure(output: &std::process::Output, message: &str) {
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(message), "stderr: {stderr}");
+    let line = String::from_utf8(output.stdout.clone())
+        .expect("stdout utf-8")
+        .lines()
+        .next()
+        .expect("startup protocol error")
+        .to_owned();
+    let frame: Value = serde_json::from_str(&line).expect("startup frame is JSON");
+    assert_eq!(frame["kind"], "protocol-error");
+    assert_eq!(frame["code"], "startup-failed");
+    assert!(
+        frame["message"]
+            .as_str()
+            .is_some_and(|value| value.contains(message)),
+        "startup message: {frame:?}"
+    );
+}
+
+#[cfg(all(unix, feature = "container"))]
+fn fake_docker(label: &str, image_id: &str) -> TempDir {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = TempDir::new(label);
+    let docker = directory.path.join("docker");
+    std::fs::write(
+        &docker,
+        format!(
+            "#!/bin/sh\n             if [ \"$1\" = context ] && [ \"$2\" = inspect ]; then\n               printf '%s\\n' 'unix:///var/run/docker.sock'\n               exit 0\n             fi\n             if [ \"$1\" = image ] && [ \"$2\" = inspect ]; then\n               printf '%s\\n' '{image_id}'\n               exit 0\n             fi\n             exit 1\n"
+        ),
+    )
+    .expect("fake docker script");
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o700))
+        .expect("fake docker executable");
+    directory
+}
+
+#[test]
+fn container_startup_requires_a_workspace() {
+    let output = startup_output(
+        "container-no-root",
+        &[
+            "--execution",
+            "container",
+            "--gateway-image",
+            "gateway:dev",
+            "--workload-image",
+            "workload:dev",
+        ],
+        &[],
+    );
+    assert_startup_failure(
+        &output,
+        "container execution requires an available workspace",
+    );
+}
+
+#[test]
+fn container_startup_refuses_strict_tools() {
+    let root = TempDir::new("container-strict");
+    let root = root.path.to_str().expect("utf-8 root");
+    let output = startup_output(
+        "container-strict",
+        &[
+            "--tools-root",
+            root,
+            "--strict-tools",
+            "--execution",
+            "container",
+            "--gateway-image",
+            "gateway:dev",
+            "--workload-image",
+            "workload:dev",
+        ],
+        &[],
+    );
+    assert_startup_failure(
+        &output,
+        "container execution cannot be combined with --strict-tools",
+    );
+}
+
+#[cfg(not(feature = "container"))]
+#[test]
+fn container_startup_requires_the_feature() {
+    let root = TempDir::new("container-feature");
+    let root = root.path.to_str().expect("utf-8 root");
+    let output = startup_output(
+        "container-feature",
+        &[
+            "--tools-root",
+            root,
+            "--execution",
+            "container",
+            "--gateway-image",
+            "gateway:dev",
+            "--workload-image",
+            "workload:dev",
+        ],
+        &[],
+    );
+    assert_startup_failure(&output, "container execution is not enabled in this build");
+}
+
+#[cfg(all(unix, feature = "container"))]
+#[test]
+fn container_startup_rejects_a_non_digest_local_image() {
+    let root = TempDir::new("container-digest");
+    let docker = fake_docker("container-digest-docker", "sha256:not-a-digest");
+    let path = docker.path.to_str().expect("utf-8 docker path");
+    let root = root.path.to_str().expect("utf-8 root");
+    let output = startup_output(
+        "container-digest",
+        &[
+            "--tools-root",
+            root,
+            "--execution",
+            "container",
+            "--gateway-image",
+            "gateway:dev",
+            "--workload-image",
+            "workload:dev",
+        ],
+        &[("PATH", path)],
+    );
+    assert_startup_failure(&output, "container image resolution failed");
+}
+
+#[cfg(all(unix, feature = "container"))]
+#[test]
+fn container_preparation_failure_rejects_session_create_as_unavailable() {
+    let root = TempDir::new("container-prep-failure");
+    let docker = fake_docker(
+        "container-prep-failure-docker",
+        &format!("sha256:{}", "b".repeat(64)),
+    );
+    let path = docker.path.to_str().expect("utf-8 docker path");
+    let root = root.path.to_str().expect("utf-8 root");
+    let mut child = StdioChild::spawn(
+        "container-prep-failure",
+        &[
+            "--tools-root",
+            root,
+            "--execution",
+            "container",
+            "--gateway-image",
+            "gateway:dev",
+            "--workload-image",
+            "workload:dev",
+        ],
+        &[("PATH", path)],
+    );
+    child.handshake();
+    child.send_value(&request(
+        "create-container-failure",
+        "session.create",
+        json!({}),
+    ));
+    let reply = child.wait_for_reply("create-container-failure", WAIT);
+    assert_eq!(reply["reply"], "rejected", "{reply:?}");
+    assert_eq!(reply["error"]["category"], "unavailable", "{reply:?}");
+    assert_eq!(reply["error"]["code"], "session-create-failed", "{reply:?}");
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+    let stderr = child.stderr();
+    assert!(
+        stderr.contains("container environment preparation failed"),
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(all(unix, feature = "container"))]
+#[test]
+fn ready_reports_container_execution() {
+    let root = TempDir::new("container-ready");
+    let docker = fake_docker(
+        "container-ready-docker",
+        &format!("sha256:{}", "a".repeat(64)),
+    );
+    let path = docker.path.to_str().expect("utf-8 docker path");
+    let root = root.path.to_str().expect("utf-8 root");
+    let mut child = StdioChild::spawn(
+        "container-ready",
+        &[
+            "--tools-root",
+            root,
+            "--execution",
+            "container",
+            "--gateway-image",
+            "gateway:dev",
+            "--workload-image",
+            "workload:dev",
+        ],
+        &[("PATH", path)],
+    );
+    child.send_value(&hello(1, 1));
+    let ready = child.wait_for_kind("ready", WAIT);
+    assert_eq!(ready["workspace"]["execution"], "container");
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+/// Opt-in real container session. Set both image variables to locally cached
+/// references and run explicitly:
+/// `NXA_TEST_GATEWAY_IMAGE=... NXA_TEST_WORKLOAD_IMAGE=... cargo test -p nxa-headless --features container --test stdio -- --ignored container_session_runs_host_exec`
+#[cfg(all(unix, feature = "container"))]
+#[test]
+#[ignore = "requires Docker and locally cached gateway/workload images"]
+fn container_session_runs_host_exec() {
+    let (Ok(gateway), Ok(workload)) = (
+        std::env::var("NXA_TEST_GATEWAY_IMAGE"),
+        std::env::var("NXA_TEST_WORKLOAD_IMAGE"),
+    ) else {
+        eprintln!("set NXA_TEST_GATEWAY_IMAGE and NXA_TEST_WORKLOAD_IMAGE");
+        return;
+    };
+    let root = TempDir::new("container-session");
+    let root_str = root.path.to_str().expect("utf-8 root");
+    let mut child = StdioChild::spawn(
+        "container-session",
+        &[
+            "--scripted-provider",
+            "--tools-root",
+            root_str,
+            "--execution",
+            "container",
+            "--gateway-image",
+            &gateway,
+            "--workload-image",
+            &workload,
+        ],
+        &[],
+    );
+    child.handshake();
+    let session = create_session(&mut child, "create-container");
+    let run = submit(&mut child, "submit-container", &session, "container-exec");
+    let mut executed = false;
+    loop {
+        let frame = child.next_frame(WAIT);
+        if frame.get("kind").and_then(Value::as_str) != Some("event")
+            || frame.get("run").and_then(Value::as_str) != Some(run.as_str())
+        {
+            continue;
+        }
+        match frame["payload"]["type"].as_str() {
+            Some("approval-required") => {
+                let reply = approve_notice(&mut child, "approve-container", &frame);
+                assert_eq!(reply, "accepted");
+            }
+            Some("tool-finished")
+                if frame["payload"]["call"]
+                    .as_str()
+                    .is_some_and(|call| !call.is_empty()) =>
+            {
+                executed = true;
+            }
+            Some("run-finished") => {
+                assert_eq!(frame["payload"]["outcome"], "completed");
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(executed, "the container host_exec tool finished");
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }
 
 #[test]
