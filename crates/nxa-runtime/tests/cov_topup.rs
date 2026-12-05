@@ -1425,6 +1425,10 @@ fn frontend_call_budget_allows_512_calls_and_rejects_the_next() {
         limits.max_tool_calls_per_run = 512;
         limits.max_tool_calls_per_turn = 64;
         limits.retained_context_items = 512;
+        // This run intentionally emits 512 outcome events. Size the control
+        // transport for that burst so a consumer that drains after
+        // finalization observes the call budget, not transport saturation.
+        limits.event_control_capacity = 1024;
         let mut script: Vec<_> = (0..8)
             .map(|turn| {
                 tool_turn(
@@ -1455,6 +1459,10 @@ fn frontend_call_budget_allows_512_calls_and_rejects_the_next() {
         test_rt().block_on(async {
             let accepted = bed.runtime.submit(submit_cmd("frontend-calls")).await;
             let run = accepted.run().unwrap().clone();
+            // Drain only after finalization: the call budget must be the
+            // binding limit even when the consumer is not scheduled during the
+            // run, not the bounded control transport.
+            await_finalized(&bed.runtime, &run).await;
             let (_, control, finished) =
                 collect_until_finished(&mut bed.data, &mut bed.control).await;
             assert_eq!(

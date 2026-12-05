@@ -1671,6 +1671,12 @@ impl MockChat {
             while !stopped.load(Ordering::SeqCst) && Instant::now() < deadline {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // macOS/BSD accept inherits O_NONBLOCK from the
+                        // listener; clear it so the read timeout below applies
+                        // instead of an immediate WouldBlock.
+                        stream
+                            .set_nonblocking(false)
+                            .expect("mock stream is blocking");
                         let request = read_chat_request(&mut stream);
                         let body = match &script {
                             Some(script) => script(&request),

@@ -707,44 +707,7 @@ fn spawn_writer(
                 Ok(runtime) => runtime.block_on(async move {
                     let stdout = io::stdout();
                     let mut out = stdout.lock();
-                    let mut control_open = true;
-                    let mut data_open = true;
-                    loop {
-                        if !control_open && !data_open {
-                            return Ok(());
-                        }
-                        let next = tokio::select! {
-                            biased;
-                            msg = control.recv(), if control_open => (true, msg),
-                            msg = data.recv(), if data_open => (false, msg),
-                        };
-                        let message = match next {
-                            (true, None) => {
-                                control_open = false;
-                                continue;
-                            }
-                            (false, None) => {
-                                data_open = false;
-                                continue;
-                            }
-                            (_, Some(message)) => message,
-                        };
-                        match message {
-                            WriterMsg::Frame(value) => {
-                                *writing.lock().expect("stall state lockable") =
-                                    Some(Instant::now());
-                                let written = write_frame(&mut out, &value);
-                                *writing.lock().expect("stall state lockable") = None;
-                                if let Err(error) = written {
-                                    return Err(io::Error::other(error));
-                                }
-                            }
-                            WriterMsg::Barrier(ack) => {
-                                let _ = ack.send(());
-                            }
-                            WriterMsg::Stop => return Ok(()),
-                        }
-                    }
+                    write_stdout(&mut control, &mut data, &writing, &mut out).await
                 }),
                 Err(error) => Err(io::Error::other(error)),
             };
@@ -754,6 +717,71 @@ fn spawn_writer(
             });
         })
         .expect("writer thread starts")
+}
+
+async fn write_stdout<W: Write>(
+    control: &mut mpsc::Receiver<WriterMsg>,
+    data: &mut mpsc::Receiver<WriterMsg>,
+    writing: &Mutex<Option<Instant>>,
+    out: &mut W,
+) -> io::Result<()> {
+    let mut control_open = true;
+    let mut data_open = true;
+    loop {
+        if !control_open && !data_open {
+            return Ok(());
+        }
+        let next = tokio::select! {
+            biased;
+            msg = control.recv(), if control_open => (true, msg),
+            msg = data.recv(), if data_open => (false, msg),
+        };
+        let message = match next {
+            (true, None) => {
+                control_open = false;
+                continue;
+            }
+            (false, None) => {
+                data_open = false;
+                continue;
+            }
+            (_, Some(message)) => message,
+        };
+        match message {
+            WriterMsg::Frame(value) => write_one(writing, out, &value)?,
+            WriterMsg::Barrier(ack) => {
+                let _ = ack.send(());
+            }
+            WriterMsg::Stop => {
+                // `shutdown` sends Stop only after it observes no active runs
+                // and no pending requests, so every terminal event and reply
+                // is already queued. The biased select above gives control
+                // priority; drain data here instead of returning with a
+                // terminal event stranded behind the control Stop.
+                while let Ok(message) = data.try_recv() {
+                    match message {
+                        WriterMsg::Frame(value) => write_one(writing, out, &value)?,
+                        WriterMsg::Barrier(ack) => {
+                            let _ = ack.send(());
+                        }
+                        WriterMsg::Stop => {}
+                    }
+                }
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn write_one<W: Write>(
+    writing: &Mutex<Option<Instant>>,
+    out: &mut W,
+    value: &Value,
+) -> io::Result<()> {
+    *writing.lock().expect("stall state lockable") = Some(Instant::now());
+    let written = write_frame(out, value);
+    *writing.lock().expect("stall state lockable") = None;
+    written.map_err(io::Error::other)
 }
 
 fn spawn_stall_watchdog(
@@ -2954,5 +2982,46 @@ impl ToolPort for BlockingTestTool {
             false,
         )
         .expect("static test tool outcome is valid")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The control channel is drained with priority. A `Stop` queued behind a
+    /// terminal event must not cause the writer to exit before writing the
+    /// already-queued data frame.
+    #[test]
+    fn queued_data_is_written_before_a_control_stop() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("test runtime builds");
+        runtime.block_on(async {
+            let (control_tx, mut control) = mpsc::channel::<WriterMsg>(4);
+            let (data_tx, mut data) = mpsc::channel::<WriterMsg>(4);
+            let terminal = json!({"kind": "event", "seq": 7, "payload": {"type": "run-finished"}});
+            data_tx
+                .send(WriterMsg::Frame(terminal))
+                .await
+                .expect("data queue accepts the terminal");
+            // Both channels are ready when the writer first polls; the biased
+            // select prefers control, so `Stop` must still flush `data`.
+            control_tx
+                .send(WriterMsg::Stop)
+                .await
+                .expect("control queue accepts stop");
+            let writing = Mutex::new(None);
+            let mut output = Vec::new();
+            write_stdout(&mut control, &mut data, &writing, &mut output)
+                .await
+                .expect("writer succeeds");
+            let text = String::from_utf8(output).expect("frames are UTF-8");
+            assert!(
+                text.contains("\"seq\":7") && text.contains("run-finished"),
+                "queued terminal must be written before the writer stops: {text:?}"
+            );
+        });
     }
 }
