@@ -926,3 +926,437 @@ fn history_list_restore_and_second_process_lock() {
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }
+
+fn send_reply(child: &mut StdioChild, id: &str, op: &str, fields: Value) -> Map<String, Value> {
+    child.send_value(&request(id, op, fields));
+    child.wait_for_reply(id, WAIT)
+}
+
+fn assert_target_reply(reply: &Map<String, Value>, expected: &str, code: &str) {
+    assert_eq!(reply["reply"], expected, "{reply:?}");
+    assert_eq!(reply["error"]["code"], code, "{reply:?}");
+}
+
+fn assert_reply(reply: &Map<String, Value>, expected: &str) {
+    assert_eq!(reply["reply"], expected, "{reply:?}");
+}
+
+#[test]
+fn unknown_run_targets_are_stale_and_replied_ids_can_be_reused() {
+    let mut child = StdioChild::spawn("stale-unknown", &["--scripted-provider"], &[]);
+    child.handshake();
+    let _session = create_session(&mut child, "create-stale-unknown");
+    let run = "run-never-started";
+    let targets = [
+        (
+            "unknown-cancel",
+            "cancel",
+            json!({ "request": "req-unknown-cancel", "run": run }),
+        ),
+        (
+            "unknown-approve",
+            "approve",
+            json!({
+                "request": "req-unknown-approve",
+                "run": run,
+                "call": "call-unknown",
+                "approval": "approval-unknown",
+            }),
+        ),
+        (
+            "unknown-deny",
+            "deny",
+            json!({
+                "request": "req-unknown-deny",
+                "run": run,
+                "call": "call-unknown",
+                "approval": "approval-unknown",
+            }),
+        ),
+    ];
+    for (id, op, fields) in targets {
+        let reply = send_reply(&mut child, id, op, fields);
+        assert_target_reply(&reply, "stale", "unknown-target");
+    }
+    assert!(
+        child
+            .next_frame_or_eof(Duration::from_millis(300))
+            .is_none(),
+        "stale targets must not start or emit anything"
+    );
+
+    // Reusing an id after its reply arrived is not a duplicate: the id is no
+    // longer in flight and the new request is processed normally.
+    child.send_value(&request("reused-id", "session.create", json!({})));
+    let first = child.wait_for_reply("reused-id", WAIT);
+    let first_session = session_of(&first);
+    child.send_value(&request("reused-id", "session.create", json!({})));
+    let second = child.wait_for_reply("reused-id", WAIT);
+    let second_session = session_of(&second);
+    assert_ne!(first_session, second_session, "{second:?}");
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn resolved_approval_is_stale_and_finished_run_targets_are_finalized() {
+    let mut child = StdioChild::spawn("stale-resolved", &["--scripted-provider"], &[]);
+    child.handshake();
+    let session = create_session(&mut child, "create-stale-resolved");
+    let run = submit(&mut child, "submit-stale-resolved", &session, "eof-block");
+    let notice = child.wait_for_event("approval-required", WAIT);
+    assert_eq!(notice["run"], run);
+    let approval = notice["payload"]["approval"]
+        .as_str()
+        .expect("approval")
+        .to_owned();
+    let call = notice["payload"]["call"].as_str().expect("call").to_owned();
+
+    let fields = json!({
+        "request": "req-resolved",
+        "run": run,
+        "call": call,
+        "approval": approval,
+    });
+    let approved = send_reply(&mut child, "approve-resolved", "approve", fields.clone());
+    assert_eq!(approved["reply"], "accepted", "{approved:?}");
+
+    // The tool now blocks until cancellation, so the approval stays resolved
+    // while the run is still active.
+    let mut events = vec![child.wait_for_event("tool-started", WAIT)];
+    assert_eq!(events[0]["payload"]["call"], call);
+
+    let reapprove = send_reply(&mut child, "approve-again", "approve", fields.clone());
+    assert_reply(&reapprove, "stale");
+    let deny_resolved = send_reply(&mut child, "deny-resolved", "deny", fields.clone());
+    assert_reply(&deny_resolved, "stale");
+
+    let cancelled = send_reply(
+        &mut child,
+        "cancel-resolved",
+        "cancel",
+        json!({ "request": "req-cancel-resolved", "run": run }),
+    );
+    assert_eq!(cancelled["reply"], "accepted", "{cancelled:?}");
+    loop {
+        let frame = child.next_frame(WAIT);
+        if frame.get("kind").and_then(Value::as_str) != Some("event") {
+            continue;
+        }
+        let terminal = frame["payload"]["type"] == "run-finished";
+        events.push(frame);
+        if terminal {
+            break;
+        }
+    }
+    assert_eq!(
+        events.last().expect("terminal")["payload"]["outcome"],
+        "cancelled",
+        "{events:?}"
+    );
+    let started = events
+        .iter()
+        .filter(|event| {
+            event["payload"]["type"] == "tool-started" && event["payload"]["call"] == call
+        })
+        .count();
+    assert_eq!(started, 1, "a resolved approval must not dispatch twice");
+    let finished: Vec<&Map<String, Value>> = events
+        .iter()
+        .filter(|event| {
+            event["payload"]["type"] == "tool-finished" && event["payload"]["call"] == call
+        })
+        .collect();
+    assert_eq!(finished.len(), 1, "{events:?}");
+    assert_eq!(finished[0]["payload"]["outcome"]["status"], "Cancelled");
+
+    // A finished run can still be addressed, and every decision reports
+    // `finalized`; nothing is executed again.
+    let finished_cancel = send_reply(
+        &mut child,
+        "finished-cancel",
+        "cancel",
+        json!({ "request": "req-finished-cancel", "run": run }),
+    );
+    assert_reply(&finished_cancel, "finalized");
+    let finished_approve = send_reply(
+        &mut child,
+        "finished-approve",
+        "approve",
+        json!({
+            "request": "req-finished-approve",
+            "run": run,
+            "call": call,
+            "approval": approval,
+        }),
+    );
+    assert_reply(&finished_approve, "finalized");
+    let finished_deny = send_reply(
+        &mut child,
+        "finished-deny",
+        "deny",
+        json!({
+            "request": "req-finished-deny",
+            "run": run,
+            "call": call,
+            "approval": approval,
+        }),
+    );
+    assert_reply(&finished_deny, "finalized");
+    if let Some(frame) = child.next_frame_or_eof(Duration::from_millis(300)) {
+        assert_ne!(
+            frame.get("kind").and_then(Value::as_str),
+            Some("event"),
+            "a finalized target must not execute or emit again: {frame:?}"
+        );
+    }
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn stdin_eof_while_a_tool_blocks_cancels_within_the_bound() {
+    let mut child = StdioChild::spawn("eof-tool", &["--scripted-provider"], &[]);
+    child.handshake();
+    let session = create_session(&mut child, "create-eof-tool");
+    let run = submit(&mut child, "submit-eof-tool", &session, "eof-block");
+    let notice = child.wait_for_event("approval-required", WAIT);
+    assert_eq!(notice["run"], run);
+    let approved = approve_notice(&mut child, "approve-eof-tool", &notice);
+    assert_eq!(approved, "accepted", "{notice:?}");
+    let started = child.wait_for_event("tool-started", WAIT);
+    let call = started["payload"]["call"]
+        .as_str()
+        .expect("tool call")
+        .to_owned();
+
+    let began = Instant::now();
+    child.close_stdin();
+    let bound = Duration::from_secs(7);
+    let mut finished = Vec::new();
+    let mut tool_succeeded = false;
+    while let Some(frame) = child.next_frame_or_eof(bound.saturating_sub(began.elapsed())) {
+        if frame.get("kind").and_then(Value::as_str) != Some("event") {
+            continue;
+        }
+        if frame["payload"]["type"] == "run-finished" {
+            finished.push(frame);
+            continue;
+        }
+        if frame["payload"]["type"] == "tool-finished"
+            && frame["payload"]["call"] == call
+            && frame["payload"]["outcome"]["status"] == "Succeeded"
+        {
+            tool_succeeded = true;
+        }
+    }
+    assert!(
+        began.elapsed() < bound,
+        "EOF reconciliation exceeded the 5 s bound plus margin"
+    );
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+    assert!(
+        !tool_succeeded,
+        "a blocked tool must never report success after EOF"
+    );
+    assert_eq!(
+        finished.len(),
+        1,
+        "one terminal event expected: {finished:?}"
+    );
+    assert_eq!(finished[0]["payload"]["outcome"], "cancelled");
+}
+
+#[test]
+fn invalid_utf8_from_the_client_is_an_invalid_frame() {
+    let mut child = StdioChild::spawn("invalid-utf8", &["--scripted-provider"], &[]);
+    child.handshake();
+    child.send_raw(&[0xFF, 0xFE, b'\n']);
+    let error = child.wait_for_kind("protocol-error", WAIT);
+    assert_eq!(error["code"], "invalid-frame");
+    assert_eq!(child.wait_exit(WAIT).code(), Some(3));
+}
+
+#[test]
+fn too_many_pending_requests_reply_busy_once() {
+    let marker = TempDir::new("hold-release");
+    let marker_path = marker.path.join("release");
+    let marker_arg = marker_path.to_str().expect("marker path");
+    let mut child = StdioChild::spawn(
+        "too-many",
+        &["--scripted-provider"],
+        &[("NXA_STDIO_TEST_HOLD_REQUESTS", marker_arg)],
+    );
+    child.handshake();
+    let mut batch = Vec::new();
+    for index in 1..=65 {
+        let frame = request(
+            &format!("hold-{index}"),
+            "snapshot",
+            json!({
+                "request": format!("req-hold-{index}"),
+                "run": "run-missing",
+            }),
+        );
+        batch.extend_from_slice(
+            serde_json::to_string(&frame)
+                .expect("request encodes")
+                .as_bytes(),
+        );
+        batch.push(b'\n');
+    }
+    child.send_raw(&batch);
+
+    let busy = child.wait_for_frame(WAIT, |frame| {
+        frame.get("kind").and_then(Value::as_str) == Some("reply")
+            && frame.get("reply").and_then(Value::as_str) == Some("busy")
+    });
+    assert_eq!(busy["id"], "hold-65", "{busy:?}");
+    assert_eq!(busy["error"]["code"], "too-many-requests", "{busy:?}");
+
+    std::fs::write(&marker_path, b"release").expect("release marker");
+    let mut answered = HashSet::new();
+    while answered.len() < 64 {
+        let reply = child.wait_for_frame(WAIT, |frame| {
+            frame.get("kind").and_then(Value::as_str) == Some("reply")
+                && frame
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.starts_with("hold-") && id != "hold-65")
+        });
+        let id = reply["id"].as_str().expect("reply id").to_owned();
+        assert!(
+            answered.insert(id.clone()),
+            "request {id} received more than one reply"
+        );
+        assert_eq!(reply["reply"], "stale", "{reply:?}");
+    }
+    assert_eq!(answered.len(), 64);
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn history_import_list_and_delete_over_stdio() {
+    use nxa_core::store::StoredMessage;
+    use nxa_core::{STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore};
+
+    let history = TempDir::new("history-import");
+    let legacy_session = SessionId::new("session-legacy").expect("legacy session id");
+    {
+        let mut store = nxa_session::FileSessionStore::open(&history.path).expect("legacy store");
+        let checkpoint = SessionCheckpoint::new(
+            legacy_session.clone(),
+            STORE_FORMAT_REVISION,
+            1,
+            vec![StoredMessage {
+                source: "user".to_owned(),
+                text: "legacy input".to_owned(),
+                complete: true,
+            }],
+            "legacy-profile",
+        )
+        .expect("legacy checkpoint");
+        store
+            .save_checkpoint(&checkpoint)
+            .expect("legacy checkpoint saves");
+    }
+    let history_arg = history.path.to_str().expect("history path");
+    let mut child = StdioChild::spawn(
+        "history-import-stdio",
+        &["--scripted-provider", "--history", history_arg],
+        &[],
+    );
+    let ready = {
+        child.send_value(&hello(1, 1));
+        child.wait_for_kind("ready", WAIT)
+    };
+    assert!(
+        ready["capabilities"]
+            .as_array()
+            .expect("capabilities")
+            .contains(&json!("history"))
+    );
+
+    let imported = send_reply(&mut child, "import-1", "history.import", json!({}));
+    assert_eq!(imported["reply"], "accepted", "{imported:?}");
+    assert_eq!(imported["result"]["imported"], 1, "{imported:?}");
+
+    fn list(child: &mut StdioChild, id: &str) -> Vec<String> {
+        let reply = send_reply(
+            child,
+            id,
+            "history.list",
+            json!({ "request": format!("req-{id}"), "limit": 10 }),
+        );
+        assert_eq!(reply["reply"], "accepted", "{reply:?}");
+        reply["result"]["sessions"]
+            .as_array()
+            .expect("session metadata page")
+            .iter()
+            .map(|metadata| metadata["session"].as_str().expect("session id").to_owned())
+            .collect()
+    }
+    let listed = list(&mut child, "list-1");
+    assert!(
+        listed.contains(&legacy_session.as_str().to_owned()),
+        "{listed:?}"
+    );
+
+    let deleted = send_reply(
+        &mut child,
+        "delete-1",
+        "history.delete",
+        json!({ "target": legacy_session.as_str() }),
+    );
+    assert_eq!(deleted["reply"], "accepted", "{deleted:?}");
+    let listed = list(&mut child, "list-2");
+    assert!(
+        !listed.contains(&legacy_session.as_str().to_owned()),
+        "{listed:?}"
+    );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+
+    // Without `--history` the capability is absent and every history
+    // operation is refused as unsupported.
+    let mut child = StdioChild::spawn("history-absent", &["--scripted-provider"], &[]);
+    let ready = {
+        child.send_value(&hello(1, 1));
+        child.wait_for_kind("ready", WAIT)
+    };
+    assert!(
+        !ready["capabilities"]
+            .as_array()
+            .expect("capabilities")
+            .contains(&json!("history"))
+    );
+    for (id, op, fields) in [
+        (
+            "absent-list",
+            "history.list",
+            json!({ "request": "req-absent-list", "limit": 10 }),
+        ),
+        ("absent-import", "history.import", json!({})),
+        (
+            "absent-delete",
+            "history.delete",
+            json!({ "target": "session-legacy" }),
+        ),
+        (
+            "absent-restore",
+            "history.restore",
+            json!({ "request": "req-absent-restore", "session": "session-legacy" }),
+        ),
+    ] {
+        let reply = send_reply(&mut child, id, op, fields);
+        assert_eq!(reply["reply"], "rejected", "{reply:?}");
+        assert_eq!(
+            reply["error"]["category"], "unsupported-capability",
+            "{reply:?}"
+        );
+        assert_eq!(reply["error"]["code"], "history-unavailable", "{reply:?}");
+    }
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}

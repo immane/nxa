@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use nxa_core::{
     ApproveCommand, CancelCommand, CommandReply, DenyCommand, EventPayload, GetSnapshotCommand,
-    RequestId, SessionId, SubmitCommand,
+    RequestId, RunId, SessionId, SubmitCommand,
 };
 use nxa_wire::{ClientError, Op, SpawnOptions, StdioClient, decode_snapshot};
 use tokio::sync::mpsc;
@@ -419,6 +419,67 @@ fn garbage_child_is_a_protocol_error_and_is_reaped() {
         started.elapsed() < Duration::from_secs(4),
         "the failed child must be killed and reaped immediately"
     );
+}
+
+#[test]
+fn stale_reply_is_a_normal_reply_not_an_error() {
+    let home = TempDir::new("stale");
+    let client = spawn(&home, &["--scripted-provider"]);
+    let reply = runtime()
+        .block_on(client.request(
+            Op::Cancel(CancelCommand {
+                request: RequestId::new("req-stale").unwrap(),
+                run: RunId::new("run-never-started").unwrap(),
+            }),
+            WAIT,
+        ))
+        .expect("a stale target is a reply, not a client error");
+    assert_eq!(reply.reply, CommandReply::StaleOrUnknownTarget);
+    assert!(
+        matches!(&reply.error, Some(error) if error.code == "unknown-target"),
+        "{reply:?}"
+    );
+    assert!(reply.result.is_none(), "{reply:?}");
+    client.shutdown(Duration::from_secs(5));
+}
+
+#[cfg(unix)]
+#[test]
+fn unsolicited_reply_is_counted_and_ignored() {
+    // The fake child emits a reply for an id the client never sent, then
+    // answers the real request by id. The anomaly must be counted and the
+    // real request must still complete with its own reply.
+    let script = r#"
+read -r hello
+printf '%s\n' '{"v":1,"kind":"ready","protocol":1,"server":"nxa-fake/0","capabilities":[],"limits":{"max_frame_bytes":1048576,"max_pending_requests":64,"max_sessions":8}}'
+printf '%s\n' '{"v":1,"kind":"reply","id":"never-sent","reply":"busy","error":{"category":"resource-limit","code":"too-many-requests","retry":"retry-after-backoff"}}'
+read -r line
+id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+printf '{"v":1,"kind":"reply","id":"%s","reply":"accepted"}\n' "$id"
+sleep 1
+"#;
+    let (client, ready) = StdioClient::spawn(
+        Path::new("/bin/sh"),
+        &[OsString::from("-c"), OsString::from(script)],
+    )
+    .expect("fake child handshakes");
+    assert_eq!(ready.protocol, 1);
+    let reply = runtime()
+        .block_on(client.request(
+            Op::SessionClose {
+                session: SessionId::new("session-fake").expect("session id"),
+            },
+            WAIT,
+        ))
+        .expect("the real request still completes");
+    assert_eq!(reply.reply, CommandReply::Accepted, "{reply:?}");
+    assert!(reply.error.is_none(), "{reply:?}");
+    assert_eq!(
+        client.unsolicited_replies(),
+        1,
+        "the unsolicited reply is counted, not mis-correlated"
+    );
+    client.shutdown(Duration::from_secs(5));
 }
 
 #[test]

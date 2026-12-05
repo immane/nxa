@@ -181,6 +181,7 @@ struct Shared {
     next_id: AtomicU64,
     closed: AtomicBool,
     dropped_events: AtomicU64,
+    unsolicited_replies: AtomicU64,
 }
 
 enum Failure {
@@ -213,6 +214,7 @@ impl Shared {
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             dropped_events: AtomicU64::new(0),
+            unsolicited_replies: AtomicU64::new(0),
         }
     }
 
@@ -236,6 +238,13 @@ impl Shared {
             .remove(&id);
         if let Some(sender) = sender {
             let _ = sender.send(Ok(reply));
+        } else {
+            // A reply whose id is not tracked is discarded, never
+            // mis-correlated to another request. That covers a late reply to
+            // a request that already timed out (expected) and a reply for an
+            // id the client never sent (a protocol anomaly). Both are counted
+            // through `unsolicited_replies` instead of being fatal.
+            self.unsolicited_replies.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -476,6 +485,17 @@ impl StdioClient {
     #[must_use]
     pub fn dropped_events(&self) -> u64 {
         self.shared.dropped_events()
+    }
+
+    /// Number of replies that could not be matched to a tracked request: an
+    /// id the client never sent, or one whose request already timed out.
+    ///
+    /// Correlation is always by id, so such a reply is discarded and never
+    /// routed to another request. A late timed-out reply is expected; an id
+    /// the client never sent is a protocol anomaly. Neither is fatal.
+    #[must_use]
+    pub fn unsolicited_replies(&self) -> u64 {
+        self.shared.unsolicited_replies.load(Ordering::SeqCst)
     }
 
     /// Child process id, for diagnostics and owner-initiated signalling.
