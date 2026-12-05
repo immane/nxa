@@ -15,7 +15,7 @@ import tomllib
 
 PACKAGES = ("nxa-tui", "nxa-server", "nxa-headless")
 BINARIES = ("nxa-tui", "nxa-server", "nxa-headless")
-FEATURES = "nxa-tui/container,nxa-server/container"
+FEATURES = "nxa-tui/container,nxa-server/container,nxa-headless/container"
 
 
 def output(argv, root):

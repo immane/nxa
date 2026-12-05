@@ -1933,8 +1933,7 @@ pub(crate) struct StdioProcess {
     diagnostics_reported: Arc<AtomicBool>,
 }
 
-const HELPERS_UNAVAILABLE_NOTICE: &str =
-    "Helpers are unavailable in stdio mode; container execution is not supported";
+const HELPERS_UNAVAILABLE_NOTICE: &str = "Helpers are unavailable in stdio mode";
 
 /// Whether this session asks the child for Helpers under the same conditions
 /// as the in-process path: a local project root, a selected model, no demo,

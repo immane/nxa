@@ -75,6 +75,8 @@ pub enum ErrorCategory {
     Cancelled,
     /// A finite budget was exhausted; never silently bypassed.
     ResourceLimit,
+    /// A required host dependency or environment is temporarily unavailable.
+    Unavailable,
     /// The tool executed and reported failure.
     ToolFailure,
     /// Session persistence failed or is unavailable.
@@ -98,6 +100,7 @@ impl ErrorCategory {
             Self::Timeout => "timeout",
             Self::Cancelled => "cancelled",
             Self::ResourceLimit => "resource-limit",
+            Self::Unavailable => "unavailable",
             Self::ToolFailure => "tool-failure",
             Self::StorageFailure => "storage-failure",
             Self::UncertainOutcome => "uncertain-outcome",

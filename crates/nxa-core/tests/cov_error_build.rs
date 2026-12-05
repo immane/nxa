@@ -14,7 +14,7 @@ use nxa_core::error::{
 use nxa_core::{AgentError, CorrelationData, ErrorBuildError, ErrorCategory, RetryGuidance};
 
 /// Every public category paired with its stable `as_str` label.
-const ALL_CATEGORIES: [(ErrorCategory, &str); 13] = [
+const ALL_CATEGORIES: [(ErrorCategory, &str); 14] = [
     (ErrorCategory::InvalidInput, "invalid-input"),
     (
         ErrorCategory::UnsupportedCapability,
@@ -27,6 +27,7 @@ const ALL_CATEGORIES: [(ErrorCategory, &str); 13] = [
     (ErrorCategory::Timeout, "timeout"),
     (ErrorCategory::Cancelled, "cancelled"),
     (ErrorCategory::ResourceLimit, "resource-limit"),
+    (ErrorCategory::Unavailable, "unavailable"),
     (ErrorCategory::ToolFailure, "tool-failure"),
     (ErrorCategory::StorageFailure, "storage-failure"),
     (ErrorCategory::UncertainOutcome, "uncertain-outcome"),

@@ -177,6 +177,7 @@ fn error_surface_smoke() {
         (ErrorCategory::Timeout, "timeout"),
         (ErrorCategory::Cancelled, "cancelled"),
         (ErrorCategory::ResourceLimit, "resource-limit"),
+        (ErrorCategory::Unavailable, "unavailable"),
         (ErrorCategory::ToolFailure, "tool-failure"),
         (ErrorCategory::StorageFailure, "storage-failure"),
         (ErrorCategory::UncertainOutcome, "uncertain-outcome"),

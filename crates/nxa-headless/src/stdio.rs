@@ -35,8 +35,8 @@ use nxa_bootstrap::{
     BootstrapError, LaunchRequest, LoadedConfiguration, open_directory_session_store,
 };
 use nxa_config::{
-    ConfigError, CredentialRef, ProtocolKind, ProviderProfile, ProviderSettings, SettingsProfile,
-    ToolsSettings, UpdateError, UserConfig, parse_tool_network,
+    ConfigError, CredentialRef, ExecutionMode, ProtocolKind, ProviderProfile, ProviderSettings,
+    SettingsProfile, ToolsSettings, UpdateError, UserConfig, parse_tool_network,
 };
 use nxa_core::provider::ModelContextItem;
 use nxa_core::{
@@ -61,7 +61,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 /// Static usage text for interactive-mode argument failures.
-pub const USAGE: &str = "usage: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--network enabled|disabled] [--history DIR] [--local-reasoning] [--diagnostics-log FILE] [--scripted-provider]";
+pub const USAGE: &str = "usage: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--execution local|container] [--gateway-image REF] [--workload-image REF] [--network enabled|disabled] [--history DIR] [--local-reasoning] [--diagnostics-log FILE] [--scripted-provider]";
 
 /// Maximum live sessions advertised by `ready`.
 pub const MAX_SESSIONS: usize = 8;
@@ -94,6 +94,11 @@ struct Options {
     config_overlays: Vec<PathBuf>,
     tools_root: Option<PathBuf>,
     strict_tools: bool,
+    execution: Option<ExecutionMode>,
+    /// Effective image references after startup resolution; each is an
+    /// immutable local `sha256:` image ID.
+    gateway_image: Option<String>,
+    workload_image: Option<String>,
     network_access: Option<bool>,
     history: Option<PathBuf>,
     local_reasoning: bool,
@@ -104,13 +109,26 @@ struct Options {
 /// Runs interactive mode and returns the process exit code.
 #[must_use]
 pub fn run(args: &[String]) -> i32 {
-    let options = match parse_args(args) {
+    let mut options = match parse_args(args) {
         Ok(options) => options,
         Err(()) => {
             write_stderr_line(USAGE);
             return 2;
         }
     };
+    if let Err(failure) = validate_container_startup(&mut options) {
+        let detail = match failure.detail {
+            Some(detail) => format!("{}: {detail}", failure.message),
+            None => failure.message.to_owned(),
+        };
+        write_stderr_line(&format!("nxa-headless: startup failed: {detail}"));
+        write_direct(&Frame::ProtocolError {
+            code: "startup-failed".to_owned(),
+            message: Some(failure.message.to_owned()),
+            supported: None,
+        });
+        return 1;
+    }
     let hello_timeout = env_timeout("NXA_STDIO_HELLO_TIMEOUT_MS", HELLO_TIMEOUT);
     let stall_timeout = env_timeout("NXA_STDIO_STALL_TIMEOUT_MS", STALL_TIMEOUT);
 
@@ -185,6 +203,7 @@ pub fn run(args: &[String]) -> i32 {
         hello_timeout,
         shared.history.is_some(),
         shared.workspace_root.clone(),
+        shared.execution,
     )) {
         Handshake::Ready => {}
         Handshake::Exit(code) => return code,
@@ -249,6 +268,28 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
                 options.strict_tools = true;
                 index += 1;
             }
+            "--execution" => {
+                if options.execution.is_some() {
+                    return Err(());
+                }
+                options.execution = Some(match next_value(args, &mut index)?.as_str() {
+                    "local" => ExecutionMode::Local,
+                    "container" => ExecutionMode::Container,
+                    _ => return Err(()),
+                });
+            }
+            "--gateway-image" => {
+                if options.gateway_image.is_some() {
+                    return Err(());
+                }
+                options.gateway_image = Some(next_value(args, &mut index)?);
+            }
+            "--workload-image" => {
+                if options.workload_image.is_some() {
+                    return Err(());
+                }
+                options.workload_image = Some(next_value(args, &mut index)?);
+            }
             "--network" => {
                 if options.network_access.is_some() {
                     return Err(());
@@ -288,6 +329,92 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
     Ok(options)
 }
 
+/// Static startup diagnostics shared with the in-process TUI launch rules.
+const CONTAINER_WORKSPACE_REQUIRED: &str =
+    "container execution requires an available workspace directory";
+const CONTAINER_STRICT_REFUSED: &str =
+    "container execution cannot be combined with --strict-tools or --demo";
+const CONTAINER_IMAGES_REQUIRED: &str = "container execution requires gateway and workload images; configure them in user config or pass --gateway-image and --container-image";
+const CONTAINER_IMAGES_LOCAL_ONLY: &str = "container images require --execution container";
+#[cfg(all(unix, feature = "container"))]
+const CONTAINER_RESOLUTION_FAILED: &str = "container image resolution failed";
+
+const CONTAINER_FEATURE_DISABLED: &str = "container execution is not enabled in this build; rebuild nxa-headless with --features container";
+
+struct StartupFailure {
+    message: &'static str,
+    detail: Option<String>,
+}
+
+fn startup_failure(message: &'static str) -> StartupFailure {
+    StartupFailure {
+        message,
+        detail: None,
+    }
+}
+
+/// Validates the same container launch rules as the in-process TUI and
+/// resolves both local image references to immutable `sha256:` IDs. The
+/// resolved IDs are stored back in `options` for session assembly.
+fn validate_container_startup(options: &mut Options) -> Result<(), StartupFailure> {
+    if options.execution != Some(ExecutionMode::Container) {
+        if options.gateway_image.is_some() || options.workload_image.is_some() {
+            return Err(startup_failure(CONTAINER_IMAGES_LOCAL_ONLY));
+        }
+        return Ok(());
+    }
+    if options.tools_root.is_none() {
+        return Err(startup_failure(CONTAINER_WORKSPACE_REQUIRED));
+    }
+    if options.strict_tools {
+        return Err(startup_failure(CONTAINER_STRICT_REFUSED));
+    }
+    if options.gateway_image.is_none() || options.workload_image.is_none() {
+        return Err(startup_failure(CONTAINER_IMAGES_REQUIRED));
+    }
+    if !cfg!(all(unix, feature = "container")) {
+        return Err(startup_failure(CONTAINER_FEATURE_DISABLED));
+    }
+    #[cfg(all(unix, feature = "container"))]
+    {
+        let resolve = |image: &str, label: &str| -> Result<String, StartupFailure> {
+            let resolved = nxa_bootstrap::resolve_local_image(image).map_err(|error| StartupFailure {
+                message: CONTAINER_RESOLUTION_FAILED,
+                detail: Some(format!(
+                    "{label} image resolution failed: {error}; check Docker on PATH, the local default context, daemon availability, and the installed image reference (no image was pulled)"
+                )),
+            })?;
+            if !is_immutable_image_id(&resolved) {
+                return Err(StartupFailure {
+                    message: CONTAINER_RESOLUTION_FAILED,
+                    detail: Some(format!(
+                        "{label} image did not resolve to an immutable sha256 digest"
+                    )),
+                });
+            }
+            Ok(resolved)
+        };
+        let gateway = options
+            .gateway_image
+            .as_deref()
+            .expect("presence checked above");
+        let workload = options
+            .workload_image
+            .as_deref()
+            .expect("presence checked above");
+        options.gateway_image = Some(resolve(gateway, "gateway")?);
+        options.workload_image = Some(resolve(workload, "workload")?);
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, feature = "container"))]
+fn is_immutable_image_id(image: &str) -> bool {
+    image
+        .strip_prefix("sha256:")
+        .is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 fn next_value(args: &[String], index: &mut usize) -> Result<String, ()> {
     let value = args.get(*index + 1).ok_or(())?.clone();
     if value.is_empty() {
@@ -316,9 +443,9 @@ fn load_configuration(options: &Options) -> Result<LoadedConfiguration, Bootstra
         tools: None,
         strict_tools: options.strict_tools,
         tools_root: options.tools_root.as_ref().map(|p| p.display().to_string()),
-        execution: None,
-        gateway_image: None,
-        workload_image: None,
+        execution: options.execution,
+        gateway_image: options.gateway_image.clone(),
+        workload_image: options.workload_image.clone(),
         auth_token_env: None,
         benchmark_pilot: false,
         session_store: None,
@@ -378,6 +505,7 @@ async fn handshake(
     timeout: Duration,
     history: bool,
     workspace_root: Option<String>,
+    execution: ExecutionMode,
 ) -> Handshake {
     let first = match tokio::time::timeout(timeout, inbound.recv()).await {
         Ok(Some(inbound)) => inbound,
@@ -422,6 +550,13 @@ async fn handshake(
                 },
                 workspace: Some(nxa_wire::WorkspaceInfo {
                     root: workspace_root,
+                    execution: Some(
+                        match execution {
+                            ExecutionMode::Local => "local",
+                            ExecutionMode::Container => "container",
+                        }
+                        .to_owned(),
+                    ),
                 }),
             });
             Handshake::Ready
@@ -472,6 +607,11 @@ struct Shared {
     /// Canonical tools root advertised by `ready`, or `None`.
     workspace_root: Option<String>,
     strict_tools: bool,
+    execution: ExecutionMode,
+    /// Resolved immutable gateway image when execution is container.
+    gateway_image: Option<String>,
+    /// Resolved immutable workload image when execution is container.
+    workload_image: Option<String>,
     scripted_provider: bool,
     /// Trusted local presentation: publish reasoning deltas on session streams.
     local_reasoning: bool,
@@ -533,6 +673,9 @@ impl Shared {
             tools_root: options.tools_root.clone(),
             workspace_root: canonical_tools_root(options.tools_root.as_deref()),
             strict_tools: options.strict_tools,
+            execution: options.execution.unwrap_or(ExecutionMode::Local),
+            gateway_image: options.gateway_image.clone(),
+            workload_image: options.workload_image.clone(),
             scripted_provider: options.scripted_provider,
             local_reasoning: options.local_reasoning,
             diagnostics,
@@ -1250,6 +1393,9 @@ async fn assemble_session(
         exploration_models: shared.exploration_models.clone(),
         tools_root: shared.tools_root.clone(),
         strict_tools: shared.strict_tools,
+        execution: shared.execution,
+        gateway_image: shared.gateway_image.clone(),
+        workload_image: shared.workload_image.clone(),
         scripted_provider: shared.scripted_provider,
         model,
         project_root,
@@ -1348,6 +1494,13 @@ struct CreatePlan {
     exploration_models: Vec<String>,
     tools_root: Option<PathBuf>,
     strict_tools: bool,
+    execution: ExecutionMode,
+    /// Only read when the `container` feature is enabled.
+    #[allow(dead_code)]
+    gateway_image: Option<String>,
+    /// Only read when the `container` feature is enabled.
+    #[allow(dead_code)]
+    workload_image: Option<String>,
     scripted_provider: bool,
     model: Option<String>,
     project_root: Option<String>,
@@ -1385,16 +1538,29 @@ impl CreateFailure {
             message,
         }
     }
+
+    #[cfg(not(feature = "container"))]
+    fn unavailable(message: &'static str) -> Self {
+        Self {
+            category: ErrorCategory::Unavailable,
+            message,
+        }
+    }
 }
 
 impl From<SessionBuildError> for CreateFailure {
     fn from(error: SessionBuildError) -> Self {
+        if let Some(detail) = error.detail() {
+            write_stderr_line(&format!(
+                "nxa-headless: container environment preparation failed: {detail}"
+            ));
+        }
         Self {
             category: match error.kind() {
                 SessionBuildErrorKind::InvalidRequest | SessionBuildErrorKind::Conflict => {
                     ErrorCategory::InvalidInput
                 }
-                SessionBuildErrorKind::Unavailable => ErrorCategory::ResourceLimit,
+                SessionBuildErrorKind::Unavailable => ErrorCategory::Unavailable,
                 SessionBuildErrorKind::CredentialUnavailable => ErrorCategory::Authentication,
                 SessionBuildErrorKind::UnsupportedCapability => {
                     ErrorCategory::UnsupportedCapability
@@ -1786,19 +1952,47 @@ impl CreatePlan {
             None if self.scripted_provider => (Arc::new(PerRunProvider::new()), None),
             None => (Arc::new(NoModelProvider::new()), None),
         };
-        let mode = match self.tools_root.as_deref() {
-            Some(root) if self.strict_tools => ToolsMode::RealFiles {
-                root: root.to_owned(),
-            },
-            Some(root) => ToolsMode::Development {
-                root: root.to_owned(),
-            },
-            None if self.scripted_provider || self.model.is_none() => ToolsMode::Fakes,
-            None => {
-                return Err(CreateFailure::invalid(
-                    "session tools require --tools-root unless --scripted-provider is set",
-                ));
+        let mode = match self.execution {
+            ExecutionMode::Container => {
+                #[cfg(feature = "container")]
+                {
+                    let root = self
+                        .tools_root
+                        .clone()
+                        .ok_or_else(|| CreateFailure::invalid(CONTAINER_WORKSPACE_REQUIRED))?;
+                    let gateway_image = self
+                        .gateway_image
+                        .clone()
+                        .ok_or_else(|| CreateFailure::invalid(CONTAINER_IMAGES_REQUIRED))?;
+                    let workload_image = self
+                        .workload_image
+                        .clone()
+                        .ok_or_else(|| CreateFailure::invalid(CONTAINER_IMAGES_REQUIRED))?;
+                    ToolsMode::Container {
+                        root,
+                        gateway_image,
+                        workload_image,
+                    }
+                }
+                #[cfg(not(feature = "container"))]
+                {
+                    return Err(CreateFailure::unavailable(CONTAINER_FEATURE_DISABLED));
+                }
             }
+            ExecutionMode::Local => match self.tools_root.as_deref() {
+                Some(root) if self.strict_tools => ToolsMode::RealFiles {
+                    root: root.to_owned(),
+                },
+                Some(root) => ToolsMode::Development {
+                    root: root.to_owned(),
+                },
+                None if self.scripted_provider || self.model.is_none() => ToolsMode::Fakes,
+                None => {
+                    return Err(CreateFailure::invalid(
+                        "session tools require --tools-root unless --scripted-provider is set",
+                    ));
+                }
+            },
         };
         let writable = !matches!(mode, ToolsMode::Fakes);
         let delegation_root =
@@ -2835,6 +3029,9 @@ fn provider_for(request: &nxa_core::ModelRequest) -> FakeProvider {
     if input.contains("reasoning") {
         return FakeProvider::new(reasoning_script());
     }
+    if input.contains("container-exec") {
+        return FakeProvider::new(container_exec_script());
+    }
     let needs_approval = ["approval", "deny", "approve", "cancel", "eof", "tool"]
         .iter()
         .any(|word| input.contains(word));
@@ -2843,6 +3040,20 @@ fn provider_for(request: &nxa_core::ModelRequest) -> FakeProvider {
     } else {
         FakeProvider::demo_two_turn()
     }
+}
+
+/// Test-only script: one container `host_exec` call used by the opt-in Docker
+/// session test.
+fn container_exec_script() -> Vec<Vec<ProviderEvent>> {
+    vec![
+        tool_turn(vec![candidate(
+            "item-container-exec",
+            "prov-ref-container-exec",
+            "host_exec",
+            r#"{"shell_command":"printf nxa-container-ok"}"#,
+        )]),
+        stop_only(),
+    ]
 }
 
 fn approval_script() -> Vec<Vec<ProviderEvent>> {
