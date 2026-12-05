@@ -1,0 +1,7 @@
+{
+  "id": "id-config-set-show-reasoning",
+  "kind": "request",
+  "op": "config.set-show-reasoning",
+  "show": true,
+  "v": 1
+}

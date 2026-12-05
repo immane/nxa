@@ -70,13 +70,15 @@ written.
    10 seconds it exits `3`.
 
 Revision-1 capabilities: `sessions`, `submit`, `submit-model`, `skills`,
-`cancel`, `approvals`, `snapshot`, and `history` (only with `--history`). The
-client must not send an operation whose capability is absent. If it does, the
-child replies `rejected` with
+`cancel`, `approvals`, `snapshot`, `config`, and `history` (only with
+`--history`). The client must not send an operation whose capability is
+absent. If it does, the child replies `rejected` with
 `error.category` `unsupported-capability` (for example `history-unavailable`
 without `--history`) and executes nothing. A client must not send `submit.model`
 unless the child advertises `submit-model`; older children keep the
-bind-at-create behavior.
+bind-at-create behavior. A client must not send `config.*` unless the child
+advertises `config`; older children keep the client's local configuration
+document.
 
 ## Requests and replies
 
@@ -109,6 +111,9 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `history.restore` | `session`, `target` | restored presentation state |
 | `history.import` | none | imported count |
 | `history.delete` | `target` | none |
+| `config.get` | none | the safe configuration snapshot |
+| `config.record-use` | `model` | the safe configuration snapshot |
+| `config.set-show-reasoning` | `show` | the safe configuration snapshot |
 
 `submit.request` is the `RequestId` that `RunStarted` echoes. The `model` from
 `session.create` is the session default. `submit.model`, when present,
@@ -123,6 +128,54 @@ run starts and no per-run binding is retained. An accepted submit result is
 session created without a model (which rejects `submit` unless
 `--scripted-provider`). A later picker or `submit.model` change affects only
 later runs, never an accepted one.
+
+## Configuration
+
+With the `config` capability the child owns the configuration document at
+runtime, so the client builds its picker, favourites, recents, custom modes,
+default mode, boot model, and reasoning visibility from the child's snapshot.
+The snapshot never contains secret values, credential references, or provider
+endpoints: providers expose only `id`, `display_name`, and `enabled`.
+
+`config.get` returns the current snapshot. `config.record-use` and
+`config.set-show-reasoning` apply one change under the same in-process lock
+the child uses to resolve a submit model, so a configuration write and a model
+resolution never observe a torn document. With a configuration path they use
+the D4 cross-process lock from `nxa-config`: re-read the latest file, apply the
+change, save atomically, and refresh the snapshot. A concurrent external edit
+therefore survives. Without a configuration path the change stays in memory and
+the reply is still `accepted`.
+
+A reply's `result` is the snapshot after the operation, including on a
+rejected save. `config.record-use` rejects `error.code` `unknown-model` for a
+model that is not configured. A save-stage or lock failure replies `rejected`
+with `error.code` `config-save-failed` (category `storage-failure`) while the
+validated in-memory change remains visible in the next `config.get`, matching
+the in-process TUI's "config save failed" notice and in-memory-first behavior.
+
+The snapshot is:
+
+```json
+{
+  "models": [{"id": "m", "provider": "p", "name": "vendor-model",
+              "context_window_tokens": 32768, "max_output_tokens": 2048,
+              "task_reasoning_effort": "low"}],
+  "providers": [{"id": "p", "display_name": "Provider", "enabled": true}],
+  "favourites": ["m"],
+  "recent": ["m"],
+  "modes": [{"id": "review", "label": "Review", "read_only": true}],
+  "default_mode": "review",
+  "show_reasoning": true,
+  "revision": 3
+}
+```
+
+`models` keeps admission order; `context_window_tokens` and
+`max_output_tokens` are null when unset, and `task_reasoning_effort` is
+omitted when unset. `providers` keeps admission order. `modes` lists only
+custom modes; built-in `plan` and `build` are implicit. `default_mode` is
+omitted when unset. `revision` is a child-local counter incremented whenever
+the in-memory document changes.
 
 ## Events
 
@@ -190,5 +243,7 @@ the scripted provider; a session created without a model accepts
 `session.create` but rejects `submit` without starting a run; EOF during a
 tool; child crash mid-run; stalled client
 (blocked stdout) under an output flood with cancel staying responsive;
-round-trip fixtures for every command, reply and event payload; and an
+round-trip fixtures for every command, reply and event payload; config
+snapshot secrecy plus record-use/set-show-reasoning persistence under a
+concurrent external edit and an unwritable path; and an
 HTTP-vs-stdio comparison of replies, effects and terminal outcome.

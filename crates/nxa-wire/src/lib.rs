@@ -8,6 +8,7 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+pub mod config;
 pub mod envelope;
 pub mod event;
 pub mod frame;
@@ -16,6 +17,10 @@ pub mod frame;
 pub use client::{
     ClientError, HANDSHAKE_TIMEOUT, MAX_PENDING_REQUESTS, ReadyInfo, Reply, SESSION_EVENT_CAPACITY,
     SpawnOptions, StdioClient,
+};
+pub use config::{
+    ConfigMode, ConfigModel, ConfigProvider, ConfigSnapshot, decode_config_snapshot,
+    encode_config_snapshot,
 };
 pub use envelope::{
     DecodeError, Frame, Limits, MAX_REQUEST_ID_BYTES, Op, ProtocolRange, WIRE_REVISION, WireError,
