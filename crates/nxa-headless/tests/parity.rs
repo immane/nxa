@@ -280,6 +280,7 @@ fn child_submit(client: &StdioClient, session: &SessionId, input: &str) -> (Stri
                     read_only: false,
                 },
                 skill: None,
+                model: None,
             },
             WAIT,
         ))

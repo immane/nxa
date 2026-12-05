@@ -110,6 +110,8 @@ pub enum Op {
         command: SubmitCommand,
         /// Selected skill identity, if any.
         skill: Option<String>,
+        /// Per-run model override, if any.
+        model: Option<String>,
     },
     /// Cancel a run.
     Cancel(CancelCommand),
@@ -424,7 +426,11 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
             map.insert("op".to_owned(), json!("session.close"));
             map.insert("session".to_owned(), json!(session.as_str()));
         }
-        Op::Submit { command, skill } => {
+        Op::Submit {
+            command,
+            skill,
+            model,
+        } => {
             map.insert("op".to_owned(), json!("submit"));
             map.insert("request".to_owned(), json!(command.request.as_str()));
             map.insert("session".to_owned(), json!(command.session.as_str()));
@@ -447,6 +453,9 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
             }
             if let Some(skill) = skill {
                 map.insert("skill".to_owned(), json!(skill));
+            }
+            if let Some(model) = model {
+                map.insert("model".to_owned(), json!(model));
             }
         }
         Op::Cancel(command) => {
@@ -539,6 +548,7 @@ fn decode_op(map: &Map<String, Value>, id: &str) -> Result<Op, DecodeError> {
         "submit" => Ok(Op::Submit {
             command: decode_submit(map)?,
             skill: optional_str(map, "skill")?.map(str::to_owned),
+            model: optional_str(map, "model")?.map(str::to_owned),
         }),
         "cancel" => Ok(Op::Cancel(CancelCommand {
             request: parse_request(map, "request")?,

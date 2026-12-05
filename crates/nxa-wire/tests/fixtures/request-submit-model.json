@@ -1,0 +1,11 @@
+{
+  "id": "id-submit-model",
+  "input": "do the task",
+  "kind": "request",
+  "model": "model-1",
+  "op": "submit",
+  "profile": "default",
+  "request": "req-submit-model",
+  "session": "sess-1",
+  "v": 1
+}

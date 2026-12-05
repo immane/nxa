@@ -28,6 +28,51 @@ fn every_frame_round_trips() {
 }
 
 #[test]
+fn submit_model_is_optional_and_round_trips() {
+    for model in [None, Some("model-1".to_owned())] {
+        let frame = nxa_wire::Frame::Request {
+            id: "id-submit-model".to_owned(),
+            op: nxa_wire::Op::Submit {
+                command: nxa_core::SubmitCommand {
+                    request: support::request("req-submit-model"),
+                    session: support::session(),
+                    input: "do the task".to_owned(),
+                    images: Vec::new(),
+                    profile: "default".to_owned(),
+                    read_only: false,
+                },
+                skill: None,
+                model: model.clone(),
+            },
+        };
+        let encoded = encode(&frame);
+        assert_eq!(
+            encoded.get("model").and_then(Value::as_str),
+            model.as_deref(),
+            "submit model is encoded only when present"
+        );
+        round_trip(&frame);
+    }
+}
+
+#[test]
+fn accepted_submit_reply_result_carries_run_and_model() {
+    let frame = nxa_wire::Frame::Reply {
+        id: "id-reply-submit-model".to_owned(),
+        reply: nxa_core::CommandReply::Accepted,
+        error: None,
+        result: Some(serde_json::json!({
+            "run": "run-1",
+            "model": "model-1",
+        })),
+    };
+    let encoded = encode(&frame);
+    assert_eq!(encoded["result"]["run"], "run-1");
+    assert_eq!(encoded["result"]["model"], "model-1");
+    round_trip(&frame);
+}
+
+#[test]
 fn snapshot_round_trips() {
     let snapshot = support::snapshot();
     let decoded = decode_snapshot(&encode_snapshot(&snapshot)).expect("snapshot decodes");

@@ -151,6 +151,19 @@ impl RunSelection {
             .clone()
     }
 
+    /// Reads the model identity frozen by [`Self::prepare_run`] without
+    /// consuming it. This is the value a stdio submit sends to the child so
+    /// the run is bound to the model selected when it was accepted.
+    pub(crate) fn frozen_model(&self) -> Option<String> {
+        let binding = self.binding.lock().expect("live selection lockable");
+        binding
+            .pending_run
+            .as_deref()
+            .unwrap_or(&binding)
+            .active_model
+            .clone()
+    }
+
     pub(crate) fn is_demo(&self) -> bool {
         self.binding.lock().expect("live selection lockable").demo
     }
@@ -1071,6 +1084,14 @@ impl InProcessBackend {
         matches!(self, Self::Stdio(_))
     }
 
+    /// True when the stdio child advertises per-run model selection.
+    pub(crate) fn supports_submit_model(&self) -> bool {
+        match self {
+            Self::InProcess(_) => false,
+            Self::Stdio(process) => process.ready.supports("submit-model"),
+        }
+    }
+
     pub(crate) fn create_session(
         &self,
         session_config: &SessionConfig,
@@ -1216,6 +1237,7 @@ impl StdioProcess {
                 client: Arc::clone(&self.client),
                 selection,
                 notice,
+                submit_model: self.ready.supports("submit-model"),
             },
             EventStreams {
                 data: data_rx,
@@ -1230,6 +1252,8 @@ pub(crate) struct StdioSession {
     client: Arc<StdioClient>,
     selection: RunSelection,
     notice: Arc<Mutex<Option<String>>>,
+    /// True when the child accepts a per-run `submit.model` field.
+    submit_model: bool,
 }
 
 impl StdioSession {
@@ -1239,6 +1263,7 @@ impl StdioSession {
             Command::Submit(command) => Op::Submit {
                 command,
                 skill: None,
+                model: frozen_submit_model(&self.selection, self.submit_model),
             },
             Command::Cancel(command) => Op::Cancel(command),
             Command::Approve(command) => Op::Approve(command),
@@ -1268,6 +1293,7 @@ impl StdioSession {
                 Op::Submit {
                     command,
                     skill: Some(skill.to_string()),
+                    model: frozen_submit_model(&self.selection, self.submit_model),
                 },
                 STDIO_REQUEST_TIMEOUT,
             )
@@ -1315,6 +1341,14 @@ fn reply_to_response(request: nxa_core::RequestId, reply: Reply) -> CommandRespo
         .and_then(serde_json::Value::as_str)
         .and_then(|raw| RunId::new(raw).ok());
     let mut response = CommandResponse::new(request, reply.reply, run);
+    if let Some(model) = reply
+        .result
+        .as_ref()
+        .and_then(|result| result.get("model"))
+        .and_then(serde_json::Value::as_str)
+    {
+        response = response.with_run_model(model.to_owned());
+    }
     if let Some(error) = &reply.error
         && let Ok(agent) = error.to_agent_error()
     {
@@ -1369,6 +1403,17 @@ fn accepted_or_history_error(reply: &Reply) -> Result<(), AgentError> {
         Ok(())
     } else {
         Err(history_backend_error())
+    }
+}
+
+/// The model a stdio submit carries: the selection frozen before dispatch,
+/// but only when the child advertises `submit-model`. Older children keep
+/// their bind-at-create behavior and receive no per-run field.
+pub(crate) fn frozen_submit_model(selection: &RunSelection, supported: bool) -> Option<String> {
+    if supported {
+        selection.frozen_model()
+    } else {
+        None
     }
 }
 

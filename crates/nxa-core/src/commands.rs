@@ -227,6 +227,7 @@ pub struct CommandResponse {
     restored_session: Option<crate::SessionId>,
     restored_history: Vec<crate::provider::ModelContextItem>,
     restored_omitted_items: usize,
+    run_model: Option<String>,
 }
 
 impl CommandResponse {
@@ -243,7 +244,21 @@ impl CommandResponse {
             restored_session: None,
             restored_history: Vec::new(),
             restored_omitted_items: 0,
+            run_model: None,
         }
+    }
+
+    /// Attaches the model identity a transport bound to an accepted run.
+    #[must_use]
+    pub fn with_run_model(mut self, model: String) -> Self {
+        self.run_model = Some(model);
+        self
+    }
+
+    /// Returns the model identity an accepted transport reply bound to a run.
+    #[must_use]
+    pub fn run_model(&self) -> Option<&str> {
+        self.run_model.as_deref()
     }
 
     /// Attaches a safe diagnostic explaining a command refusal.
@@ -1295,6 +1310,7 @@ mod cov_commands_private {
             restored_session: None,
             restored_history: Vec::new(),
             restored_omitted_items: 0,
+            run_model: None,
         };
         assert_eq!(response.request().as_str(), "req-1");
         assert_eq!(response.reply(), CommandReply::Accepted);

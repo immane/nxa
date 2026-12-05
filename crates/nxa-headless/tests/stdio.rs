@@ -8,11 +8,12 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, ChildStderr, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -384,6 +385,7 @@ fn handshake_reports_ready_fields_and_history_capability() {
     for expected in [
         "sessions",
         "submit",
+        "submit-model",
         "skills",
         "cancel",
         "approvals",
@@ -1357,6 +1359,337 @@ fn history_import_list_and_delete_over_stdio() {
         );
         assert_eq!(reply["error"]["code"], "history-unavailable", "{reply:?}");
     }
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+struct MockChat {
+    endpoint: String,
+    requests: Arc<Mutex<Vec<Value>>>,
+    stop: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl MockChat {
+    fn spawn() -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("mock listener binds");
+        listener
+            .set_nonblocking(true)
+            .expect("mock listener is nonblocking");
+        let endpoint = format!(
+            "http://{}/v1",
+            listener.local_addr().expect("local address")
+        );
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let captured = Arc::clone(&requests);
+        let stopped = Arc::clone(&stop);
+        let worker = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !stopped.load(Ordering::SeqCst) && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let request = read_chat_request(&mut stream);
+                        captured.lock().expect("requests lockable").push(request);
+                        write_chat_response(&mut stream);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            endpoint,
+            requests,
+            stop,
+            worker: Some(worker),
+        }
+    }
+
+    fn models(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .expect("requests lockable")
+            .iter()
+            .filter_map(|request| request["model"].as_str().map(str::to_owned))
+            .collect()
+    }
+}
+
+impl Drop for MockChat {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn read_chat_request(stream: &mut TcpStream) -> Value {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("read timeout");
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).expect("request head");
+        head.push(byte[0]);
+        assert!(head.len() < 16_384, "request head is bounded");
+    }
+    let head = String::from_utf8(head).expect("request head is UTF-8");
+    assert!(
+        head.starts_with("POST /v1/chat/completions HTTP/1.1"),
+        "{head}"
+    );
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .expect("content length")
+        .parse::<usize>()
+        .expect("content length parses");
+    assert!(length < 2_000_000, "request body is bounded");
+    let mut body = vec![0u8; length];
+    stream.read_exact(&mut body).expect("request body");
+    serde_json::from_slice(&body).expect("request body is JSON")
+}
+
+fn write_chat_response(stream: &mut TcpStream) {
+    let body = format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        json!({
+            "choices": [{
+                "index": 0,
+                "delta": { "content": "ok" },
+                "finish_reason": "stop"
+            }]
+        })
+    );
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+    if stream.write_all(head.as_bytes()).is_err() {
+        return;
+    }
+    for chunk in body.as_bytes().chunks(17) {
+        let prefix = format!("{:x}\r\n", chunk.len());
+        if stream.write_all(prefix.as_bytes()).is_err()
+            || stream.write_all(chunk).is_err()
+            || stream.write_all(b"\r\n").is_err()
+        {
+            return;
+        }
+    }
+    let _ = stream.write_all(b"0\r\n\r\n");
+    let _ = stream.flush();
+}
+
+fn write_two_model_config(directory: &TempDir, endpoint: &str, credential_env: &str) -> PathBuf {
+    let path = directory.path.join("config.json");
+    let document = json!({
+        "revision": 2,
+        "providers": [{
+            "id": "mock",
+            "display_name": "Mock",
+            "adapter": "direct",
+            "protocol": "chat_completions",
+            "endpoint": endpoint,
+            "credential": { "env": credential_env },
+            "default_model": "a-model"
+        }],
+        "models": [
+            { "id": "model-a", "provider": "mock", "name": "a-model" },
+            { "id": "model-b", "provider": "mock", "name": "b-model" }
+        ],
+        "favourites": [],
+        "recent": []
+    });
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&document).expect("config encodes"),
+    )
+    .expect("config writes");
+    path
+}
+
+fn create_session_with_model(
+    child: &mut StdioChild,
+    id: &str,
+    model: &str,
+) -> (String, Map<String, Value>) {
+    child.send_value(&request(id, "session.create", json!({ "model": model })));
+    let reply = child.wait_for_reply(id, WAIT);
+    let session = session_of(&reply);
+    (session, reply)
+}
+
+fn submit_with_model(
+    child: &mut StdioChild,
+    id: &str,
+    session: &str,
+    model: Option<&str>,
+) -> Map<String, Value> {
+    let mut fields = json!({
+        "session": session,
+        "request": format!("req-{id}"),
+        "input": "hello",
+        "profile": "stdio-test",
+    });
+    if let Some(model) = model {
+        fields["model"] = json!(model);
+    }
+    child.send_value(&request(id, "submit", fields));
+    child.wait_for_reply(id, WAIT)
+}
+
+fn finish_run(child: &mut StdioChild, run: &str) {
+    loop {
+        let event = child.wait_for_frame(WAIT, |frame| {
+            frame.get("kind").and_then(Value::as_str) == Some("event")
+                && frame.get("run").and_then(Value::as_str) == Some(run)
+        });
+        if event["payload"]["type"] == "run-finished" {
+            assert_eq!(event["payload"]["outcome"], "completed", "{event:?}");
+            return;
+        }
+    }
+}
+
+#[test]
+fn submit_model_overrides_per_run_and_reaches_the_provider() {
+    let mock = MockChat::spawn();
+    let workspace = TempDir::new("model-workspace");
+    let config_dir = TempDir::new("model-config");
+    let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let mut child = StdioChild::spawn(
+        "submit-model",
+        &[
+            "--config",
+            config.to_str().expect("config path"),
+            "--tools-root",
+            workspace.path.to_str().expect("workspace path"),
+        ],
+        &[("NXA_STDIO_TEST_KEY", "test-key")],
+    );
+    child.handshake();
+    let (session, created) = create_session_with_model(&mut child, "create-model", "model-a");
+    assert_eq!(created["result"]["model"], "model-a", "{created:?}");
+
+    let first = submit_with_model(&mut child, "submit-a", &session, Some("model-a"));
+    assert_eq!(first["reply"], "accepted", "{first:?}");
+    assert_eq!(first["result"]["model"], "model-a", "{first:?}");
+    let run = first["result"]["run"].as_str().expect("run").to_owned();
+    finish_run(&mut child, &run);
+
+    let second = submit_with_model(&mut child, "submit-b", &session, Some("model-b"));
+    assert_eq!(second["reply"], "accepted", "{second:?}");
+    assert_eq!(second["result"]["model"], "model-b", "{second:?}");
+    let run = second["result"]["run"].as_str().expect("run").to_owned();
+    finish_run(&mut child, &run);
+
+    let default = submit_with_model(&mut child, "submit-default", &session, None);
+    assert_eq!(default["reply"], "accepted", "{default:?}");
+    assert_eq!(
+        default["result"]["model"], "model-a",
+        "a submit without model uses the session default"
+    );
+    let run = default["result"]["run"].as_str().expect("run").to_owned();
+    finish_run(&mut child, &run);
+
+    assert_eq!(
+        mock.models(),
+        vec![
+            "a-model".to_owned(),
+            "b-model".to_owned(),
+            "a-model".to_owned()
+        ],
+        "each run reached the provider with its frozen model"
+    );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn unknown_submit_model_is_rejected_without_a_run_or_request() {
+    let mock = MockChat::spawn();
+    let workspace = TempDir::new("unknown-model-workspace");
+    let config_dir = TempDir::new("unknown-model-config");
+    let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let mut child = StdioChild::spawn(
+        "unknown-model",
+        &[
+            "--config",
+            config.to_str().expect("config path"),
+            "--tools-root",
+            workspace.path.to_str().expect("workspace path"),
+        ],
+        &[("NXA_STDIO_TEST_KEY", "test-key")],
+    );
+    child.handshake();
+    let (session, _) = create_session_with_model(&mut child, "create-unknown", "model-a");
+    let reply = submit_with_model(
+        &mut child,
+        "submit-unknown",
+        &session,
+        Some("model-missing"),
+    );
+    assert_eq!(reply["reply"], "rejected", "{reply:?}");
+    assert_eq!(reply["error"]["category"], "invalid-input", "{reply:?}");
+    assert_eq!(
+        reply["error"]["message"], "selected model is unknown",
+        "{reply:?}"
+    );
+    assert!(reply.get("result").is_none(), "{reply:?}");
+    if let Some(frame) = child.next_frame_or_eof(Duration::from_millis(300)) {
+        panic!("a rejected model must not start a run: {frame:?}");
+    }
+    thread::sleep(Duration::from_millis(100));
+    assert!(
+        mock.models().is_empty(),
+        "a rejected model must not reach the provider"
+    );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn missing_submit_credential_is_authentication_and_starts_no_run() {
+    let mock = MockChat::spawn();
+    let workspace = TempDir::new("missing-credential-workspace");
+    let config_dir = TempDir::new("missing-credential-config");
+    let config = write_two_model_config(
+        &config_dir,
+        &mock.endpoint,
+        "NXA_STDIO_TEST_MISSING_KEY_9F2C",
+    );
+    let mut child = StdioChild::spawn(
+        "missing-credential",
+        &[
+            "--config",
+            config.to_str().expect("config path"),
+            "--tools-root",
+            workspace.path.to_str().expect("workspace path"),
+        ],
+        &[],
+    );
+    child.handshake();
+    let (session, _) = create_session_with_model(&mut child, "create-missing", "model-a");
+    let reply = submit_with_model(&mut child, "submit-missing", &session, None);
+    assert_eq!(reply["reply"], "rejected", "{reply:?}");
+    assert_eq!(reply["error"]["category"], "authentication", "{reply:?}");
+    assert_eq!(
+        reply["error"]["message"], "provider credential is unavailable",
+        "{reply:?}"
+    );
+    assert_eq!(reply["error"]["retry"], "safe-to-retry", "{reply:?}");
+    assert!(reply.get("result").is_none(), "{reply:?}");
+    if let Some(frame) = child.next_frame_or_eof(Duration::from_millis(300)) {
+        panic!("a missing credential must not start a run: {frame:?}");
+    }
+    thread::sleep(Duration::from_millis(100));
+    assert!(
+        mock.models().is_empty(),
+        "a missing credential must not reach the provider"
+    );
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }

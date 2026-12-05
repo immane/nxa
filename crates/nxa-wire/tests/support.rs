@@ -209,6 +209,22 @@ pub fn ops() -> Vec<(&'static str, Op)> {
                     read_only: true,
                 },
                 skill: Some("skill-1".to_owned()),
+                model: None,
+            },
+        ),
+        (
+            "submit-model",
+            Op::Submit {
+                command: SubmitCommand {
+                    request: request("req-submit-model"),
+                    session: session(),
+                    input: "do the task".to_owned(),
+                    images: Vec::new(),
+                    profile: "default".to_owned(),
+                    read_only: false,
+                },
+                skill: None,
+                model: Some("model-1".to_owned()),
             },
         ),
         (
@@ -350,6 +366,15 @@ pub fn frames() -> Vec<(String, Frame)> {
             },
         ));
     }
+    frames.push((
+        "reply-accepted-submit-model".to_owned(),
+        Frame::Reply {
+            id: "id-reply-submit-model".to_owned(),
+            reply: CommandReply::Accepted,
+            error: None,
+            result: Some(serde_json::json!({ "run": "run-1", "model": "model-1" })),
+        },
+    ));
     for event in run_events() {
         let name = payload_fixture_name(event.payload());
         frames.push((format!("event-{name}"), Frame::Event(event)));
