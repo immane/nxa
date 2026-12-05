@@ -4,5 +4,6 @@
   "model": "model-1",
   "op": "session.create",
   "project_root": "/tmp/project",
+  "helpers": true,
   "v": 1
 }

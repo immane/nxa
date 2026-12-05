@@ -32,5 +32,13 @@ nxa-openai = { path = "../nxa-openai" }
 nxa-tools = { path = "../nxa-tools" }
 # Scripted doubles for the demo tool mode.
 nxa-fakes = { path = "../nxa-fakes" }
-# Container-backed session tools, selected explicitly at startup.
+serde_json = "1"
+# Delegation controls spawn bounded waits on the transport's executor; no
+# timer, I/O, or second runtime is added here.
+tokio = { version = "1", features = ["rt", "time", "sync"] }
+
+# Container-backed session tools, selected explicitly at startup. The
+# container environment is Unix-only; other targets reject the mode without
+# building this dependency.
+[target.'cfg(unix)'.dependencies]
 nxa-container = { path = "../nxa-container", optional = true }

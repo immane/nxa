@@ -1635,6 +1635,8 @@ fn history_import_list_and_delete_over_stdio() {
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }
 
+type ChatScript = Arc<dyn Fn(&Value) -> String + Send + Sync>;
+
 struct MockChat {
     endpoint: String,
     requests: Arc<Mutex<Vec<Value>>>,
@@ -1644,6 +1646,14 @@ struct MockChat {
 
 impl MockChat {
     fn spawn() -> Self {
+        Self::start(None)
+    }
+
+    fn spawn_scripted(script: impl Fn(&Value) -> String + Send + Sync + 'static) -> Self {
+        Self::start(Some(Arc::new(script)))
+    }
+
+    fn start(script: Option<ChatScript>) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("mock listener binds");
         listener
             .set_nonblocking(true)
@@ -1662,8 +1672,12 @@ impl MockChat {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let request = read_chat_request(&mut stream);
+                        let body = match &script {
+                            Some(script) => script(&request),
+                            None => text_sse("ok"),
+                        };
                         captured.lock().expect("requests lockable").push(request);
-                        write_chat_response(&mut stream);
+                        write_chat_response(&mut stream, &body);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(2));
@@ -1727,17 +1741,7 @@ fn read_chat_request(stream: &mut TcpStream) -> Value {
     serde_json::from_slice(&body).expect("request body is JSON")
 }
 
-fn write_chat_response(stream: &mut TcpStream) {
-    let body = format!(
-        "data: {}\n\ndata: [DONE]\n\n",
-        json!({
-            "choices": [{
-                "index": 0,
-                "delta": { "content": "ok" },
-                "finish_reason": "stop"
-            }]
-        })
-    );
+fn write_chat_response(stream: &mut TcpStream, body: &str) {
     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
     if stream.write_all(head.as_bytes()).is_err() {
         return;
@@ -1753,6 +1757,40 @@ fn write_chat_response(stream: &mut TcpStream) {
     }
     let _ = stream.write_all(b"0\r\n\r\n");
     let _ = stream.flush();
+}
+
+fn text_sse(text: &str) -> String {
+    format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        json!({
+            "choices": [{
+                "index": 0,
+                "delta": { "content": text },
+                "finish_reason": "stop"
+            }]
+        })
+    )
+}
+
+fn tool_call_sse(call: &str, name: &str, arguments: &Value) -> String {
+    let open = json!({
+        "choices": [{
+            "index": 0,
+            "delta": {
+                "tool_calls": [{
+                    "index": 0,
+                    "id": call,
+                    "type": "function",
+                    "function": {"name": name, "arguments": arguments.to_string()}
+                }]
+            },
+            "finish_reason": null
+        }]
+    });
+    let finish = json!({
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]
+    });
+    format!("data: {open}\n\ndata: {finish}\n\ndata: [DONE]\n\n")
 }
 
 fn write_two_model_config(directory: &TempDir, endpoint: &str, credential_env: &str) -> PathBuf {
@@ -1780,6 +1818,20 @@ fn write_two_model_config(directory: &TempDir, endpoint: &str, credential_env: &
         serde_json::to_vec_pretty(&document).expect("config encodes"),
     )
     .expect("config writes");
+    path
+}
+
+fn write_exploration_base(directory: &TempDir, allowed: &[&str]) -> PathBuf {
+    let path = directory.path.join("base.json");
+    let document = json!({
+        "revision": 1,
+        "defaults": {"server": {"exploration_models": allowed}}
+    });
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&document).expect("base config encodes"),
+    )
+    .expect("base config writes");
     path
 }
 
@@ -1878,6 +1930,195 @@ fn submit_model_overrides_per_run_and_reaches_the_provider() {
     );
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn helpers_run_read_only_over_stdio_with_explicit_collection() {
+    let mock = MockChat::spawn_scripted(helper_script);
+    let workspace = TempDir::new("helpers-workspace");
+    std::fs::write(workspace.path.join("notes.txt"), "project evidence")
+        .expect("workspace file writes");
+    let config_dir = TempDir::new("helpers-config");
+    let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let base = write_exploration_base(&config_dir, &["model-b"]);
+    let mut child = StdioChild::spawn(
+        "helpers",
+        &[
+            "--config",
+            config.to_str().expect("config path"),
+            "--base-config",
+            base.to_str().expect("base config path"),
+            "--tools-root",
+            workspace.path.to_str().expect("workspace path"),
+        ],
+        &[("NXA_STDIO_TEST_KEY", "test-key")],
+    );
+    child.handshake();
+    child.send_value(&request(
+        "create-helpers",
+        "session.create",
+        json!({"model": "model-a", "helpers": true}),
+    ));
+    let created = child.wait_for_reply("create-helpers", WAIT);
+    let session = session_of(&created);
+    assert_eq!(created["result"]["helpers"], true, "{created:?}");
+
+    let reply = submit_with_model(&mut child, "submit-helpers", &session, None);
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    let run = reply["result"]["run"].as_str().expect("run").to_owned();
+    finish_run(&mut child, &run);
+
+    let requests = mock.requests.lock().expect("requests lockable").clone();
+    assert!(
+        requests.iter().any(|request| request["model"] == "b-model"),
+        "the Helper reached the provider with the allowed exploration model"
+    );
+    let parent = requests
+        .iter()
+        .rfind(|request| request["model"] == "a-model")
+        .expect("parent provider request");
+    let parent_messages = parent["messages"].as_array().expect("parent messages");
+    let collected = parent_messages
+        .iter()
+        .rfind(|message| message["role"] == "tool")
+        .and_then(|message| message["content"].as_str())
+        .expect("parent collected tool result");
+    assert!(
+        collected.contains("helper read-only evidence"),
+        "parent receives the collected Helper result: {collected}"
+    );
+    let helper_request = requests
+        .iter()
+        .find(|request| {
+            request["model"] == "b-model"
+                && request["messages"].as_array().is_some_and(|messages| {
+                    messages.iter().any(|message| message["role"] == "tool")
+                })
+        })
+        .expect("Helper request after its mutation attempt");
+    let helper_result = helper_request["messages"]
+        .as_array()
+        .expect("helper messages")
+        .iter()
+        .rfind(|message| message["role"] == "tool")
+        .and_then(|message| message["content"].as_str())
+        .expect("helper tool result");
+    assert!(
+        helper_result.contains("unknown tool"),
+        "a Helper cannot run a mutation tool: {helper_result}"
+    );
+    assert!(
+        !workspace.path.join("mutated.txt").exists(),
+        "the mutation tool had no effect"
+    );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn session_without_helpers_has_no_delegate_tools_and_reports_false() {
+    let mock = MockChat::spawn();
+    let workspace = TempDir::new("no-helpers-workspace");
+    let config_dir = TempDir::new("no-helpers-config");
+    let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let mut child = StdioChild::spawn(
+        "no-helpers",
+        &[
+            "--config",
+            config.to_str().expect("config path"),
+            "--tools-root",
+            workspace.path.to_str().expect("workspace path"),
+        ],
+        &[("NXA_STDIO_TEST_KEY", "test-key")],
+    );
+    child.handshake();
+    child.send_value(&request(
+        "create-no-helpers",
+        "session.create",
+        json!({"model": "model-a", "helpers": false}),
+    ));
+    let created = child.wait_for_reply("create-no-helpers", WAIT);
+    let session = session_of(&created);
+    assert_eq!(created["result"]["helpers"], false, "{created:?}");
+    let reply = submit_with_model(&mut child, "submit-no-helpers", &session, None);
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    let run = reply["result"]["run"].as_str().expect("run").to_owned();
+    finish_run(&mut child, &run);
+    let requests = mock.requests.lock().expect("requests lockable").clone();
+    let first = requests.first().expect("provider request");
+    let names: Vec<&str> = first["tools"]
+        .as_array()
+        .expect("tool definitions")
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect();
+    assert!(
+        !names.iter().any(|name| name.starts_with("delegate_")),
+        "helpers:false registers no delegation tools: {names:?}"
+    );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+
+    // Without a tools root there is no local project to explore, even when
+    // the client asks for Helpers and scripted tools make creation possible.
+    let bare_config_dir = TempDir::new("no-root-config");
+    let bare_config =
+        write_two_model_config(&bare_config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let mut bare = StdioChild::spawn(
+        "no-helpers-root",
+        &[
+            "--config",
+            bare_config.to_str().expect("config path"),
+            "--scripted-provider",
+        ],
+        &[],
+    );
+    bare.handshake();
+    bare.send_value(&request(
+        "create-no-root",
+        "session.create",
+        json!({"model": "model-a", "helpers": true}),
+    ));
+    let created = bare.wait_for_reply("create-no-root", WAIT);
+    session_of(&created);
+    assert_eq!(created["result"]["helpers"], false, "{created:?}");
+    bare.close_stdin();
+    assert_eq!(bare.wait_exit(WAIT).code(), Some(0));
+}
+
+fn helper_script(request: &Value) -> String {
+    let model = request["model"].as_str().unwrap_or_default();
+    let messages = request["messages"].as_array().cloned().unwrap_or_default();
+    if model == "b-model" {
+        if messages.iter().any(|message| message["role"] == "tool") {
+            return text_sse("helper read-only evidence");
+        }
+        return tool_call_sse(
+            "helper-write",
+            "host_write",
+            &json!({"path": "mutated.txt", "content": "not allowed"}),
+        );
+    }
+    let tool_results: Vec<&Value> = messages
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .collect();
+    if tool_results.is_empty() {
+        return tool_call_sse(
+            "parent-start",
+            "delegate_start",
+            &json!({"role": "explore", "task": "inspect the project", "model": "model-b"}),
+        );
+    }
+    if tool_results.len() == 1 {
+        let job = tool_results[0]["content"]
+            .as_str()
+            .and_then(|content| serde_json::from_str::<Value>(content).ok())
+            .and_then(|result| result["job_id"].as_str().map(str::to_owned))
+            .expect("delegate_start result carries a job id");
+        return tool_call_sse("parent-await", "delegate_await", &json!({"job_id": job}));
+    }
+    text_sse("parent collected result")
 }
 
 #[test]

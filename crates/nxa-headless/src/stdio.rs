@@ -398,6 +398,7 @@ async fn handshake(
                 "sessions".to_owned(),
                 "submit".to_owned(),
                 "submit-model".to_owned(),
+                "helpers".to_owned(),
                 "skills".to_owned(),
                 "cancel".to_owned(),
                 "approvals".to_owned(),
@@ -465,6 +466,8 @@ struct Shared {
     provider_settings: ProviderSettings,
     limits: Limits,
     tools_settings: ToolsSettings,
+    /// Additional configured model IDs allowed for background Helpers.
+    exploration_models: Vec<String>,
     tools_root: Option<PathBuf>,
     /// Canonical tools root advertised by `ready`, or `None`.
     workspace_root: Option<String>,
@@ -526,6 +529,7 @@ impl Shared {
             provider_settings: loaded.settings().provider().clone(),
             limits: loaded.settings().limits(),
             tools_settings: loaded.settings().tools().clone(),
+            exploration_models: loaded.settings().server().exploration_models.clone(),
             tools_root: options.tools_root.clone(),
             workspace_root: canonical_tools_root(options.tools_root.as_deref()),
             strict_tools: options.strict_tools,
@@ -959,7 +963,8 @@ async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
         Op::SessionCreate {
             model,
             project_root,
-        } => create_session(shared, id, model, project_root).await,
+            helpers,
+        } => create_session(shared, id, model, project_root, helpers).await,
         Op::SessionClose { session } => close_session(shared, id, &session).await,
         Op::Submit {
             command,
@@ -1157,6 +1162,7 @@ async fn create_session(
     id: &str,
     model: Option<String>,
     project_root: Option<String>,
+    helpers: bool,
 ) -> Value {
     {
         let mut pending = shared.pending_creates.lock().expect("sessions lockable");
@@ -1181,7 +1187,7 @@ async fn create_session(
         shared.next_session.fetch_add(1, Ordering::SeqCst)
     ))
     .expect("counter session id is valid");
-    let assembled = match assemble_session(shared, model.clone(), project_root).await {
+    let assembled = match assemble_session(shared, model.clone(), project_root, helpers).await {
         Ok(assembled) => assembled,
         Err(error) => {
             *shared.pending_creates.lock().expect("sessions lockable") -= 1;
@@ -1218,6 +1224,7 @@ async fn create_session(
             "session": session.as_str(),
             "model": model,
             "writable": assembled.writable,
+            "helpers": assembled.helpers,
         })),
     )
 }
@@ -1229,20 +1236,24 @@ struct AssembledSession {
     streams: EventStreams,
     live: Option<Arc<LiveRunProvider>>,
     writable: bool,
+    helpers: bool,
 }
 
 async fn assemble_session(
     shared: &Arc<Shared>,
     model: Option<String>,
     project_root: Option<String>,
+    helpers: bool,
 ) -> Result<AssembledSession, CreateFailure> {
     let plan = CreatePlan {
         tools_settings: shared.tools_settings.clone(),
+        exploration_models: shared.exploration_models.clone(),
         tools_root: shared.tools_root.clone(),
         strict_tools: shared.strict_tools,
         scripted_provider: shared.scripted_provider,
         model,
         project_root,
+        helpers,
     };
     let built = tokio::task::spawn_blocking(move || plan.build()).await;
     let built = match built {
@@ -1250,23 +1261,61 @@ async fn assemble_session(
         Ok(Err(error)) => return Err(error),
         Err(_) => return Err(CreateFailure::internal("session assembly failed")),
     };
-    let config = RuntimeConfig {
+    let BuiltSession {
+        provider,
+        live,
+        policy,
+        mut tools,
+        writable,
+        delegation_root,
+        helpers,
+    } = built;
+    let mut config = RuntimeConfig {
         limits: shared.limits,
-        policy: built.policy,
+        policy,
         has_approval_handler: true,
+    };
+    let mut instructions = ModelInstructions::default();
+    let controls = if helpers {
+        let root = delegation_root
+            .as_deref()
+            .ok_or_else(|| CreateFailure::internal("helper project root is unavailable"))?;
+        let reads = nxa_tools::project_read_tools(root, &shared.tools_settings)
+            .map_err(|_| CreateFailure::internal("helper tool wiring is invalid"))?;
+        let handle = tokio::runtime::Handle::try_current()
+            .map_err(|_| CreateFailure::internal("helper runtime is unavailable"))?;
+        let live = live
+            .as_ref()
+            .ok_or_else(|| CreateFailure::internal("helper model binding is unavailable"))?;
+        let live_handle: Arc<LiveRunProvider> = Arc::clone(live);
+        let models: Arc<dyn nxa_bootstrap::delegation::ChildModels> = live_handle;
+        let controls = nxa_bootstrap::delegation::Controls::new(handle, models, reads);
+        tools.extend(controls.registrations());
+        config.policy = config.policy.with_exploration();
+        instructions = ModelInstructions::new("", nxa_bootstrap::delegation::DELEGATION_NOTE)
+            .map_err(|_| CreateFailure::internal("helper instructions are invalid"))?;
+        Some(controls)
+    } else {
+        None
     };
     let runtime = match &shared.history {
         Some(store) => Runtime::try_new_with_session_store_handle(
             config,
-            built.provider,
-            built.tools,
-            ModelInstructions::default(),
+            provider,
+            tools,
+            instructions,
             store.clone(),
         ),
-        None => Runtime::try_new(config, built.provider, built.tools),
+        None if controls.is_some() => {
+            Runtime::try_new_with_instructions(config, provider, tools, instructions)
+        }
+        None => Runtime::try_new(config, provider, tools),
     };
     let (runtime, streams) =
         runtime.map_err(|_| CreateFailure::internal("runtime registration failed"))?;
+    if let Some(controls) = controls {
+        controls.bind(&runtime);
+    }
     if shared.local_reasoning {
         runtime.enable_local_reasoning();
     }
@@ -1277,8 +1326,9 @@ async fn assemble_session(
     Ok(AssembledSession {
         runtime,
         streams,
-        live: built.live,
-        writable: built.writable,
+        live,
+        writable,
+        helpers,
     })
 }
 
@@ -1295,11 +1345,13 @@ impl Shared {
 
 struct CreatePlan {
     tools_settings: ToolsSettings,
+    exploration_models: Vec<String>,
     tools_root: Option<PathBuf>,
     strict_tools: bool,
     scripted_provider: bool,
     model: Option<String>,
     project_root: Option<String>,
+    helpers: bool,
 }
 
 struct BuiltSession {
@@ -1308,6 +1360,9 @@ struct BuiltSession {
     policy: Policy,
     tools: Vec<ToolRegistration>,
     writable: bool,
+    /// Canonical project root available to read-only Helpers, when any.
+    delegation_root: Option<PathBuf>,
+    helpers: bool,
 }
 
 /// Typed session-assembly failure for this transport.
@@ -1362,6 +1417,15 @@ fn resolve_credential(
     resolve_provider_credential(config, path, credential)
 }
 
+/// Frozen parent model binding for one accepted run.
+#[derive(Clone)]
+struct ParentSelection {
+    config: UserConfig,
+    config_path: Option<PathBuf>,
+    provider_settings: ProviderSettings,
+    active_model: String,
+}
+
 /// A model resolved and admitted for one run. Discovery still runs only when
 /// the runtime asks for it, and only on a cache miss for its provider/model/
 /// endpoint.
@@ -1370,6 +1434,7 @@ struct PreparedRun {
     settings: ContextManagementSettings,
     discovery: Option<DiscoveryPlan>,
     protocol: ProtocolKind,
+    parent: ParentSelection,
 }
 
 struct DiscoveryPlan {
@@ -1441,6 +1506,12 @@ fn prepare_live_run(
         settings,
         discovery,
         protocol,
+        parent: ParentSelection {
+            config: config.clone(),
+            config_path: config_path.map(Path::to_owned),
+            provider_settings: provider_settings.clone(),
+            active_model: model.to_owned(),
+        },
     })
 }
 
@@ -1451,6 +1522,8 @@ struct LiveRunProvider {
     state: Mutex<LiveRunState>,
     discovered_context: Arc<Mutex<HashMap<String, ContextWindow>>>,
     protocol: AtomicU8,
+    /// Shared `server.exploration_models` allowlist for this child.
+    allowed_models: Vec<String>,
 }
 
 #[derive(Default)]
@@ -1458,10 +1531,12 @@ struct LiveRunState {
     pending: Option<PreparedRun>,
     pending_run: Option<RunId>,
     active: HashMap<RunId, Arc<OpenAiProvider>>,
+    /// Parent model binding for each accepted run, retained for Helpers.
+    parents: HashMap<RunId, ParentSelection>,
 }
 
 impl LiveRunProvider {
-    fn new() -> Self {
+    fn new(allowed_models: Vec<String>) -> Self {
         Self {
             capabilities: ProviderCapabilities {
                 text: true,
@@ -1475,6 +1550,7 @@ impl LiveRunProvider {
             state: Mutex::new(LiveRunState::default()),
             discovered_context: Arc::new(Mutex::new(HashMap::new())),
             protocol: AtomicU8::new(0),
+            allowed_models,
         }
     }
 
@@ -1495,8 +1571,10 @@ impl LiveRunProvider {
 
     fn accept(&self, run: &RunId) {
         let mut state = self.state.lock().expect("live provider lockable");
-        if state.pending.is_some() {
+        let parent = state.pending.as_ref().map(|pending| pending.parent.clone());
+        if let Some(parent) = parent {
             state.pending_run = Some(run.clone());
+            state.parents.insert(run.clone(), parent);
         }
     }
 
@@ -1510,6 +1588,7 @@ impl LiveRunProvider {
     fn release(&self, run: &RunId) {
         let mut state = self.state.lock().expect("live provider lockable");
         state.active.remove(run);
+        state.parents.remove(run);
         if state.pending_run.as_ref() == Some(run) {
             state.pending = None;
             state.pending_run = None;
@@ -1523,6 +1602,7 @@ impl LiveRunProvider {
         }
         let prepared = state.pending.take()?;
         state.pending_run = None;
+        state.parents.insert(run.clone(), prepared.parent.clone());
         state
             .active
             .insert(run.clone(), Arc::clone(&prepared.adapter));
@@ -1549,6 +1629,33 @@ impl LiveRunProvider {
             Some(sink) => adapter.stream_with_sink(request, context, sink),
             None => adapter.stream(request, context),
         }
+    }
+}
+
+impl nxa_bootstrap::delegation::ChildModels for LiveRunProvider {
+    fn child_provider(
+        &self,
+        parent: &RunId,
+        requested: Option<&str>,
+        thinking: &str,
+    ) -> Result<Arc<dyn ProviderPort + Send + Sync>, &'static str> {
+        let selection = self
+            .state
+            .lock()
+            .expect("live provider lockable")
+            .parents
+            .get(parent)
+            .cloned()
+            .ok_or("delegation parent model is unavailable")?;
+        nxa_bootstrap::delegation::resolve_child_provider(
+            &selection.config,
+            selection.config_path.as_deref(),
+            &selection.provider_settings,
+            Some(&selection.active_model),
+            &self.allowed_models,
+            requested,
+            thinking,
+        )
     }
 }
 
@@ -1673,7 +1780,7 @@ impl CreatePlan {
                 // The model is resolved before each accepted submit so a
                 // picker change applies to later runs. Creation only wires
                 // the per-run provider.
-                let live = Arc::new(LiveRunProvider::new());
+                let live = Arc::new(LiveRunProvider::new(self.exploration_models.clone()));
                 (live.clone(), Some(live))
             }
             None if self.scripted_provider => (Arc::new(PerRunProvider::new()), None),
@@ -1694,6 +1801,22 @@ impl CreatePlan {
             }
         };
         let writable = !matches!(mode, ToolsMode::Fakes);
+        let delegation_root =
+            if let ToolsMode::Development { root } | ToolsMode::RealFiles { root } = &mode {
+                Some(
+                    self.project_root
+                        .as_deref()
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| root.clone()),
+                )
+            } else {
+                // Fakes and container modes do not offer Helpers.
+                None
+            };
+        let helpers = self.helpers
+            && !self.scripted_provider
+            && self.model.is_some()
+            && delegation_root.is_some();
         let (policy, mut tools) = session_tools(SessionToolsRequest {
             mode: &mode,
             project_root: self.project_root.as_deref().map(Path::new),
@@ -1722,6 +1845,8 @@ impl CreatePlan {
             policy,
             tools,
             writable,
+            delegation_root,
+            helpers,
         })
     }
 }
@@ -2156,7 +2281,7 @@ async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> 
         *shared.pending_creates.lock().expect("sessions lockable") -= 1;
         return stale_reply(id, "saved session is unknown");
     }
-    let assembled = match assemble_session(shared, None, None).await {
+    let assembled = match assemble_session(shared, None, None, false).await {
         Ok(assembled) => assembled,
         Err(error) => {
             *shared.pending_creates.lock().expect("sessions lockable") -= 1;

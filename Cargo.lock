@@ -427,6 +427,8 @@ dependencies = [
  "nxa-runtime",
  "nxa-session",
  "nxa-tools",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

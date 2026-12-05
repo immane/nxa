@@ -102,12 +102,16 @@ pub enum Frame {
 /// Client operation carried by a request frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
-    /// Create a session, optionally binding a model and project root.
+    /// Create a session, optionally binding a model, project root, and
+    /// read-only Helper collection tools.
     SessionCreate {
         /// Model selection, if any.
         model: Option<String>,
         /// Project root, if any.
         project_root: Option<String>,
+        /// Register explicit-collection read-only Helper tools when the same
+        /// host conditions as in-process delegation hold. Defaults to false.
+        helpers: bool,
     },
     /// Close an idle session.
     SessionClose {
@@ -463,6 +467,7 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
         Op::SessionCreate {
             model,
             project_root,
+            helpers,
         } => {
             map.insert("op".to_owned(), json!("session.create"));
             if let Some(model) = model {
@@ -470,6 +475,9 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
             }
             if let Some(project_root) = project_root {
                 map.insert("project_root".to_owned(), json!(project_root));
+            }
+            if *helpers {
+                map.insert("helpers".to_owned(), json!(true));
             }
         }
         Op::SessionClose { session } => {
@@ -618,6 +626,7 @@ fn decode_op(map: &Map<String, Value>, id: &str) -> Result<Op, DecodeError> {
         "session.create" => Ok(Op::SessionCreate {
             model: optional_str(map, "model")?.map(str::to_owned),
             project_root: optional_str(map, "project_root")?.map(str::to_owned),
+            helpers: optional_bool(map, "helpers")?.unwrap_or(false),
         }),
         "session.close" => Ok(Op::SessionClose {
             session: parse_session(map, "session")?,

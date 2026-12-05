@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use nxa_bootstrap::delegation;
 use nxa_config::UserConfig;
 use nxa_core::{
     AgentError, Command, CommandResponse, ErrorCategory, GetSnapshotCommand, ModelInstructions,
@@ -30,8 +31,7 @@ use nxa_wire::{
 };
 use tokio::sync::mpsc;
 
-use crate::delegation;
-use crate::{DELEGATION_NOTE, ExecutionMode, SessionConfig};
+use crate::{ExecutionMode, SessionConfig, SharedUserConfig};
 
 /// Provider selection for one slot, shared by its frontend and its
 /// runtime. Cloned into the provider at slot creation and refreshed on
@@ -59,6 +59,67 @@ pub(crate) struct LiveSelection {
 
 /// Shared handle between a slot's [`RunSelection`] and its provider.
 pub(crate) type LiveHandle = Arc<Mutex<LiveSelection>>;
+
+/// Parent selection captured when a run first reaches its provider.
+type RunBindings = Arc<Mutex<HashMap<RunId, LiveSelection>>>;
+
+/// Resolves one child provider from the parent's captured selection.
+type ChildResolver = dyn Fn(
+        &LiveSelection,
+        Option<&str>,
+        &str,
+    ) -> Result<Arc<dyn ProviderPort + Send + Sync>, &'static str>
+    + Send
+    + Sync;
+
+/// TUI implementation of the shared delegation binding interface.
+struct TuiChildModels {
+    bindings: RunBindings,
+    resolve: Arc<ChildResolver>,
+}
+
+impl delegation::ChildModels for TuiChildModels {
+    fn child_provider(
+        &self,
+        parent: &RunId,
+        requested: Option<&str>,
+        thinking: &str,
+    ) -> Result<Arc<dyn ProviderPort + Send + Sync>, &'static str> {
+        let selection = self
+            .bindings
+            .lock()
+            .expect("run bindings lockable")
+            .get(parent)
+            .cloned()
+            .ok_or("delegation parent model is unavailable")?;
+        (self.resolve)(&selection, requested, thinking)
+    }
+}
+
+/// Production child resolution over the TUI's captured selection, using the
+/// same allowed-model and credential rules as every other transport.
+fn child_resolver(
+    user_config: SharedUserConfig,
+    allowed_models: Vec<String>,
+) -> Result<Arc<ChildResolver>, AgentError> {
+    let config_path = {
+        let document = user_config.lock().expect("user configuration lockable");
+        document.path.clone()
+    };
+    Ok(Arc::new(
+        move |selection: &LiveSelection, requested, thinking| {
+            delegation::resolve_child_provider(
+                &selection.config,
+                config_path.as_deref(),
+                &selection.provider_settings,
+                selection.active_model.as_deref(),
+                &allowed_models,
+                requested,
+                thinking,
+            )
+        },
+    ))
+}
 
 /// Frontend-facing wrapper over the shared provider selection. It exposes
 /// only the operations the presentation layer performs; the mutex and the
@@ -486,7 +547,7 @@ pub(crate) fn live_failure(category: ErrorCategory, message: &'static str) -> Pr
 pub(crate) struct PerRunProvider {
     capabilities: ProviderCapabilities,
     binding: LiveHandle,
-    run_bindings: delegation::RunBindings,
+    run_bindings: RunBindings,
     discovered_context: Arc<Mutex<HashMap<String, nxa_core::ContextWindow>>>,
     pub(crate) current: Mutex<PerRunState>,
 }
@@ -523,12 +584,12 @@ impl PerRunProvider {
     /// Production wiring over the slot's shared selection.
     #[cfg(any(test, feature = "demo"))]
     pub(crate) fn live(binding: LiveHandle) -> Self {
-        Self::live_with_bindings(binding, delegation::RunBindings::default())
+        Self::live_with_bindings(binding, RunBindings::default())
     }
 
     /// Production wiring that also records each run's captured selection for
     /// delegation tools.
-    fn live_with_bindings(binding: LiveHandle, run_bindings: delegation::RunBindings) -> Self {
+    fn live_with_bindings(binding: LiveHandle, run_bindings: RunBindings) -> Self {
         Self {
             capabilities: tui_provider_capabilities(),
             binding,
@@ -887,7 +948,7 @@ fn runtime_with_tools(
         pending_run: None,
         pending_run_id: None,
     }));
-    let run_bindings = delegation::RunBindings::default();
+    let run_bindings = RunBindings::default();
     let mut config = config;
     let mut tools = tools;
     let mut instructions = ModelInstructions::default();
@@ -899,15 +960,20 @@ fn runtime_with_tools(
     {
         let reads = nxa_tools::project_read_tools(root, session_config.settings.tools())
             .map_err(io::Error::other)?;
-        let resolve = delegation::child_resolver(
+        let resolve = child_resolver(
             Arc::clone(&session_config.user_config),
             session_config.settings.server().exploration_models.clone(),
         )
         .map_err(io::Error::other)?;
-        let controls = delegation::Controls::new(handle, Arc::clone(&run_bindings), reads, resolve);
+        let models: Arc<dyn delegation::ChildModels> = Arc::new(TuiChildModels {
+            bindings: Arc::clone(&run_bindings),
+            resolve,
+        });
+        let controls = delegation::Controls::new(handle, models, reads);
         tools.extend(controls.registrations());
         config.policy = config.policy.with_exploration();
-        instructions = ModelInstructions::new("", DELEGATION_NOTE).map_err(io::Error::other)?;
+        instructions =
+            ModelInstructions::new("", delegation::DELEGATION_NOTE).map_err(io::Error::other)?;
         Some(controls)
     } else {
         None
@@ -1867,6 +1933,36 @@ pub(crate) struct StdioProcess {
     diagnostics_reported: Arc<AtomicBool>,
 }
 
+const HELPERS_UNAVAILABLE_NOTICE: &str =
+    "Helpers are unavailable in stdio mode; container execution is not supported";
+
+/// Whether this session asks the child for Helpers under the same conditions
+/// as the in-process path: a local project root, a selected model, no demo,
+/// and a child that advertises the capability.
+pub(crate) fn helpers_requested(ready: &ReadyInfo, session_config: &SessionConfig) -> bool {
+    ready.supports("helpers")
+        && !session_config.demo
+        && session_config.execution == ExecutionMode::Local
+        && session_config.active_model.is_some()
+        && session_config.tools_root.is_some()
+}
+
+/// The existing Helpers notice when the child did not enable them or does not
+/// advertise the capability at all.
+pub(crate) fn helpers_notice(
+    ready: &ReadyInfo,
+    result: Option<&serde_json::Value>,
+) -> Option<String> {
+    let enabled = result
+        .and_then(|result| result.get("helpers"))
+        .and_then(serde_json::Value::as_bool);
+    if ready.supports("helpers") && enabled == Some(true) {
+        None
+    } else {
+        Some(HELPERS_UNAVAILABLE_NOTICE.to_owned())
+    }
+}
+
 impl StdioProcess {
     fn create_session(
         &self,
@@ -1876,6 +1972,7 @@ impl StdioProcess {
             Op::SessionCreate {
                 model: session_config.active_model.clone(),
                 project_root: None,
+                helpers: helpers_requested(&self.ready, session_config),
             },
             STDIO_REQUEST_TIMEOUT,
         ))
@@ -1890,7 +1987,8 @@ impl StdioProcess {
             .and_then(serde_json::Value::as_str)
             .and_then(|raw| SessionId::new(raw).ok())
             .ok_or_else(|| io::Error::other("stdio backend returned an invalid session"))?;
-        self.session_handle(session, session_config)
+        let notice = helpers_notice(&self.ready, reply.result.as_ref());
+        self.session_handle(session, session_config, notice)
     }
 
     async fn restore_session(
@@ -1917,7 +2015,7 @@ impl StdioProcess {
             .ok_or_else(|| io::Error::other("stdio backend returned no restore result"))?;
         let (adopted, response) = decode_restore_result(result)
             .ok_or_else(|| io::Error::other("stdio backend returned invalid restored history"))?;
-        let (session, streams) = self.session_handle(adopted.clone(), session_config)?;
+        let (session, streams) = self.session_handle(adopted.clone(), session_config, None)?;
         Ok((BackendSession::Stdio(session), streams, adopted, response))
     }
 
@@ -1925,11 +2023,12 @@ impl StdioProcess {
         &self,
         session: SessionId,
         session_config: &SessionConfig,
+        initial_notice: Option<String>,
     ) -> io::Result<(StdioSession, EventStreams)> {
         let receiver = self.client.register_session(session.clone());
         let (data, data_rx) = mpsc::channel(DATA_CAPACITY);
         let (control, control_rx) = mpsc::channel(CONTROL_CAPACITY);
-        let notice = Arc::new(Mutex::new(None));
+        let notice = Arc::new(Mutex::new(initial_notice));
         let forward_notice = Arc::clone(&notice);
         let handle = tokio::runtime::Handle::try_current()
             .map_err(|_| io::Error::other("stdio backend requires an active Tokio runtime"))?;
