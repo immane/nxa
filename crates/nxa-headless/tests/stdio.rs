@@ -414,6 +414,11 @@ fn handshake_reports_ready_fields_and_history_capability() {
     assert_eq!(ready["limits"]["max_frame_bytes"], 1_048_576_u64);
     assert_eq!(ready["limits"]["max_pending_requests"], 64);
     assert_eq!(ready["limits"]["max_sessions"], 8);
+    assert_eq!(
+        ready["workspace"]["root"],
+        Value::Null,
+        "no --tools-root reports a null workspace"
+    );
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }
@@ -862,7 +867,7 @@ fn stalled_stdout_is_detected_and_exits_one() {
 }
 
 #[test]
-fn history_list_restore_and_second_process_lock() {
+fn history_list_already_open_restore_and_second_process_lock() {
     let history = TempDir::new("history-store");
     let history_arg = history.path.to_str().expect("history path");
     let mut child = StdioChild::spawn(
@@ -915,11 +920,10 @@ fn history_list_restore_and_second_process_lock() {
     child.send_value(&request(
         "restore-1",
         "history.restore",
-        json!({ "request": "req-restore-1", "session": session }),
+        json!({ "target": session }),
     ));
     let restored = child.wait_for_reply("restore-1", WAIT);
-    assert_eq!(restored["reply"], "accepted", "{restored:?}");
-    assert_eq!(restored["result"]["restored_session"], session);
+    assert_target_reply(&restored, "rejected", "already-open");
 
     let second = Command::new(bin())
         .args(["--stdio", "--scripted-provider", "--history", history_arg])
@@ -938,6 +942,142 @@ fn history_list_restore_and_second_process_lock() {
     let frame: Value = serde_json::from_str(&line).expect("startup frame is JSON");
     assert_eq!(frame["kind"], "protocol-error");
     assert_eq!(frame["code"], "startup-failed");
+
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn history_restore_creates_the_saved_session_and_reports_workspace() {
+    let history = TempDir::new("history-restore-live");
+    let tools = TempDir::new("history-restore-tools");
+    let history_arg = history.path.to_str().expect("history path");
+    let tools_arg = tools.path.to_str().expect("tools path");
+    let canonical_root = std::fs::canonicalize(&tools.path)
+        .expect("canonical tools root")
+        .to_str()
+        .expect("tools root is text")
+        .to_owned();
+
+    let mut child = StdioChild::spawn(
+        "history-restore-first",
+        &[
+            "--scripted-provider",
+            "--history",
+            history_arg,
+            "--tools-root",
+            tools_arg,
+        ],
+        &[],
+    );
+    let ready = {
+        child.send_value(&hello(1, 1));
+        child.wait_for_kind("ready", WAIT)
+    };
+    assert_eq!(ready["workspace"]["root"], canonical_root.as_str());
+    let status = send_reply(&mut child, "status-first", "history.status", json!({}));
+    assert_eq!(status["reply"], "accepted", "{status:?}");
+    assert_eq!(status["result"]["legacy_present"], false);
+
+    let session = create_session(&mut child, "create-restored");
+    let first_run = submit(&mut child, "submit-restored", &session, "history-restore");
+    let mut approvals = 0;
+    loop {
+        let event = child.wait_for_frame(WAIT, |frame| {
+            frame.get("kind").and_then(Value::as_str) == Some("event")
+        });
+        if event["payload"]["type"] == "approval-required" {
+            approvals += 1;
+            let reply =
+                approve_notice(&mut child, &format!("approve-restored-{approvals}"), &event);
+            assert_eq!(reply, "accepted", "{event:?}");
+        }
+        if event["payload"]["type"] == "run-finished" {
+            break;
+        }
+    }
+
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+    std::fs::write(history.path.join("session-store.json"), b"{}")
+        .expect("legacy marker is written");
+
+    let mut child = StdioChild::spawn(
+        "history-restore-second",
+        &[
+            "--scripted-provider",
+            "--history",
+            history_arg,
+            "--tools-root",
+            tools_arg,
+        ],
+        &[],
+    );
+    let ready = {
+        child.send_value(&hello(1, 1));
+        child.wait_for_kind("ready", WAIT)
+    };
+    assert_eq!(ready["workspace"]["root"], canonical_root.as_str());
+    let status = send_reply(&mut child, "status-second", "history.status", json!({}));
+    assert_eq!(status["reply"], "accepted", "{status:?}");
+    assert_eq!(status["result"]["legacy_present"], true);
+
+    let listed = send_reply(
+        &mut child,
+        "list-restored",
+        "history.list",
+        json!({ "request": "req-list-restored", "limit": 10 }),
+    );
+    assert_eq!(listed["reply"], "accepted", "{listed:?}");
+    assert!(
+        listed["result"]["sessions"]
+            .as_array()
+            .expect("session metadata page")
+            .iter()
+            .any(|metadata| metadata["session"] == session),
+        "{listed:?}"
+    );
+
+    let restored = send_reply(
+        &mut child,
+        "restore-live",
+        "history.restore",
+        json!({ "target": session }),
+    );
+    assert_eq!(restored["reply"], "accepted", "{restored:?}");
+    assert_eq!(restored["result"]["session"], session);
+    let history_items = restored["result"]["restored"]["restored_history"]
+        .as_array()
+        .expect("bounded restored history");
+    assert!(
+        history_items
+            .iter()
+            .any(|item| { item["type"] == "user-text" && item["text"] == "history-restore" }),
+        "the earlier transcript is restored: {history_items:?}"
+    );
+
+    let twice = send_reply(
+        &mut child,
+        "restore-twice",
+        "history.restore",
+        json!({ "target": session }),
+    );
+    assert_target_reply(&twice, "rejected", "already-open");
+    let unknown = send_reply(
+        &mut child,
+        "restore-unknown",
+        "history.restore",
+        json!({ "target": "sess-unknown" }),
+    );
+    assert_target_reply(&unknown, "stale", "unknown-target");
+
+    let second_run = submit(
+        &mut child,
+        "submit-after-restore",
+        &session,
+        "after restore",
+    );
+    assert_ne!(second_run, first_run, "restore does not replay a run");
 
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
@@ -1362,7 +1502,7 @@ fn history_import_list_and_delete_over_stdio() {
         (
             "absent-restore",
             "history.restore",
-            json!({ "request": "req-absent-restore", "session": "session-legacy" }),
+            json!({ "target": "session-legacy" }),
         ),
     ] {
         let reply = send_reply(&mut child, id, op, fields);

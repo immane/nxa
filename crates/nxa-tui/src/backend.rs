@@ -6,7 +6,7 @@
 //! the frontend, event merger and quit reconciliation stay unchanged.
 
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -966,6 +966,8 @@ pub(crate) fn wiring_notice(
 
 /// Bounded wait for one backend command.
 const STDIO_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Best-effort bound for the session close sent when a slot is dropped.
+const STDIO_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Why a stdio configuration operation did not apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1212,6 +1214,14 @@ impl BackendSession {
         }
     }
 
+    /// Best-effort close when a slot is dropped. In-process sessions drop
+    /// their runtime; a stdio child is told to release the live session.
+    pub(crate) fn close(&self) {
+        if let Self::Stdio(session) = self {
+            session.close();
+        }
+    }
+
     /// Returns a static backend notice once, for the frontend transcript.
     pub(crate) fn take_backend_notice(&self) -> Option<String> {
         match self {
@@ -1232,6 +1242,12 @@ impl BackendSession {
 pub(crate) enum InProcessBackend {
     InProcess(InProcessProcess),
     Stdio(StdioProcess),
+}
+
+/// New children report `ready.workspace`; older ones cannot restore a
+/// session into its saved identity.
+pub(crate) fn ready_supports_restore(ready: &ReadyInfo) -> bool {
+    ready.workspace.is_some()
 }
 
 impl InProcessBackend {
@@ -1297,6 +1313,71 @@ impl InProcessBackend {
                 Some(ConfigClient::stdio(Arc::clone(&process.client)))
             }
             Self::Stdio(_) => None,
+        }
+    }
+
+    /// Workspace binding reported by the child. `None` for the in-process
+    /// backend and for older children that omit `ready.workspace`.
+    pub(crate) fn reported_workspace_root(&self) -> Option<Option<String>> {
+        match self {
+            Self::InProcess(_) => None,
+            Self::Stdio(process) => process
+                .ready
+                .workspace
+                .as_ref()
+                .map(|workspace| workspace.root.clone()),
+        }
+    }
+
+    /// True when restore can create a live session through this backend.
+    /// Older children without `ready.workspace` keep the unavailable notice.
+    pub(crate) fn supports_stdio_restore(&self) -> bool {
+        match self {
+            Self::InProcess(_) => true,
+            Self::Stdio(process) => ready_supports_restore(&process.ready),
+        }
+    }
+
+    /// Restores one saved session through the child. The child creates a live
+    /// session with the saved identity and returns its bounded history.
+    pub(crate) async fn restore_stdio_session(
+        &self,
+        target: &SessionId,
+        session_config: &SessionConfig,
+    ) -> io::Result<(BackendSession, EventStreams, SessionId, CommandResponse)> {
+        match self {
+            Self::InProcess(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "in-process restore uses its own runtime",
+            )),
+            Self::Stdio(process) => process.restore_session(target, session_config).await,
+        }
+    }
+
+    /// Whether the legacy session file is present beside the history
+    /// directory. In-process uses its local data directory; a stdio child
+    /// answers `history.status` when it advertises `history`.
+    pub(crate) async fn legacy_history_present_async(&self) -> Result<bool, AgentError> {
+        match self {
+            Self::InProcess(_) => Ok(nxa_session::default_data_dir()
+                .is_some_and(|directory| directory.join("session-store.json").exists())),
+            Self::Stdio(process) if process.ready.supports("history") => {
+                let reply = process
+                    .client
+                    .request(Op::HistoryStatus, STDIO_REQUEST_TIMEOUT)
+                    .await
+                    .map_err(|error| client_agent_error(&error))?;
+                if reply.reply != nxa_core::CommandReply::Accepted {
+                    return Err(history_backend_error());
+                }
+                reply
+                    .result
+                    .as_ref()
+                    .and_then(|result| result.get("legacy_present"))
+                    .and_then(serde_json::Value::as_bool)
+                    .ok_or_else(history_backend_error)
+            }
+            Self::Stdio(_) => Err(history_backend_error()),
         }
     }
 
@@ -1431,6 +1512,42 @@ impl StdioProcess {
             .and_then(serde_json::Value::as_str)
             .and_then(|raw| SessionId::new(raw).ok())
             .ok_or_else(|| io::Error::other("stdio backend returned an invalid session"))?;
+        self.session_handle(session, session_config)
+    }
+
+    async fn restore_session(
+        &self,
+        target: &SessionId,
+        session_config: &SessionConfig,
+    ) -> io::Result<(BackendSession, EventStreams, SessionId, CommandResponse)> {
+        let reply = self
+            .client
+            .request(
+                Op::HistoryRestore {
+                    target: target.clone(),
+                },
+                STDIO_REQUEST_TIMEOUT,
+            )
+            .await
+            .map_err(client_io_error)?;
+        if reply.reply != nxa_core::CommandReply::Accepted {
+            return Err(io::Error::other("stdio backend rejected session restore"));
+        }
+        let result = reply
+            .result
+            .as_ref()
+            .ok_or_else(|| io::Error::other("stdio backend returned no restore result"))?;
+        let (adopted, response) = decode_restore_result(result)
+            .ok_or_else(|| io::Error::other("stdio backend returned invalid restored history"))?;
+        let (session, streams) = self.session_handle(adopted.clone(), session_config)?;
+        Ok((BackendSession::Stdio(session), streams, adopted, response))
+    }
+
+    fn session_handle(
+        &self,
+        session: SessionId,
+        session_config: &SessionConfig,
+    ) -> io::Result<(StdioSession, EventStreams)> {
         let receiver = self.client.register_session(session.clone());
         let (data, data_rx) = mpsc::channel(DATA_CAPACITY);
         let (control, control_rx) = mpsc::channel(CONTROL_CAPACITY);
@@ -1442,10 +1559,14 @@ impl StdioProcess {
         let selection = selection_from_config(session_config);
         Ok((
             StdioSession {
-                client: Arc::clone(&self.client),
+                client: Some(Arc::clone(&self.client)),
+                session,
                 selection,
                 notice,
                 submit_model: self.ready.supports("submit-model"),
+                diagnostics: session_config.diagnostics.clone(),
+                #[cfg(test)]
+                close_recorder: None,
             },
             EventStreams {
                 data: data_rx,
@@ -1457,14 +1578,25 @@ impl StdioProcess {
 
 #[derive(Clone)]
 pub(crate) struct StdioSession {
-    client: Arc<StdioClient>,
+    /// `None` only in unit tests that exercise close-on-drop without a child.
+    client: Option<Arc<StdioClient>>,
+    session: SessionId,
     selection: RunSelection,
     notice: Arc<Mutex<Option<String>>>,
     /// True when the child accepts a per-run `submit.model` field.
     submit_model: bool,
+    diagnostics: Option<crate::diagnostics::DiagnosticLog>,
+    #[cfg(test)]
+    close_recorder: Option<Arc<Mutex<Vec<SessionId>>>>,
 }
 
 impl StdioSession {
+    fn client(&self) -> &StdioClient {
+        self.client
+            .as_deref()
+            .expect("live stdio session has a client")
+    }
+
     async fn handle(&self, command: Command) -> CommandResponse {
         let request = command.request().clone();
         let operation = match command {
@@ -1483,11 +1615,14 @@ impl StdioSession {
                 cursor: None,
             },
             Command::RestoreSession(command) => Op::HistoryRestore {
-                command,
-                target: None,
+                target: command.session,
             },
         };
-        match self.client.request(operation, STDIO_REQUEST_TIMEOUT).await {
+        match self
+            .client()
+            .request(operation, STDIO_REQUEST_TIMEOUT)
+            .await
+        {
             Ok(reply) => reply_to_response(request, reply),
             Err(error) => error_response(request, &error),
         }
@@ -1496,7 +1631,7 @@ impl StdioSession {
     async fn submit_with_skill(&self, command: SubmitCommand, skill: &SkillId) -> CommandResponse {
         let request = command.request.clone();
         match self
-            .client
+            .client()
             .request(
                 Op::Submit {
                     command,
@@ -1518,7 +1653,7 @@ impl StdioSession {
     ) -> (CommandResponse, Option<Snapshot>) {
         let request = command.request.clone();
         match self
-            .client
+            .client()
             .request(Op::Snapshot(command), STDIO_REQUEST_TIMEOUT)
             .await
         {
@@ -1532,9 +1667,81 @@ impl StdioSession {
             Err(error) => (error_response(request, &error), None),
         }
     }
+
+    /// Best-effort release when a slot is dropped. A failed close is written
+    /// to the diagnostics sink and never becomes a run failure.
+    fn close(&self) {
+        #[cfg(test)]
+        if let Some(recorder) = &self.close_recorder {
+            recorder
+                .lock()
+                .expect("close recorder lockable")
+                .push(self.session.clone());
+            return;
+        }
+        let Some(client) = self.client.as_deref() else {
+            return;
+        };
+        let reply = block_on_client(client.request(
+            Op::SessionClose {
+                session: self.session.clone(),
+            },
+            STDIO_CLOSE_TIMEOUT,
+        ));
+        let failure = match reply {
+            Ok(reply) if reply.reply == nxa_core::CommandReply::Accepted => return,
+            Ok(reply) => format!("close was not accepted ({:?})", reply.reply),
+            Err(error) => error.to_string(),
+        };
+        self.log_close_failure(&failure);
+    }
+
+    fn log_close_failure(&self, failure: &str) {
+        if let Some(diagnostics) = &self.diagnostics {
+            let mut log = diagnostics.clone();
+            let _ = writeln!(
+                log,
+                "nxa-tui: stdio session.close failed for {}: {failure}",
+                self.session.as_str()
+            );
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_close_test(session: SessionId, recorder: Arc<Mutex<Vec<SessionId>>>) -> Self {
+        Self {
+            client: None,
+            session,
+            selection: RunSelection::demo(),
+            notice: Arc::new(Mutex::new(None)),
+            submit_model: false,
+            diagnostics: None,
+            close_recorder: Some(recorder),
+        }
+    }
+}
+
+/// Decodes the `{session, restored}` result of a new-child `history.restore`.
+/// `restored` is the in-process restore reply encoding, so both transports
+/// build the transcript through the same decoder.
+pub(crate) fn decode_restore_result(
+    result: &serde_json::Value,
+) -> Option<(SessionId, CommandResponse)> {
+    let session = result
+        .get("session")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|raw| SessionId::new(raw).ok())?;
+    let response = decode_command_response(result.get("restored")?).ok()?;
+    Some((session, response))
 }
 
 fn reply_to_response(request: nxa_core::RequestId, reply: Reply) -> CommandResponse {
+    if let Some(result) = &reply.result
+        && let Some(restored) = result.get("restored")
+        && let Ok(decoded) = decode_command_response(restored)
+    {
+        return decoded;
+    }
     if let Some(result) = &reply.result
         && result.get("request").is_some()
         && result.get("reply").is_some()

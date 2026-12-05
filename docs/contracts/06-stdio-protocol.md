@@ -57,10 +57,14 @@ written.
 
 1. The client writes `{"v":1,"kind":"hello","protocol":{"min":1,"max":1},"client":"nxa-tui/<version>"}`.
 2. The child answers with
-   `{"v":1,"kind":"ready","protocol":1,"server":"nxa-headless/<version>","capabilities":[...],"limits":{...}}`
+   `{"v":1,"kind":"ready","protocol":1,"server":"nxa-headless/<version>","capabilities":[...],"limits":{...},"workspace":{"root":<canonical tools root or null>}}`
    only after configuration, the history store (if any) and the runtime
    executor are ready to accept a command. `limits` reports
-   `max_frame_bytes`, `max_pending_requests` and `max_sessions`.
+   `max_frame_bytes`, `max_pending_requests` and `max_sessions`. `workspace`
+   reports the canonical `--tools-root` the child jails tools to, or `null`
+   when the child runs without a real workspace, so the client shows the same
+   project. Older children omit `workspace`; the client then keeps its local
+   header and does not attempt the identity-preserving restore below.
 3. If no compatible revision exists, the child writes
    `{"v":1,"kind":"protocol-error","code":"unsupported-version","supported":{"min":1,"max":1}}`
    and exits `3`. If startup fails (invalid configuration, locked history),
@@ -108,7 +112,8 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `approve` / `approve-session-directory` / `deny` | `session`, `run`, `call`, `approval` | none |
 | `snapshot` | `session`, `run` | the bounded snapshot |
 | `history.list` | `limit?`, `cursor?` | session metadata page |
-| `history.restore` | `session`, `target` | restored presentation state |
+| `history.restore` | `target` (saved session id) | `session`, `restored` |
+| `history.status` | none | `legacy_present` |
 | `history.import` | none | imported count |
 | `history.delete` | `target` | none |
 | `config.get` | none | the safe configuration snapshot |
@@ -128,6 +133,20 @@ run starts and no per-run binding is retained. An accepted submit result is
 session created without a model (which rejects `submit` unless
 `--scripted-provider`). A later picker or `submit.model` change affects only
 later runs, never an accepted one.
+
+`history.restore` creates a new live session whose session id is the saved
+`target`, bound like `session.create` with no default model, and loads the
+saved history into it with the runtime's restore operation (no replay and no
+restored grants). An accepted reply is
+`{"session":"<target>","restored":<encoded RestoreSession CommandResponse>}`;
+`restored` is the same bounded presentation payload the in-process restore
+reply carries (`restored_history` and `restored_omitted_items`), so the
+client builds the transcript through its existing decoder. A target already
+live in this child is `rejected` with `error.code` `already-open`; an unknown
+target is `stale` with `error.code` `unknown-target`. The live-session limit
+applies. `history.status` reports whether the legacy `session-store.json`
+beside the history directory exists; it is available only with the `history`
+capability.
 
 ## Configuration
 
@@ -243,7 +262,11 @@ the scripted provider; a session created without a model accepts
 `session.create` but rejects `submit` without starting a run; EOF during a
 tool; child crash mid-run; stalled client
 (blocked stdout) under an output flood with cancel staying responsive;
-round-trip fixtures for every command, reply and event payload; config
+round-trip fixtures for every command, reply and event payload including
+`ready.workspace`, `history.restore` and `history.status`; restore into a
+new child that keeps the saved session id, rejects a second restore as
+already open and an unknown target as stale, and reports the legacy file
+state; config
 snapshot secrecy plus record-use/set-show-reasoning persistence under a
 concurrent external edit and an unwritable path; and an
 HTTP-vs-stdio comparison of replies, effects and terminal outcome.

@@ -2,8 +2,6 @@
   "id": "id-history-restore",
   "kind": "request",
   "op": "history.restore",
-  "request": "req-restore",
-  "session": "sess-1",
-  "target": "revision-3",
+  "target": "sess-1",
   "v": 1
 }

@@ -1,0 +1,6 @@
+{
+  "id": "id-history-status",
+  "kind": "request",
+  "op": "history.status",
+  "v": 1
+}

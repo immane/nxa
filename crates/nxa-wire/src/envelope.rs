@@ -2,8 +2,8 @@
 
 use nxa_core::{
     AgentError, ApprovalId, ApproveCommand, CallId, CancelCommand, CommandReply, DenyCommand,
-    ErrorCategory, GetSnapshotCommand, ListSessionsCommand, RequestId, RestoreSessionCommand,
-    RetryGuidance, RunEvent, RunId, SessionId, SubmitCommand, TurnId,
+    ErrorCategory, GetSnapshotCommand, ListSessionsCommand, RequestId, RetryGuidance, RunEvent,
+    RunId, SessionId, SubmitCommand, TurnId,
 };
 use serde_json::{Map, Value, json};
 
@@ -22,6 +22,14 @@ pub struct ProtocolRange {
     pub min: u32,
     /// Newest supported revision.
     pub max: u32,
+}
+
+/// Ready-advertised workspace binding. `root` is the child's canonical tools
+/// root, or `None` when the child runs without a real workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceInfo {
+    /// Canonical tools root, if any.
+    pub root: Option<String>,
 }
 
 /// Ready-advertised limits.
@@ -57,6 +65,8 @@ pub enum Frame {
         capabilities: Vec<String>,
         /// Advertised limits.
         limits: Limits,
+        /// Advertised workspace binding. Omitted by older children.
+        workspace: Option<WorkspaceInfo>,
     },
     /// Handshake refusal.
     ProtocolError {
@@ -130,13 +140,13 @@ pub enum Op {
         /// Opaque page cursor, if any.
         cursor: Option<String>,
     },
-    /// Restore selected bounded history.
+    /// Restore one saved session into a new live session with that identity.
     HistoryRestore {
-        /// Core restore command.
-        command: RestoreSessionCommand,
-        /// Optional history target selected by the client.
-        target: Option<String>,
+        /// Saved session identity to restore.
+        target: SessionId,
     },
+    /// Report whether the legacy session file is present beside the history.
+    HistoryStatus,
     /// Import legacy sessions.
     HistoryImport,
     /// Delete one selected session.
@@ -255,6 +265,7 @@ pub fn encode(frame: &Frame) -> Value {
             server,
             capabilities,
             limits,
+            workspace,
         } => {
             let mut map = base("ready");
             map.insert("protocol".to_owned(), json!(protocol));
@@ -268,6 +279,9 @@ pub fn encode(frame: &Frame) -> Value {
                     "max_sessions": limits.max_sessions,
                 }),
             );
+            if let Some(workspace) = workspace {
+                map.insert("workspace".to_owned(), json!({ "root": workspace.root }));
+            }
             Value::Object(map)
         }
         Frame::ProtocolError {
@@ -359,6 +373,13 @@ fn decode_ready(map: &Map<String, Value>) -> Result<Frame, DecodeError> {
         .get("limits")
         .and_then(Value::as_object)
         .ok_or(DecodeError::MissingField("limits"))?;
+    let workspace = match map.get("workspace") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(workspace)) => Some(WorkspaceInfo {
+            root: optional_str(workspace, "root")?.map(str::to_owned),
+        }),
+        Some(_) => return Err(DecodeError::InvalidField("workspace")),
+    };
     Ok(Frame::Ready {
         protocol,
         server,
@@ -368,6 +389,7 @@ fn decode_ready(map: &Map<String, Value>) -> Result<Frame, DecodeError> {
             max_pending_requests: required_u64(limits, "max_pending_requests")?,
             max_sessions: required_u64(limits, "max_sessions")?,
         },
+        workspace,
     })
 }
 
@@ -506,13 +528,12 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
                 map.insert("cursor".to_owned(), json!(cursor));
             }
         }
-        Op::HistoryRestore { command, target } => {
+        Op::HistoryRestore { target } => {
             map.insert("op".to_owned(), json!("history.restore"));
-            map.insert("request".to_owned(), json!(command.request.as_str()));
-            map.insert("session".to_owned(), json!(command.session.as_str()));
-            if let Some(target) = target {
-                map.insert("target".to_owned(), json!(target));
-            }
+            map.insert("target".to_owned(), json!(target.as_str()));
+        }
+        Op::HistoryStatus => {
+            map.insert("op".to_owned(), json!("history.status"));
         }
         Op::HistoryImport => {
             map.insert("op".to_owned(), json!("history.import"));
@@ -600,12 +621,9 @@ fn decode_op(map: &Map<String, Value>, id: &str) -> Result<Op, DecodeError> {
             })
         }
         "history.restore" => Ok(Op::HistoryRestore {
-            command: RestoreSessionCommand {
-                request: parse_request(map, "request")?,
-                session: parse_session(map, "session")?,
-            },
-            target: optional_str(map, "target")?.map(str::to_owned),
+            target: parse_session(map, "target")?,
         }),
+        "history.status" => Ok(Op::HistoryStatus),
         "history.import" => Ok(Op::HistoryImport),
         "history.delete" => Ok(Op::HistoryDelete {
             target: parse_session(map, "target")?,

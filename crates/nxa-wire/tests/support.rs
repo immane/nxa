@@ -9,13 +9,13 @@ use nxa_core::{
     ContextReductionMethod, CorrelationData, DenyCommand, EffectState, ErrorCategory, EventPayload,
     Evidence, ExecutionStatus, GetSnapshotCommand, ListSessionsCommand, ModelContextItem,
     ModelRequestPurpose, NormalizedArgs, OutcomeSummary, PersistenceState, RequestId,
-    RestoreSessionCommand, RetryGuidance, RunEvent, RunFinished, RunId, RunLifecycle, RunOutcome,
-    SessionId, SessionMetadata, Snapshot, SubmitCommand, ToolCall, ToolFinishedInfo, ToolId,
-    ToolOutcome, ToolProgress, ToolStartedInfo, TurnId, Usage, UsageFinality,
+    RetryGuidance, RunEvent, RunFinished, RunId, RunLifecycle, RunOutcome, SessionId,
+    SessionMetadata, Snapshot, SubmitCommand, ToolCall, ToolFinishedInfo, ToolId, ToolOutcome,
+    ToolProgress, ToolStartedInfo, TurnId, Usage, UsageFinality,
 };
 use nxa_wire::{
-    Frame, Limits, Op, ProtocolRange, WireError, encode_agent_error, encode_command_response,
-    encode_snapshot,
+    Frame, Limits, Op, ProtocolRange, WireError, WorkspaceInfo, encode_agent_error,
+    encode_command_response, encode_snapshot,
 };
 use serde_json::Value;
 
@@ -275,16 +275,8 @@ pub fn ops() -> Vec<(&'static str, Op)> {
                 cursor: Some("42".to_owned()),
             },
         ),
-        (
-            "history-restore",
-            Op::HistoryRestore {
-                command: RestoreSessionCommand {
-                    request: request("req-restore"),
-                    session: session(),
-                },
-                target: Some("revision-3".to_owned()),
-            },
-        ),
+        ("history-restore", Op::HistoryRestore { target: session() }),
+        ("history-status", Op::HistoryStatus),
         ("history-import", Op::HistoryImport),
         ("history-delete", Op::HistoryDelete { target: session() }),
         ("config-get", Op::ConfigGet),
@@ -326,6 +318,23 @@ pub fn frames() -> Vec<(String, Frame)> {
                     max_pending_requests: 64,
                     max_sessions: 1,
                 },
+                workspace: Some(WorkspaceInfo {
+                    root: Some("/tmp/project".to_owned()),
+                }),
+            },
+        ),
+        (
+            "frame-ready-legacy".to_owned(),
+            Frame::Ready {
+                protocol: 1,
+                server: "nxa-headless/0.3.0".to_owned(),
+                capabilities: vec!["sessions".to_owned(), "history".to_owned()],
+                limits: Limits {
+                    max_frame_bytes: 1_048_576,
+                    max_pending_requests: 64,
+                    max_sessions: 1,
+                },
+                workspace: None,
             },
         ),
         (
@@ -563,6 +572,27 @@ pub fn fixture_values() -> Vec<(String, Value)> {
             reply: CommandReply::Accepted,
             error: None,
             result: Some(nxa_wire::encode_config_snapshot(&config)),
+        }),
+    ));
+    values.push((
+        "reply-accepted-history-restore".to_owned(),
+        nxa_wire::encode(&Frame::Reply {
+            id: "id-history-restore".to_owned(),
+            reply: CommandReply::Accepted,
+            error: None,
+            result: Some(serde_json::json!({
+                "session": session().as_str(),
+                "restored": encode_command_response(&command_response()),
+            })),
+        }),
+    ));
+    values.push((
+        "reply-accepted-history-status".to_owned(),
+        nxa_wire::encode(&Frame::Reply {
+            id: "id-history-status".to_owned(),
+            reply: CommandReply::Accepted,
+            error: None,
+            result: Some(serde_json::json!({ "legacy_present": true })),
         }),
     ));
     values

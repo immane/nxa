@@ -26,7 +26,9 @@ use nxa_core::{CommandReply, RunEvent, SessionId};
 use serde_json::Value;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
-use crate::envelope::{Frame, Limits, Op, ProtocolRange, WIRE_REVISION, WireError, decode, encode};
+use crate::envelope::{
+    Frame, Limits, Op, ProtocolRange, WIRE_REVISION, WireError, WorkspaceInfo, decode, encode,
+};
 use crate::frame::{read_frame, write_frame};
 
 /// Default handshake deadline advertised by the protocol contract.
@@ -47,6 +49,8 @@ pub struct ReadyInfo {
     pub capabilities: Vec<String>,
     /// Advertised limits.
     pub limits: Limits,
+    /// Advertised workspace binding. `None` for older children.
+    pub workspace: Option<WorkspaceInfo>,
 }
 
 impl ReadyInfo {
@@ -623,6 +627,7 @@ fn read_loop(stdout: ChildStdout, shared: Arc<Shared>, handshake: std_mpsc::Send
                 server,
                 capabilities,
                 limits,
+                workspace,
             }) if !ready => {
                 if protocol != WIRE_REVISION {
                     let message = format!("child negotiated unsupported revision {protocol}");
@@ -637,6 +642,7 @@ fn read_loop(stdout: ChildStdout, shared: Arc<Shared>, handshake: std_mpsc::Send
                     server,
                     capabilities,
                     limits,
+                    workspace,
                 }));
             }
             Ok(Frame::Reply {

@@ -875,6 +875,25 @@ struct SessionSlot {
     front: Frontend,
 }
 
+impl Drop for SessionSlot {
+    fn drop(&mut self) {
+        // A run that never reached a terminal outcome is left to the child's
+        // EOF handling; closing it here would be refused anyway.
+        if self.front.merger.active_run().is_some() && !self.front.merger.is_finalized() {
+            return;
+        }
+        self.backend.close();
+    }
+}
+
+/// Applies a child-reported workspace to the header. Older children omit it
+/// and keep the TUI process directory.
+fn apply_backend_workspace(front: &mut Frontend, backend: &InProcessBackend) {
+    if let Some(root) = backend.reported_workspace_root() {
+        front.apply_workspace_root(root.as_deref());
+    }
+}
+
 /// Local conversation registry: every slot shares the startup
 /// configuration template but owns its backend session and history. Only the
 /// active slot is polled and drawn; background slots keep buffering. A future
@@ -986,6 +1005,7 @@ impl SessionRegistry {
         front.backend_is_stdio = self.backend.is_stdio();
         front.stdio_submit_model = self.backend.supports_submit_model();
         front.stdio_config = self.backend.config_client();
+        apply_backend_workspace(&mut front, &self.backend);
         let label = format!("s{number}");
         front.state.set_session_label(&label);
         front
@@ -1459,6 +1479,15 @@ impl Frontend {
 
     fn config_snapshot(&self) -> UserConfig {
         user_config_snapshot(&self.user_config)
+    }
+
+    /// Replaces the header workspace with the backend-reported root. A child
+    /// that reports no root must not keep the TUI process directory.
+    fn apply_workspace_root(&mut self, root: Option<&str>) {
+        match root {
+            Some(root) => self.state.set_project_dir(root),
+            None => self.state.clear_project_dir(),
+        }
     }
 
     /// Replaces the presentation document with the child's safe snapshot.
@@ -3129,49 +3158,75 @@ async fn restore_persisted_session(sessions: &mut SessionRegistry, id: &str) {
         }
     };
     let config = sessions.backend.template().clone();
-    let (backend_session, streams) = match sessions.backend.create_session(&config) {
-        Ok(session) => session,
-        Err(_) => {
+    let (backend_session, streams, adopted, reply) = if sessions.backend.is_stdio() {
+        if !sessions.backend.supports_stdio_restore() {
+            sessions.active_mut().front.state.notice(
+                "session restore is unavailable with this stdio backend; update nxa-headless",
+            );
+            return;
+        }
+        match sessions
+            .backend
+            .restore_stdio_session(&session, &config)
+            .await
+        {
+            Ok(restored) => restored,
+            Err(_) => {
+                sessions
+                    .active_mut()
+                    .front
+                    .state
+                    .notice("saved session could not be restored");
+                return;
+            }
+        }
+    } else {
+        let (backend_session, streams) = match sessions.backend.create_session(&config) {
+            Ok(session) => session,
+            Err(_) => {
+                sessions
+                    .active_mut()
+                    .front
+                    .state
+                    .notice("session runtime could not be created");
+                return;
+            }
+        };
+        let request = RequestId::new(format!(
+            "req-restore-{}",
+            SESSION_NONCE.fetch_add(1, Ordering::SeqCst)
+        ));
+        let Ok(request) = request else {
             sessions
                 .active_mut()
                 .front
                 .state
-                .notice("session runtime could not be created");
+                .notice("session restore request could not be created");
+            return;
+        };
+        let reply = backend_session
+            .handle(nxa_core::Command::RestoreSession(RestoreSessionCommand {
+                request,
+                session: session.clone(),
+            }))
+            .await;
+        if reply.reply() != CommandReply::Accepted {
+            sessions
+                .active_mut()
+                .front
+                .state
+                .notice("saved session could not be restored");
             return;
         }
+        (backend_session, streams, session, reply)
     };
-    let request = RequestId::new(format!(
-        "req-restore-{}",
-        SESSION_NONCE.fetch_add(1, Ordering::SeqCst)
-    ));
-    let Ok(request) = request else {
-        sessions
-            .active_mut()
-            .front
-            .state
-            .notice("session restore request could not be created");
-        return;
-    };
-    let reply = backend_session
-        .handle(nxa_core::Command::RestoreSession(RestoreSessionCommand {
-            request,
-            session: session.clone(),
-        }))
-        .await;
-    if reply.reply() != CommandReply::Accepted {
-        sessions
-            .active_mut()
-            .front
-            .state
-            .notice("saved session could not be restored");
-        return;
-    }
     let number = sessions.slots.len() + 1;
     let label = format!("s{number}");
-    let mut front = Frontend::with_config(session, config.clone());
+    let mut front = Frontend::with_config(adopted, config.clone());
     front.backend_is_stdio = sessions.backend.is_stdio();
     front.stdio_submit_model = sessions.backend.supports_submit_model();
     front.state.set_session_label(&label);
+    apply_backend_workspace(&mut front, &sessions.backend);
     front
         .state
         .record_restored_history(reply.restored_history());
@@ -3881,6 +3936,7 @@ async fn interactive(
     front.execution = session_config.execution;
     front.backend_is_stdio = stdio.is_some();
     front.stdio_submit_model = process_backend.supports_submit_model();
+    apply_backend_workspace(&mut front, &process_backend);
     if let Some(config) = process_backend.config_client() {
         front.stdio_config = Some(config.clone());
         match config.get() {
@@ -3933,10 +3989,15 @@ async fn interactive(
     #[cfg(not(feature = "container"))]
     let (backend_session, streams) = process_backend.create_session(&session_config)?;
     let process_backend = process_backend.with_template(session_config.clone());
-    if !session_config.demo
-        && nxa_session::default_data_dir()
-            .is_some_and(|directory| directory.join("session-store.json").exists())
-    {
+    let legacy_present = if !session_config.demo {
+        process_backend
+            .legacy_history_present_async()
+            .await
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    if legacy_present {
         front.state.notice(
             "legacy session file detected (not read); :session import explicitly reads it to import saved sessions",
         );
@@ -8201,6 +8262,113 @@ mod cov_main_topup {
             !transcript(&current).contains("model changes apply to the next new conversation"),
             "a submit-model child applies the change to the next run"
         );
+    }
+
+    #[test]
+    fn stdio_restore_adopts_the_child_session_and_reuses_the_decoder() {
+        let item = nxa_core::provider::ModelContextItem::user_text("saved conversation")
+            .expect("valid restored item");
+        let restored =
+            CommandResponse::new(request("req-restore-stdio"), CommandReply::Accepted, None)
+                .with_restored_session(session())
+                .with_restored_history(vec![item], 2);
+        let result = serde_json::json!({
+            "session": "sess-child-adopted",
+            "restored": nxa_wire::encode_command_response(&restored),
+        });
+
+        let (adopted, response) =
+            backend::decode_restore_result(&result).expect("the child restore result decodes");
+        assert_eq!(adopted.as_str(), "sess-child-adopted");
+        assert_eq!(response.reply(), CommandReply::Accepted);
+        assert_eq!(
+            response.restored_history(),
+            restored.restored_history(),
+            "the nested response carries the in-process presentation data"
+        );
+        assert_eq!(response.restored_omitted_items(), 2);
+
+        let mut front = Frontend::with_config(adopted, defaults_config());
+        front.state.set_session_label("s2");
+        front
+            .state
+            .record_restored_history(response.restored_history());
+        assert!(transcript(&front).contains("saved conversation"));
+    }
+
+    #[test]
+    fn workspace_header_comes_from_the_reported_child_root() {
+        let mut front = Frontend::with_config(session(), defaults_config());
+        front.apply_workspace_root(Some("/canonical/workspace"));
+        assert_eq!(front.state.project_dir(), Some("/canonical/workspace"));
+        front.apply_workspace_root(None);
+        assert_eq!(
+            front.state.project_dir(),
+            None,
+            "a child reporting no root must not keep the TUI process directory"
+        );
+    }
+
+    #[test]
+    fn dropping_an_idle_stdio_slot_sends_session_close() {
+        let recorder = Arc::new(Mutex::new(Vec::new()));
+        let slot_session = SessionId::new("sess-close").expect("valid session");
+        let backend_session =
+            backend::StdioSession::for_close_test(slot_session.clone(), Arc::clone(&recorder));
+        let (_runtime, streams) = build_runtime().expect("demo wiring builds");
+        let front = Frontend::with_config(slot_session.clone(), defaults_config());
+        drop(SessionSlot {
+            label: "s1".to_owned(),
+            backend: BackendSession::Stdio(backend_session),
+            streams,
+            front,
+        });
+        assert_eq!(
+            recorder.lock().expect("close recorder lockable").as_slice(),
+            &[slot_session]
+        );
+    }
+
+    #[test]
+    fn dropping_a_slot_with_an_unfinished_run_leaves_close_to_eof() {
+        let recorder = Arc::new(Mutex::new(Vec::new()));
+        let slot_session = SessionId::new("sess-close-live").expect("valid session");
+        let backend_session =
+            backend::StdioSession::for_close_test(slot_session.clone(), Arc::clone(&recorder));
+        let (_runtime, streams) = build_runtime().expect("demo wiring builds");
+        let mut front = Frontend::with_config(slot_session, defaults_config());
+        front.merger.adopt(&run_id("run-unfinished"));
+        drop(SessionSlot {
+            label: "s1".to_owned(),
+            backend: BackendSession::Stdio(backend_session),
+            streams,
+            front,
+        });
+        assert!(
+            recorder.lock().expect("close recorder lockable").is_empty(),
+            "an active run is left to the child's EOF handling"
+        );
+    }
+
+    #[test]
+    fn older_stdio_child_without_workspace_keeps_restore_unavailable() {
+        let old = nxa_wire::ReadyInfo {
+            protocol: 1,
+            server: "nxa-headless/0.3.0".to_owned(),
+            capabilities: vec!["history".to_owned()],
+            limits: nxa_wire::Limits {
+                max_frame_bytes: 1_048_576,
+                max_pending_requests: 64,
+                max_sessions: 8,
+            },
+            workspace: None,
+        };
+        assert!(!backend::ready_supports_restore(&old));
+        let current = nxa_wire::ReadyInfo {
+            workspace: Some(nxa_wire::WorkspaceInfo { root: None }),
+            ..old
+        };
+        assert!(backend::ready_supports_restore(&current));
     }
 
     #[test]
