@@ -119,6 +119,21 @@ fn history_status_result_carries_legacy_presence() {
 }
 
 #[test]
+fn diagnostics_status_result_carries_write_failure() {
+    for write_failed in [false, true] {
+        let frame = nxa_wire::Frame::Reply {
+            id: "id-diagnostics-status".to_owned(),
+            reply: nxa_core::CommandReply::Accepted,
+            error: None,
+            result: Some(serde_json::json!({ "write_failed": write_failed })),
+        };
+        let encoded = encode(&frame);
+        assert_eq!(encoded["result"]["write_failed"], write_failed);
+        round_trip(&frame);
+    }
+}
+
+#[test]
 fn accepted_submit_reply_result_carries_run_and_model() {
     let frame = nxa_wire::Frame::Reply {
         id: "id-reply-submit-model".to_owned(),

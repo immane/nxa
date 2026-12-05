@@ -279,6 +279,7 @@ pub fn ops() -> Vec<(&'static str, Op)> {
         ("history-status", Op::HistoryStatus),
         ("history-import", Op::HistoryImport),
         ("history-delete", Op::HistoryDelete { target: session() }),
+        ("diagnostics-status", Op::DiagnosticsStatus),
         ("config-get", Op::ConfigGet),
         (
             "config-record-use",
@@ -637,6 +638,15 @@ pub fn fixture_values() -> Vec<(String, Value)> {
             reply: CommandReply::Accepted,
             error: None,
             result: Some(serde_json::json!({ "legacy_present": true })),
+        }),
+    ));
+    values.push((
+        "reply-accepted-diagnostics-status".to_owned(),
+        nxa_wire::encode(&Frame::Reply {
+            id: "id-diagnostics-status".to_owned(),
+            reply: CommandReply::Accepted,
+            error: None,
+            result: Some(serde_json::json!({ "write_failed": false })),
         }),
     ));
     values.push((

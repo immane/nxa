@@ -192,6 +192,7 @@ struct StdioLaunch {
     base_config: Option<PathBuf>,
     config_overlays: Vec<PathBuf>,
     history: Option<PathBuf>,
+    diagnostics: Option<PathBuf>,
     tools_root: Option<PathBuf>,
     strict_tools: bool,
     network: Option<bool>,
@@ -300,6 +301,11 @@ fn load_session_config() -> io::Result<LoadedSession> {
                 None
             } else {
                 nxa_session::default_data_dir()
+            },
+            diagnostics: if session.demo {
+                None
+            } else {
+                diagnostics::DiagnosticLog::default_file_path()
             },
             tools_root: session.tools_root.clone(),
             strict_tools: session.strict_tools,
@@ -473,6 +479,11 @@ fn stdio_child_args(launch: &StdioLaunch) -> Vec<OsString> {
     if let Some(history) = &launch.history {
         args.push(OsString::from("--history"));
         args.push(history.as_os_str().to_owned());
+    }
+    args.push(OsString::from("--local-reasoning"));
+    if let Some(diagnostics) = &launch.diagnostics {
+        args.push(OsString::from("--diagnostics-log"));
+        args.push(diagnostics.as_os_str().to_owned());
     }
     if launch.demo {
         args.push(OsString::from("--scripted-provider"));
@@ -2122,6 +2133,11 @@ impl Frontend {
             }
         };
         self.incomplete_run_seen |= self.snapshot_completeness != SnapshotCompleteness::Clean;
+        if backend.report_diagnostics_failure().await {
+            self.state.notice(
+                "local runtime diagnostic write failed; diagnostics may be missing (redirected stderr remains a fallback)",
+            );
+        }
         self.checked_run = Some(run);
         true
     }
@@ -3981,7 +3997,9 @@ async fn interactive(
     stdio: Option<StdioLaunch>,
 ) -> io::Result<InteractiveReport> {
     // Demo/PTY tests remain isolated from the user's local state directory.
-    if !session_config.demo {
+    // The stdio child opens the runtime log itself; opening it here too would
+    // create a second sink the child never writes to.
+    if !session_config.demo && stdio.is_none() {
         session_config.diagnostics = Some(diagnostics::DiagnosticLog::open_default()?);
     }
     let terminal_backend = CrosstermBackend::new(io::stdout());
@@ -11760,6 +11778,7 @@ mod stdio_backend_tests {
                 PathBuf::from("/config/two.json"),
             ],
             history: Some(PathBuf::from("/data/sessions")),
+            diagnostics: Some(PathBuf::from("/data/logs/tui-runtime.log")),
             tools_root: Some(PathBuf::from("/workspace")),
             strict_tools: true,
             network: Some(false),
@@ -11788,9 +11807,37 @@ mod stdio_backend_tests {
                 "disabled",
                 "--history",
                 "/data/sessions",
+                "--local-reasoning",
+                "--diagnostics-log",
+                "/data/logs/tui-runtime.log",
                 "--scripted-provider",
             ]
         );
+    }
+
+    #[test]
+    fn stdio_diagnostics_failure_is_reported_once() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("current-thread runtime");
+        let session = backend::StdioSession::for_diagnostics_test(vec![true, true]);
+        let backend = BackendSession::Stdio(session);
+        assert!(runtime.block_on(backend.report_diagnostics_failure()));
+        assert!(
+            !runtime.block_on(backend.report_diagnostics_failure()),
+            "the same child sink failure is reported once"
+        );
+    }
+
+    #[test]
+    fn in_process_backend_never_reports_child_diagnostics_failure() {
+        let (runtime, _streams) =
+            backend::build_demo_runtime(tui_runtime_limits()).expect("demo runtime");
+        let session = BackendSession::from_runtime(runtime);
+        let async_runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("current-thread runtime");
+        assert!(!async_runtime.block_on(session.report_diagnostics_failure()));
     }
 
     #[test]

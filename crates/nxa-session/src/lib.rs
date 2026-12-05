@@ -26,6 +26,8 @@ use nxa_core::{
 };
 use serde_json::{Value, json};
 
+pub mod diagnostics;
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod windows_snapshots;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

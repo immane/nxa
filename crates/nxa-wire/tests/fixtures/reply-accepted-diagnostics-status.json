@@ -1,0 +1,9 @@
+{
+  "id": "id-diagnostics-status",
+  "kind": "reply",
+  "reply": "accepted",
+  "result": {
+    "write_failed": false
+  },
+  "v": 1
+}
