@@ -305,7 +305,8 @@ Migration:
 The [Command/Event contract](../contracts/03-command-events.md) is semantic
 and currently in-process. **One contract does not require one encoding.** Keep
 the existing HTTP/SSE mapping and one-shot report intact. Before shipping
-Interactive Mode, specify and fixture-test a versioned stdio mapping:
+Interactive Mode, specify and fixture-test a versioned stdio mapping (drafted in the
+[stdio protocol contract](../contracts/06-stdio-protocol.md)):
 
 - Define startup negotiation/readiness, framing, message size/queue limits,
   supported capabilities and explicit incompatibility errors. Distinguish

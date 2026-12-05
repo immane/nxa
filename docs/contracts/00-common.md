@@ -76,3 +76,4 @@ Test identity scoping, input bounds, complete versus partial records, error sani
 - [Commands and events](03-command-events.md)
 - [Session store](04-session-store.md)
 - [Configuration](05-configuration.md)
+- [Interactive stdio protocol](06-stdio-protocol.md)

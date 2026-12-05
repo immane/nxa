@@ -121,6 +121,7 @@ behavior.
 | [03 - Commands and events](contracts/03-command-events.md) | Frontend/runtime interaction, ordering, and backpressure | Draft contract |
 | [04 - Session store](contracts/04-session-store.md) | Persistence, durability, interrupted operations, and recovery | Draft contract |
 | [05 - Configuration](contracts/05-configuration.md) | Configuration snapshots, credentials, permissions, and bounded defaults | Draft contract |
+| [06 - Interactive stdio protocol](contracts/06-stdio-protocol.md) | Private TUI ↔ `nxa-headless --stdio` pipe mapping of commands and events | Draft contract, not implemented |
 
 ## Research
 
