@@ -34,8 +34,11 @@ nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE
 `--history DIR` opens that directory store with its writer lock; without it
 the child keeps no history. `--scripted-provider` is test-only: it allows
 `session.create` without a model to use the scripted offline provider. Without
-the flag, such a request is rejected; a live selection never falls back to a
-scripted run. Usage errors exit `2` before any frame is written.
+the flag, `session.create` without a model still succeeds, but the session has
+no provider and `submit` is rejected with a static error whose message is
+`no model configured: add a model`; no run starts. A live selection never
+falls back to a scripted run. Usage errors exit `2` before any frame is
+written.
 
 ## Framing
 
@@ -103,8 +106,10 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `history.delete` | `target` | none |
 
 `submit.request` is the `RequestId` that `RunStarted` echoes. A session binds
-its model at `session.create` in revision 1. Changing the model for the next
-run is a revision-2 capability (`select-model`), added in Stage 3.
+its model at `session.create` in revision 1. A session created without a model
+rejects `submit` with `reply:"rejected"` and the static error message
+`no model configured: add a model`; it starts no run. Changing the model for
+the next run is a revision-2 capability (`select-model`), added in Stage 3.
 
 ## Events
 
@@ -123,11 +128,13 @@ run is a revision-2 capability (`select-model`), added in Stage 3.
 
 - The child reads stdin on its own task. Command handling never waits behind
   event output.
-- One writer serializes frames. Replies, `approval-required`, `tool-finished`
-  and `run-finished` go ahead of queued data events. Data events reach the
-  writer through the runtime's existing bounded channels, so a slow client
-  applies the runtime's backpressure and saturation reporting. No second
-  unbounded buffer exists.
+- Within a session, run events are written in runtime sequence order and a
+  terminal event is written last. Each session's forwarder merges its control
+  and data receivers through one ordered, bounded path; no event of a run is
+  written after a higher-sequence event of the same run. Replies may be
+  written ahead of queued events. Data events reach the writer through the
+  runtime's existing bounded channels, so a slow client applies the runtime's
+  backpressure and saturation reporting. No second unbounded buffer exists.
 - If one stdout write stays blocked for `STALL_TIMEOUT` = 30 seconds, the
   child treats the client as gone (see below).
 - The client drains stdout and stderr on separate tasks, independent of input
@@ -166,7 +173,9 @@ Handshake success, unsupported version, startup failure and handshake
 timeout; frame too large, invalid UTF-8/JSON and truncated final frame in
 each direction; duplicate and stale request ids; too many pending requests;
 create → submit → stream → approve, deny, cancel → snapshot → shutdown with
-the scripted provider; EOF during a tool; child crash mid-run; stalled client
+the scripted provider; a session created without a model accepts
+`session.create` but rejects `submit` without starting a run; EOF during a
+tool; child crash mid-run; stalled client
 (blocked stdout) under an output flood with cancel staying responsive;
 round-trip fixtures for every command, reply and event payload; and an
 HTTP-vs-stdio comparison of replies, effects and terminal outcome.

@@ -31,13 +31,15 @@ use nxa_config::{
 };
 use nxa_core::provider::ModelContextItem;
 use nxa_core::{
-    CancelCommand, Command, CommandReply, ErrorCategory, EventPayload, FinishReason, Limits,
+    AgentError, CancelCommand, Command, CommandReply, ErrorCategory, FinishReason, Limits,
     ListSessionsCommand, ModelInstructions, ProviderCapabilities, ProviderContext, ProviderEvent,
-    ProviderPort, RequestId, RestoreSessionCommand, RetryGuidance, RunId, SessionId, SubmitCommand,
-    ToolRegistration, TurnFinished, Usage, UsageFinality,
+    ProviderPort, RequestId, RestoreSessionCommand, RetryGuidance, RunEvent, RunId, SessionId,
+    SubmitCommand, ToolRegistration, TurnFinished, Usage, UsageFinality,
 };
 use nxa_fakes::{FakeProvider, candidate, tool_turn};
-use nxa_runtime::transport::EventStreams;
+use nxa_runtime::transport::{
+    EventStreams, ORDERED_EVENT_BUFFER_CAPACITY, OrderedEventConsumer, is_control_payload,
+};
 use nxa_runtime::{Policy, Runtime, RuntimeConfig, SessionStoreHandle};
 use nxa_wire::{
     Frame, FrameError, Op, ProtocolRange, WIRE_REVISION, WireError, encode, read_frame, write_frame,
@@ -62,6 +64,9 @@ pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const INBOUND_CAPACITY: usize = 16;
 const CONTROL_CAPACITY: usize = 64;
 const DATA_CAPACITY: usize = 64;
+/// Static diagnostic for a session created without a model. It matches the
+/// in-process TUI's non-demo message so both transports fail the same way.
+const NO_MODEL_MESSAGE: &str = "no model configured: add a model";
 
 /// Parsed `--stdio` options.
 #[derive(Debug, Default)]
@@ -149,7 +154,7 @@ pub fn run(args: &[String]) -> i32 {
 
     let (control_tx, control_rx) = mpsc::channel::<WriterMsg>(CONTROL_CAPACITY);
     let (data_tx, data_rx) = mpsc::channel::<WriterMsg>(DATA_CAPACITY);
-    shared.capture_forwarder_channels(control_tx.clone(), data_tx.clone());
+    shared.capture_forwarder_channels(data_tx.clone());
     let (status_tx, status_rx) = mpsc::unbounded_channel::<WriterStatus>();
     let writing = Arc::new(Mutex::new(None::<Instant>));
     let writer = spawn_writer(control_rx, data_rx, status_tx.clone(), Arc::clone(&writing));
@@ -409,13 +414,13 @@ struct Shared {
     next_session: AtomicU64,
     next_request: AtomicU64,
     active: Arc<ActiveState>,
-    forwarder_control: OnceLock<mpsc::Sender<WriterMsg>>,
     forwarder_data: OnceLock<mpsc::Sender<WriterMsg>>,
 }
 
 struct SessionEntry {
     runtime: Runtime,
     last_run: Mutex<Option<RunId>>,
+    model: Option<String>,
 }
 
 impl Shared {
@@ -439,7 +444,6 @@ impl Shared {
             next_session: AtomicU64::new(1),
             next_request: AtomicU64::new(1),
             active: Arc::new(ActiveState::new()),
-            forwarder_control: OnceLock::new(),
             forwarder_data: OnceLock::new(),
         }
     }
@@ -944,6 +948,7 @@ async fn create_session(
     let entry = Arc::new(SessionEntry {
         runtime,
         last_run: Mutex::new(None),
+        model: model.clone(),
     });
     {
         // Keep the reservation lock order (`pending_creates` then `sessions`)
@@ -957,7 +962,6 @@ async fn create_session(
         session.clone(),
         streams,
         Arc::clone(&shared.active),
-        shared.control_clone_for_forwarder(),
         shared.data_clone_for_forwarder(),
     );
     reply(
@@ -972,16 +976,9 @@ async fn create_session(
     )
 }
 
-// The forwarder channels are captured when the writer starts; these helpers
+// The forwarder channel is captured when the writer starts; these helpers
 // keep `create_session` free of transport plumbing details.
 impl Shared {
-    fn control_clone_for_forwarder(&self) -> mpsc::Sender<WriterMsg> {
-        self.forwarder_control
-            .get()
-            .expect("forwarder control channel is installed")
-            .clone()
-    }
-
     fn data_clone_for_forwarder(&self) -> mpsc::Sender<WriterMsg> {
         self.forwarder_data
             .get()
@@ -1086,11 +1083,7 @@ impl CreatePlan {
                 Arc::new(adapter)
             }
             None if self.scripted_provider => Arc::new(PerRunProvider::new()),
-            None => {
-                return Err(CreateFailure::invalid(
-                    "session.create requires a model unless --scripted-provider is set",
-                ));
-            }
+            None => Arc::new(NoModelProvider::new()),
         };
         let mode = match self.tools_root.as_deref() {
             Some(root) if self.strict_tools => ToolsMode::RealFiles {
@@ -1099,7 +1092,7 @@ impl CreatePlan {
             Some(root) => ToolsMode::Development {
                 root: root.to_owned(),
             },
-            None if self.scripted_provider => ToolsMode::Fakes,
+            None if self.scripted_provider || self.model.is_none() => ToolsMode::Fakes,
             None => {
                 return Err(CreateFailure::invalid(
                     "session tools require --tools-root unless --scripted-provider is set",
@@ -1145,24 +1138,108 @@ fn create_failure(id: &str, error: CreateFailure) -> Value {
     )
 }
 
+async fn forward_event(
+    data: &mpsc::Sender<WriterMsg>,
+    active: &ActiveState,
+    session: &SessionId,
+    event: RunEvent,
+) -> bool {
+    let terminal = event.is_terminal();
+    let run = event.run().clone();
+    let frame = encode(&Frame::Event(event));
+    if data.send(WriterMsg::Frame(frame)).await.is_err() {
+        return false;
+    }
+    if terminal {
+        active.finish(session, &run);
+    }
+    true
+}
+
 fn spawn_forwarder(
     session: SessionId,
     mut streams: EventStreams,
     active: Arc<ActiveState>,
-    control: mpsc::Sender<WriterMsg>,
     data: mpsc::Sender<WriterMsg>,
 ) {
     tokio::spawn(async move {
         let mut control_open = true;
         let mut data_open = true;
+        let mut consumer = OrderedEventConsumer::new(ORDERED_EVENT_BUFFER_CAPACITY);
+        // At most one refused event is retained; the runtime's bounded
+        // channels provide the remaining backpressure.
+        let mut retry: Option<(bool, RunEvent)> = None;
         loop {
+            while let Some(event) = consumer.peek_ready() {
+                let event = event.clone();
+                consumer.pop_ready();
+                if !forward_event(&data, &active, &session, event).await {
+                    return;
+                }
+            }
+            if let Some((from_control, event)) = retry.take() {
+                match consumer.enqueue(event) {
+                    Ok(()) => continue,
+                    Err(event) => retry = Some((from_control, *event)),
+                }
+            }
             if !control_open && !data_open {
+                // The runtime is gone. Flush sorted retained events once so a
+                // closing producer cannot strand a terminal behind a gap.
+                for event in consumer.flush() {
+                    if !forward_event(&data, &active, &session, event).await {
+                        return;
+                    }
+                }
+                if let Some((_, event)) = retry.take()
+                    && consumer.enqueue(event).is_ok()
+                {
+                    for event in consumer.flush() {
+                        if !forward_event(&data, &active, &session, event).await {
+                            return;
+                        }
+                    }
+                }
                 return;
             }
+            // Both runtime channels are FIFO. Only when read-ahead is full
+            // can the missing predecessor be known to be on the other side.
+            let pressured =
+                retry.is_some() || consumer.pending_len() >= ORDERED_EVENT_BUFFER_CAPACITY;
+            let missing_control = if pressured {
+                let lowest_is_control = match (&retry, consumer.first_pending()) {
+                    (Some((from_control, retry_event)), Some(pending)) => {
+                        if retry_event.seq() < pending.seq() {
+                            *from_control
+                        } else {
+                            is_control_payload(pending.payload())
+                        }
+                    }
+                    (Some((from_control, _)), None) => *from_control,
+                    (None, Some(pending)) => is_control_payload(pending.payload()),
+                    (None, None) => false,
+                };
+                Some(!lowest_is_control)
+            } else {
+                None
+            };
             let next = tokio::select! {
                 biased;
-                event = streams.control.recv(), if control_open => (true, event),
-                event = streams.data.recv(), if data_open => (false, event),
+                event = streams.control.recv(), if control_open && missing_control != Some(false) => (true, event),
+                event = streams.data.recv(), if data_open && missing_control != Some(true) => (false, event),
+                else => {
+                    // The only permitted side is closed. Release retained
+                    // events and re-evaluate without the reservation.
+                    if let Some((_, event)) = retry.take() {
+                        let _ = consumer.enqueue(event);
+                    }
+                    for event in consumer.flush() {
+                        if !forward_event(&data, &active, &session, event).await {
+                            return;
+                        }
+                    }
+                    continue;
+                }
             };
             let (from_control, event) = match next {
                 (true, None) => {
@@ -1175,18 +1252,18 @@ fn spawn_forwarder(
                 }
                 (from_control, Some(event)) => (from_control, event),
             };
-            let terminal = matches!(event.payload(), EventPayload::RunFinished(_));
-            let frame = encode(&Frame::Event(event.clone()));
-            let sent = if from_control {
-                control.send(WriterMsg::Frame(frame)).await
-            } else {
-                data.send(WriterMsg::Frame(frame)).await
-            };
-            if sent.is_err() {
-                return;
+            if consumer.active_run() != Some(event.run()) {
+                // A run cannot overlap its predecessor, so flush any retained
+                // predecessor events before adopting the next run.
+                for event in consumer.flush() {
+                    if !forward_event(&data, &active, &session, event).await {
+                        return;
+                    }
+                }
+                consumer.adopt(event.run());
             }
-            if from_control && terminal {
-                active.finish(&session, event.run());
+            if let Err(event) = consumer.enqueue(event) {
+                retry = Some((from_control, *event));
             }
         }
     });
@@ -1237,6 +1314,19 @@ async fn submit(
     else {
         return stale_reply(id, "session is unknown");
     };
+    if entry.model.is_none() && !shared.scripted_provider {
+        return reply(
+            id,
+            CommandReply::Rejected,
+            Some(static_error(
+                ErrorCategory::InvalidInput,
+                "no-model",
+                NO_MODEL_MESSAGE,
+                RetryGuidance::DoNotRetry,
+            )),
+            None,
+        );
+    }
     let skill_body = match skill.as_deref() {
         None => None,
         Some(skill) => match load_skill(shared, skill) {
@@ -1501,12 +1591,7 @@ async fn send_control(context: &Context, value: Value) {
 }
 
 impl Shared {
-    fn capture_forwarder_channels(
-        &self,
-        control: mpsc::Sender<WriterMsg>,
-        data: mpsc::Sender<WriterMsg>,
-    ) {
-        let _ = self.forwarder_control.set(control);
+    fn capture_forwarder_channels(&self, data: mpsc::Sender<WriterMsg>) {
         let _ = self.forwarder_data.set(data);
     }
 
@@ -1574,6 +1659,54 @@ async fn shutdown(context: &Context, budget: Duration, wait_for_delivery: bool) 
     0
 }
 
+/// Provider for a session created without a model. It never runs: `submit`
+/// rejects before admission, and this adapter only satisfies runtime
+/// construction so the session can still accept non-run commands.
+struct NoModelProvider {
+    capabilities: ProviderCapabilities,
+}
+
+impl NoModelProvider {
+    fn new() -> Self {
+        Self {
+            capabilities: ProviderCapabilities {
+                text: true,
+                streaming: true,
+                tool_calls: true,
+                structured_output: false,
+                usage_reporting: true,
+                max_context_items: None,
+                max_output_bytes: None,
+            },
+        }
+    }
+}
+
+impl ProviderPort for NoModelProvider {
+    fn capabilities(&self) -> ProviderCapabilities {
+        self.capabilities.clone()
+    }
+
+    fn adapter_identity(&self) -> &str {
+        "no-model"
+    }
+
+    fn stream(
+        &self,
+        _request: &nxa_core::ModelRequest,
+        _context: &ProviderContext,
+    ) -> Vec<ProviderEvent> {
+        vec![ProviderEvent::Failed(
+            AgentError::new(
+                ErrorCategory::InvalidInput,
+                NO_MODEL_MESSAGE,
+                RetryGuidance::DoNotRetry,
+            )
+            .expect("static no-model message builds"),
+        )]
+    }
+}
+
 struct PerRunProvider {
     capabilities: ProviderCapabilities,
     adapter_label: String,
@@ -1588,14 +1721,17 @@ struct PerRunState {
 
 impl PerRunProvider {
     fn new() -> Self {
-        let probe = FakeProvider::new(default_script());
+        // Match the Server's scripted provider for ordinary input. The
+        // approval keyword and `flood` scripts below remain transport-local
+        // fixtures behind their keywords.
+        let probe = FakeProvider::demo_two_turn();
         Self {
             capabilities: probe.capabilities(),
             adapter_label: probe.adapter_identity().to_owned(),
             scope_label: probe.continuation_scope("stdio-test"),
             current: Mutex::new(PerRunState {
                 run: None,
-                provider: FakeProvider::new(default_script()),
+                provider: FakeProvider::demo_two_turn(),
             }),
         }
     }
@@ -1622,13 +1758,13 @@ impl ProviderPort for PerRunProvider {
         let mut current = self.current.lock().expect("scripted provider lockable");
         if current.run.as_ref() != Some(request.run()) {
             current.run = Some(request.run().clone());
-            current.provider = FakeProvider::new(script_for(request));
+            current.provider = provider_for(request);
         }
         current.provider.stream(request, context)
     }
 }
 
-fn script_for(request: &nxa_core::ModelRequest) -> Vec<Vec<ProviderEvent>> {
+fn provider_for(request: &nxa_core::ModelRequest) -> FakeProvider {
     let input = request
         .conversation()
         .iter()
@@ -1639,28 +1775,16 @@ fn script_for(request: &nxa_core::ModelRequest) -> Vec<Vec<ProviderEvent>> {
         .collect::<Vec<_>>()
         .join("\n");
     if input.contains("flood") {
-        return flood_script();
+        return FakeProvider::new(flood_script());
     }
     let needs_approval = ["approval", "deny", "approve", "cancel", "eof", "tool"]
         .iter()
         .any(|word| input.contains(word));
     if needs_approval {
-        approval_script()
+        FakeProvider::new(approval_script())
     } else {
-        default_script()
+        FakeProvider::demo_two_turn()
     }
-}
-
-fn default_script() -> Vec<Vec<ProviderEvent>> {
-    vec![
-        tool_turn(vec![candidate(
-            "item-1",
-            "prov-ref-1",
-            "host_read",
-            r#"{"path":"src"}"#,
-        )]),
-        stop_only(),
-    ]
 }
 
 fn approval_script() -> Vec<Vec<ProviderEvent>> {

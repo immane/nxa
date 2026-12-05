@@ -28,6 +28,25 @@ Options: `binary [-- args...]`, `-n/--runs` (launches per mode),
 cannot detect it). These original flags keep their names and meanings.
 `--json PATH` is additive and writes the machine-readable record.
 
+## Interactive stdio backend readiness
+
+`stdio_ready.py` spawns `nxa-headless --stdio`, writes one revision-1 `hello`
+frame, and reports wall time to the decoded `ready` frame over repeated warm
+launches. It uses only the Python standard library and creates no service or
+network connection:
+
+```sh
+python3 tools/perf/stdio_ready.py target/release/nxa-headless -n 20 \
+  --warmup 1 --home /tmp/nxa-perf-home --json child-ready.json
+```
+
+`--home` sets `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`
+below one directory and removes `NXA_CONFIG`. Extra child arguments follow
+`--`. The JSON record has methodology, all samples, and nearest-rank
+p50/p95/max over successful samples; any failed sample makes the command exit
+nonzero. This measures backend readiness, not a TUI frame or an accepted
+command.
+
 ## Loopback streaming TUI resources
 
 `measure_tui_stream_resources.py` runs a local Chat Completions-compatible SSE

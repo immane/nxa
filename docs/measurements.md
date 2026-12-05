@@ -150,3 +150,108 @@ and a `/usr/bin/true` compatibility symlink; otherwise it failed closed. The
 LAN test used a separate header-rewriting proxy because the server accepts only
 loopback Host/Origin. LAN HTTP was unencrypted and did not provide a secure
 context for PWA installation.
+
+## Task 17 Stage 2: stdio backend (macOS arm64)
+
+Measured on 2026-12-06 on one local Apple Silicon host. The affected revision was
+`a005c1fd652e168b3a7c13682aa676ca14b48adf`, built with rustc 1.99.0
+(`b940084d7 2026-09-28`). Hardware: `sysctl -n machdep.cpu.brand_string` =
+`Apple M4`; `hw.memsize` = 17,179,869,184 bytes (16 GiB). The build was the
+ordinary `release` profile without the `container` or `demo` features:
+
+```sh
+cargo build --release -p nxa-tui -p nxa-headless --locked --offline
+```
+
+The release TUI was built with demo support disabled. With the requested empty
+temporary `HOME`/XDG roots, the in-process TUI reached its first frame, but
+`--backend stdio` exited before the first frame because the child rejected
+`session.create` without a model; the PTY capture contained 916 bytes and ended
+with `stdio backend rejected session creation`. The same change that added these
+measurements fixes this: the child now accepts a session without a model and
+rejects only `submit`, matching the in-process TUI. To obtain comparable startup
+numbers for both modes, the readiness, RSS and CPU runs used one minimal
+temporary user configuration instead of an empty one. It selects one
+Chat Completions provider/model with a dummy environment credential and a
+loopback endpoint; no run was submitted and no provider request was made:
+
+```json
+{"revision":2,"providers":[{"id":"perf","display_name":"Perf","adapter":"direct","protocol":"chat_completions","endpoint":"http://127.0.0.1:9/v1","credential":{"env":"NXA_PERF_KEY"},"default_model":"perf-model"}],"models":[{"id":"perf-model","provider":"perf","name":"perf-model"}],"favourites":[],"recent":[]}
+```
+
+The file was placed at `$XDG_CONFIG_HOME/nxa/config.json`, with
+`NXA_PERF_KEY=offline-test-key`; `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and
+`XDG_STATE_HOME` pointed into one temporary directory per batch.
+
+### PTY first echoed composer input
+
+`tools/perf/readiness.py` sampled PTY `ECHO` off, wrote one random
+16-character token into the focused composer, and observed the complete token
+on one reconstructed screen row. One discarded launch warmed each mode before
+the 20 measured warm launches. Command shape:
+
+```sh
+HOME="$TMP" XDG_CONFIG_HOME="$TMP/config" XDG_DATA_HOME="$TMP/data" \
+XDG_STATE_HOME="$TMP/state" NXA_PERF_KEY=offline-test-key \
+python3 tools/perf/readiness.py ./target/release/nxa-tui --mode ready --runs 20 \
+  --require 'composer (fixed)' --probe-composer --json "$TMP/in-process.json" \
+  -- --backend in-process
+
+HOME="$TMP" XDG_CONFIG_HOME="$TMP/config" XDG_DATA_HOME="$TMP/data" \
+XDG_STATE_HOME="$TMP/state" NXA_PERF_KEY=offline-test-key \
+python3 tools/perf/readiness.py ./target/release/nxa-tui --mode ready --runs 20 \
+  --require 'composer (fixed)' --probe-composer --json "$TMP/stdio.json" \
+  -- --backend stdio
+```
+
+The table reports `input_probe.spawn_to_response_ms` (spawn to observed
+composer response) and the harness's `ready.ms` (spawn to required frame
+output) separately.
+
+### Backend readiness
+
+`tools/perf/stdio_ready.py` spawned the child, wrote one revision-1 `hello`
+frame, and timed until the decoded `ready` frame. One warm-up launch was
+discarded; the next 20 were measured. Each child used a fresh temporary
+`HOME`/XDG set via `--home`.
+
+```sh
+python3 tools/perf/stdio_ready.py ./target/release/nxa-headless -n 20 \
+  --warmup 1 --home "$TMP/ready-home" --build-profile release \
+  --json "$TMP/child-ready.json"
+```
+
+`nxa-server` was not involved in this measurement.
+
+### Memory and idle CPU
+
+A small PTY launcher started the release TUI in each mode, waited for the
+`composer (fixed)` frame, then waited 5 s. Three runs per mode were sampled.
+RSS and cumulative CPU time came from
+`ps -axo pid=,ppid=,rss=,cputime=,comm=`; the TUI's live descendants were
+summed. RSS was read after the 5 s idle window. Idle CPU is the change in
+cumulative `cputime` over the following 10 s divided by 10 s (so 0.01 s of CPU
+time is 0.1%). The table reports the median of the three samples.
+
+The first five rows below used the minimal temporary user configuration quoted
+above, because an empty configuration could not create a stdio session at that
+revision. The final row was measured separately after the child learned to
+accept a model-less session: it used a genuinely empty temporary `HOME`/XDG set
+with no `nxa/config.json` and no `NXA_PERF_KEY`. One discarded launch warmed
+the binary; the next 20 stdio launches were measured, all 20 reported
+`observed-composer-response`, and all 20 had outcome `ok`.
+
+| Measurement (configuration) | In-process | `--backend stdio` |
+| --- | ---: | ---: |
+| PTY first echoed composer input, minimal config p50 / p95 / max | 46.34 / 53.92 / 64.26 ms | 46.99 / 75.92 / 270.90 ms |
+| PTY frame-ready, minimal config p50 / p95 / max | 17.32 / 28.05 / 43.28 ms | 22.35 / 51.16 / 247.04 ms |
+| Child spawn-to-`ready`, minimal config p50 / p95 / max | — | 2.14 / 2.35 / 2.52 ms |
+| RSS after 5 s idle, minimal config (median of 3) | 4,432 KiB (TUI only) | 7,312 KiB sum: TUI 4,240–4,320 KiB + child 2,688–3,088 KiB |
+| Idle CPU over 10 s, minimal config (median of 3) | 0.1% (0.01 s CPU) | 0.1% (0.01 s CPU) |
+| PTY first echoed composer input, empty HOME/XDG p50 / p95 / max | — | 35.16 / 45.83 / 50.57 ms |
+
+
+Summing RSS double-counts shared pages, including common library and binary
+pages, so the stdio sum overstates the additional private memory. The
+in-process row is one TUI process; the stdio row is the TUI plus its
+`nxa-headless --stdio` child.

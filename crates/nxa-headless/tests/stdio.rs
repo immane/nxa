@@ -321,6 +321,28 @@ fn create_session(child: &mut StdioChild, id: &str) -> String {
     session_of(&reply)
 }
 
+fn approve_notice(child: &mut StdioChild, id: &str, notice: &Map<String, Value>) -> String {
+    let approval = notice["payload"]["approval"]
+        .as_str()
+        .expect("approval")
+        .to_owned();
+    let call = notice["payload"]["call"].as_str().expect("call").to_owned();
+    child.send_value(&request(
+        id,
+        "approve",
+        json!({
+            "request": format!("req-{id}"),
+            "run": notice["run"],
+            "call": call,
+            "approval": approval,
+        }),
+    ));
+    child.wait_for_reply(id, WAIT)["reply"]
+        .as_str()
+        .expect("reply")
+        .to_owned()
+}
+
 fn submit(child: &mut StdioChild, id: &str, session: &str, input: &str) -> String {
     child.send_value(&request(
         id,
@@ -432,10 +454,17 @@ fn create_submit_events_and_snapshot_round_trip() {
     let run = submit(&mut child, "submit-1", &session, "hello");
 
     let mut events = Vec::new();
+    let mut approvals = 0;
     loop {
         let frame = child.next_frame(WAIT);
         if frame.get("kind").and_then(Value::as_str) == Some("event") {
             let event = frame.clone();
+            if event["payload"]["type"] == "approval-required" {
+                approvals += 1;
+                let reply =
+                    approve_notice(&mut child, &format!("approve-default-{approvals}"), &event);
+                assert_eq!(reply, "accepted", "{event:?}");
+            }
             let finished = event["payload"]["type"] == "run-finished";
             events.push(event);
             if finished {
@@ -444,6 +473,8 @@ fn create_submit_events_and_snapshot_round_trip() {
         }
     }
     let mut last = None;
+    // The child merges a session's control and data events through one
+    // ordered path, so raw arrival order is the runtime sequence order.
     for event in &events {
         assert_eq!(event["session"], session);
         assert_eq!(event["run"], run);
@@ -479,6 +510,111 @@ fn create_submit_events_and_snapshot_round_trip() {
     assert_eq!(reply["result"]["outcome"], "completed");
     assert_eq!(reply["result"]["session"], session);
     assert_eq!(reply["result"]["run"], run);
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn session_without_model_accepts_create_and_rejects_submit_without_a_run() {
+    let mut child = StdioChild::spawn("no-model", &[], &[]);
+    child.handshake();
+    let session = create_session(&mut child, "create-no-model");
+    child.send_value(&request(
+        "submit-no-model",
+        "submit",
+        json!({
+            "session": session,
+            "request": "req-no-model",
+            "input": "hello",
+            "profile": "stdio-test",
+        }),
+    ));
+    let reply = child.wait_for_reply("submit-no-model", WAIT);
+    assert_eq!(reply["reply"], "rejected", "{reply:?}");
+    assert_eq!(reply["error"]["category"], "invalid-input", "{reply:?}");
+    assert_eq!(
+        reply["error"]["message"], "no model configured: add a model",
+        "{reply:?}"
+    );
+    assert!(reply.get("result").is_none(), "{reply:?}");
+    if let Some(frame) = child.next_frame_or_eof(Duration::from_millis(300)) {
+        panic!("submit without a model produced a frame: {frame:?}");
+    }
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn scripted_provider_still_accepts_a_session_without_model() {
+    let mut child = StdioChild::spawn("scripted-no-model", &["--scripted-provider"], &[]);
+    child.handshake();
+    let session = create_session(&mut child, "create-scripted-no-model");
+    let run = submit(&mut child, "submit-scripted-no-model", &session, "hello");
+    let mut approvals = 0;
+    loop {
+        let event = child.wait_for_frame(WAIT, |frame| {
+            frame.get("kind").and_then(Value::as_str) == Some("event")
+                && frame.get("run").and_then(Value::as_str) == Some(run.as_str())
+        });
+        if event["payload"]["type"] == "approval-required" {
+            approvals += 1;
+            let reply =
+                approve_notice(&mut child, &format!("approve-scripted-{approvals}"), &event);
+            assert_eq!(reply, "accepted", "{event:?}");
+        }
+        if event["payload"]["type"] == "run-finished" {
+            assert_eq!(event["payload"]["outcome"], "completed", "{event:?}");
+            break;
+        }
+    }
+    assert!(approvals > 0, "the scripted run exercised its tool turn");
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn flood_events_arrive_in_sequence_order_with_terminal_last() {
+    let mut child = StdioChild::spawn("flood-order", &["--scripted-provider"], &[]);
+    child.handshake();
+    let session = create_session(&mut child, "create-flood-order");
+    let run = submit(&mut child, "submit-flood-order", &session, "flood");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut last = None;
+    loop {
+        let frame = child
+            .next_frame_or_eof(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|| panic!("stdout ended before the terminal\n{}", child.stderr()));
+        if frame.get("kind").and_then(Value::as_str) != Some("event") {
+            continue;
+        }
+        if frame.get("run").and_then(Value::as_str) != Some(run.as_str()) {
+            continue;
+        }
+        let seq = frame["seq"].as_u64().expect("event sequence");
+        if let Some(previous) = last {
+            assert!(
+                seq > previous,
+                "flood event order is not increasing: seq {seq} after {previous}"
+            );
+        }
+        last = Some(seq);
+        if frame["payload"]["type"] == "run-finished" {
+            assert_eq!(frame["payload"]["outcome"], "completed", "{frame:?}");
+            break;
+        }
+    }
+    let terminal = last.expect("at least one event");
+    assert!(
+        terminal > 0,
+        "the flood run has data events before the terminal"
+    );
+    while let Some(frame) = child.next_frame_or_eof(Duration::from_millis(300)) {
+        if frame.get("kind").and_then(Value::as_str) == Some("event")
+            && frame.get("run").and_then(Value::as_str) == Some(run.as_str())
+        {
+            panic!("event after terminal: {frame:?}");
+        }
+    }
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }
@@ -728,7 +864,20 @@ fn history_list_restore_and_second_process_lock() {
     );
     let session = create_session(&mut child, "create-history");
     let _run = submit(&mut child, "submit-history", &session, "history-run");
-    let _finished = child.wait_for_event("run-finished", WAIT);
+    let mut approvals = 0;
+    loop {
+        let event = child.wait_for_frame(WAIT, |frame| {
+            frame.get("kind").and_then(Value::as_str) == Some("event")
+        });
+        if event["payload"]["type"] == "approval-required" {
+            approvals += 1;
+            let reply = approve_notice(&mut child, &format!("approve-history-{approvals}"), &event);
+            assert_eq!(reply, "accepted", "{event:?}");
+        }
+        if event["payload"]["type"] == "run-finished" {
+            break;
+        }
+    }
 
     child.send_value(&request(
         "list-1",

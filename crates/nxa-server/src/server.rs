@@ -2965,8 +2965,11 @@ impl Server {
                 (mode, true, Some(root))
             }
             ToolsMode::Fakes => ("fakes", false, None),
-            #[cfg(feature = "container")]
-            ToolsMode::Container { .. } => ("container", false, None),
+            // Only `Container` remains. It exists whenever nxa-bootstrap is
+            // built with `container`, which another package in the same build
+            // (for example nxa-tui) can enable without nxa-server's feature.
+            #[allow(unreachable_patterns)]
+            _ => ("container", false, None),
         };
         let mut document = serde_json::json!({
             "enabled": enabled,

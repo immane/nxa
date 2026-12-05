@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use nxa_core::{
-    CancelCommand, CommandReply, DenyCommand, EventPayload, GetSnapshotCommand, RequestId,
-    SessionId, SubmitCommand,
+    ApproveCommand, CancelCommand, CommandReply, DenyCommand, EventPayload, GetSnapshotCommand,
+    RequestId, SessionId, SubmitCommand,
 };
 use nxa_wire::{ClientError, Op, SpawnOptions, StdioClient, decode_snapshot};
 use tokio::sync::mpsc;
@@ -170,6 +170,37 @@ fn approval(receiver: &mut mpsc::Receiver<nxa_core::RunEvent>) -> nxa_core::Appr
     }
 }
 
+fn collect_until_terminal_approved(
+    client: &StdioClient,
+    receiver: &mut mpsc::Receiver<nxa_core::RunEvent>,
+    run: &nxa_core::RunId,
+) -> Vec<nxa_core::RunEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = next_event(receiver);
+        if let EventPayload::ApprovalRequired(notice) = event.payload() {
+            let runtime = runtime();
+            let reply = runtime
+                .block_on(client.request(
+                    Op::Approve(ApproveCommand {
+                        request: RequestId::new(format!("req-approve-{}", event.seq())).unwrap(),
+                        approval: notice.approval.clone(),
+                        run: run.clone(),
+                        call: notice.call.clone(),
+                    }),
+                    WAIT,
+                ))
+                .expect("approve replies");
+            assert_eq!(reply.reply, CommandReply::Accepted, "{reply:?}");
+        }
+        let terminal = matches!(event.payload(), EventPayload::RunFinished(_));
+        events.push(event);
+        if terminal {
+            return events;
+        }
+    }
+}
+
 #[test]
 fn spawn_reports_ready_and_shutdown_reaps_within_the_bound() {
     let home = TempDir::new("ready");
@@ -190,7 +221,11 @@ fn create_submit_streams_in_sequence_and_finishes() {
     let mut receiver = client.register_session(session.clone());
     let run = submit(&client, &session, "one", "hello");
 
-    let events = collect_until_terminal(&mut receiver);
+    let mut events = collect_until_terminal_approved(&client, &mut receiver, &run);
+    // Control and data events travel on separate channels, so delivery order
+    // is not the runtime's sequence order. The frontend reorders; this test
+    // checks the decoded sequence itself.
+    events.sort_by_key(nxa_core::RunEvent::seq);
     let mut last = None;
     for event in &events {
         assert_eq!(event.session(), &session);
@@ -286,7 +321,7 @@ fn snapshot_round_trips_after_a_run() {
     let session = create(&client);
     let mut receiver = client.register_session(session.clone());
     let run = submit(&client, &session, "snapshot", "hello");
-    let _events = collect_until_terminal(&mut receiver);
+    let _events = collect_until_terminal_approved(&client, &mut receiver, &run);
 
     let runtime = runtime();
     let reply = runtime
