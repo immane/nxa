@@ -8,20 +8,24 @@
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use nxa_config::UserConfig;
 use nxa_core::{
     AgentError, Command, CommandResponse, ErrorCategory, GetSnapshotCommand, ModelInstructions,
     ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort,
-    RetryGuidance, RunId, SessionId, Snapshot, SubmitCommand, ToolRegistration,
+    RetryGuidance, RunEvent, RunId, SessionId, Snapshot, SubmitCommand, ToolRegistration,
 };
 #[cfg(any(test, feature = "demo"))]
 use nxa_fakes::{FakeProvider, FakeTool};
 use nxa_openai::OpenAiProvider;
 #[cfg(any(test, feature = "demo"))]
 use nxa_runtime::Policy;
-use nxa_runtime::{EventStreams, Runtime, RuntimeConfig, SessionStoreHandle};
+use nxa_runtime::transport::{CONTROL_CAPACITY, DATA_CAPACITY, EventStreams, is_control_payload};
+use nxa_runtime::{Runtime, RuntimeConfig, SessionStoreHandle};
 use nxa_tools::skills::SkillId;
+use nxa_wire::{Op, ReadyInfo, Reply, StdioClient, decode_command_response, decode_snapshot};
+use tokio::sync::mpsc;
 
 use crate::delegation;
 use crate::{DELEGATION_NOTE, ExecutionMode, SessionConfig};
@@ -161,16 +165,16 @@ impl RunSelection {
     }
 }
 
-/// One slot's backend session: the runtime and its live provider selection.
-/// Cloning shares the same runtime, which the quit path uses to cancel every
-/// slot concurrently.
+/// In-process implementation of one slot's backend session: the runtime and
+/// its live provider selection. Cloning shares the same runtime, which the
+/// quit path uses to cancel every slot concurrently.
 #[derive(Clone)]
-pub(crate) struct BackendSession {
+pub(crate) struct InProcessSession {
     runtime: Runtime,
     selection: RunSelection,
 }
 
-impl BackendSession {
+impl InProcessSession {
     fn new(runtime: Runtime, binding: LiveHandle) -> Self {
         Self {
             runtime,
@@ -214,15 +218,15 @@ impl BackendSession {
     }
 }
 
-/// Process-level in-process backend: it owns the optional session store and
+/// In-process process-level backend: it owns the optional session store and
 /// the startup configuration template used to build every slot.
 #[derive(Clone)]
-pub(crate) struct InProcessBackend {
+pub(crate) struct InProcessProcess {
     store: Option<SessionStoreHandle>,
     template: SessionConfig,
 }
 
-impl InProcessBackend {
+impl InProcessProcess {
     pub(crate) fn new(template: SessionConfig, store: Option<SessionStoreHandle>) -> Self {
         Self { store, template }
     }
@@ -245,10 +249,10 @@ impl InProcessBackend {
     pub(crate) fn create_session(
         &self,
         session_config: &SessionConfig,
-    ) -> io::Result<(BackendSession, EventStreams)> {
+    ) -> io::Result<(InProcessSession, EventStreams)> {
         let (runtime, streams, binding) =
             build_live_runtime_with_store(session_config, self.store.clone())?;
-        Ok((BackendSession::new(runtime, binding), streams))
+        Ok((InProcessSession::new(runtime, binding), streams))
     }
 
     pub(crate) fn import_legacy_sessions(&self) -> Result<usize, AgentError> {
@@ -943,4 +947,503 @@ pub(crate) fn wiring_notice(
         ),
     };
     format!("wiring: {provider}; {tools}")
+}
+
+/// Bounded wait for one backend command.
+const STDIO_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// One slot's backend session. The in-process variant is unchanged; the
+/// stdio variant forwards typed commands over the private pipe protocol.
+#[derive(Clone)]
+pub(crate) enum BackendSession {
+    InProcess(InProcessSession),
+    Stdio(StdioSession),
+}
+
+impl BackendSession {
+    /// Test-only construction over an already assembled runtime.
+    #[cfg(any(test, feature = "demo"))]
+    pub(crate) fn from_runtime(runtime: Runtime) -> Self {
+        Self::InProcess(InProcessSession::from_runtime(runtime))
+    }
+
+    pub(crate) async fn handle(&self, command: Command) -> CommandResponse {
+        match self {
+            Self::InProcess(session) => session.handle(command).await,
+            Self::Stdio(session) => session.handle(command).await,
+        }
+    }
+
+    pub(crate) async fn submit_with_skill(
+        &self,
+        command: SubmitCommand,
+        skill: &SkillId,
+        text: &str,
+    ) -> CommandResponse {
+        match self {
+            Self::InProcess(session) => session.submit_with_skill(command, skill, text).await,
+            Self::Stdio(session) => session.submit_with_skill(command, skill).await,
+        }
+    }
+
+    pub(crate) async fn get_snapshot(
+        &self,
+        command: GetSnapshotCommand,
+    ) -> (CommandResponse, Option<Snapshot>) {
+        match self {
+            Self::InProcess(session) => session.get_snapshot(command).await,
+            Self::Stdio(session) => session.get_snapshot(command).await,
+        }
+    }
+
+    pub(crate) fn selection(&self) -> RunSelection {
+        match self {
+            Self::InProcess(session) => session.selection(),
+            Self::Stdio(session) => session.selection.clone(),
+        }
+    }
+
+    /// Returns a static backend notice once, for the frontend transcript.
+    pub(crate) fn take_backend_notice(&self) -> Option<String> {
+        match self {
+            Self::InProcess(_) => None,
+            Self::Stdio(session) => session
+                .notice
+                .lock()
+                .expect("backend notice lockable")
+                .take(),
+        }
+    }
+}
+
+/// Process-level backend selector. The default variant is the unchanged
+/// in-process composition; the stdio variant owns one child for the whole TUI
+/// process.
+#[derive(Clone)]
+pub(crate) enum InProcessBackend {
+    InProcess(InProcessProcess),
+    Stdio(StdioProcess),
+}
+
+impl InProcessBackend {
+    pub(crate) fn new(template: SessionConfig, store: Option<SessionStoreHandle>) -> Self {
+        Self::InProcess(InProcessProcess::new(template, store))
+    }
+
+    pub(crate) fn stdio(
+        client: Arc<StdioClient>,
+        ready: ReadyInfo,
+        template: SessionConfig,
+    ) -> Self {
+        Self::Stdio(StdioProcess {
+            client,
+            ready: Arc::new(ready),
+            template,
+        })
+    }
+
+    pub(crate) fn template(&self) -> &SessionConfig {
+        match self {
+            Self::InProcess(process) => process.template(),
+            Self::Stdio(process) => &process.template,
+        }
+    }
+
+    pub(crate) fn with_template(&self, template: SessionConfig) -> Self {
+        match self {
+            Self::InProcess(process) => Self::InProcess(process.with_template(template)),
+            Self::Stdio(process) => Self::Stdio(StdioProcess {
+                client: Arc::clone(&process.client),
+                ready: Arc::clone(&process.ready),
+                template,
+            }),
+        }
+    }
+
+    pub(crate) fn has_store(&self) -> bool {
+        match self {
+            Self::InProcess(process) => process.has_store(),
+            Self::Stdio(process) => process.ready.supports("history"),
+        }
+    }
+
+    pub(crate) fn is_stdio(&self) -> bool {
+        matches!(self, Self::Stdio(_))
+    }
+
+    pub(crate) fn create_session(
+        &self,
+        session_config: &SessionConfig,
+    ) -> io::Result<(BackendSession, EventStreams)> {
+        match self {
+            Self::InProcess(process) => {
+                let (session, streams) = process.create_session(session_config)?;
+                Ok((BackendSession::InProcess(session), streams))
+            }
+            Self::Stdio(process) => {
+                let (session, streams) = process.create_session(session_config)?;
+                Ok((BackendSession::Stdio(session), streams))
+            }
+        }
+    }
+
+    pub(crate) fn import_legacy_sessions(&self) -> Result<usize, AgentError> {
+        match self {
+            Self::InProcess(process) => process.import_legacy_sessions(),
+            Self::Stdio(process) => {
+                let reply = block_on_client(
+                    process
+                        .client
+                        .request(Op::HistoryImport, STDIO_REQUEST_TIMEOUT),
+                )
+                .map_err(|error| client_agent_error(&error))?;
+                reply
+                    .result
+                    .as_ref()
+                    .and_then(|result| result.get("imported"))
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|count| usize::try_from(count).ok())
+                    .ok_or_else(history_backend_error)
+            }
+        }
+    }
+
+    pub(crate) fn delete_session(&self, session: &SessionId) -> Result<(), AgentError> {
+        match self {
+            Self::InProcess(process) => process.delete_session(session),
+            Self::Stdio(process) => {
+                let reply = block_on_client(process.client.request(
+                    Op::HistoryDelete {
+                        target: session.clone(),
+                    },
+                    STDIO_REQUEST_TIMEOUT,
+                ))
+                .map_err(|error| client_agent_error(&error))?;
+                accepted_or_history_error(&reply)
+            }
+        }
+    }
+
+    pub(crate) async fn import_legacy_sessions_async(&self) -> Result<usize, AgentError> {
+        match self {
+            Self::InProcess(process) => process.import_legacy_sessions(),
+            Self::Stdio(process) => {
+                let reply = process
+                    .client
+                    .request(Op::HistoryImport, STDIO_REQUEST_TIMEOUT)
+                    .await
+                    .map_err(|error| client_agent_error(&error))?;
+                reply
+                    .result
+                    .as_ref()
+                    .and_then(|result| result.get("imported"))
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|count| usize::try_from(count).ok())
+                    .ok_or_else(history_backend_error)
+            }
+        }
+    }
+
+    pub(crate) async fn delete_session_async(&self, session: &SessionId) -> Result<(), AgentError> {
+        match self {
+            Self::InProcess(process) => process.delete_session(session),
+            Self::Stdio(process) => {
+                let reply = process
+                    .client
+                    .request(
+                        Op::HistoryDelete {
+                            target: session.clone(),
+                        },
+                        STDIO_REQUEST_TIMEOUT,
+                    )
+                    .await
+                    .map_err(|error| client_agent_error(&error))?;
+                accepted_or_history_error(&reply)
+            }
+        }
+    }
+
+    /// Closes the child after quit reconciliation. In-process backends do
+    /// nothing (their runtime handles are dropped with the slots).
+    pub(crate) fn shutdown(self, timeout: Duration) {
+        if let Self::Stdio(process) = self {
+            let _ = process.client.shutdown_shared(timeout);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct StdioProcess {
+    client: Arc<StdioClient>,
+    ready: Arc<ReadyInfo>,
+    template: SessionConfig,
+}
+
+impl StdioProcess {
+    fn create_session(
+        &self,
+        session_config: &SessionConfig,
+    ) -> io::Result<(StdioSession, EventStreams)> {
+        let reply = block_on_client(self.client.request(
+            Op::SessionCreate {
+                model: session_config.active_model.clone(),
+                project_root: None,
+            },
+            STDIO_REQUEST_TIMEOUT,
+        ))
+        .map_err(client_io_error)?;
+        if reply.reply != nxa_core::CommandReply::Accepted {
+            return Err(io::Error::other("stdio backend rejected session creation"));
+        }
+        let session = reply
+            .result
+            .as_ref()
+            .and_then(|result| result.get("session"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|raw| SessionId::new(raw).ok())
+            .ok_or_else(|| io::Error::other("stdio backend returned an invalid session"))?;
+        let receiver = self.client.register_session(session.clone());
+        let (data, data_rx) = mpsc::channel(DATA_CAPACITY);
+        let (control, control_rx) = mpsc::channel(CONTROL_CAPACITY);
+        let notice = Arc::new(Mutex::new(None));
+        let forward_notice = Arc::clone(&notice);
+        let handle = tokio::runtime::Handle::try_current()
+            .map_err(|_| io::Error::other("stdio backend requires an active Tokio runtime"))?;
+        handle.spawn(forward_events(receiver, data, control, forward_notice));
+        let selection = selection_from_config(session_config);
+        Ok((
+            StdioSession {
+                client: Arc::clone(&self.client),
+                selection,
+                notice,
+            },
+            EventStreams {
+                data: data_rx,
+                control: control_rx,
+            },
+        ))
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct StdioSession {
+    client: Arc<StdioClient>,
+    selection: RunSelection,
+    notice: Arc<Mutex<Option<String>>>,
+}
+
+impl StdioSession {
+    async fn handle(&self, command: Command) -> CommandResponse {
+        let request = command.request().clone();
+        let operation = match command {
+            Command::Submit(command) => Op::Submit {
+                command,
+                skill: None,
+            },
+            Command::Cancel(command) => Op::Cancel(command),
+            Command::Approve(command) => Op::Approve(command),
+            Command::ApproveSessionDirectory(command) => Op::ApproveSessionDirectory(command),
+            Command::Deny(command) => Op::Deny(command),
+            Command::GetSnapshot(command) => Op::Snapshot(command),
+            Command::ListSessions(command) => Op::HistoryList {
+                command,
+                cursor: None,
+            },
+            Command::RestoreSession(command) => Op::HistoryRestore {
+                command,
+                target: None,
+            },
+        };
+        match self.client.request(operation, STDIO_REQUEST_TIMEOUT).await {
+            Ok(reply) => reply_to_response(request, reply),
+            Err(error) => error_response(request, &error),
+        }
+    }
+
+    async fn submit_with_skill(&self, command: SubmitCommand, skill: &SkillId) -> CommandResponse {
+        let request = command.request.clone();
+        match self
+            .client
+            .request(
+                Op::Submit {
+                    command,
+                    skill: Some(skill.to_string()),
+                },
+                STDIO_REQUEST_TIMEOUT,
+            )
+            .await
+        {
+            Ok(reply) => reply_to_response(request, reply),
+            Err(error) => error_response(request, &error),
+        }
+    }
+
+    async fn get_snapshot(
+        &self,
+        command: GetSnapshotCommand,
+    ) -> (CommandResponse, Option<Snapshot>) {
+        let request = command.request.clone();
+        match self
+            .client
+            .request(Op::Snapshot(command), STDIO_REQUEST_TIMEOUT)
+            .await
+        {
+            Ok(reply) => {
+                let snapshot = reply
+                    .result
+                    .as_ref()
+                    .and_then(|result| decode_snapshot(result).ok());
+                (reply_to_response(request, reply), snapshot)
+            }
+            Err(error) => (error_response(request, &error), None),
+        }
+    }
+}
+
+fn reply_to_response(request: nxa_core::RequestId, reply: Reply) -> CommandResponse {
+    if let Some(result) = &reply.result
+        && result.get("request").is_some()
+        && result.get("reply").is_some()
+        && let Ok(decoded) = decode_command_response(result)
+    {
+        return decoded;
+    }
+    let run = reply
+        .result
+        .as_ref()
+        .and_then(|result| result.get("run"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|raw| RunId::new(raw).ok());
+    let mut response = CommandResponse::new(request, reply.reply, run);
+    if let Some(error) = &reply.error
+        && let Ok(agent) = error.to_agent_error()
+    {
+        response = response.with_error(agent);
+    }
+    response
+}
+
+fn error_response(request: nxa_core::RequestId, error: &nxa_wire::ClientError) -> CommandResponse {
+    CommandResponse::new(request, nxa_core::CommandReply::Rejected, None)
+        .with_error(client_agent_error(error))
+}
+
+fn client_agent_error(error: &nxa_wire::ClientError) -> AgentError {
+    let (category, message) = match error {
+        nxa_wire::ClientError::UnsupportedVersion { .. } => (
+            ErrorCategory::UnsupportedCapability,
+            "stdio backend does not support this operation",
+        ),
+        nxa_wire::ClientError::StartupFailed { .. } => {
+            (ErrorCategory::Internal, "stdio backend startup failed")
+        }
+        nxa_wire::ClientError::Protocol(_) => {
+            (ErrorCategory::Protocol, "stdio backend protocol error")
+        }
+        nxa_wire::ClientError::Exited { .. } | nxa_wire::ClientError::BackendExited => (
+            ErrorCategory::UncertainOutcome,
+            "backend exited; outcome unknown",
+        ),
+        nxa_wire::ClientError::Timeout => (ErrorCategory::Timeout, "stdio backend timed out"),
+        nxa_wire::ClientError::Io(_) => (ErrorCategory::Internal, "stdio backend I/O failed"),
+    };
+    AgentError::new(category, message, RetryGuidance::DoNotRetry)
+        .expect("static stdio error message builds")
+}
+
+fn client_io_error(error: nxa_wire::ClientError) -> io::Error {
+    io::Error::other(error.to_string())
+}
+
+fn history_backend_error() -> AgentError {
+    AgentError::new(
+        ErrorCategory::StorageFailure,
+        "history operation failed",
+        RetryGuidance::DoNotRetry,
+    )
+    .expect("static history error message builds")
+}
+
+fn accepted_or_history_error(reply: &Reply) -> Result<(), AgentError> {
+    if reply.reply == nxa_core::CommandReply::Accepted {
+        Ok(())
+    } else {
+        Err(history_backend_error())
+    }
+}
+
+fn selection_from_config(session_config: &SessionConfig) -> RunSelection {
+    let (user_config, config_path) = {
+        let document = session_config
+            .user_config
+            .lock()
+            .expect("user configuration lockable");
+        (document.config.clone(), document.path.clone())
+    };
+    RunSelection::from_handle(Arc::new(Mutex::new(LiveSelection {
+        config: user_config,
+        config_path,
+        provider_settings: session_config.settings.provider().clone(),
+        active_model: session_config.active_model.clone(),
+        demo: session_config.demo,
+        pending_run: None,
+        pending_run_id: None,
+    })))
+}
+
+/// Runs a client future on a private runtime. Used only where the existing
+/// synchronous TUI boundary requires a blocking call.
+fn block_on_client<F>(future: F) -> F::Output
+where
+    F: std::future::Future + Send,
+    F::Output: Send,
+{
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                    .expect("private stdio runtime builds");
+                runtime.block_on(future)
+            })
+            .join()
+            .expect("private stdio runtime thread joins")
+    })
+}
+
+/// Event channel selected for one session event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EventChannel {
+    Control,
+    Data,
+}
+
+/// Routes one decoded event to the control or data stream using the runtime's
+/// authoritative classification, so EventMerger and reconciliation are reused.
+pub(crate) fn event_channel(event: &RunEvent) -> EventChannel {
+    if is_control_payload(event.payload()) {
+        EventChannel::Control
+    } else {
+        EventChannel::Data
+    }
+}
+
+async fn forward_events(
+    mut receiver: mpsc::Receiver<RunEvent>,
+    data: mpsc::Sender<RunEvent>,
+    control: mpsc::Sender<RunEvent>,
+    notice: Arc<Mutex<Option<String>>>,
+) {
+    while let Some(event) = receiver.recv().await {
+        let sender = match event_channel(&event) {
+            EventChannel::Control => &control,
+            EventChannel::Data => &data,
+        };
+        if sender.send(event).await.is_err() {
+            break;
+        }
+    }
+    *notice.lock().expect("backend notice lockable") =
+        Some("backend exited; outcome unknown".to_owned());
 }

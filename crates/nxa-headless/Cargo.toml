@@ -36,3 +36,8 @@ serde_json = "1"
 # a current-thread runtime. `sync` owns the bounded frame channels, `macros`
 # supplies `select!`, and `time` bounds handshake/shutdown waits.
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
+
+[dev-dependencies]
+# The real-child client tests enable the optional client feature in the test
+# graph without linking the client into the production `--stdio` child.
+nxa-wire = { path = "../nxa-wire", features = ["client"] }

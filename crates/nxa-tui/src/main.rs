@@ -33,7 +33,9 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{self, IsTerminal};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -168,6 +170,34 @@ enum ExecutionMode {
     Container,
 }
 
+/// How the TUI reaches the runtime. The default never leaves this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackendMode {
+    InProcess,
+    Stdio,
+}
+
+/// Startup inputs forwarded to the sibling `nxa-headless --stdio` child.
+#[derive(Debug, Clone)]
+struct StdioLaunch {
+    child: PathBuf,
+    config: Option<PathBuf>,
+    base_config: Option<PathBuf>,
+    config_overlays: Vec<PathBuf>,
+    history: Option<PathBuf>,
+    tools_root: Option<PathBuf>,
+    strict_tools: bool,
+    network: Option<bool>,
+    demo: bool,
+}
+
+/// Configuration plus the selected backend description, resolved once before
+/// the terminal is touched.
+struct LoadedSession {
+    config: SessionConfig,
+    stdio: Option<StdioLaunch>,
+}
+
 #[derive(Debug)]
 struct UserConfigDocument {
     config: UserConfig,
@@ -196,7 +226,7 @@ fn user_config_snapshot(shared: &SharedUserConfig) -> UserConfig {
 /// validated is an explicit startup error -- silently starting with defaults
 /// would hide a broken document and then overwrite it on the first terminal
 /// outcome, destroying the user's actual settings.
-fn load_session_config() -> io::Result<SessionConfig> {
+fn load_session_config() -> io::Result<LoadedSession> {
     let mut args = match parse_startup_args(&std::env::args().collect::<Vec<_>>()) {
         StartupAction::Run(args) => args,
         StartupAction::Help => startup_usage(true),
@@ -208,6 +238,7 @@ fn load_session_config() -> io::Result<SessionConfig> {
         args.base_config.clone(),
         args.config_overlays.clone(),
     )?;
+    let config_path = loaded.config_path().map(Path::to_path_buf);
     let mut session = session_config_from_loaded(&loaded);
     if args.check_config {
         println!("Configuration is valid.");
@@ -229,6 +260,12 @@ fn load_session_config() -> io::Result<SessionConfig> {
         resolve_tools_root(args.tools_root.clone()).is_some(),
         cfg!(feature = "container"),
     )?;
+    if args.backend == BackendMode::Stdio && args.execution == ExecutionMode::Container {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "container execution is not supported by the experimental stdio backend",
+        ));
+    }
     session.tools_root = resolve_tools_root(args.tools_root);
     session.demo = args.demo;
     session.strict_tools = args.strict_tools;
@@ -246,7 +283,29 @@ fn load_session_config() -> io::Result<SessionConfig> {
             session.execution
         );
     }
-    Ok(session)
+    let stdio = if args.backend == BackendMode::Stdio {
+        Some(StdioLaunch {
+            child: resolve_child_program()?,
+            config: config_path,
+            base_config: args.base_config.clone(),
+            config_overlays: args.config_overlays.clone(),
+            history: if session.demo {
+                None
+            } else {
+                nxa_session::default_data_dir()
+            },
+            tools_root: session.tools_root.clone(),
+            strict_tools: session.strict_tools,
+            network: args.network_access,
+            demo: session.demo,
+        })
+    } else {
+        None
+    };
+    Ok(LoadedSession {
+        config: session,
+        stdio,
+    })
 }
 
 fn apply_tui_launch_defaults(args: &mut StartupArgs, launch: &nxa_config::LaunchSettings) {
@@ -326,6 +385,92 @@ fn validate_execution_args(
 /// the precedence is unit-testable.
 fn resolve_tools_root(cli: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
     cli.or_else(|| std::env::current_dir().ok())
+}
+
+/// Name of the sibling child executable.
+fn child_program_name() -> &'static str {
+    if cfg!(windows) {
+        "nxa-headless.exe"
+    } else {
+        "nxa-headless"
+    }
+}
+
+/// Resolves the child from the canonical parent of `exe`, never from `PATH`.
+fn sibling_child_from_exe(exe: &Path) -> io::Result<PathBuf> {
+    let parent = exe.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "the TUI executable has no parent directory for the stdio child",
+        )
+    })?;
+    let parent = std::fs::canonicalize(parent).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "cannot resolve the TUI installation directory {}: {error}",
+                parent.display()
+            ),
+        )
+    })?;
+    let candidate = parent.join(child_program_name());
+    match std::fs::metadata(&candidate) {
+        Ok(metadata) if metadata.is_file() => Ok(candidate),
+        _ => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "stdio backend requires the sibling executable {} next to the TUI; not found",
+                candidate.display()
+            ),
+        )),
+    }
+}
+
+/// Production child resolution next to the running executable.
+fn resolve_child_program() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe().map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("cannot locate the running TUI executable: {error}"),
+        )
+    })?;
+    sibling_child_from_exe(&exe)
+}
+
+/// Maps TUI launch settings to the child's documented argument list.
+fn stdio_child_args(launch: &StdioLaunch) -> Vec<OsString> {
+    let mut args = vec![OsString::from("--stdio")];
+    if let Some(config) = &launch.config {
+        args.push(OsString::from("--config"));
+        args.push(config.as_os_str().to_owned());
+    }
+    if let Some(base_config) = &launch.base_config {
+        args.push(OsString::from("--base-config"));
+        args.push(base_config.as_os_str().to_owned());
+    }
+    for overlay in &launch.config_overlays {
+        args.push(OsString::from("--config-overlay"));
+        args.push(overlay.as_os_str().to_owned());
+    }
+    if let Some(root) = &launch.tools_root {
+        args.push(OsString::from("--tools-root"));
+        args.push(root.as_os_str().to_owned());
+    }
+    if launch.strict_tools {
+        args.push(OsString::from("--strict-tools"));
+    }
+    if let Some(enabled) = launch.network {
+        args.push(OsString::from("--network"));
+        args.push(OsString::from(if enabled { "enabled" } else { "disabled" }));
+    }
+    if let Some(history) = &launch.history {
+        args.push(OsString::from("--history"));
+        args.push(history.as_os_str().to_owned());
+    }
+    if launch.demo {
+        args.push(OsString::from("--scripted-provider"));
+    }
+    args
 }
 
 fn load_tui_configuration(
@@ -450,6 +595,8 @@ struct StartupArgs {
     demo: bool,
     execution: ExecutionMode,
     execution_set: bool,
+    /// Hidden experimental backend selector. Defaults to in-process.
+    backend: BackendMode,
     gateway_image: Option<String>,
     workload_image: Option<String>,
     base_config: Option<std::path::PathBuf>,
@@ -479,6 +626,8 @@ fn parse_startup_args(argv: &[String]) -> StartupAction {
     let mut strict_tools = false;
     let mut execution = ExecutionMode::Local;
     let mut execution_set = false;
+    let mut backend = BackendMode::InProcess;
+    let mut backend_set = false;
     let mut gateway_image = None;
     let mut workload_image = None;
     let mut base_config = None;
@@ -512,6 +661,17 @@ fn parse_startup_args(argv: &[String]) -> StartupAction {
                 execution = match args.next().map(String::as_str) {
                     Some("local") => ExecutionMode::Local,
                     Some("container") => ExecutionMode::Container,
+                    _ => return StartupAction::Usage,
+                };
+            }
+            "--backend" => {
+                if backend_set {
+                    return StartupAction::Usage;
+                }
+                backend_set = true;
+                backend = match args.next().map(String::as_str) {
+                    Some("in-process") | Some("inprocess") => BackendMode::InProcess,
+                    Some("stdio") => BackendMode::Stdio,
                     _ => return StartupAction::Usage,
                 };
             }
@@ -568,6 +728,7 @@ fn parse_startup_args(argv: &[String]) -> StartupAction {
         strict_tools,
         execution,
         execution_set,
+        backend,
         gateway_image,
         workload_image,
         base_config,
@@ -600,6 +761,7 @@ fn startup_usage(help: bool) -> ! {
             "  --gateway-image <IMAGE>    Gateway image (overrides configured image)\n",
             "  --container-image <IMAGE>  Workload image (overrides configured image)\n\n",
             "Other:\n",
+            "  --backend stdio     Experimental: run through the sibling nxa-headless child\n",
             "  -h, --help          Print this help\n\n",
             "Behavior:\n",
             "  Live provider wiring is used when configured; otherwise\n",
@@ -729,8 +891,17 @@ impl SessionRegistry {
     fn create(&mut self) -> io::Result<usize> {
         let number = self.slots.len() + 1;
         let mut session_config = self.backend.template().clone();
-        session_config.active_model =
-            boot_model(&user_config_snapshot(&session_config.user_config));
+        session_config.active_model = if self.backend.is_stdio() {
+            // Revision 1 binds the model at session.create, so the model a
+            // user just selected applies to the next new conversation.
+            self.active()
+                .front
+                .active_model
+                .clone()
+                .or_else(|| boot_model(&user_config_snapshot(&session_config.user_config)))
+        } else {
+            boot_model(&user_config_snapshot(&session_config.user_config))
+        };
         let (backend_session, streams) = self.backend.create_session(&session_config)?;
         let session = if self.backend.has_store() {
             new_tui_session_id()?
@@ -738,6 +909,7 @@ impl SessionRegistry {
             SessionId::new(format!("{DEMO_SESSION}-{number}")).map_err(io::Error::other)?
         };
         let mut front = Frontend::with_config(session, session_config);
+        front.backend_is_stdio = self.backend.is_stdio();
         let label = format!("s{number}");
         front.state.set_session_label(&label);
         front
@@ -826,7 +998,10 @@ async fn run() -> io::Result<()> {
     // Loaded once, before the terminal is touched: an invalid document must
     // fail as a startup error on the plain stderr surface, never inside a
     // restored-screen report. Both paths below share this one load.
-    let session_config = load_session_config()?;
+    let LoadedSession {
+        config: session_config,
+        stdio,
+    } = load_session_config()?;
     eprintln!(
         "nxa-tui dev: live wiring by default. Interactive sessions use private local history storage (not encrypted); \
           A slot whose model resolves to a configured provider with a credential \
@@ -853,7 +1028,7 @@ async fn run() -> io::Result<()> {
             session_config.settings.tui().input.mouse_capture,
         ) {
             Ok(mut guard) => {
-                let report = interactive(session_config).await;
+                let report = interactive(session_config, stdio).await;
                 // Retryable restoration: a step that fails stays owned and is
                 // attempted again on drop, and the failure is reported rather
                 // than presented as a clean restore.
@@ -890,6 +1065,11 @@ async fn run() -> io::Result<()> {
                 }
             }
             Err(error) => {
+                if stdio.is_some() {
+                    return Err(io::Error::other(format!(
+                        "terminal setup failed ({error}); the experimental stdio backend requires an interactive terminal"
+                    )));
+                }
                 if session_config.execution == ExecutionMode::Container {
                     return Err(io::Error::other(format!(
                         "terminal setup failed ({error}); container execution requires an interactive terminal and cannot fall back to scripted tools"
@@ -921,6 +1101,11 @@ async fn run() -> io::Result<()> {
             }
         }
     } else {
+        if stdio.is_some() {
+            return Err(io::Error::other(
+                "the experimental stdio backend requires an interactive terminal",
+            ));
+        }
         if session_config.execution == ExecutionMode::Container {
             return Err(io::Error::other(
                 "container execution requires an interactive terminal; it cannot fall back to scripted tools",
@@ -1103,6 +1288,10 @@ struct Frontend {
     /// model switch so the next run resolves the new selection.
     selection: Option<RunSelection>,
     execution: ExecutionMode,
+    /// True when this slot is served by the experimental stdio backend.
+    backend_is_stdio: bool,
+    /// One static notice when a stdio model switch can only apply next time.
+    stdio_model_notice_shown: bool,
     /// Queued `:session` intents in recording order: key handling appends on
     /// the active front, and the loop drains them against the registry after
     /// the batch, where runtimes can be built. At most one push per Enter
@@ -1143,6 +1332,8 @@ impl Frontend {
             demo: false,
             selection: None,
             execution: ExecutionMode::Local,
+            backend_is_stdio: false,
+            stdio_model_notice_shown: false,
             pending_session_cmds: Vec::new(),
             draft_skill: None,
             storage_busy: false,
@@ -1301,8 +1492,19 @@ impl Frontend {
         };
         self.active_model = Some(next.to_owned());
         self.state.notice(&format!("model: {next}"));
+        self.note_stdio_model_change();
         self.sync_model_display();
         self.sync_live_binding();
+    }
+
+    /// Revision 1 binds the child's model at `session.create`, so a switch
+    /// cannot affect a live stdio conversation. Report that once, statically.
+    fn note_stdio_model_change(&mut self) {
+        if self.backend_is_stdio && !self.stdio_model_notice_shown {
+            self.stdio_model_notice_shown = true;
+            self.state
+                .notice("stdio backend: model changes apply to the next new conversation");
+        }
     }
 
     /// Selects exactly the named configured model, mirroring it into the
@@ -1315,6 +1517,7 @@ impl Frontend {
             self.sync_model_display();
             self.sync_live_binding();
             self.state.notice(&format!("model: {name}"));
+            self.note_stdio_model_change();
         } else {
             let mut ids: Vec<&str> = config
                 .models()
@@ -2587,6 +2790,50 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                 .state
                 .open_session_picker(choices);
         }
+        SessionArgs::Import if sessions.backend.is_stdio() && sessions.backend.has_store() => {
+            sessions.active_mut().front.state.notice(
+                "importing legacy sessions through the stdio backend; this does not roll back",
+            );
+            let message = match sessions.backend.import_legacy_sessions_async().await {
+                Ok(count) => format!(
+                    "imported {count} legacy sessions; use :session list, then :session restore <id>"
+                ),
+                Err(error) => format!(
+                    "legacy session import failed: {error}; it may be partially complete; restart the TUI to reconcile storage before retrying"
+                ),
+            };
+            sessions.active_mut().front.state.notice(&message);
+        }
+        SessionArgs::Delete(id) if sessions.backend.is_stdio() && sessions.backend.has_store() => {
+            let active = sessions
+                .slots
+                .iter()
+                .any(|slot| slot.front.session.as_str() == id);
+            if active {
+                sessions.active_mut().front.state.notice(
+                    "cannot delete a session open in this TUI; restart the TUI before deleting it",
+                );
+                return;
+            }
+            let session = match SessionId::new(id.clone()) {
+                Ok(session) => session,
+                Err(_) => {
+                    sessions
+                        .active_mut()
+                        .front
+                        .state
+                        .notice("invalid session id");
+                    return;
+                }
+            };
+            let message = match sessions.backend.delete_session_async(&session).await {
+                Ok(()) => format!("deleted saved session {id}"),
+                Err(error) => format!(
+                    "could not delete saved session {id}: {error}; restart the TUI to reconcile storage before retrying"
+                ),
+            };
+            sessions.active_mut().front.state.notice(&message);
+        }
         SessionArgs::Import if sessions.backend.has_store() => {
             let backend = sessions.backend.clone();
             sessions
@@ -2778,6 +3025,7 @@ async fn restore_persisted_session(sessions: &mut SessionRegistry, id: &str) {
     let number = sessions.slots.len() + 1;
     let label = format!("s{number}");
     let mut front = Frontend::with_config(session, config.clone());
+    front.backend_is_stdio = sessions.backend.is_stdio();
     front.state.set_session_label(&label);
     front
         .state
@@ -3450,20 +3698,29 @@ struct InteractiveReport {
 /// error, cancelling live work first. Conversations live in a session
 /// registry: the first slot serves the canned submission, further slots
 /// arrive through `:session new`, and only the active slot is polled.
-async fn interactive(mut session_config: SessionConfig) -> io::Result<InteractiveReport> {
+async fn interactive(
+    mut session_config: SessionConfig,
+    stdio: Option<StdioLaunch>,
+) -> io::Result<InteractiveReport> {
     // Demo/PTY tests remain isolated from the user's local state directory.
     if !session_config.demo {
         session_config.diagnostics = Some(diagnostics::DiagnosticLog::open_default()?);
     }
     let terminal_backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(terminal_backend).map_err(io::Error::other)?;
-    let process_backend = if session_config.demo {
-        InProcessBackend::new(session_config.clone(), None)
-    } else {
-        InProcessBackend::new(
+    let process_backend = match &stdio {
+        Some(launch) => {
+            let (client, ready) =
+                nxa_wire::StdioClient::spawn(&launch.child, &stdio_child_args(launch)).map_err(
+                    |error| io::Error::other(format!("stdio backend failed to start: {error}")),
+                )?;
+            InProcessBackend::stdio(Arc::new(client), ready, session_config.clone())
+        }
+        None if session_config.demo => InProcessBackend::new(session_config.clone(), None),
+        None => InProcessBackend::new(
             session_config.clone(),
             Some(backend::application_session_store()?),
-        )
+        ),
     };
     let session = if session_config.demo {
         SessionId::new(DEMO_SESSION).map_err(|_| io::Error::other("demo session id rejected"))?
@@ -3472,7 +3729,16 @@ async fn interactive(mut session_config: SessionConfig) -> io::Result<Interactiv
     };
     let mut front = Frontend::with_config(session, session_config.clone());
     front.execution = session_config.execution;
+    front.backend_is_stdio = stdio.is_some();
     front.state.set_session_label("s1");
+    if stdio.is_some() {
+        front.state.notice(
+            "experimental stdio backend: the conversation runs in the sibling nxa-headless child",
+        );
+        front
+            .state
+            .notice("Helpers are unavailable in stdio mode; container execution is not supported");
+    }
     #[cfg(feature = "container")]
     let (backend_session, streams) = if session_config.execution == ExecutionMode::Container {
         let Some((built, resolved_config)) = prepare_live_runtime_with_progress(
@@ -3582,11 +3848,20 @@ async fn interactive(mut session_config: SessionConfig) -> io::Result<Interactiv
             unresolved_blocking = true;
         }
     }
-    Ok(InteractiveReport {
+    let report = InteractiveReport {
         result,
         unresolved_blocking,
         close_warnings,
-    })
+    };
+    // Close stdin, wait briefly, then kill and reap the child. Dropping the
+    // slots first removes every session receiver and backend session clone.
+    let backend = std::mem::replace(
+        &mut sessions.backend,
+        InProcessBackend::new(session_config.clone(), None),
+    );
+    drop(sessions);
+    backend.shutdown(Duration::from_secs(5));
+    Ok(report)
 }
 
 async fn cancel_slots_before_reconcile(slots: &mut [SessionSlot]) -> Vec<bool> {
@@ -3850,6 +4125,10 @@ async fn interactive_loop(
     };
     loop {
         let mut dirty = false;
+        if let Some(notice) = sessions.active().backend.take_backend_notice() {
+            sessions.active_mut().front.state.notice(&notice);
+            dirty = true;
+        }
         if sessions
             .backend
             .template()
@@ -3884,6 +4163,9 @@ async fn interactive_loop(
             // Both channels have reached their final closure.
             Some(LoopStep::Closed) => {
                 let slot = sessions.active_mut();
+                if let Some(notice) = slot.backend.take_backend_notice() {
+                    slot.front.state.notice(&notice);
+                }
                 let drained = drain_available(
                     &mut slot.streams.data,
                     &mut slot.streams.control,
@@ -10540,5 +10822,143 @@ mod preference_tests {
         ));
         assert!(front.state.text_selection().is_some());
         assert!(front.state.toast().is_none());
+    }
+}
+
+#[cfg(test)]
+mod stdio_backend_tests {
+    //! Unit coverage for the non-default stdio path: flag parsing, sibling
+    //! resolution, launch-to-child argument mapping, and the control/data
+    //! split that lets the existing merger and reconciliation run unchanged.
+
+    use super::*;
+    use crate::backend::{EventChannel, event_channel};
+    use nxa_core::{
+        AssistantText, EventPayload, PersistenceState, RunFinished, RunOutcome, TurnId,
+    };
+
+    fn argv(args: &[&str]) -> Vec<String> {
+        let mut argv = vec!["nxa-tui".to_owned()];
+        argv.extend(args.iter().map(|arg| (*arg).to_owned()));
+        argv
+    }
+
+    fn parsed(args: &[&str]) -> StartupArgs {
+        match parse_startup_args(&argv(args)) {
+            StartupAction::Run(args) => args,
+            _ => panic!("expected a run action for {args:?}"),
+        }
+    }
+
+    #[test]
+    fn backend_flag_defaults_to_in_process_and_accepts_stdio() {
+        assert_eq!(parsed(&[]).backend, BackendMode::InProcess);
+        assert_eq!(
+            parsed(&["--backend", "in-process"]).backend,
+            BackendMode::InProcess
+        );
+        assert_eq!(parsed(&["--backend", "stdio"]).backend, BackendMode::Stdio);
+        for invalid in [
+            vec!["--backend"],
+            vec!["--backend", "remote"],
+            vec!["--backend", "stdio", "--backend", "stdio"],
+        ] {
+            assert!(
+                matches!(parse_startup_args(&argv(&invalid)), StartupAction::Usage),
+                "{invalid:?} must be usage"
+            );
+        }
+    }
+
+    #[test]
+    fn sibling_child_resolution_requires_the_file_beside_the_executable() {
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-tui-stdio-child-{}-{}",
+            std::process::id(),
+            SESSION_NONCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let exe = directory.join("nxa-tui");
+        let error = sibling_child_from_exe(&exe).expect_err("missing child is an error");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(
+            error.to_string().contains("nxa-headless"),
+            "clear message names the child: {error}"
+        );
+        let child = directory.join(child_program_name());
+        std::fs::write(&child, b"").unwrap();
+        assert_eq!(
+            sibling_child_from_exe(&exe).unwrap(),
+            std::fs::canonicalize(&child).unwrap()
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn launch_settings_map_to_the_documented_child_arguments() {
+        let launch = StdioLaunch {
+            child: PathBuf::from("/install/nxa-headless"),
+            config: Some(PathBuf::from("/config/user.json")),
+            base_config: Some(PathBuf::from("/config/base.json")),
+            config_overlays: vec![
+                PathBuf::from("/config/one.json"),
+                PathBuf::from("/config/two.json"),
+            ],
+            history: Some(PathBuf::from("/data/sessions")),
+            tools_root: Some(PathBuf::from("/workspace")),
+            strict_tools: true,
+            network: Some(false),
+            demo: true,
+        };
+        let args: Vec<String> = stdio_child_args(&launch)
+            .into_iter()
+            .map(|arg| arg.into_string().expect("test arguments are UTF-8"))
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "--stdio",
+                "--config",
+                "/config/user.json",
+                "--base-config",
+                "/config/base.json",
+                "--config-overlay",
+                "/config/one.json",
+                "--config-overlay",
+                "/config/two.json",
+                "--tools-root",
+                "/workspace",
+                "--strict-tools",
+                "--network",
+                "disabled",
+                "--history",
+                "/data/sessions",
+                "--scripted-provider",
+            ]
+        );
+    }
+
+    #[test]
+    fn events_split_into_the_runtime_control_and_data_channels() {
+        let session = SessionId::new("sess-split").unwrap();
+        let run = RunId::new("run-split").unwrap();
+        let text = RunEvent::new(
+            session.clone(),
+            run.clone(),
+            0,
+            EventPayload::AssistantTextDelta(
+                AssistantText::new(TurnId::new("turn-split").unwrap(), "item", "text").unwrap(),
+            ),
+        );
+        assert_eq!(event_channel(&text), EventChannel::Data);
+        let finished = RunEvent::new(
+            session,
+            run,
+            1,
+            EventPayload::RunFinished(
+                RunFinished::new(RunOutcome::Completed, PersistenceState::Ephemeral, None).unwrap(),
+            ),
+        );
+        assert_eq!(event_channel(&finished), EventChannel::Control);
     }
 }

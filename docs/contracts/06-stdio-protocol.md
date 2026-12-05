@@ -1,7 +1,8 @@
 # Interactive stdio Protocol
 
 Status: Draft contract, wire revision `1`. Implemented in `nxa-headless`;
-the TUI client is not yet implemented. This is the private pipe mapping of
+the TUI client is available behind the experimental `--backend stdio` flag
+(`nxa-wire` feature `client`). This is the private pipe mapping of
 the [command/event contract](03-command-events.md) between a terminal client
 (the TUI) and its own `nxa-headless --stdio` child.
 It is not a network API, a replacement for the HTTP/SSE mapping, or the
