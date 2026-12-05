@@ -475,10 +475,14 @@ dependencies = [
 name = "nxa-headless"
 version = "0.4.0-beta.2"
 dependencies = [
+ "nxa-bootstrap",
  "nxa-config",
  "nxa-core",
  "nxa-fakes",
  "nxa-runtime",
+ "nxa-tools",
+ "nxa-wire",
+ "serde_json",
  "tokio",
 ]
 

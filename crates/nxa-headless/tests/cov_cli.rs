@@ -31,6 +31,7 @@ use nxa_headless::{
 /// The documented diagnostic for argv that is not valid UTF-8. The binary keeps
 /// it private, so it is pinned here by value: changing it changes the documented
 /// CLI contract.
+#[cfg(unix)]
 const INVALID_ARGV_DIAGNOSTIC: &str = "nxa-headless: error: arguments must be valid UTF-8";
 const RUNTIME_CONTEXT_BUDGET: &str =
     "nxa-runtime: context budget configured_items=8192 effective_items=8192 max_bytes=1048576";
@@ -1123,6 +1124,7 @@ fn repeated_runs_report_the_same_records() {
 /// With both streams pointed at one pipe, the banner still lands first, the
 /// records follow, and the run summary closes the stream: a caller merging
 /// `> file 2>&1` sees diagnostics before data and no record inside the banner.
+#[cfg(unix)]
 #[test]
 fn merged_stream_orders_the_banner_before_the_records() {
     use std::io::Read;

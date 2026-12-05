@@ -50,6 +50,26 @@ fn resolve_mode(id: &str) -> Result<HeadlessMode, HeadlessError> {
 }
 
 fn main() -> ExitCode {
+    let mut raw_args = std::env::args_os().skip(1);
+    let stdio = raw_args
+        .next()
+        .is_some_and(|arg| arg == std::ffi::OsStr::new("--stdio"));
+    if stdio {
+        // Interactive mode keeps stdout for protocol frames only and stderr
+        // for diagnostics; the one-shot FAKE banner is not written.
+        let mut parts = Vec::new();
+        for arg in raw_args {
+            match arg.into_string() {
+                Ok(text) => parts.push(text),
+                Err(_) => {
+                    write_stderr_line(INVALID_ARGV);
+                    write_stderr_line(nxa_headless::stdio::USAGE);
+                    return ExitCode::from(exit_code_u8(HeadlessError::USAGE_EXIT_CODE));
+                }
+            }
+        }
+        return ExitCode::from(exit_code_u8(nxa_headless::stdio::run(&parts)));
+    }
     write_stderr_line(FAKE_BANNER);
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args.is_empty() {

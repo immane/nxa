@@ -8,6 +8,12 @@ autobins = false
 name = "nxa-headless"
 path = "src/main.rs"
 
+[features]
+default = []
+# Mirrors the shared bootstrap's native Windows selection so the session tool
+# request keeps the same shape when feature unification enables it.
+windows-beta = ["nxa-bootstrap/windows-beta", "nxa-tools/windows-exec-beta"]
+
 [dependencies]
 # Domain types, ids, outcomes (path dep, no new capability).
 nxa-core = { path = "../nxa-core" }
@@ -18,7 +24,15 @@ nxa-fakes = { path = "../nxa-fakes" }
 # Typed user configuration, used ONLY to resolve custom `--mode` ids to
 # their tool policy. Built-in `plan`/`build` never touch the filesystem.
 nxa-config = { path = "../nxa-config" }
-# Minimal async features (same set as nxa-runtime): `rt` drives the loop,
-# `time` bounds the consume wait, `sync` is pulled in for channel types,
-# `macros` supplies `select!` for the two-channel consumer. No net/io/fs.
-tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+# Revision-1 stdio wire codec (`--stdio` only). One-shot mode does not use it.
+nxa-wire = { path = "../nxa-wire" }
+# Production configuration/session/provider startup shared with other
+# transports (`--stdio` only). One-shot mode does not use it.
+nxa-bootstrap = { path = "../nxa-bootstrap" }
+# Skill body loading for an explicitly selected `submit.skill`.
+nxa-tools = { path = "../nxa-tools" }
+serde_json = "1"
+# `rt-multi-thread` drives the `--stdio` supervisor; one-shot mode keeps using
+# a current-thread runtime. `sync` owns the bounded frame channels, `macros`
+# supplies `select!`, and `time` bounds handshake/shutdown waits.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
