@@ -592,6 +592,7 @@ dependencies = [
  "nxa-runtime",
  "nxa-session",
  "nxa-tools",
+ "nxa-wire",
  "pulldown-cmark",
  "ratatui",
  "rustix",
@@ -626,6 +627,7 @@ version = "0.4.0-beta.2"
 dependencies = [
  "nxa-core",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

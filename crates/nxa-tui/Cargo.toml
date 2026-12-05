@@ -63,6 +63,9 @@ nxa-openai = { path = "../nxa-openai" }
 # jail (mirrors the server's `--tools real`); otherwise file tools stay
 # scripted. Reads are automatic; writes always need an approval grant.
 nxa-tools = { path = "../nxa-tools" }
+# Revision-1 stdio codec plus the client used only by the experimental
+# `--backend stdio` path. The default in-process path never spawns a child.
+nxa-wire = { path = "../nxa-wire", features = ["client"] }
 nxa-container = { path = "../nxa-container", optional = true }
 # Rationale: ratatui is the ONE terminal library for M0. Immediate-mode
 # rendering over a single crossterm backend covers the fixed composer,

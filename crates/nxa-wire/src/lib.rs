@@ -6,10 +6,17 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "client")]
+pub mod client;
 pub mod envelope;
 pub mod event;
 pub mod frame;
 
+#[cfg(feature = "client")]
+pub use client::{
+    ClientError, HANDSHAKE_TIMEOUT, MAX_PENDING_REQUESTS, ReadyInfo, Reply, SESSION_EVENT_CAPACITY,
+    SpawnOptions, StdioClient,
+};
 pub use envelope::{
     DecodeError, Frame, Limits, MAX_REQUEST_ID_BYTES, Op, ProtocolRange, WIRE_REVISION, WireError,
     decode, encode,
