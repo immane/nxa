@@ -68,7 +68,11 @@ fn every_category_has_a_stable_unique_label() {
         assert!(!seen.contains(&label), "label {label:?} is duplicated");
         seen.push(label);
     }
-    assert_eq!(seen.len(), 13, "every category is covered exactly once");
+    assert_eq!(
+        seen.len(),
+        ALL_CATEGORIES.len(),
+        "every category is covered exactly once"
+    );
 }
 
 #[test]
