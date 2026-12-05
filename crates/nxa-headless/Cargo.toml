@@ -44,3 +44,6 @@ nxa-wire = { path = "../nxa-wire", features = ["client"] }
 # The cross-transport parity test drives the in-process loopback HTTP server
 # beside a real `--stdio` child.
 nxa-server = { path = "../nxa-server" }
+# Creates a legacy `session-store.json` fixture for `history.import`
+# coverage over `--stdio`.
+nxa-session = { path = "../nxa-session" }

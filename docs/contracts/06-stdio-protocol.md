@@ -71,7 +71,9 @@ written.
 
 Revision-1 capabilities: `sessions`, `submit`, `skills`, `cancel`,
 `approvals`, `snapshot`, and `history` (only with `--history`). The client
-must not send an operation whose capability is absent.
+must not send an operation whose capability is absent. If it does, the child replies `rejected` with
+`error.category` `unsupported-capability` (for example `history-unavailable`
+without `--history`) and executes nothing.
 
 ## Requests and replies
 

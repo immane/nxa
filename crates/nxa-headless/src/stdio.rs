@@ -9,6 +9,15 @@
 //! thread. stderr only receives redacted diagnostics. Requests are decoded
 //! from [`nxa_wire`] frames and dispatched to per-session runtimes built from
 //! the shared production bootstrap.
+//!
+//! Test-only hooks, all gated on `--scripted-provider`:
+//! - input containing `eof-block` selects a scripted `host_hold` tool that
+//!   blocks until runtime cancellation (bounded to ten seconds);
+//! - `NXA_STDIO_TEST_HOLD_REQUESTS=<marker path>` holds every dispatched
+//!   handler until that marker file exists (bounded to ten seconds).
+//!
+//! Neither hook changes a production configuration: without the flag the
+//! hooks are never registered or consulted.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
@@ -31,10 +40,12 @@ use nxa_config::{
 };
 use nxa_core::provider::ModelContextItem;
 use nxa_core::{
-    AgentError, CancelCommand, Command, CommandReply, ErrorCategory, FinishReason, Limits,
-    ListSessionsCommand, ModelInstructions, ProviderCapabilities, ProviderContext, ProviderEvent,
-    ProviderPort, RequestId, RestoreSessionCommand, RetryGuidance, RunEvent, RunId, SessionId,
-    SubmitCommand, ToolRegistration, TurnFinished, Usage, UsageFinality,
+    AgentError, CancelCommand, Command, CommandReply, EffectState, ErrorCategory, Evidence,
+    ExecutionStatus, FinishReason, Limits, ListSessionsCommand, M0_REVISION, ModelInstructions,
+    ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort, RequestId,
+    RestoreSessionCommand, RetryGuidance, RunEvent, RunId, SessionId, SubmitCommand, ToolCall,
+    ToolContext, ToolId, ToolOutcome, ToolPort, ToolRegistration, ToolSpec, TurnFinished, Usage,
+    UsageFinality,
 };
 use nxa_fakes::{FakeProvider, candidate, tool_turn};
 use nxa_runtime::transport::{
@@ -60,6 +71,11 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 pub const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bounded post-EOF wait for terminal events.
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Test-only bound for the `NXA_STDIO_TEST_HOLD_REQUESTS` release wait.
+const TEST_HOLD_TIMEOUT: Duration = Duration::from_secs(10);
+/// Test-only bound for the `eof-block` scripted tool's cancellation wait.
+const TEST_TOOL_BLOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
 const INBOUND_CAPACITY: usize = 16;
 const CONTROL_CAPACITY: usize = 64;
@@ -409,6 +425,8 @@ struct Shared {
     strict_tools: bool,
     scripted_provider: bool,
     history: Option<SessionStoreHandle>,
+    /// Test-only release marker, active only with `--scripted-provider`.
+    test_hold_requests: Option<PathBuf>,
     sessions: Mutex<HashMap<SessionId, Arc<SessionEntry>>>,
     pending_creates: Mutex<usize>,
     next_session: AtomicU64,
@@ -439,6 +457,7 @@ impl Shared {
             strict_tools: options.strict_tools,
             scripted_provider: options.scripted_provider,
             history,
+            test_hold_requests: test_hold_requests_path(options.scripted_provider),
             sessions: Mutex::new(HashMap::new()),
             pending_creates: Mutex::new(0),
             next_session: AtomicU64::new(1),
@@ -447,6 +466,15 @@ impl Shared {
             forwarder_data: OnceLock::new(),
         }
     }
+}
+
+/// Test-only: resolves the hold hook's release marker, only with
+/// `--scripted-provider`.
+fn test_hold_requests_path(scripted_provider: bool) -> Option<PathBuf> {
+    if !scripted_provider {
+        return None;
+    }
+    std::env::var_os("NXA_STDIO_TEST_HOLD_REQUESTS").map(PathBuf::from)
 }
 
 #[derive(Default)]
@@ -806,6 +834,12 @@ async fn dispatch_request(context: &Context, id: String, op: Option<Op>) {
     let pending = Arc::clone(&context.pending);
     let request_id = id.clone();
     tokio::spawn(async move {
+        // Test-only hook: with `--scripted-provider`, hold the handler until
+        // the marker named by `NXA_STDIO_TEST_HOLD_REQUESTS` exists so a test
+        // can fill the pending-request bound deterministically.
+        if let Some(marker) = shared.test_hold_requests.clone() {
+            wait_for_test_release(&marker).await;
+        }
         let frame = match op {
             Some(op) => process_op(&shared, &request_id, op).await,
             None => reply(
@@ -823,6 +857,14 @@ async fn dispatch_request(context: &Context, id: String, op: Option<Op>) {
         let _ = context_control.send(WriterMsg::Frame(frame)).await;
         pending.remove(&request_id);
     });
+}
+
+/// Test-only bounded release wait for `NXA_STDIO_TEST_HOLD_REQUESTS`.
+async fn wait_for_test_release(marker: &Path) {
+    let deadline = Instant::now() + TEST_HOLD_TIMEOUT;
+    while !marker.exists() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
@@ -1100,7 +1142,7 @@ impl CreatePlan {
             }
         };
         let writable = !matches!(mode, ToolsMode::Fakes);
-        let (policy, tools) = session_tools(SessionToolsRequest {
+        let (policy, mut tools) = session_tools(SessionToolsRequest {
             mode: &mode,
             project_root: self.project_root.as_deref().map(Path::new),
             settings: &self.tools_settings,
@@ -1115,6 +1157,13 @@ impl CreatePlan {
             windows_beta: None,
             desktop_launcher: false,
         })?;
+        // Test-only hook, active only with `--scripted-provider` in fake mode:
+        // the `eof-block` script calls this tool so a test can observe EOF
+        // while a tool is still executing. Production configurations never
+        // register it.
+        if self.scripted_provider && self.model.is_none() && matches!(mode, ToolsMode::Fakes) {
+            tools.push(ToolRegistration::new(Arc::new(BlockingTestTool::new())));
+        }
         Ok(BuiltSession {
             provider,
             policy,
@@ -1774,6 +1823,11 @@ fn provider_for(request: &nxa_core::ModelRequest) -> FakeProvider {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    // Test-only script, selected before the broader approval keywords because
+    // `eof-block` also contains `eof`.
+    if input.contains("eof-block") {
+        return FakeProvider::new(blocking_script());
+    }
     if input.contains("flood") {
         return FakeProvider::new(flood_script());
     }
@@ -1793,6 +1847,19 @@ fn approval_script() -> Vec<Vec<ProviderEvent>> {
             candidate("item-1", "prov-ref-1", "host_read", r#"{"path":"src"}"#),
             candidate("item-2", "prov-ref-2", "host_write", r#"{"path":"dst"}"#),
         ]),
+        stop_only(),
+    ]
+}
+
+/// Test-only script: one call to the cancellation-blocking `host_hold` tool.
+fn blocking_script() -> Vec<Vec<ProviderEvent>> {
+    vec![
+        tool_turn(vec![candidate(
+            "item-hold",
+            "prov-ref-hold",
+            "host_hold",
+            "{}",
+        )]),
         stop_only(),
     ]
 }
@@ -1817,4 +1884,56 @@ fn flood_script() -> Vec<Vec<ProviderEvent>> {
     }
     turn.extend(stop_only());
     vec![turn]
+}
+
+/// Test-only tool registered only for `--scripted-provider` fake sessions.
+///
+/// It blocks until the runtime's live cancellation token is observed or the
+/// per-tool deadline elapses, whichever comes first, with a static ten-second
+/// upper bound of its own. This lets the EOF test close stdin while a tool is
+/// still executing and observe the runtime's cancellation reconciliation.
+struct BlockingTestTool {
+    spec: ToolSpec,
+}
+
+impl BlockingTestTool {
+    fn new() -> Self {
+        Self {
+            spec: ToolSpec::new(
+                ToolId::new("host_hold", M0_REVISION).expect("test tool id is valid"),
+                "test-only blocking tool",
+                r#"{"type":"object"}"#,
+            )
+            .expect("test tool spec is valid"),
+        }
+    }
+}
+
+impl ToolPort for BlockingTestTool {
+    fn describe(&self) -> ToolSpec {
+        self.spec.clone()
+    }
+
+    fn execute(&self, _call: &ToolCall, context: &ToolContext) -> ToolOutcome {
+        let hard_deadline = Instant::now() + TEST_TOOL_BLOCK_TIMEOUT;
+        let deadline = context
+            .deadline()
+            .map_or(hard_deadline, |runtime| runtime.min(hard_deadline));
+        while !context.is_cancelled() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (status, message) = if context.is_cancelled() {
+            (ExecutionStatus::Cancelled, "test tool cancelled")
+        } else {
+            (ExecutionStatus::Failed, "test tool was not cancelled")
+        };
+        ToolOutcome::new(
+            status,
+            EffectState::Unknown,
+            Evidence::Uncertain,
+            message,
+            false,
+        )
+        .expect("static test tool outcome is valid")
+    }
 }
