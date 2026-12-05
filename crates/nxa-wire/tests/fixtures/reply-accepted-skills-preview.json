@@ -1,0 +1,11 @@
+{
+  "id": "id-skills-preview",
+  "kind": "reply",
+  "reply": "accepted",
+  "result": {
+    "text": "Review tests.",
+    "title": "Skill preview · user:review",
+    "truncated": false
+  },
+  "v": 1
+}

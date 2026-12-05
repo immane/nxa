@@ -1163,6 +1163,273 @@ impl ConfigClient {
     }
 }
 
+/// Failure to produce one Skills catalog result through a stdio child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CatalogOpFailure {
+    /// The identity is not a valid source-qualified Skill ID.
+    InvalidSkill,
+    /// The identity is valid but the Skill is missing or unavailable.
+    UnknownSkill,
+    /// The child rejected the request or the transport failed.
+    Unavailable,
+}
+
+/// Child-backed Skills and project-completion channel used only by
+/// `--backend stdio`. The in-process TUI keeps calling the shared local
+/// functions directly.
+#[derive(Clone)]
+pub(crate) struct CatalogClient {
+    inner: Arc<CatalogClientInner>,
+}
+
+enum CatalogClientInner {
+    Stdio(Arc<StdioClient>),
+    #[cfg(test)]
+    Test(Arc<TestCatalogClient>),
+}
+
+impl CatalogClient {
+    pub(crate) fn stdio(client: Arc<StdioClient>) -> Self {
+        Self {
+            inner: Arc::new(CatalogClientInner::Stdio(client)),
+        }
+    }
+
+    /// Fetches the child's Skill list through `skills.list`.
+    pub(crate) fn skill_list(&self) -> Result<nxa_wire::SkillList, CatalogOpFailure> {
+        Self::finish(self.request(Op::SkillsList)?)
+    }
+
+    /// Fetches one Skill preview through `skills.preview`.
+    pub(crate) fn skill_preview(
+        &self,
+        skill: &str,
+    ) -> Result<nxa_wire::SkillPreview, CatalogOpFailure> {
+        let reply = self.request(Op::SkillsPreview {
+            skill: skill.to_owned(),
+        })?;
+        if reply.reply != nxa_core::CommandReply::Accepted {
+            return Err(
+                match reply.error.as_ref().map(|error| error.code.as_str()) {
+                    Some("invalid-skill") => CatalogOpFailure::InvalidSkill,
+                    Some("unknown-skill") => CatalogOpFailure::UnknownSkill,
+                    _ => CatalogOpFailure::Unavailable,
+                },
+            );
+        }
+        reply
+            .result
+            .as_ref()
+            .and_then(|result| nxa_wire::decode_skill_preview(result).ok())
+            .ok_or(CatalogOpFailure::Unavailable)
+    }
+
+    /// Requests one bounded `@path` completion from the child. The caller
+    /// drops a reply that belongs to an older prefix.
+    pub(crate) async fn complete_paths(
+        &self,
+        prefix: &str,
+        limit: usize,
+    ) -> Result<nxa_wire::ProjectCompletion, CatalogOpFailure> {
+        match &*self.inner {
+            CatalogClientInner::Stdio(client) => {
+                let reply = client
+                    .request(
+                        Op::ProjectComplete {
+                            prefix: prefix.to_owned(),
+                            limit,
+                        },
+                        STDIO_REQUEST_TIMEOUT,
+                    )
+                    .await
+                    .map_err(|_| CatalogOpFailure::Unavailable)?;
+                Self::finish_completion(reply)
+            }
+            #[cfg(test)]
+            CatalogClientInner::Test(test) => Ok(test.complete(prefix, limit)),
+        }
+    }
+
+    fn request(&self, op: Op) -> Result<Reply, CatalogOpFailure> {
+        match &*self.inner {
+            CatalogClientInner::Stdio(client) => {
+                block_on_client(client.request(op, STDIO_REQUEST_TIMEOUT))
+                    .map_err(|_| CatalogOpFailure::Unavailable)
+            }
+            #[cfg(test)]
+            CatalogClientInner::Test(test) => Ok(test.handle(&op)),
+        }
+    }
+
+    fn finish(reply: Reply) -> Result<nxa_wire::SkillList, CatalogOpFailure> {
+        if reply.reply != nxa_core::CommandReply::Accepted {
+            return Err(CatalogOpFailure::Unavailable);
+        }
+        reply
+            .result
+            .as_ref()
+            .and_then(|result| nxa_wire::decode_skill_list(result).ok())
+            .ok_or(CatalogOpFailure::Unavailable)
+    }
+
+    fn finish_completion(reply: Reply) -> Result<nxa_wire::ProjectCompletion, CatalogOpFailure> {
+        if reply.reply != nxa_core::CommandReply::Accepted {
+            return Err(CatalogOpFailure::Unavailable);
+        }
+        reply
+            .result
+            .as_ref()
+            .and_then(|result| nxa_wire::decode_project_completion(result).ok())
+            .ok_or(CatalogOpFailure::Unavailable)
+    }
+}
+
+/// Deterministic in-memory catalog child substitute for TUI unit tests.
+#[cfg(test)]
+pub(crate) struct TestCatalogClient {
+    calls: Mutex<Vec<String>>,
+    list: Mutex<nxa_wire::SkillList>,
+    preview: Mutex<Option<nxa_wire::SkillPreview>>,
+    completion: Mutex<nxa_wire::ProjectCompletion>,
+}
+
+#[cfg(test)]
+impl TestCatalogClient {
+    pub(crate) fn new(
+        list: nxa_wire::SkillList,
+        preview: Option<nxa_wire::SkillPreview>,
+        completion: nxa_wire::ProjectCompletion,
+    ) -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            list: Mutex::new(list),
+            preview: Mutex::new(preview),
+            completion: Mutex::new(completion),
+        }
+    }
+
+    pub(crate) fn calls(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .expect("test catalog calls lockable")
+            .clone()
+    }
+
+    fn complete(&self, _prefix: &str, _limit: usize) -> nxa_wire::ProjectCompletion {
+        self.calls
+            .lock()
+            .expect("test catalog calls lockable")
+            .push("project.complete".to_owned());
+        self.completion
+            .lock()
+            .expect("test catalog completion lockable")
+            .clone()
+    }
+
+    fn handle(&self, op: &Op) -> Reply {
+        let name = match op {
+            Op::SkillsList => "skills.list",
+            Op::SkillsPreview { .. } => "skills.preview",
+            Op::ProjectComplete { .. } => "project.complete",
+            _ => "unexpected",
+        };
+        self.calls
+            .lock()
+            .expect("test catalog calls lockable")
+            .push(name.to_owned());
+        let (reply, error, result) = match op {
+            Op::SkillsList => (
+                nxa_core::CommandReply::Accepted,
+                None,
+                Some(nxa_wire::encode_skill_list(
+                    &self.list.lock().expect("test catalog list lockable"),
+                )),
+            ),
+            Op::SkillsPreview { skill } => {
+                if skill == "invalid" {
+                    (
+                        nxa_core::CommandReply::Rejected,
+                        Some(nxa_wire::WireError {
+                            category: nxa_core::ErrorCategory::InvalidInput,
+                            code: "invalid-skill".to_owned(),
+                            message: Some("skill identity is invalid".to_owned()),
+                            retry: nxa_core::RetryGuidance::DoNotRetry,
+                        }),
+                        None,
+                    )
+                } else if skill == "missing" {
+                    (
+                        nxa_core::CommandReply::StaleOrUnknownTarget,
+                        Some(nxa_wire::WireError {
+                            category: nxa_core::ErrorCategory::InvalidInput,
+                            code: "unknown-skill".to_owned(),
+                            message: Some("skill is unavailable".to_owned()),
+                            retry: nxa_core::RetryGuidance::DoNotRetry,
+                        }),
+                        None,
+                    )
+                } else {
+                    let preview = self
+                        .preview
+                        .lock()
+                        .expect("test catalog preview lockable")
+                        .clone();
+                    match preview {
+                        Some(preview) => (
+                            nxa_core::CommandReply::Accepted,
+                            None,
+                            Some(nxa_wire::encode_skill_preview(&preview)),
+                        ),
+                        None => (nxa_core::CommandReply::StaleOrUnknownTarget, None, None),
+                    }
+                }
+            }
+            Op::ProjectComplete { .. } => (
+                nxa_core::CommandReply::Accepted,
+                None,
+                Some(nxa_wire::encode_project_completion(
+                    &self
+                        .completion
+                        .lock()
+                        .expect("test catalog completion lockable"),
+                )),
+            ),
+            _ => (
+                nxa_core::CommandReply::Rejected,
+                Some(nxa_wire::WireError {
+                    category: nxa_core::ErrorCategory::UnsupportedCapability,
+                    code: "unsupported".to_owned(),
+                    message: None,
+                    retry: nxa_core::RetryGuidance::DoNotRetry,
+                }),
+                None,
+            ),
+        };
+        Reply {
+            reply,
+            error,
+            result,
+        }
+    }
+}
+
+#[cfg(test)]
+impl CatalogClient {
+    pub(crate) fn test(
+        list: nxa_wire::SkillList,
+        preview: Option<nxa_wire::SkillPreview>,
+        completion: nxa_wire::ProjectCompletion,
+    ) -> (Self, Arc<TestCatalogClient>) {
+        let test = Arc::new(TestCatalogClient::new(list, preview, completion));
+        (
+            Self {
+                inner: Arc::new(CatalogClientInner::Test(Arc::clone(&test))),
+            },
+            test,
+        )
+    }
+}
+
 /// One slot's backend session. The in-process variant is unchanged; the
 /// stdio variant forwards typed commands over the private pipe protocol.
 #[derive(Clone)]
@@ -1301,6 +1568,30 @@ impl InProcessBackend {
         match self {
             Self::InProcess(_) => false,
             Self::Stdio(process) => process.ready.supports("submit-model"),
+        }
+    }
+
+    /// Child-backed Skills catalog, when the child advertises
+    /// `skills-catalog`. Older children keep the local lookup behavior.
+    pub(crate) fn skills_catalog_client(&self) -> Option<CatalogClient> {
+        match self {
+            Self::InProcess(_) => None,
+            Self::Stdio(process) if process.ready.supports("skills-catalog") => {
+                Some(CatalogClient::stdio(Arc::clone(&process.client)))
+            }
+            Self::Stdio(_) => None,
+        }
+    }
+
+    /// Child-backed project completion, when the child advertises
+    /// `project-complete`. Older children keep the local lookup behavior.
+    pub(crate) fn project_complete_client(&self) -> Option<CatalogClient> {
+        match self {
+            Self::InProcess(_) => None,
+            Self::Stdio(process) if process.ready.supports("project-complete") => {
+                Some(CatalogClient::stdio(Arc::clone(&process.client)))
+            }
+            Self::Stdio(_) => None,
         }
     }
 

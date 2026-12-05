@@ -74,15 +74,18 @@ written.
    10 seconds it exits `3`.
 
 Revision-1 capabilities: `sessions`, `submit`, `submit-model`, `skills`,
-`cancel`, `approvals`, `snapshot`, `config`, and `history` (only with
-`--history`). The client must not send an operation whose capability is
-absent. If it does, the child replies `rejected` with
-`error.category` `unsupported-capability` (for example `history-unavailable`
-without `--history`) and executes nothing. A client must not send `submit.model`
-unless the child advertises `submit-model`; older children keep the
-bind-at-create behavior. A client must not send `config.*` unless the child
-advertises `config`; older children keep the client's local configuration
-document.
+`skills-catalog`, `project-complete`, `cancel`, `approvals`, `snapshot`,
+`config`, and `history` (only with `--history`). The client must not send an
+operation whose capability is absent. If it does, the child replies `rejected`
+with `error.category` `unsupported-capability` (for example
+`history-unavailable` without `--history`) and executes nothing. A client must
+not send `submit.model` unless the child advertises `submit-model`; older
+children keep the bind-at-create behavior. A client must not send `config.*`
+unless the child advertises `config`; older children keep the client's local
+configuration document. A client must not send `skills.list`/`skills.preview`
+unless the child advertises `skills-catalog`, or `project.complete` unless it
+advertises `project-complete`; older children keep the client's local Skills
+and path behavior.
 
 ## Requests and replies
 
@@ -119,6 +122,9 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `config.get` | none | the safe configuration snapshot |
 | `config.record-use` | `model` | the safe configuration snapshot |
 | `config.set-show-reasoning` | `show` | the safe configuration snapshot |
+| `skills.list` | none | `{entries:[{id, description}]}` |
+| `skills.preview` | `skill` (source-qualified ID) | `{title, text, truncated}` |
+| `project.complete` | `prefix`, `limit` | `{paths, truncated}` |
 
 `submit.request` is the `RequestId` that `RunStarted` echoes. The `model` from
 `session.create` is the session default. `submit.model`, when present,
@@ -196,6 +202,31 @@ custom modes; built-in `plan` and `build` are implicit. `default_mode` is
 omitted when unset. `revision` is a child-local counter incremented whenever
 the in-memory document changes.
 
+## Skills and project completion
+
+With `skills-catalog` the child owns Skills discovery and preview against its
+own configuration document. `skills.list` returns the same bounded, ordered
+catalog the in-process TUI builds (user Skills, plus project Skills only when
+the caller explicitly enabled that source), with entries
+`{"id":"user:<name>"|"project:<name>","description":"..."}`. `skills.preview`
+reads one body with the same size bound as the in-process reader and returns
+`{"title":"...","text":"...","truncated":false}`; an oversized body is
+rejected rather than silently cut. The request carries the Skill identity in
+`skill` because the frame's `id` is the request correlation identity. A
+malformed identity is `rejected` with `error.code:"invalid-skill"`; a valid
+identity that cannot be read from an enabled source is `stale` with
+`error.code:"unknown-skill"`.
+
+With `project-complete`, `project.complete` computes the TUI's `@path`
+completion relative to the child's canonical `ready.workspace.root`: the same
+hidden/control filters, excluded directories, prefix-first ordering, per-request
+entry/time budget and result maximum. `limit` is capped by the child's current
+maximum, and `truncated` reports a scan or result cut. Absolute prefixes, any
+prefix containing `..`, and symlinks (including ones leaving the root) are
+never returned.
+
+Neither operation starts a run, creates a session, or touches the runtime.
+
 ## Events
 
 `{"v":1,"kind":"event","session":"<id>","run":"<id>","seq":<n>,"payload":{"type":"<name>",...}}`
@@ -263,10 +294,14 @@ the scripted provider; a session created without a model accepts
 tool; child crash mid-run; stalled client
 (blocked stdout) under an output flood with cancel staying responsive;
 round-trip fixtures for every command, reply and event payload including
-`ready.workspace`, `history.restore` and `history.status`; restore into a
+`ready.workspace`, `history.restore`, `history.status`, `skills.list`,
+`skills.preview` and `project.complete`; restore into a
 new child that keeps the saved session id, rejects a second restore as
 already open and an unknown target as stale, and reports the legacy file
 state; config
 snapshot secrecy plus record-use/set-show-reasoning persistence under a
-concurrent external edit and an unwritable path; and an
+concurrent external edit and an unwritable path; Skills catalog and preview
+equal to the in-process reader with invalid/unknown identities refused;
+project completion against a nested, hidden-file, escaping, symlink and
+over-budget/limit fixture; and an
 HTTP-vs-stdio comparison of replies, effects and terminal outcome.

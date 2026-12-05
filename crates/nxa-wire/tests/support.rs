@@ -290,6 +290,20 @@ pub fn ops() -> Vec<(&'static str, Op)> {
             "config-set-show-reasoning",
             Op::ConfigSetShowReasoning { show: true },
         ),
+        ("skills-list", Op::SkillsList),
+        (
+            "skills-preview",
+            Op::SkillsPreview {
+                skill: "user:review".to_owned(),
+            },
+        ),
+        (
+            "project-complete",
+            Op::ProjectComplete {
+                prefix: "src/mai".to_owned(),
+                limit: 10,
+            },
+        ),
     ]
 }
 
@@ -549,6 +563,36 @@ pub fn config_snapshot() -> nxa_wire::ConfigSnapshot {
     }
 }
 
+pub fn skill_list() -> nxa_wire::SkillList {
+    nxa_wire::SkillList {
+        entries: vec![
+            nxa_wire::SkillListEntry {
+                id: "user:review".to_owned(),
+                description: "Review changes".to_owned(),
+            },
+            nxa_wire::SkillListEntry {
+                id: "project:review".to_owned(),
+                description: "Project review".to_owned(),
+            },
+        ],
+    }
+}
+
+pub fn skill_preview() -> nxa_wire::SkillPreview {
+    nxa_wire::SkillPreview {
+        title: "Skill preview · user:review".to_owned(),
+        text: "Review tests.".to_owned(),
+        truncated: false,
+    }
+}
+
+pub fn project_completion() -> nxa_wire::ProjectCompletion {
+    nxa_wire::ProjectCompletion {
+        paths: vec!["src/main.rs".to_owned(), "src/lib.rs".to_owned()],
+        truncated: true,
+    }
+}
+
 pub fn fixture_values() -> Vec<(String, Value)> {
     let mut values = frames()
         .into_iter()
@@ -593,6 +637,33 @@ pub fn fixture_values() -> Vec<(String, Value)> {
             reply: CommandReply::Accepted,
             error: None,
             result: Some(serde_json::json!({ "legacy_present": true })),
+        }),
+    ));
+    values.push((
+        "reply-accepted-skills-list".to_owned(),
+        nxa_wire::encode(&Frame::Reply {
+            id: "id-skills-list".to_owned(),
+            reply: CommandReply::Accepted,
+            error: None,
+            result: Some(nxa_wire::encode_skill_list(&skill_list())),
+        }),
+    ));
+    values.push((
+        "reply-accepted-skills-preview".to_owned(),
+        nxa_wire::encode(&Frame::Reply {
+            id: "id-skills-preview".to_owned(),
+            reply: CommandReply::Accepted,
+            error: None,
+            result: Some(nxa_wire::encode_skill_preview(&skill_preview())),
+        }),
+    ));
+    values.push((
+        "reply-accepted-project-complete".to_owned(),
+        nxa_wire::encode(&Frame::Reply {
+            id: "id-project-complete".to_owned(),
+            reply: CommandReply::Accepted,
+            error: None,
+            result: Some(nxa_wire::encode_project_completion(&project_completion())),
         }),
     ));
     values

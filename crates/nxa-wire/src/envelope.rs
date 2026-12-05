@@ -166,6 +166,20 @@ pub enum Op {
         /// Whether reasoning should be revealed.
         show: bool,
     },
+    /// Discover the child's bounded local Skill catalog.
+    SkillsList,
+    /// Read one bounded Skill body from the child's enabled sources.
+    SkillsPreview {
+        /// Source-qualified Skill identity.
+        skill: String,
+    },
+    /// Complete an `@path` prefix beneath the child's workspace root.
+    ProjectComplete {
+        /// Case-insensitive relative prefix.
+        prefix: String,
+        /// Requested result limit; the child caps it at its own maximum.
+        limit: usize,
+    },
 }
 
 /// Bounded safe command diagnostic carried by a reply.
@@ -553,6 +567,20 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
             map.insert("op".to_owned(), json!("config.set-show-reasoning"));
             map.insert("show".to_owned(), json!(show));
         }
+        Op::SkillsList => {
+            map.insert("op".to_owned(), json!("skills.list"));
+        }
+        Op::SkillsPreview { skill } => {
+            map.insert("op".to_owned(), json!("skills.preview"));
+            // `id` is reserved for request correlation; the Skill identity
+            // travels as `skill`, matching `submit.skill`.
+            map.insert("skill".to_owned(), json!(skill));
+        }
+        Op::ProjectComplete { prefix, limit } => {
+            map.insert("op".to_owned(), json!("project.complete"));
+            map.insert("prefix".to_owned(), json!(prefix));
+            map.insert("limit".to_owned(), json!(limit));
+        }
     }
 }
 
@@ -634,6 +662,14 @@ fn decode_op(map: &Map<String, Value>, id: &str) -> Result<Op, DecodeError> {
         }),
         "config.set-show-reasoning" => Ok(Op::ConfigSetShowReasoning {
             show: required_bool(map, "show")?,
+        }),
+        "skills.list" => Ok(Op::SkillsList),
+        "skills.preview" => Ok(Op::SkillsPreview {
+            skill: required_str(map, "skill")?.to_owned(),
+        }),
+        "project.complete" => Ok(Op::ProjectComplete {
+            prefix: required_str(map, "prefix")?.to_owned(),
+            limit: required_usize(map, "limit")?,
         }),
         _ => Err(DecodeError::UnknownOp { id: id.to_owned() }),
     }

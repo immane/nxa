@@ -66,6 +66,37 @@ impl std::fmt::Display for SkillId {
     }
 }
 
+/// One discovered Skill safe to show in a list. `id` is the source-qualified
+/// `user:name` or `project:name` identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillEntry {
+    /// Source-qualified identity.
+    pub id: String,
+    /// Short, author-supplied description.
+    pub description: String,
+}
+
+/// One bounded Skill body prepared for preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillPreview {
+    /// Presentation title derived from the identity.
+    pub title: String,
+    /// Skill body without its frontmatter.
+    pub text: String,
+    /// Always false: an oversized body is rejected, never silently cut.
+    pub truncated: bool,
+}
+
+/// Why a Skill preview could not be produced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkillPreviewError {
+    /// The identity is not a valid source-qualified Skill ID.
+    InvalidId,
+    /// The identity is valid but the Skill cannot be read from an enabled
+    /// source.
+    Unavailable,
+}
+
 /// Host-selected Skill roots. Construction does not touch the filesystem.
 /// The caller must pass a project root only when its Skills are enabled.
 pub struct SkillCatalog {
@@ -102,6 +133,31 @@ impl SkillCatalog {
             user_config_dir,
             trusted_project,
         }
+    }
+
+    /// Discover a bounded, deterministic catalog as wire-safe entries.
+    /// Missing directories are normal; other filesystem failures are explicit.
+    pub fn entries(&self) -> io::Result<Vec<SkillEntry>> {
+        Ok(self
+            .discover()?
+            .into_iter()
+            .map(|(id, metadata)| SkillEntry {
+                id: id.to_string(),
+                description: metadata.description,
+            })
+            .collect())
+    }
+
+    /// Parse and read one Skill for preview. The same discovery and body
+    /// bounds apply to both the in-process TUI and the stdio child.
+    pub fn preview(&self, id: &str) -> Result<SkillPreview, SkillPreviewError> {
+        let id = SkillId::parse(id).map_err(|_| SkillPreviewError::InvalidId)?;
+        let text = self.load(&id).map_err(|_| SkillPreviewError::Unavailable)?;
+        Ok(SkillPreview {
+            title: format!("Skill preview · {id}"),
+            text,
+            truncated: false,
+        })
     }
 
     /// Discover a bounded, deterministic catalog without opening Skill bodies.
@@ -481,6 +537,39 @@ mod tests {
             assert!(dir.reference("review", Path::new(path)).is_err());
         }
         assert!(dir.load("../review").is_err());
+    }
+
+    #[test]
+    fn entries_and_preview_match_discovery_and_body_bounds() {
+        let temp = Fixture::new();
+        temp.add(
+            "review",
+            "---\nname: review\ndescription: Review changes\n---\nReview tests.",
+        );
+        let catalog = SkillCatalog::new(Some(temp.0.clone()), None);
+        assert_eq!(
+            catalog.entries().unwrap(),
+            [SkillEntry {
+                id: "user:review".to_owned(),
+                description: "Review changes".to_owned(),
+            }]
+        );
+        assert_eq!(
+            catalog.preview("user:review").unwrap(),
+            SkillPreview {
+                title: "Skill preview · user:review".to_owned(),
+                text: "Review tests.".to_owned(),
+                truncated: false,
+            }
+        );
+        assert_eq!(
+            catalog.preview("review").unwrap_err(),
+            SkillPreviewError::InvalidId
+        );
+        assert_eq!(
+            catalog.preview("user:missing").unwrap_err(),
+            SkillPreviewError::Unavailable
+        );
     }
 
     #[test]

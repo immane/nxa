@@ -1,0 +1,13 @@
+{
+  "id": "id-project-complete",
+  "kind": "reply",
+  "reply": "accepted",
+  "result": {
+    "paths": [
+      "src/main.rs",
+      "src/lib.rs"
+    ],
+    "truncated": true
+  },
+  "v": 1
+}

@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod catalog;
 #[cfg(feature = "client")]
 pub mod client;
 pub mod config;
@@ -13,6 +14,11 @@ pub mod envelope;
 pub mod event;
 pub mod frame;
 
+pub use catalog::{
+    ProjectCompletion, SkillList, SkillListEntry, SkillPreview, decode_project_completion,
+    decode_skill_list, decode_skill_preview, encode_project_completion, encode_skill_list,
+    encode_skill_preview,
+};
 #[cfg(feature = "client")]
 pub use client::{
     ClientError, HANDSHAKE_TIMEOUT, MAX_PENDING_REQUESTS, ReadyInfo, Reply, SESSION_EVENT_CAPACITY,

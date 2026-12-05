@@ -88,7 +88,10 @@ mod delegation;
 mod diagnostics;
 mod input_ready;
 
-use backend::{BackendSession, ConfigClient, ConfigOpFailureKind, InProcessBackend, RunSelection};
+use backend::{
+    BackendSession, CatalogClient, CatalogOpFailure, ConfigClient, ConfigOpFailureKind,
+    InProcessBackend, RunSelection,
+};
 use input_ready::InputReady;
 
 const DEMO_PROFILE: &str = "m0-test";
@@ -894,6 +897,18 @@ fn apply_backend_workspace(front: &mut Frontend, backend: &InProcessBackend) {
     }
 }
 
+/// Mirrors every capability this child advertises onto one frontend. Older
+/// children keep the local Skills, completion, configuration and restore
+/// behavior because the corresponding client stays `None`.
+fn attach_backend_capabilities(front: &mut Frontend, backend: &InProcessBackend) {
+    front.backend_is_stdio = backend.is_stdio();
+    front.stdio_submit_model = backend.supports_submit_model();
+    front.stdio_config = backend.config_client();
+    front.stdio_skills = backend.skills_catalog_client();
+    front.stdio_path_completion = backend.project_complete_client();
+    apply_backend_workspace(front, backend);
+}
+
 /// Local conversation registry: every slot shares the startup
 /// configuration template but owns its backend session and history. Only the
 /// active slot is polled and drawn; background slots keep buffering. A future
@@ -1002,10 +1017,7 @@ impl SessionRegistry {
             SessionId::new(format!("{DEMO_SESSION}-{number}")).map_err(io::Error::other)?
         };
         let mut front = Frontend::with_config(session, session_config);
-        front.backend_is_stdio = self.backend.is_stdio();
-        front.stdio_submit_model = self.backend.supports_submit_model();
-        front.stdio_config = self.backend.config_client();
-        apply_backend_workspace(&mut front, &self.backend);
+        attach_backend_capabilities(&mut front, &self.backend);
         let label = format!("s{number}");
         front.state.set_session_label(&label);
         front
@@ -1347,6 +1359,15 @@ fn closed_stream_outcome(front: &Frontend) -> (io::Result<()>, Option<&'static s
     (Ok(()), completeness_warning(completeness))
 }
 
+/// One in-flight child `project.complete` request. `generation` and `query`
+/// bind the reply to the prefix that requested it, so a late answer never
+/// replaces a newer candidate set.
+struct PendingCompletion {
+    generation: u64,
+    query: String,
+    receiver: tokio::sync::oneshot::Receiver<Result<nxa_wire::ProjectCompletion, CatalogOpFailure>>,
+}
+
 /// Frontend session state: presentation, focus, accepted-run merge, and the
 /// live runtime approval notice used to build decisions.
 struct Frontend {
@@ -1391,6 +1412,16 @@ struct Frontend {
     /// Child-owned configuration channel. `Some` only for a stdio child that
     /// advertises `config`; `None` keeps the local document path unchanged.
     stdio_config: Option<ConfigClient>,
+    /// Child-served Skills catalog. `Some` only for a stdio child that
+    /// advertises `skills-catalog`; `None` keeps the local lookup.
+    stdio_skills: Option<CatalogClient>,
+    /// Child-served project completion. `Some` only for a stdio child that
+    /// advertises `project-complete`; `None` keeps the local scan.
+    stdio_path_completion: Option<CatalogClient>,
+    /// Monotonic request marker: a reply for an older prefix is dropped.
+    completion_generation: u64,
+    /// In-flight child completion request, polled without blocking input.
+    pending_completion: Option<PendingCompletion>,
     /// One static notice when a stdio model switch can only apply next time.
     stdio_model_notice_shown: bool,
     /// Queued `:session` intents in recording order: key handling appends on
@@ -1436,6 +1467,10 @@ impl Frontend {
             backend_is_stdio: false,
             stdio_submit_model: false,
             stdio_config: None,
+            stdio_skills: None,
+            stdio_path_completion: None,
+            completion_generation: 0,
+            pending_completion: None,
             stdio_model_notice_shown: false,
             pending_session_cmds: Vec::new(),
             draft_skill: None,
@@ -1784,15 +1819,92 @@ impl Frontend {
 
     fn refresh_file_completions(&mut self) {
         let Some((_, _, query)) = self.state.composer_at_token() else {
-            self.state.clear_completions();
+            self.cancel_file_completions();
             return;
         };
+        if let Some(client) = self.stdio_path_completion.clone() {
+            if self.state.project_dir().is_none() {
+                self.cancel_file_completions();
+                return;
+            }
+            self.completion_generation = self.completion_generation.wrapping_add(1);
+            let generation = self.completion_generation;
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            let Ok(handle) = tokio::runtime::Handle::try_current() else {
+                // Production stdio slots always run inside the frontend
+                // runtime; without one, never fall back to a local scan.
+                self.pending_completion = None;
+                return;
+            };
+            let request_query = query.clone();
+            handle.spawn(async move {
+                let result = client
+                    .complete_paths(&request_query, nxa_tools::project_complete::MAX_RESULTS)
+                    .await;
+                let _ = sender.send(result);
+            });
+            self.pending_completion = Some(PendingCompletion {
+                generation,
+                query,
+                receiver,
+            });
+            return;
+        }
         let Some(root) = self.state.project_dir() else {
             self.state.clear_completions();
             return;
         };
+        let completion = nxa_tools::project_complete::complete_project_paths(
+            std::path::Path::new(root),
+            &query,
+            nxa_tools::project_complete::MAX_RESULTS,
+        );
+        self.apply_completion_paths(completion.paths);
+    }
+
+    /// Drops any in-flight child completion and the visible candidates.
+    fn cancel_file_completions(&mut self) {
+        self.completion_generation = self.completion_generation.wrapping_add(1);
+        self.pending_completion = None;
+        self.state.clear_completions();
+    }
+
+    /// Polls the in-flight child completion without blocking input. A reply
+    /// for an older generation or prefix is ignored.
+    fn poll_file_completions(&mut self) -> bool {
+        let Some(pending) = self.pending_completion.as_mut() else {
+            return false;
+        };
+        match pending.receiver.try_recv() {
+            Ok(Ok(completion)) => {
+                let generation = pending.generation;
+                let query = pending.query.clone();
+                self.pending_completion = None;
+                let current_query = self.state.composer_at_token().map(|(_, _, query)| query);
+                if generation != self.completion_generation
+                    || current_query.as_deref() != Some(query.as_str())
+                {
+                    return false;
+                }
+                self.apply_completion_paths(completion.paths);
+                true
+            }
+            Ok(Err(_)) => {
+                self.pending_completion = None;
+                self.state.clear_completions();
+                true
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => false,
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                self.pending_completion = None;
+                false
+            }
+        }
+    }
+
+    fn apply_completion_paths(&mut self, paths: Vec<String>) {
         self.state.set_completion_items(
-            find_project_paths(std::path::Path::new(root), &query)
+            paths
                 .into_iter()
                 .map(|path| CompletionItem {
                     info: if path.ends_with('/') {
@@ -2406,104 +2518,16 @@ fn write_osc52(text: &str) -> bool {
 }
 
 /// Bounded, symlink-free path completion beneath the canonical project root.
-/// It only returns relative names; it never opens or attaches file contents.
+/// The scan itself lives in `nxa-tools` so the stdio child computes the same
+/// candidates. It only returns relative names; it never opens file contents.
+#[cfg(test)]
 fn find_project_paths(root: &std::path::Path, query: &str) -> Vec<String> {
-    use std::time::{Duration, Instant};
-    const MAX_VISITED: usize = 1_000;
-    const MAX_DEPTH: usize = 5;
-    const MAX_RESULTS: usize = 10;
-    const BUDGET: Duration = Duration::from_millis(12);
-    const EXCLUDED: &[&str] = &[
-        ".git",
-        ".nxa",
-        ".next",
-        ".venv",
-        "__pycache__",
-        "build",
-        "dist",
-        "node_modules",
-        "target",
-        "vendor",
-    ];
-
-    let Ok(root) = std::fs::canonicalize(root) else {
-        return Vec::new();
-    };
-    if !root.is_dir() {
-        return Vec::new();
-    }
-    let query = query.to_lowercase();
-    let started = Instant::now();
-    let mut visited = 0usize;
-    let mut stack = vec![(root.clone(), String::new(), 0usize)];
-    let mut matches = Vec::<(bool, String)>::new();
-    while let Some((directory, prefix, depth)) = stack.pop() {
-        if visited >= MAX_VISITED || started.elapsed() >= BUDGET {
-            break;
-        }
-        let Ok(entries) = std::fs::read_dir(&directory) else {
-            continue;
-        };
-        let remaining = MAX_VISITED.saturating_sub(visited);
-        let mut entries: Vec<_> = entries
-            .take(remaining.saturating_add(1))
-            .filter_map(Result::ok)
-            .collect();
-        entries.sort_by_key(std::fs::DirEntry::file_name);
-        for entry in entries {
-            visited += 1;
-            if visited > MAX_VISITED || started.elapsed() >= BUDGET {
-                break;
-            }
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            if name.is_empty()
-                || name.chars().any(|char| {
-                    char.is_control()
-                        || nxa_tui::sanitize::sanitize(&char.to_string()) != char.to_string()
-                })
-            {
-                continue;
-            }
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            // file_type does not follow symlinks; symlink targets are never
-            // traversed or offered as paths.
-            if file_type.is_symlink() {
-                continue;
-            }
-            let relative = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{prefix}/{name}")
-            };
-            let is_dir = file_type.is_dir();
-            if !is_dir || depth < MAX_DEPTH {
-                let needle = relative.to_lowercase();
-                if query.is_empty() || needle.contains(&query) {
-                    let display = if is_dir {
-                        format!("{relative}/")
-                    } else {
-                        relative.clone()
-                    };
-                    matches.push((needle.starts_with(&query), display));
-                }
-            }
-            if is_dir && depth < MAX_DEPTH && !EXCLUDED.contains(&name.as_str()) {
-                stack.push((entry.path(), relative, depth + 1));
-            }
-        }
-    }
-    matches.sort_by(|(prefix_a, path_a), (prefix_b, path_b)| {
-        prefix_b.cmp(prefix_a).then_with(|| path_a.cmp(path_b))
-    });
-    matches
-        .into_iter()
-        .take(MAX_RESULTS)
-        .map(|(_, path)| path)
-        .collect()
+    nxa_tools::project_complete::complete_project_paths(
+        root,
+        query,
+        nxa_tools::project_complete::MAX_RESULTS,
+    )
+    .paths
 }
 
 fn handle_mouse(front: &mut Frontend, mouse: MouseEvent) -> bool {
@@ -2647,30 +2671,81 @@ fn local_skill_document(
     config_path: Option<&std::path::Path>,
     id: Option<&str>,
 ) -> Result<(String, String), &'static str> {
-    use nxa_tools::skills::{SkillCatalog, SkillId};
-    use std::fmt::Write as _;
+    use nxa_tools::skills::{SkillCatalog, SkillPreviewError};
 
     let catalog = SkillCatalog::for_user_config(config_path);
     if let Some(id) = id {
-        let id = SkillId::parse(id).map_err(|_| "Usage: :skills [user:<name>]")?;
-        let text = catalog
-            .load(&id)
-            .map_err(|_| "This local user Skill could not be read.")?;
-        return Ok((format!("Skill preview · {id}"), text));
+        let preview = catalog.preview(id).map_err(|error| match error {
+            SkillPreviewError::InvalidId => "Usage: :skills [user:<name>]",
+            SkillPreviewError::Unavailable => "This local user Skill could not be read.",
+        })?;
+        return Ok((preview.title, preview.text));
     }
     let entries = catalog
-        .discover()
+        .entries()
         .map_err(|_| "Could not read the local Skills directory.")?;
+    Ok((
+        "Skills".to_owned(),
+        skill_list_text(
+            entries
+                .iter()
+                .map(|entry| (entry.id.as_str(), entry.description.as_str())),
+        ),
+    ))
+}
+
+fn skill_list_text<'a>(entries: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    use std::fmt::Write as _;
+
     let mut text = "Local user Skills. Previewing does not send anything to the model.\n\
                     To preview one, close this dialog and enter :skills user:<name>.\n\n"
         .to_owned();
-    if entries.is_empty() {
+    let mut any = false;
+    for (id, description) in entries {
+        any = true;
+        let _ = writeln!(text, "{id} — {description}");
+    }
+    if !any {
         text.push_str("No local user Skills found.");
     }
-    for (id, entry) in entries {
-        let _ = writeln!(text, "{id} — {}", entry.description);
+    text
+}
+
+/// Resolves the Skills dialog text through the child when it advertises
+/// `skills-catalog`; otherwise the local catalog remains authoritative.
+fn skills_document(front: &Frontend, id: Option<&str>) -> Result<(String, String), &'static str> {
+    if let Some(client) = &front.stdio_skills {
+        return match id {
+            Some(id) => client
+                .skill_preview(id)
+                .map(|preview| (preview.title, preview.text))
+                .map_err(|error| match error {
+                    CatalogOpFailure::InvalidSkill => "Usage: :skills [user:<name>]",
+                    CatalogOpFailure::UnknownSkill => "This local user Skill could not be read.",
+                    CatalogOpFailure::Unavailable => "stdio backend Skills are unavailable.",
+                }),
+            None => client
+                .skill_list()
+                .map(|list| {
+                    (
+                        "Skills".to_owned(),
+                        skill_list_text(
+                            list.entries
+                                .iter()
+                                .map(|entry| (entry.id.as_str(), entry.description.as_str())),
+                        ),
+                    )
+                })
+                .map_err(|_| "stdio backend Skills are unavailable."),
+        };
     }
-    Ok(("Skills".to_owned(), text))
+    let path = front
+        .user_config
+        .lock()
+        .expect("user configuration lockable")
+        .path
+        .clone();
+    local_skill_document(path.as_deref(), id)
 }
 
 /// Executes a local desktop command. Returns true only when the loop must
@@ -2729,13 +2804,7 @@ fn handle_slash(front: &mut Frontend, command: SlashCommand) -> bool {
                 }
                 return false;
             }
-            let path = front
-                .user_config
-                .lock()
-                .expect("user configuration lockable")
-                .path
-                .clone();
-            match local_skill_document(path.as_deref(), id.as_deref()) {
+            match skills_document(front, id.as_deref()) {
                 Ok((title, text)) => front.state.open_local_document(&title, &text),
                 Err(message) => front.state.notice(message),
             }
@@ -3223,10 +3292,8 @@ async fn restore_persisted_session(sessions: &mut SessionRegistry, id: &str) {
     let number = sessions.slots.len() + 1;
     let label = format!("s{number}");
     let mut front = Frontend::with_config(adopted, config.clone());
-    front.backend_is_stdio = sessions.backend.is_stdio();
-    front.stdio_submit_model = sessions.backend.supports_submit_model();
+    attach_backend_capabilities(&mut front, &sessions.backend);
     front.state.set_session_label(&label);
-    apply_backend_workspace(&mut front, &sessions.backend);
     front
         .state
         .record_restored_history(reply.restored_history());
@@ -3641,19 +3708,25 @@ async fn handle_key_with_runtime(
                 Ok(command) => {
                     let draft = front.state.composer().to_owned();
                     let skill = if let Some(id) = &front.draft_skill {
-                        let path = front
-                            .user_config
-                            .lock()
-                            .expect("user configuration lockable")
-                            .path
-                            .clone();
-                        let catalog =
-                            nxa_tools::skills::SkillCatalog::for_user_config(path.as_deref());
-                        match catalog.load(id) {
-                            Ok(body) => Some((id.clone(), body)),
-                            Err(_) => {
-                                front.state.notice("Selected Skill could not be read. Draft preserved; use :skills clear to remove it.");
-                                return false;
+                        if front.backend_is_stdio {
+                            // The child owns its Skill sources and loads the
+                            // selected body; the TUI never reads them itself.
+                            Some((id.clone(), String::new()))
+                        } else {
+                            let path = front
+                                .user_config
+                                .lock()
+                                .expect("user configuration lockable")
+                                .path
+                                .clone();
+                            let catalog =
+                                nxa_tools::skills::SkillCatalog::for_user_config(path.as_deref());
+                            match catalog.load(id) {
+                                Ok(body) => Some((id.clone(), body)),
+                                Err(_) => {
+                                    front.state.notice("Selected Skill could not be read. Draft preserved; use :skills clear to remove it.");
+                                    return false;
+                                }
                             }
                         }
                     } else {
@@ -3678,7 +3751,7 @@ async fn handle_key_with_runtime(
         }
         Action::Newline => {
             front.state.composer_newline();
-            front.state.clear_completions();
+            front.cancel_file_completions();
         }
         Action::Type(char) => {
             front.state.composer_type(char);
@@ -3934,9 +4007,7 @@ async fn interactive(
     };
     let mut front = Frontend::with_config(session, session_config.clone());
     front.execution = session_config.execution;
-    front.backend_is_stdio = stdio.is_some();
-    front.stdio_submit_model = process_backend.supports_submit_model();
-    apply_backend_workspace(&mut front, &process_backend);
+    attach_backend_capabilities(&mut front, &process_backend);
     if let Some(config) = process_backend.config_client() {
         front.stdio_config = Some(config.clone());
         match config.get() {
@@ -4445,6 +4516,7 @@ async fn interactive_loop(
                     gate.request_input();
                     input_ready.defer(&mut input_interval);
                 }
+                dirty |= sessions.active_mut().front.poll_file_completions();
                 let cmds = sessions.active_mut().front.take_session_cmds();
                 for cmd in &cmds {
                     execute_session_command(sessions, cmd).await;
@@ -4453,6 +4525,7 @@ async fn interactive_loop(
             }
             Some(LoopStep::Tick) => {
                 dirty |= sessions.poll_maintenance();
+                dirty |= sessions.active_mut().front.poll_file_completions();
                 // A just-expired copy toast needs one last frame to vanish;
                 // without input the loop would otherwise hold it forever.
                 dirty |= sessions.active_mut().front.state.poll_toast_expired();
@@ -9019,6 +9092,8 @@ mod cov_main_topup {
     async fn local_skill_preview_opens_without_submitting_or_recording_its_body() {
         let (runtime, _streams) = build_runtime().expect("demo wiring is valid");
         let mut front = Frontend::new(session());
+        // An older stdio child without `skills-catalog` keeps the local read.
+        front.backend_is_stdio = true;
         let dir = temp_config_dir("local-skills");
         let path = dir.join("config.json");
         let skill = dir.join("skills/review");
@@ -9043,6 +9118,172 @@ mod cov_main_topup {
         assert!(!handle_key(&mut front, &runtime, press(KeyCode::Esc)).await);
         assert!(!front.state.help_open());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn test_catalog_client(paths: &[&str]) -> (CatalogClient, Arc<backend::TestCatalogClient>) {
+        CatalogClient::test(
+            nxa_wire::SkillList {
+                entries: vec![nxa_wire::SkillListEntry {
+                    id: "user:review".to_owned(),
+                    description: "Child review".to_owned(),
+                }],
+            },
+            Some(nxa_wire::SkillPreview {
+                title: "Skill preview · user:review".to_owned(),
+                text: "Child body".to_owned(),
+                truncated: false,
+            }),
+            nxa_wire::ProjectCompletion {
+                paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+                truncated: false,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn stdio_skills_dialog_and_preview_use_the_child_ops() {
+        let (runtime, _streams) = build_runtime().expect("demo wiring is valid");
+        let mut front = Frontend::new(session());
+        front.backend_is_stdio = true;
+        let (client, fake) = test_catalog_client(&[]);
+        front.stdio_skills = Some(client);
+
+        type_command(&mut front, "skills");
+        assert!(!handle_key(&mut front, &runtime, press(KeyCode::Enter)).await);
+        assert!(front.state.help_open());
+        let (title, text) = front
+            .state
+            .local_document()
+            .expect("the child catalog opens a dialog");
+        assert_eq!(title, "Skills");
+        assert!(text.contains("user:review — Child review"), "{text}");
+        assert!(!text.contains("Child body"));
+
+        assert!(!handle_key(&mut front, &runtime, press(KeyCode::Esc)).await);
+        type_command(&mut front, "skills user:review");
+        assert!(!handle_key(&mut front, &runtime, press(KeyCode::Enter)).await);
+        let (title, text) = front
+            .state
+            .local_document()
+            .expect("the child preview opens a dialog");
+        assert_eq!(title, "Skill preview · user:review");
+        assert_eq!(text, "Child body");
+        assert_eq!(fake.calls(), ["skills.list", "skills.preview"]);
+        assert!(front.state.active_run().is_none());
+    }
+
+    #[tokio::test]
+    async fn stdio_completion_uses_the_child_and_drops_a_stale_reply() {
+        let mut front = Frontend::new(session());
+        front.backend_is_stdio = true;
+        front.state.set_project_dir("/workspace");
+        let (client, fake) = test_catalog_client(&["src/main.rs"]);
+        front.stdio_path_completion = Some(client);
+        front.state.composer_type('@');
+        front.state.composer_type('s');
+        front.refresh_file_completions();
+
+        let mut applied = false;
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+            if front.poll_file_completions() {
+                applied = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(applied, "the child reply is applied");
+        assert_eq!(fake.calls(), ["project.complete"]);
+        assert_eq!(
+            front
+                .state
+                .completions()
+                .iter()
+                .map(|item| item.insert.as_str())
+                .collect::<Vec<_>>(),
+            ["src/main.rs"]
+        );
+
+        // A reply bound to an older prefix/generation never replaces the
+        // newer candidate set.
+        front.cancel_file_completions();
+        front.state.composer_type('n');
+        front.completion_generation = 2;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        sender
+            .send(Ok(nxa_wire::ProjectCompletion {
+                paths: vec!["old-prefix.txt".to_owned()],
+                truncated: false,
+            }))
+            .expect("stale reply is deliverable");
+        front.pending_completion = Some(PendingCompletion {
+            generation: 1,
+            query: "s".to_owned(),
+            receiver,
+        });
+        assert!(!front.poll_file_completions(), "the stale reply is dropped");
+        assert!(
+            front
+                .state
+                .completions()
+                .iter()
+                .all(|item| item.insert != "old-prefix.txt")
+        );
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        sender
+            .send(Ok(nxa_wire::ProjectCompletion {
+                paths: vec!["new-prefix.txt".to_owned()],
+                truncated: false,
+            }))
+            .expect("current reply is deliverable");
+        front.pending_completion = Some(PendingCompletion {
+            generation: 2,
+            query: "sn".to_owned(),
+            receiver,
+        });
+        assert!(front.poll_file_completions(), "the current reply applies");
+        assert_eq!(
+            front
+                .state
+                .completions()
+                .iter()
+                .map(|item| item.insert.as_str())
+                .collect::<Vec<_>>(),
+            ["new-prefix.txt"]
+        );
+    }
+
+    #[test]
+    fn older_stdio_child_keeps_local_completion_and_skills_fallback() {
+        let root = std::env::temp_dir().join(format!(
+            "nxa-tui-old-stdio-{}-{}",
+            std::process::id(),
+            SESSION_NONCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "contents").unwrap();
+        let mut front = Frontend::new(session());
+        front.backend_is_stdio = true;
+        front
+            .state
+            .set_project_dir(root.to_string_lossy().into_owned());
+        front.state.composer_type('@');
+        for ch in "src/mai".chars() {
+            front.state.composer_type(ch);
+        }
+        front.refresh_file_completions();
+        assert_eq!(
+            front
+                .state
+                .completions()
+                .iter()
+                .map(|item| item.insert.as_str())
+                .collect::<Vec<_>>(),
+            ["src/main.rs"],
+            "without project-complete the local scan is retained"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
