@@ -88,14 +88,17 @@ through `diagnostics.status`.
 4. Before `ready`, the child accepts no other frame. Without `hello` within
    10 seconds it exits `3`.
 
-Revision-1 capabilities: `sessions`, `submit`, `submit-model`, `skills`,
-`skills-catalog`, `project-complete`, `cancel`, `approvals`, `snapshot`,
-`config`, `diagnostics`, and `history` (only with `--history`). The client must not send an
+Revision-1 capabilities: `sessions`, `submit`, `submit-model`, `helpers`,
+`skills`, `skills-catalog`, `project-complete`, `cancel`, `approvals`,
+`snapshot`, `config`, `diagnostics`, and `history` (only with `--history`).
+The client must not send an
 operation whose capability is absent. If it does, the child replies `rejected`
 with `error.category` `unsupported-capability` (for example
 `history-unavailable` without `--history`) and executes nothing. A client must
 not send `submit.model` unless the child advertises `submit-model`; older
-children keep the bind-at-create behavior. A client must not send `config.*`
+children keep the bind-at-create behavior. `session.create` carries `helpers`
+only when the child advertises `helpers`; older children ignore the field and
+report no `result.helpers`, so the client keeps its unavailable notice. A client must not send `config.*`
 unless the child advertises `config`; older children keep the client's local
 configuration document. A client must not send `skills.list`/`skills.preview`
 unless the child advertises `skills-catalog`, or `project.complete` unless it
@@ -123,7 +126,7 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 
 | `op` | Fields | `result` on `accepted` |
 | --- | --- | --- |
-| `session.create` | `model?`, `project_root?` | `session`, `model`, `writable` |
+| `session.create` | `model?`, `project_root?`, `helpers?` | `session`, `model`, `writable`, `helpers` |
 | `session.close` | `session` | none. Rejected while a run is active |
 | `submit` | `session`, `request`, `input`, `profile`, `skill?`, `model?` | `run`, `model` |
 | `cancel` | `session`, `run` | none |
@@ -155,6 +158,18 @@ run starts and no per-run binding is retained. An accepted submit result is
 session created without a model (which rejects `submit` unless
 `--scripted-provider`). A later picker or `submit.model` change affects only
 later runs, never an accepted one.
+
+`session.create.helpers` defaults to false. When true and the child has a tools
+root, local execution, and a per-run model, it registers the same read-only
+`delegate_start` and `delegate_await` tools, policy exploration permission and
+environment note as the in-process TUI. Helper children get only project
+read/list/search tools and must be collected explicitly with `delegate_await`;
+writable Helpers and automatic Steer or Queue delivery are not offered on this
+transport. The result reports `helpers: true` only when the tools were
+registered; otherwise the session still succeeds with `helpers: false`, and the
+client shows its existing Helpers-unavailable notice. Helper events stay
+ordinary run events (for example child completion); no new event kinds are
+added.
 
 `history.restore` creates a new live session whose session id is the saved
 `target`, bound like `session.create` with no default model, and loads the
@@ -316,7 +331,8 @@ the scripted provider; a session created without a model accepts
 tool; child crash mid-run; stalled client
 (blocked stdout) under an output flood with cancel staying responsive;
 round-trip fixtures for every command, reply and event payload including
-`ready.workspace`, `history.restore`, `history.status`, `skills.list`,
+`ready.workspace`, `session.create` helpers, `history.restore`,
+`history.status`, `skills.list`,
 `skills.preview`, `diagnostics.status` and `project.complete`; reasoning
 events only with `--local-reasoning`; a diagnostics log written with private
 permissions and an unwritable log reported through `diagnostics.status`

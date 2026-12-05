@@ -56,6 +56,47 @@ fn submit_model_is_optional_and_round_trips() {
 }
 
 #[test]
+fn session_create_helpers_is_optional_and_round_trips() {
+    for helpers in [false, true] {
+        let frame = nxa_wire::Frame::Request {
+            id: "id-session-create-helpers".to_owned(),
+            op: nxa_wire::Op::SessionCreate {
+                model: Some("model-1".to_owned()),
+                project_root: None,
+                helpers,
+            },
+        };
+        let encoded = encode(&frame);
+        assert_eq!(
+            encoded.get("helpers").and_then(Value::as_bool),
+            helpers.then_some(true),
+            "helpers is encoded only when true"
+        );
+        round_trip(&frame);
+    }
+    let encoded = encode(&nxa_wire::Frame::Request {
+        id: "id-session-create-default".to_owned(),
+        op: nxa_wire::Op::SessionCreate {
+            model: None,
+            project_root: None,
+            helpers: false,
+        },
+    });
+    let Value::Object(mut map) = encoded else {
+        panic!("encoded request is an object");
+    };
+    map.remove("helpers");
+    let decoded = decode(map).expect("absent helpers decodes");
+    assert!(matches!(
+        decoded,
+        nxa_wire::Frame::Request {
+            op: nxa_wire::Op::SessionCreate { helpers: false, .. },
+            ..
+        }
+    ));
+}
+
+#[test]
 fn ready_workspace_is_optional_and_round_trips() {
     for workspace in [
         None,

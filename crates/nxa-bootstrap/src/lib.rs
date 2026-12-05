@@ -25,6 +25,7 @@ use nxa_config::{
 use nxa_runtime::SessionStoreHandle;
 use nxa_session::FileSessionStore;
 
+pub mod delegation;
 pub mod session;
 
 pub use nxa_config::{ExecutionMode, ServerToolsMode};

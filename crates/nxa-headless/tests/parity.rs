@@ -254,6 +254,7 @@ fn child_create(client: &StdioClient) -> SessionId {
             Op::SessionCreate {
                 model: None,
                 project_root: None,
+                helpers: false,
             },
             WAIT,
         ))

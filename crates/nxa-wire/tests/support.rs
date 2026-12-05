@@ -194,6 +194,7 @@ pub fn ops() -> Vec<(&'static str, Op)> {
             Op::SessionCreate {
                 model: Some("model-1".to_owned()),
                 project_root: Some("/tmp/project".to_owned()),
+                helpers: true,
             },
         ),
         ("session-close", Op::SessionClose { session: session() }),
