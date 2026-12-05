@@ -1,0 +1,11 @@
+{
+  "kind": "event",
+  "payload": {
+    "turn": "turn-1",
+    "type": "model-response-discarded"
+  },
+  "run": "run-1",
+  "seq": 8,
+  "session": "sess-1",
+  "v": 1
+}

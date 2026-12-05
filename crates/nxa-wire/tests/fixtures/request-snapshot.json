@@ -1,0 +1,8 @@
+{
+  "id": "id-snapshot",
+  "kind": "request",
+  "op": "snapshot",
+  "request": "req-snapshot",
+  "run": "run-1",
+  "v": 1
+}

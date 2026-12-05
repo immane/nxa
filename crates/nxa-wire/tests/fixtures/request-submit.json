@@ -1,0 +1,18 @@
+{
+  "id": "id-submit",
+  "images": [
+    {
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "mime": "image/png"
+    }
+  ],
+  "input": "do the task",
+  "kind": "request",
+  "op": "submit",
+  "profile": "default",
+  "read_only": true,
+  "request": "req-submit",
+  "session": "sess-1",
+  "skill": "skill-1",
+  "v": 1
+}

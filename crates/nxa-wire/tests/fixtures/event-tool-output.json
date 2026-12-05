@@ -1,0 +1,13 @@
+{
+  "kind": "event",
+  "payload": {
+    "call": "call-1",
+    "preview": "working",
+    "truncated": true,
+    "type": "tool-output"
+  },
+  "run": "run-1",
+  "seq": 12,
+  "session": "sess-1",
+  "v": 1
+}

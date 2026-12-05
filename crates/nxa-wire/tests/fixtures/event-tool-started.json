@@ -1,0 +1,14 @@
+{
+  "kind": "event",
+  "payload": {
+    "args_preview": "{\"path\":\"src\"}",
+    "call": "call-1",
+    "revision": 0,
+    "tool": "host_read",
+    "type": "tool-started"
+  },
+  "run": "run-1",
+  "seq": 11,
+  "session": "sess-1",
+  "v": 1
+}

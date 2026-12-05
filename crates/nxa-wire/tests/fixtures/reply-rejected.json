@@ -1,0 +1,12 @@
+{
+  "error": {
+    "category": "invalid-input",
+    "code": "duplicate-request",
+    "message": "input is invalid",
+    "retry": "do-not-retry"
+  },
+  "id": "id-reply",
+  "kind": "reply",
+  "reply": "rejected",
+  "v": 1
+}

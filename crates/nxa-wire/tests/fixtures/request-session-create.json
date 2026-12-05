@@ -1,0 +1,8 @@
+{
+  "id": "id-session-create",
+  "kind": "request",
+  "model": "model-1",
+  "op": "session.create",
+  "project_root": "/tmp/project",
+  "v": 1
+}

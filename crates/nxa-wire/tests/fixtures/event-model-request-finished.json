@@ -1,0 +1,12 @@
+{
+  "kind": "event",
+  "payload": {
+    "response_validated": true,
+    "turn": "turn-1",
+    "type": "model-request-finished"
+  },
+  "run": "run-1",
+  "seq": 7,
+  "session": "sess-1",
+  "v": 1
+}

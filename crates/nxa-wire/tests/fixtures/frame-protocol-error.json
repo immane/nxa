@@ -1,0 +1,10 @@
+{
+  "code": "unsupported-version",
+  "kind": "protocol-error",
+  "message": "wire revision is unsupported",
+  "supported": {
+    "max": 1,
+    "min": 1
+  },
+  "v": 1
+}

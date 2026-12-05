@@ -1,0 +1,11 @@
+{
+  "kind": "event",
+  "payload": {
+    "item": "item-call",
+    "type": "tool-call-preview"
+  },
+  "run": "run-1",
+  "seq": 9,
+  "session": "sess-1",
+  "v": 1
+}

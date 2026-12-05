@@ -1,0 +1,9 @@
+{
+  "cursor": "42",
+  "id": "id-history-list",
+  "kind": "request",
+  "limit": 10,
+  "op": "history.list",
+  "request": "req-list",
+  "v": 1
+}
