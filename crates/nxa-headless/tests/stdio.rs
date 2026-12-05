@@ -1779,17 +1779,22 @@ fn config_get_returns_models_favourites_recents_without_secrets() {
     assert!(result["revision"].as_u64().is_some(), "{result:?}");
 
     let raw = child.last_raw_frame();
-    for secret in [
+    // Report only which forbidden fixture matched, never its value or the
+    // frame, so the assertion itself cannot echo a credential-shaped string.
+    for (index, forbidden) in [
         ALPHA_ENDPOINT,
         BETA_ENDPOINT,
         ALPHA_STORED_REFERENCE,
         BETA_ENV_REFERENCE,
         "credential",
         "endpoint",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert!(
-            !raw.contains(secret),
-            "config snapshot leaked {secret:?}: {raw}"
+            !raw.contains(forbidden),
+            "config snapshot contains forbidden fixture #{index}"
         );
     }
     child.close_stdin();
