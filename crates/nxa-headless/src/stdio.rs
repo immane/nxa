@@ -61,7 +61,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 /// Static usage text for interactive-mode argument failures.
-pub const USAGE: &str = "usage: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--network enabled|disabled] [--history DIR] [--scripted-provider]";
+pub const USAGE: &str = "usage: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--network enabled|disabled] [--history DIR] [--local-reasoning] [--diagnostics-log FILE] [--scripted-provider]";
 
 /// Maximum live sessions advertised by `ready`.
 pub const MAX_SESSIONS: usize = 8;
@@ -96,6 +96,8 @@ struct Options {
     strict_tools: bool,
     network_access: Option<bool>,
     history: Option<PathBuf>,
+    local_reasoning: bool,
+    diagnostics_log: Option<PathBuf>,
     scripted_provider: bool,
 }
 
@@ -123,6 +125,17 @@ pub fn run(args: &[String]) -> i32 {
             });
             return 1;
         }
+    };
+
+    let (diagnostics, diagnostics_failed) = match options.diagnostics_log.as_deref() {
+        None => (None, false),
+        Some(path) => match nxa_session::diagnostics::DiagnosticLog::open_file(path) {
+            Ok(log) => (Some(log), false),
+            Err(_) => {
+                write_stderr_line("nxa-headless: diagnostics log unavailable");
+                (None, true)
+            }
+        },
     };
 
     let history = match options.history.as_deref() {
@@ -157,7 +170,13 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
 
-    let shared = Arc::new(Shared::new(loaded, &options, history));
+    let shared = Arc::new(Shared::new(
+        loaded,
+        &options,
+        history,
+        diagnostics,
+        diagnostics_failed,
+    ));
     let (inbound_tx, mut inbound_rx) = mpsc::channel::<Inbound>(INBOUND_CAPACITY);
     spawn_reader(inbound_tx);
 
@@ -242,6 +261,19 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
                     return Err(());
                 }
                 options.history = Some(PathBuf::from(next_value(args, &mut index)?));
+            }
+            "--local-reasoning" => {
+                if options.local_reasoning {
+                    return Err(());
+                }
+                options.local_reasoning = true;
+                index += 1;
+            }
+            "--diagnostics-log" => {
+                if options.diagnostics_log.is_some() {
+                    return Err(());
+                }
+                options.diagnostics_log = Some(PathBuf::from(next_value(args, &mut index)?));
             }
             "--scripted-provider" => {
                 if options.scripted_provider {
@@ -373,6 +405,7 @@ async fn handshake(
                 "config".to_owned(),
                 "skills-catalog".to_owned(),
                 "project-complete".to_owned(),
+                "diagnostics".to_owned(),
             ];
             if history {
                 capabilities.push("history".to_owned());
@@ -437,6 +470,12 @@ struct Shared {
     workspace_root: Option<String>,
     strict_tools: bool,
     scripted_provider: bool,
+    /// Trusted local presentation: publish reasoning deltas on session streams.
+    local_reasoning: bool,
+    /// Shared runtime metadata sink, or `None` when not requested.
+    diagnostics: Option<nxa_session::diagnostics::DiagnosticLog>,
+    /// True when the requested sink could not be opened; reported by status.
+    diagnostics_failed: bool,
     history: Option<SessionStoreHandle>,
     /// Directory opened by `--history`; also locates the legacy file.
     history_directory: Option<PathBuf>,
@@ -475,6 +514,8 @@ impl Shared {
         loaded: LoadedConfiguration,
         options: &Options,
         history: Option<SessionStoreHandle>,
+        diagnostics: Option<nxa_session::diagnostics::DiagnosticLog>,
+        diagnostics_failed: bool,
     ) -> Self {
         Self {
             config: Mutex::new(ConfigState {
@@ -489,6 +530,9 @@ impl Shared {
             workspace_root: canonical_tools_root(options.tools_root.as_deref()),
             strict_tools: options.strict_tools,
             scripted_provider: options.scripted_provider,
+            local_reasoning: options.local_reasoning,
+            diagnostics,
+            diagnostics_failed,
             history,
             history_directory: options.history.clone(),
             test_hold_requests: test_hold_requests_path(options.scripted_provider),
@@ -959,6 +1003,7 @@ async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
         Op::ConfigSetShowReasoning { show } => config_set_show_reasoning(shared, id, show),
         Op::SkillsList => skills_list(shared, id),
         Op::SkillsPreview { skill } => skills_preview(shared, id, &skill),
+        Op::DiagnosticsStatus => diagnostics_status(shared, id),
         Op::ProjectComplete { prefix, limit } => project_complete(shared, id, &prefix, limit),
     }
 }
@@ -1068,6 +1113,22 @@ fn skills_unavailable(id: &str) -> Value {
             RetryGuidance::DoNotRetry,
         )),
         None,
+    )
+}
+
+/// Reports the child's shared runtime diagnostics sink state. A sink that
+/// could not be opened at startup stays failed for the whole process.
+fn diagnostics_status(shared: &Arc<Shared>, id: &str) -> Value {
+    let write_failed = shared.diagnostics_failed
+        || shared
+            .diagnostics
+            .as_ref()
+            .is_some_and(nxa_session::diagnostics::DiagnosticLog::write_failed);
+    reply(
+        id,
+        CommandReply::Accepted,
+        None,
+        Some(json!({ "write_failed": write_failed })),
     )
 }
 
@@ -1206,6 +1267,13 @@ async fn assemble_session(
     };
     let (runtime, streams) =
         runtime.map_err(|_| CreateFailure::internal("runtime registration failed"))?;
+    if shared.local_reasoning {
+        runtime.enable_local_reasoning();
+    }
+    let runtime = match &shared.diagnostics {
+        Some(log) => runtime.with_diagnostic_writer(log.clone()),
+        None => runtime,
+    };
     Ok(AssembledSession {
         runtime,
         streams,
@@ -2639,6 +2707,9 @@ fn provider_for(request: &nxa_core::ModelRequest) -> FakeProvider {
     if input.contains("flood") {
         return FakeProvider::new(flood_script());
     }
+    if input.contains("reasoning") {
+        return FakeProvider::new(reasoning_script());
+    }
     let needs_approval = ["approval", "deny", "approve", "cancel", "eof", "tool"]
         .iter()
         .any(|word| input.contains(word));
@@ -2678,6 +2749,21 @@ fn stop_only() -> Vec<ProviderEvent> {
         Usage::new(None, None, UsageFinality::Final),
         None,
     ))]
+}
+
+/// Test-only script: one sensitive reasoning fragment then a stop turn. The
+/// runtime publishes it only when the child enabled local reasoning.
+fn reasoning_script() -> Vec<Vec<ProviderEvent>> {
+    vec![vec![
+        ProviderEvent::ReasoningDelta {
+            text: "considering the request".to_owned(),
+        },
+        ProviderEvent::TurnFinished(TurnFinished::new(
+            FinishReason::Stop,
+            Usage::new(None, None, UsageFinality::Final),
+            None,
+        )),
+    ]]
 }
 
 fn flood_script() -> Vec<Vec<ProviderEvent>> {

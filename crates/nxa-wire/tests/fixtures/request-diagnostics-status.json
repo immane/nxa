@@ -1,0 +1,6 @@
+{
+  "id": "id-diagnostics-status",
+  "kind": "request",
+  "op": "diagnostics.status",
+  "v": 1
+}

@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1163,6 +1164,78 @@ impl ConfigClient {
     }
 }
 
+/// Child-backed runtime diagnostics status, used only by `--backend stdio`.
+#[derive(Clone)]
+pub(crate) struct DiagnosticsClient {
+    inner: Arc<DiagnosticsClientInner>,
+}
+
+enum DiagnosticsClientInner {
+    Stdio(Arc<StdioClient>),
+    #[cfg(test)]
+    Test(Arc<TestDiagnosticsClient>),
+}
+
+impl DiagnosticsClient {
+    fn stdio(client: Arc<StdioClient>) -> Self {
+        Self {
+            inner: Arc::new(DiagnosticsClientInner::Stdio(client)),
+        }
+    }
+
+    async fn write_failed(&self) -> Option<bool> {
+        match &*self.inner {
+            DiagnosticsClientInner::Stdio(client) => {
+                let reply = client
+                    .request(Op::DiagnosticsStatus, STDIO_REQUEST_TIMEOUT)
+                    .await
+                    .ok()?;
+                if reply.reply != nxa_core::CommandReply::Accepted {
+                    return None;
+                }
+                reply
+                    .result
+                    .as_ref()
+                    .and_then(|result| result.get("write_failed"))
+                    .and_then(serde_json::Value::as_bool)
+            }
+            #[cfg(test)]
+            DiagnosticsClientInner::Test(test) => test.next(),
+        }
+    }
+
+    #[cfg(test)]
+    fn test(statuses: Vec<bool>) -> Self {
+        Self {
+            inner: Arc::new(DiagnosticsClientInner::Test(Arc::new(
+                TestDiagnosticsClient::new(statuses),
+            ))),
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestDiagnosticsClient {
+    statuses: Mutex<std::collections::VecDeque<bool>>,
+}
+
+#[cfg(test)]
+impl TestDiagnosticsClient {
+    fn new(statuses: Vec<bool>) -> Self {
+        Self {
+            statuses: Mutex::new(statuses.into()),
+        }
+    }
+
+    fn next(&self) -> Option<bool> {
+        self.statuses
+            .lock()
+            .expect("test diagnostics statuses lockable")
+            .pop_front()
+    }
+}
+
 /// Failure to produce one Skills catalog result through a stdio child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CatalogOpFailure {
@@ -1500,6 +1573,16 @@ impl BackendSession {
                 .take(),
         }
     }
+
+    /// Queries a child's shared diagnostics sink and reports a write failure
+    /// at most once per process. The in-process backend keeps its existing
+    /// local `DiagnosticLog` failure check.
+    pub(crate) async fn report_diagnostics_failure(&self) -> bool {
+        match self {
+            Self::InProcess(_) => false,
+            Self::Stdio(session) => session.report_diagnostics_failure().await,
+        }
+    }
 }
 
 /// Process-level backend selector. The default variant is the unchanged
@@ -1531,6 +1614,7 @@ impl InProcessBackend {
             client,
             ready: Arc::new(ready),
             template,
+            diagnostics_reported: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -1548,6 +1632,7 @@ impl InProcessBackend {
                 client: Arc::clone(&process.client),
                 ready: Arc::clone(&process.ready),
                 template,
+                diagnostics_reported: Arc::clone(&process.diagnostics_reported),
             }),
         }
     }
@@ -1778,6 +1863,8 @@ pub(crate) struct StdioProcess {
     client: Arc<StdioClient>,
     ready: Arc<ReadyInfo>,
     template: SessionConfig,
+    /// One child per process: report a shared sink failure at most once.
+    diagnostics_reported: Arc<AtomicBool>,
 }
 
 impl StdioProcess {
@@ -1856,6 +1943,11 @@ impl StdioProcess {
                 notice,
                 submit_model: self.ready.supports("submit-model"),
                 diagnostics: session_config.diagnostics.clone(),
+                diagnostics_status: self
+                    .ready
+                    .supports("diagnostics")
+                    .then(|| DiagnosticsClient::stdio(Arc::clone(&self.client))),
+                diagnostics_reported: Arc::clone(&self.diagnostics_reported),
                 #[cfg(test)]
                 close_recorder: None,
             },
@@ -1877,6 +1969,10 @@ pub(crate) struct StdioSession {
     /// True when the child accepts a per-run `submit.model` field.
     submit_model: bool,
     diagnostics: Option<crate::diagnostics::DiagnosticLog>,
+    /// Child-backed `diagnostics.status`, when advertised.
+    diagnostics_status: Option<DiagnosticsClient>,
+    /// Shared with the process so one sink failure is reported once.
+    diagnostics_reported: Arc<AtomicBool>,
     #[cfg(test)]
     close_recorder: Option<Arc<Mutex<Vec<SessionId>>>>,
 }
@@ -1998,6 +2094,16 @@ impl StdioSession {
         }
     }
 
+    async fn report_diagnostics_failure(&self) -> bool {
+        let Some(diagnostics) = &self.diagnostics_status else {
+            return false;
+        };
+        if diagnostics.write_failed().await != Some(true) {
+            return false;
+        }
+        !self.diagnostics_reported.swap(true, Ordering::SeqCst)
+    }
+
     #[cfg(test)]
     pub(crate) fn for_close_test(session: SessionId, recorder: Arc<Mutex<Vec<SessionId>>>) -> Self {
         Self {
@@ -2007,7 +2113,24 @@ impl StdioSession {
             notice: Arc::new(Mutex::new(None)),
             submit_model: false,
             diagnostics: None,
+            diagnostics_status: None,
+            diagnostics_reported: Arc::new(AtomicBool::new(false)),
             close_recorder: Some(recorder),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_diagnostics_test(statuses: Vec<bool>) -> Self {
+        Self {
+            client: None,
+            session: SessionId::new("sess-diagnostics").expect("test session id is valid"),
+            selection: RunSelection::demo(),
+            notice: Arc::new(Mutex::new(None)),
+            submit_model: false,
+            diagnostics: None,
+            diagnostics_status: Some(DiagnosticsClient::test(statuses)),
+            diagnostics_reported: Arc::new(AtomicBool::new(false)),
+            close_recorder: None,
         }
     }
 }

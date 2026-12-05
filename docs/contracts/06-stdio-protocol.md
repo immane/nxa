@@ -28,7 +28,8 @@ Invocation:
 ```text
 nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]...
                      [--tools-root DIR] [--strict-tools] [--network enabled|disabled]
-                     [--history DIR] [--scripted-provider]
+                     [--history DIR] [--local-reasoning] [--diagnostics-log FILE]
+                     [--scripted-provider]
 ```
 
 `--history DIR` opens that directory store with its writer lock; without it
@@ -39,6 +40,20 @@ no provider and `submit` is rejected with a static error whose message is
 `no model configured: add a model`; no run starts. A live selection never
 falls back to a scripted run. Usage errors exit `2` before any frame is
 written.
+
+`--local-reasoning` enables sensitive reasoning events on every session
+runtime the child creates. It is only for a client that owns and displays the
+child's event stream locally, such as the TUI over its private pipe; such a
+client must never forward those events beyond that local presentation.
+Without the flag no reasoning delta is published. `nxa-server` and one-shot
+Mode never set it.
+
+`--diagnostics-log FILE` opens one private runtime metadata log and attaches
+it to every session runtime, exactly like the in-process TUI. The file and its
+rotation/lock siblings use the same private permissions and bounds as the TUI
+log. Without the flag the runtime keeps writing only to redirected stderr. A
+sink that cannot be opened does not fail startup or a run; it is reported once
+through `diagnostics.status`.
 
 ## Framing
 
@@ -75,7 +90,7 @@ written.
 
 Revision-1 capabilities: `sessions`, `submit`, `submit-model`, `skills`,
 `skills-catalog`, `project-complete`, `cancel`, `approvals`, `snapshot`,
-`config`, and `history` (only with `--history`). The client must not send an
+`config`, `diagnostics`, and `history` (only with `--history`). The client must not send an
 operation whose capability is absent. If it does, the child replies `rejected`
 with `error.category` `unsupported-capability` (for example
 `history-unavailable` without `--history`) and executes nothing. A client must
@@ -124,6 +139,7 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `config.set-show-reasoning` | `show` | the safe configuration snapshot |
 | `skills.list` | none | `{entries:[{id, description}]}` |
 | `skills.preview` | `skill` (source-qualified ID) | `{title, text, truncated}` |
+| `diagnostics.status` | none | `{write_failed: bool}` |
 | `project.complete` | `prefix`, `limit` | `{paths, truncated}` |
 
 `submit.request` is the `RequestId` that `RunStarted` echoes. The `model` from
@@ -227,6 +243,12 @@ never returned.
 
 Neither operation starts a run, creates a session, or touches the runtime.
 
+With `diagnostics`, `diagnostics.status` reports whether the child's shared
+runtime metadata sink has failed (`write_failed`). It is `false` without
+`--diagnostics-log` and remains `true` for the process once the requested file
+could not be opened or a write failed. The stdio TUI queries it after each
+run's terminal event and shows its existing diagnostics notice once.
+
 ## Events
 
 `{"v":1,"kind":"event","session":"<id>","run":"<id>","seq":<n>,"payload":{"type":"<name>",...}}`
@@ -295,7 +317,10 @@ tool; child crash mid-run; stalled client
 (blocked stdout) under an output flood with cancel staying responsive;
 round-trip fixtures for every command, reply and event payload including
 `ready.workspace`, `history.restore`, `history.status`, `skills.list`,
-`skills.preview` and `project.complete`; restore into a
+`skills.preview`, `diagnostics.status` and `project.complete`; reasoning
+events only with `--local-reasoning`; a diagnostics log written with private
+permissions and an unwritable log reported through `diagnostics.status`
+without failing the run; restore into a
 new child that keeps the saved session id, rejects a second restore as
 already open and an unknown target as stale, and reports the legacy file
 state; config

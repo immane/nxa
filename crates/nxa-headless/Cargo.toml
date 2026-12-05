@@ -39,6 +39,8 @@ nxa-bootstrap = { path = "../nxa-bootstrap" }
 nxa-openai = { path = "../nxa-openai" }
 # Skill body loading for an explicitly selected `submit.skill`.
 nxa-tools = { path = "../nxa-tools" }
+# Private bounded runtime diagnostics shared with the in-process TUI.
+nxa-session = { path = "../nxa-session" }
 serde_json = "1"
 # `rt-multi-thread` drives the `--stdio` supervisor; one-shot mode keeps using
 # a current-thread runtime. `sync` owns the bounded frame channels, `macros`
@@ -52,6 +54,3 @@ nxa-wire = { path = "../nxa-wire", features = ["client"] }
 # The cross-transport parity test drives the in-process loopback HTTP server
 # beside a real `--stdio` child.
 nxa-server = { path = "../nxa-server" }
-# Creates a legacy `session-store.json` fixture for `history.import`
-# coverage over `--stdio`.
-nxa-session = { path = "../nxa-session" }

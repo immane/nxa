@@ -173,6 +173,8 @@ pub enum Op {
         /// Source-qualified Skill identity.
         skill: String,
     },
+    /// Report whether the child's runtime diagnostics sink has failed.
+    DiagnosticsStatus,
     /// Complete an `@path` prefix beneath the child's workspace root.
     ProjectComplete {
         /// Case-insensitive relative prefix.
@@ -576,6 +578,9 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
             // travels as `skill`, matching `submit.skill`.
             map.insert("skill".to_owned(), json!(skill));
         }
+        Op::DiagnosticsStatus => {
+            map.insert("op".to_owned(), json!("diagnostics.status"));
+        }
         Op::ProjectComplete { prefix, limit } => {
             map.insert("op".to_owned(), json!("project.complete"));
             map.insert("prefix".to_owned(), json!(prefix));
@@ -667,6 +672,7 @@ fn decode_op(map: &Map<String, Value>, id: &str) -> Result<Op, DecodeError> {
         "skills.preview" => Ok(Op::SkillsPreview {
             skill: required_str(map, "skill")?.to_owned(),
         }),
+        "diagnostics.status" => Ok(Op::DiagnosticsStatus),
         "project.complete" => Ok(Op::ProjectComplete {
             prefix: required_str(map, "prefix")?.to_owned(),
             limit: required_usize(map, "limit")?,

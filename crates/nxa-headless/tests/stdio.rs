@@ -377,6 +377,122 @@ fn submit(child: &mut StdioChild, id: &str, session: &str, input: &str) -> Strin
         .to_owned()
 }
 
+fn collect_run_events(child: &mut StdioChild, run: &str) -> Vec<Map<String, Value>> {
+    let mut events = Vec::new();
+    loop {
+        let frame = child.next_frame(WAIT);
+        if frame.get("kind").and_then(Value::as_str) != Some("event")
+            || frame.get("run").and_then(Value::as_str) != Some(run)
+        {
+            continue;
+        }
+        let terminal = frame["payload"]["type"] == "run-finished";
+        events.push(frame);
+        if terminal {
+            return events;
+        }
+    }
+}
+
+#[cfg(unix)]
+fn diagnostics_status(child: &mut StdioChild, id: &str) -> bool {
+    child.send_value(&request(id, "diagnostics.status", json!({})));
+    let reply = child.wait_for_reply(id, WAIT);
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    reply["result"]["write_failed"]
+        .as_bool()
+        .expect("diagnostics.status reports write_failed")
+}
+
+#[test]
+fn local_reasoning_flag_controls_reasoning_events() {
+    for (label, extra, expected) in [
+        ("reasoning-off", Vec::new(), false),
+        ("reasoning-on", vec!["--local-reasoning"], true),
+    ] {
+        let mut args = vec!["--scripted-provider"];
+        args.extend(extra);
+        let mut child = StdioChild::spawn(label, &args, &[]);
+        child.handshake();
+        let session = create_session(&mut child, &format!("create-{label}"));
+        let run = submit(
+            &mut child,
+            &format!("submit-{label}"),
+            &session,
+            "reasoning",
+        );
+        let events = collect_run_events(&mut child, &run);
+        let saw_reasoning = events
+            .iter()
+            .any(|event| event["payload"]["type"] == "assistant-reasoning");
+        assert_eq!(
+            saw_reasoning, expected,
+            "{label} reasoning visibility must follow --local-reasoning"
+        );
+        assert_eq!(
+            events.last().expect("terminal")["payload"]["outcome"],
+            "completed",
+            "{label} run still completes"
+        );
+        child.close_stdin();
+        assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn diagnostics_log_flag_writes_private_file_and_reports_status() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = TempDir::new("diagnostics");
+    let path = directory.path.join("runtime.log");
+    let path_arg = path.to_str().expect("UTF-8 temporary path");
+    let mut child = StdioChild::spawn(
+        "diagnostics",
+        &["--scripted-provider", "--diagnostics-log", path_arg],
+        &[],
+    );
+    child.handshake();
+    let session = create_session(&mut child, "create-diagnostics");
+    let run = submit(&mut child, "submit-diagnostics", &session, "reasoning");
+    collect_run_events(&mut child, &run);
+    assert!(!diagnostics_status(&mut child, "status-diagnostics"));
+
+    let metadata = std::fs::metadata(&path).expect("diagnostics log exists after the run");
+    assert_eq!(metadata.permissions().mode() & 0o077, 0, "0600 log file");
+    let text = std::fs::read_to_string(&path).expect("diagnostics log is text");
+    assert!(text.contains("nxa-runtime:"), "{text}");
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn unwritable_diagnostics_log_reports_failure_but_the_run_completes() {
+    let directory = TempDir::new("diagnostics-bad");
+    let not_a_directory = directory.path.join("not-a-directory");
+    std::fs::write(&not_a_directory, b"file").expect("placeholder file");
+    let path = not_a_directory.join("runtime.log");
+    let path_arg = path.to_str().expect("UTF-8 temporary path");
+    let mut child = StdioChild::spawn(
+        "diagnostics-bad",
+        &["--scripted-provider", "--diagnostics-log", path_arg],
+        &[],
+    );
+    child.handshake();
+    let session = create_session(&mut child, "create-diagnostics-bad");
+    let run = submit(&mut child, "submit-diagnostics-bad", &session, "reasoning");
+    let events = collect_run_events(&mut child, &run);
+    assert_eq!(
+        events.last().expect("terminal")["payload"]["outcome"],
+        "completed",
+        "a failed diagnostics sink never fails the run"
+    );
+    assert!(diagnostics_status(&mut child, "status-diagnostics-bad"));
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
 #[test]
 fn handshake_reports_ready_fields_and_history_capability() {
     let mut child = StdioChild::spawn("ready", &["--scripted-provider"], &[]);
