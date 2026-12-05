@@ -22,7 +22,7 @@
 //! scripted, so the tests are deterministic.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nxa_core::commands::MAX_TEXT_FRAGMENT_BYTES;
 use nxa_core::{
@@ -810,6 +810,239 @@ async fn provisional_output_exhaustion_is_a_limit_not_cancellation() {
         finished.error().map(AgentError::category),
         Some(ErrorCategory::ResourceLimit)
     );
+}
+
+/// Provider double that exceeds the provisional output budget on its first
+/// call and then returns as soon as it observes the cancellation the runtime
+/// requested. This is the cooperative provider behavior the grace period
+/// exists to accommodate.
+struct CancellingLimitProvider {
+    entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl ProviderPort for CancellingLimitProvider {
+    fn capabilities(&self) -> ProviderCapabilities {
+        StreamingProvider::new(Vec::new(), Vec::new()).capabilities()
+    }
+
+    fn stream(&self, _: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+        unreachable!()
+    }
+
+    fn supports_incremental_streaming(&self) -> bool {
+        true
+    }
+
+    fn stream_with_sink(
+        &self,
+        _: &ModelRequest,
+        context: &ProviderContext,
+        sink: &(dyn Fn(ProviderEvent) + Send + Sync),
+    ) -> Vec<ProviderEvent> {
+        if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) != 0 {
+            return vec![text("item-0", "next"), stop_turn(final_usage(None, None))];
+        }
+        // One delta over the configured output budget trips the provisional
+        // limit before the worker can return.
+        sink(text("item-0", &"x".repeat(65)));
+        let _ = self.entered.lock().unwrap().take().unwrap().send(());
+        let deadline = Instant::now() + WAIT;
+        while !context.is_cancelled() {
+            assert!(
+                Instant::now() < deadline,
+                "provider did not observe cancellation within the wait bound"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        vec![
+            text("item-0", &"x".repeat(65)),
+            stop_turn(final_usage(None, None)),
+        ]
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_finished_output_budget_run_accepts_the_next_submit() {
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let provider = Arc::new(CancellingLimitProvider {
+        entered: Mutex::new(Some(entered_tx)),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let mut runtime_config = config();
+    runtime_config.limits.max_tool_output_bytes = 64;
+    let (runtime, mut streams) = Runtime::new(runtime_config, provider, Vec::new());
+    assert_eq!(
+        runtime
+            .submit(submit_cmd("limit-then-submit"))
+            .await
+            .reply(),
+        CommandReply::Accepted
+    );
+    tokio::time::timeout(WAIT, entered_rx)
+        .await
+        .expect("provider reaches its gate")
+        .expect("the gate sender is alive");
+    let finished = tokio::time::timeout(WAIT, async {
+        loop {
+            if let EventPayload::RunFinished(finished) = streams
+                .control
+                .recv()
+                .await
+                .expect("control remains open")
+                .payload()
+            {
+                break finished.clone();
+            }
+        }
+    })
+    .await
+    .expect("the limited run finishes");
+    assert_eq!(finished.outcome(), RunOutcome::LimitReached);
+
+    let next = runtime.submit(submit_cmd("after-limit")).await;
+    assert_eq!(
+        next.reply(),
+        CommandReply::Accepted,
+        "a cooperative provider that exits within the grace period must leave admission open"
+    );
+
+    let completed = tokio::time::timeout(WAIT, async {
+        loop {
+            if let EventPayload::RunFinished(finished) = streams
+                .control
+                .recv()
+                .await
+                .expect("control remains open")
+                .payload()
+            {
+                break finished.clone();
+            }
+        }
+    })
+    .await
+    .expect("the following run finishes");
+    assert_eq!(completed.outcome(), RunOutcome::Completed);
+}
+
+/// Provider double that exceeds the provisional output budget on its first
+/// call and then ignores cancellation, staying blocked until the test releases
+/// it. This forces the quarantine path.
+struct StubbornLimitProvider {
+    entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl ProviderPort for StubbornLimitProvider {
+    fn capabilities(&self) -> ProviderCapabilities {
+        StreamingProvider::new(Vec::new(), Vec::new()).capabilities()
+    }
+
+    fn stream(&self, _: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+        unreachable!()
+    }
+
+    fn supports_incremental_streaming(&self) -> bool {
+        true
+    }
+
+    fn stream_with_sink(
+        &self,
+        _: &ModelRequest,
+        _: &ProviderContext,
+        sink: &(dyn Fn(ProviderEvent) + Send + Sync),
+    ) -> Vec<ProviderEvent> {
+        if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) != 0 {
+            return vec![text("item-0", "next"), stop_turn(final_usage(None, None))];
+        }
+        sink(text("item-0", &"x".repeat(65)));
+        let _ = self.entered.lock().unwrap().take().unwrap().send(());
+        let _ = self.release.lock().unwrap().recv_timeout(WAIT);
+        vec![
+            text("item-0", &"x".repeat(65)),
+            stop_turn(final_usage(None, None)),
+        ]
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_output_budget_run_quarantines_a_provider_that_ignores_cancellation() {
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let provider = Arc::new(StubbornLimitProvider {
+        entered: Mutex::new(Some(entered_tx)),
+        release: Mutex::new(release_rx),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let mut runtime_config = config();
+    runtime_config.limits.max_tool_output_bytes = 64;
+    let (runtime, mut streams) = Runtime::new(runtime_config, provider, Vec::new());
+    let started = Instant::now();
+    assert_eq!(
+        runtime.submit(submit_cmd("stubborn-limit")).await.reply(),
+        CommandReply::Accepted
+    );
+    tokio::time::timeout(WAIT, entered_rx)
+        .await
+        .expect("provider reaches its gate")
+        .expect("the gate sender is alive");
+    let finished = tokio::time::timeout(WAIT, async {
+        loop {
+            if let EventPayload::RunFinished(finished) = streams
+                .control
+                .recv()
+                .await
+                .expect("control remains open")
+                .payload()
+            {
+                break finished.clone();
+            }
+        }
+    })
+    .await
+    .expect("the limited run finishes within the wait bound");
+    assert_eq!(finished.outcome(), RunOutcome::LimitReached);
+    assert!(
+        started.elapsed() >= Duration::from_millis(400),
+        "the terminal must wait about the provider exit grace period"
+    );
+
+    // The worker ignored cancellation, so ownership stays quarantined and
+    // admission remains blocked until it actually exits.
+    let blocked = runtime.submit(submit_cmd("while-blocked")).await;
+    assert_eq!(blocked.reply(), CommandReply::Busy);
+
+    release_tx.send(()).expect("release the stubborn provider");
+    tokio::time::timeout(WAIT, async {
+        loop {
+            if runtime.submit(submit_cmd("after-quarantine")).await.reply()
+                == CommandReply::Accepted
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("quarantine clears after provider termination");
+
+    let completed = tokio::time::timeout(WAIT, async {
+        loop {
+            if let EventPayload::RunFinished(finished) = streams
+                .control
+                .recv()
+                .await
+                .expect("control remains open")
+                .payload()
+            {
+                break finished.clone();
+            }
+        }
+    })
+    .await
+    .expect("the following run finishes");
+    assert_eq!(completed.outcome(), RunOutcome::Completed);
 }
 
 #[tokio::test]

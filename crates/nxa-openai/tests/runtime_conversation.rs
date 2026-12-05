@@ -718,7 +718,12 @@ fn failed_and_over_budget_runs_do_not_poison_retained_context() {
             ("over", RunOutcome::LimitReached),
             ("next", RunOutcome::Completed),
         ] {
-            runtime.submit(submit("s", input)).await;
+            let response = runtime.submit(submit("s", input)).await;
+            assert_eq!(
+                response.reply(),
+                CommandReply::Accepted,
+                "submit {input:?} must start a run immediately after the previous terminal"
+            );
             assert_eq!(finish(&mut streams).await.outcome(), expected);
         }
     });

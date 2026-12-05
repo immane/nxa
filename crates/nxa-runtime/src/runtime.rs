@@ -72,6 +72,11 @@ const TOOL_CLEANUP_GRACE: Duration = Duration::from_secs(2);
 const STORE_CLEANUP_GRACE: Duration = Duration::from_millis(250);
 // Recheck only revocable registrations while they have an outstanding approval.
 const APPROVAL_REVOCATION_CHECK: Duration = Duration::from_millis(100);
+/// How long an abandoned provider worker gets to observe the already-requested
+/// cancellation before it is registered as an admission-blocking quarantine.
+/// A worker that exits within this grace leaves admission open for the next
+/// run; a worker that ignores cancellation stays owned and quarantined.
+const PROVIDER_EXIT_GRACE: Duration = Duration::from_millis(500);
 
 /// Single-run lifecycle states (design 02-execution baseline).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2826,7 +2831,19 @@ impl Runtime {
                 }
                 None => {
                     if stream_overflow.load(Ordering::SeqCst) || prefix.exceeded.is_some() {
-                        self.quarantine_provider(run, handle).await;
+                        // The runtime already stopped accepting this response
+                        // and requested cancellation, so a cooperative worker
+                        // returns promptly once it observes the token. Give it
+                        // a bounded chance to exit before publishing the
+                        // terminal; only a worker that stays blocked is kept
+                        // as an admission-blocking quarantine. No state lock is
+                        // held while waiting.
+                        if tokio::time::timeout(PROVIDER_EXIT_GRACE, &mut handle)
+                            .await
+                            .is_err()
+                        {
+                            self.quarantine_provider(run, handle).await;
+                        }
                         return Err(Terminal::limit(
                             prefix
                                 .exceeded
