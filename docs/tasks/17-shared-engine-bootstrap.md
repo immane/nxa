@@ -377,7 +377,8 @@ If a stage fails, keep the last accepted entry point/package as the default.
 | D4 configuration write coordination | Merged in #81. Python `flock` and the Rust lock were checked for mutual exclusion with live processes |
 | TUI links `nxa-fakes` only with `demo` | Merged in #80 |
 | Stage 1 | Merged in #83 (process initialization) and #85 (per-session tools and provider binding). Accepted on the packaged macOS App at `2de382a`: login, project selection, streaming, approval, cancel, restart with saved history, and a Web provider edit surviving a TUI run |
-| Stage 1b | In progress |
+| Stage 1b | Merged in #87 and #88 (TUI builds sessions through Bootstrap; D1–D3 applied) and #91 (TUI-side Backend interface with an in-process implementation; slots no longer hold `Runtime`, the store handle or the selection mutex). TUI smoke-tested by the owner after #88 |
+| Stage 5 decision | Web/desktop history is kept; old TUI history is moved aside, not migrated (#90) |
 For example, an oversized unified DMG blocks that packaging change, not a
 verified Server-only extraction. Never silently fall back from failed stdio
 initialization to an in-process agent or connect to an unrelated local server.
