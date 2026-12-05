@@ -255,3 +255,73 @@ Summing RSS double-counts shared pages, including common library and binary
 pages, so the stdio sum overstates the additional private memory. The
 in-process row is one TUI process; the stdio row is the TUI plus its
 `nxa-headless --stdio` child.
+
+### Tail re-measurement
+
+Re-measured on 2026-12-06 at revision
+`6fe6e86dc9ebd829c18ba7397c7f7433a8a69fb6` (`git rev-parse HEAD`) on the
+same Apple M4 / 16 GiB host with macOS 26.3.1 arm64 and rustc 1.99.0. The
+release binaries were rebuilt with:
+
+```sh
+cargo build --release -p nxa-tui -p nxa-headless --locked --offline
+```
+
+Ten batches of 20 warm runs were measured, alternating modes between batches
+(in-process, stdio, in-process, ...). Each batch used a fresh temporary
+`HOME`/XDG set with the minimal configuration quoted above and was preceded by
+one discarded launch of the same mode. Per-batch JSON was retained under
+`target/tail-remeasure/batches/`. The command shape for each batch was
+`MODE` alternating and `TMP` fresh per batch; the discarded launch used the
+same command with `--runs 1`:
+
+```sh
+HOME="$TMP" XDG_CONFIG_HOME="$TMP/config" XDG_DATA_HOME="$TMP/data" \
+XDG_STATE_HOME="$TMP/state" NXA_PERF_KEY=offline-test-key \
+python3 tools/perf/readiness.py ./target/release/nxa-tui --mode ready --runs 20 \
+  --require 'composer (fixed)' --probe-composer --json "$TMP/measured.json" \
+  -- --backend "$MODE"
+```
+
+All 200 measured runs were `outcome=ok`; all 200 probes reported
+`observed-composer-response`. Timing is
+`input_probe.spawn_to_response_ms`.
+
+| Batch | Mode | p50 / p95 / max (ms) |
+| --- | --- | ---: |
+| 01 | in-process | 32.11 / 40.37 / 40.82 |
+| 02 | `--backend stdio` | 32.87 / 39.23 / 46.72 |
+| 03 | in-process | 32.24 / 42.99 / 49.01 |
+| 04 | `--backend stdio` | 33.92 / 46.27 / 88.21 |
+| 05 | in-process | 31.69 / 43.69 / 90.89 |
+| 06 | `--backend stdio` | 33.29 / 45.32 / 70.94 |
+| 07 | in-process | 31.83 / 71.74 / 228.19 |
+| 08 | `--backend stdio` | 32.74 / 47.49 / 50.24 |
+| 09 | in-process | 31.61 / 35.66 / 39.48 |
+| 10 | `--backend stdio` | 32.80 / 42.20 / 49.91 |
+
+| Pooled (100 runs) | n | p50 | p95 | p99 | max | > 100 ms | > 200 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| in-process | 100 | 31.94 | 43.69 | 90.89 | 228.19 | 1 | 1 |
+| `--backend stdio` | 100 | 33.12 | 46.72 | 70.94 | 88.21 | 0 | 0 |
+
+For child startup alone, `tools/perf/stdio_ready.py` measured 100 warm runs
+after one discarded warm-up, with `--home` pointing at a fresh temporary home
+containing the same minimal configuration:
+
+```sh
+python3 tools/perf/stdio_ready.py ./target/release/nxa-headless -n 100 \
+  --warmup 1 --home "$TMP/ready-home" --build-profile release \
+  --json "$TMP/child-ready.json"
+```
+
+| Child spawn-to-`ready` | n | p50 | p95 | p99 | max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `nxa-headless --stdio` | 100 | 2.12 | 4.28 | 9.16 | 11.46 ms |
+
+No `--backend stdio` run exceeded 150 ms; the largest was 88.21 ms (batch 04,
+run index 6), whose JSON recorded `ready.ms` 66.40 ms and `input_probe.ms`
+21.76 ms. The only run above 150 ms was in-process (batch 07, run index 3):
+`spawn_to_response_ms` 228.19 ms, `ready.ms` 192.58 ms, `first_visible_ms`
+189.69 ms, and `input_probe.ms` 35.47 ms. The harness records no finer
+internal phases.
