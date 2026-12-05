@@ -1,8 +1,9 @@
 # Interactive stdio Protocol
 
-Status: Draft contract, wire revision `1`. Not implemented. This is the
-private pipe mapping of the [command/event contract](03-command-events.md)
-between a terminal client (the TUI) and its own `nxa-headless --stdio` child.
+Status: Draft contract, wire revision `1`. Implemented in `nxa-headless`;
+the TUI client is not yet implemented. This is the private pipe mapping of
+the [command/event contract](03-command-events.md) between a terminal client
+(the TUI) and its own `nxa-headless --stdio` child.
 It is not a network API, a replacement for the HTTP/SSE mapping, or the
 One-shot Mode report. See [task 17](../tasks/17-shared-engine-bootstrap.md).
 

@@ -2,6 +2,9 @@
 
 //! M0 headless composition root: fake-wired, test-only.
 //!
+//! [`stdio`] is the opt-in interactive mode; the rest of this file is the
+//! unchanged one-shot composition root.
+//!
 //! The binary owns the M0 composition root for headless mode: it builds the
 //! runtime with a scripted [`FakeProvider`] plus [`FakeTool`] set, submits one task taken from
 //! argv, drains both event channels to the terminal [`RunOutcome`], and
@@ -62,6 +65,18 @@
 //! stopped writing deliberately instead of panicking. A denied tool call
 //! surfaces as `Completed` at run level with a `Denied`/`NotStarted` tool
 //! outcome, hence the distinct code 3.
+//!
+//! # Interactive stdio mode
+//!
+//! `nxa-headless --stdio [...]` is a separate, long-lived mode over the
+//! revision-1 private pipe protocol in `docs/contracts/06-stdio-protocol.md`.
+//! It loads production configuration with the TUI settings profile, waits
+//! for a `hello`, negotiates revision 1, and then serves up to eight
+//! sessions on stdin/stdout. stdout carries only newline-delimited JSON
+//! frames; stderr carries redacted diagnostics. The one-shot mode above is
+//! unchanged and never touches this module.
+
+pub mod stdio;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -88,7 +103,7 @@ pub const OUTPUT_REV: &str = "m0-test-1";
 pub const FAKE_BANNER: &str = "nxa-headless: FAKE TEST-ONLY wiring rev m0-test-1 (scripted FakeProvider + FakeTool, ephemeral, NO approval handler; confirmation-required calls are denied). This is never a real task run.";
 
 /// Usage hint for stderr diagnostics.
-pub const USAGE: &str = "usage: nxa-headless [--mode plan|build|<custom>] <task>; prefix with 'deny:' to exercise headless denial, 'refuse:' for refusal";
+pub const USAGE: &str = "usage: nxa-headless [--mode plan|build|<custom>] <task>; prefix with 'deny:' to exercise headless denial, 'refuse:' for refusal; interactive: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--network enabled|disabled] [--history DIR] [--scripted-provider]";
 
 /// Exit code for a stdout consumer that closed early (broken pipe). The
 /// report is incomplete by construction, so this is deliberately distinct

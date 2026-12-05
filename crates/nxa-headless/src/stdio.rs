@@ -1,0 +1,1696 @@
+//! Interactive `nxa-headless --stdio` mode.
+//!
+//! This module implements the revision-1 private pipe protocol described in
+//! `docs/contracts/06-stdio-protocol.md`. It is deliberately separate from
+//! the one-shot composition root: one-shot mode never loads this module's
+//! runtime, writes its banner, or changes its exit codes.
+//!
+//! stdin is read on a dedicated thread. stdout is owned by exactly one writer
+//! thread. stderr only receives redacted diagnostics. Requests are decoded
+//! from [`nxa_wire`] frames and dispatched to per-session runtimes built from
+//! the shared production bootstrap.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use nxa_bootstrap::session::{
+    SessionBuildError, SessionBuildErrorKind, SessionToolsRequest, ToolsMode,
+    resolve_provider_credential, select_provider, session_tools,
+};
+use nxa_bootstrap::{
+    BootstrapError, LaunchRequest, LoadedConfiguration, open_directory_session_store,
+};
+use nxa_config::{
+    ConfigError, CredentialRef, ProviderSettings, SettingsProfile, ToolsSettings, UserConfig,
+    parse_tool_network,
+};
+use nxa_core::provider::ModelContextItem;
+use nxa_core::{
+    CancelCommand, Command, CommandReply, ErrorCategory, EventPayload, FinishReason, Limits,
+    ListSessionsCommand, ModelInstructions, ProviderCapabilities, ProviderContext, ProviderEvent,
+    ProviderPort, RequestId, RestoreSessionCommand, RetryGuidance, RunId, SessionId, SubmitCommand,
+    ToolRegistration, TurnFinished, Usage, UsageFinality,
+};
+use nxa_fakes::{FakeProvider, candidate, tool_turn};
+use nxa_runtime::transport::EventStreams;
+use nxa_runtime::{Policy, Runtime, RuntimeConfig, SessionStoreHandle};
+use nxa_wire::{
+    Frame, FrameError, Op, ProtocolRange, WIRE_REVISION, WireError, encode, read_frame, write_frame,
+};
+use serde_json::{Map, Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+/// Static usage text for interactive-mode argument failures.
+pub const USAGE: &str = "usage: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--network enabled|disabled] [--history DIR] [--scripted-provider]";
+
+/// Maximum live sessions advertised by `ready`.
+pub const MAX_SESSIONS: usize = 8;
+/// Maximum unanswered requests advertised by `ready`.
+pub const MAX_PENDING_REQUESTS: usize = 64;
+/// Default handshake deadline.
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default blocked-stdout-write deadline.
+pub const STALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bounded post-EOF wait for terminal events.
+pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+const INBOUND_CAPACITY: usize = 16;
+const CONTROL_CAPACITY: usize = 64;
+const DATA_CAPACITY: usize = 64;
+
+/// Parsed `--stdio` options.
+#[derive(Debug, Default)]
+struct Options {
+    config: Option<String>,
+    base_config: Option<PathBuf>,
+    config_overlays: Vec<PathBuf>,
+    tools_root: Option<PathBuf>,
+    strict_tools: bool,
+    network_access: Option<bool>,
+    history: Option<PathBuf>,
+    scripted_provider: bool,
+}
+
+/// Runs interactive mode and returns the process exit code.
+#[must_use]
+pub fn run(args: &[String]) -> i32 {
+    let options = match parse_args(args) {
+        Ok(options) => options,
+        Err(()) => {
+            write_stderr_line(USAGE);
+            return 2;
+        }
+    };
+    let hello_timeout = env_timeout("NXA_STDIO_HELLO_TIMEOUT_MS", HELLO_TIMEOUT);
+    let stall_timeout = env_timeout("NXA_STDIO_STALL_TIMEOUT_MS", STALL_TIMEOUT);
+
+    let loaded = match load_configuration(&options) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            write_stderr_line(&format!("nxa-headless: startup failed: {error:?}"));
+            write_direct(&Frame::ProtocolError {
+                code: "startup-failed".to_owned(),
+                message: Some("startup failed".to_owned()),
+                supported: None,
+            });
+            return 1;
+        }
+    };
+
+    let history = match options.history.as_deref() {
+        None => None,
+        Some(directory) => match open_directory_session_store(directory) {
+            Ok(store) => Some(store),
+            Err(error) => {
+                write_stderr_line(&format!("nxa-headless: history store failed: {error:?}"));
+                write_direct(&Frame::ProtocolError {
+                    code: "startup-failed".to_owned(),
+                    message: Some("startup failed".to_owned()),
+                    supported: None,
+                });
+                return 1;
+            }
+        },
+    };
+
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            write_stderr_line(&format!("nxa-headless: runtime failed: {error}"));
+            write_direct(&Frame::ProtocolError {
+                code: "startup-failed".to_owned(),
+                message: Some("startup failed".to_owned()),
+                supported: None,
+            });
+            return 1;
+        }
+    };
+
+    let shared = Arc::new(Shared::new(loaded, &options, history));
+    let (inbound_tx, mut inbound_rx) = mpsc::channel::<Inbound>(INBOUND_CAPACITY);
+    spawn_reader(inbound_tx);
+
+    match runtime.block_on(handshake(
+        &mut inbound_rx,
+        hello_timeout,
+        shared.history.is_some(),
+    )) {
+        Handshake::Ready => {}
+        Handshake::Exit(code) => return code,
+    }
+
+    let (control_tx, control_rx) = mpsc::channel::<WriterMsg>(CONTROL_CAPACITY);
+    let (data_tx, data_rx) = mpsc::channel::<WriterMsg>(DATA_CAPACITY);
+    shared.capture_forwarder_channels(control_tx.clone(), data_tx.clone());
+    let (status_tx, status_rx) = mpsc::unbounded_channel::<WriterStatus>();
+    let writing = Arc::new(Mutex::new(None::<Instant>));
+    let writer = spawn_writer(control_rx, data_rx, status_tx.clone(), Arc::clone(&writing));
+    let _watchdog = spawn_stall_watchdog(
+        Arc::clone(&shared),
+        Arc::clone(&writing),
+        stall_timeout,
+        runtime.handle().clone(),
+    );
+
+    let context = Context {
+        shared,
+        control: control_tx,
+        pending: Arc::new(PendingState::new()),
+    };
+    let code = runtime.block_on(supervise(context, &mut inbound_rx, status_rx));
+    drop(status_tx);
+    let _ = writer.join();
+    code
+}
+
+fn parse_args(args: &[String]) -> Result<Options, ()> {
+    let mut options = Options::default();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--config" => {
+                if options.config.is_some() {
+                    return Err(());
+                }
+                options.config = Some(next_value(args, &mut index)?);
+            }
+            "--base-config" => {
+                if options.base_config.is_some() {
+                    return Err(());
+                }
+                options.base_config = Some(PathBuf::from(next_value(args, &mut index)?));
+            }
+            "--config-overlay" => {
+                options
+                    .config_overlays
+                    .push(PathBuf::from(next_value(args, &mut index)?));
+            }
+            "--tools-root" => {
+                if options.tools_root.is_some() {
+                    return Err(());
+                }
+                options.tools_root = Some(PathBuf::from(next_value(args, &mut index)?));
+            }
+            "--strict-tools" => {
+                if options.strict_tools {
+                    return Err(());
+                }
+                options.strict_tools = true;
+                index += 1;
+            }
+            "--network" => {
+                if options.network_access.is_some() {
+                    return Err(());
+                }
+                let value = next_value(args, &mut index)?;
+                options.network_access = Some(parse_tool_network(&value).ok_or(())?);
+            }
+            "--history" => {
+                if options.history.is_some() {
+                    return Err(());
+                }
+                options.history = Some(PathBuf::from(next_value(args, &mut index)?));
+            }
+            "--scripted-provider" => {
+                if options.scripted_provider {
+                    return Err(());
+                }
+                options.scripted_provider = true;
+                index += 1;
+            }
+            _ => return Err(()),
+        }
+    }
+    Ok(options)
+}
+
+fn next_value(args: &[String], index: &mut usize) -> Result<String, ()> {
+    let value = args.get(*index + 1).ok_or(())?.clone();
+    if value.is_empty() {
+        return Err(());
+    }
+    *index += 2;
+    Ok(value)
+}
+
+fn env_timeout(name: &str, fallback: Duration) -> Duration {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(fallback)
+}
+
+fn load_configuration(options: &Options) -> Result<LoadedConfiguration, BootstrapError> {
+    let request = LaunchRequest {
+        config: options.config.clone(),
+        base_config: options.base_config.clone(),
+        config_overlays: options.config_overlays.clone(),
+        network_access: options.network_access,
+        windows_beta: false,
+        port: None,
+        tools: None,
+        strict_tools: options.strict_tools,
+        tools_root: options.tools_root.as_ref().map(|p| p.display().to_string()),
+        execution: None,
+        gateway_image: None,
+        workload_image: None,
+        auth_token_env: None,
+        benchmark_pilot: false,
+        session_store: None,
+        settings_profile: Some(SettingsProfile::Tui),
+    };
+    let mut loaded = nxa_bootstrap::load_configuration(&request)?;
+    for notice in loaded.take_notices() {
+        write_stderr_line(&format!("nxa-headless: note: {notice}"));
+    }
+    Ok(loaded)
+}
+
+fn write_stderr_line(line: &str) {
+    let mut stderr = io::stderr().lock();
+    let _ = writeln!(stderr, "{line}");
+    let _ = stderr.flush();
+}
+
+fn write_direct(frame: &Frame) {
+    let mut stdout = io::stdout().lock();
+    let _ = write_frame(&mut stdout, &encode(frame));
+}
+
+enum Inbound {
+    Frame(Map<String, Value>),
+    Eof,
+    Broken(FrameError),
+}
+
+fn spawn_reader(sender: mpsc::Sender<Inbound>) {
+    let _ = thread::Builder::new()
+        .name("nxa-stdio-reader".to_owned())
+        .spawn(move || {
+            let stdin = io::stdin();
+            let mut reader = stdin.lock();
+            loop {
+                let inbound = match read_frame(&mut reader) {
+                    Ok(Some(frame)) => Inbound::Frame(frame),
+                    Ok(None) => Inbound::Eof,
+                    Err(error) => Inbound::Broken(error),
+                };
+                let terminal = !matches!(inbound, Inbound::Frame(_));
+                if sender.blocking_send(inbound).is_err() || terminal {
+                    break;
+                }
+            }
+        });
+}
+
+enum Handshake {
+    Ready,
+    Exit(i32),
+}
+
+async fn handshake(
+    inbound: &mut mpsc::Receiver<Inbound>,
+    timeout: Duration,
+    history: bool,
+) -> Handshake {
+    let first = match tokio::time::timeout(timeout, inbound.recv()).await {
+        Ok(Some(inbound)) => inbound,
+        Ok(None) => return Handshake::Exit(3),
+        Err(_) => return Handshake::Exit(3),
+    };
+    let map = match first {
+        Inbound::Frame(map) => map,
+        Inbound::Eof => return Handshake::Exit(3),
+        Inbound::Broken(error) => {
+            write_direct(&frame_error(error));
+            return Handshake::Exit(3);
+        }
+    };
+    match nxa_wire::decode(map) {
+        Ok(Frame::Hello { min, max, .. }) if min <= WIRE_REVISION && WIRE_REVISION <= max => {
+            let mut capabilities = vec![
+                "sessions".to_owned(),
+                "submit".to_owned(),
+                "skills".to_owned(),
+                "cancel".to_owned(),
+                "approvals".to_owned(),
+                "snapshot".to_owned(),
+            ];
+            if history {
+                capabilities.push("history".to_owned());
+            }
+            write_direct(&Frame::Ready {
+                protocol: WIRE_REVISION,
+                server: format!("nxa-headless/{}", env!("CARGO_PKG_VERSION")),
+                capabilities,
+                limits: nxa_wire::Limits {
+                    max_frame_bytes: nxa_wire::MAX_FRAME_BYTES as u64,
+                    max_pending_requests: MAX_PENDING_REQUESTS as u64,
+                    max_sessions: MAX_SESSIONS as u64,
+                },
+            });
+            Handshake::Ready
+        }
+        Ok(Frame::Hello { .. }) | Err(nxa_wire::DecodeError::InvalidVersion) => {
+            write_direct(&Frame::ProtocolError {
+                code: "unsupported-version".to_owned(),
+                message: None,
+                supported: Some(ProtocolRange {
+                    min: WIRE_REVISION,
+                    max: WIRE_REVISION,
+                }),
+            });
+            Handshake::Exit(3)
+        }
+        _ => {
+            write_direct(&Frame::ProtocolError {
+                code: "invalid-frame".to_owned(),
+                message: None,
+                supported: None,
+            });
+            Handshake::Exit(3)
+        }
+    }
+}
+
+fn frame_error(error: FrameError) -> Frame {
+    let code = match error {
+        FrameError::TooLarge => "frame-too-large",
+        _ => "invalid-frame",
+    };
+    Frame::ProtocolError {
+        code: code.to_owned(),
+        message: None,
+        supported: None,
+    }
+}
+
+struct Shared {
+    config: UserConfig,
+    config_path: Option<PathBuf>,
+    provider_settings: ProviderSettings,
+    limits: Limits,
+    tools_settings: ToolsSettings,
+    tools_root: Option<PathBuf>,
+    strict_tools: bool,
+    scripted_provider: bool,
+    history: Option<SessionStoreHandle>,
+    sessions: Mutex<HashMap<SessionId, Arc<SessionEntry>>>,
+    pending_creates: Mutex<usize>,
+    next_session: AtomicU64,
+    next_request: AtomicU64,
+    active: Arc<ActiveState>,
+    forwarder_control: OnceLock<mpsc::Sender<WriterMsg>>,
+    forwarder_data: OnceLock<mpsc::Sender<WriterMsg>>,
+}
+
+struct SessionEntry {
+    runtime: Runtime,
+    last_run: Mutex<Option<RunId>>,
+}
+
+impl Shared {
+    fn new(
+        loaded: LoadedConfiguration,
+        options: &Options,
+        history: Option<SessionStoreHandle>,
+    ) -> Self {
+        Self {
+            config: loaded.config().clone(),
+            config_path: loaded.config_path().map(Path::to_owned),
+            provider_settings: loaded.settings().provider().clone(),
+            limits: loaded.settings().limits(),
+            tools_settings: loaded.settings().tools().clone(),
+            tools_root: options.tools_root.clone(),
+            strict_tools: options.strict_tools,
+            scripted_provider: options.scripted_provider,
+            history,
+            sessions: Mutex::new(HashMap::new()),
+            pending_creates: Mutex::new(0),
+            next_session: AtomicU64::new(1),
+            next_request: AtomicU64::new(1),
+            active: Arc::new(ActiveState::new()),
+            forwarder_control: OnceLock::new(),
+            forwarder_data: OnceLock::new(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ActiveInner {
+    active: HashSet<(SessionId, RunId)>,
+    finished: HashSet<RunId>,
+}
+
+struct ActiveState {
+    inner: Mutex<ActiveInner>,
+    notify: tokio::sync::Notify,
+}
+
+impl ActiveState {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(ActiveInner::default()),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn register(&self, session: SessionId, run: RunId) {
+        let mut inner = self.inner.lock().expect("active state lockable");
+        if inner.finished.remove(&run) {
+            return;
+        }
+        inner.active.insert((session, run));
+        drop(inner);
+        self.notify.notify_waiters();
+    }
+
+    fn finish(&self, session: &SessionId, run: &RunId) {
+        let mut inner = self.inner.lock().expect("active state lockable");
+        inner.active.remove(&(session.clone(), run.clone()));
+        inner.finished.insert(run.clone());
+        drop(inner);
+        self.notify.notify_waiters();
+    }
+
+    fn snapshot(&self) -> Vec<(SessionId, RunId)> {
+        self.inner
+            .lock()
+            .expect("active state lockable")
+            .active
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    fn session_for_run(&self, run: &RunId) -> Option<SessionId> {
+        self.inner
+            .lock()
+            .expect("active state lockable")
+            .active
+            .iter()
+            .find_map(|(session, active)| (active == run).then(|| session.clone()))
+    }
+}
+
+struct PendingState {
+    ids: Mutex<HashSet<String>>,
+    notify: tokio::sync::Notify,
+}
+
+impl PendingState {
+    fn new() -> Self {
+        Self {
+            ids: Mutex::new(HashSet::new()),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn insert(&self, id: &str) -> bool {
+        let mut ids = self.ids.lock().expect("pending requests lockable");
+        if ids.contains(id) {
+            return false;
+        }
+        if ids.len() >= MAX_PENDING_REQUESTS {
+            return false;
+        }
+        ids.insert(id.to_owned());
+        true
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.ids
+            .lock()
+            .expect("pending requests lockable")
+            .contains(id)
+    }
+
+    fn len(&self) -> usize {
+        self.ids.lock().expect("pending requests lockable").len()
+    }
+
+    fn remove(&self, id: &str) {
+        self.ids
+            .lock()
+            .expect("pending requests lockable")
+            .remove(id);
+        self.notify.notify_waiters();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+struct Context {
+    shared: Arc<Shared>,
+    control: mpsc::Sender<WriterMsg>,
+    pending: Arc<PendingState>,
+}
+
+enum WriterMsg {
+    Frame(Value),
+    Barrier(oneshot::Sender<()>),
+    Stop,
+}
+
+enum WriterStatus {
+    WriteError(io::Error),
+    Stopped,
+}
+
+fn spawn_writer(
+    mut control: mpsc::Receiver<WriterMsg>,
+    mut data: mpsc::Receiver<WriterMsg>,
+    status: mpsc::UnboundedSender<WriterStatus>,
+    writing: Arc<Mutex<Option<Instant>>>,
+) -> thread::JoinHandle<()> {
+    thread::Builder::new()
+        .name("nxa-stdio-writer".to_owned())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build();
+            let result = match runtime {
+                Ok(runtime) => runtime.block_on(async move {
+                    let stdout = io::stdout();
+                    let mut out = stdout.lock();
+                    let mut control_open = true;
+                    let mut data_open = true;
+                    loop {
+                        if !control_open && !data_open {
+                            return Ok(());
+                        }
+                        let next = tokio::select! {
+                            biased;
+                            msg = control.recv(), if control_open => (true, msg),
+                            msg = data.recv(), if data_open => (false, msg),
+                        };
+                        let message = match next {
+                            (true, None) => {
+                                control_open = false;
+                                continue;
+                            }
+                            (false, None) => {
+                                data_open = false;
+                                continue;
+                            }
+                            (_, Some(message)) => message,
+                        };
+                        match message {
+                            WriterMsg::Frame(value) => {
+                                *writing.lock().expect("stall state lockable") =
+                                    Some(Instant::now());
+                                let written = write_frame(&mut out, &value);
+                                *writing.lock().expect("stall state lockable") = None;
+                                if let Err(error) = written {
+                                    return Err(io::Error::other(error));
+                                }
+                            }
+                            WriterMsg::Barrier(ack) => {
+                                let _ = ack.send(());
+                            }
+                            WriterMsg::Stop => return Ok(()),
+                        }
+                    }
+                }),
+                Err(error) => Err(io::Error::other(error)),
+            };
+            let _ = status.send(match result {
+                Ok(()) => WriterStatus::Stopped,
+                Err(error) => WriterStatus::WriteError(error),
+            });
+        })
+        .expect("writer thread starts")
+}
+
+fn spawn_stall_watchdog(
+    shared: Arc<Shared>,
+    writing: Arc<Mutex<Option<Instant>>>,
+    timeout: Duration,
+    handle: tokio::runtime::Handle,
+) -> thread::JoinHandle<()> {
+    thread::Builder::new()
+        .name("nxa-stdio-watchdog".to_owned())
+        .spawn(move || {
+            let poll = (timeout / 10).max(Duration::from_millis(10));
+            loop {
+                thread::sleep(poll);
+                let stalled = writing
+                    .lock()
+                    .expect("stall state lockable")
+                    .is_some_and(|started| started.elapsed() > timeout);
+                if !stalled {
+                    continue;
+                }
+                for (session, run) in shared.active.snapshot() {
+                    if let Some(entry) = shared
+                        .sessions
+                        .lock()
+                        .expect("sessions lockable")
+                        .get(&session)
+                    {
+                        let runtime = entry.runtime.clone();
+                        let request = RequestId::new(format!(
+                            "req-stall-{}",
+                            shared.next_request.fetch_add(1, Ordering::SeqCst)
+                        ))
+                        .expect("counter request id is valid");
+                        handle.spawn(async move {
+                            let _ = runtime.cancel(CancelCommand { request, run }).await;
+                        });
+                    }
+                }
+                thread::sleep(Duration::from_millis(100));
+                std::process::exit(1);
+            }
+        })
+        .expect("watchdog thread starts")
+}
+
+async fn supervise(
+    context: Context,
+    inbound: &mut mpsc::Receiver<Inbound>,
+    mut status: mpsc::UnboundedReceiver<WriterStatus>,
+) -> i32 {
+    loop {
+        tokio::select! {
+            message = inbound.recv() => {
+                match message {
+                    Some(Inbound::Frame(map)) => {
+                        if process_frame(&context, map).await {
+                            let code = shutdown(&context, SHUTDOWN_TIMEOUT, true).await;
+                            return code;
+                        }
+                    }
+                    Some(Inbound::Broken(error)) => {
+                        send_control(&context, encode(&frame_error(error))).await;
+                        let _ = shutdown(&context, SHUTDOWN_TIMEOUT, true).await;
+                        return 3;
+                    }
+                    Some(Inbound::Eof) | None => {
+                        let _ = shutdown(&context, SHUTDOWN_TIMEOUT, true).await;
+                        return 0;
+                    }
+                }
+            }
+            message = status.recv() => {
+                match message {
+                    Some(WriterStatus::WriteError(error)) => {
+                        write_stderr_line(&format!("nxa-headless: stdout write failed: {error}"));
+                        let _ = shutdown(&context, SHUTDOWN_TIMEOUT, false).await;
+                        return 1;
+                    }
+                    Some(WriterStatus::Stopped) | None => {
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Returns true when dispatch must stop after a protocol violation.
+async fn process_frame(context: &Context, map: Map<String, Value>) -> bool {
+    match nxa_wire::decode(map) {
+        Ok(Frame::Request { id, op }) => {
+            dispatch_request(context, id, Some(op)).await;
+            false
+        }
+        Err(nxa_wire::DecodeError::UnknownOp { id }) => {
+            dispatch_request(context, id, None).await;
+            false
+        }
+        Err(_) => {
+            send_control(
+                context,
+                encode(&Frame::ProtocolError {
+                    code: "invalid-frame".to_owned(),
+                    message: None,
+                    supported: None,
+                }),
+            )
+            .await;
+            true
+        }
+        Ok(_) => {
+            send_control(
+                context,
+                encode(&Frame::ProtocolError {
+                    code: "invalid-frame".to_owned(),
+                    message: None,
+                    supported: None,
+                }),
+            )
+            .await;
+            true
+        }
+    }
+}
+
+async fn dispatch_request(context: &Context, id: String, op: Option<Op>) {
+    if context.pending.contains(&id) {
+        send_control(
+            context,
+            reply(
+                &id,
+                CommandReply::Rejected,
+                Some(static_error(
+                    ErrorCategory::InvalidInput,
+                    "duplicate-request",
+                    "request id is already in flight",
+                    RetryGuidance::DoNotRetry,
+                )),
+                None,
+            ),
+        )
+        .await;
+        return;
+    }
+    if context.pending.len() >= MAX_PENDING_REQUESTS {
+        send_control(
+            context,
+            reply(
+                &id,
+                CommandReply::Busy,
+                Some(static_error(
+                    ErrorCategory::ResourceLimit,
+                    "too-many-requests",
+                    "too many unanswered requests",
+                    RetryGuidance::RetryAfterBackoff,
+                )),
+                None,
+            ),
+        )
+        .await;
+        return;
+    }
+    if !context.pending.insert(&id) {
+        return;
+    }
+    let context_control = context.control.clone();
+    let shared = Arc::clone(&context.shared);
+    let pending = Arc::clone(&context.pending);
+    let request_id = id.clone();
+    tokio::spawn(async move {
+        let frame = match op {
+            Some(op) => process_op(&shared, &request_id, op).await,
+            None => reply(
+                &request_id,
+                CommandReply::Rejected,
+                Some(static_error(
+                    ErrorCategory::UnsupportedCapability,
+                    "unsupported",
+                    "request operation is not supported",
+                    RetryGuidance::DoNotRetry,
+                )),
+                None,
+            ),
+        };
+        let _ = context_control.send(WriterMsg::Frame(frame)).await;
+        pending.remove(&request_id);
+    });
+}
+
+async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
+    match op {
+        Op::SessionCreate {
+            model,
+            project_root,
+        } => create_session(shared, id, model, project_root).await,
+        Op::SessionClose { session } => close_session(shared, id, &session).await,
+        Op::Submit { command, skill } => submit(shared, id, command, skill).await,
+        Op::Cancel(command) => {
+            let Some((session, entry)) = session_for_run(shared, &command.run) else {
+                return stale_reply(id, "run is unknown");
+            };
+            let _ = session;
+            let response = entry.runtime.cancel(command).await;
+            response_reply(id, response, None)
+        }
+        Op::Approve(command) => approval(shared, id, command, ApprovalKind::Approve).await,
+        Op::ApproveSessionDirectory(command) => {
+            approval(shared, id, command, ApprovalKind::ApproveDirectory).await
+        }
+        Op::Deny(command) => {
+            let Some((_, entry)) = session_for_run(shared, &command.run) else {
+                return stale_reply(id, "run is unknown");
+            };
+            let response = entry.runtime.deny(command).await;
+            response_reply(id, response, None)
+        }
+        Op::Snapshot(command) => {
+            let Some((_, entry)) = session_for_run(shared, &command.run) else {
+                return stale_reply(id, "run is unknown");
+            };
+            let (response, snapshot) = entry.runtime.get_snapshot(command).await;
+            let result = snapshot.as_ref().map(nxa_wire::encode_snapshot);
+            response_reply(id, response, result)
+        }
+        Op::HistoryList { command, cursor } => history_list(shared, id, command, cursor).await,
+        Op::HistoryRestore { command, target } => {
+            history_restore(shared, id, command, target).await
+        }
+        Op::HistoryImport => history_import(shared, id).await,
+        Op::HistoryDelete { target } => history_delete(shared, id, &target).await,
+    }
+}
+
+async fn create_session(
+    shared: &Arc<Shared>,
+    id: &str,
+    model: Option<String>,
+    project_root: Option<String>,
+) -> Value {
+    {
+        let mut pending = shared.pending_creates.lock().expect("sessions lockable");
+        let sessions = shared.sessions.lock().expect("sessions lockable");
+        if sessions.len() + *pending >= MAX_SESSIONS {
+            return reply(
+                id,
+                CommandReply::Rejected,
+                Some(static_error(
+                    ErrorCategory::ResourceLimit,
+                    "session-limit",
+                    "session capacity is full",
+                    RetryGuidance::RetryAfterBackoff,
+                )),
+                None,
+            );
+        }
+        *pending += 1;
+    }
+    let session = SessionId::new(format!(
+        "sess-stdio-{}",
+        shared.next_session.fetch_add(1, Ordering::SeqCst)
+    ))
+    .expect("counter session id is valid");
+    let plan = CreatePlan {
+        config: shared.config.clone(),
+        config_path: shared.config_path.clone(),
+        provider_settings: shared.provider_settings.clone(),
+        limits: shared.limits,
+        tools_settings: shared.tools_settings.clone(),
+        tools_root: shared.tools_root.clone(),
+        strict_tools: shared.strict_tools,
+        scripted_provider: shared.scripted_provider,
+        model: model.clone(),
+        project_root: project_root.clone(),
+    };
+    let built = tokio::task::spawn_blocking(move || plan.build()).await;
+    let built = match built {
+        Ok(Ok(built)) => built,
+        Ok(Err(error)) => {
+            *shared.pending_creates.lock().expect("sessions lockable") -= 1;
+            return create_failure(id, error);
+        }
+        Err(_) => {
+            *shared.pending_creates.lock().expect("sessions lockable") -= 1;
+            return create_failure(id, CreateFailure::internal("session assembly failed"));
+        }
+    };
+
+    let config = RuntimeConfig {
+        limits: shared.limits,
+        policy: built.policy,
+        has_approval_handler: true,
+    };
+    let runtime = match &shared.history {
+        Some(store) => Runtime::try_new_with_session_store_handle(
+            config,
+            built.provider,
+            built.tools,
+            ModelInstructions::default(),
+            store.clone(),
+        ),
+        None => Runtime::try_new(config, built.provider, built.tools),
+    };
+    let (runtime, streams) = match runtime {
+        Ok(runtime) => runtime,
+        Err(_) => {
+            *shared.pending_creates.lock().expect("sessions lockable") -= 1;
+            return create_failure(id, CreateFailure::internal("runtime registration failed"));
+        }
+    };
+    let entry = Arc::new(SessionEntry {
+        runtime,
+        last_run: Mutex::new(None),
+    });
+    {
+        // Keep the reservation lock order (`pending_creates` then `sessions`)
+        // consistent with the admission block above.
+        let mut pending = shared.pending_creates.lock().expect("sessions lockable");
+        let mut sessions = shared.sessions.lock().expect("sessions lockable");
+        *pending -= 1;
+        sessions.insert(session.clone(), Arc::clone(&entry));
+    }
+    spawn_forwarder(
+        session.clone(),
+        streams,
+        Arc::clone(&shared.active),
+        shared.control_clone_for_forwarder(),
+        shared.data_clone_for_forwarder(),
+    );
+    reply(
+        id,
+        CommandReply::Accepted,
+        None,
+        Some(json!({
+            "session": session.as_str(),
+            "model": model,
+            "writable": built.writable,
+        })),
+    )
+}
+
+// The forwarder channels are captured when the writer starts; these helpers
+// keep `create_session` free of transport plumbing details.
+impl Shared {
+    fn control_clone_for_forwarder(&self) -> mpsc::Sender<WriterMsg> {
+        self.forwarder_control
+            .get()
+            .expect("forwarder control channel is installed")
+            .clone()
+    }
+
+    fn data_clone_for_forwarder(&self) -> mpsc::Sender<WriterMsg> {
+        self.forwarder_data
+            .get()
+            .expect("forwarder data channel is installed")
+            .clone()
+    }
+}
+
+struct CreatePlan {
+    config: UserConfig,
+    config_path: Option<PathBuf>,
+    provider_settings: ProviderSettings,
+    limits: Limits,
+    tools_settings: ToolsSettings,
+    tools_root: Option<PathBuf>,
+    strict_tools: bool,
+    scripted_provider: bool,
+    model: Option<String>,
+    project_root: Option<String>,
+}
+
+struct BuiltSession {
+    provider: Arc<dyn ProviderPort + Send + Sync>,
+    policy: Policy,
+    tools: Vec<ToolRegistration>,
+    writable: bool,
+}
+
+/// Typed session-assembly failure for this transport.
+struct CreateFailure {
+    category: ErrorCategory,
+    message: &'static str,
+}
+
+impl CreateFailure {
+    fn invalid(message: &'static str) -> Self {
+        Self {
+            category: ErrorCategory::InvalidInput,
+            message,
+        }
+    }
+
+    fn internal(message: &'static str) -> Self {
+        Self {
+            category: ErrorCategory::Internal,
+            message,
+        }
+    }
+}
+
+impl From<SessionBuildError> for CreateFailure {
+    fn from(error: SessionBuildError) -> Self {
+        Self {
+            category: match error.kind() {
+                SessionBuildErrorKind::InvalidRequest | SessionBuildErrorKind::Conflict => {
+                    ErrorCategory::InvalidInput
+                }
+                SessionBuildErrorKind::Unavailable => ErrorCategory::ResourceLimit,
+                SessionBuildErrorKind::CredentialUnavailable => ErrorCategory::Authentication,
+                SessionBuildErrorKind::UnsupportedCapability => {
+                    ErrorCategory::UnsupportedCapability
+                }
+                SessionBuildErrorKind::Internal => ErrorCategory::Internal,
+            },
+            message: error.message(),
+        }
+    }
+}
+
+fn resolve_credential(
+    config: &UserConfig,
+    path: Option<&Path>,
+    credential: &CredentialRef,
+) -> Result<String, ConfigError> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    return resolve_provider_credential(config, path, None, credential);
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    resolve_provider_credential(config, path, credential)
+}
+
+impl CreatePlan {
+    fn build(self) -> Result<BuiltSession, CreateFailure> {
+        let provider: Arc<dyn ProviderPort + Send + Sync> = match self.model.as_deref() {
+            Some(model) => {
+                let entry = self
+                    .config
+                    .model(model)
+                    .cloned()
+                    .ok_or_else(|| CreateFailure::invalid("selected model is unknown"))?;
+                let provider = entry.provider;
+                let (adapter, _) = select_provider(
+                    &self.config,
+                    &provider,
+                    Some(model),
+                    &self.provider_settings,
+                    &self.limits,
+                    |config, credential| {
+                        resolve_credential(config, self.config_path.as_deref(), credential)
+                    },
+                )?
+                .finish();
+                Arc::new(adapter)
+            }
+            None if self.scripted_provider => Arc::new(PerRunProvider::new()),
+            None => {
+                return Err(CreateFailure::invalid(
+                    "session.create requires a model unless --scripted-provider is set",
+                ));
+            }
+        };
+        let mode = match self.tools_root.as_deref() {
+            Some(root) if self.strict_tools => ToolsMode::RealFiles {
+                root: root.to_owned(),
+            },
+            Some(root) => ToolsMode::Development {
+                root: root.to_owned(),
+            },
+            None if self.scripted_provider => ToolsMode::Fakes,
+            None => {
+                return Err(CreateFailure::invalid(
+                    "session tools require --tools-root unless --scripted-provider is set",
+                ));
+            }
+        };
+        let writable = !matches!(mode, ToolsMode::Fakes);
+        let (policy, tools) = session_tools(SessionToolsRequest {
+            mode: &mode,
+            project_root: self.project_root.as_deref().map(Path::new),
+            settings: &self.tools_settings,
+            #[cfg(unix)]
+            mutation_ownership: None,
+            #[cfg(all(
+                target_os = "windows",
+                target_arch = "x86_64",
+                target_env = "msvc",
+                feature = "windows-beta"
+            ))]
+            windows_beta: None,
+            desktop_launcher: false,
+        })?;
+        Ok(BuiltSession {
+            provider,
+            policy,
+            tools,
+            writable,
+        })
+    }
+}
+
+fn create_failure(id: &str, error: CreateFailure) -> Value {
+    reply(
+        id,
+        CommandReply::Rejected,
+        Some(static_error(
+            error.category,
+            "session-create-failed",
+            error.message,
+            RetryGuidance::DoNotRetry,
+        )),
+        None,
+    )
+}
+
+fn spawn_forwarder(
+    session: SessionId,
+    mut streams: EventStreams,
+    active: Arc<ActiveState>,
+    control: mpsc::Sender<WriterMsg>,
+    data: mpsc::Sender<WriterMsg>,
+) {
+    tokio::spawn(async move {
+        let mut control_open = true;
+        let mut data_open = true;
+        loop {
+            if !control_open && !data_open {
+                return;
+            }
+            let next = tokio::select! {
+                biased;
+                event = streams.control.recv(), if control_open => (true, event),
+                event = streams.data.recv(), if data_open => (false, event),
+            };
+            let (from_control, event) = match next {
+                (true, None) => {
+                    control_open = false;
+                    continue;
+                }
+                (false, None) => {
+                    data_open = false;
+                    continue;
+                }
+                (from_control, Some(event)) => (from_control, event),
+            };
+            let terminal = matches!(event.payload(), EventPayload::RunFinished(_));
+            let frame = encode(&Frame::Event(event.clone()));
+            let sent = if from_control {
+                control.send(WriterMsg::Frame(frame)).await
+            } else {
+                data.send(WriterMsg::Frame(frame)).await
+            };
+            if sent.is_err() {
+                return;
+            }
+            if from_control && terminal {
+                active.finish(&session, event.run());
+            }
+        }
+    });
+}
+
+async fn close_session(shared: &Arc<Shared>, id: &str, session: &SessionId) -> Value {
+    if shared
+        .active
+        .snapshot()
+        .iter()
+        .any(|(active, _)| active == session)
+    {
+        return reply(
+            id,
+            CommandReply::Rejected,
+            Some(static_error(
+                ErrorCategory::InvalidInput,
+                "run-active",
+                "session has an active run",
+                RetryGuidance::DoNotRetry,
+            )),
+            None,
+        );
+    }
+    let removed = shared
+        .sessions
+        .lock()
+        .expect("sessions lockable")
+        .remove(session);
+    if removed.is_none() {
+        return stale_reply(id, "session is unknown");
+    }
+    reply(id, CommandReply::Accepted, None, None)
+}
+
+async fn submit(
+    shared: &Arc<Shared>,
+    id: &str,
+    command: SubmitCommand,
+    skill: Option<String>,
+) -> Value {
+    let Some(entry) = shared
+        .sessions
+        .lock()
+        .expect("sessions lockable")
+        .get(&command.session)
+        .cloned()
+    else {
+        return stale_reply(id, "session is unknown");
+    };
+    let skill_body = match skill.as_deref() {
+        None => None,
+        Some(skill) => match load_skill(shared, skill) {
+            Ok(body) => Some((skill.to_owned(), body)),
+            Err(message) => {
+                return reply(
+                    id,
+                    CommandReply::Rejected,
+                    Some(static_error(
+                        ErrorCategory::InvalidInput,
+                        "skill-unavailable",
+                        message,
+                        RetryGuidance::DoNotRetry,
+                    )),
+                    None,
+                );
+            }
+        },
+    };
+    let session = command.session.clone();
+    let response = match skill_body.as_ref() {
+        Some((skill_id, body)) => {
+            entry
+                .runtime
+                .submit_with_skill(command, skill_id, body)
+                .await
+        }
+        None => entry.runtime.submit(command).await,
+    };
+    let mut result = None;
+    if response.reply() == CommandReply::Accepted
+        && let Some(run) = response.run()
+    {
+        *entry.last_run.lock().expect("last run lockable") = Some(run.clone());
+        shared.active.register(session, run.clone());
+        result = Some(json!({ "run": run.as_str() }));
+    }
+    response_reply(id, response, result)
+}
+
+#[cfg(unix)]
+fn load_skill(shared: &Shared, skill: &str) -> Result<String, &'static str> {
+    use nxa_tools::skills::{SkillCatalog, SkillId};
+    let id = SkillId::parse(skill).map_err(|_| "selected skill identity is invalid")?;
+    SkillCatalog::for_user_config(shared.config_path.as_deref())
+        .load(&id)
+        .map_err(|_| "selected skill is unavailable")
+}
+
+#[cfg(not(unix))]
+fn load_skill(_shared: &Shared, _skill: &str) -> Result<String, &'static str> {
+    Err("selected skill is unavailable on this platform")
+}
+
+enum ApprovalKind {
+    Approve,
+    ApproveDirectory,
+}
+
+async fn approval(
+    shared: &Arc<Shared>,
+    id: &str,
+    command: nxa_core::ApproveCommand,
+    kind: ApprovalKind,
+) -> Value {
+    let Some((_, entry)) = session_for_run(shared, &command.run) else {
+        return stale_reply(id, "run is unknown");
+    };
+    let response = match kind {
+        ApprovalKind::Approve => entry.runtime.approve(command).await,
+        ApprovalKind::ApproveDirectory => entry.runtime.approve_session_directory(command).await,
+    };
+    response_reply(id, response, None)
+}
+
+fn session_for_run(shared: &Arc<Shared>, run: &RunId) -> Option<(SessionId, Arc<SessionEntry>)> {
+    let sessions = shared.sessions.lock().expect("sessions lockable");
+    if let Some(session) = shared.active.session_for_run(run)
+        && let Some(entry) = sessions.get(&session)
+    {
+        return Some((session, Arc::clone(entry)));
+    }
+    sessions
+        .iter()
+        .find(|(_, entry)| entry.last_run.lock().expect("last run lockable").as_ref() == Some(run))
+        .map(|(session, entry)| (session.clone(), Arc::clone(entry)))
+}
+
+async fn history_list(
+    shared: &Arc<Shared>,
+    id: &str,
+    command: ListSessionsCommand,
+    cursor: Option<String>,
+) -> Value {
+    let Some(store) = shared.history.clone() else {
+        return history_unavailable(id);
+    };
+    let request = command.request.clone();
+    let limit = command.limit;
+    let response = {
+        let sessions = shared.sessions.lock().expect("sessions lockable");
+        sessions.values().next().map(|entry| entry.runtime.clone())
+    };
+    let response = match response {
+        Some(runtime) => {
+            let (response, _) = runtime.handle(Command::ListSessions(command)).await;
+            Some(response)
+        }
+        None => {
+            let listed = tokio::task::spawn_blocking(move || store.list_sessions(limit)).await;
+            match listed {
+                Ok(Ok(sessions)) => Some(
+                    nxa_core::CommandResponse::new(request, CommandReply::Accepted, None)
+                        .with_sessions(sessions),
+                ),
+                _ => None,
+            }
+        }
+    };
+    match response {
+        Some(response) => {
+            let mut result = nxa_wire::encode_command_response(&response);
+            if let Some(cursor) = cursor {
+                result["cursor"] = json!(cursor);
+            }
+            response_reply(id, response, Some(result))
+        }
+        None => history_failure(id),
+    }
+}
+
+async fn history_restore(
+    shared: &Arc<Shared>,
+    id: &str,
+    command: RestoreSessionCommand,
+    _target: Option<String>,
+) -> Value {
+    if shared.history.is_none() {
+        return history_unavailable(id);
+    }
+    let Some(entry) = shared
+        .sessions
+        .lock()
+        .expect("sessions lockable")
+        .get(&command.session)
+        .cloned()
+    else {
+        return stale_reply(id, "session is unknown");
+    };
+    let (response, _) = entry.runtime.handle(Command::RestoreSession(command)).await;
+    let result = nxa_wire::encode_command_response(&response);
+    response_reply(id, response, Some(result))
+}
+
+async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
+    let Some(store) = shared.history.clone() else {
+        return history_unavailable(id);
+    };
+    match tokio::task::spawn_blocking(move || store.import_legacy_sessions()).await {
+        Ok(Ok(imported)) => reply(
+            id,
+            CommandReply::Accepted,
+            None,
+            Some(json!({ "imported": imported })),
+        ),
+        _ => history_failure(id),
+    }
+}
+
+async fn history_delete(shared: &Arc<Shared>, id: &str, target: &SessionId) -> Value {
+    let Some(store) = shared.history.clone() else {
+        return history_unavailable(id);
+    };
+    let target = target.clone();
+    match tokio::task::spawn_blocking(move || store.delete_session(&target)).await {
+        Ok(Ok(())) => reply(id, CommandReply::Accepted, None, None),
+        _ => history_failure(id),
+    }
+}
+
+fn history_unavailable(id: &str) -> Value {
+    reply(
+        id,
+        CommandReply::Rejected,
+        Some(static_error(
+            ErrorCategory::UnsupportedCapability,
+            "history-unavailable",
+            "history is not enabled",
+            RetryGuidance::DoNotRetry,
+        )),
+        None,
+    )
+}
+
+fn history_failure(id: &str) -> Value {
+    reply(
+        id,
+        CommandReply::Rejected,
+        Some(static_error(
+            ErrorCategory::StorageFailure,
+            "history-unavailable",
+            "history operation failed",
+            RetryGuidance::DoNotRetry,
+        )),
+        None,
+    )
+}
+
+fn stale_reply(id: &str, message: &'static str) -> Value {
+    reply(
+        id,
+        CommandReply::StaleOrUnknownTarget,
+        Some(static_error(
+            ErrorCategory::InvalidInput,
+            "unknown-target",
+            message,
+            RetryGuidance::DoNotRetry,
+        )),
+        None,
+    )
+}
+
+fn response_reply(id: &str, response: nxa_core::CommandResponse, result: Option<Value>) -> Value {
+    let result = if response.reply() == CommandReply::Accepted {
+        result
+    } else {
+        None
+    };
+    reply(
+        id,
+        response.reply(),
+        response.error().map(WireError::from_agent_error),
+        result,
+    )
+}
+
+fn reply(id: &str, reply: CommandReply, error: Option<WireError>, result: Option<Value>) -> Value {
+    encode(&Frame::Reply {
+        id: id.to_owned(),
+        reply,
+        error,
+        result,
+    })
+}
+
+fn static_error(
+    category: ErrorCategory,
+    code: &'static str,
+    message: &'static str,
+    retry: RetryGuidance,
+) -> WireError {
+    WireError {
+        category,
+        code: code.to_owned(),
+        message: Some(message.to_owned()),
+        retry,
+    }
+}
+
+async fn send_control(context: &Context, value: Value) {
+    let _ = context.control.send(WriterMsg::Frame(value)).await;
+}
+
+impl Shared {
+    fn capture_forwarder_channels(
+        &self,
+        control: mpsc::Sender<WriterMsg>,
+        data: mpsc::Sender<WriterMsg>,
+    ) {
+        let _ = self.forwarder_control.set(control);
+        let _ = self.forwarder_data.set(data);
+    }
+
+    fn cancel_one(&self, session: &SessionId, run: &RunId) {
+        if let Some(entry) = self
+            .sessions
+            .lock()
+            .expect("sessions lockable")
+            .get(session)
+            .cloned()
+        {
+            let request = RequestId::new(format!(
+                "req-shutdown-{}",
+                self.next_request.fetch_add(1, Ordering::SeqCst)
+            ))
+            .expect("counter request id is valid");
+            let runtime = entry.runtime.clone();
+            let run = run.clone();
+            tokio::spawn(async move {
+                let _ = runtime.cancel(CancelCommand { request, run }).await;
+            });
+        }
+    }
+}
+
+async fn shutdown(context: &Context, budget: Duration, wait_for_delivery: bool) -> i32 {
+    if wait_for_delivery {
+        let deadline = Instant::now() + budget;
+        loop {
+            let active_notify = context.shared.active.notify.notified();
+            let pending_notify = context.pending.notify.notified();
+            let active = context.shared.active.snapshot();
+            if active.is_empty() && context.pending.is_empty() {
+                break;
+            }
+            for (session, run) in &active {
+                context.shared.cancel_one(session, run);
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            tokio::select! {
+                () = active_notify => {}
+                () = pending_notify => {}
+                () = tokio::time::sleep(remaining) => break,
+            }
+        }
+    } else {
+        for (session, run) in context.shared.active.snapshot() {
+            context.shared.cancel_one(&session, &run);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let (ack_tx, ack_rx) = oneshot::channel();
+    if context
+        .control
+        .send(WriterMsg::Barrier(ack_tx))
+        .await
+        .is_ok()
+    {
+        let _ = tokio::time::timeout(Duration::from_secs(1), ack_rx).await;
+    }
+    let _ = context.control.send(WriterMsg::Stop).await;
+    0
+}
+
+struct PerRunProvider {
+    capabilities: ProviderCapabilities,
+    adapter_label: String,
+    scope_label: String,
+    current: Mutex<PerRunState>,
+}
+
+struct PerRunState {
+    run: Option<RunId>,
+    provider: FakeProvider,
+}
+
+impl PerRunProvider {
+    fn new() -> Self {
+        let probe = FakeProvider::new(default_script());
+        Self {
+            capabilities: probe.capabilities(),
+            adapter_label: probe.adapter_identity().to_owned(),
+            scope_label: probe.continuation_scope("stdio-test"),
+            current: Mutex::new(PerRunState {
+                run: None,
+                provider: FakeProvider::new(default_script()),
+            }),
+        }
+    }
+}
+
+impl ProviderPort for PerRunProvider {
+    fn capabilities(&self) -> ProviderCapabilities {
+        self.capabilities.clone()
+    }
+
+    fn adapter_identity(&self) -> &str {
+        &self.adapter_label
+    }
+
+    fn continuation_scope(&self, _profile: &str) -> String {
+        self.scope_label.clone()
+    }
+
+    fn stream(
+        &self,
+        request: &nxa_core::ModelRequest,
+        context: &ProviderContext,
+    ) -> Vec<ProviderEvent> {
+        let mut current = self.current.lock().expect("scripted provider lockable");
+        if current.run.as_ref() != Some(request.run()) {
+            current.run = Some(request.run().clone());
+            current.provider = FakeProvider::new(script_for(request));
+        }
+        current.provider.stream(request, context)
+    }
+}
+
+fn script_for(request: &nxa_core::ModelRequest) -> Vec<Vec<ProviderEvent>> {
+    let input = request
+        .conversation()
+        .iter()
+        .filter_map(|item| match item {
+            ModelContextItem::UserText(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if input.contains("flood") {
+        return flood_script();
+    }
+    let needs_approval = ["approval", "deny", "approve", "cancel", "eof", "tool"]
+        .iter()
+        .any(|word| input.contains(word));
+    if needs_approval {
+        approval_script()
+    } else {
+        default_script()
+    }
+}
+
+fn default_script() -> Vec<Vec<ProviderEvent>> {
+    vec![
+        tool_turn(vec![candidate(
+            "item-1",
+            "prov-ref-1",
+            "host_read",
+            r#"{"path":"src"}"#,
+        )]),
+        stop_only(),
+    ]
+}
+
+fn approval_script() -> Vec<Vec<ProviderEvent>> {
+    vec![
+        tool_turn(vec![
+            candidate("item-1", "prov-ref-1", "host_read", r#"{"path":"src"}"#),
+            candidate("item-2", "prov-ref-2", "host_write", r#"{"path":"dst"}"#),
+        ]),
+        stop_only(),
+    ]
+}
+
+fn stop_only() -> Vec<ProviderEvent> {
+    vec![ProviderEvent::TurnFinished(TurnFinished::new(
+        FinishReason::Stop,
+        Usage::new(None, None, UsageFinality::Final),
+        None,
+    ))]
+}
+
+fn flood_script() -> Vec<Vec<ProviderEvent>> {
+    // Stay below the effective 256 KiB model-output budget while producing
+    // enough bytes to saturate a pipe whose reader has stopped.
+    let mut turn = Vec::new();
+    for index in 0..240usize {
+        turn.push(ProviderEvent::TextDelta {
+            item_key: format!("item-flood-{}", index % 8),
+            text: "x".repeat(1024),
+        });
+    }
+    turn.extend(stop_only());
+    vec![turn]
+}
