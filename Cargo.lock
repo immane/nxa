@@ -479,6 +479,7 @@ dependencies = [
  "nxa-config",
  "nxa-core",
  "nxa-fakes",
+ "nxa-openai",
  "nxa-runtime",
  "nxa-server",
  "nxa-session",

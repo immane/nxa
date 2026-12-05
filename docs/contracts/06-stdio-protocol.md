@@ -69,11 +69,14 @@ written.
 4. Before `ready`, the child accepts no other frame. Without `hello` within
    10 seconds it exits `3`.
 
-Revision-1 capabilities: `sessions`, `submit`, `skills`, `cancel`,
-`approvals`, `snapshot`, and `history` (only with `--history`). The client
-must not send an operation whose capability is absent. If it does, the child replies `rejected` with
+Revision-1 capabilities: `sessions`, `submit`, `submit-model`, `skills`,
+`cancel`, `approvals`, `snapshot`, and `history` (only with `--history`). The
+client must not send an operation whose capability is absent. If it does, the
+child replies `rejected` with
 `error.category` `unsupported-capability` (for example `history-unavailable`
-without `--history`) and executes nothing.
+without `--history`) and executes nothing. A client must not send `submit.model`
+unless the child advertises `submit-model`; older children keep the
+bind-at-create behavior.
 
 ## Requests and replies
 
@@ -98,7 +101,7 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | --- | --- | --- |
 | `session.create` | `model?`, `project_root?` | `session`, `model`, `writable` |
 | `session.close` | `session` | none. Rejected while a run is active |
-| `submit` | `session`, `request`, `input`, `profile`, `skill?` | `run` |
+| `submit` | `session`, `request`, `input`, `profile`, `skill?`, `model?` | `run`, `model` |
 | `cancel` | `session`, `run` | none |
 | `approve` / `approve-session-directory` / `deny` | `session`, `run`, `call`, `approval` | none |
 | `snapshot` | `session`, `run` | the bounded snapshot |
@@ -107,11 +110,19 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `history.import` | none | imported count |
 | `history.delete` | `target` | none |
 
-`submit.request` is the `RequestId` that `RunStarted` echoes. A session binds
-its model at `session.create` in revision 1. A session created without a model
-rejects `submit` with `reply:"rejected"` and the static error message
-`no model configured: add a model`; it starts no run. Changing the model for
-the next run is a revision-2 capability (`select-model`), added in Stage 3.
+`submit.request` is the `RequestId` that `RunStarted` echoes. The `model` from
+`session.create` is the session default. `submit.model`, when present,
+overrides it for that run; a submit without `model` uses the session default.
+The model is resolved before acceptance and frozen for the accepted run: an
+unknown model, disabled provider, invalid configuration or capability-admission
+failure replies `rejected` with an invalid-input error and a static message from
+`nxa-bootstrap`; an unavailable credential replies `rejected` with
+`error.category` `authentication` and retry guidance. In every failure case no
+run starts and no per-run binding is retained. An accepted submit result is
+`{"run":"<id>","model":"<model id or null>"}`; `model` is null only for a
+session created without a model (which rejects `submit` unless
+`--scripted-provider`). A later picker or `submit.model` change affects only
+later runs, never an accepted one.
 
 ## Events
 

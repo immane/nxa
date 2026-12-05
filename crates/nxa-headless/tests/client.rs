@@ -125,6 +125,7 @@ fn submit(client: &StdioClient, session: &SessionId, id: &str, input: &str) -> n
             Op::Submit {
                 command,
                 skill: None,
+                model: None,
             },
             WAIT,
         ))

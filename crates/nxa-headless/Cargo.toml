@@ -12,7 +12,13 @@ path = "src/main.rs"
 default = []
 # Mirrors the shared bootstrap's native Windows selection so the session tool
 # request keeps the same shape when feature unification enables it.
-windows-beta = ["nxa-bootstrap/windows-beta", "nxa-tools/windows-exec-beta"]
+windows-beta = [
+    "nxa-bootstrap/windows-beta",
+    "nxa-tools/windows-exec-beta",
+    # Keep the dev-only parity server's own gate aligned when this package's
+    # all-features build unifies `nxa-bootstrap/windows-beta`.
+    "nxa-server/windows-beta",
+]
 
 [dependencies]
 # Domain types, ids, outcomes (path dep, no new capability).
@@ -29,6 +35,8 @@ nxa-wire = { path = "../nxa-wire" }
 # Production configuration/session/provider startup shared with other
 # transports (`--stdio` only). One-shot mode does not use it.
 nxa-bootstrap = { path = "../nxa-bootstrap" }
+# Per-run adapter construction for stdio sessions (`--stdio` only).
+nxa-openai = { path = "../nxa-openai" }
 # Skill body loading for an explicitly selected `submit.skill`.
 nxa-tools = { path = "../nxa-tools" }
 serde_json = "1"

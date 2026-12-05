@@ -1,0 +1,10 @@
+{
+  "id": "id-reply-submit-model",
+  "kind": "reply",
+  "reply": "accepted",
+  "result": {
+    "model": "model-1",
+    "run": "run-1"
+  },
+  "v": 1
+}

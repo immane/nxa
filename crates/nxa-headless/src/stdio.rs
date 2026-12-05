@@ -22,7 +22,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -35,19 +35,21 @@ use nxa_bootstrap::{
     BootstrapError, LaunchRequest, LoadedConfiguration, open_directory_session_store,
 };
 use nxa_config::{
-    ConfigError, CredentialRef, ProviderSettings, SettingsProfile, ToolsSettings, UserConfig,
-    parse_tool_network,
+    ConfigError, CredentialRef, ProtocolKind, ProviderProfile, ProviderSettings, SettingsProfile,
+    ToolsSettings, UserConfig, parse_tool_network,
 };
 use nxa_core::provider::ModelContextItem;
 use nxa_core::{
-    AgentError, CancelCommand, Command, CommandReply, EffectState, ErrorCategory, Evidence,
-    ExecutionStatus, FinishReason, Limits, ListSessionsCommand, M0_REVISION, ModelInstructions,
+    AgentError, CancelCommand, Command, CommandReply, ContextManagementSettings, ContextWindow,
+    ContextWindowDiscovery, EffectState, ErrorCategory, Evidence, ExecutionStatus, FinishReason,
+    Limits, ListSessionsCommand, M0_REVISION, ModelInstructions, ModelRequest,
     ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort, RequestId,
     RestoreSessionCommand, RetryGuidance, RunEvent, RunId, SessionId, SubmitCommand, ToolCall,
     ToolContext, ToolId, ToolOutcome, ToolPort, ToolRegistration, ToolSpec, TurnFinished, Usage,
     UsageFinality,
 };
 use nxa_fakes::{FakeProvider, candidate, tool_turn};
+use nxa_openai::OpenAiProvider;
 use nxa_runtime::transport::{
     EventStreams, ORDERED_EVENT_BUFFER_CAPACITY, OrderedEventConsumer, is_control_payload,
 };
@@ -361,6 +363,7 @@ async fn handshake(
             let mut capabilities = vec![
                 "sessions".to_owned(),
                 "submit".to_owned(),
+                "submit-model".to_owned(),
                 "skills".to_owned(),
                 "cancel".to_owned(),
                 "approvals".to_owned(),
@@ -439,6 +442,12 @@ struct SessionEntry {
     runtime: Runtime,
     last_run: Mutex<Option<RunId>>,
     model: Option<String>,
+    /// Per-run live provider for a session created with a model. `None` for
+    /// scripted or no-model sessions, which keep their existing provider.
+    live_provider: Option<Arc<LiveRunProvider>>,
+    /// Serializes model preparation and submission so one accepted run owns
+    /// exactly one prepared binding.
+    submit_lock: tokio::sync::Mutex<()>,
 }
 
 impl Shared {
@@ -874,7 +883,11 @@ async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
             project_root,
         } => create_session(shared, id, model, project_root).await,
         Op::SessionClose { session } => close_session(shared, id, &session).await,
-        Op::Submit { command, skill } => submit(shared, id, command, skill).await,
+        Op::Submit {
+            command,
+            skill,
+            model,
+        } => submit(shared, id, command, skill, model).await,
         Op::Cancel(command) => {
             let Some((session, entry)) = session_for_run(shared, &command.run) else {
                 return stale_reply(id, "run is unknown");
@@ -941,10 +954,6 @@ async fn create_session(
     ))
     .expect("counter session id is valid");
     let plan = CreatePlan {
-        config: shared.config.clone(),
-        config_path: shared.config_path.clone(),
-        provider_settings: shared.provider_settings.clone(),
-        limits: shared.limits,
         tools_settings: shared.tools_settings.clone(),
         tools_root: shared.tools_root.clone(),
         strict_tools: shared.strict_tools,
@@ -991,6 +1000,8 @@ async fn create_session(
         runtime,
         last_run: Mutex::new(None),
         model: model.clone(),
+        live_provider: built.live.clone(),
+        submit_lock: tokio::sync::Mutex::new(()),
     });
     {
         // Keep the reservation lock order (`pending_creates` then `sessions`)
@@ -1005,6 +1016,7 @@ async fn create_session(
         streams,
         Arc::clone(&shared.active),
         shared.data_clone_for_forwarder(),
+        built.live,
     );
     reply(
         id,
@@ -1030,10 +1042,6 @@ impl Shared {
 }
 
 struct CreatePlan {
-    config: UserConfig,
-    config_path: Option<PathBuf>,
-    provider_settings: ProviderSettings,
-    limits: Limits,
     tools_settings: ToolsSettings,
     tools_root: Option<PathBuf>,
     strict_tools: bool,
@@ -1044,6 +1052,7 @@ struct CreatePlan {
 
 struct BuiltSession {
     provider: Arc<dyn ProviderPort + Send + Sync>,
+    live: Option<Arc<LiveRunProvider>>,
     policy: Policy,
     tools: Vec<ToolRegistration>,
     writable: bool,
@@ -1101,31 +1110,322 @@ fn resolve_credential(
     resolve_provider_credential(config, path, credential)
 }
 
+/// A model resolved and admitted for one run. Discovery still runs only when
+/// the runtime asks for it, and only on a cache miss for its provider/model/
+/// endpoint.
+struct PreparedRun {
+    adapter: Arc<OpenAiProvider>,
+    settings: ContextManagementSettings,
+    discovery: Option<DiscoveryPlan>,
+    protocol: ProtocolKind,
+}
+
+struct DiscoveryPlan {
+    cache_key: String,
+    profile: ProviderProfile,
+    model_name: String,
+    provider_settings: ProviderSettings,
+}
+
+fn submit_model_error(error: SessionBuildError) -> WireError {
+    let (category, retry) = match error.kind() {
+        SessionBuildErrorKind::CredentialUnavailable => {
+            (ErrorCategory::Authentication, RetryGuidance::SafeToRetry)
+        }
+        _ => (ErrorCategory::InvalidInput, RetryGuidance::DoNotRetry),
+    };
+    static_error(category, "model-unavailable", error.message(), retry)
+}
+
+/// Resolves the requested model before acceptance. No run is started and no
+/// binding is left behind when this fails.
+fn prepare_live_run(
+    config: &UserConfig,
+    config_path: Option<&Path>,
+    provider_settings: &ProviderSettings,
+    limits: &Limits,
+    model: &str,
+) -> Result<PreparedRun, WireError> {
+    let entry = config.model(model).cloned().ok_or_else(|| {
+        static_error(
+            ErrorCategory::InvalidInput,
+            "model-unavailable",
+            "selected model is unknown",
+            RetryGuidance::DoNotRetry,
+        )
+    })?;
+    let provider = entry.provider.clone();
+    let selected = select_provider(
+        config,
+        &provider,
+        Some(model),
+        provider_settings,
+        limits,
+        |config, credential| resolve_credential(config, config_path, credential),
+    )
+    .map_err(submit_model_error)?;
+    let (adapter, binding) = selected.into_parts();
+    let settings = adapter.context_management();
+    let protocol = binding
+        .as_ref()
+        .map_or(ProtocolKind::ChatCompletions, |(profile, _)| {
+            profile.protocol
+        });
+    let discovery = if adapter.supports_context_discovery() {
+        binding.map(|(profile, entry)| {
+            let cache_key = format!("{:?}", (&entry.provider, &entry.id, &profile.endpoint));
+            DiscoveryPlan {
+                cache_key,
+                profile,
+                model_name: entry.name.clone(),
+                provider_settings: provider_settings.clone(),
+            }
+        })
+    } else {
+        None
+    };
+    Ok(PreparedRun {
+        adapter: Arc::new(adapter),
+        settings,
+        discovery,
+        protocol,
+    })
+}
+
+/// One session's per-run live provider. A prepared binding belongs to exactly
+/// one accepted run; a rejected or busy submit leaves it absent.
+struct LiveRunProvider {
+    capabilities: ProviderCapabilities,
+    state: Mutex<LiveRunState>,
+    discovered_context: Arc<Mutex<HashMap<String, ContextWindow>>>,
+    protocol: AtomicU8,
+}
+
+#[derive(Default)]
+struct LiveRunState {
+    pending: Option<PreparedRun>,
+    pending_run: Option<RunId>,
+    active: HashMap<RunId, Arc<OpenAiProvider>>,
+}
+
+impl LiveRunProvider {
+    fn new() -> Self {
+        Self {
+            capabilities: ProviderCapabilities {
+                text: true,
+                streaming: true,
+                tool_calls: true,
+                structured_output: false,
+                usage_reporting: true,
+                max_context_items: None,
+                max_output_bytes: None,
+            },
+            state: Mutex::new(LiveRunState::default()),
+            discovered_context: Arc::new(Mutex::new(HashMap::new())),
+            protocol: AtomicU8::new(0),
+        }
+    }
+
+    /// Stores a resolved binding unless a previous accepted run still owns an
+    /// unconsumed one. Returns whether this submit owns the stored binding.
+    fn prepare(&self, prepared: PreparedRun) -> bool {
+        let protocol = prepared.protocol;
+        let mut state = self.state.lock().expect("live provider lockable");
+        if state.pending.is_some() {
+            return false;
+        }
+        state.pending = Some(prepared);
+        state.pending_run = None;
+        self.protocol
+            .store(protocol_code(protocol), Ordering::SeqCst);
+        true
+    }
+
+    fn accept(&self, run: &RunId) {
+        let mut state = self.state.lock().expect("live provider lockable");
+        if state.pending.is_some() {
+            state.pending_run = Some(run.clone());
+        }
+    }
+
+    fn discard(&self) {
+        let mut state = self.state.lock().expect("live provider lockable");
+        if state.pending_run.is_none() {
+            state.pending = None;
+        }
+    }
+
+    fn release(&self, run: &RunId) {
+        let mut state = self.state.lock().expect("live provider lockable");
+        state.active.remove(run);
+        if state.pending_run.as_ref() == Some(run) {
+            state.pending = None;
+            state.pending_run = None;
+        }
+    }
+
+    fn adapter_for_run(&self, run: &RunId) -> Option<Arc<OpenAiProvider>> {
+        let mut state = self.state.lock().expect("live provider lockable");
+        if let Some(adapter) = state.active.get(run) {
+            return Some(Arc::clone(adapter));
+        }
+        let prepared = state.pending.take()?;
+        state.pending_run = None;
+        state
+            .active
+            .insert(run.clone(), Arc::clone(&prepared.adapter));
+        Some(prepared.adapter)
+    }
+
+    fn run_turn(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+        sink: Option<&(dyn Fn(ProviderEvent) + Send + Sync)>,
+    ) -> Vec<ProviderEvent> {
+        let Some(adapter) = self.adapter_for_run(request.run()) else {
+            return vec![ProviderEvent::Failed(
+                AgentError::new(
+                    ErrorCategory::InvalidInput,
+                    NO_MODEL_MESSAGE,
+                    RetryGuidance::DoNotRetry,
+                )
+                .expect("static no-model message builds"),
+            )];
+        };
+        match sink {
+            Some(sink) => adapter.stream_with_sink(request, context, sink),
+            None => adapter.stream(request, context),
+        }
+    }
+}
+
+fn protocol_code(protocol: ProtocolKind) -> u8 {
+    match protocol {
+        ProtocolKind::ChatCompletions => 0,
+        ProtocolKind::OpenAiResponses => 1,
+        ProtocolKind::AnthropicMessages => 2,
+    }
+}
+
+fn protocol_identity(code: u8) -> &'static str {
+    match code {
+        1 => "openai-responses-v1",
+        2 => "anthropic-messages-v1",
+        _ => "openai-chat-completions-v1",
+    }
+}
+
+impl ProviderPort for LiveRunProvider {
+    fn capabilities(&self) -> ProviderCapabilities {
+        self.capabilities.clone()
+    }
+
+    fn adapter_identity(&self) -> &str {
+        protocol_identity(self.protocol.load(Ordering::SeqCst))
+    }
+
+    fn context_management(&self) -> ContextManagementSettings {
+        self.context_management_for_run().0
+    }
+
+    fn context_management_for_run(
+        &self,
+    ) -> (ContextManagementSettings, Option<ContextWindowDiscovery>) {
+        let pending = {
+            let state = self.state.lock().expect("live provider lockable");
+            state.pending.as_ref().map(|prepared| {
+                (
+                    prepared.settings,
+                    prepared.discovery.as_ref().map(|plan| {
+                        (
+                            plan.cache_key.clone(),
+                            plan.profile.clone(),
+                            plan.model_name.clone(),
+                            plan.provider_settings.clone(),
+                        )
+                    }),
+                )
+            })
+        };
+        let Some((mut settings, plan)) = pending else {
+            return (ContextManagementSettings::default(), None);
+        };
+        if settings.window.is_some() {
+            return (settings, None);
+        }
+        let Some((cache_key, profile, model_name, provider_settings)) = plan else {
+            return (settings, None);
+        };
+        if let Some(window) = self
+            .discovered_context
+            .lock()
+            .expect("discovered context lockable")
+            .get(&cache_key)
+            .copied()
+        {
+            settings.window = Some(window);
+            return (settings, None);
+        }
+        let Ok(adapter) = OpenAiProvider::from_profile(&profile, &model_name)
+            .and_then(|adapter| adapter.with_operational_settings(&provider_settings))
+        else {
+            return (settings, None);
+        };
+        let adapter = adapter.with_context_management(settings);
+        if !adapter.supports_context_discovery() {
+            return (settings, None);
+        }
+        let cache = Arc::clone(&self.discovered_context);
+        let discover = Box::new(move || {
+            let window = adapter
+                .discover_context_management()
+                .context_management()
+                .window;
+            if let Some(window) = window {
+                cache
+                    .lock()
+                    .expect("discovered context lockable")
+                    .insert(cache_key, window);
+            }
+            window
+        });
+        (settings, Some(discover))
+    }
+
+    fn stream(&self, request: &ModelRequest, context: &ProviderContext) -> Vec<ProviderEvent> {
+        self.run_turn(request, context, None)
+    }
+
+    fn supports_incremental_streaming(&self) -> bool {
+        true
+    }
+
+    fn stream_with_sink(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+        sink: &(dyn Fn(ProviderEvent) + Send + Sync),
+    ) -> Vec<ProviderEvent> {
+        self.run_turn(request, context, Some(sink))
+    }
+}
+
 impl CreatePlan {
     fn build(self) -> Result<BuiltSession, CreateFailure> {
-        let provider: Arc<dyn ProviderPort + Send + Sync> = match self.model.as_deref() {
-            Some(model) => {
-                let entry = self
-                    .config
-                    .model(model)
-                    .cloned()
-                    .ok_or_else(|| CreateFailure::invalid("selected model is unknown"))?;
-                let provider = entry.provider;
-                let (adapter, _) = select_provider(
-                    &self.config,
-                    &provider,
-                    Some(model),
-                    &self.provider_settings,
-                    &self.limits,
-                    |config, credential| {
-                        resolve_credential(config, self.config_path.as_deref(), credential)
-                    },
-                )?
-                .finish();
-                Arc::new(adapter)
+        let (provider, live): (
+            Arc<dyn ProviderPort + Send + Sync>,
+            Option<Arc<LiveRunProvider>>,
+        ) = match self.model.as_deref() {
+            Some(_) => {
+                // The model is resolved before each accepted submit so a
+                // picker change applies to later runs. Creation only wires
+                // the per-run provider.
+                let live = Arc::new(LiveRunProvider::new());
+                (live.clone(), Some(live))
             }
-            None if self.scripted_provider => Arc::new(PerRunProvider::new()),
-            None => Arc::new(NoModelProvider::new()),
+            None if self.scripted_provider => (Arc::new(PerRunProvider::new()), None),
+            None => (Arc::new(NoModelProvider::new()), None),
         };
         let mode = match self.tools_root.as_deref() {
             Some(root) if self.strict_tools => ToolsMode::RealFiles {
@@ -1166,6 +1466,7 @@ impl CreatePlan {
         }
         Ok(BuiltSession {
             provider,
+            live,
             policy,
             tools,
             writable,
@@ -1190,6 +1491,7 @@ fn create_failure(id: &str, error: CreateFailure) -> Value {
 async fn forward_event(
     data: &mpsc::Sender<WriterMsg>,
     active: &ActiveState,
+    live: Option<&LiveRunProvider>,
     session: &SessionId,
     event: RunEvent,
 ) -> bool {
@@ -1201,6 +1503,9 @@ async fn forward_event(
     }
     if terminal {
         active.finish(session, &run);
+        if let Some(live) = live {
+            live.release(&run);
+        }
     }
     true
 }
@@ -1210,8 +1515,10 @@ fn spawn_forwarder(
     mut streams: EventStreams,
     active: Arc<ActiveState>,
     data: mpsc::Sender<WriterMsg>,
+    live: Option<Arc<LiveRunProvider>>,
 ) {
     tokio::spawn(async move {
+        let live = live.as_deref();
         let mut control_open = true;
         let mut data_open = true;
         let mut consumer = OrderedEventConsumer::new(ORDERED_EVENT_BUFFER_CAPACITY);
@@ -1222,7 +1529,7 @@ fn spawn_forwarder(
             while let Some(event) = consumer.peek_ready() {
                 let event = event.clone();
                 consumer.pop_ready();
-                if !forward_event(&data, &active, &session, event).await {
+                if !forward_event(&data, &active, live, &session, event).await {
                     return;
                 }
             }
@@ -1236,7 +1543,7 @@ fn spawn_forwarder(
                 // The runtime is gone. Flush sorted retained events once so a
                 // closing producer cannot strand a terminal behind a gap.
                 for event in consumer.flush() {
-                    if !forward_event(&data, &active, &session, event).await {
+                    if !forward_event(&data, &active, live, &session, event).await {
                         return;
                     }
                 }
@@ -1244,7 +1551,7 @@ fn spawn_forwarder(
                     && consumer.enqueue(event).is_ok()
                 {
                     for event in consumer.flush() {
-                        if !forward_event(&data, &active, &session, event).await {
+                        if !forward_event(&data, &active, live, &session, event).await {
                             return;
                         }
                     }
@@ -1283,7 +1590,7 @@ fn spawn_forwarder(
                         let _ = consumer.enqueue(event);
                     }
                     for event in consumer.flush() {
-                        if !forward_event(&data, &active, &session, event).await {
+                        if !forward_event(&data, &active, live, &session, event).await {
                             return;
                         }
                     }
@@ -1305,7 +1612,7 @@ fn spawn_forwarder(
                 // A run cannot overlap its predecessor, so flush any retained
                 // predecessor events before adopting the next run.
                 for event in consumer.flush() {
-                    if !forward_event(&data, &active, &session, event).await {
+                    if !forward_event(&data, &active, live, &session, event).await {
                         return;
                     }
                 }
@@ -1353,6 +1660,7 @@ async fn submit(
     id: &str,
     command: SubmitCommand,
     skill: Option<String>,
+    model: Option<String>,
 ) -> Value {
     let Some(entry) = shared
         .sessions
@@ -1363,6 +1671,7 @@ async fn submit(
     else {
         return stale_reply(id, "session is unknown");
     };
+    let _submitting = entry.submit_lock.lock().await;
     if entry.model.is_none() && !shared.scripted_provider {
         return reply(
             id,
@@ -1395,6 +1704,35 @@ async fn submit(
             }
         },
     };
+    let run_model = model.or_else(|| entry.model.clone());
+    let mut prepared_owned = false;
+    if let Some(live) = &entry.live_provider {
+        let Some(requested) = run_model.as_deref() else {
+            return reply(
+                id,
+                CommandReply::Rejected,
+                Some(static_error(
+                    ErrorCategory::InvalidInput,
+                    "no-model",
+                    NO_MODEL_MESSAGE,
+                    RetryGuidance::DoNotRetry,
+                )),
+                None,
+            );
+        };
+        match prepare_live_run(
+            &shared.config,
+            shared.config_path.as_deref(),
+            &shared.provider_settings,
+            &shared.limits,
+            requested,
+        ) {
+            Ok(prepared) => prepared_owned = live.prepare(prepared),
+            Err(error) => {
+                return reply(id, CommandReply::Rejected, Some(error), None);
+            }
+        }
+    }
     let session = command.session.clone();
     let response = match skill_body.as_ref() {
         Some((skill_id, body)) => {
@@ -1409,11 +1747,28 @@ async fn submit(
     if response.reply() == CommandReply::Accepted
         && let Some(run) = response.run()
     {
+        if prepared_owned {
+            live_accept(&entry, run);
+        }
         *entry.last_run.lock().expect("last run lockable") = Some(run.clone());
         shared.active.register(session, run.clone());
-        result = Some(json!({ "run": run.as_str() }));
+        result = Some(json!({ "run": run.as_str(), "model": run_model }));
+    } else if prepared_owned {
+        live_discard(&entry);
     }
     response_reply(id, response, result)
+}
+
+fn live_accept(entry: &SessionEntry, run: &RunId) {
+    if let Some(live) = &entry.live_provider {
+        live.accept(run);
+    }
+}
+
+fn live_discard(entry: &SessionEntry) {
+    if let Some(live) = &entry.live_provider {
+        live.discard();
+    }
 }
 
 #[cfg(unix)]

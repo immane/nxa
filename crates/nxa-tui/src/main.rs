@@ -43,9 +43,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(test)]
 use crate::backend::{
     ActiveProvider, LiveResolve, LiveSelection, PerRunProvider, adapter_satisfies_tui_requirements,
-    admit_adapter, build_live_runtime, build_live_runtime_with_store, live_failure,
-    live_resolve_for_session_error, resolve_live_adapter, resolve_live_adapter_with_config,
-    take_selection_for_run, tui_mutation_ownership, tui_provider_capabilities, wiring_notice,
+    admit_adapter, build_live_runtime, build_live_runtime_with_store, frozen_submit_model,
+    live_failure, live_resolve_for_session_error, resolve_live_adapter,
+    resolve_live_adapter_with_config, take_selection_for_run, tui_mutation_ownership,
+    tui_provider_capabilities, wiring_notice,
 };
 use crossterm::event::{
     Event, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind, poll, read,
@@ -892,8 +893,9 @@ impl SessionRegistry {
         let number = self.slots.len() + 1;
         let mut session_config = self.backend.template().clone();
         session_config.active_model = if self.backend.is_stdio() {
-            // Revision 1 binds the model at session.create, so the model a
-            // user just selected applies to the next new conversation.
+            // Older children bind at session.create; a child advertising
+            // `submit-model` receives the frozen model on every submit, so
+            // this is only the session default.
             self.active()
                 .front
                 .active_model
@@ -910,6 +912,7 @@ impl SessionRegistry {
         };
         let mut front = Frontend::with_config(session, session_config);
         front.backend_is_stdio = self.backend.is_stdio();
+        front.stdio_submit_model = self.backend.supports_submit_model();
         let label = format!("s{number}");
         front.state.set_session_label(&label);
         front
@@ -1290,6 +1293,8 @@ struct Frontend {
     execution: ExecutionMode,
     /// True when this slot is served by the experimental stdio backend.
     backend_is_stdio: bool,
+    /// True when that child accepts a per-run `submit.model`.
+    stdio_submit_model: bool,
     /// One static notice when a stdio model switch can only apply next time.
     stdio_model_notice_shown: bool,
     /// Queued `:session` intents in recording order: key handling appends on
@@ -1333,6 +1338,7 @@ impl Frontend {
             selection: None,
             execution: ExecutionMode::Local,
             backend_is_stdio: false,
+            stdio_submit_model: false,
             stdio_model_notice_shown: false,
             pending_session_cmds: Vec::new(),
             draft_skill: None,
@@ -1497,10 +1503,11 @@ impl Frontend {
         self.sync_live_binding();
     }
 
-    /// Revision 1 binds the child's model at `session.create`, so a switch
-    /// cannot affect a live stdio conversation. Report that once, statically.
+    /// A model switch during a stdio conversation applies to the next run
+    /// when the child supports per-run selection. Only an older child that
+    /// binds at `session.create` needs the static limitation notice.
     fn note_stdio_model_change(&mut self) {
-        if self.backend_is_stdio && !self.stdio_model_notice_shown {
+        if self.backend_is_stdio && !self.stdio_submit_model && !self.stdio_model_notice_shown {
             self.stdio_model_notice_shown = true;
             self.state
                 .notice("stdio backend: model changes apply to the next new conversation");
@@ -3026,6 +3033,7 @@ async fn restore_persisted_session(sessions: &mut SessionRegistry, id: &str) {
     let label = format!("s{number}");
     let mut front = Frontend::with_config(session, config.clone());
     front.backend_is_stdio = sessions.backend.is_stdio();
+    front.stdio_submit_model = sessions.backend.supports_submit_model();
     front.state.set_session_label(&label);
     front
         .state
@@ -3072,10 +3080,15 @@ fn settle_submit(
     if owns_pending_selection && let Some(run) = reply.run() {
         front.bind_pending_selection(run);
     }
-    if let Some(run) = reply.run()
-        && let Some(model) = front.active_model.clone()
-    {
-        front.run_models.insert(run.clone(), model);
+    if let Some(run) = reply.run() {
+        let model = if front.backend_is_stdio && front.stdio_submit_model {
+            reply.run_model().map(str::to_owned)
+        } else {
+            front.active_model.clone()
+        };
+        if let Some(model) = model {
+            front.run_models.insert(run.clone(), model);
+        }
     }
     front.state.record_submitted(draft);
     true
@@ -3730,6 +3743,7 @@ async fn interactive(
     let mut front = Frontend::with_config(session, session_config.clone());
     front.execution = session_config.execution;
     front.backend_is_stdio = stdio.is_some();
+    front.stdio_submit_model = process_backend.supports_submit_model();
     front.state.set_session_label("s1");
     if stdio.is_some() {
         front.state.notice(
@@ -7863,6 +7877,125 @@ mod cov_main_topup {
             "the usage was written back to the file the session loaded"
         );
         std::fs::remove_dir_all(&directory).expect("temporary directory removed");
+    }
+
+    #[test]
+    fn stdio_submit_carries_the_frozen_model_and_a_picker_change_affects_later_runs() {
+        let mut front = Frontend::with_config(session(), configured(2, &[], &[]));
+        let binding = Arc::new(Mutex::new(LiveSelection {
+            config: front.config_snapshot(),
+            config_path: None,
+            provider_settings: Default::default(),
+            active_model: Some("m0".to_owned()),
+            demo: false,
+            pending_run: None,
+            pending_run_id: None,
+        }));
+        front.attach_live(
+            RunSelection::from_handle(binding),
+            None,
+            ExecutionMode::Local,
+        );
+
+        assert!(front.prepare_run_selection());
+        let selection = front
+            .selection
+            .as_ref()
+            .expect("selection is attached")
+            .clone();
+        assert_eq!(
+            frozen_submit_model(&selection, true).as_deref(),
+            Some("m0"),
+            "the stdio submit sends the selection frozen before dispatch"
+        );
+        front.select_model("m1");
+        assert_eq!(
+            frozen_submit_model(&selection, true).as_deref(),
+            Some("m0"),
+            "a picker change before acceptance does not rewrite the frozen model"
+        );
+        front.clear_unaccepted_selection(true);
+        assert!(front.prepare_run_selection());
+        assert_eq!(
+            frozen_submit_model(&selection, true).as_deref(),
+            Some("m1"),
+            "the next run freezes the newly selected model"
+        );
+        assert_eq!(
+            frozen_submit_model(&selection, false),
+            None,
+            "an older child receives no per-run field"
+        );
+    }
+
+    #[test]
+    fn stdio_run_models_and_recents_use_the_reply_model_exactly_once() {
+        let directory = temp_config_dir("stdio-reply-model");
+        let path = directory.join("config.json");
+        let config = configured(3, &[], &[]);
+        config.user_config.lock().expect("config lockable").path = Some(path.clone());
+        let (run, mut front) = frontend_with(config);
+        front.backend_is_stdio = true;
+        front.stdio_submit_model = true;
+        front.active_model = Some("m2".to_owned());
+        let reply = CommandResponse::new(
+            request("req-stdio-model"),
+            CommandReply::Accepted,
+            Some(run.clone()),
+        )
+        .with_run_model("m1".to_owned());
+
+        assert!(settle_submit(&mut front, "hi", &reply, false));
+        assert_eq!(
+            front.run_models.get(&run).map(String::as_str),
+            Some("m1"),
+            "run attribution comes from the accepted reply"
+        );
+        assert_eq!(
+            front.active_model.as_deref(),
+            Some("m2"),
+            "the picker is unchanged by the submit"
+        );
+
+        assert!(front.apply_events(vec![started(&run, 0), finished(&run, 1)]));
+        assert_eq!(
+            front.config_snapshot().recent(),
+            vec!["m1".to_owned()],
+            "the reply model is recorded, not the later picker value"
+        );
+        front.record_model_use(&run);
+        assert_eq!(
+            front.config_snapshot().recent(),
+            vec!["m1".to_owned()],
+            "a run records its use exactly once"
+        );
+        assert!(!front.run_models.contains_key(&run));
+        let persisted = nxa_config::load(&path)
+            .expect("the document is readable")
+            .expect("it exists");
+        assert_eq!(persisted.recent(), vec!["m1".to_owned()]);
+        std::fs::remove_dir_all(&directory).expect("temporary directory removed");
+    }
+
+    #[test]
+    fn old_stdio_child_keeps_the_bind_at_create_notice() {
+        let mut old = Frontend::with_config(session(), configured(2, &[], &[]));
+        old.backend_is_stdio = true;
+        old.stdio_submit_model = false;
+        old.cycle_model();
+        assert!(
+            transcript(&old).contains("model changes apply to the next new conversation"),
+            "an older child still reports the revision-1 limitation"
+        );
+
+        let mut current = Frontend::with_config(session(), configured(2, &[], &[]));
+        current.backend_is_stdio = true;
+        current.stdio_submit_model = true;
+        current.cycle_model();
+        assert!(
+            !transcript(&current).contains("model changes apply to the next new conversation"),
+            "a submit-model child applies the change to the next run"
+        );
     }
 
     #[test]
