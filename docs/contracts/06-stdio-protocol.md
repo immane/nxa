@@ -1,0 +1,170 @@
+# Interactive stdio Protocol
+
+Status: Draft contract, wire revision `1`. Not implemented. This is the
+private pipe mapping of the [command/event contract](03-command-events.md)
+between a terminal client (the TUI) and its own `nxa-headless --stdio` child.
+It is not a network API, a replacement for the HTTP/SSE mapping, or the
+One-shot Mode report. See [task 17](../tasks/17-shared-engine-bootstrap.md).
+
+## Process model
+
+- The client starts the child itself and owns its lifetime. It resolves the
+  executable by trusted path from its own installation (the sibling
+  `nxa-headless` next to the running executable), never by `PATH` search,
+  port or a running service.
+- stdin carries client → child frames, stdout carries child → client frames
+  only, and stderr carries redacted diagnostics only. Neither side writes
+  terminal control sequences, banners or Rust `Debug` output to the protocol
+  streams.
+- The child never initializes terminal state, binds a listener or reads a TTY.
+- The child uses the production Bootstrap with the TUI settings profile.
+  Pipes are a lifecycle boundary, not authorization: the runtime still owns
+  policy, approvals and grants.
+
+Invocation:
+
+```text
+nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]...
+                     [--tools-root DIR] [--strict-tools] [--network enabled|disabled]
+                     [--history DIR] [--scripted-provider]
+```
+
+`--history DIR` opens that directory store with its writer lock; without it
+the child keeps no history. `--scripted-provider` is test-only: it allows
+`session.create` without a model to use the scripted offline provider. Without
+the flag, such a request is rejected; a live selection never falls back to a
+scripted run. Usage errors exit `2` before any frame is written.
+
+## Framing
+
+- UTF-8 JSON, one object per line, terminated by `\n` (JSON escapes
+  newlines inside strings). No other bytes appear on the protocol streams.
+- A frame, including its newline, is at most `MAX_FRAME_BYTES` = 1,048,576
+  bytes in both directions. A receiver that sees a longer frame, invalid
+  UTF-8, invalid JSON, a non-object, or a truncated final frame at EOF treats
+  the stream as broken (see [Failure handling](#failure-handling)). It does
+  not try to resynchronize.
+- Every frame has `"v": 1` and a `"kind"`. Unknown fields are ignored. An
+  unknown `kind` or `op` is answered with an `unsupported` error when it has
+  an `id`; otherwise it is a protocol error.
+
+## Handshake
+
+1. The client writes `{"v":1,"kind":"hello","protocol":{"min":1,"max":1},"client":"nxa-tui/<version>"}`.
+2. The child answers with
+   `{"v":1,"kind":"ready","protocol":1,"server":"nxa-headless/<version>","capabilities":[...],"limits":{...}}`
+   only after configuration, the history store (if any) and the runtime
+   executor are ready to accept a command. `limits` reports
+   `max_frame_bytes`, `max_pending_requests` and `max_sessions`.
+3. If no compatible revision exists, the child writes
+   `{"v":1,"kind":"protocol-error","code":"unsupported-version","supported":{"min":1,"max":1}}`
+   and exits `3`. If startup fails (invalid configuration, locked history),
+   it writes a `protocol-error` with code `startup-failed` and a static
+   message, writes details to stderr, and exits `1`.
+4. Before `ready`, the child accepts no other frame. Without `hello` within
+   10 seconds it exits `3`.
+
+Revision-1 capabilities: `sessions`, `submit`, `skills`, `cancel`,
+`approvals`, `snapshot`, and `history` (only with `--history`). The client
+must not send an operation whose capability is absent.
+
+## Requests and replies
+
+Client request: `{"v":1,"kind":"request","id":"<id>","op":"<op>",...fields}`.
+Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
+
+- `id` is a client-chosen string of 1–128 bytes, unique among the client's
+  in-flight requests. Reusing an in-flight `id` is answered with
+  `reply:"rejected"`, `error.code:"duplicate-request"`, and the original
+  request is unaffected. Correlation does not promise exactly-once execution.
+- `reply` is the existing `CommandReply` name: `accepted`, `rejected`,
+  `finalized`, `stale`, or `busy`. A refusal may include a bounded safe
+  `error` (`category`, `code`, `message`, `retry`). Operation results are in
+  `result`.
+- At most `max_pending_requests` (64) requests may be unanswered. Beyond
+  that, the child replies `busy` with `error.code:"too-many-requests"` and
+  does not execute the request.
+- Replies and events travel on the same stream, but their relative order is
+  not a contract. The client correlates by `id`, run identity and sequence.
+
+| `op` | Fields | `result` on `accepted` |
+| --- | --- | --- |
+| `session.create` | `model?`, `project_root?` | `session`, `model`, `writable` |
+| `session.close` | `session` | none. Rejected while a run is active |
+| `submit` | `session`, `request`, `input`, `profile`, `skill?` | `run` |
+| `cancel` | `session`, `run` | none |
+| `approve` / `approve-session-directory` / `deny` | `session`, `run`, `call`, `approval` | none |
+| `snapshot` | `session`, `run` | the bounded snapshot |
+| `history.list` | `limit?`, `cursor?` | session metadata page |
+| `history.restore` | `session`, `target` | restored presentation state |
+| `history.import` | none | imported count |
+| `history.delete` | `target` | none |
+
+`submit.request` is the `RequestId` that `RunStarted` echoes. A session binds
+its model at `session.create` in revision 1. Changing the model for the next
+run is a revision-2 capability (`select-model`), added in Stage 3.
+
+## Events
+
+`{"v":1,"kind":"event","session":"<id>","run":"<id>","seq":<n>,"payload":{"type":"<name>",...}}`
+
+- Payload names and fields follow the event table in the
+  [command/event contract](03-command-events.md). The encoding round-trips:
+  decoding an encoded event yields an equal `RunEvent`. Fixtures pin each
+  payload.
+- `seq` is the runtime-assigned per-run sequence, not a stream counter. The
+  client routes each event to the slot that owns `session`, applies only the
+  run it adopted from an `accepted` submit reply, and rejects stale runs.
+- The child adds no events and never fabricates `RunFinished`.
+
+## Flow control
+
+- The child reads stdin on its own task. Command handling never waits behind
+  event output.
+- One writer serializes frames. Replies, `approval-required`, `tool-finished`
+  and `run-finished` go ahead of queued data events. Data events reach the
+  writer through the runtime's existing bounded channels, so a slow client
+  applies the runtime's backpressure and saturation reporting. No second
+  unbounded buffer exists.
+- If one stdout write stays blocked for `STALL_TIMEOUT` = 30 seconds, the
+  child treats the client as gone (see below).
+- The client drains stdout and stderr on separate tasks, independent of input
+  handling. Per-session queues are bounded. When the client must drop data
+  for a slot, it records the gap and resolves it with `snapshot`. It never
+  drops approvals or terminal events silently.
+
+## Failure handling
+
+| Condition | Child | Client |
+| --- | --- | --- |
+| stdin EOF (normal quit or parent death) | Stop new dispatch, cancel active runs, wait up to 5 s for terminal events, write what it can, exit `0` | n/a |
+| Broken framing from the client | Write `protocol-error` (`invalid-frame`, `frame-too-large`), then handle as EOF and exit `3` | Shows the error; does not reconnect automatically |
+| stdout broken or stalled | Handle as EOF, exit `1` | n/a |
+| Child exits or crashes | n/a | Marks active runs as "backend exited; outcome unknown". Never synthesizes `RunFinished`. Reaps the child. Keeps drafts. Does not resubmit |
+| Broken framing from the child | n/a | Closes stdin, waits up to 5 s, then kills and reaps the child, and reports the error |
+| Client quits | Closes stdin first. Waits up to 5 s for exit, then kills and reaps | Restores the terminal even if the child failed to start |
+
+A timeout does not prove that a worker stopped or that its effects were
+rolled back. A disconnect is never consent: pending approvals are denied or
+cancelled, never approved.
+
+## Compatibility
+
+- One-shot Mode (`nxa-headless "<task>"`), its `rev=m0-test-1` records and its
+  exit codes are unchanged. `--stdio` is a separate mode.
+- The HTTP/SSE JSON shapes are unchanged. Equivalent configurations must give
+  equal replies, effects and terminal states over both transports, not equal
+  bytes.
+- A future wire revision adds capabilities; it does not change the meaning
+  of revision-1 frames.
+
+## Required tests
+
+Handshake success, unsupported version, startup failure and handshake
+timeout; frame too large, invalid UTF-8/JSON and truncated final frame in
+each direction; duplicate and stale request ids; too many pending requests;
+create → submit → stream → approve, deny, cancel → snapshot → shutdown with
+the scripted provider; EOF during a tool; child crash mid-run; stalled client
+(blocked stdout) under an output flood with cancel staying responsive;
+round-trip fixtures for every command, reply and event payload; and an
+HTTP-vs-stdio comparison of replies, effects and terminal outcome.
