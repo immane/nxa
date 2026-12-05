@@ -371,6 +371,8 @@ async fn handshake(
                 "approvals".to_owned(),
                 "snapshot".to_owned(),
                 "config".to_owned(),
+                "skills-catalog".to_owned(),
+                "project-complete".to_owned(),
             ];
             if history {
                 capabilities.push("history".to_owned());
@@ -955,7 +957,138 @@ async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
         Op::ConfigGet => config_get(shared, id),
         Op::ConfigRecordUse { model } => config_record_use(shared, id, &model),
         Op::ConfigSetShowReasoning { show } => config_set_show_reasoning(shared, id, show),
+        Op::SkillsList => skills_list(shared, id),
+        Op::SkillsPreview { skill } => skills_preview(shared, id, &skill),
+        Op::ProjectComplete { prefix, limit } => project_complete(shared, id, &prefix, limit),
     }
+}
+
+/// Lists the child's bounded local Skill catalog. This is the same catalog
+/// the in-process TUI builds from its configuration path; it never starts a
+/// run or touches the runtime.
+#[cfg(unix)]
+fn skills_list(shared: &Arc<Shared>, id: &str) -> Value {
+    use nxa_tools::skills::SkillCatalog;
+
+    let catalog = SkillCatalog::for_user_config(shared.config_path.as_deref());
+    let list = match catalog.entries() {
+        Ok(entries) => nxa_wire::SkillList {
+            entries: entries
+                .into_iter()
+                .map(|entry| nxa_wire::SkillListEntry {
+                    id: entry.id,
+                    description: entry.description,
+                })
+                .collect(),
+        },
+        Err(_) => return skills_unavailable(id),
+    };
+    reply(
+        id,
+        CommandReply::Accepted,
+        None,
+        Some(nxa_wire::encode_skill_list(&list)),
+    )
+}
+
+#[cfg(not(unix))]
+fn skills_list(_shared: &Arc<Shared>, id: &str) -> Value {
+    skills_unavailable(id)
+}
+
+/// Previews one Skill from the child's enabled sources with the same body
+/// bound and error split as the in-process TUI.
+#[cfg(unix)]
+fn skills_preview(shared: &Arc<Shared>, id: &str, skill: &str) -> Value {
+    use nxa_tools::skills::{SkillCatalog, SkillPreviewError};
+
+    let catalog = SkillCatalog::for_user_config(shared.config_path.as_deref());
+    match catalog.preview(skill) {
+        Ok(preview) => {
+            let preview = nxa_wire::SkillPreview {
+                title: preview.title,
+                text: preview.text,
+                truncated: preview.truncated,
+            };
+            reply(
+                id,
+                CommandReply::Accepted,
+                None,
+                Some(nxa_wire::encode_skill_preview(&preview)),
+            )
+        }
+        Err(SkillPreviewError::InvalidId) => reply(
+            id,
+            CommandReply::Rejected,
+            Some(static_error(
+                ErrorCategory::InvalidInput,
+                "invalid-skill",
+                "skill identity is invalid",
+                RetryGuidance::DoNotRetry,
+            )),
+            None,
+        ),
+        Err(SkillPreviewError::Unavailable) => reply(
+            id,
+            CommandReply::StaleOrUnknownTarget,
+            Some(static_error(
+                ErrorCategory::InvalidInput,
+                "unknown-skill",
+                "skill is unavailable",
+                RetryGuidance::DoNotRetry,
+            )),
+            None,
+        ),
+    }
+}
+
+#[cfg(not(unix))]
+fn skills_preview(_shared: &Arc<Shared>, id: &str, _skill: &str) -> Value {
+    reply(
+        id,
+        CommandReply::StaleOrUnknownTarget,
+        Some(static_error(
+            ErrorCategory::InvalidInput,
+            "unknown-skill",
+            "skill is unavailable",
+            RetryGuidance::DoNotRetry,
+        )),
+        None,
+    )
+}
+
+fn skills_unavailable(id: &str) -> Value {
+    reply(
+        id,
+        CommandReply::Rejected,
+        Some(static_error(
+            ErrorCategory::StorageFailure,
+            "skills-unavailable",
+            "skills could not be read",
+            RetryGuidance::DoNotRetry,
+        )),
+        None,
+    )
+}
+
+/// Completes an `@path` prefix beneath the child's canonical workspace root.
+fn project_complete(shared: &Arc<Shared>, id: &str, prefix: &str, limit: usize) -> Value {
+    let completion = match shared.workspace_root.as_deref() {
+        Some(root) => {
+            nxa_tools::project_complete::complete_project_paths(Path::new(root), prefix, limit)
+        }
+        None => nxa_tools::project_complete::ProjectCompletion::default(),
+    };
+    let completion = nxa_wire::ProjectCompletion {
+        paths: completion.paths,
+        truncated: completion.truncated,
+    };
+    reply(
+        id,
+        CommandReply::Accepted,
+        None,
+        Some(nxa_wire::encode_project_completion(&completion)),
+    )
 }
 
 async fn create_session(

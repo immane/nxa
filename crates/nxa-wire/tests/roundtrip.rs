@@ -151,6 +151,26 @@ fn config_snapshot_round_trips() {
 }
 
 #[test]
+fn skills_and_project_completion_results_round_trip() {
+    let list = support::skill_list();
+    assert_eq!(
+        nxa_wire::decode_skill_list(&nxa_wire::encode_skill_list(&list)).unwrap(),
+        list
+    );
+    let preview = support::skill_preview();
+    assert_eq!(
+        nxa_wire::decode_skill_preview(&nxa_wire::encode_skill_preview(&preview)).unwrap(),
+        preview
+    );
+    let completion = support::project_completion();
+    assert_eq!(
+        nxa_wire::decode_project_completion(&nxa_wire::encode_project_completion(&completion))
+            .unwrap(),
+        completion
+    );
+}
+
+#[test]
 fn command_response_round_trips() {
     let response = support::command_response();
     let decoded =

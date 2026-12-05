@@ -58,6 +58,7 @@ mod exec;
 mod fs_access;
 #[cfg(unix)]
 mod ownership;
+pub mod project_complete;
 #[cfg(unix)]
 mod project_image;
 #[cfg(unix)]

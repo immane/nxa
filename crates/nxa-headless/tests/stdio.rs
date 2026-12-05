@@ -401,6 +401,8 @@ fn handshake_reports_ready_fields_and_history_capability() {
         "submit",
         "submit-model",
         "skills",
+        "skills-catalog",
+        "project-complete",
         "cancel",
         "approvals",
         "snapshot",
@@ -2116,6 +2118,196 @@ fn unwritable_config_path_rejects_but_keeps_the_in_memory_change() {
 
     std::fs::set_permissions(&directory.path, std::fs::Permissions::from_mode(0o700))
         .expect("directory is writable again for cleanup");
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[cfg(unix)]
+fn write_user_skill(home: &std::path::Path, name: &str, description: &str, body: &str) {
+    let directory = home.join("config/nxa/skills").join(name);
+    std::fs::create_dir_all(&directory).expect("skill directory");
+    std::fs::write(
+        directory.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: {description}\n---\n{body}"),
+    )
+    .expect("skill body");
+}
+
+#[cfg(unix)]
+#[test]
+fn skills_catalog_and_preview_match_the_in_process_reader() {
+    use nxa_tools::skills::SkillCatalog;
+
+    let mut child = StdioChild::spawn("skills-catalog", &["--scripted-provider"], &[]);
+    let home = child._home.path.clone();
+    write_user_skill(&home, "review", "Review changes", "Private preview");
+    child.handshake();
+
+    let config_path = home.join("config/nxa/config.json");
+    let catalog = SkillCatalog::for_user_config(Some(&config_path));
+
+    child.send_value(&request("skills-list", "skills.list", json!({})));
+    let reply = child.wait_for_reply("skills-list", WAIT);
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    let expected = catalog
+        .entries()
+        .expect("in-process catalog")
+        .into_iter()
+        .map(|entry| json!({ "id": entry.id, "description": entry.description }))
+        .collect::<Vec<_>>();
+    assert_eq!(reply["result"]["entries"], json!(expected), "{reply:?}");
+
+    child.send_value(&request(
+        "skills-preview",
+        "skills.preview",
+        json!({ "skill": "user:review" }),
+    ));
+    let reply = child.wait_for_reply("skills-preview", WAIT);
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    let expected = catalog.preview("user:review").expect("in-process preview");
+    assert_eq!(reply["result"]["title"], expected.title, "{reply:?}");
+    assert_eq!(reply["result"]["text"], "Private preview", "{reply:?}");
+    assert_eq!(reply["result"]["truncated"], false, "{reply:?}");
+
+    child.send_value(&request(
+        "skills-invalid",
+        "skills.preview",
+        json!({ "skill": "not-an-id" }),
+    ));
+    let reply = child.wait_for_reply("skills-invalid", WAIT);
+    assert_eq!(reply["reply"], "rejected", "{reply:?}");
+    assert_eq!(reply["error"]["code"], "invalid-skill", "{reply:?}");
+
+    child.send_value(&request(
+        "skills-unknown",
+        "skills.preview",
+        json!({ "skill": "user:missing" }),
+    ));
+    let reply = child.wait_for_reply("skills-unknown", WAIT);
+    assert_eq!(reply["reply"], "stale", "{reply:?}");
+    assert_eq!(reply["error"]["code"], "unknown-skill", "{reply:?}");
+
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn project_complete_matches_the_shared_in_process_scan_and_jails() {
+    let workspace = TempDir::new("project-complete-workspace");
+    let outside = TempDir::new("project-complete-outside");
+    std::fs::create_dir_all(workspace.path.join("src/nested")).expect("src tree");
+    std::fs::write(workspace.path.join("src/main.rs"), "main").expect("main");
+    std::fs::write(workspace.path.join("src/nested/deep.txt"), "deep").expect("deep");
+    std::fs::write(workspace.path.join(".env"), "hidden").expect("hidden");
+    std::fs::create_dir_all(workspace.path.join(".git")).expect("git dir");
+    std::fs::write(workspace.path.join(".git/config"), "protected").expect("protected");
+    std::fs::write(outside.path.join("secret.txt"), "secret").expect("outside");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside.path, workspace.path.join("escape"))
+        .expect("outside symlink");
+
+    let mut child = StdioChild::spawn(
+        "project-complete",
+        &[
+            "--scripted-provider",
+            "--tools-root",
+            workspace.path.to_str().expect("workspace path"),
+        ],
+        &[],
+    );
+    child.handshake();
+    let root = workspace.path.canonicalize().expect("canonical workspace");
+
+    for (id, prefix) in [
+        ("complete-nested", "src/mai"),
+        ("complete-hidden", ".env"),
+        ("complete-excluded", ".git/"),
+        ("complete-parent", "../x"),
+        ("complete-absolute", "/etc"),
+        ("complete-symlink", "escape/"),
+    ] {
+        child.send_value(&request(
+            id,
+            "project.complete",
+            json!({ "prefix": prefix, "limit": 10 }),
+        ));
+        let reply = child.wait_for_reply(id, WAIT);
+        assert_eq!(reply["reply"], "accepted", "{reply:?} for {prefix}");
+        let expected = nxa_tools::project_complete::complete_project_paths(
+            &root,
+            prefix,
+            nxa_tools::project_complete::MAX_RESULTS,
+        );
+        assert_eq!(
+            reply["result"]["paths"],
+            json!(expected.paths),
+            "{prefix} differs from the shared scan"
+        );
+        assert_eq!(
+            reply["result"]["truncated"], expected.truncated,
+            "{prefix} truncation differs"
+        );
+        if matches!(prefix, "../x" | "/etc" | ".git/" | "escape/") {
+            assert_eq!(reply["result"]["paths"], json!([]), "{prefix} escaped");
+        }
+    }
+
+    for index in 0..4 {
+        std::fs::write(workspace.path.join(format!("notes-{index}.txt")), "note").expect("note");
+    }
+    child.send_value(&request(
+        "complete-limit",
+        "project.complete",
+        json!({ "prefix": "notes-", "limit": 2 }),
+    ));
+    let reply = child.wait_for_reply("complete-limit", WAIT);
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    assert_eq!(
+        reply["result"]["paths"].as_array().map(Vec::len),
+        Some(2),
+        "{reply:?}"
+    );
+    assert_eq!(reply["result"]["truncated"], true, "{reply:?}");
+
+    for index in 0..12 {
+        std::fs::write(workspace.path.join(format!("cap-{index:02}.txt")), "cap")
+            .expect("cap file");
+    }
+    child.send_value(&request(
+        "complete-cap",
+        "project.complete",
+        json!({ "prefix": "cap-", "limit": 50 }),
+    ));
+    let reply = child.wait_for_reply("complete-cap", WAIT);
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    assert_eq!(
+        reply["result"]["paths"].as_array().map(Vec::len),
+        Some(nxa_tools::project_complete::MAX_RESULTS),
+        "a limit above the maximum is capped: {reply:?}"
+    );
+    assert_eq!(reply["result"]["truncated"], true, "{reply:?}");
+
+    for index in 0..1_050 {
+        std::fs::write(workspace.path.join(format!("bulk-{index:04}.txt")), "bulk")
+            .expect("bulk file");
+    }
+    child.send_value(&request(
+        "complete-budget",
+        "project.complete",
+        json!({ "prefix": "bulk-", "limit": 10 }),
+    ));
+    let reply = child.wait_for_reply("complete-budget", WAIT);
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    assert_eq!(
+        reply["result"]["truncated"], true,
+        "the scan budget/entry bound reports truncation: {reply:?}"
+    );
+    assert!(
+        reply["result"]["paths"]
+            .as_array()
+            .is_some_and(|paths| paths.len() <= nxa_tools::project_complete::MAX_RESULTS)
+    );
+
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }

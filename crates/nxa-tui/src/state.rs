@@ -2409,7 +2409,9 @@ impl AppState {
         }
     }
 
-    pub(crate) fn local_document(&self) -> Option<(&str, &str)> {
+    /// Title and body of the open local reference dialog, if any.
+    #[must_use]
+    pub fn local_document(&self) -> Option<(&str, &str)> {
         match &self.overlay {
             Some(Overlay::Help(dialog)) => dialog
                 .document

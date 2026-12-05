@@ -1,0 +1,8 @@
+{
+  "id": "id-project-complete",
+  "kind": "request",
+  "limit": 10,
+  "op": "project.complete",
+  "prefix": "src/mai",
+  "v": 1
+}

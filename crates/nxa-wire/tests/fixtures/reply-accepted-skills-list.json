@@ -1,0 +1,18 @@
+{
+  "id": "id-skills-list",
+  "kind": "reply",
+  "reply": "accepted",
+  "result": {
+    "entries": [
+      {
+        "description": "Review changes",
+        "id": "user:review"
+      },
+      {
+        "description": "Project review",
+        "id": "project:review"
+      }
+    ]
+  },
+  "v": 1
+}

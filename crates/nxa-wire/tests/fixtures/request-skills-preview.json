@@ -1,0 +1,7 @@
+{
+  "id": "id-skills-preview",
+  "kind": "request",
+  "op": "skills.preview",
+  "skill": "user:review",
+  "v": 1
+}

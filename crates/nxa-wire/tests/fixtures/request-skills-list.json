@@ -1,0 +1,6 @@
+{
+  "id": "id-skills-list",
+  "kind": "request",
+  "op": "skills.list",
+  "v": 1
+}
