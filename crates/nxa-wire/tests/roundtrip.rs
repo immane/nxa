@@ -56,6 +56,69 @@ fn submit_model_is_optional_and_round_trips() {
 }
 
 #[test]
+fn ready_workspace_is_optional_and_round_trips() {
+    for workspace in [
+        None,
+        Some(nxa_wire::WorkspaceInfo { root: None }),
+        Some(nxa_wire::WorkspaceInfo {
+            root: Some("/tmp/project".to_owned()),
+        }),
+    ] {
+        let frame = nxa_wire::Frame::Ready {
+            protocol: 1,
+            server: "nxa-headless/0.4.0".to_owned(),
+            capabilities: vec!["history".to_owned()],
+            limits: nxa_wire::Limits {
+                max_frame_bytes: 1_048_576,
+                max_pending_requests: 64,
+                max_sessions: 8,
+            },
+            workspace: workspace.clone(),
+        };
+        let encoded = encode(&frame);
+        assert_eq!(
+            encoded.get("workspace").is_some(),
+            workspace.is_some(),
+            "workspace is encoded only when the child reports it"
+        );
+        round_trip(&frame);
+    }
+}
+
+#[test]
+fn history_restore_result_carries_session_and_restored_response() {
+    let restored = support::command_response();
+    let frame = nxa_wire::Frame::Reply {
+        id: "id-history-restore".to_owned(),
+        reply: nxa_core::CommandReply::Accepted,
+        error: None,
+        result: Some(serde_json::json!({
+            "session": support::session().as_str(),
+            "restored": encode_command_response(&restored),
+        })),
+    };
+    let encoded = encode(&frame);
+    assert_eq!(encoded["result"]["session"], support::session().as_str());
+    let decoded = decode_command_response(&encoded["result"]["restored"])
+        .expect("nested restored response decodes");
+    assert_eq!(decoded, restored);
+    round_trip(&frame);
+}
+
+#[test]
+fn history_status_result_carries_legacy_presence() {
+    let frame = nxa_wire::Frame::Reply {
+        id: "id-history-status".to_owned(),
+        reply: nxa_core::CommandReply::Accepted,
+        error: None,
+        result: Some(serde_json::json!({ "legacy_present": false })),
+    };
+    let encoded = encode(&frame);
+    assert_eq!(encoded["result"]["legacy_present"], false);
+    round_trip(&frame);
+}
+
+#[test]
 fn accepted_submit_reply_result_carries_run_and_model() {
     let frame = nxa_wire::Frame::Reply {
         id: "id-reply-submit-model".to_owned(),

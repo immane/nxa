@@ -1,0 +1,15 @@
+{
+  "capabilities": [
+    "sessions",
+    "history"
+  ],
+  "kind": "ready",
+  "limits": {
+    "max_frame_bytes": 1048576,
+    "max_pending_requests": 64,
+    "max_sessions": 1
+  },
+  "protocol": 1,
+  "server": "nxa-headless/0.3.0",
+  "v": 1
+}

@@ -165,6 +165,7 @@ pub fn run(args: &[String]) -> i32 {
         &mut inbound_rx,
         hello_timeout,
         shared.history.is_some(),
+        shared.workspace_root.clone(),
     )) {
         Handshake::Ready => {}
         Handshake::Exit(code) => return code,
@@ -344,6 +345,7 @@ async fn handshake(
     inbound: &mut mpsc::Receiver<Inbound>,
     timeout: Duration,
     history: bool,
+    workspace_root: Option<String>,
 ) -> Handshake {
     let first = match tokio::time::timeout(timeout, inbound.recv()).await {
         Ok(Some(inbound)) => inbound,
@@ -382,6 +384,9 @@ async fn handshake(
                     max_pending_requests: MAX_PENDING_REQUESTS as u64,
                     max_sessions: MAX_SESSIONS as u64,
                 },
+                workspace: Some(nxa_wire::WorkspaceInfo {
+                    root: workspace_root,
+                }),
             });
             Handshake::Ready
         }
@@ -426,9 +431,13 @@ struct Shared {
     limits: Limits,
     tools_settings: ToolsSettings,
     tools_root: Option<PathBuf>,
+    /// Canonical tools root advertised by `ready`, or `None`.
+    workspace_root: Option<String>,
     strict_tools: bool,
     scripted_provider: bool,
     history: Option<SessionStoreHandle>,
+    /// Directory opened by `--history`; also locates the legacy file.
+    history_directory: Option<PathBuf>,
     /// Test-only release marker, active only with `--scripted-provider`.
     test_hold_requests: Option<PathBuf>,
     sessions: Mutex<HashMap<SessionId, Arc<SessionEntry>>>,
@@ -475,9 +484,11 @@ impl Shared {
             limits: loaded.settings().limits(),
             tools_settings: loaded.settings().tools().clone(),
             tools_root: options.tools_root.clone(),
+            workspace_root: canonical_tools_root(options.tools_root.as_deref()),
             strict_tools: options.strict_tools,
             scripted_provider: options.scripted_provider,
             history,
+            history_directory: options.history.clone(),
             test_hold_requests: test_hold_requests_path(options.scripted_provider),
             sessions: Mutex::new(HashMap::new()),
             pending_creates: Mutex::new(0),
@@ -487,6 +498,15 @@ impl Shared {
             forwarder_data: OnceLock::new(),
         }
     }
+}
+
+/// Canonical presentation of the `--tools-root` the child jails tools to.
+fn canonical_tools_root(root: Option<&Path>) -> Option<String> {
+    let root = root?;
+    std::fs::canonicalize(root)
+        .ok()?
+        .to_str()
+        .map(str::to_owned)
 }
 
 /// Test-only: resolves the hold hook's release marker, only with
@@ -928,9 +948,8 @@ async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
             response_reply(id, response, result)
         }
         Op::HistoryList { command, cursor } => history_list(shared, id, command, cursor).await,
-        Op::HistoryRestore { command, target } => {
-            history_restore(shared, id, command, target).await
-        }
+        Op::HistoryRestore { target } => history_restore(shared, id, &target).await,
+        Op::HistoryStatus => history_status(shared, id),
         Op::HistoryImport => history_import(shared, id).await,
         Op::HistoryDelete { target } => history_delete(shared, id, &target).await,
         Op::ConfigGet => config_get(shared, id),
@@ -968,27 +987,75 @@ async fn create_session(
         shared.next_session.fetch_add(1, Ordering::SeqCst)
     ))
     .expect("counter session id is valid");
+    let assembled = match assemble_session(shared, model.clone(), project_root).await {
+        Ok(assembled) => assembled,
+        Err(error) => {
+            *shared.pending_creates.lock().expect("sessions lockable") -= 1;
+            return create_failure(id, error);
+        }
+    };
+    let entry = Arc::new(SessionEntry {
+        runtime: assembled.runtime,
+        last_run: Mutex::new(None),
+        model: model.clone(),
+        live_provider: assembled.live.clone(),
+        submit_lock: tokio::sync::Mutex::new(()),
+    });
+    {
+        // Keep the reservation lock order (`pending_creates` then `sessions`)
+        // consistent with the admission block above.
+        let mut pending = shared.pending_creates.lock().expect("sessions lockable");
+        let mut sessions = shared.sessions.lock().expect("sessions lockable");
+        *pending -= 1;
+        sessions.insert(session.clone(), Arc::clone(&entry));
+    }
+    spawn_forwarder(
+        session.clone(),
+        assembled.streams,
+        Arc::clone(&shared.active),
+        shared.data_clone_for_forwarder(),
+        assembled.live,
+    );
+    reply(
+        id,
+        CommandReply::Accepted,
+        None,
+        Some(json!({
+            "session": session.as_str(),
+            "model": model,
+            "writable": assembled.writable,
+        })),
+    )
+}
+
+/// Runtime and forwarding state for one admitted session. The caller owns
+/// registration so a failed restore never leaves a live session behind.
+struct AssembledSession {
+    runtime: Runtime,
+    streams: EventStreams,
+    live: Option<Arc<LiveRunProvider>>,
+    writable: bool,
+}
+
+async fn assemble_session(
+    shared: &Arc<Shared>,
+    model: Option<String>,
+    project_root: Option<String>,
+) -> Result<AssembledSession, CreateFailure> {
     let plan = CreatePlan {
         tools_settings: shared.tools_settings.clone(),
         tools_root: shared.tools_root.clone(),
         strict_tools: shared.strict_tools,
         scripted_provider: shared.scripted_provider,
-        model: model.clone(),
-        project_root: project_root.clone(),
+        model,
+        project_root,
     };
     let built = tokio::task::spawn_blocking(move || plan.build()).await;
     let built = match built {
         Ok(Ok(built)) => built,
-        Ok(Err(error)) => {
-            *shared.pending_creates.lock().expect("sessions lockable") -= 1;
-            return create_failure(id, error);
-        }
-        Err(_) => {
-            *shared.pending_creates.lock().expect("sessions lockable") -= 1;
-            return create_failure(id, CreateFailure::internal("session assembly failed"));
-        }
+        Ok(Err(error)) => return Err(error),
+        Err(_) => return Err(CreateFailure::internal("session assembly failed")),
     };
-
     let config = RuntimeConfig {
         limits: shared.limits,
         policy: built.policy,
@@ -1004,45 +1071,14 @@ async fn create_session(
         ),
         None => Runtime::try_new(config, built.provider, built.tools),
     };
-    let (runtime, streams) = match runtime {
-        Ok(runtime) => runtime,
-        Err(_) => {
-            *shared.pending_creates.lock().expect("sessions lockable") -= 1;
-            return create_failure(id, CreateFailure::internal("runtime registration failed"));
-        }
-    };
-    let entry = Arc::new(SessionEntry {
+    let (runtime, streams) =
+        runtime.map_err(|_| CreateFailure::internal("runtime registration failed"))?;
+    Ok(AssembledSession {
         runtime,
-        last_run: Mutex::new(None),
-        model: model.clone(),
-        live_provider: built.live.clone(),
-        submit_lock: tokio::sync::Mutex::new(()),
-    });
-    {
-        // Keep the reservation lock order (`pending_creates` then `sessions`)
-        // consistent with the admission block above.
-        let mut pending = shared.pending_creates.lock().expect("sessions lockable");
-        let mut sessions = shared.sessions.lock().expect("sessions lockable");
-        *pending -= 1;
-        sessions.insert(session.clone(), Arc::clone(&entry));
-    }
-    spawn_forwarder(
-        session.clone(),
         streams,
-        Arc::clone(&shared.active),
-        shared.data_clone_for_forwarder(),
-        built.live,
-    );
-    reply(
-        id,
-        CommandReply::Accepted,
-        None,
-        Some(json!({
-            "session": session.as_str(),
-            "model": model,
-            "writable": built.writable,
-        })),
-    )
+        live: built.live,
+        writable: built.writable,
+    })
 }
 
 // The forwarder channel is captured when the writer starts; these helpers
@@ -1881,27 +1917,132 @@ async fn history_list(
     }
 }
 
-async fn history_restore(
-    shared: &Arc<Shared>,
-    id: &str,
-    command: RestoreSessionCommand,
-    _target: Option<String>,
-) -> Value {
-    if shared.history.is_none() {
+async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> Value {
+    let Some(store) = shared.history.clone() else {
         return history_unavailable(id);
-    }
-    let Some(entry) = shared
+    };
+    if shared
         .sessions
         .lock()
         .expect("sessions lockable")
-        .get(&command.session)
-        .cloned()
-    else {
-        return stale_reply(id, "session is unknown");
+        .contains_key(target)
+    {
+        return already_open_reply(id);
+    }
+    {
+        let mut pending = shared.pending_creates.lock().expect("sessions lockable");
+        let sessions = shared.sessions.lock().expect("sessions lockable");
+        if sessions.len() + *pending >= MAX_SESSIONS {
+            return reply(
+                id,
+                CommandReply::Rejected,
+                Some(static_error(
+                    ErrorCategory::ResourceLimit,
+                    "session-limit",
+                    "session capacity is full",
+                    RetryGuidance::RetryAfterBackoff,
+                )),
+                None,
+            );
+        }
+        *pending += 1;
+    }
+    let exists = {
+        let target = target.clone();
+        tokio::task::spawn_blocking(move || store.load_session(&target)).await
     };
-    let (response, _) = entry.runtime.handle(Command::RestoreSession(command)).await;
-    let result = nxa_wire::encode_command_response(&response);
-    response_reply(id, response, Some(result))
+    if !matches!(exists, Ok(Ok(_))) {
+        *shared.pending_creates.lock().expect("sessions lockable") -= 1;
+        return stale_reply(id, "saved session is unknown");
+    }
+    let assembled = match assemble_session(shared, None, None).await {
+        Ok(assembled) => assembled,
+        Err(error) => {
+            *shared.pending_creates.lock().expect("sessions lockable") -= 1;
+            return create_failure(id, error);
+        }
+    };
+    let request = RequestId::new(format!(
+        "req-restore-{}",
+        shared.next_request.fetch_add(1, Ordering::SeqCst)
+    ))
+    .expect("counter request id is valid");
+    let (response, _) = assembled
+        .runtime
+        .handle(Command::RestoreSession(RestoreSessionCommand {
+            request,
+            session: target.clone(),
+        }))
+        .await;
+    if response.reply() != CommandReply::Accepted {
+        *shared.pending_creates.lock().expect("sessions lockable") -= 1;
+        return history_failure(id);
+    }
+    let entry = Arc::new(SessionEntry {
+        runtime: assembled.runtime,
+        last_run: Mutex::new(None),
+        model: None,
+        live_provider: assembled.live.clone(),
+        submit_lock: tokio::sync::Mutex::new(()),
+    });
+    let inserted = {
+        let mut pending = shared.pending_creates.lock().expect("sessions lockable");
+        let mut sessions = shared.sessions.lock().expect("sessions lockable");
+        *pending -= 1;
+        if sessions.contains_key(target) {
+            false
+        } else {
+            sessions.insert(target.clone(), Arc::clone(&entry));
+            true
+        }
+    };
+    if !inserted {
+        return already_open_reply(id);
+    }
+    spawn_forwarder(
+        target.clone(),
+        assembled.streams,
+        Arc::clone(&shared.active),
+        shared.data_clone_for_forwarder(),
+        assembled.live,
+    );
+    let restored = nxa_wire::encode_command_response(&response);
+    reply(
+        id,
+        CommandReply::Accepted,
+        None,
+        Some(json!({
+            "session": target.as_str(),
+            "restored": restored,
+        })),
+    )
+}
+
+fn history_status(shared: &Arc<Shared>, id: &str) -> Value {
+    let Some(directory) = &shared.history_directory else {
+        return history_unavailable(id);
+    };
+    let legacy_present = directory.join("session-store.json").is_file();
+    reply(
+        id,
+        CommandReply::Accepted,
+        None,
+        Some(json!({ "legacy_present": legacy_present })),
+    )
+}
+
+fn already_open_reply(id: &str) -> Value {
+    reply(
+        id,
+        CommandReply::Rejected,
+        Some(static_error(
+            ErrorCategory::InvalidInput,
+            "already-open",
+            "session is already open",
+            RetryGuidance::DoNotRetry,
+        )),
+        None,
+    )
 }
 
 async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {

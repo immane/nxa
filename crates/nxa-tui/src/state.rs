@@ -1161,6 +1161,11 @@ impl AppState {
         self.project_dir = Some(dir.into());
     }
 
+    /// Clears the header workspace when the backend reports no tools root.
+    pub fn clear_project_dir(&mut self) {
+        self.project_dir = None;
+    }
+
     /// Returns the project directory, if one was recorded.
     #[must_use]
     pub fn project_dir(&self) -> Option<&str> {
