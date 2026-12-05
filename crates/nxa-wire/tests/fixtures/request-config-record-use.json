@@ -1,0 +1,7 @@
+{
+  "id": "id-config-record-use",
+  "kind": "request",
+  "model": "model-1",
+  "op": "config.record-use",
+  "v": 1
+}

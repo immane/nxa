@@ -80,6 +80,14 @@ fn snapshot_round_trips() {
 }
 
 #[test]
+fn config_snapshot_round_trips() {
+    let snapshot = support::config_snapshot();
+    let encoded = nxa_wire::encode_config_snapshot(&snapshot);
+    let decoded = nxa_wire::decode_config_snapshot(&encoded).expect("config snapshot decodes");
+    assert_eq!(decoded, snapshot);
+}
+
+#[test]
 fn command_response_round_trips() {
     let response = support::command_response();
     let decoded =

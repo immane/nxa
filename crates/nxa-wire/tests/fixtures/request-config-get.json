@@ -1,0 +1,6 @@
+{
+  "id": "id-config-get",
+  "kind": "request",
+  "op": "config.get",
+  "v": 1
+}

@@ -24,7 +24,9 @@ use nxa_runtime::Policy;
 use nxa_runtime::transport::{CONTROL_CAPACITY, DATA_CAPACITY, EventStreams, is_control_payload};
 use nxa_runtime::{Runtime, RuntimeConfig, SessionStoreHandle};
 use nxa_tools::skills::SkillId;
-use nxa_wire::{Op, ReadyInfo, Reply, StdioClient, decode_command_response, decode_snapshot};
+use nxa_wire::{
+    ConfigSnapshot, Op, ReadyInfo, Reply, StdioClient, decode_command_response, decode_snapshot,
+};
 use tokio::sync::mpsc;
 
 use crate::delegation;
@@ -965,6 +967,200 @@ pub(crate) fn wiring_notice(
 /// Bounded wait for one backend command.
 const STDIO_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Why a stdio configuration operation did not apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfigOpFailureKind {
+    /// The child applied the change in memory but could not save it.
+    SaveFailed,
+    /// The child refused the request, for example for an unknown model.
+    Rejected,
+    /// The request never produced a usable reply.
+    Transport,
+}
+
+/// Refused configuration operation with the latest safe snapshot when one
+/// was available.
+#[derive(Debug, Clone)]
+pub(crate) struct ConfigOpFailure {
+    pub(crate) kind: ConfigOpFailureKind,
+    pub(crate) snapshot: Option<Box<ConfigSnapshot>>,
+}
+
+impl ConfigOpFailure {
+    fn transport() -> Self {
+        Self {
+            kind: ConfigOpFailureKind::Transport,
+            snapshot: None,
+        }
+    }
+}
+
+/// Child-backed configuration channel used only by `--backend stdio`.
+#[derive(Clone)]
+pub(crate) struct ConfigClient {
+    inner: Arc<ConfigClientInner>,
+}
+
+enum ConfigClientInner {
+    Stdio(Arc<StdioClient>),
+    #[cfg(test)]
+    Test(Arc<TestConfigClient>),
+}
+
+impl ConfigClient {
+    pub(crate) fn stdio(client: Arc<StdioClient>) -> Self {
+        Self {
+            inner: Arc::new(ConfigClientInner::Stdio(client)),
+        }
+    }
+
+    pub(crate) fn get(&self) -> Result<ConfigSnapshot, ConfigOpFailure> {
+        Self::finish(self.request(Op::ConfigGet)?)
+    }
+
+    pub(crate) fn record_use(&self, model: &str) -> Result<ConfigSnapshot, ConfigOpFailure> {
+        Self::finish(self.request(Op::ConfigRecordUse {
+            model: model.to_owned(),
+        })?)
+    }
+
+    pub(crate) fn set_show_reasoning(&self, show: bool) -> Result<ConfigSnapshot, ConfigOpFailure> {
+        Self::finish(self.request(Op::ConfigSetShowReasoning { show })?)
+    }
+
+    fn request(&self, op: Op) -> Result<Reply, ConfigOpFailure> {
+        match &*self.inner {
+            ConfigClientInner::Stdio(client) => {
+                block_on_client(client.request(op, STDIO_REQUEST_TIMEOUT))
+                    .map_err(|_| ConfigOpFailure::transport())
+            }
+            #[cfg(test)]
+            ConfigClientInner::Test(test) => Ok(test.handle(&op)),
+        }
+    }
+
+    fn finish(reply: Reply) -> Result<ConfigSnapshot, ConfigOpFailure> {
+        let snapshot = reply
+            .result
+            .as_ref()
+            .and_then(|result| nxa_wire::decode_config_snapshot(result).ok());
+        if reply.reply == nxa_core::CommandReply::Accepted {
+            snapshot.ok_or(ConfigOpFailure {
+                kind: ConfigOpFailureKind::Rejected,
+                snapshot: None,
+            })
+        } else {
+            let kind = if reply
+                .error
+                .as_ref()
+                .is_some_and(|error| error.code == "config-save-failed")
+            {
+                ConfigOpFailureKind::SaveFailed
+            } else {
+                ConfigOpFailureKind::Rejected
+            };
+            Err(ConfigOpFailure {
+                kind,
+                snapshot: snapshot.map(Box::new),
+            })
+        }
+    }
+}
+
+/// Deterministic in-memory child substitute for TUI unit tests.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestConfigClient {
+    calls: Mutex<Vec<String>>,
+    snapshot: Mutex<Option<ConfigSnapshot>>,
+    fail_save: Mutex<bool>,
+}
+
+#[cfg(test)]
+impl TestConfigClient {
+    pub(crate) fn new(snapshot: ConfigSnapshot) -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            snapshot: Mutex::new(Some(snapshot)),
+            fail_save: Mutex::new(false),
+        }
+    }
+
+    pub(crate) fn calls(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .expect("test config calls lockable")
+            .clone()
+    }
+
+    pub(crate) fn fail_next_save(&self) {
+        *self.fail_save.lock().expect("test config failure lockable") = true;
+    }
+
+    fn handle(&self, op: &Op) -> Reply {
+        let name = match op {
+            Op::ConfigGet => "config.get",
+            Op::ConfigRecordUse { .. } => "config.record-use",
+            Op::ConfigSetShowReasoning { .. } => "config.set-show-reasoning",
+            _ => "unexpected",
+        };
+        self.calls
+            .lock()
+            .expect("test config calls lockable")
+            .push(name.to_owned());
+        let snapshot = self
+            .snapshot
+            .lock()
+            .expect("test config snapshot lockable")
+            .clone();
+        let result = snapshot.as_ref().map(nxa_wire::encode_config_snapshot);
+        let fail_save =
+            std::mem::take(&mut *self.fail_save.lock().expect("test config failure lockable"));
+        if fail_save {
+            return Reply {
+                reply: nxa_core::CommandReply::Rejected,
+                error: Some(nxa_wire::WireError {
+                    category: nxa_core::ErrorCategory::StorageFailure,
+                    code: "config-save-failed".to_owned(),
+                    message: Some("configuration could not be saved".to_owned()),
+                    retry: nxa_core::RetryGuidance::DoNotRetry,
+                }),
+                result,
+            };
+        }
+        if matches!(op, Op::ConfigRecordUse { model } if model == "unknown") {
+            return Reply {
+                reply: nxa_core::CommandReply::Rejected,
+                error: Some(nxa_wire::WireError {
+                    category: nxa_core::ErrorCategory::InvalidInput,
+                    code: "unknown-model".to_owned(),
+                    message: Some("selected model is unknown".to_owned()),
+                    retry: nxa_core::RetryGuidance::DoNotRetry,
+                }),
+                result,
+            };
+        }
+        Reply {
+            reply: nxa_core::CommandReply::Accepted,
+            error: None,
+            result,
+        }
+    }
+}
+
+#[cfg(test)]
+impl ConfigClient {
+    pub(crate) fn test(snapshot: ConfigSnapshot) -> (Self, Arc<TestConfigClient>) {
+        let test = Arc::new(TestConfigClient::new(snapshot));
+        (
+            Self {
+                inner: Arc::new(ConfigClientInner::Test(Arc::clone(&test))),
+            },
+            test,
+        )
+    }
+}
+
 /// One slot's backend session. The in-process variant is unchanged; the
 /// stdio variant forwards typed commands over the private pipe protocol.
 #[derive(Clone)]
@@ -1089,6 +1285,18 @@ impl InProcessBackend {
         match self {
             Self::InProcess(_) => false,
             Self::Stdio(process) => process.ready.supports("submit-model"),
+        }
+    }
+
+    /// Child-owned configuration channel, when the child advertises it. The
+    /// in-process backend and older children keep the local document path.
+    pub(crate) fn config_client(&self) -> Option<ConfigClient> {
+        match self {
+            Self::InProcess(_) => None,
+            Self::Stdio(process) if process.ready.supports("config") => {
+                Some(ConfigClient::stdio(Arc::clone(&process.client)))
+            }
+            Self::Stdio(_) => None,
         }
     }
 

@@ -1,0 +1,48 @@
+{
+  "default_mode": "review",
+  "favourites": [
+    "model-1"
+  ],
+  "models": [
+    {
+      "context_window_tokens": 32768,
+      "id": "model-1",
+      "max_output_tokens": 2048,
+      "name": "vendor-1",
+      "provider": "provider-1",
+      "task_reasoning_effort": "low"
+    },
+    {
+      "context_window_tokens": null,
+      "id": "model-2",
+      "max_output_tokens": null,
+      "name": "vendor-2",
+      "provider": "provider-2"
+    }
+  ],
+  "modes": [
+    {
+      "id": "review",
+      "label": "Review",
+      "read_only": true
+    }
+  ],
+  "providers": [
+    {
+      "display_name": "Provider One",
+      "enabled": true,
+      "id": "provider-1"
+    },
+    {
+      "display_name": "Provider Two",
+      "enabled": false,
+      "id": "provider-2"
+    }
+  ],
+  "recent": [
+    "model-2",
+    "model-1"
+  ],
+  "revision": 3,
+  "show_reasoning": true
+}

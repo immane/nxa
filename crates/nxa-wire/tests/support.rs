@@ -287,6 +287,17 @@ pub fn ops() -> Vec<(&'static str, Op)> {
         ),
         ("history-import", Op::HistoryImport),
         ("history-delete", Op::HistoryDelete { target: session() }),
+        ("config-get", Op::ConfigGet),
+        (
+            "config-record-use",
+            Op::ConfigRecordUse {
+                model: "model-1".to_owned(),
+            },
+        ),
+        (
+            "config-set-show-reasoning",
+            Op::ConfigSetShowReasoning { show: true },
+        ),
     ]
 }
 
@@ -484,6 +495,51 @@ pub fn agent_error() -> AgentError {
     .expect("safe error")
 }
 
+pub fn config_snapshot() -> nxa_wire::ConfigSnapshot {
+    nxa_wire::ConfigSnapshot {
+        models: vec![
+            nxa_wire::ConfigModel {
+                id: "model-1".to_owned(),
+                provider: "provider-1".to_owned(),
+                name: "vendor-1".to_owned(),
+                context_window_tokens: Some(32768),
+                max_output_tokens: Some(2048),
+                task_reasoning_effort: Some("low".to_owned()),
+            },
+            nxa_wire::ConfigModel {
+                id: "model-2".to_owned(),
+                provider: "provider-2".to_owned(),
+                name: "vendor-2".to_owned(),
+                context_window_tokens: None,
+                max_output_tokens: None,
+                task_reasoning_effort: None,
+            },
+        ],
+        providers: vec![
+            nxa_wire::ConfigProvider {
+                id: "provider-1".to_owned(),
+                display_name: "Provider One".to_owned(),
+                enabled: true,
+            },
+            nxa_wire::ConfigProvider {
+                id: "provider-2".to_owned(),
+                display_name: "Provider Two".to_owned(),
+                enabled: false,
+            },
+        ],
+        favourites: vec!["model-1".to_owned()],
+        recent: vec!["model-2".to_owned(), "model-1".to_owned()],
+        modes: vec![nxa_wire::ConfigMode {
+            id: "review".to_owned(),
+            label: "Review".to_owned(),
+            read_only: true,
+        }],
+        default_mode: Some("review".to_owned()),
+        show_reasoning: true,
+        revision: 3,
+    }
+}
+
 pub fn fixture_values() -> Vec<(String, Value)> {
     let mut values = frames()
         .into_iter()
@@ -495,5 +551,19 @@ pub fn fixture_values() -> Vec<(String, Value)> {
         encode_command_response(&command_response()),
     ));
     values.push(("agent-error".to_owned(), encode_agent_error(&agent_error())));
+    let config = config_snapshot();
+    values.push((
+        "config-snapshot".to_owned(),
+        nxa_wire::encode_config_snapshot(&config),
+    ));
+    values.push((
+        "reply-accepted-config".to_owned(),
+        nxa_wire::encode(&Frame::Reply {
+            id: "id-config".to_owned(),
+            reply: CommandReply::Accepted,
+            error: None,
+            result: Some(nxa_wire::encode_config_snapshot(&config)),
+        }),
+    ));
     values
 }

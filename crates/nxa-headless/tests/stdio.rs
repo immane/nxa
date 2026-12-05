@@ -68,7 +68,8 @@ struct StdioChild {
     reader: Option<thread::JoinHandle<()>>,
     paused: Option<Arc<AtomicBool>>,
     stop: Arc<AtomicBool>,
-    deferred: VecDeque<Map<String, Value>>,
+    deferred: VecDeque<(Map<String, Value>, String)>,
+    last_raw: Option<String>,
     _home: TempDir,
 }
 
@@ -135,6 +136,7 @@ impl StdioChild {
             paused: Some(paused),
             stop,
             deferred: VecDeque::new(),
+            last_raw: None,
             _home: home,
         }
     }
@@ -173,6 +175,13 @@ impl StdioChild {
     }
 
     fn next_frame_or_eof(&mut self, timeout: Duration) -> Option<Map<String, Value>> {
+        self.next_raw_or_eof(timeout).map(|(frame, raw)| {
+            self.last_raw = Some(raw);
+            frame
+        })
+    }
+
+    fn next_raw_or_eof(&mut self, timeout: Duration) -> Option<(Map<String, Value>, String)> {
         if let Some(frame) = self.deferred.pop_front() {
             return Some(frame);
         }
@@ -181,7 +190,7 @@ impl StdioChild {
             Ok(StreamEvent::Frame(line)) => {
                 let value: Value =
                     serde_json::from_str(line.trim()).expect("child writes valid JSON frames");
-                Some(value.as_object().expect("frame is an object").clone())
+                Some((value.as_object().expect("frame is an object").clone(), line))
             }
             Ok(StreamEvent::Eof) | Err(_) => None,
         }
@@ -194,8 +203,8 @@ impl StdioChild {
         let deadline = Instant::now() + timeout;
         let mut skipped = VecDeque::new();
         loop {
-            let Some(frame) =
-                self.next_frame_or_eof(deadline.saturating_duration_since(Instant::now()))
+            let Some((frame, raw)) =
+                self.next_raw_or_eof(deadline.saturating_duration_since(Instant::now()))
             else {
                 let _ = self.child.kill();
                 let _ = self.child.wait();
@@ -205,10 +214,15 @@ impl StdioChild {
                 while let Some(frame) = skipped.pop_back() {
                     self.deferred.push_front(frame);
                 }
+                self.last_raw = Some(raw);
                 return frame;
             }
-            skipped.push_back(frame);
+            skipped.push_back((frame, raw));
         }
+    }
+
+    fn last_raw_frame(&self) -> &str {
+        self.last_raw.as_deref().expect("a frame was read")
     }
 
     fn wait_for_kind(&mut self, kind: &str, timeout: Duration) -> Map<String, Value> {
@@ -1690,6 +1704,273 @@ fn missing_submit_credential_is_authentication_and_starts_no_run() {
         mock.models().is_empty(),
         "a missing credential must not reach the provider"
     );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+const ALPHA_ENDPOINT: &str = "https://alpha-endpoint.invalid/v1";
+const BETA_ENDPOINT: &str = "https://beta-endpoint.invalid/v1";
+const ALPHA_STORED_REFERENCE: &str = "alpha_stored_reference";
+const BETA_ENV_REFERENCE: &str = "BETA_SECRET_REFERENCE_9F2C";
+
+fn write_secret_config(directory: &TempDir) -> PathBuf {
+    let path = directory.path.join("config.json");
+    let document = json!({
+        "revision": 2,
+        "providers": [
+            {
+                "id": "alpha",
+                "display_name": "Alpha",
+                "adapter": "direct",
+                "protocol": "chat_completions",
+                "endpoint": ALPHA_ENDPOINT,
+                "credential": { "stored": ALPHA_STORED_REFERENCE },
+                "default_model": "alpha-model"
+            },
+            {
+                "id": "beta",
+                "display_name": "Beta",
+                "adapter": "direct",
+                "protocol": "chat_completions",
+                "endpoint": BETA_ENDPOINT,
+                "credential": { "env": BETA_ENV_REFERENCE },
+                "default_model": "beta-model"
+            }
+        ],
+        "models": [
+            { "id": "alpha-model-id", "provider": "alpha", "name": "alpha-model" },
+            { "id": "beta-model-id", "provider": "beta", "name": "beta-model" }
+        ],
+        "favourites": ["alpha-model-id"],
+        "recent": ["beta-model-id"]
+    });
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&document).expect("config encodes"),
+    )
+    .expect("config writes");
+    path
+}
+
+fn read_config(path: &PathBuf) -> Value {
+    serde_json::from_slice(&std::fs::read(path).expect("config reads"))
+        .expect("config is valid JSON")
+}
+
+#[test]
+fn config_get_returns_models_favourites_recents_without_secrets() {
+    let directory = TempDir::new("config-get");
+    let path = write_secret_config(&directory);
+    let mut child = StdioChild::spawn(
+        "config-get",
+        &["--config", path.to_str().expect("config path")],
+        &[],
+    );
+    child.handshake();
+    child.send_value(&request("config-get-1", "config.get", json!({})));
+    let reply = child.wait_for_reply("config-get-1", WAIT);
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    let result = &reply["result"];
+    assert_eq!(result["models"][0]["id"], "alpha-model-id", "{result:?}");
+    assert_eq!(result["models"][1]["id"], "beta-model-id", "{result:?}");
+    assert_eq!(result["favourites"][0], "alpha-model-id", "{result:?}");
+    assert_eq!(result["recent"][0], "beta-model-id", "{result:?}");
+    assert_eq!(result["providers"][0]["enabled"], true, "{result:?}");
+    assert!(result["revision"].as_u64().is_some(), "{result:?}");
+
+    let raw = child.last_raw_frame();
+    for secret in [
+        ALPHA_ENDPOINT,
+        BETA_ENDPOINT,
+        ALPHA_STORED_REFERENCE,
+        BETA_ENV_REFERENCE,
+        "credential",
+        "endpoint",
+    ] {
+        assert!(
+            !raw.contains(secret),
+            "config snapshot leaked {secret:?}: {raw}"
+        );
+    }
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn config_record_use_and_set_show_reasoning_persist_to_the_file() {
+    let directory = TempDir::new("config-write");
+    let path = write_secret_config(&directory);
+    let mut child = StdioChild::spawn(
+        "config-write",
+        &["--config", path.to_str().expect("config path")],
+        &[],
+    );
+    child.handshake();
+
+    child.send_value(&request(
+        "record-1",
+        "config.record-use",
+        json!({ "model": "alpha-model-id" }),
+    ));
+    let reply = child.wait_for_reply("record-1", WAIT);
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    assert_eq!(
+        reply["result"]["recent"][0], "alpha-model-id",
+        "the reply carries the updated snapshot"
+    );
+    assert!(reply["result"]["revision"].as_u64().unwrap_or(0) >= 1);
+    let persisted = read_config(&path);
+    assert_eq!(
+        persisted["recent"][0], "alpha-model-id",
+        "record-use updates the file on disk"
+    );
+
+    child.send_value(&request(
+        "show-1",
+        "config.set-show-reasoning",
+        json!({ "show": true }),
+    ));
+    let reply = child.wait_for_reply("show-1", WAIT);
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    assert_eq!(reply["result"]["show_reasoning"], true, "{reply:?}");
+    let persisted = read_config(&path);
+    assert_eq!(
+        persisted["show_reasoning"], true,
+        "set-show-reasoning persists"
+    );
+
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn config_record_use_survives_a_concurrent_external_edit() {
+    let directory = TempDir::new("config-d4");
+    let path = write_secret_config(&directory);
+    let mut child = StdioChild::spawn(
+        "config-d4",
+        &["--config", path.to_str().expect("config path")],
+        &[],
+    );
+    child.handshake();
+
+    child.send_value(&request(
+        "record-before-edit",
+        "config.record-use",
+        json!({ "model": "alpha-model-id" }),
+    ));
+    assert_eq!(
+        child.wait_for_reply("record-before-edit", WAIT)["reply"],
+        "accepted"
+    );
+
+    let mut edited = read_config(&path);
+    edited["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .push(json!({
+            "id": "gamma",
+            "display_name": "Gamma",
+            "adapter": "direct",
+            "protocol": "chat_completions",
+            "endpoint": "https://gamma-endpoint.invalid/v1",
+            "credential": { "env": "GAMMA_ENV_REFERENCE" },
+            "default_model": "gamma-model"
+        }));
+    edited["models"]
+        .as_array_mut()
+        .expect("models")
+        .push(json!({
+            "id": "gamma-model-id",
+            "provider": "gamma",
+            "name": "gamma-model"
+        }));
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&edited).expect("edited config encodes"),
+    )
+    .expect("external edit writes");
+
+    child.send_value(&request(
+        "record-after-edit",
+        "config.record-use",
+        json!({ "model": "beta-model-id" }),
+    ));
+    let reply = child.wait_for_reply("record-after-edit", WAIT);
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    assert!(
+        reply["result"]["providers"]
+            .as_array()
+            .expect("providers")
+            .iter()
+            .any(|provider| provider["id"] == "gamma"),
+        "the D4 re-read keeps the concurrent provider: {reply:?}"
+    );
+
+    let persisted = read_config(&path);
+    assert!(
+        persisted["providers"]
+            .as_array()
+            .expect("providers")
+            .iter()
+            .any(|provider| provider["id"] == "gamma"),
+        "the concurrent external edit survives the next record-use"
+    );
+    assert!(
+        persisted["models"]
+            .as_array()
+            .expect("models")
+            .iter()
+            .any(|model| model["id"] == "gamma-model-id"),
+        "the concurrent external model survives"
+    );
+    assert_eq!(
+        persisted["recent"][0], "beta-model-id",
+        "the later record-use is still persisted"
+    );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn unwritable_config_path_rejects_but_keeps_the_in_memory_change() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = TempDir::new("config-unwritable");
+    let path = write_secret_config(&directory);
+    let mut child = StdioChild::spawn(
+        "config-unwritable",
+        &["--config", path.to_str().expect("config path")],
+        &[],
+    );
+    child.handshake();
+    std::fs::set_permissions(&directory.path, std::fs::Permissions::from_mode(0o500))
+        .expect("directory becomes read-only");
+
+    child.send_value(&request(
+        "record-unwritable",
+        "config.record-use",
+        json!({ "model": "alpha-model-id" }),
+    ));
+    let reply = child.wait_for_reply("record-unwritable", WAIT);
+    assert_eq!(reply["reply"], "rejected", "{reply:?}");
+    assert_eq!(reply["error"]["code"], "config-save-failed", "{reply:?}");
+    assert_eq!(
+        reply["result"]["recent"][0], "alpha-model-id",
+        "the rejected reply still carries the in-memory snapshot"
+    );
+
+    child.send_value(&request("get-after-failure", "config.get", json!({})));
+    let reply = child.wait_for_reply("get-after-failure", WAIT);
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    assert_eq!(
+        reply["result"]["recent"][0], "alpha-model-id",
+        "the in-memory change is visible to the next config.get"
+    );
+
+    std::fs::set_permissions(&directory.path, std::fs::Permissions::from_mode(0o700))
+        .expect("directory is writable again for cleanup");
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }

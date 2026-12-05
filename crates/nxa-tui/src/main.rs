@@ -51,7 +51,10 @@ use crate::backend::{
 use crossterm::event::{
     Event, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind, poll, read,
 };
-use nxa_config::{AgentMode, UserConfig, update as update_config};
+use nxa_config::{
+    AdapterKind, AgentMode, CredentialRef, ModelEntry, ProviderProfile, UserConfig,
+    update as update_config,
+};
 use nxa_core::{
     ApprovalNotice, CommandReply, CommandResponse, EventPayload, GetSnapshotCommand, Limits,
     ListSessionsCommand, RequestId, RestoreSessionCommand, RunEvent, RunId, RunLifecycle,
@@ -85,7 +88,7 @@ mod delegation;
 mod diagnostics;
 mod input_ready;
 
-use backend::{BackendSession, InProcessBackend, RunSelection};
+use backend::{BackendSession, ConfigClient, ConfigOpFailureKind, InProcessBackend, RunSelection};
 use input_ready::InputReady;
 
 const DEMO_PROFILE: &str = "m0-test";
@@ -578,6 +581,70 @@ fn boot_model(config: &UserConfig) -> Option<String> {
         .cloned()
 }
 
+/// Rebuilds a presentation-only document from a stdio child's safe snapshot.
+/// Provider routing details are deliberately absent from the wire; the
+/// placeholder values below are never used to resolve a provider because
+/// every run still belongs to the child. The returned document has no write
+/// path, so a local write can never replace the child's file.
+fn config_from_snapshot(snapshot: &nxa_wire::ConfigSnapshot) -> Option<UserConfig> {
+    let mut config = UserConfig::default_config();
+    for provider in &snapshot.providers {
+        let default_model = snapshot
+            .models
+            .iter()
+            .find(|model| model.provider == provider.id)
+            .map_or_else(|| provider.id.clone(), |model| model.name.clone());
+        let mut profile = ProviderProfile::new(
+            provider.id.clone(),
+            provider.display_name.clone(),
+            AdapterKind::Direct,
+            None,
+            CredentialRef::env_var("NXA_TUI_SNAPSHOT_KEY").ok()?,
+            default_model,
+        )
+        .ok()?;
+        profile.enabled = provider.enabled;
+        config.add_provider(profile).ok()?;
+    }
+    for model in &snapshot.models {
+        let mut entry =
+            ModelEntry::new(model.id.clone(), model.provider.clone(), model.name.clone()).ok()?;
+        entry.context_window_tokens = model.context_window_tokens;
+        entry.max_output_tokens = model.max_output_tokens;
+        entry.task_reasoning_effort = model
+            .task_reasoning_effort
+            .as_deref()
+            .and_then(snapshot_reasoning_effort);
+        config.add_model(entry).ok()?;
+    }
+    for favourite in &snapshot.favourites {
+        config.add_favourite(favourite).ok()?;
+    }
+    // Stored order is most-recent-first; replay oldest-first so admission
+    // yields the same order as the snapshot.
+    for id in snapshot.recent.iter().rev() {
+        config.record_use(id).ok()?;
+    }
+    for mode in &snapshot.modes {
+        config
+            .add_mode(AgentMode::custom(mode.id.clone(), mode.label.clone(), mode.read_only).ok()?)
+            .ok()?;
+    }
+    if let Some(default_mode) = &snapshot.default_mode {
+        config.set_default_mode(default_mode).ok()?;
+    }
+    config.set_show_reasoning(snapshot.show_reasoning);
+    Some(config)
+}
+
+fn snapshot_reasoning_effort(effort: &str) -> Option<nxa_core::ReasoningEffort> {
+    match effort {
+        "none" => Some(nxa_core::ReasoningEffort::Disabled),
+        "low" => Some(nxa_core::ReasoningEffort::Low),
+        _ => None,
+    }
+}
+
 /// Startup arguments select operational-settings layers, the project root,
 /// strict permissions, or the scripted demo. Provider/model configuration
 /// remains selected by `NXA_CONFIG` or the platform config path.
@@ -892,6 +959,11 @@ impl SessionRegistry {
     fn create(&mut self) -> io::Result<usize> {
         let number = self.slots.len() + 1;
         let mut session_config = self.backend.template().clone();
+        if self.backend.is_stdio() {
+            // New conversations inherit the active slot's child-owned
+            // configuration snapshot rather than the startup local document.
+            session_config.user_config = Arc::clone(&self.active().front.user_config);
+        }
         session_config.active_model = if self.backend.is_stdio() {
             // Older children bind at session.create; a child advertising
             // `submit-model` receives the frozen model on every submit, so
@@ -913,6 +985,7 @@ impl SessionRegistry {
         let mut front = Frontend::with_config(session, session_config);
         front.backend_is_stdio = self.backend.is_stdio();
         front.stdio_submit_model = self.backend.supports_submit_model();
+        front.stdio_config = self.backend.config_client();
         let label = format!("s{number}");
         front.state.set_session_label(&label);
         front
@@ -1295,6 +1368,9 @@ struct Frontend {
     backend_is_stdio: bool,
     /// True when that child accepts a per-run `submit.model`.
     stdio_submit_model: bool,
+    /// Child-owned configuration channel. `Some` only for a stdio child that
+    /// advertises `config`; `None` keeps the local document path unchanged.
+    stdio_config: Option<ConfigClient>,
     /// One static notice when a stdio model switch can only apply next time.
     stdio_model_notice_shown: bool,
     /// Queued `:session` intents in recording order: key handling appends on
@@ -1339,6 +1415,7 @@ impl Frontend {
             execution: ExecutionMode::Local,
             backend_is_stdio: false,
             stdio_submit_model: false,
+            stdio_config: None,
             stdio_model_notice_shown: false,
             pending_session_cmds: Vec::new(),
             draft_skill: None,
@@ -1382,6 +1459,33 @@ impl Frontend {
 
     fn config_snapshot(&self) -> UserConfig {
         user_config_snapshot(&self.user_config)
+    }
+
+    /// Replaces the presentation document with the child's safe snapshot.
+    /// `boot` also re-derives the startup model, which is only correct when
+    /// the snapshot arrives at startup; later replies must not move the
+    /// user's current selection.
+    fn use_config_snapshot(&mut self, snapshot: nxa_wire::ConfigSnapshot, boot: bool) {
+        let Some(config) = config_from_snapshot(&snapshot) else {
+            self.state
+                .notice("stdio backend returned an invalid configuration snapshot");
+            return;
+        };
+        if boot {
+            self.active_model = boot_model(&config);
+        }
+        let show_reasoning = config.show_reasoning();
+        let mut modes = vec![AgentMode::plan(), AgentMode::build()];
+        modes.extend(config.modes().iter().cloned());
+        let default_mode = config.default_mode().map(str::to_owned);
+        *self
+            .user_config
+            .lock()
+            .expect("user configuration lockable") = UserConfigDocument { config, path: None };
+        self.state.set_reasoning_visible(show_reasoning);
+        self.state.set_modes(modes, default_mode.as_deref());
+        self.sync_model_display();
+        self.sync_live_binding();
     }
 
     /// Mirrors the current document and selection into the runtime's shared
@@ -1723,6 +1827,20 @@ impl Frontend {
         let Some(id) = self.run_models.remove(run) else {
             return;
         };
+        if let Some(config) = self.stdio_config.clone() {
+            match config.record_use(&id) {
+                Ok(snapshot) => self.use_config_snapshot(snapshot, false),
+                Err(error) => {
+                    if let Some(snapshot) = error.snapshot {
+                        self.use_config_snapshot(*snapshot, false);
+                    }
+                    if error.kind == ConfigOpFailureKind::SaveFailed {
+                        self.state.notice("config save failed");
+                    }
+                }
+            }
+            return;
+        }
         let save_failed = {
             let mut document = self
                 .user_config
@@ -1749,6 +1867,25 @@ impl Frontend {
     fn toggle_reasoning(&mut self) {
         let show = !self.state.reasoning_visible();
         self.state.set_reasoning_visible(show);
+        if let Some(config) = self.stdio_config.clone() {
+            match config.set_show_reasoning(show) {
+                Ok(snapshot) => self.use_config_snapshot(snapshot, false),
+                Err(error) => {
+                    if let Some(snapshot) = error.snapshot {
+                        self.use_config_snapshot(*snapshot, false);
+                    }
+                    self.state
+                        .notice("reasoning visibility changed; config save failed");
+                    return;
+                }
+            }
+            self.state.notice(if show {
+                "reasoning shown · Ctrl+R hides"
+            } else {
+                "reasoning hidden · Ctrl+R shows"
+            });
+            return;
+        }
         let save_failed = {
             let mut document = self
                 .user_config
@@ -3744,6 +3881,21 @@ async fn interactive(
     front.execution = session_config.execution;
     front.backend_is_stdio = stdio.is_some();
     front.stdio_submit_model = process_backend.supports_submit_model();
+    if let Some(config) = process_backend.config_client() {
+        front.stdio_config = Some(config.clone());
+        match config.get() {
+            Ok(snapshot) => {
+                front.use_config_snapshot(snapshot, true);
+                // The first child session, and later snapshots, inherit the
+                // child-owned document rather than the startup local copy.
+                session_config.user_config = Arc::clone(&front.user_config);
+                session_config.active_model = front.active_model.clone();
+            }
+            Err(_) => front
+                .state
+                .notice("stdio backend configuration is unavailable"),
+        }
+    }
     front.state.set_session_label("s1");
     if stdio.is_some() {
         front.state.notice(
@@ -7009,6 +7161,59 @@ mod cov_main_topup {
         (run, front)
     }
 
+    fn test_config_snapshot() -> nxa_wire::ConfigSnapshot {
+        nxa_wire::ConfigSnapshot {
+            models: vec![
+                nxa_wire::ConfigModel {
+                    id: "m0".to_owned(),
+                    provider: "p1".to_owned(),
+                    name: "demo-model".to_owned(),
+                    context_window_tokens: Some(32768),
+                    max_output_tokens: Some(2048),
+                    task_reasoning_effort: Some("low".to_owned()),
+                },
+                nxa_wire::ConfigModel {
+                    id: "m1".to_owned(),
+                    provider: "p1".to_owned(),
+                    name: "demo-model".to_owned(),
+                    context_window_tokens: None,
+                    max_output_tokens: None,
+                    task_reasoning_effort: None,
+                },
+                nxa_wire::ConfigModel {
+                    id: "m2".to_owned(),
+                    provider: "p2".to_owned(),
+                    name: "other-model".to_owned(),
+                    context_window_tokens: None,
+                    max_output_tokens: None,
+                    task_reasoning_effort: None,
+                },
+            ],
+            providers: vec![
+                nxa_wire::ConfigProvider {
+                    id: "p1".to_owned(),
+                    display_name: "Provider One".to_owned(),
+                    enabled: true,
+                },
+                nxa_wire::ConfigProvider {
+                    id: "p2".to_owned(),
+                    display_name: "Provider Two".to_owned(),
+                    enabled: false,
+                },
+            ],
+            favourites: vec!["m0".to_owned()],
+            recent: vec!["m2".to_owned(), "m1".to_owned()],
+            modes: vec![nxa_wire::ConfigMode {
+                id: "review".to_owned(),
+                label: "Review".to_owned(),
+                read_only: true,
+            }],
+            default_mode: Some("review".to_owned()),
+            show_reasoning: true,
+            revision: 2,
+        }
+    }
+
     /// One registry slot over the demo wiring, labelled for the header.
     fn slot(label: &str, session: &str, template: &SessionConfig) -> SessionSlot {
         let (runtime, streams) = build_runtime().expect("demo wiring builds");
@@ -7996,6 +8201,114 @@ mod cov_main_topup {
             !transcript(&current).contains("model changes apply to the next new conversation"),
             "a submit-model child applies the change to the next run"
         );
+    }
+
+    #[test]
+    fn stdio_config_snapshot_builds_picker_favourites_recents_and_modes() {
+        let mut front = Frontend::with_config(session(), defaults_config());
+        front.use_config_snapshot(test_config_snapshot(), true);
+
+        let config = front.config_snapshot();
+        assert_eq!(
+            config
+                .models()
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["m0", "m1", "m2"]
+        );
+        assert_eq!(config.favourites(), ["m0".to_owned()]);
+        assert_eq!(
+            config.recent(),
+            ["m2".to_owned(), "m1".to_owned()],
+            "recents keep the snapshot's most-recent-first order"
+        );
+        assert_eq!(config.modes().len(), 1);
+        assert_eq!(config.default_mode(), Some("review"));
+        assert!(front.state.reasoning_visible());
+        assert_eq!(
+            front.active_model.as_deref(),
+            Some("m2"),
+            "the boot model comes from the snapshot recents"
+        );
+
+        front.open_model_picker();
+        assert_eq!(
+            front
+                .state
+                .model_choices()
+                .iter()
+                .map(|choice| choice.id.as_str())
+                .collect::<Vec<_>>(),
+            ["m0", "m1", "m2"]
+        );
+    }
+
+    #[test]
+    fn stdio_config_record_use_is_sent_once_per_run() {
+        let mut front = Frontend::with_config(session(), defaults_config());
+        let (client, fake) = backend::ConfigClient::test(test_config_snapshot());
+        front.stdio_config = Some(client);
+        let run = run_id("run-stdio-config");
+        front.merger.adopt(&run);
+        front.run_models.insert(run.clone(), "m1".to_owned());
+
+        assert!(front.apply_events(vec![started(&run, 0), finished(&run, 1)]));
+        assert_eq!(fake.calls(), ["config.record-use"]);
+        front.record_model_use(&run);
+        assert_eq!(
+            fake.calls(),
+            ["config.record-use"],
+            "a run records its use exactly once through the child"
+        );
+    }
+
+    #[test]
+    fn stdio_config_save_failure_keeps_the_snapshot_and_shows_the_existing_notice() {
+        let mut front = Frontend::with_config(session(), defaults_config());
+        let (client, fake) = backend::ConfigClient::test(test_config_snapshot());
+        fake.fail_next_save();
+        front.stdio_config = Some(client);
+        let run = run_id("run-stdio-save-failed");
+        front.merger.adopt(&run);
+        front.run_models.insert(run.clone(), "m1".to_owned());
+
+        assert!(front.apply_events(vec![started(&run, 0), finished(&run, 1)]));
+        assert!(transcript(&front).contains("config save failed"));
+        assert_eq!(
+            front
+                .config_snapshot()
+                .models()
+                .iter()
+                .map(|model| model.id.as_str())
+                .collect::<Vec<_>>(),
+            ["m0", "m1", "m2"],
+            "the rejected reply's snapshot still refreshes the presentation"
+        );
+    }
+
+    #[test]
+    fn older_stdio_child_without_config_capability_keeps_local_document_writes() {
+        let directory = temp_config_dir("older-child-local");
+        let path = directory.join("config.json");
+        let config = configured(3, &[], &[]);
+        config.user_config.lock().expect("config lockable").path = Some(path.clone());
+        let (run, mut front) = frontend_with(config);
+        front.backend_is_stdio = true;
+        front.stdio_submit_model = false;
+        assert!(front.stdio_config.is_none());
+        front.run_models.insert(run.clone(), "m1".to_owned());
+
+        assert!(front.apply_events(vec![started(&run, 0), finished(&run, 1)]));
+        let persisted = nxa_config::load(&path)
+            .expect("the document is readable")
+            .expect("it exists");
+        assert_eq!(
+            persisted.recent(),
+            ["m1".to_owned()],
+            "without the config capability the local document is still written"
+        );
+        std::fs::remove_dir_all(&directory).expect("temporary directory removed");
     }
 
     #[test]

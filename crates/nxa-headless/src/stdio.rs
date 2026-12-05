@@ -36,7 +36,7 @@ use nxa_bootstrap::{
 };
 use nxa_config::{
     ConfigError, CredentialRef, ProtocolKind, ProviderProfile, ProviderSettings, SettingsProfile,
-    ToolsSettings, UserConfig, parse_tool_network,
+    ToolsSettings, UpdateError, UserConfig, parse_tool_network,
 };
 use nxa_core::provider::ModelContextItem;
 use nxa_core::{
@@ -368,6 +368,7 @@ async fn handshake(
                 "cancel".to_owned(),
                 "approvals".to_owned(),
                 "snapshot".to_owned(),
+                "config".to_owned(),
             ];
             if history {
                 capabilities.push("history".to_owned());
@@ -419,7 +420,7 @@ fn frame_error(error: FrameError) -> Frame {
 }
 
 struct Shared {
-    config: UserConfig,
+    config: Mutex<ConfigState>,
     config_path: Option<PathBuf>,
     provider_settings: ProviderSettings,
     limits: Limits,
@@ -436,6 +437,14 @@ struct Shared {
     next_request: AtomicU64,
     active: Arc<ActiveState>,
     forwarder_data: OnceLock<mpsc::Sender<WriterMsg>>,
+}
+
+/// The loaded document and the revision the child reports for it. One lock
+/// guards both so a configuration write and a submit's model resolution never
+/// observe a torn document.
+struct ConfigState {
+    config: UserConfig,
+    revision: u64,
 }
 
 struct SessionEntry {
@@ -457,7 +466,10 @@ impl Shared {
         history: Option<SessionStoreHandle>,
     ) -> Self {
         Self {
-            config: loaded.config().clone(),
+            config: Mutex::new(ConfigState {
+                config: loaded.config().clone(),
+                revision: 0,
+            }),
             config_path: loaded.config_path().map(Path::to_owned),
             provider_settings: loaded.settings().provider().clone(),
             limits: loaded.settings().limits(),
@@ -921,6 +933,9 @@ async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
         }
         Op::HistoryImport => history_import(shared, id).await,
         Op::HistoryDelete { target } => history_delete(shared, id, &target).await,
+        Op::ConfigGet => config_get(shared, id),
+        Op::ConfigRecordUse { model } => config_record_use(shared, id, &model),
+        Op::ConfigSetShowReasoning { show } => config_set_show_reasoning(shared, id, show),
     }
 }
 
@@ -1720,13 +1735,17 @@ async fn submit(
                 None,
             );
         };
-        match prepare_live_run(
-            &shared.config,
-            shared.config_path.as_deref(),
-            &shared.provider_settings,
-            &shared.limits,
-            requested,
-        ) {
+        let prepared = {
+            let state = shared.config.lock().expect("configuration lockable");
+            prepare_live_run(
+                &state.config,
+                shared.config_path.as_deref(),
+                &shared.provider_settings,
+                &shared.limits,
+                requested,
+            )
+        };
+        match prepared {
             Ok(prepared) => prepared_owned = live.prepare(prepared),
             Err(error) => {
                 return reply(id, CommandReply::Rejected, Some(error), None);
@@ -1937,6 +1956,166 @@ fn history_failure(id: &str) -> Value {
         )),
         None,
     )
+}
+
+/// Failure classes for a configuration mutation. `UnknownModel` leaves the
+/// document unchanged; `SaveFailed` keeps the validated in-memory change.
+enum ConfigApplyError {
+    UnknownModel,
+    SaveFailed,
+}
+
+/// The safe view a terminal client receives. Only presentation identities and
+/// preferences are copied: never a credential value, reference, or endpoint.
+fn config_snapshot(state: &ConfigState) -> nxa_wire::ConfigSnapshot {
+    nxa_wire::ConfigSnapshot {
+        models: state
+            .config
+            .models()
+            .iter()
+            .map(|entry| nxa_wire::ConfigModel {
+                id: entry.id.clone(),
+                provider: entry.provider.clone(),
+                name: entry.name.clone(),
+                context_window_tokens: entry.context_window_tokens,
+                max_output_tokens: entry.max_output_tokens,
+                task_reasoning_effort: entry.task_reasoning_effort.map(|e| e.as_str().to_owned()),
+            })
+            .collect(),
+        providers: state
+            .config
+            .providers()
+            .iter()
+            .map(|profile| nxa_wire::ConfigProvider {
+                id: profile.id.clone(),
+                display_name: profile.display_name.clone(),
+                enabled: profile.enabled,
+            })
+            .collect(),
+        favourites: state.config.favourites().to_vec(),
+        recent: state.config.recent().to_vec(),
+        modes: state
+            .config
+            .modes()
+            .iter()
+            .map(|mode| nxa_wire::ConfigMode {
+                id: mode.id.clone(),
+                label: mode.label.clone(),
+                read_only: mode.read_only,
+            })
+            .collect(),
+        default_mode: state.config.default_mode().map(str::to_owned),
+        show_reasoning: state.config.show_reasoning(),
+        revision: state.revision,
+    }
+}
+
+fn config_reply(
+    id: &str,
+    state: &ConfigState,
+    outcome: CommandReply,
+    error: Option<WireError>,
+) -> Value {
+    reply(
+        id,
+        outcome,
+        error,
+        Some(nxa_wire::encode_config_snapshot(&config_snapshot(state))),
+    )
+}
+
+fn config_get(shared: &Arc<Shared>, id: &str) -> Value {
+    let state = shared.config.lock().expect("configuration lockable");
+    config_reply(id, &state, CommandReply::Accepted, None)
+}
+
+fn config_record_use(shared: &Arc<Shared>, id: &str, model: &str) -> Value {
+    let mut state = shared.config.lock().expect("configuration lockable");
+    let outcome = change_config(&mut state, shared.config_path.as_deref(), |config| {
+        config.record_use(model)
+    });
+    config_change_reply(id, &state, outcome)
+}
+
+fn config_set_show_reasoning(shared: &Arc<Shared>, id: &str, show: bool) -> Value {
+    let mut state = shared.config.lock().expect("configuration lockable");
+    let outcome = change_config(&mut state, shared.config_path.as_deref(), |config| {
+        config.set_show_reasoning(show);
+        Ok(())
+    });
+    config_change_reply(id, &state, outcome)
+}
+
+fn config_change_reply(
+    id: &str,
+    state: &ConfigState,
+    outcome: Result<(), ConfigApplyError>,
+) -> Value {
+    match outcome {
+        Ok(()) => config_reply(id, state, CommandReply::Accepted, None),
+        Err(ConfigApplyError::UnknownModel) => config_reply(
+            id,
+            state,
+            CommandReply::Rejected,
+            Some(static_error(
+                ErrorCategory::InvalidInput,
+                "unknown-model",
+                "selected model is unknown",
+                RetryGuidance::DoNotRetry,
+            )),
+        ),
+        Err(ConfigApplyError::SaveFailed) => config_reply(
+            id,
+            state,
+            CommandReply::Rejected,
+            Some(static_error(
+                ErrorCategory::StorageFailure,
+                "config-save-failed",
+                "configuration could not be saved",
+                RetryGuidance::DoNotRetry,
+            )),
+        ),
+    }
+}
+
+/// Applies one validated change under the document lock. With a path, the D4
+/// update re-reads the latest file, applies the change, and saves atomically
+/// so a concurrent external edit survives. A save-stage failure keeps the
+/// edited in-memory document, matching the in-process TUI. A lock failure also
+/// keeps the validated change in memory, because the document is still
+/// readable but cannot be written.
+fn change_config(
+    state: &mut ConfigState,
+    path: Option<&Path>,
+    edit: impl Fn(&mut UserConfig) -> Result<(), ConfigError>,
+) -> Result<(), ConfigApplyError> {
+    let before = state.config.clone();
+    let result = match path {
+        None => edit(&mut state.config).map_err(|_| ConfigApplyError::UnknownModel),
+        Some(path) => {
+            // Validate against a copy first: a lock failure never reaches the
+            // edit closure, yet the caller still observes the accepted change.
+            let mut validated = state.config.clone();
+            if edit(&mut validated).is_err() {
+                return Err(ConfigApplyError::UnknownModel);
+            }
+            match nxa_config::update(path, &mut state.config, edit) {
+                Ok(()) => Ok(()),
+                Err(UpdateError::Edit(_)) => Err(ConfigApplyError::UnknownModel),
+                Err(UpdateError::Save(_) | UpdateError::Load(_)) => {
+                    Err(ConfigApplyError::SaveFailed)
+                }
+                Err(UpdateError::Lock(_)) => {
+                    state.config = validated;
+                    Err(ConfigApplyError::SaveFailed)
+                }
+            }
+        }
+    };
+    if state.config != before {
+        state.revision += 1;
+    }
+    result
 }
 
 fn stale_reply(id: &str, message: &'static str) -> Value {

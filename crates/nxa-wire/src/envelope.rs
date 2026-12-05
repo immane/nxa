@@ -144,6 +144,18 @@ pub enum Op {
         /// Session to delete.
         target: SessionId,
     },
+    /// Fetch the child's safe configuration snapshot.
+    ConfigGet,
+    /// Record one model as recently used in the child's document.
+    ConfigRecordUse {
+        /// Model identity to record.
+        model: String,
+    },
+    /// Set the child's reasoning-visibility preference.
+    ConfigSetShowReasoning {
+        /// Whether reasoning should be revealed.
+        show: bool,
+    },
 }
 
 /// Bounded safe command diagnostic carried by a reply.
@@ -509,6 +521,17 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
             map.insert("op".to_owned(), json!("history.delete"));
             map.insert("target".to_owned(), json!(target.as_str()));
         }
+        Op::ConfigGet => {
+            map.insert("op".to_owned(), json!("config.get"));
+        }
+        Op::ConfigRecordUse { model } => {
+            map.insert("op".to_owned(), json!("config.record-use"));
+            map.insert("model".to_owned(), json!(model));
+        }
+        Op::ConfigSetShowReasoning { show } => {
+            map.insert("op".to_owned(), json!("config.set-show-reasoning"));
+            map.insert("show".to_owned(), json!(show));
+        }
     }
 }
 
@@ -586,6 +609,13 @@ fn decode_op(map: &Map<String, Value>, id: &str) -> Result<Op, DecodeError> {
         "history.import" => Ok(Op::HistoryImport),
         "history.delete" => Ok(Op::HistoryDelete {
             target: parse_session(map, "target")?,
+        }),
+        "config.get" => Ok(Op::ConfigGet),
+        "config.record-use" => Ok(Op::ConfigRecordUse {
+            model: required_str(map, "model")?.to_owned(),
+        }),
+        "config.set-show-reasoning" => Ok(Op::ConfigSetShowReasoning {
+            show: required_bool(map, "show")?,
         }),
         _ => Err(DecodeError::UnknownOp { id: id.to_owned() }),
     }
