@@ -480,6 +480,7 @@ dependencies = [
  "nxa-core",
  "nxa-fakes",
  "nxa-runtime",
+ "nxa-server",
  "nxa-tools",
  "nxa-wire",
  "serde_json",

@@ -41,3 +41,6 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "m
 # The real-child client tests enable the optional client feature in the test
 # graph without linking the client into the production `--stdio` child.
 nxa-wire = { path = "../nxa-wire", features = ["client"] }
+# The cross-transport parity test drives the in-process loopback HTTP server
+# beside a real `--stdio` child.
+nxa-server = { path = "../nxa-server" }
