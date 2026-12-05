@@ -166,7 +166,8 @@ mod tests {
     fn runtime_metadata_is_persisted_and_survives_reopening() {
         let directory = directory();
         let log = DiagnosticLog::open(&directory, MAX_FILE_BYTES).unwrap();
-        let (runtime, _streams) = crate::build_runtime().unwrap();
+        let (runtime, _streams) =
+            crate::backend::build_demo_runtime(crate::tui_runtime_limits()).unwrap();
         let runtime = runtime.with_diagnostic_writer(log.clone());
         let text = fs::read_to_string(directory.join("tui-runtime.log")).unwrap();
         assert!(text.contains("timestamp_unix_s="));

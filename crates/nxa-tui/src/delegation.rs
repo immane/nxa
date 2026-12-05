@@ -22,7 +22,8 @@ use nxa_runtime::{
 };
 use serde_json::{Value, json};
 
-use crate::{LiveSelection, SharedUserConfig};
+use crate::SharedUserConfig;
+use crate::backend::{LiveSelection, resolve_tui_credential};
 
 /// Parent selection captured when a run first reaches its provider.
 pub(crate) type RunBindings = Arc<Mutex<HashMap<RunId, LiveSelection>>>;
@@ -400,7 +401,7 @@ pub(crate) fn child_resolver(
                     "delegation model or inherited thinking is unsupported"
                 }
             })?;
-            let credential = crate::resolve_tui_credential(
+            let credential = resolve_tui_credential(
                 &selection.config,
                 config_path.as_deref(),
                 &selected.provider.credential,

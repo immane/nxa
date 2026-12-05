@@ -38,24 +38,35 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+use crate::backend::{
+    ActiveProvider, LiveResolve, LiveSelection, PerRunProvider, adapter_satisfies_tui_requirements,
+    admit_adapter, build_live_runtime, build_live_runtime_with_store, live_failure,
+    live_resolve_for_session_error, resolve_live_adapter, resolve_live_adapter_with_config,
+    take_selection_for_run, tui_mutation_ownership, tui_provider_capabilities, wiring_notice,
+};
 use crossterm::event::{
     Event, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind, poll, read,
 };
 use nxa_config::{AgentMode, UserConfig, update as update_config};
 use nxa_core::{
-    AgentError, ApprovalNotice, CommandReply, CommandResponse, ErrorCategory, EventPayload,
-    GetSnapshotCommand, Limits, ListSessionsCommand, ModelInstructions, ModelRequest,
-    ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort, RequestId,
-    RestoreSessionCommand, RetryGuidance, RunEvent, RunId, RunLifecycle, RunOutcome, SessionId,
-    ToolRegistration,
+    ApprovalNotice, CommandReply, CommandResponse, EventPayload, GetSnapshotCommand, Limits,
+    ListSessionsCommand, RequestId, RestoreSessionCommand, RunEvent, RunId, RunLifecycle,
+    RunOutcome, SessionId,
 };
-#[cfg(any(test, feature = "demo"))]
+#[cfg(test)]
+use nxa_core::{
+    ErrorCategory, ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent,
+    ProviderPort, RetryGuidance, ToolRegistration,
+};
+#[cfg(test)]
 use nxa_fakes::{FakeProvider, FakeTool};
+#[cfg(test)]
 use nxa_openai::OpenAiProvider;
-#[cfg(any(test, feature = "demo"))]
-use nxa_runtime::Policy;
+use nxa_runtime::EventStreams;
 use nxa_runtime::transport::{ORDERED_EVENT_BUFFER_CAPACITY, OrderedEventConsumer};
-use nxa_runtime::{EventStreams, Runtime, RuntimeConfig, SessionStoreHandle};
+#[cfg(test)]
+use nxa_runtime::{Policy, Runtime, RuntimeConfig, SessionStoreHandle};
 use nxa_tui::decisions::{approve_notice_command, deny_notice_command};
 use nxa_tui::{
     Action, AppState, CompletionItem, Focus, ModelChoice, RefreshGate, SessionArgs, SlashCommand,
@@ -66,10 +77,12 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
 
+mod backend;
 mod delegation;
 mod diagnostics;
 mod input_ready;
 
+use backend::{BackendSession, InProcessBackend, RunSelection};
 use input_ready::InputReady;
 
 const DEMO_PROFILE: &str = "m0-test";
@@ -109,55 +122,14 @@ fn new_tui_session_id() -> io::Result<SessionId> {
     .map_err(io::Error::other)
 }
 
-fn application_session_store() -> io::Result<SessionStoreHandle> {
-    let directory = nxa_session::default_data_dir().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "private local session storage is unavailable on this platform",
-        )
-    })?;
-    nxa_bootstrap::open_directory_session_store(&directory).map_err(|error| match error {
-        nxa_bootstrap::BootstrapError::DirectorySessionStoreUnavailable { detail } => {
-            io::Error::other(detail)
-        }
-        other => io::Error::other(format!("{other:?}")),
-    })
-}
-
 fn tui_runtime_limits() -> Limits {
     nxa_config::SettingsProfile::Tui.default_limits()
 }
 
-/// One mutation table per TUI process, shared by every slot's development
-/// tools so a concurrent write to the same target is rejected explicitly.
-#[cfg(unix)]
-fn tui_mutation_ownership() -> &'static nxa_tools::MutationOwnership {
-    static OWNERSHIP: std::sync::OnceLock<nxa_tools::MutationOwnership> =
-        std::sync::OnceLock::new();
-    OWNERSHIP.get_or_init(nxa_tools::MutationOwnership::default)
-}
-
-/// Fallible production composition: the runtime validates limits, provider
-/// capabilities, and every tool registration before any run can start, so an
-/// invalid demo wiring is an explicit startup error, never a hung run.
+/// Test-only demo session over the shared fakes.
 #[cfg(test)]
-fn build_runtime() -> io::Result<(Runtime, EventStreams)> {
-    build_demo_runtime(tui_runtime_limits())
-}
-
-#[cfg(any(test, feature = "demo"))]
-fn build_demo_runtime(limits: Limits) -> io::Result<(Runtime, EventStreams)> {
-    let config = RuntimeConfig {
-        limits,
-        policy: Policy::m0_test(),
-        has_approval_handler: true,
-    };
-    let provider = Arc::new(PerRunProvider::new());
-    let tools = vec![
-        ToolRegistration::read(Arc::new(FakeTool::read_only())),
-        ToolRegistration::mutation(Arc::new(FakeTool::mutation())),
-    ];
-    Runtime::try_new(config, provider, tools).map_err(io::Error::other)
+fn build_runtime() -> io::Result<(BackendSession, EventStreams)> {
+    backend::demo_session(tui_runtime_limits())
 }
 
 /// User configuration resolved once at startup, plus the path it was read
@@ -660,218 +632,42 @@ fn startup_usage(help: bool) -> ! {
     std::process::exit(2);
 }
 
-/// Provider selection for one slot, shared by its frontend and its
-/// runtime. Cloned into the provider at slot creation and refreshed on
-/// every model switch, so cycling models applies to the next run without
-/// a restart. The credential itself is never stored here: it is resolved
-/// from the document's adjacent credentials file (or its environment
-/// reference) when the run first needs it.
-#[derive(Debug, Clone)]
-struct LiveSelection {
-    config: UserConfig,
-    /// Path the document was loaded from; its directory holds the stored
-    /// credentials file. `None` means no path-based configuration exists.
-    config_path: Option<std::path::PathBuf>,
-    provider_settings: nxa_config::settings::ProviderSettings,
-    active_model: Option<String>,
-    /// Scripted demo explicitly requested. The resolver serves fakes only
-    /// through this flag; an unconfigured selection without it fails
-    /// instead of silently demoing.
-    demo: bool,
-    /// Selection captured immediately before submit and consumed by the
-    /// provider when this accepted run first invokes it.
-    pending_run: Option<Box<LiveSelection>>,
-    pending_run_id: Option<RunId>,
-}
-
-/// Shared handle between a slot's [`Frontend`] and its provider.
-type LiveHandle = Arc<Mutex<LiveSelection>>;
-
-/// Per-run resolution outcome. `Demo` (nothing selected) keeps the
-/// historic scripted script; `Failed` carries a static diagnostic for a
-/// selection that exists but is unusable, so a missing credential is an
-/// explicit terminal error instead of a silent fake run.
-enum LiveResolve {
-    #[cfg(any(test, feature = "demo"))]
-    Demo,
-    Live(OpenAiProvider),
-    Failed(ErrorCategory, &'static str),
-}
-
-/// Capability contract shared by the adapters currently supported by this
-/// TUI. Keep it explicit rather than deriving production claims from the demo
-/// provider; the test suite pins it against each concrete current adapter.
-fn tui_provider_capabilities() -> ProviderCapabilities {
-    ProviderCapabilities {
-        text: true,
-        streaming: true,
-        tool_calls: true,
-        structured_output: false,
-        usage_reporting: true,
-        max_context_items: None,
-        max_output_bytes: None,
-    }
-}
-
-#[cfg(test)]
-fn adapter_satisfies_tui_requirements(capabilities: &ProviderCapabilities) -> bool {
-    nxa_bootstrap::session::adapter_satisfies_requirements(capabilities, &tui_runtime_limits())
-}
-
-#[cfg(test)]
-fn admit_adapter<A>(adapter: A, capabilities: &ProviderCapabilities) -> Result<A, ErrorCategory> {
-    if adapter_satisfies_tui_requirements(capabilities) {
-        Ok(adapter)
-    } else {
-        Err(ErrorCategory::UnsupportedCapability)
-    }
-}
-
-fn live_resolve_for_session_error(
-    kind: nxa_bootstrap::session::SessionBuildErrorKind,
-    message: &'static str,
-) -> LiveResolve {
-    match kind {
-        nxa_bootstrap::session::SessionBuildErrorKind::CredentialUnavailable => {
-            LiveResolve::Failed(
-                ErrorCategory::Authentication,
-                "provider credential is unavailable",
-            )
-        }
-        nxa_bootstrap::session::SessionBuildErrorKind::UnsupportedCapability => {
-            LiveResolve::Failed(
-                ErrorCategory::UnsupportedCapability,
-                "provider capabilities do not satisfy TUI runtime requirements",
-            )
-        }
-        _ => LiveResolve::Failed(ErrorCategory::InvalidInput, message),
-    }
-}
-
-fn resolve_tui_credential(
-    config: &UserConfig,
-    config_path: Option<&std::path::Path>,
-    credential: &nxa_config::CredentialRef,
-) -> Result<String, nxa_config::ConfigError> {
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    return nxa_bootstrap::session::resolve_provider_credential(
-        config,
-        config_path,
-        None,
-        credential,
-    );
-    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-    nxa_bootstrap::session::resolve_provider_credential(config, config_path, credential)
-}
-
-/// Resolves the active model to a live adapter through an injected
-/// credential lookup, so the missing/empty contract is testable without
-/// touching the process environment. Values never enter the diagnostic.
-fn resolve_live_adapter(
-    selection: &LiveSelection,
-    lookup: impl FnOnce(
-        &UserConfig,
-        &nxa_config::CredentialRef,
-    ) -> Result<String, nxa_config::ConfigError>,
-) -> LiveResolve {
-    let Some(model_id) = selection.active_model.as_deref() else {
-        #[cfg(any(test, feature = "demo"))]
-        if selection.demo {
-            return LiveResolve::Demo;
-        }
-        return LiveResolve::Failed(
-            ErrorCategory::InvalidInput,
-            if cfg!(feature = "demo") {
-                "no model configured: add a model or relaunch with --demo for the scripted demo"
-            } else {
-                "no model configured: add a model"
-            },
-        );
-    };
-    let Some(entry) = selection.config.model(model_id) else {
-        return LiveResolve::Failed(ErrorCategory::InvalidInput, "selected model is unknown");
-    };
-    let provider_id = entry.provider.clone();
-    let selected = match nxa_bootstrap::session::select_provider(
-        &selection.config,
-        &provider_id,
-        Some(model_id),
-        &selection.provider_settings,
-        &tui_runtime_limits(),
-        lookup,
-    ) {
-        Ok(selected) => selected,
-        Err(error) => return live_resolve_for_session_error(error.kind(), error.message()),
-    };
-    let (adapter, _binding) = selected.into_parts();
-    LiveResolve::Live(adapter)
-}
-
-/// Production resolution: the credential comes from the file beside the
-/// document this slot loaded, falling back to the platform default and then
-/// the environment reference. Discovery stays deferred to the run.
-fn resolve_live_adapter_with_config(selection: &LiveSelection) -> LiveResolve {
-    let config_path = selection.config_path.as_deref();
-    resolve_live_adapter(selection, |config, credential| {
-        resolve_tui_credential(config, config_path, credential)
-    })
-}
-
-/// Terminal provider failure with a static diagnostic. A missing
-/// credential is retryable after updating it and restarting; an
-/// invalid selection is not.
-fn live_failure(category: ErrorCategory, message: &'static str) -> ProviderEvent {
-    let retry = match category {
-        ErrorCategory::Authentication => RetryGuidance::SafeToRetry,
-        _ => RetryGuidance::DoNotRetry,
-    };
-    ProviderEvent::Failed(
-        AgentError::new(category, message, retry).expect("static safe provider message builds"),
-    )
-}
-
-/// One conversation slot: an owned runtime, its unconsumed event streams,
-/// and the frontend (presentation, focus, merge, approval) for it.
+/// One conversation slot: an owned backend session, its unconsumed event
+/// streams, and the frontend (presentation, focus, merge, approval) for it.
 /// Switching slots never moves runs, approvals, or drafts between them; a
 /// background slot's events buffer in its bounded channels until it is
 /// active again.
 struct SessionSlot {
     /// Short display label (`s1`, `s2`, ...), stable for the process.
     label: String,
-    runtime: Runtime,
+    backend: BackendSession,
     streams: EventStreams,
     front: Frontend,
 }
 
 /// Local conversation registry: every slot shares the startup
-/// configuration template but owns its runtime and history. Only the active
-/// slot is polled and drawn; background slots keep buffering. A future
-/// remote backend plugs in here beside the local runtime without changing
-/// the picker surface.
+/// configuration template but owns its backend session and history. Only the
+/// active slot is polled and drawn; background slots keep buffering. A future
+/// stdio backend plugs in at the same boundary without changing the picker
+/// surface.
 struct SessionRegistry {
     slots: Vec<SessionSlot>,
     active: usize,
-    template: SessionConfig,
-    store: Option<SessionStoreHandle>,
+    backend: InProcessBackend,
     maintenance: Option<(SessionId, tokio::sync::oneshot::Receiver<String>)>,
 }
 
 impl SessionRegistry {
     #[cfg(test)]
     fn new(first: SessionSlot, template: SessionConfig) -> Self {
-        Self::new_with_store(first, template, None)
+        Self::with_backend(first, InProcessBackend::new(template, None))
     }
 
-    fn new_with_store(
-        first: SessionSlot,
-        template: SessionConfig,
-        store: Option<SessionStoreHandle>,
-    ) -> Self {
+    fn with_backend(first: SessionSlot, backend: InProcessBackend) -> Self {
         Self {
             slots: vec![first],
             active: 0,
-            template,
-            store,
+            backend,
             maintenance: None,
         }
     }
@@ -932,12 +728,11 @@ impl SessionRegistry {
     /// the registry untouched and reports the error instead.
     fn create(&mut self) -> io::Result<usize> {
         let number = self.slots.len() + 1;
-        let mut session_config = self.template.clone();
+        let mut session_config = self.backend.template().clone();
         session_config.active_model =
             boot_model(&user_config_snapshot(&session_config.user_config));
-        let (runtime, streams, live) =
-            build_live_runtime_with_store(&session_config, self.store.clone())?;
-        let session = if self.store.is_some() {
+        let (backend_session, streams) = self.backend.create_session(&session_config)?;
+        let session = if self.backend.has_store() {
             new_tui_session_id()?
         } else {
             SessionId::new(format!("{DEMO_SESSION}-{number}")).map_err(io::Error::other)?
@@ -949,13 +744,13 @@ impl SessionRegistry {
             .state
             .notice(&format!("new conversation · {label} · type a task below"));
         front.attach_live(
-            live,
-            self.template.tools_root.as_deref(),
-            self.template.execution,
+            backend_session.selection(),
+            self.backend.template().tools_root.as_deref(),
+            self.backend.template().execution,
         );
         self.slots.push(SessionSlot {
             label,
-            runtime,
+            backend: backend_session,
             streams,
             front,
         });
@@ -995,480 +790,6 @@ impl SessionRegistry {
             })
             .collect()
     }
-}
-
-/// Demo-or-live provider: serves a fresh scripted demo script for every
-/// run while nothing is selected, and the configured OpenAI-compatible
-/// adapter once the slot's selection resolves. The shared [`FakeProvider`]
-/// consumes its script queue across calls, so without a reset the second
-/// task in one process would observe an exhausted script and fail
-/// instantly. Resetting per run-id keeps each demo task replayable; real
-/// adapters never replay.
-///
-/// Resolution happens per run (not per process) from the slot's shared
-/// selection, so model switches apply to the next run. Environment
-/// credentials are inherited at process startup; exporting in another
-/// shell cannot update this process. An unusable selection (missing
-/// credential, invalid endpoint) fails the run with an explicit terminal
-/// error: it never falls back to a silent fake.
-struct PerRunProvider {
-    capabilities: ProviderCapabilities,
-    binding: LiveHandle,
-    run_bindings: delegation::RunBindings,
-    discovered_context: Arc<Mutex<HashMap<String, nxa_core::ContextWindow>>>,
-    current: Mutex<PerRunState>,
-}
-
-enum ActiveProvider {
-    #[cfg(any(test, feature = "demo"))]
-    Fake(FakeProvider),
-    Live(OpenAiProvider),
-    Unavailable(ErrorCategory, &'static str),
-}
-
-struct PerRunState {
-    run: Option<RunId>,
-    provider: ActiveProvider,
-}
-
-impl PerRunProvider {
-    /// Demo-only wiring: the shared selection carries no models, so every
-    /// run serves the scripted demo. Unit tests use this; production uses
-    /// [`PerRunProvider::live`].
-    #[cfg(any(test, feature = "demo"))]
-    fn new() -> Self {
-        Self::live(Arc::new(Mutex::new(LiveSelection {
-            config: UserConfig::default_config(),
-            config_path: None,
-            provider_settings: Default::default(),
-            active_model: None,
-            demo: true,
-            pending_run: None,
-            pending_run_id: None,
-        })))
-    }
-
-    /// Production wiring over the slot's shared selection.
-    #[cfg(any(test, feature = "demo"))]
-    fn live(binding: LiveHandle) -> Self {
-        Self::live_with_bindings(binding, delegation::RunBindings::default())
-    }
-
-    /// Production wiring that also records each run's captured selection for
-    /// delegation tools.
-    fn live_with_bindings(binding: LiveHandle, run_bindings: delegation::RunBindings) -> Self {
-        Self {
-            capabilities: tui_provider_capabilities(),
-            binding,
-            run_bindings,
-            discovered_context: Arc::new(Mutex::new(HashMap::new())),
-            current: Mutex::new(PerRunState {
-                run: None,
-                provider: ActiveProvider::Unavailable(
-                    ErrorCategory::InvalidInput,
-                    "no run selected",
-                ),
-            }),
-        }
-    }
-}
-
-impl ProviderPort for PerRunProvider {
-    fn capabilities(&self) -> ProviderCapabilities {
-        self.capabilities.clone()
-    }
-
-    fn context_management(&self) -> nxa_core::ContextManagementSettings {
-        self.context_management_for_run().0
-    }
-
-    fn context_management_for_run(
-        &self,
-    ) -> (
-        nxa_core::ContextManagementSettings,
-        Option<nxa_core::ContextWindowDiscovery>,
-    ) {
-        let selection_info = {
-            let binding = self.binding.lock().expect("live selection lockable");
-            let selection = binding.pending_run.as_deref().unwrap_or(&binding);
-            let Some(model_id) = selection.active_model.as_deref() else {
-                return (nxa_core::ContextManagementSettings::default(), None);
-            };
-            let Some(entry) = selection.config.model(model_id) else {
-                return (nxa_core::ContextManagementSettings::default(), None);
-            };
-            // Invalid selections fail explicitly when resolving the live adapter;
-            // no window or policy is inferred for an unavailable model.
-            let settings = selection
-                .config
-                .context_management_for(&entry.provider, Some(model_id))
-                .unwrap_or_default();
-            let Some(profile) = selection.config.provider(&entry.provider) else {
-                return (settings, None);
-            };
-            if !profile.enabled {
-                return (settings, None);
-            }
-            let mut profile = profile.clone();
-            profile.task_reasoning_effort = match selection
-                .config
-                .task_reasoning_effort_for(&entry.provider, Some(model_id))
-            {
-                Ok(effort) => effort,
-                Err(_) => return (settings, None),
-            };
-            (
-                settings,
-                format!(
-                    "{:?}",
-                    (
-                        &entry.provider,
-                        &entry.id,
-                        &entry.name,
-                        &profile.endpoint,
-                        profile.protocol
-                    )
-                ),
-                profile,
-                entry.name.clone(),
-                selection.provider_settings.clone(),
-            )
-        };
-        let (mut settings, cache_key, profile, model_name, provider_settings) = selection_info;
-        if settings.window.is_some() {
-            return (settings, None);
-        }
-        if let Some(window) = self
-            .discovered_context
-            .lock()
-            .expect("discovered context lockable")
-            .get(&cache_key)
-            .copied()
-        {
-            settings.window = Some(window);
-            return (settings, None);
-        }
-        let Ok(adapter) = OpenAiProvider::from_profile(&profile, &model_name)
-            .and_then(|adapter| adapter.with_operational_settings(&provider_settings))
-        else {
-            return (settings, None);
-        };
-        let adapter = adapter.with_context_management(settings);
-        if !adapter.supports_context_discovery() {
-            return (settings, None);
-        }
-        let cache = self.discovered_context.clone();
-        let discover = Box::new(move || {
-            let window = adapter
-                .discover_context_management()
-                .context_management()
-                .window;
-            if let Some(window) = window {
-                cache
-                    .lock()
-                    .expect("discovered context lockable")
-                    .insert(cache_key, window);
-            }
-            window
-        });
-        (settings, Some(discover))
-    }
-
-    fn stream(&self, request: &ModelRequest, context: &ProviderContext) -> Vec<ProviderEvent> {
-        self.run_turn(request, context, None)
-    }
-
-    fn supports_incremental_streaming(&self) -> bool {
-        // The live path forwards wire deltas; demo providers may replay
-        // their completed prefix, without changing authoritative validation.
-        true
-    }
-
-    fn stream_with_sink(
-        &self,
-        request: &ModelRequest,
-        context: &ProviderContext,
-        sink: &(dyn Fn(ProviderEvent) + Send + Sync),
-    ) -> Vec<ProviderEvent> {
-        self.run_turn(request, context, Some(sink))
-    }
-}
-
-impl PerRunProvider {
-    fn run_turn(
-        &self,
-        request: &ModelRequest,
-        context: &ProviderContext,
-        sink: Option<&(dyn Fn(ProviderEvent) + Send + Sync)>,
-    ) -> Vec<ProviderEvent> {
-        let mut current = self.current.lock().expect("demo provider lockable");
-        if current.run.as_ref() != Some(request.run()) {
-            current.run = Some(request.run().clone());
-            let selection = take_selection_for_run(&self.binding, request.run());
-            if !selection.demo && selection.active_model.is_some() {
-                let mut bindings = self.run_bindings.lock().expect("run bindings lockable");
-                bindings.clear();
-                bindings.insert(request.run().clone(), selection.clone());
-            }
-            current.provider = match resolve_live_adapter_with_config(&selection) {
-                #[cfg(any(test, feature = "demo"))]
-                LiveResolve::Demo => ActiveProvider::Fake(FakeProvider::demo_two_turn()),
-                LiveResolve::Live(adapter) => ActiveProvider::Live(adapter),
-                LiveResolve::Failed(category, message) => {
-                    ActiveProvider::Unavailable(category, message)
-                }
-            };
-        }
-        match &current.provider {
-            #[cfg(any(test, feature = "demo"))]
-            ActiveProvider::Fake(provider) => match sink {
-                Some(sink) => provider.stream_with_sink(request, context, sink),
-                None => provider.stream(request, context),
-            },
-            ActiveProvider::Live(adapter) => match sink {
-                Some(sink) => adapter.stream_with_sink(request, context, sink),
-                None => adapter.stream(request, context),
-            },
-            ActiveProvider::Unavailable(category, message) => {
-                vec![live_failure(*category, message)]
-            }
-        }
-    }
-}
-
-fn take_selection_for_run(binding: &LiveHandle, run: &RunId) -> LiveSelection {
-    let mut binding = binding.lock().expect("live selection lockable");
-    if binding
-        .pending_run_id
-        .as_ref()
-        .is_some_and(|pending| pending != run)
-    {
-        binding.pending_run = None;
-        binding.pending_run_id = None;
-    }
-    let selection = binding
-        .pending_run
-        .take()
-        .map_or_else(|| binding.clone(), |snapshot| *snapshot);
-    binding.pending_run_id = None;
-    selection
-}
-
-/// Production composition over the startup configuration: the provider
-/// resolves per run from the slot's selection (demo script while nothing
-/// is selected, live adapter once it resolves), and file reads/writes are
-/// real and jailed to the startup root (`--tools-root`, else the working
-/// directory). Returns the shared
-/// selection handle alongside so the frontend keeps it in sync on model
-/// switches.
-///
-/// A root that cannot be canonicalized or is not a directory is an
-/// explicit startup error, never a silent fallback to scripted reads.
-#[cfg(test)]
-fn build_live_runtime(
-    session_config: &SessionConfig,
-) -> io::Result<(Runtime, EventStreams, LiveHandle)> {
-    build_live_runtime_with_store(session_config, None)
-}
-
-fn build_live_runtime_with_store(
-    session_config: &SessionConfig,
-    session_store: Option<SessionStoreHandle>,
-) -> io::Result<(Runtime, EventStreams, LiveHandle)> {
-    let (mode, delegation_root) = match session_config.execution {
-        ExecutionMode::Container => {
-            #[cfg(feature = "container")]
-            {
-                if session_config.tools_root.is_none() || session_config.strict_tools {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "container execution requires a workspace and development policy",
-                    ));
-                }
-                let root = session_config.tools_root.as_deref().ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "container workspace is missing",
-                    )
-                })?;
-                let gateway_image = session_config.gateway_image.as_deref().ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "gateway image is missing")
-                })?;
-                let workload_image = session_config.workload_image.as_deref().ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "workload image is missing")
-                })?;
-                (
-                    nxa_bootstrap::session::ToolsMode::Container {
-                        root: root.to_owned(),
-                        gateway_image: gateway_image.to_owned(),
-                        workload_image: workload_image.to_owned(),
-                    },
-                    None,
-                )
-            }
-            #[cfg(not(feature = "container"))]
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "container execution is not enabled in this build",
-                ));
-            }
-        }
-        ExecutionMode::Local => match &session_config.tools_root {
-            #[cfg(any(test, feature = "demo"))]
-            None if cfg!(test) || (cfg!(feature = "demo") && session_config.demo) => {
-                (nxa_bootstrap::session::ToolsMode::Fakes, None)
-            }
-            None => return Err(io::Error::other("workspace root is unavailable")),
-            Some(root) => {
-                let canonical = std::fs::canonicalize(root).map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "tools root is unusable")
-                })?;
-                if !canonical.is_dir() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "tools root is unusable",
-                    ));
-                }
-                let mode = if session_config.strict_tools {
-                    nxa_bootstrap::session::ToolsMode::RealFiles {
-                        root: canonical.clone(),
-                    }
-                } else {
-                    nxa_bootstrap::session::ToolsMode::Development {
-                        root: canonical.clone(),
-                    }
-                };
-                (mode, Some(canonical))
-            }
-        },
-    };
-    let (policy, tools) =
-        nxa_bootstrap::session::session_tools(nxa_bootstrap::session::SessionToolsRequest {
-            mode: &mode,
-            project_root: None,
-            settings: session_config.settings.tools(),
-            #[cfg(unix)]
-            mutation_ownership: Some(tui_mutation_ownership()),
-            desktop_launcher: false,
-        })
-        .map_err(|error| match error.detail() {
-            Some(detail) => io::Error::other(detail),
-            None => io::Error::other(error.message()),
-        })?;
-    let config = RuntimeConfig {
-        limits: session_config.settings.limits(),
-        policy,
-        has_approval_handler: true,
-    };
-    runtime_with_tools(
-        session_config,
-        config,
-        tools,
-        session_store,
-        delegation_root.as_deref(),
-    )
-}
-
-fn runtime_with_tools(
-    session_config: &SessionConfig,
-    config: RuntimeConfig,
-    tools: Vec<ToolRegistration>,
-    session_store: Option<SessionStoreHandle>,
-    delegation_root: Option<&std::path::Path>,
-) -> io::Result<(Runtime, EventStreams, LiveHandle)> {
-    let (user_config, config_path) = {
-        let document = session_config
-            .user_config
-            .lock()
-            .expect("user configuration lockable");
-        (document.config.clone(), document.path.clone())
-    };
-    let binding = Arc::new(Mutex::new(LiveSelection {
-        config: user_config,
-        config_path,
-        provider_settings: session_config.settings.provider().clone(),
-        active_model: session_config.active_model.clone(),
-        demo: session_config.demo,
-        pending_run: None,
-        pending_run_id: None,
-    }));
-    let run_bindings = delegation::RunBindings::default();
-    let mut config = config;
-    let mut tools = tools;
-    let mut instructions = ModelInstructions::default();
-    let controls = if let Some(root) = delegation_root
-        && !session_config.demo
-        && session_config.execution == ExecutionMode::Local
-        && session_config.active_model.is_some()
-        && let Ok(handle) = tokio::runtime::Handle::try_current()
-    {
-        let reads = nxa_tools::project_read_tools(root, session_config.settings.tools())
-            .map_err(io::Error::other)?;
-        let resolve = delegation::child_resolver(
-            Arc::clone(&session_config.user_config),
-            session_config.settings.server().exploration_models.clone(),
-        )
-        .map_err(io::Error::other)?;
-        let controls = delegation::Controls::new(handle, Arc::clone(&run_bindings), reads, resolve);
-        tools.extend(controls.registrations());
-        config.policy = config.policy.with_exploration();
-        instructions = ModelInstructions::new("", DELEGATION_NOTE).map_err(io::Error::other)?;
-        Some(controls)
-    } else {
-        None
-    };
-    let provider = Arc::new(PerRunProvider::live_with_bindings(
-        Arc::clone(&binding),
-        run_bindings,
-    ));
-    let (runtime, streams) = match session_store {
-        Some(store) => {
-            Runtime::try_new_with_session_store_handle(config, provider, tools, instructions, store)
-        }
-        None if controls.is_some() => {
-            Runtime::try_new_with_instructions(config, provider, tools, instructions)
-        }
-        None => Runtime::try_new(config, provider, tools),
-    }
-    .map_err(io::Error::other)?;
-    if let Some(controls) = controls {
-        controls.bind(&runtime);
-    }
-    runtime.enable_local_reasoning();
-    let runtime = match &session_config.diagnostics {
-        Some(log) => runtime.with_diagnostic_writer(log.clone()),
-        None => runtime,
-    };
-    Ok((runtime, streams, binding))
-}
-
-/// Reports the selection without resolving credentials or claiming it is usable.
-fn wiring_notice(
-    selection: &LiveSelection,
-    tools_root: Option<&std::path::Path>,
-    execution: ExecutionMode,
-) -> String {
-    let provider = match selection.active_model.as_deref() {
-        Some(model) => format!("selected model ({model}); provider validated on submission"),
-        None if selection.demo => "demo script".to_owned(),
-        None => "no model selected".to_owned(),
-    };
-    let tools = match (execution, tools_root) {
-        (ExecutionMode::Container, Some(root)) => format!(
-            "UNVALIDATED container tools at {} (workspace is writable; isolation is not established)",
-            root.display()
-        ),
-        (ExecutionMode::Container, None) => {
-            "UNVALIDATED container tools (workspace unavailable)".to_owned()
-        }
-        (ExecutionMode::Local, None) => "scripted tools".to_owned(),
-        (ExecutionMode::Local, Some(root)) => format!(
-            "real file tools + sandboxed exec at {} (writes/exec require approval)",
-            root.display()
-        ),
-    };
-    format!("wiring: {provider}; {tools}")
 }
 
 fn main() {
@@ -1587,8 +908,9 @@ async fn run() -> io::Result<()> {
                         )));
                     }
                     eprintln!("terminal setup failed ({error}); demo transcript fallback");
-                    let (runtime, streams) = build_demo_runtime(session_config.settings.limits())?;
-                    headless(runtime, streams, session_config).await
+                    let (backend, streams) =
+                        backend::demo_session(session_config.settings.limits())?;
+                    headless(backend, streams, session_config).await
                 }
                 #[cfg(not(any(test, feature = "demo")))]
                 {
@@ -1613,8 +935,8 @@ async fn run() -> io::Result<()> {
                     "no terminal attached; an interactive terminal is required"
                 }));
             }
-            let (runtime, streams) = build_demo_runtime(session_config.settings.limits())?;
-            headless(runtime, streams, session_config).await
+            let (backend, streams) = backend::demo_session(session_config.settings.limits())?;
+            headless(backend, streams, session_config).await
         }
         #[cfg(not(any(test, feature = "demo")))]
         {
@@ -1775,11 +1097,11 @@ struct Frontend {
     /// Actual model identity captured for each accepted run. Terminal usage
     /// is attributed from this map, never from the mutable picker selection.
     run_models: HashMap<RunId, String>,
-    /// Shared provider selection for this slot's runtime. `None` in unit
-    /// tests (which use the demo-only wiring); production slots set it
+    /// Shared provider selection for this slot's backend session. `None` in
+    /// unit tests (which use the demo-only wiring); production slots set it
     /// right after [`Frontend::with_config`] and refresh it on every
     /// model switch so the next run resolves the new selection.
-    live: Option<LiveHandle>,
+    selection: Option<RunSelection>,
     execution: ExecutionMode,
     /// Queued `:session` intents in recording order: key handling appends on
     /// the active front, and the loop drains them against the registry after
@@ -1819,7 +1141,7 @@ impl Frontend {
             active_model: None,
             run_models: HashMap::new(),
             demo: false,
-            live: None,
+            selection: None,
             execution: ExecutionMode::Local,
             pending_session_cmds: Vec::new(),
             draft_skill: None,
@@ -1870,81 +1192,42 @@ impl Frontend {
     /// without a production handle (unit tests).
     fn sync_live_binding(&mut self) {
         let config = self.config_snapshot();
-        if let Some(binding) = &self.live {
-            let mut binding = binding.lock().expect("live selection lockable");
-            let pending_run = binding.pending_run.take();
-            let pending_run_id = binding.pending_run_id.take();
-            let provider_settings = binding.provider_settings.clone();
-            let config_path = binding.config_path.clone();
-            *binding = LiveSelection {
-                config,
-                config_path,
-                provider_settings,
-                active_model: self.active_model.clone(),
-                demo: self.demo,
-                pending_run,
-                pending_run_id,
-            };
+        if let Some(selection) = &self.selection {
+            selection.sync(config, self.active_model.clone(), self.demo);
         }
     }
 
     /// Freezes the current provider/model choice before dispatch. The
     /// provider consumes this snapshot on its first call for the run.
     fn prepare_run_selection(&mut self) -> bool {
-        if let Some(binding) = &self.live {
-            let mut binding = binding.lock().expect("live selection lockable");
-            // A pending snapshot belongs to a previously accepted run whose
-            // provider has not made its first call yet. A Busy submission
-            // must never replace that run's execution identity.
-            if binding.pending_run.is_some() {
-                return false;
-            }
-            let mut snapshot = binding.clone();
-            snapshot.pending_run = None;
-            snapshot.pending_run_id = None;
-            binding.pending_run = Some(Box::new(snapshot));
-            binding.pending_run_id = None;
-            true
-        } else {
-            false
-        }
+        self.selection
+            .as_ref()
+            .is_some_and(RunSelection::prepare_run)
     }
 
     fn clear_unaccepted_selection(&mut self, owns_pending: bool) {
-        if owns_pending && let Some(binding) = &self.live {
-            let mut binding = binding.lock().expect("live selection lockable");
-            binding.pending_run = None;
-            binding.pending_run_id = None;
+        if let Some(selection) = &self.selection {
+            selection.clear_unaccepted(owns_pending);
         }
     }
 
     fn bind_pending_selection(&mut self, run: &RunId) {
-        if let Some(binding) = &self.live {
-            let mut binding = binding.lock().expect("live selection lockable");
-            if binding.pending_run.is_some() {
-                binding.pending_run_id = Some(run.clone());
-            }
+        if let Some(selection) = &self.selection {
+            selection.bind_pending(run);
         }
     }
 
     fn clear_unconsumed_selection(&mut self, run: &RunId) {
-        if let Some(binding) = &self.live {
-            let mut binding = binding.lock().expect("live selection lockable");
-            if binding.pending_run_id.as_ref() == Some(run) {
-                binding.pending_run = None;
-                binding.pending_run_id = None;
-            }
+        if let Some(selection) = &self.selection {
+            selection.clear_unconsumed(run);
         }
     }
 
-    async fn clear_finalized_pending_selection(&mut self, runtime: &Runtime) {
-        let run = self.live.as_ref().and_then(|binding| {
-            binding
-                .lock()
-                .expect("live selection lockable")
-                .pending_run_id
-                .clone()
-        });
+    async fn clear_finalized_pending_selection(&mut self, backend: &BackendSession) {
+        let run = self
+            .selection
+            .as_ref()
+            .and_then(RunSelection::pending_run_id);
         let Some(run) = run else {
             return;
         };
@@ -1952,29 +1235,28 @@ impl Frontend {
             request: self.next_request(),
             run: run.clone(),
         };
-        let (_, snapshot) = runtime.get_snapshot(command).await;
+        let (_, snapshot) = backend.get_snapshot(command).await;
         if snapshot.is_some_and(|snapshot| snapshot.lifecycle() != nxa_core::RunLifecycle::Active) {
             self.clear_unconsumed_selection(&run);
         }
     }
 
-    /// Attaches the slot's shared selection handle, syncs it, and reports
-    /// the resolved wiring to the transcript. Production slots call this
-    /// once, right after [`Frontend::with_config`].
+    /// Attaches the slot's shared selection, syncs it, and reports the
+    /// resolved wiring to the transcript. Production slots call this once,
+    /// right after [`Frontend::with_config`].
     fn attach_live(
         &mut self,
-        live: LiveHandle,
+        selection: RunSelection,
         tools_root: Option<&std::path::Path>,
         execution: ExecutionMode,
     ) {
         self.execution = execution;
-        self.live = Some(live);
+        self.selection = Some(selection);
         self.sync_live_binding();
         let message = {
-            let handle = self.live.as_ref().expect("live handle attached");
-            let selection = handle.lock().expect("live selection lockable");
-            let mut notice = wiring_notice(&selection, tools_root, execution);
-            if tools_root.is_some() && !selection.demo {
+            let selection = self.selection.as_ref().expect("selection attached");
+            let mut notice = selection.wiring_notice(tools_root, execution);
+            if tools_root.is_some() && !selection.is_demo() {
                 notice.push_str(if !self.tool_network_access {
                     "; tool network disabled (providers unaffected)"
                 } else if execution == ExecutionMode::Container {
@@ -2307,7 +1589,7 @@ impl Frontend {
         true
     }
 
-    async fn check_finalized(&mut self, runtime: &Runtime) -> bool {
+    async fn check_finalized(&mut self, backend: &BackendSession) -> bool {
         if !self.merger.is_finalized() {
             return false;
         }
@@ -2321,7 +1603,7 @@ impl Frontend {
             request: self.next_request(),
             run: run.clone(),
         };
-        let result = tokio::time::timeout(SNAPSHOT_TIMEOUT, runtime.get_snapshot(command)).await;
+        let result = tokio::time::timeout(SNAPSHOT_TIMEOUT, backend.get_snapshot(command)).await;
         self.snapshot_completeness = match result {
             Ok((reply, Some(snapshot)))
                 if reply.reply() == CommandReply::Accepted
@@ -2952,7 +2234,7 @@ struct KeyBatch {
 /// input is picked up on later ticks. Returns true when the TUI should exit.
 async fn handle_key_batch(
     front: &mut Frontend,
-    runtime: &Runtime,
+    backend: &BackendSession,
     mut next: impl FnMut() -> io::Result<Option<Input>>,
     limit: usize,
 ) -> io::Result<KeyBatch> {
@@ -2970,7 +2252,7 @@ async fn handle_key_batch(
                     continue;
                 }
                 handled += 1;
-                if handle_key(front, runtime, key).await {
+                if handle_key(front, backend, key).await {
                     return Ok(KeyBatch {
                         handled,
                         quit: true,
@@ -3267,17 +2549,16 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
     match args {
         SessionArgs::Pick => {
             let mut choices = live_session_choices(sessions);
-            if sessions.store.is_some() {
+            if sessions.backend.has_store() {
                 let request = sessions.active_mut().front.next_request();
                 let reply = sessions
                     .active()
-                    .runtime
+                    .backend
                     .handle(nxa_core::Command::ListSessions(
                         ListSessionsCommand::new(request, nxa_core::commands::MAX_LIST_LIMIT)
                             .expect("finite session list bound is valid"),
                     ))
-                    .await
-                    .0;
+                    .await;
                 if reply.reply() == CommandReply::Accepted && reply.has_sessions() {
                     for entry in reply.sessions() {
                         if choices
@@ -3306,8 +2587,8 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                 .state
                 .open_session_picker(choices);
         }
-        SessionArgs::Import if sessions.store.is_some() => {
-            let store = sessions.store.as_ref().expect("guarded above").clone();
+        SessionArgs::Import if sessions.backend.has_store() => {
+            let backend = sessions.backend.clone();
             sessions
                 .active_mut()
                 .front
@@ -3316,7 +2597,7 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
             let (sender, receiver) = tokio::sync::oneshot::channel();
             sessions.maintenance = Some((sessions.active().front.session.clone(), receiver));
             tokio::task::spawn_blocking(move || {
-                let message = match store.import_legacy_sessions() {
+                let message = match backend.import_legacy_sessions() {
                     Ok(count) => format!(
                         "imported {count} legacy sessions; use :session list, then :session restore <id>"
                     ),
@@ -3327,7 +2608,7 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                 let _ = sender.send(message);
             });
         }
-        SessionArgs::Delete(id) if sessions.store.is_some() => {
+        SessionArgs::Delete(id) if sessions.backend.has_store() => {
             let active = sessions
                 .slots
                 .iter()
@@ -3349,7 +2630,7 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                     return;
                 }
             };
-            let store = sessions.store.as_ref().expect("guarded above").clone();
+            let backend = sessions.backend.clone();
             let (sender, receiver) = tokio::sync::oneshot::channel();
             sessions.maintenance = Some((sessions.active().front.session.clone(), receiver));
             sessions.active_mut().front.state.notice(
@@ -3357,7 +2638,7 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
             );
             let id = id.clone();
             tokio::task::spawn_blocking(move || {
-                let message = match store.delete_session(&session) {
+                let message = match backend.delete_session(&session) {
                     Ok(()) => format!("deleted saved session {id}"),
                     Err(error) => format!(
                         "could not delete saved session {id}: {error}; restart the TUI to reconcile storage before retrying"
@@ -3366,20 +2647,19 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                 let _ = sender.send(message);
             });
         }
-        SessionArgs::List if sessions.store.is_some() => {
+        SessionArgs::List if sessions.backend.has_store() => {
             for line in sessions.describe() {
                 sessions.active_mut().front.state.notice(&line);
             }
             let request = sessions.active_mut().front.next_request();
             let reply = sessions
                 .active()
-                .runtime
+                .backend
                 .handle(nxa_core::Command::ListSessions(
                     ListSessionsCommand::new(request, nxa_core::commands::MAX_LIST_LIMIT)
                         .expect("finite session list bound is valid"),
                 ))
-                .await
-                .0;
+                .await;
             if reply.reply() == CommandReply::Accepted && reply.has_sessions() {
                 if reply.sessions().is_empty() {
                     sessions
@@ -3430,7 +2710,7 @@ async fn restore_persisted_session(sessions: &mut SessionRegistry, id: &str) {
         }
         return;
     }
-    if sessions.store.is_none() {
+    if !sessions.backend.has_store() {
         sessions
             .active_mut()
             .front
@@ -3457,10 +2737,9 @@ async fn restore_persisted_session(sessions: &mut SessionRegistry, id: &str) {
             return;
         }
     };
-    let config = sessions.template.clone();
-    let store = sessions.store.clone();
-    let (runtime, streams, live) = match build_live_runtime_with_store(&config, store) {
-        Ok(runtime) => runtime,
+    let config = sessions.backend.template().clone();
+    let (backend_session, streams) = match sessions.backend.create_session(&config) {
+        Ok(session) => session,
         Err(_) => {
             sessions
                 .active_mut()
@@ -3482,13 +2761,12 @@ async fn restore_persisted_session(sessions: &mut SessionRegistry, id: &str) {
             .notice("session restore request could not be created");
         return;
     };
-    let reply = runtime
+    let reply = backend_session
         .handle(nxa_core::Command::RestoreSession(RestoreSessionCommand {
             request,
             session: session.clone(),
         }))
-        .await
-        .0;
+        .await;
     if reply.reply() != CommandReply::Accepted {
         sessions
             .active_mut()
@@ -3504,7 +2782,11 @@ async fn restore_persisted_session(sessions: &mut SessionRegistry, id: &str) {
     front
         .state
         .record_restored_history(reply.restored_history());
-    front.attach_live(live, config.tools_root.as_deref(), config.execution);
+    front.attach_live(
+        backend_session.selection(),
+        config.tools_root.as_deref(),
+        config.execution,
+    );
     if reply.restored_omitted_items() > 0 {
         front.state.notice(&format!(
             "restored recent history; {} older context items omitted",
@@ -3516,7 +2798,7 @@ async fn restore_persisted_session(sessions: &mut SessionRegistry, id: &str) {
     );
     sessions.slots.push(SessionSlot {
         label,
-        runtime,
+        backend: backend_session,
         streams,
         front,
     });
@@ -3732,13 +3014,13 @@ fn handle_vim_viewport_key(front: &mut Frontend, key: KeyEvent) -> Option<bool> 
 }
 
 /// Handles one key event. Returns true when the TUI should exit.
-async fn handle_key(front: &mut Frontend, runtime: &Runtime, key: KeyEvent) -> bool {
-    handle_key_with_runtime(front, Some(runtime), key).await
+async fn handle_key(front: &mut Frontend, backend: &BackendSession, key: KeyEvent) -> bool {
+    handle_key_with_runtime(front, Some(backend), key).await
 }
 
 async fn handle_key_with_runtime(
     front: &mut Frontend,
-    runtime: Option<&Runtime>,
+    backend: Option<&BackendSession>,
     key: KeyEvent,
 ) -> bool {
     if key.kind == KeyEventKind::Press
@@ -3875,8 +3157,8 @@ async fn handle_key_with_runtime(
     match action {
         Action::Submit => {
             // The normal UI is available during container preparation, but
-            // no task may be dispatched until its real runtime is ready.
-            let Some(runtime) = runtime else {
+            // no task may be dispatched until its real backend is ready.
+            let Some(backend) = backend else {
                 return false;
             };
             if front.storage_busy {
@@ -3915,7 +3197,7 @@ async fn handle_key_with_runtime(
                         let catalog =
                             nxa_tools::skills::SkillCatalog::for_user_config(path.as_deref());
                         match catalog.load(id) {
-                            Ok(body) => Some((id.to_string(), body)),
+                            Ok(body) => Some((id.clone(), body)),
                             Err(_) => {
                                 front.state.notice("Selected Skill could not be read. Draft preserved; use :skills clear to remove it.");
                                 return false;
@@ -3924,13 +3206,13 @@ async fn handle_key_with_runtime(
                     } else {
                         None
                     };
-                    front.clear_finalized_pending_selection(runtime).await;
+                    front.clear_finalized_pending_selection(backend).await;
                     let owns_pending_selection = front.prepare_run_selection();
                     let response = match (command, skill) {
                         (nxa_core::Command::Submit(command), Some((id, body))) => {
-                            runtime.submit_with_skill(command, &id, &body).await
+                            backend.submit_with_skill(command, &id, &body).await
                         }
-                        (command, _) => runtime.handle(command).await.0,
+                        (command, _) => backend.handle(command).await,
                     };
                     if settle_submit(front, &draft, &response, owns_pending_selection) {
                         front.draft_skill = None;
@@ -4060,7 +3342,7 @@ async fn handle_key_with_runtime(
         }
         Action::ToggleReasoning => front.toggle_reasoning(),
         Action::ApproveOnce | Action::Deny => {
-            let Some(runtime) = runtime else {
+            let Some(backend) = backend else {
                 return false;
             };
             let Some((run, notice)) = front.live_approval.clone() else {
@@ -4089,7 +3371,7 @@ async fn handle_key_with_runtime(
             } else {
                 deny_notice_command(request, &run, &notice)
             };
-            let reply = runtime.handle(command).await.0;
+            let reply = backend.handle(command).await;
             front
                 .state
                 .notice(&format!("decision reply: {:?}", reply.reply()));
@@ -4137,13 +3419,12 @@ async fn handle_key_with_runtime(
             }
             match front.state.active_run().cloned() {
                 Some(run) => {
-                    let Some(runtime) = runtime else {
+                    let Some(backend) = backend else {
                         return false;
                     };
-                    let reply = runtime
+                    let reply = backend
                         .handle(cancel_command(front.next_request(), &run))
-                        .await
-                        .0;
+                        .await;
                     front
                         .state
                         .notice(&format!("cancel reply: {:?}", reply.reply()));
@@ -4174,12 +3455,15 @@ async fn interactive(mut session_config: SessionConfig) -> io::Result<Interactiv
     if !session_config.demo {
         session_config.diagnostics = Some(diagnostics::DiagnosticLog::open_default()?);
     }
-    let backend = CrosstermBackend::new(io::stdout());
-    let mut terminal = Terminal::new(backend).map_err(io::Error::other)?;
-    let session_store = if session_config.demo {
-        None
+    let terminal_backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(terminal_backend).map_err(io::Error::other)?;
+    let process_backend = if session_config.demo {
+        InProcessBackend::new(session_config.clone(), None)
     } else {
-        Some(application_session_store()?)
+        InProcessBackend::new(
+            session_config.clone(),
+            Some(backend::application_session_store()?),
+        )
     };
     let session = if session_config.demo {
         SessionId::new(DEMO_SESSION).map_err(|_| io::Error::other("demo session id rejected"))?
@@ -4190,10 +3474,10 @@ async fn interactive(mut session_config: SessionConfig) -> io::Result<Interactiv
     front.execution = session_config.execution;
     front.state.set_session_label("s1");
     #[cfg(feature = "container")]
-    let (runtime, streams, live) = if session_config.execution == ExecutionMode::Container {
-        let Some((runtime, resolved_config)) = prepare_live_runtime_with_progress(
+    let (backend_session, streams) = if session_config.execution == ExecutionMode::Container {
+        let Some((built, resolved_config)) = prepare_live_runtime_with_progress(
             session_config.clone(),
-            session_store.clone(),
+            process_backend.clone(),
             &mut terminal,
             &mut front,
         )
@@ -4210,13 +3494,13 @@ async fn interactive(mut session_config: SessionConfig) -> io::Result<Interactiv
         front
             .state
             .set_toast("Container ready".to_owned(), TOAST_TTL);
-        runtime
+        built
     } else {
-        build_live_runtime_with_store(&session_config, session_store.clone())?
+        process_backend.create_session(&session_config)?
     };
     #[cfg(not(feature = "container"))]
-    let (runtime, streams, live) =
-        build_live_runtime_with_store(&session_config, session_store.clone())?;
+    let (backend_session, streams) = process_backend.create_session(&session_config)?;
+    let process_backend = process_backend.with_template(session_config.clone());
     if !session_config.demo
         && nxa_session::default_data_dir()
             .is_some_and(|directory| directory.join("session-store.json").exists())
@@ -4226,19 +3510,18 @@ async fn interactive(mut session_config: SessionConfig) -> io::Result<Interactiv
         );
     }
     front.attach_live(
-        live,
+        backend_session.selection(),
         session_config.tools_root.as_deref(),
         session_config.execution,
     );
-    let mut sessions = SessionRegistry::new_with_store(
+    let mut sessions = SessionRegistry::with_backend(
         SessionSlot {
             label: "s1".to_owned(),
-            runtime,
+            backend: backend_session,
             streams,
             front,
         },
-        session_config,
-        session_store,
+        process_backend,
     );
     let mut gate = RefreshGate::new(Duration::from_millis(
         sessions
@@ -4266,7 +3549,7 @@ async fn interactive(mut session_config: SessionConfig) -> io::Result<Interactiv
         )
         .map_err(io::Error::other)?;
         let owns_pending_selection = slot.front.prepare_run_selection();
-        let reply = slot.runtime.handle(submit).await.0;
+        let reply = slot.backend.handle(submit).await;
         if settle_submit(&mut slot.front, DEMO_INPUT, &reply, owns_pending_selection) {
             slot.front.state.notice("canned M0 submission accepted");
         }
@@ -4283,7 +3566,7 @@ async fn interactive(mut session_config: SessionConfig) -> io::Result<Interactiv
     let cancel_unknown = cancel_slots_before_reconcile(&mut sessions.slots).await;
     for slot in &mut sessions.slots {
         unresolved_blocking |=
-            reconcile_events_after_stop(&slot.runtime, &mut slot.streams, &mut slot.front).await;
+            reconcile_events_after_stop(&slot.backend, &mut slot.streams, &mut slot.front).await;
     }
     let mut close_warnings: Vec<_> = sessions
         .slots
@@ -4313,10 +3596,10 @@ async fn cancel_slots_before_reconcile(slots: &mut [SessionSlot]) -> Vec<bool> {
     for (index, slot) in slots.iter_mut().enumerate() {
         if let Some(command) = stop_cancel_command(&mut slot.front) {
             attempted[index] = true;
-            let runtime = slot.runtime.clone();
+            let backend = slot.backend.clone();
             cancellations.spawn(async move {
-                let reply = tokio::time::timeout_at(deadline, runtime.handle(command)).await;
-                (index, reply.map(|(reply, _)| reply.reply()))
+                let reply = tokio::time::timeout_at(deadline, backend.handle(command)).await;
+                (index, reply.map(|reply| reply.reply()))
             });
         }
     }
@@ -4366,15 +3649,15 @@ fn resolve_container_images(session_config: &mut SessionConfig) -> io::Result<()
 #[cfg(feature = "container")]
 async fn prepare_live_runtime_with_progress(
     mut session_config: SessionConfig,
-    session_store: Option<SessionStoreHandle>,
+    backend: InProcessBackend,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     front: &mut Frontend,
-) -> io::Result<Option<((Runtime, EventStreams, LiveHandle), SessionConfig)>> {
+) -> io::Result<Option<((BackendSession, EventStreams), SessionConfig)>> {
     prepare_container_with_progress(
         move || {
             resolve_container_images(&mut session_config)?;
-            let runtime = build_live_runtime_with_store(&session_config, session_store)?;
-            Ok((runtime, session_config))
+            let session = backend.create_session(&session_config)?;
+            Ok((session, session_config))
         },
         front,
         startup_read_input,
@@ -4568,7 +3851,8 @@ async fn interactive_loop(
     loop {
         let mut dirty = false;
         if sessions
-            .template
+            .backend
+            .template()
             .diagnostics
             .as_ref()
             .is_some_and(|log| log.take_failure())
@@ -4609,7 +3893,7 @@ async fn interactive_loop(
                 let flushed = slot.front.merger.flush();
                 slot.front.apply_events(flushed);
                 slot.front.report_merger();
-                slot.front.check_finalized(&slot.runtime).await;
+                slot.front.check_finalized(&slot.backend).await;
                 let (result, warning) = closed_stream_outcome(&slot.front);
                 slot.front.close_warning = warning;
                 result?;
@@ -4638,7 +3922,7 @@ async fn interactive_loop(
                     slot.front.storage_busy = storage_busy;
                     handle_key_batch(
                         &mut slot.front,
-                        &slot.runtime,
+                        &slot.backend,
                         read_input,
                         MAX_KEYS_PER_TICK,
                     )
@@ -4684,7 +3968,7 @@ async fn interactive_loop(
             }
         }
         let slot = sessions.active_mut();
-        dirty |= slot.front.check_finalized(&slot.runtime).await;
+        dirty |= slot.front.check_finalized(&slot.backend).await;
         if dirty {
             gate.request();
         }
@@ -4953,14 +4237,14 @@ fn drain_available(
 /// and no rollback or cleanup is claimed.
 #[cfg(any(test, feature = "demo"))]
 async fn reconcile_after_stop(
-    runtime: &Runtime,
+    backend: &BackendSession,
     streams: &mut EventStreams,
     front: &mut Frontend,
     reason: &str,
 ) -> bool {
     let cancel_unknown = if let Some(command) = stop_cancel_command(front) {
-        match tokio::time::timeout(RECONCILE_TIMEOUT, runtime.handle(command)).await {
-            Ok((reply, _)) => {
+        match tokio::time::timeout(RECONCILE_TIMEOUT, backend.handle(command)).await {
+            Ok(reply) => {
                 front
                     .state
                     .notice(&format!("{reason}: cancel reply {:?}", reply.reply()));
@@ -4976,7 +4260,7 @@ async fn reconcile_after_stop(
     } else {
         false
     };
-    cancel_unknown | reconcile_events_after_stop(runtime, streams, front).await
+    cancel_unknown | reconcile_events_after_stop(backend, streams, front).await
 }
 
 fn stop_cancel_command(front: &mut Frontend) -> Option<nxa_core::Command> {
@@ -4992,12 +4276,12 @@ fn stop_cancel_command(front: &mut Frontend) -> Option<nxa_core::Command> {
 }
 
 async fn reconcile_events_after_stop(
-    runtime: &Runtime,
+    backend: &BackendSession,
     streams: &mut EventStreams,
     front: &mut Frontend,
 ) -> bool {
     if front.merger.is_finalized() {
-        front.check_finalized(runtime).await;
+        front.check_finalized(backend).await;
         return false;
     }
     if front.merger.active_run().is_none() && front.state.active_run().is_none() {
@@ -5034,7 +4318,7 @@ async fn reconcile_events_after_stop(
         front.report_merger();
         let _ = front.apply_events(flushed);
     }
-    front.check_finalized(runtime).await;
+    front.check_finalized(backend).await;
     !front.merger.is_finalized()
 }
 
@@ -5075,7 +4359,7 @@ fn exit_warning(front: &Frontend) -> Option<&'static str> {
 /// [`build_live_runtime`].
 #[cfg(any(test, feature = "demo"))]
 async fn headless(
-    runtime: Runtime,
+    backend: BackendSession,
     mut streams: EventStreams,
     session_config: SessionConfig,
 ) -> io::Result<()> {
@@ -5094,7 +4378,7 @@ async fn headless(
     )
     .map_err(io::Error::other)?;
     let owns_pending_selection = front.prepare_run_selection();
-    let reply = runtime.handle(submit).await.0;
+    let reply = backend.handle(submit).await;
     settle_submit(&mut front, DEMO_INPUT, &reply, owns_pending_selection);
 
     let timed_out = tokio::time::timeout(HEADLESS_TIMEOUT, async {
@@ -5104,16 +4388,16 @@ async fn headless(
                 LoopStep::Closed => {
                     let drained =
                         drain_available(&mut streams.data, &mut streams.control, &mut front.merger);
-                    apply_headless(&runtime, &mut front, drained).await;
+                    apply_headless(&backend, &mut front, drained).await;
                     let flushed = front.merger.flush();
-                    apply_headless(&runtime, &mut front, flushed).await;
+                    apply_headless(&backend, &mut front, flushed).await;
                     front.report_merger();
                     break;
                 }
                 LoopStep::Event(event) => {
                     event_since_tick = true;
                     let pushed = front.merger.push(*event);
-                    if apply_headless(&runtime, &mut front, pushed).await {
+                    if apply_headless(&backend, &mut front, pushed).await {
                         break;
                     }
                     if front.merger.has_terminal() {
@@ -5122,12 +4406,12 @@ async fn headless(
                             &mut streams.control,
                             &mut front.merger,
                         );
-                        if apply_headless(&runtime, &mut front, drained).await {
+                        if apply_headless(&backend, &mut front, drained).await {
                             break;
                         }
                         let flushed = front.merger.flush();
                         front.report_merger();
-                        if apply_headless(&runtime, &mut front, flushed).await {
+                        if apply_headless(&backend, &mut front, flushed).await {
                             break;
                         }
                     } else {
@@ -5138,7 +4422,7 @@ async fn headless(
                     if !event_since_tick && front.merger.has_pending() {
                         let flushed = front.merger.flush();
                         front.report_merger();
-                        if apply_headless(&runtime, &mut front, flushed).await {
+                        if apply_headless(&backend, &mut front, flushed).await {
                             break;
                         }
                     }
@@ -5153,7 +4437,7 @@ async fn headless(
     if timed_out.is_err() {
         front.state.notice("headless drain timed out");
         unresolved =
-            reconcile_after_stop(&runtime, &mut streams, &mut front, "headless timeout").await;
+            reconcile_after_stop(&backend, &mut streams, &mut front, "headless timeout").await;
     }
     ensure_headless_completeness(&mut front);
     if unresolved {
@@ -5187,17 +4471,20 @@ fn ensure_headless_completeness(front: &mut Frontend) {
 /// runtime command path (no user can confirm them); returns true when the
 /// terminal outcome was applied.
 #[cfg(any(test, feature = "demo"))]
-async fn apply_headless(runtime: &Runtime, front: &mut Frontend, events: Vec<RunEvent>) -> bool {
+async fn apply_headless(
+    backend: &BackendSession,
+    front: &mut Frontend,
+    events: Vec<RunEvent>,
+) -> bool {
     for event in events {
         if let EventPayload::ApprovalRequired(notice) = event.payload() {
-            let reply = runtime
+            let reply = backend
                 .handle(deny_notice_command(
                     front.next_request(),
                     event.run(),
                     notice,
                 ))
-                .await
-                .0;
+                .await;
             front
                 .state
                 .notice(&format!("approval denied (no user): {:?}", reply.reply()));
@@ -5212,7 +4499,7 @@ async fn apply_headless(runtime: &Runtime, front: &mut Frontend, events: Vec<Run
         if terminal {
             front.record_model_use(event.run());
             front.report_merger();
-            front.check_finalized(runtime).await;
+            front.check_finalized(backend).await;
             return true;
         }
     }
@@ -5292,7 +4579,7 @@ mod tests {
             }
             slots.push(SessionSlot {
                 label: format!("s{index}"),
-                runtime,
+                backend: runtime,
                 streams,
                 front,
             });
@@ -5434,6 +4721,7 @@ mod tests {
         };
         let (runtime, mut streams) =
             Runtime::try_new(config, Arc::new(FakeProvider::new(vec![script])), vec![]).unwrap();
+        let runtime = BackendSession::from_runtime(runtime);
         let mut front = Frontend::new(session());
         let command = submit_command(
             front.next_request(),
@@ -5443,7 +4731,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let reply = runtime.handle(command).await.0;
+        let reply = runtime.handle(command).await;
         assert!(front.adopt_accepted(&reply));
         let terminal = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -5503,6 +4791,7 @@ mod tests {
         )))];
         let (runtime, mut streams) =
             Runtime::try_new(config, Arc::new(FakeProvider::new(vec![script])), tools).unwrap();
+        let runtime = BackendSession::from_runtime(runtime);
         let mut front = Frontend::new(session());
         let command = submit_command(
             front.next_request(),
@@ -5512,7 +4801,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let reply = runtime.handle(command).await.0;
+        let reply = runtime.handle(command).await;
         assert!(front.adopt_accepted(&reply));
         let run = reply.run().unwrap().clone();
         // The frontend is paused (e.g. a background slot) until the run ends.
@@ -5596,6 +4885,7 @@ mod tests {
             has_approval_handler: true,
         };
         let (runtime, mut streams) = Runtime::try_new(config, Arc::new(provider), vec![]).unwrap();
+        let runtime = BackendSession::from_runtime(runtime);
         let mut front = Frontend::new(session());
         let command = submit_command(
             front.next_request(),
@@ -5605,7 +4895,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let reply = runtime.handle(command).await.0;
+        let reply = runtime.handle(command).await;
         assert!(front.adopt_accepted(&reply));
         let event = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -6001,7 +5291,7 @@ mod tests {
             false,
         )
         .expect("valid submit builds");
-        let reply = runtime.handle(submit).await.0;
+        let reply = runtime.handle(submit).await;
         assert!(settle_submit(&mut front, DEMO_INPUT, &reply, false));
 
         let mut interval = interval();
@@ -6041,7 +5331,7 @@ mod tests {
             false,
         )
         .expect("valid submit builds");
-        let reply = runtime.handle(submit).await.0;
+        let reply = runtime.handle(submit).await;
         assert!(settle_submit(&mut front, DEMO_INPUT, &reply, false));
         let unresolved = reconcile_after_stop(&runtime, &mut streams, &mut front, "quit").await;
         assert!(
@@ -6452,7 +5742,7 @@ mod cov_main_private {
             false,
         )
         .expect("valid submit builds");
-        let reply = runtime.handle(command).await.0;
+        let reply = runtime.handle(command).await;
         assert_eq!(reply.reply(), CommandReply::Accepted);
         assert!(settle_submit(&mut front, "hi", &reply, false));
         assert_eq!(front.merger.active_run(), reply.run());
@@ -6738,7 +6028,7 @@ mod cov_main_private {
             false,
         )
         .expect("valid submit builds");
-        let reply = runtime.handle(submit).await.0;
+        let reply = runtime.handle(submit).await;
         assert!(settle_submit(&mut front, DEMO_INPUT, &reply, false));
         assert!(front.merger.active_run().is_some());
 
@@ -7148,7 +6438,7 @@ mod cov_main_topup {
         assert_eq!(front.state.composer(), "qu");
         assert_eq!(front.request_counter, 0);
         assert!(front.state.active_run().is_none());
-        assert!(front.live.is_none());
+        assert!(front.selection.is_none());
         assert!(front.state.transcript().is_empty());
 
         assert!(
@@ -7433,32 +6723,35 @@ mod cov_main_topup {
         front.state.set_session_label(label);
         SessionSlot {
             label: label.to_owned(),
-            runtime,
+            backend: runtime,
             streams,
             front,
         }
     }
 
-    /// Wraps one front+runtime+streams triple into a single-slot registry so
+    /// Wraps one front+backend+streams triple into a single-slot registry so
     /// loop-level tests exercise the production entry point.
     fn registry_with(
         label: &str,
         front: Frontend,
-        runtime: Runtime,
+        runtime: BackendSession,
         streams: EventStreams,
     ) -> SessionRegistry {
-        SessionRegistry {
-            slots: vec![SessionSlot {
+        SessionRegistry::with_backend(
+            SessionSlot {
                 label: label.to_owned(),
-                runtime,
+                backend: runtime,
                 streams,
                 front,
-            }],
-            active: 0,
-            template: defaults_config(),
-            store: None,
-            maintenance: None,
-        }
+            },
+            InProcessBackend::new(defaults_config(), None),
+        )
+    }
+
+    /// Installs a session store on the registry's in-process backend.
+    fn install_store(sessions: &mut SessionRegistry, store: SessionStoreHandle) {
+        let template = sessions.backend.template().clone();
+        sessions.backend = InProcessBackend::new(template, Some(store));
     }
 
     /// A one-slot registry over the empty startup document.
@@ -7466,6 +6759,38 @@ mod cov_main_topup {
         let template = defaults_config();
         let first = slot("s1", "sess-test-1", &template);
         SessionRegistry::new(first, template)
+    }
+
+    #[tokio::test]
+    async fn backend_session_surface_drives_submit_cancel_and_snapshot() {
+        let (backend, _streams) = build_runtime().expect("demo wiring is valid");
+        let mut front = Frontend::new(session());
+        let submit = submit_command(
+            front.next_request(),
+            front.session.clone(),
+            "backend-only task",
+            DEMO_PROFILE,
+            false,
+        )
+        .expect("valid submission");
+        let reply = backend.handle(submit).await;
+        assert!(front.adopt_accepted(&reply));
+        let run = reply.run().cloned().expect("accepted run");
+
+        let cancel = backend
+            .handle(cancel_command(front.next_request(), &run))
+            .await;
+        assert_eq!(cancel.reply(), CommandReply::Accepted);
+
+        let (snapshot_reply, snapshot) = backend
+            .get_snapshot(GetSnapshotCommand {
+                request: front.next_request(),
+                run: run.clone(),
+            })
+            .await;
+        assert_eq!(snapshot_reply.reply(), CommandReply::Accepted);
+        assert!(snapshot.is_some());
+        assert_eq!(snapshot.expect("snapshot exists").run(), &run);
     }
 
     #[tokio::test]
@@ -7480,7 +6805,7 @@ mod cov_main_topup {
             crossterm::event::KeyModifiers::CONTROL,
         );
         let slot = sessions.active_mut();
-        assert!(!handle_key_with_runtime(&mut slot.front, Some(&slot.runtime), key).await);
+        assert!(!handle_key_with_runtime(&mut slot.front, Some(&slot.backend), key).await);
         assert_eq!(
             slot.front.pending_session_cmds.pop(),
             Some(SessionArgs::Pick)
@@ -7547,10 +6872,11 @@ mod cov_main_topup {
         let store = SessionStoreHandle::new(Box::new(store));
         let mut sessions = registry();
         let (runtime, streams, _) =
-            build_live_runtime_with_store(&sessions.template, Some(store.clone())).unwrap();
-        sessions.slots[0].runtime = runtime;
+            build_live_runtime_with_store(sessions.backend.template(), Some(store.clone()))
+                .unwrap();
+        sessions.slots[0].backend = BackendSession::from_runtime(runtime);
         sessions.slots[0].streams = streams;
-        sessions.store = Some(store);
+        install_store(&mut sessions, store);
         execute_session_command(&mut sessions, &SessionArgs::Pick).await;
         let front = &mut sessions.active_mut().front;
         assert_eq!(front.state.session_choices().len(), 2);
@@ -7661,10 +6987,13 @@ mod cov_main_topup {
             let mut sessions = registry();
             let (started, receiver) = tokio::sync::oneshot::channel();
             let (release, blocked) = std::sync::mpsc::channel();
-            sessions.store = Some(SessionStoreHandle::new(Box::new(BlockedMaintenanceStore {
-                started: Some(started),
-                release: blocked,
-            })));
+            install_store(
+                &mut sessions,
+                SessionStoreHandle::new(Box::new(BlockedMaintenanceStore {
+                    started: Some(started),
+                    release: blocked,
+                })),
+            );
             tokio::time::timeout(
                 Duration::from_secs(1),
                 execute_session_command(&mut sessions, &command),
@@ -7699,7 +7028,7 @@ mod cov_main_topup {
             current.front.storage_busy = true;
             current.front.focus = Focus::Composer;
             current.front.state.composer_type('x');
-            assert!(!handle_key(&mut current.front, &current.runtime, press(KeyCode::Enter)).await);
+            assert!(!handle_key(&mut current.front, &current.backend, press(KeyCode::Enter)).await);
             assert_eq!(current.front.state.composer(), "x");
             assert!(transcript(&current.front).contains("draft preserved"));
             current.front.focus = Focus::Viewport;
@@ -7713,7 +7042,7 @@ mod cov_main_topup {
                 Duration::from_secs(1),
                 handle_key_batch(
                     &mut current.front,
-                    &current.runtime,
+                    &current.backend,
                     || Ok(keys.next().map(Input::Key)),
                     MAX_KEYS_PER_TICK,
                 ),
@@ -7727,7 +7056,7 @@ mod cov_main_topup {
                 "quit does not imply rollback"
             );
 
-            let second = slot("s2", "sess-test-2", &sessions.template);
+            let second = slot("s2", "sess-test-2", sessions.backend.template());
             sessions.slots.push(second);
             sessions.active = 1;
             release.send(()).unwrap();
@@ -7773,7 +7102,7 @@ mod cov_main_topup {
                 .is_empty()
         );
         let mut sessions = registry();
-        sessions.store = Some(SessionStoreHandle::new(Box::new(store)));
+        install_store(&mut sessions, SessionStoreHandle::new(Box::new(store)));
 
         execute_session_command(&mut sessions, &SessionArgs::Import).await;
         finish_maintenance(&mut sessions).await;
@@ -7811,7 +7140,7 @@ mod cov_main_topup {
         let mut sessions = registry();
         sessions
             .slots
-            .push(slot("s2", "sess-test-2", &sessions.template));
+            .push(slot("s2", "sess-test-2", sessions.backend.template()));
         let checkpoints = [
             saved_checkpoint("sess-test-1"),
             saved_checkpoint("sess-test-2"),
@@ -7822,7 +7151,7 @@ mod cov_main_topup {
                 .initialize_session(checkpoint)
                 .expect("save live history");
         }
-        sessions.store = Some(SessionStoreHandle::new(Box::new(store)));
+        install_store(&mut sessions, SessionStoreHandle::new(Box::new(store)));
 
         for checkpoint in &checkpoints {
             execute_session_command(
@@ -7868,7 +7197,7 @@ mod cov_main_topup {
         store.initialize_session(&live).expect("save live history");
         store.initialize_session(&old).expect("save old history");
         let mut sessions = registry();
-        sessions.store = Some(SessionStoreHandle::new(Box::new(store)));
+        install_store(&mut sessions, SessionStoreHandle::new(Box::new(store)));
 
         execute_session_command(&mut sessions, &SessionArgs::Delete("sess-old".to_owned())).await;
         finish_maintenance(&mut sessions).await;
@@ -8315,7 +7644,11 @@ mod cov_main_topup {
             pending_run: None,
             pending_run_id: None,
         }));
-        front.attach_live(binding.clone(), None, ExecutionMode::Local);
+        front.attach_live(
+            RunSelection::from_handle(binding.clone()),
+            None,
+            ExecutionMode::Local,
+        );
 
         front.prepare_run_selection();
         front.select_model("m1");
@@ -8348,7 +7681,11 @@ mod cov_main_topup {
             pending_run: None,
             pending_run_id: None,
         }));
-        front.attach_live(binding.clone(), None, ExecutionMode::Local);
+        front.attach_live(
+            RunSelection::from_handle(binding.clone()),
+            None,
+            ExecutionMode::Local,
+        );
 
         assert!(front.prepare_run_selection());
         let first = run_id("cancelled-before-provider");
@@ -8548,6 +7885,7 @@ mod cov_main_topup {
             has_approval_handler: true,
         };
         let (runtime, mut streams) = Runtime::try_new(config, provider, vec![]).unwrap();
+        let runtime = BackendSession::from_runtime(runtime);
         let mut front = Frontend::new(session());
         type_draft(&mut front, "first");
         tokio::time::timeout(
@@ -8576,8 +7914,7 @@ mod cov_main_topup {
         let command = cancel_command(front.next_request(), &run);
         let response = tokio::time::timeout(Duration::from_secs(1), runtime.handle(command))
             .await
-            .expect("cancel must not wait for discovery")
-            .0;
+            .expect("cancel must not wait for discovery");
         assert_eq!(response.reply(), CommandReply::Accepted);
         assert_eq!(front.state.composer(), "second");
         release.send(()).unwrap();
@@ -9970,7 +9307,7 @@ mod cov_main_topup {
                 false,
             )
             .expect("valid submit builds");
-            let reply = runtime.handle(submit).await.0;
+            let reply = runtime.handle(submit).await;
             assert_eq!(
                 reply.reply(),
                 CommandReply::Accepted,
@@ -9987,7 +9324,7 @@ mod cov_main_topup {
             }
             first_run = Some(run.clone());
             let command = approve_notice_command(front.next_request(), &run, &notice);
-            let decision = runtime.handle(command).await.0;
+            let decision = runtime.handle(command).await;
             assert_eq!(decision.reply(), CommandReply::Accepted);
             front.state.resolve_approval();
             front.live_approval = None;
@@ -10051,7 +9388,7 @@ mod cov_main_topup {
             .chain([KeyCode::Enter])
         {
             let slot = sessions.active_mut();
-            assert!(!handle_key(&mut slot.front, &slot.runtime, press(key)).await);
+            assert!(!handle_key(&mut slot.front, &slot.backend, press(key)).await);
         }
         let commands = sessions.active_mut().front.take_session_cmds();
         assert_eq!(commands, vec![SessionArgs::New]);
@@ -10977,6 +10314,7 @@ mod cov_live_wiring {
                 workload_image: None,
             };
             let (runtime, mut streams, _live) = build_live_runtime(&config).unwrap();
+            let runtime = BackendSession::from_runtime(runtime);
             let reply = runtime
                 .handle(
                     submit_command(
@@ -10988,8 +10326,7 @@ mod cov_live_wiring {
                     )
                     .unwrap(),
                 )
-                .await
-                .0;
+                .await;
             assert_eq!(reply.reply(), CommandReply::Accepted);
             let mut outcomes = Vec::new();
             let mut finished = false;
