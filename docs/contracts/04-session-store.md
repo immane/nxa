@@ -48,13 +48,19 @@ accepted user input, complete assistant context items, and tool results, and
 writes tool intents before dispatch. Source items are committed before the run
 advances to dispatch/another model turn; write failure terminates the run.
 On cancellation or deadline expiry, runtime observes an already-started storage
-worker for up to 250 ms per write. A confirmed commit does not poison the
-session: cancelled tool outcomes and source records can finish saving, and the
-next run may continue normally. This grace period grants no model/tool execution
-authority and never retries the write. If the worker remains unresolved, runtime
-retains it, marks persistence failed, and refuses new submissions until the
-host reopens/reconciles the store and explicitly restores history. Late completion
-after that bound does not automatically clear the protection.
+worker for up to 250 ms per write before treating an unresolved write as
+interrupted. Writes required to record an already-decided tool outcome and its
+source batch instead get up to 5 s after cancellation, never beyond the run
+deadline: cancellation stops
+new model/tool work, not the durability of an observed effect, and a normal but
+slow filesystem must not turn that finalization into `SaveFailed`. A confirmed
+commit does not poison the session: cancelled tool outcomes and source records
+can finish saving, and the next run may continue normally. This grace period
+grants no model/tool execution authority and never retries the write. If the
+worker remains unresolved past its bound, runtime retains it, marks persistence
+failed, and refuses new submissions until the host reopens/reconciles the store
+and explicitly restores history. Late completion after that bound does not
+automatically clear the protection.
 TUI storage uses the platform default user data directory outside the project.
 Its bounded metadata index is opened at startup; each session's history and
 operation journal live in an independent file and are decoded only when that
@@ -177,10 +183,11 @@ after checkpoint publication. Reads of older histories remain possible even when
 new writes cannot meet the reservations; no automatic truncation or tool replay
 is performed. A cold selected-session load still decodes/replays bounded history,
 and checkpoint publication still encodes and validates the complete snapshot.
-The runtime bounds store-worker waits by live cancellation and the run deadline.
-Interrupted workers remain owned until termination; further store-backed runs
-are refused until the host reopens and reconciles the store, even if the worker
-later succeeds. Input admission reserves the run slot without holding the runtime
+The runtime bounds store-worker waits by live cancellation and the run deadline;
+required outcome/source recording writes get a 5 s post-cancellation grace
+(bounded by the deadline) rather than the short cancellation grace. Interrupted workers remain owned until termination; further
+store-backed runs are refused until the host reopens and reconciles the store,
+even if the worker later succeeds. Input admission reserves the run slot without holding the runtime
 state lock during storage I/O. A cancelled input save returns a rejected submit;
 it may still have published data and must not be blindly retried.
 

@@ -69,7 +69,14 @@ use context_compaction::{PendingCompaction, prepare_context_request};
 const TOOL_CLEANUP_GRACE: Duration = Duration::from_secs(2);
 // Observe an already-started durable write after cancellation without granting
 // new model/tool work or waiting indefinitely on a blocked filesystem.
+// Recording writes that contain a decided tool outcome must not be abandoned on
+// this short bound; they get REQUIRED_STORE_GRACE after cancellation instead.
 const STORE_CLEANUP_GRACE: Duration = Duration::from_millis(250);
+/// After cancellation, how long a write that records an already-decided tool
+/// outcome or its source batch may still complete (never beyond the run
+/// deadline). Long enough for a slow but healthy filesystem; a stuck worker is
+/// still reported as interrupted instead of delaying the terminal indefinitely.
+const REQUIRED_STORE_GRACE: Duration = Duration::from_secs(5);
 // Recheck only revocable registrations while they have an outstanding approval.
 const APPROVAL_REVOCATION_CHECK: Duration = Duration::from_millis(100);
 /// How long an abandoned provider worker gets to observe the already-requested
@@ -550,6 +557,15 @@ enum ControlOutcome {
     Buffered,
     Closed,
     Exhausted,
+}
+
+/// How a caller waits for a blocking session-store write. Required recording
+/// writes must not be abandoned merely because the run was cancelled; they get
+/// a bounded post-cancellation grace, and the run deadline bounds both policies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoreWait {
+    CancelAware,
+    Required,
 }
 
 /// Process-unique runtime incarnation. Recreated runtimes (tests, restarts)
@@ -2791,7 +2807,10 @@ impl Runtime {
                     let result = self
                         .ingest_model_batch(run, &turn, events, &mut prefix)
                         .await;
-                    if let Err(error) = self.persist_pending_source(run).await {
+                    if let Err(error) = self
+                        .persist_pending_source(run, StoreWait::CancelAware)
+                        .await
+                    {
                         let mut state = self.shared.state.lock().await;
                         if let Some(active) =
                             state.active.as_mut().filter(|active| &active.run == run)
@@ -2956,7 +2975,7 @@ impl Runtime {
             return Ok(());
         }
         // Do not replay inputs whose durable append has an uncertain outcome.
-        self.persist_pending_source(run)
+        self.persist_pending_source(run, StoreWait::CancelAware)
             .await
             .map_err(Terminal::failed)?;
         let mut state = self.shared.state.lock().await;
@@ -4727,7 +4746,7 @@ impl Runtime {
             active.terminal.get_or_insert(outcome);
         }
         drop(state);
-        if let Err(error) = self.persist_pending_source(run).await {
+        if let Err(error) = self.persist_pending_source(run, StoreWait::Required).await {
             let mut state = self.shared.state.lock().await;
             if let Some(active) = state.active.as_mut().filter(|active| &active.run == run) {
                 active.persistence_error = Some(error.clone());
@@ -4818,7 +4837,7 @@ impl Runtime {
             })?;
             store.record_session_outcome(&session, &outcome)
         });
-        self.await_store(&run, worker).await
+        self.await_store_required(&run, worker).await
     }
 
     async fn persist_session_input(
@@ -4876,7 +4895,7 @@ impl Runtime {
     /// Commits every newly accepted context item before the runtime advances
     /// to another phase. Source history is append-only even when the active
     /// model context is later compacted.
-    async fn persist_pending_source(&self, run: &RunId) -> Result<(), AgentError> {
+    async fn persist_pending_source(&self, run: &RunId, wait: StoreWait) -> Result<(), AgentError> {
         let Some(store) = self.shared.session_store.clone() else {
             return Ok(());
         };
@@ -4921,7 +4940,10 @@ impl Runtime {
             })?;
             store.append_source_items(&store_session, &store_run, &store_items)
         });
-        self.await_store(run, worker).await?;
+        match wait {
+            StoreWait::CancelAware => self.await_store(run, worker).await?,
+            StoreWait::Required => self.await_store_required(run, worker).await?,
+        };
 
         let mut state = self.shared.state.lock().await;
         let Some(active) = state.active.as_mut().filter(|active| &active.run == run) else {
@@ -4946,7 +4968,32 @@ impl Runtime {
     async fn await_store<T: Send + 'static>(
         &self,
         run: &RunId,
+        worker: JoinHandle<Result<T, AgentError>>,
+    ) -> Result<T, AgentError> {
+        self.await_store_with(run, worker, StoreWait::CancelAware)
+            .await
+    }
+
+    /// Awaits a write that must record an already-decided tool outcome or its
+    /// source batch. Cancellation stops new model/tool work, not the durability
+    /// of an observed effect; abandoning this write on the short cleanup grace
+    /// reports a false SaveFailed on a normal but slow filesystem. After
+    /// cancellation the wait is bounded by REQUIRED_STORE_GRACE and the run
+    /// deadline, so a genuinely stuck worker is still reported.
+    async fn await_store_required<T: Send + 'static>(
+        &self,
+        run: &RunId,
+        worker: JoinHandle<Result<T, AgentError>>,
+    ) -> Result<T, AgentError> {
+        self.await_store_with(run, worker, StoreWait::Required)
+            .await
+    }
+
+    async fn await_store_with<T: Send + 'static>(
+        &self,
+        run: &RunId,
         mut worker: JoinHandle<Result<T, AgentError>>,
+        wait: StoreWait,
     ) -> Result<T, AgentError> {
         let control = {
             let state = self.shared.state.lock().await;
@@ -4958,20 +5005,34 @@ impl Runtime {
         };
         let mut interrupted = RunOutcome::Cancelled;
         let completed = if let Some((token, wake, deadline)) = control {
+            // A required write keeps waiting after cancellation, but only for a
+            // bounded grace measured from when cancellation was first observed.
+            let mut cancelled_bound: Option<StdInstant> = None;
             loop {
                 if token.is_cancelled() {
-                    break None;
+                    match wait {
+                        StoreWait::CancelAware => break None,
+                        StoreWait::Required => {
+                            let bound = *cancelled_bound.get_or_insert_with(|| {
+                                (StdInstant::now() + REQUIRED_STORE_GRACE).min(deadline)
+                            });
+                            if StdInstant::now() >= bound {
+                                break None;
+                            }
+                        }
+                    }
                 }
                 if StdInstant::now() >= deadline {
                     interrupted = RunOutcome::LimitReached;
                     break None;
                 }
+                let wake_at = cancelled_bound.map_or(deadline, |bound| bound.min(deadline));
                 tokio::select! {
                     result = &mut worker => {
                         break Some(result);
                     }
                     () = wake.notified() => {}
-                    () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {}
+                    () = tokio::time::sleep_until(tokio::time::Instant::from_std(wake_at)) => {}
                 }
             }
         } else {
