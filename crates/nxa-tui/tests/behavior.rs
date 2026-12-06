@@ -9,13 +9,19 @@ mod cov_state_retention;
 mod cov_state_sequences;
 mod cov_state_viewport;
 mod cov_terminal;
+#[cfg(feature = "in-process")]
 mod credential_env;
+#[cfg(feature = "in-process")]
 mod credential_startup;
 mod demo_startup;
+mod dependencies;
 mod discovery_footer;
 mod file_tool_presentation;
+#[cfg(feature = "in-process")]
 mod history_startup;
+#[cfg(feature = "in-process")]
 mod input_pressure;
 #[cfg(feature = "demo")]
 mod pty_render;
+#[cfg(feature = "in-process")]
 mod startup_failure;

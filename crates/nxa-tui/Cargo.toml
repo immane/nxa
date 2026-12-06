@@ -5,16 +5,14 @@ edition = "2024"
 autotests = false
 
 [features]
-demo = ["dep:nxa-fakes"]
+default = ["in-process"]
+# Link the in-process backend implementation. Without it the client offers
+# only `--backend stdio`, which is the shipped Stage 3 transport split.
+in-process = ["dep:nxa-tui-local"]
+demo = ["in-process", "nxa-tui-local/demo"]
 # Redundant coverage of the test-only keymap, not the binary's real keymap.
 low-value-tests = []
-container = [
-    "nxa-runtime/container",
-    "nxa-bootstrap/container",
-    "dep:nxa-container",
-    "nxa-container/container-worker",
-    "nxa-container/container-keeper",
-]
+container = ["in-process", "nxa-tui-local/container"]
 
 [[test]]
 name = "behavior"
@@ -37,36 +35,19 @@ path = "src/lib.rs"
 # Core domain types (ids, commands, events, limits): the TUI owns
 # presentation state only and submits typed commands over this boundary.
 nxa-core = { path = "../nxa-core" }
-# Single-run runtime handle: the ONLY execution/policy path. The TUI calls
-# `Runtime::handle` with typed commands and never invokes providers/tools.
-nxa-runtime = { path = "../nxa-runtime" }
-nxa-session = { path = "../nxa-session" }
+# Backend-neutral launch/selection contract, event streams and ordering.
+nxa-frontend = { path = "../nxa-frontend" }
 # Typed user configuration: model admission order, favourites, and recents.
 # The TUI reads it once at startup (missing file -> defaults, present but
 # invalid -> explicit startup error) and writes back `recent` when a run
-# reaches a terminal outcome. Rationale: configuration is owned by exactly
-# one crate, so the TUI never parses or rewrites the document itself and
-# cannot end up with a second representation of it.
+# reaches a terminal outcome.
 nxa-config = { path = "../nxa-config" }
-# Shared production assembly: settings loading, store opening, provider
-# admission/credential resolution, and built-in tool composition. The TUI
-# keeps only its own CLI, per-run selection, runtime construction, and UI.
-nxa-bootstrap = { path = "../nxa-bootstrap" }
-# Scripted fakes, used ONLY by the `nxa-tui` binary demo wiring
-# (self-identifying M0-test stand-in, never real configuration). Optional so
-# release builds without `demo` do not depend on the crate.
-nxa-fakes = { path = "../nxa-fakes", optional = true }
-# Real OpenAI-compatible adapter for a configured provider with an available
-# credential. Scripted provider fallback requires the demo feature and flag.
-nxa-openai = { path = "../nxa-openai" }
-# Real root-jailed file tools, used ONLY under an explicit `--tools-root`
-# jail (mirrors the server's `--tools real`); otherwise file tools stay
-# scripted. Reads are automatic; writes always need an approval grant.
-nxa-tools = { path = "../nxa-tools" }
-# Revision-1 stdio codec plus the client used only by the experimental
-# `--backend stdio` path. The default in-process path never spawns a child.
+# Revision-1 stdio codec plus the client used by `--backend stdio`.
 nxa-wire = { path = "../nxa-wire", features = ["client"] }
-nxa-container = { path = "../nxa-container", optional = true }
+# In-process execution implementation, linked only through the default
+# `in-process` feature. Everything runtime/provider/tool/store-side lives
+# there; the client never depends on those crates directly.
+nxa-tui-local = { path = "../nxa-tui-local", optional = true }
 # Rationale: ratatui is the ONE terminal library for M0. Immediate-mode
 # rendering over a single crossterm backend covers the fixed composer,
 # bounded viewport, approval card, and footer with no extra fullscreen
@@ -103,3 +84,11 @@ rustix = { version = "1", features = ["fs", "event", "termios"] }
 [dev-dependencies]
 # Test-only access to the scripted fakes regardless of the `demo` feature.
 nxa-fakes = { path = "../nxa-fakes" }
+# Test-only in-process helpers.
+nxa-tui-local = { path = "../nxa-tui-local", features = ["testing"] }
+# Existing internal regressions still assemble runtimes and stores directly.
+nxa-runtime = { path = "../nxa-runtime" }
+nxa-session = { path = "../nxa-session" }
+nxa-openai = { path = "../nxa-openai" }
+nxa-tools = { path = "../nxa-tools" }
+nxa-bootstrap = { path = "../nxa-bootstrap" }

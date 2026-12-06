@@ -36,6 +36,8 @@ pub const BROWSE_SCAN_LIMIT: usize = 4_096;
 pub const MAX_PATH_LEN: usize = 4_096;
 /// Maximum browse query text length in bytes.
 pub const MAX_QUERY_LEN: usize = 256;
+/// Maximum returned paths for one `@path` completion request.
+pub const PROJECT_COMPLETION_MAX_RESULTS: usize = 10;
 
 /// Per-stream `host_exec` output bound in bytes.
 pub const HOST_EXEC_OUTPUT_LIMIT: usize = 65_536;

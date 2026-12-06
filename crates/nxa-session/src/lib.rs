@@ -99,35 +99,7 @@ impl SnapshotBudget {
     }
 }
 
-/// Returns the user-local application data directory for automatic session
-/// storage, when a supported Unix home/state location is available.
-#[must_use]
-pub fn default_data_dir() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        std::env::var_os("HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .filter(|home| home.is_absolute())
-            .map(|home| home.join("Library/Application Support/nxa/sessions"))
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let base = std::env::var_os("XDG_STATE_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|value| !value.is_empty())
-                    .map(|home| PathBuf::from(home).join(".local/state"))
-            })?;
-        base.is_absolute().then(|| base.join("nxa/sessions"))
-    }
-    #[cfg(not(unix))]
-    {
-        None
-    }
-}
+pub use nxa_config::default_data_dir;
 
 static WRITE_NONCE: AtomicU64 = AtomicU64::new(0);
 

@@ -1,0 +1,929 @@
+//! In-process backend implementation for the terminal front end.
+//!
+//! This crate owns every concrete execution dependency: runtime, providers,
+//! tools, session store, delegation, bootstrap assembly, container image
+//! resolution and the scripted demo fakes. The `nxa-tui` client links it only
+//! through the default `in-process` feature.
+
+#![forbid(unsafe_code)]
+
+use std::collections::HashMap;
+use std::io;
+use std::sync::{Arc, Mutex};
+
+use nxa_bootstrap::delegation;
+use nxa_config::UserConfig;
+use nxa_core::{
+    AgentError, Command, CommandResponse, ErrorCategory, GetSnapshotCommand, ModelInstructions,
+    ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort,
+    RetryGuidance, RunId, SessionId, SkillId, Snapshot, SubmitCommand, ToolRegistration,
+};
+#[cfg(any(test, feature = "demo", feature = "testing"))]
+use nxa_fakes::{FakeProvider, FakeTool};
+use nxa_frontend::{
+    EventStreams, ExecutionMode, LiveHandle, LiveSelection, RunSelection, SessionConfig,
+    SharedUserConfig, take_selection_for_run,
+};
+use nxa_openai::OpenAiProvider;
+#[cfg(any(test, feature = "demo", feature = "testing"))]
+use nxa_runtime::Policy;
+use nxa_runtime::RuntimeConfig;
+pub use nxa_runtime::{Runtime, SessionStoreHandle};
+
+/// Runtime limits selected by the TUI settings profile.
+#[must_use]
+pub fn tui_runtime_limits() -> nxa_core::Limits {
+    nxa_config::SettingsProfile::Tui.default_limits()
+}
+
+/// Parent selection captured when a run first reaches its provider.
+type RunBindings = Arc<Mutex<HashMap<RunId, LiveSelection>>>;
+
+/// Resolves one child provider from the parent's captured selection.
+type ChildResolver = dyn Fn(
+        &LiveSelection,
+        Option<&str>,
+        &str,
+    ) -> Result<Arc<dyn ProviderPort + Send + Sync>, &'static str>
+    + Send
+    + Sync;
+
+/// TUI implementation of the shared delegation binding interface.
+struct TuiChildModels {
+    bindings: RunBindings,
+    resolve: Arc<ChildResolver>,
+}
+
+impl delegation::ChildModels for TuiChildModels {
+    fn child_provider(
+        &self,
+        parent: &RunId,
+        requested: Option<&str>,
+        thinking: &str,
+    ) -> Result<Arc<dyn ProviderPort + Send + Sync>, &'static str> {
+        let selection = self
+            .bindings
+            .lock()
+            .expect("run bindings lockable")
+            .get(parent)
+            .cloned()
+            .ok_or("delegation parent model is unavailable")?;
+        (self.resolve)(&selection, requested, thinking)
+    }
+}
+
+/// Production child resolution over the TUI's captured selection, using the
+/// same allowed-model and credential rules as every other transport.
+fn child_resolver(
+    user_config: SharedUserConfig,
+    allowed_models: Vec<String>,
+) -> Result<Arc<ChildResolver>, AgentError> {
+    let config_path = {
+        let document = user_config.lock().expect("user configuration lockable");
+        document.path.clone()
+    };
+    Ok(Arc::new(
+        move |selection: &LiveSelection, requested, thinking| {
+            delegation::resolve_child_provider(
+                &selection.config,
+                config_path.as_deref(),
+                &selection.provider_settings,
+                selection.active_model.as_deref(),
+                &allowed_models,
+                requested,
+                thinking,
+            )
+        },
+    ))
+}
+
+/// In-process implementation of one slot's backend session: the runtime and
+/// its live provider selection. Cloning shares the same runtime, which the
+/// quit path uses to cancel every slot concurrently.
+#[derive(Clone)]
+pub struct InProcessSession {
+    runtime: Runtime,
+    selection: RunSelection,
+}
+
+impl InProcessSession {
+    fn new(runtime: Runtime, binding: LiveHandle) -> Self {
+        Self {
+            runtime,
+            selection: RunSelection::from_handle(binding),
+        }
+    }
+
+    /// Test-only construction over an already assembled runtime.
+    #[cfg(any(test, feature = "demo", feature = "testing"))]
+    pub fn from_runtime(runtime: Runtime) -> Self {
+        Self {
+            runtime,
+            selection: RunSelection::demo(),
+        }
+    }
+
+    pub async fn handle(&self, command: Command) -> CommandResponse {
+        self.runtime.handle(command).await.0
+    }
+
+    pub async fn submit_with_skill(
+        &self,
+        command: SubmitCommand,
+        skill: &SkillId,
+        text: &str,
+    ) -> CommandResponse {
+        self.runtime
+            .submit_with_skill(command, &skill.to_string(), text)
+            .await
+    }
+
+    pub async fn get_snapshot(
+        &self,
+        command: GetSnapshotCommand,
+    ) -> (CommandResponse, Option<Snapshot>) {
+        self.runtime.get_snapshot(command).await
+    }
+
+    pub fn selection(&self) -> RunSelection {
+        self.selection.clone()
+    }
+}
+
+/// In-process process-level backend: it owns the optional session store and
+/// the startup configuration template used to build every slot.
+#[derive(Clone)]
+pub struct InProcessProcess {
+    store: Option<SessionStoreHandle>,
+    template: SessionConfig,
+}
+
+impl InProcessProcess {
+    pub fn new(template: SessionConfig, store: Option<SessionStoreHandle>) -> Self {
+        Self { store, template }
+    }
+
+    pub fn template(&self) -> &SessionConfig {
+        &self.template
+    }
+
+    pub fn with_template(&self, template: SessionConfig) -> Self {
+        Self {
+            store: self.store.clone(),
+            template,
+        }
+    }
+
+    pub fn has_store(&self) -> bool {
+        self.store.is_some()
+    }
+
+    pub fn create_session(
+        &self,
+        session_config: &SessionConfig,
+    ) -> io::Result<(InProcessSession, EventStreams)> {
+        let (runtime, streams, binding) =
+            build_live_runtime_with_store(session_config, self.store.clone())?;
+        Ok((InProcessSession::new(runtime, binding), streams))
+    }
+
+    pub fn import_legacy_sessions(&self) -> Result<usize, AgentError> {
+        match &self.store {
+            Some(store) => store.import_legacy_sessions(),
+            None => Err(missing_store_error()),
+        }
+    }
+
+    pub fn delete_session(&self, session: &SessionId) -> Result<(), AgentError> {
+        match &self.store {
+            Some(store) => store.delete_session(session),
+            None => Err(missing_store_error()),
+        }
+    }
+
+    /// Whether the legacy session file is present beside the history
+    /// directory.
+    pub async fn legacy_history_present_async(&self) -> Result<bool, AgentError> {
+        Ok(nxa_session::default_data_dir()
+            .is_some_and(|directory| directory.join("session-store.json").exists()))
+    }
+}
+
+fn missing_store_error() -> AgentError {
+    AgentError::new(
+        ErrorCategory::InvalidInput,
+        "persistent session storage is unavailable",
+        RetryGuidance::DoNotRetry,
+    )
+    .expect("static safe storage message builds")
+}
+
+/// Opens the private local session store used by the production TUI.
+pub fn application_session_store() -> io::Result<SessionStoreHandle> {
+    let directory = nxa_session::default_data_dir().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "private local session storage is unavailable on this platform",
+        )
+    })?;
+    nxa_bootstrap::open_directory_session_store(&directory).map_err(|error| match error {
+        nxa_bootstrap::BootstrapError::DirectorySessionStoreUnavailable { detail } => {
+            io::Error::other(detail)
+        }
+        other => io::Error::other(format!("{other:?}")),
+    })
+}
+
+/// One mutation table per TUI process, shared by every slot's development
+/// tools so a concurrent write to the same target is rejected explicitly.
+#[cfg(unix)]
+pub fn tui_mutation_ownership() -> &'static nxa_tools::MutationOwnership {
+    static OWNERSHIP: std::sync::OnceLock<nxa_tools::MutationOwnership> =
+        std::sync::OnceLock::new();
+    OWNERSHIP.get_or_init(nxa_tools::MutationOwnership::default)
+}
+
+/// Per-run resolution outcome. `Demo` (nothing selected) keeps the
+/// historic scripted script; `Failed` carries a static diagnostic for a
+/// selection that exists but is unusable, so a missing credential is an
+/// explicit terminal error instead of a silent fake run.
+pub enum LiveResolve {
+    #[cfg(any(test, feature = "demo", feature = "testing"))]
+    Demo,
+    Live(OpenAiProvider),
+    Failed(ErrorCategory, &'static str),
+}
+
+/// Capability contract shared by the adapters currently supported by this
+/// TUI. Keep it explicit rather than deriving production claims from the demo
+/// provider; the test suite pins it against each concrete current adapter.
+pub fn tui_provider_capabilities() -> ProviderCapabilities {
+    ProviderCapabilities {
+        text: true,
+        streaming: true,
+        tool_calls: true,
+        structured_output: false,
+        usage_reporting: true,
+        max_context_items: None,
+        max_output_bytes: None,
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub fn adapter_satisfies_tui_requirements(capabilities: &ProviderCapabilities) -> bool {
+    nxa_bootstrap::session::adapter_satisfies_requirements(capabilities, &tui_runtime_limits())
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub fn admit_adapter<A>(
+    adapter: A,
+    capabilities: &ProviderCapabilities,
+) -> Result<A, ErrorCategory> {
+    if adapter_satisfies_tui_requirements(capabilities) {
+        Ok(adapter)
+    } else {
+        Err(ErrorCategory::UnsupportedCapability)
+    }
+}
+
+pub fn live_resolve_for_session_error(
+    kind: nxa_bootstrap::session::SessionBuildErrorKind,
+    message: &'static str,
+) -> LiveResolve {
+    match kind {
+        nxa_bootstrap::session::SessionBuildErrorKind::CredentialUnavailable => {
+            LiveResolve::Failed(
+                ErrorCategory::Authentication,
+                "provider credential is unavailable",
+            )
+        }
+        nxa_bootstrap::session::SessionBuildErrorKind::UnsupportedCapability => {
+            LiveResolve::Failed(
+                ErrorCategory::UnsupportedCapability,
+                "provider capabilities do not satisfy TUI runtime requirements",
+            )
+        }
+        _ => LiveResolve::Failed(ErrorCategory::InvalidInput, message),
+    }
+}
+
+pub fn resolve_tui_credential(
+    config: &UserConfig,
+    config_path: Option<&std::path::Path>,
+    credential: &nxa_config::CredentialRef,
+) -> Result<String, nxa_config::ConfigError> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    return nxa_bootstrap::session::resolve_provider_credential(
+        config,
+        config_path,
+        None,
+        credential,
+    );
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    nxa_bootstrap::session::resolve_provider_credential(config, config_path, credential)
+}
+
+/// Resolves the active model to a live adapter through an injected
+/// credential lookup, so the missing/empty contract is testable without
+/// touching the process environment. Values never enter the diagnostic.
+pub fn resolve_live_adapter(
+    selection: &LiveSelection,
+    lookup: impl FnOnce(
+        &UserConfig,
+        &nxa_config::CredentialRef,
+    ) -> Result<String, nxa_config::ConfigError>,
+) -> LiveResolve {
+    let Some(model_id) = selection.active_model.as_deref() else {
+        #[cfg(any(test, feature = "demo", feature = "testing"))]
+        if selection.demo {
+            return LiveResolve::Demo;
+        }
+        return LiveResolve::Failed(
+            ErrorCategory::InvalidInput,
+            if cfg!(feature = "demo") {
+                "no model configured: add a model or relaunch with --demo for the scripted demo"
+            } else {
+                "no model configured: add a model"
+            },
+        );
+    };
+    let Some(entry) = selection.config.model(model_id) else {
+        return LiveResolve::Failed(ErrorCategory::InvalidInput, "selected model is unknown");
+    };
+    let provider_id = entry.provider.clone();
+    let selected = match nxa_bootstrap::session::select_provider(
+        &selection.config,
+        &provider_id,
+        Some(model_id),
+        &selection.provider_settings,
+        &tui_runtime_limits(),
+        lookup,
+    ) {
+        Ok(selected) => selected,
+        Err(error) => return live_resolve_for_session_error(error.kind(), error.message()),
+    };
+    let (adapter, _binding) = selected.into_parts();
+    LiveResolve::Live(adapter)
+}
+
+/// Production resolution: the credential comes from the file beside the
+/// document this slot loaded, falling back to the platform default and then
+/// the environment reference. Discovery stays deferred to the run.
+pub fn resolve_live_adapter_with_config(selection: &LiveSelection) -> LiveResolve {
+    let config_path = selection.config_path.as_deref();
+    resolve_live_adapter(selection, |config, credential| {
+        resolve_tui_credential(config, config_path, credential)
+    })
+}
+
+/// Terminal provider failure with a static diagnostic. A missing
+/// credential is retryable after updating it and restarting; an
+/// invalid selection is not.
+pub fn live_failure(category: ErrorCategory, message: &'static str) -> ProviderEvent {
+    let retry = match category {
+        ErrorCategory::Authentication => RetryGuidance::SafeToRetry,
+        _ => RetryGuidance::DoNotRetry,
+    };
+    ProviderEvent::Failed(
+        AgentError::new(category, message, retry).expect("static safe provider message builds"),
+    )
+}
+
+/// Demo-or-live provider: serves a fresh scripted demo script for every
+/// run while nothing is selected, and the configured OpenAI-compatible
+/// adapter once the slot's selection resolves. The shared `FakeProvider`
+/// consumes its script queue across calls, so without a reset the second
+/// task in one process would observe an exhausted script and fail
+/// instantly. Resetting per run-id keeps each demo task replayable; real
+/// adapters never replay.
+///
+/// Resolution happens per run (not per process) from the slot's shared
+/// selection, so model switches apply to the next run. Environment
+/// credentials are inherited at process startup; exporting in another
+/// shell cannot update this process. An unusable selection (missing
+/// credential, invalid endpoint) fails the run with an explicit terminal
+/// error: it never falls back to a silent fake.
+pub struct PerRunProvider {
+    capabilities: ProviderCapabilities,
+    binding: LiveHandle,
+    run_bindings: RunBindings,
+    discovered_context: Arc<Mutex<HashMap<String, nxa_core::ContextWindow>>>,
+    pub current: Mutex<PerRunState>,
+}
+
+pub enum ActiveProvider {
+    #[cfg(any(test, feature = "demo", feature = "testing"))]
+    Fake(FakeProvider),
+    Live(OpenAiProvider),
+    Unavailable(ErrorCategory, &'static str),
+}
+
+pub struct PerRunState {
+    pub run: Option<RunId>,
+    pub provider: ActiveProvider,
+}
+
+impl PerRunProvider {
+    /// Demo-only wiring: the shared selection carries no models, so every
+    /// run serves the scripted demo. Unit tests use this; production uses
+    /// [`PerRunProvider::live`].
+    #[cfg(any(test, feature = "demo", feature = "testing"))]
+    pub fn new() -> Self {
+        Self::live(Arc::new(Mutex::new(LiveSelection {
+            config: UserConfig::default_config(),
+            config_path: None,
+            provider_settings: Default::default(),
+            active_model: None,
+            demo: true,
+            pending_run: None,
+            pending_run_id: None,
+        })))
+    }
+
+    /// Production wiring over the slot's shared selection.
+    #[cfg(any(test, feature = "demo", feature = "testing"))]
+    pub fn live(binding: LiveHandle) -> Self {
+        Self::live_with_bindings(binding, RunBindings::default())
+    }
+
+    /// Production wiring that also records each run's captured selection for
+    /// delegation tools.
+    fn live_with_bindings(binding: LiveHandle, run_bindings: RunBindings) -> Self {
+        Self {
+            capabilities: tui_provider_capabilities(),
+            binding,
+            run_bindings,
+            discovered_context: Arc::new(Mutex::new(HashMap::new())),
+            current: Mutex::new(PerRunState {
+                run: None,
+                provider: ActiveProvider::Unavailable(
+                    ErrorCategory::InvalidInput,
+                    "no run selected",
+                ),
+            }),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "demo", feature = "testing"))]
+impl Default for PerRunProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProviderPort for PerRunProvider {
+    fn capabilities(&self) -> ProviderCapabilities {
+        self.capabilities.clone()
+    }
+
+    fn context_management(&self) -> nxa_core::ContextManagementSettings {
+        self.context_management_for_run().0
+    }
+
+    fn context_management_for_run(
+        &self,
+    ) -> (
+        nxa_core::ContextManagementSettings,
+        Option<nxa_core::ContextWindowDiscovery>,
+    ) {
+        let selection_info = {
+            let binding = self.binding.lock().expect("live selection lockable");
+            let selection = binding.pending_run.as_deref().unwrap_or(&binding);
+            let Some(model_id) = selection.active_model.as_deref() else {
+                return (nxa_core::ContextManagementSettings::default(), None);
+            };
+            let Some(entry) = selection.config.model(model_id) else {
+                return (nxa_core::ContextManagementSettings::default(), None);
+            };
+            // Invalid selections fail explicitly when resolving the live adapter;
+            // no window or policy is inferred for an unavailable model.
+            let settings = selection
+                .config
+                .context_management_for(&entry.provider, Some(model_id))
+                .unwrap_or_default();
+            let Some(profile) = selection.config.provider(&entry.provider) else {
+                return (settings, None);
+            };
+            if !profile.enabled {
+                return (settings, None);
+            }
+            let mut profile = profile.clone();
+            profile.task_reasoning_effort = match selection
+                .config
+                .task_reasoning_effort_for(&entry.provider, Some(model_id))
+            {
+                Ok(effort) => effort,
+                Err(_) => return (settings, None),
+            };
+            (
+                settings,
+                format!(
+                    "{:?}",
+                    (
+                        &entry.provider,
+                        &entry.id,
+                        &entry.name,
+                        &profile.endpoint,
+                        profile.protocol
+                    )
+                ),
+                profile,
+                entry.name.clone(),
+                selection.provider_settings.clone(),
+            )
+        };
+        let (mut settings, cache_key, profile, model_name, provider_settings) = selection_info;
+        if settings.window.is_some() {
+            return (settings, None);
+        }
+        if let Some(window) = self
+            .discovered_context
+            .lock()
+            .expect("discovered context lockable")
+            .get(&cache_key)
+            .copied()
+        {
+            settings.window = Some(window);
+            return (settings, None);
+        }
+        let Ok(adapter) = OpenAiProvider::from_profile(&profile, &model_name)
+            .and_then(|adapter| adapter.with_operational_settings(&provider_settings))
+        else {
+            return (settings, None);
+        };
+        let adapter = adapter.with_context_management(settings);
+        if !adapter.supports_context_discovery() {
+            return (settings, None);
+        }
+        let cache = self.discovered_context.clone();
+        let discover = Box::new(move || {
+            let window = adapter
+                .discover_context_management()
+                .context_management()
+                .window;
+            if let Some(window) = window {
+                cache
+                    .lock()
+                    .expect("discovered context lockable")
+                    .insert(cache_key, window);
+            }
+            window
+        });
+        (settings, Some(discover))
+    }
+
+    fn stream(&self, request: &ModelRequest, context: &ProviderContext) -> Vec<ProviderEvent> {
+        self.run_turn(request, context, None)
+    }
+
+    fn supports_incremental_streaming(&self) -> bool {
+        // The live path forwards wire deltas; demo providers may replay
+        // their completed prefix, without changing authoritative validation.
+        true
+    }
+
+    fn stream_with_sink(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+        sink: &(dyn Fn(ProviderEvent) + Send + Sync),
+    ) -> Vec<ProviderEvent> {
+        self.run_turn(request, context, Some(sink))
+    }
+}
+
+impl PerRunProvider {
+    fn run_turn(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+        sink: Option<&(dyn Fn(ProviderEvent) + Send + Sync)>,
+    ) -> Vec<ProviderEvent> {
+        let mut current = self.current.lock().expect("demo provider lockable");
+        if current.run.as_ref() != Some(request.run()) {
+            current.run = Some(request.run().clone());
+            let selection = take_selection_for_run(&self.binding, request.run());
+            if !selection.demo && selection.active_model.is_some() {
+                let mut bindings = self.run_bindings.lock().expect("run bindings lockable");
+                bindings.clear();
+                bindings.insert(request.run().clone(), selection.clone());
+            }
+            current.provider = match resolve_live_adapter_with_config(&selection) {
+                #[cfg(any(test, feature = "demo", feature = "testing"))]
+                LiveResolve::Demo => ActiveProvider::Fake(FakeProvider::demo_two_turn()),
+                LiveResolve::Live(adapter) => ActiveProvider::Live(adapter),
+                LiveResolve::Failed(category, message) => {
+                    ActiveProvider::Unavailable(category, message)
+                }
+            };
+        }
+        match &current.provider {
+            #[cfg(any(test, feature = "demo", feature = "testing"))]
+            ActiveProvider::Fake(provider) => match sink {
+                Some(sink) => provider.stream_with_sink(request, context, sink),
+                None => provider.stream(request, context),
+            },
+            ActiveProvider::Live(adapter) => match sink {
+                Some(sink) => adapter.stream_with_sink(request, context, sink),
+                None => adapter.stream(request, context),
+            },
+            ActiveProvider::Unavailable(category, message) => {
+                vec![live_failure(*category, message)]
+            }
+        }
+    }
+}
+
+/// Fallible demo composition used by tests and the non-terminal fallback.
+#[cfg(any(test, feature = "demo", feature = "testing"))]
+pub fn build_demo_runtime(limits: nxa_core::Limits) -> io::Result<(Runtime, EventStreams)> {
+    let config = RuntimeConfig {
+        limits,
+        policy: Policy::m0_test(),
+        has_approval_handler: true,
+    };
+    let provider = Arc::new(PerRunProvider::new());
+    let tools = vec![
+        ToolRegistration::read(Arc::new(FakeTool::read_only())),
+        ToolRegistration::mutation(Arc::new(FakeTool::mutation())),
+    ];
+    Runtime::try_new(config, provider, tools).map_err(io::Error::other)
+}
+
+/// Demo session used by headless fallback and tests.
+#[cfg(any(test, feature = "demo", feature = "testing"))]
+pub fn demo_session(limits: nxa_core::Limits) -> io::Result<(InProcessSession, EventStreams)> {
+    let (runtime, streams) = build_demo_runtime(limits)?;
+    Ok((InProcessSession::from_runtime(runtime), streams))
+}
+
+/// Production composition over the startup configuration: the provider
+/// resolves per run from the slot's selection (demo script while nothing
+/// is selected, live adapter once it resolves), and file reads/writes are
+/// real and jailed to the startup root (`--tools-root`, else the working
+/// directory). Returns the shared selection handle alongside so the
+/// frontend keeps it in sync on model switches.
+///
+/// A root that cannot be canonicalized or is not a directory is an
+/// explicit startup error, never a silent fallback to scripted reads.
+#[cfg(any(test, feature = "testing"))]
+pub fn build_live_runtime(
+    session_config: &SessionConfig,
+) -> io::Result<(Runtime, EventStreams, LiveHandle)> {
+    build_live_runtime_with_store(session_config, None)
+}
+
+pub fn build_live_runtime_with_store(
+    session_config: &SessionConfig,
+    session_store: Option<SessionStoreHandle>,
+) -> io::Result<(Runtime, EventStreams, LiveHandle)> {
+    let (mode, delegation_root) = match session_config.execution {
+        ExecutionMode::Container => {
+            #[cfg(feature = "container")]
+            {
+                if session_config.tools_root.is_none() || session_config.strict_tools {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "container execution requires a workspace and development policy",
+                    ));
+                }
+                let root = session_config.tools_root.as_deref().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "container workspace is missing",
+                    )
+                })?;
+                let gateway_image = session_config.gateway_image.as_deref().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "gateway image is missing")
+                })?;
+                let workload_image = session_config.workload_image.as_deref().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "workload image is missing")
+                })?;
+                (
+                    nxa_bootstrap::session::ToolsMode::Container {
+                        root: root.to_owned(),
+                        gateway_image: gateway_image.to_owned(),
+                        workload_image: workload_image.to_owned(),
+                    },
+                    None,
+                )
+            }
+            #[cfg(not(feature = "container"))]
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "container execution is not enabled in this build",
+                ));
+            }
+        }
+        ExecutionMode::Local => match &session_config.tools_root {
+            #[cfg(any(test, feature = "demo", feature = "testing"))]
+            None if cfg!(any(test, feature = "testing"))
+                || (cfg!(feature = "demo") && session_config.demo) =>
+            {
+                (nxa_bootstrap::session::ToolsMode::Fakes, None)
+            }
+            None => return Err(io::Error::other("workspace root is unavailable")),
+            Some(root) => {
+                let canonical = std::fs::canonicalize(root).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "tools root is unusable")
+                })?;
+                if !canonical.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "tools root is unusable",
+                    ));
+                }
+                let mode = if session_config.strict_tools {
+                    nxa_bootstrap::session::ToolsMode::RealFiles {
+                        root: canonical.clone(),
+                    }
+                } else {
+                    nxa_bootstrap::session::ToolsMode::Development {
+                        root: canonical.clone(),
+                    }
+                };
+                (mode, Some(canonical))
+            }
+        },
+    };
+    let (policy, tools) =
+        nxa_bootstrap::session::session_tools(nxa_bootstrap::session::SessionToolsRequest {
+            mode: &mode,
+            project_root: None,
+            settings: session_config.settings.tools(),
+            #[cfg(unix)]
+            mutation_ownership: Some(tui_mutation_ownership()),
+            desktop_launcher: false,
+        })
+        .map_err(|error| match error.detail() {
+            Some(detail) => io::Error::other(detail),
+            None => io::Error::other(error.message()),
+        })?;
+    let config = RuntimeConfig {
+        limits: session_config.settings.limits(),
+        policy,
+        has_approval_handler: true,
+    };
+    runtime_with_tools(
+        session_config,
+        config,
+        tools,
+        session_store,
+        delegation_root.as_deref(),
+    )
+}
+
+fn runtime_with_tools(
+    session_config: &SessionConfig,
+    config: RuntimeConfig,
+    tools: Vec<ToolRegistration>,
+    session_store: Option<SessionStoreHandle>,
+    delegation_root: Option<&std::path::Path>,
+) -> io::Result<(Runtime, EventStreams, LiveHandle)> {
+    let (user_config, config_path) = {
+        let document = session_config
+            .user_config
+            .lock()
+            .expect("user configuration lockable");
+        (document.config.clone(), document.path.clone())
+    };
+    let binding = Arc::new(Mutex::new(LiveSelection {
+        config: user_config,
+        config_path,
+        provider_settings: session_config.settings.provider().clone(),
+        active_model: session_config.active_model.clone(),
+        demo: session_config.demo,
+        pending_run: None,
+        pending_run_id: None,
+    }));
+    let run_bindings = RunBindings::default();
+    let mut config = config;
+    let mut tools = tools;
+    let mut instructions = ModelInstructions::default();
+    let controls = if let Some(root) = delegation_root
+        && !session_config.demo
+        && session_config.execution == ExecutionMode::Local
+        && session_config.active_model.is_some()
+        && let Ok(handle) = tokio::runtime::Handle::try_current()
+    {
+        let reads = nxa_tools::project_read_tools(root, session_config.settings.tools())
+            .map_err(io::Error::other)?;
+        let resolve = child_resolver(
+            Arc::clone(&session_config.user_config),
+            session_config.settings.server().exploration_models.clone(),
+        )
+        .map_err(io::Error::other)?;
+        let models: Arc<dyn delegation::ChildModels> = Arc::new(TuiChildModels {
+            bindings: Arc::clone(&run_bindings),
+            resolve,
+        });
+        let controls = delegation::Controls::new(handle, models, reads);
+        tools.extend(controls.registrations());
+        config.policy = config.policy.with_exploration();
+        instructions =
+            ModelInstructions::new("", delegation::DELEGATION_NOTE).map_err(io::Error::other)?;
+        Some(controls)
+    } else {
+        None
+    };
+    let provider = Arc::new(PerRunProvider::live_with_bindings(
+        Arc::clone(&binding),
+        run_bindings,
+    ));
+    let (runtime, streams) = match session_store {
+        Some(store) => {
+            Runtime::try_new_with_session_store_handle(config, provider, tools, instructions, store)
+        }
+        None if controls.is_some() => {
+            Runtime::try_new_with_instructions(config, provider, tools, instructions)
+        }
+        None => Runtime::try_new(config, provider, tools),
+    }
+    .map_err(io::Error::other)?;
+    if let Some(controls) = controls {
+        controls.bind(&runtime);
+    }
+    runtime.enable_local_reasoning();
+    let runtime = match &session_config.diagnostics {
+        Some(log) => runtime.with_diagnostic_writer(log.clone()),
+        None => runtime,
+    };
+    Ok((runtime, streams, binding))
+}
+
+/// Returns the local Skills dialog content for a user Skill list or preview.
+pub fn local_skill_document(
+    config_path: Option<&std::path::Path>,
+    id: Option<&str>,
+) -> Result<(String, String), &'static str> {
+    use nxa_tools::skills::{SkillCatalog, SkillPreviewError};
+
+    let catalog = SkillCatalog::for_user_config(config_path);
+    if let Some(id) = id {
+        let preview = catalog.preview(id).map_err(|error| match error {
+            SkillPreviewError::InvalidId => "Usage: :skills [user:<name>]",
+            SkillPreviewError::Unavailable => "This local user Skill could not be read.",
+        })?;
+        return Ok((preview.title, preview.text));
+    }
+    let entries = catalog
+        .entries()
+        .map_err(|_| "Could not read the local Skills directory.")?;
+    Ok((
+        "Skills".to_owned(),
+        nxa_frontend::skill_list_text(
+            entries
+                .iter()
+                .map(|entry| (entry.id.as_str(), entry.description.as_str())),
+        ),
+    ))
+}
+
+/// Loads one selected user Skill body from the local catalog.
+pub fn load_skill_body(config_path: Option<&std::path::Path>, id: &SkillId) -> io::Result<String> {
+    nxa_tools::skills::SkillCatalog::for_user_config(config_path).load(id)
+}
+
+/// Bounded path completion beneath the canonical project root.
+#[must_use]
+pub fn find_project_paths(root: &std::path::Path, query: &str) -> Vec<String> {
+    nxa_tools::project_complete::complete_project_paths(
+        root,
+        query,
+        nxa_tools::project_complete::MAX_RESULTS,
+    )
+    .paths
+}
+
+/// Resolves configured container image references to immutable local IDs.
+#[cfg(all(unix, feature = "container"))]
+pub fn resolve_container_images(session_config: &mut SessionConfig) -> io::Result<()> {
+    let resolve = |image: Option<String>, label: &str| -> io::Result<String> {
+        let image = image.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("container mode requires {label} image; set it in user config or pass its image flag"),
+            )
+        })?;
+        nxa_bootstrap::resolve_local_image(&image).map_err(|error| {
+            io::Error::other(format!(
+                "{label} image resolution failed: {error}; check Docker on PATH, the local default context, daemon availability, and the installed image reference (no image was pulled)"
+            ))
+        })
+    };
+    session_config.gateway_image = Some(resolve(session_config.gateway_image.clone(), "gateway")?);
+    session_config.workload_image =
+        Some(resolve(session_config.workload_image.clone(), "workload")?);
+    Ok(())
+}
+
+/// Container images are unavailable outside Unix.
+#[cfg(all(not(unix), feature = "container"))]
+pub fn resolve_container_images(_session_config: &mut SessionConfig) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "container execution is not enabled on this platform",
+    ))
+}
