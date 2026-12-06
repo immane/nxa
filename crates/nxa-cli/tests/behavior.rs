@@ -1,12 +1,16 @@
 //! Exercise the dispatched modes with only the installed multicall executable.
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_nxa");
+static INSTALLATION_ID: AtomicUsize = AtomicUsize::new(0);
 
 struct Installation {
     root: PathBuf,
@@ -17,9 +21,10 @@ impl Installation {
     fn new() -> Self {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let root = std::env::temp_dir().join(format!(
-            "nxa CLI {} {}",
+            "nxa CLI {} {} {}",
             std::process::id(),
-            nonce.as_nanos()
+            nonce.as_nanos(),
+            INSTALLATION_ID.fetch_add(1, Ordering::Relaxed)
         ));
         let binary = root
             .join("install")
@@ -59,7 +64,7 @@ fn cli_help_version_and_invalid_dispatch() {
     let install = Installation::new();
     let help = install.command().arg("--help").output().unwrap();
     assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("tui|server|headless"));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("run PROMPT"));
     let bare = install.command().stdin(Stdio::null()).output().unwrap();
     assert!(bare.status.success());
     assert_eq!(bare.stdout, help.stdout);
@@ -171,6 +176,147 @@ fn headless_preserves_scripted_exit_codes_and_stdio_framing() {
     assert!(stdio.status.success(), "{stdio:?}");
     assert!(String::from_utf8_lossy(&stdio.stdout).contains("\"kind\":\"ready\""));
     assert!(!String::from_utf8_lossy(&stdio.stderr).contains("FAKE"));
+}
+
+#[test]
+fn live_one_shot_validates_arguments_and_requires_a_model() {
+    let install = Installation::new();
+    let help = install.command().args(["run", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: nxa run"));
+    for args in [
+        &["run"][..],
+        &["run", "  "],
+        &["run", "--unknown"],
+        &["run", "one", "two"],
+    ] {
+        let output = install.command().args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty());
+    }
+    let absent = install
+        .command()
+        .args(["run", "Hello, world!"])
+        .output()
+        .unwrap();
+    assert_eq!(absent.status.code(), Some(1), "{absent:?}");
+    assert!(absent.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&absent.stderr).contains("no model configured"));
+}
+
+fn live_one_shot_with_fixture(status: &str, response: &str) -> Output {
+    let install = Installation::new();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let config = install.root.join("home").join("fixture.json");
+    let document = format!(
+        r#"{{
+  "revision": 2,
+  "providers": [
+    {{"id":"other","display_name":"Other","adapter":"direct","protocol":"chat_completions",
+      "endpoint":"http://127.0.0.1:1/v1","credential":{{"env":"NXA_UNUSED_TEST_KEY"}},
+      "default_model":"other-model"}},
+    {{"id":"fixture","display_name":"Fixture","adapter":"direct","protocol":"chat_completions",
+      "endpoint":"http://{}/v1","credential":{{"env":"NXA_ONE_SHOT_TEST_KEY"}},
+      "default_model":"fixture-model"}}
+  ],
+  "models": [
+    {{"id":"other-model","provider":"other","name":"other-model"}},
+    {{"id":"fixture-model","provider":"fixture","name":"fixture-model"}}
+  ],
+  "favourites":["other-model"],
+  "recent":["fixture-model"]
+}}"#,
+        listener.local_addr().unwrap()
+    );
+    fs::write(&config, &document).unwrap();
+    let wire = format!(
+        "HTTP/1.1 {status}\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response}",
+        response.len()
+    );
+    let fixture = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("fixture did not receive the run: {error}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut request = BufReader::new(&mut stream);
+        let mut line = String::new();
+        request.read_line(&mut line).unwrap();
+        assert_eq!(line, "POST /v1/chat/completions HTTP/1.1\r\n");
+        let mut length = None;
+        loop {
+            line.clear();
+            assert_ne!(request.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
+                length = Some(value.trim().parse::<usize>().unwrap());
+            }
+        }
+        let length = length.expect("request content length");
+        assert!(length < 64 * 1024);
+        let mut body = vec![0; length];
+        request.read_exact(&mut body).unwrap();
+        let body = String::from_utf8(body).unwrap();
+        assert!(body.contains(r#""model":"fixture-model""#), "{body}");
+        assert!(body.contains(r#""content":"-hello world""#), "{body}");
+        assert!(!body.contains(r#""tools""#), "{body}");
+        stream.write_all(wire.as_bytes()).unwrap();
+    });
+    let output = install
+        .command()
+        .args(["run", "--", "-hello world"])
+        .env("NXA_CONFIG", &config)
+        .env("NXA_ONE_SHOT_TEST_KEY", "fixture-credential")
+        .output()
+        .unwrap();
+    fixture.join().unwrap();
+    assert_eq!(fs::read_to_string(&config).unwrap(), document);
+    assert_eq!(fs::read_dir(config.parent().unwrap()).unwrap().count(), 1);
+    output
+}
+
+#[test]
+fn live_one_shot_prints_only_the_reply_from_the_default_model() {
+    let output = live_one_shot_with_fixture(
+        "200 OK",
+        concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello, \"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world!\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        ),
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"Hello, world!\n");
+    let diagnostics = String::from_utf8_lossy(&output.stderr);
+    assert!(!diagnostics.contains("nxa run:"), "{output:?}");
+    assert!(!diagnostics.contains("fixture-credential"), "{output:?}");
+}
+
+#[test]
+fn live_one_shot_reports_provider_failure_without_stdout() {
+    // 400 is terminal, so this test needs exactly one request.
+    let output = live_one_shot_with_fixture("400 Bad Request", "private upstream response");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("nxa run:"), "{error}");
+    assert!(!error.contains("private upstream response"), "{error}");
+    assert!(!error.contains("fixture-credential"), "{error}");
 }
 
 #[test]

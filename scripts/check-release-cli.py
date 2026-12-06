@@ -31,6 +31,10 @@ def check(executable):
                 raise ValueError("paired configuration wizard not available")
         if "type=result outcome=completed" not in run("headless", "offline packaging smoke"):
             raise ValueError("scripted Headless did not complete")
+        if "Usage: nxa run" not in run("run", "--help"):
+            raise ValueError("live one-shot command is not available")
+        if run("run", "offline packaging smoke", code=1):
+            raise ValueError("live one-shot without configuration wrote a reply")
         hello = {"v": 1, "kind": "hello", "protocol": {"min": 1, "max": 1}, "client": "release-smoke"}
         frames = run("headless", "--stdio", input_text=json.dumps(hello) + "\n").splitlines()
         if not frames or json.loads(frames[0]).get("kind") != "ready":
@@ -38,7 +42,7 @@ def check(executable):
         run("tui", "--backend", "in-process", "--check-config", code=2)
         if "this executable's Headless subcommand" not in run("tui", "--help"):
             raise ValueError("TUI does not advertise its paired stdio Headless")
-    print("Packaged CLI, Server config, scripted/stdio Headless and TUI dispatch passed.")
+    print("Packaged CLI, Server config, live one-shot, scripted/stdio Headless and TUI dispatch passed.")
 
 
 if __name__ == "__main__":

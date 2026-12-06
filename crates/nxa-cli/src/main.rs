@@ -7,9 +7,10 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-Usage: nxa [tui|server|headless] [ARGS...]
+Usage: nxa [tui|server|headless|run] [ARGS...]
   tui                 Start the terminal UI (default in an interactive terminal)
   server              Serve HTTP and the embedded Web client on loopback
+  run PROMPT          Submit one prompt to the configured model (no tools)
   headless TASK       Run a scripted one-shot task
   headless --stdio    Serve the interactive protocol over stdin/stdout
   -h, --help          Print this help
@@ -51,6 +52,7 @@ fn main() -> ExitCode {
     }
     match command.as_deref().and_then(|arg| arg.to_str()) {
         Some("headless") => nxa_headless::cli::run(args),
+        Some("run") => nxa_headless::one_shot::run(args),
         #[cfg(unix)]
         Some("config") => config(args),
         Some(command @ ("tui" | "server")) => {

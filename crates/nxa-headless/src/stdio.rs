@@ -28,15 +28,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nxa_bootstrap::session::{
-    SessionBuildError, SessionBuildErrorKind, SessionToolsRequest, ToolsMode,
-    resolve_provider_credential, select_provider, session_tools,
+    SessionBuildError, SessionBuildErrorKind, SessionToolsRequest, ToolsMode, select_provider,
+    session_tools,
 };
 use nxa_bootstrap::{
     BootstrapError, LaunchRequest, LoadedConfiguration, open_directory_session_store,
 };
 use nxa_config::{
-    ConfigError, CredentialRef, ExecutionMode, ProtocolKind, ProviderProfile, ProviderSettings,
-    SettingsProfile, ToolsSettings, UpdateError, UserConfig, parse_tool_network,
+    ConfigError, ExecutionMode, ProtocolKind, ProviderProfile, ProviderSettings, SettingsProfile,
+    ToolsSettings, UpdateError, UserConfig, parse_tool_network,
 };
 use nxa_core::provider::ModelContextItem;
 use nxa_core::{
@@ -1627,17 +1627,6 @@ impl From<SessionBuildError> for CreateFailure {
     }
 }
 
-fn resolve_credential(
-    config: &UserConfig,
-    path: Option<&Path>,
-    credential: &CredentialRef,
-) -> Result<String, ConfigError> {
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    return resolve_provider_credential(config, path, None, credential);
-    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-    resolve_provider_credential(config, path, credential)
-}
-
 /// Frozen parent model binding for one accepted run.
 #[derive(Clone)]
 struct ParentSelection {
@@ -1699,7 +1688,7 @@ fn prepare_live_run(
         Some(model),
         provider_settings,
         limits,
-        |config, credential| resolve_credential(config, config_path, credential),
+        |config, credential| crate::resolve_credential(config, config_path, credential),
     )
     .map_err(submit_model_error)?;
     let (adapter, binding) = selected.into_parts();

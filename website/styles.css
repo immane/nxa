@@ -144,24 +144,45 @@ pre code { background: none; border: 0; padding: 0; color: inherit; }
 }
 .nav-cta:hover { background: rgba(57, 255, 136, 0.08); text-decoration: none; }
 
-.nav-tools { display: flex; align-items: center; gap: 10px; }
+.nav-tools { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.nav-tools .nav-cta { flex: none; }
 
-.lang-select {
-  max-width: 10.5rem;
-  padding: 6px 26px 6px 10px;
-  font: inherit;
-  font-size: 12.5px;
-  color: var(--muted);
-  background: var(--bg-raise)
-    url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6'><path d='M1 1l4 4 4-4' fill='none' stroke='%238b998f' stroke-width='1.5'/></svg>")
-    no-repeat right 9px center / 10px 6px;
+.language-control:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+  min-width: 0;
+  max-width: 12rem;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg-raise);
   border: 1px solid var(--line-strong);
   border-radius: 999px;
-  appearance: none;
-  -webkit-appearance: none;
+}
+.language-globe, .language-arrow { flex: none; }
+.language-globe { color: var(--green); }
+.language-arrow { color: var(--muted); }
+.language-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.language-control:hover, .language-control:focus-within {
+  background: #0d1a13;
+  border-color: var(--green);
+}
+.language-control:focus-within { outline: 2px solid var(--green); outline-offset: 3px; }
+
+/* Keep the browser's picker and keyboard behavior; only the closed face is styled. */
+.lang-select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  font-size: 16px;
   cursor: pointer;
 }
-.lang-select:hover { color: var(--text); border-color: var(--green); }
 
 /* ── hero ────────────────────────────────────────────── */
 main { padding: 0 max(20px, calc((100vw - var(--max)) / 2)); }
@@ -300,17 +321,17 @@ h1 { margin: 0; font-weight: 700; }
 .lights i:first-child { background: var(--green-deep); }
 .term-title { font-size: 12px; color: var(--faint); }
 .term-cap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
   padding: 8px 14px;
   font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--faint);
+  color: var(--muted);
   border-top: 1px solid var(--line);
 }
 
 .term-body {
   margin: 0;
-  min-height: 300px;
   padding: 20px 22px 24px;
   font-size: 13.5px;
   line-height: 1.75;
@@ -323,15 +344,6 @@ h1 { margin: 0; font-weight: 700; }
 .term-body .g { color: var(--green); }
 .term-body .o { color: var(--muted); }
 .term-body .w { color: var(--text); }
-.term-body .cursor {
-  display: inline-block;
-  width: 0.6em;
-  height: 1.15em;
-  vertical-align: -0.2em;
-  background: var(--green);
-  box-shadow: var(--glow);
-  animation: blink 1.1s steps(1) infinite;
-}
 
 /* ── highlight strip ─────────────────────────────────── */
 .strip ul {
@@ -361,6 +373,7 @@ h1 { margin: 0; font-weight: 700; }
 .section { padding: clamp(72px, 11vh, 128px) 0 0; }
 
 .section-head { margin-bottom: 36px; }
+.section-intro { max-width: 68ch; margin: 12px 0 0; color: var(--muted); }
 .kicker {
   margin: 0 0 10px;
   font-size: 12px;
@@ -404,20 +417,6 @@ h3 { margin: 0 0 10px; font-size: 16px; letter-spacing: -0.01em; }
 .card:hover::after { opacity: 1; }
 .card p { margin: 0; color: #b3bfb7; font-size: 14px; }
 
-.tag {
-  display: inline-block;
-  margin-right: 10px;
-  padding: 1px 8px;
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--green);
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-  vertical-align: 2px;
-}
-
 /* ── tabs ────────────────────────────────────────────── */
 .tablist {
   display: inline-flex;
@@ -457,24 +456,13 @@ h3 { margin: 0 0 10px; font-size: 16px; letter-spacing: -0.01em; }
   background: #050706;
 }
 .panel p { margin: 16px 2px 0; color: #b3bfb7; font-size: 14px; }
-
-/* Text-only surfaces share the TUI screenshot's frame height, so switching
-   tabs keeps the page still. The stage stays transparent: the terminal
-   window itself is the illustration. */
 .panel-text {
   display: flex;
   flex-direction: column;
-  justify-content: center;
   gap: 18px;
-  width: 100%;
-  aspect-ratio: 1100 / 698;
-  min-height: 340px;
-  padding: clamp(12px, 3vw, 36px) 0;
 }
 .panel-text p { margin: 0; max-width: 62ch; }
-.term-compact { width: 100%; }
 .term-compact .term-body {
-  min-height: 0;
   font-size: 13px;
   line-height: 1.9;
   text-shadow: none;
@@ -680,8 +668,7 @@ h3 { margin: 0 0 10px; font-size: 16px; letter-spacing: -0.01em; }
   .nav nav { display: none; }
   .nav { justify-content: space-between; gap: 12px; }
   body { font-size: 14.5px; }
-  .lang-select { max-width: 7.5rem; padding-right: 22px; font-size: 12px; }
-  .panel-text { aspect-ratio: auto; min-height: 0; }
-  .term-body { min-height: 0; font-size: 12.5px; }
+  .language-control:not([hidden]) { gap: 6px; min-height: 40px; font-size: 12px; }
+  .term-body { font-size: 12.5px; }
   .numbers th, .numbers td { padding: 12px 14px; }
 }

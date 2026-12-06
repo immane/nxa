@@ -7,7 +7,19 @@
   const DEFAULT = "en";
   const STORAGE_KEY = "nxa.locale";
   const select = document.getElementById("lang-select");
+  const control = document.querySelector(".language-control");
+  const languageName = control?.querySelector(".language-name");
   const cache = new Map();
+
+  const showLanguage = (locale) => {
+    if (!select) return;
+    select.value = locale;
+    const option = select.selectedOptions[0];
+    if (option && languageName) {
+      languageName.textContent = option.label;
+      languageName.lang = option.lang;
+    }
+  };
 
   const normalize = (value) => {
     if (!value) return null;
@@ -85,7 +97,8 @@
     window.history.replaceState(null, "", url);
   };
 
-  const setLocale = async (locale, { persist = true, syncUrl = false } = {}) => {    let messages = cache.get(locale);
+  const setLocale = async (locale, { persist = true, syncUrl = false } = {}) => {
+    let messages = cache.get(locale);
     if (!messages) {
       try {
         const response = await fetch(`i18n/${locale}.json`, { cache: "no-cache" });
@@ -105,7 +118,7 @@
       messages,
       t: (key, fallback) => messages[key] ?? fallback,
     };
-    if (select) select.value = locale;
+    showLanguage(locale);
     if (persist) {
       try {
         window.localStorage.setItem(STORAGE_KEY, locale);
@@ -118,9 +131,13 @@
     return true;
   };
 
-  select?.addEventListener("change", () => {
-    setLocale(select.value, { syncUrl: true });
+  select?.addEventListener("change", async () => {
+    showLanguage(select.value);
+    if (!(await setLocale(select.value, { syncUrl: true }))) {
+      showLanguage(document.documentElement.lang);
+    }
   });
+  if (select && control) control.hidden = false;
 
   window.addEventListener("popstate", () => {
     setLocale(fromUrl() || DEFAULT, { persist: false });

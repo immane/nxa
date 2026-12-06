@@ -2,8 +2,8 @@
 
 //! M0 headless composition root: fake-wired, test-only.
 //!
-//! [`stdio`] is the opt-in interactive mode; the rest of this file is the
-//! unchanged one-shot composition root.
+//! [`stdio`] is the production interactive mode; [`one_shot`] is the explicit
+//! production single-task command. This file implements the legacy test runner.
 //!
 //! The binary owns the M0 composition root for headless mode: it builds the
 //! runtime with a scripted [`FakeProvider`] plus [`FakeTool`] set, submits one task taken from
@@ -77,6 +77,7 @@
 //! unchanged and never touches this module.
 
 pub mod cli;
+pub mod one_shot;
 pub mod stdio;
 
 use std::collections::VecDeque;
@@ -95,6 +96,18 @@ use nxa_core::{
 use nxa_fakes::{FakeProvider, FakeTool, candidate, stop_turn, tool_turn};
 use nxa_runtime::transport::{ORDERED_EVENT_BUFFER_CAPACITY, OrderedEventConsumer};
 use nxa_runtime::{EventStreams, Policy, Runtime, RuntimeConfig};
+
+pub(crate) fn resolve_credential(
+    config: &nxa_config::UserConfig,
+    path: Option<&std::path::Path>,
+    credential: &nxa_config::CredentialRef,
+) -> Result<String, nxa_config::ConfigError> {
+    use nxa_bootstrap::session::resolve_provider_credential;
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    return resolve_provider_credential(config, path, None, credential);
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    resolve_provider_credential(config, path, credential)
+}
 
 /// Unstable test-only output revision. Parsers must exact-match this.
 pub const OUTPUT_REV: &str = "m0-test-1";

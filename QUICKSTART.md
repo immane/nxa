@@ -3,7 +3,7 @@
 ## Status snapshot
 
 - See `git status` and `git log` for the current worktree and revision.
-- Implementation stage: **0.4.1-beta.1**, built on the M0 runtime:
+- Implementation stage: **0.4.1-beta.2**, built on the M0 runtime:
   Chat Completions, OpenAI Responses, and Anthropic Messages adapters
   (`nxa-openai`, HTTP or
   HTTPS through the system `openssl` TLS bridge) and development-mode file
@@ -26,10 +26,11 @@
   remain blocked; escaped-descendant cleanup is still limited. Continued
   macOS-only development is not cross-platform security acceptance.
 - Responses and Messages are covered by offline fixtures, not universal live
-  compatibility evidence. The TUI and server can use configured live providers;
-  headless remains scripted. See [Testing](docs/testing.md) for routine checks
-  and the optional suite. CI's Ubuntu/macOS jobs do not replace the outstanding
-  platform-specific security evidence.
+  compatibility evidence. The TUI, server, and the explicit `nxa run` one-shot
+  use configured live providers; the legacy `nxa headless TASK` entry remains
+  scripted. See [Testing](docs/testing.md) for routine checks and the optional
+  suite. CI's Ubuntu/macOS jobs do not replace the outstanding platform-specific
+  security evidence.
 
 ## Prerequisites
 
@@ -48,16 +49,21 @@
 
 ```sh
 cargo run -p nxa-headless --locked --offline -- "hello"
+cargo run -p nxa-cli --locked --offline -- run 'Reply with exactly Hello, world!'
 # Interactive terminal; configure a provider/model below before submitting:
 cargo run -p nxa-tui --locked --offline
 ```
+
+The `nxa-cli` line is the live one-shot: it uses the configured startup model
+and may incur provider charges. The `nxa-headless` line is the scripted test
+runner.
 
 ### Build integrated platform packages
 
 | Target | Build on the target platform | Contents |
 | --- | --- | --- |
-| macOS arm64 | `sh scripts/package-macos-dmg.sh` | One DMG: native App, embedded Web, TUI, Server and both Headless modes |
-| Linux x86_64 | `python3 scripts/package-release.py --offline` | One `.tar.gz`: embedded Web through Server, TUI and both Headless modes; no desktop App |
+| macOS arm64 | `sh scripts/package-macos-dmg.sh` | One DMG: native App, embedded Web, TUI, Server, live one-shot and both Headless modes |
+| Linux x86_64 | `python3 scripts/package-release.py --offline` | One `.tar.gz`: embedded Web through Server, TUI, live one-shot and both Headless modes; no desktop App |
 | Windows 11 x64 | `python -B packaging/windows/build.py --fetch-build-sdk --output-dir dist` | One portable ZIP: `nxa.exe` desktop App and the shared `nxa-cli.exe` console/backend ([prerequisites](packaging/windows/README.md)) |
 
 For a CI build without publication, run **Release** on the desired source ref
@@ -134,6 +140,23 @@ nxa tui
 nxa server --port 8471
 nxa headless "hello"  # Scripted test runner, not a live-model client
 ```
+
+### Run one prompt from the command line
+
+Current multicall releases include `nxa run`; the legacy standalone installer
+does not.
+
+```sh
+nxa run 'Reply with exactly Hello, world!'
+```
+
+`run` uses the configured startup model (most recent, first favourite, then
+first configured). It sends one task to the configured provider and may incur
+provider charges. It does not open a TUI, register tools, read project content,
+or save a session. On success stdout contains only the completed reply, with
+a final newline. Errors go to stderr and exit nonzero; missing or invalid
+arguments give exit code `2`. Use `nxa run -- "-prompt"` if the prompt starts
+with `-`. The older `nxa headless TASK` remains a test-only scripted runner.
 
 In an interactive terminal, `nxa` alone opens the TUI. Otherwise it prints help.
 Only `nxa` is installed in the command directory. Its private programs are

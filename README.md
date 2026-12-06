@@ -56,7 +56,7 @@ fetch, multi-language code navigation, and an MCP bridge live in
 | What we measured | Result |
 | --- | --- |
 | Warm TUI launch to composer input response, median | **32.3 ms** on macOS arm64 · **12.4 ms** on Linux x86_64 |
-| Local integrated macOS arm64 preview | **1,446,472 bytes** (~1.38 MiB) DMG, including the APP / WEB / SERVER / CLI / TUI |
+| Local integrated macOS arm64 preview | **1,460,617 bytes** (~1.39 MiB) DMG, including the APP / WEB / SERVER / CLI / TUI |
 
 Startup figures come from 30 runs per reference host and exclude model latency.
 The macOS first-execution security scan is reported separately. The DMG size is
@@ -90,7 +90,7 @@ a local measurement, not a guarantee for every release build.
 
 ## Get started
 
-Choose one package from the [integrated beta release](https://github.com/immane/nxa/releases/tag/v0.4.1-beta.1).
+Choose one package from the [integrated beta release](https://github.com/immane/nxa/releases/latest).
 All three include the terminal, Server with embedded Web, and Headless.
 
 | Platform | Download | Start |
@@ -113,8 +113,11 @@ see [Web setup](docs/design/14-web-client.md).
 ## Architecture
 
 The core defines types and contracts. The runtime owns execution and policy;
-frontends, providers, tools, and storage connect through narrow interfaces. The
-headless frontend is a scripted test runner, not a live-model CLI.
+frontends, providers, tools, and storage connect through narrow interfaces.
+Current multicall releases expose a live, tool-free
+[`nxa run`](QUICKSTART.md#run-one-prompt-from-the-command-line); older
+packages do not. The older `nxa headless TASK` entry remains a scripted test
+runner.
 
 ```mermaid
 flowchart TB
@@ -266,7 +269,7 @@ not an approved isolation boundary. See [Security](SECURITY.md) and the
 
 ## Project Status
 
-**0.4.1-beta.1.** The scoped M0–M4 gates are complete for their recorded reference
+**0.4.1-beta.2.** The scoped M0–M4 gates are complete for their recorded reference
 environments. Production and security readiness are not claimed.
 [Migration status](docs/tasks/08-architecture-migration.md) · [Contributing](CONTRIBUTING.md)
 
