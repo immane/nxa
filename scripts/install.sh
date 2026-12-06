@@ -18,9 +18,9 @@ case "$destination" in /*) ;; *) destination="./$destination" ;; esac
 command -v cargo >/dev/null 2>&1 || { echo "cargo is required to build nxa" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required by nxa-config" >&2; exit 1; }
 printf 'Building nxa (release, container support enabled)...\n'
-(cd "$repo_dir" && cargo build --release --locked --target-dir "$repo_dir/target" \
+(cd "$repo_dir" && cargo build --release --locked --no-default-features --target-dir "$repo_dir/target" \
     -p nxa-tui -p nxa-server -p nxa-headless \
-    --features nxa-tui/container,nxa-server/container,nxa-headless/container --bins)
+    --features nxa-server/container,nxa-headless/container --bins)
 mkdir -p "$destination"
 destination=$(CDPATH= cd -P -- "$destination" && pwd -P)
 libexec="${destination%/*}/libexec"

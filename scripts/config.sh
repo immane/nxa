@@ -29,10 +29,16 @@ if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != provider ] && [ "$1" != model
     exit 2
 fi
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 1; }
+validator_mode=standalone
 case "${0##*/}" in
-    nxa-config)
+    nxa-config|nxa-config-multicall)
         script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-        validator="$script_dir/nxa-server"
+        if [ "${0##*/}" = nxa-config-multicall ]; then
+            validator="$script_dir/nxa"
+            validator_mode=multicall
+        else
+            validator="$script_dir/nxa-server"
+        fi
         if [ ! -f "$validator" ] || [ ! -x "$validator" ]; then
             printf '%s\n' 'nxa config: bundled validator is missing or not executable; reinstall nxa.' >&2
             exit 1
@@ -42,7 +48,7 @@ case "${0##*/}" in
             { echo "nxa-server is required on PATH for config validation" >&2; exit 1; } ;;
 esac
 
-exec python3 -c 'exec(compile(open("/dev/fd/3").read(), "nxa-config", "exec"))' "${1-menu}" "$validator" 3<<'PY'
+exec python3 -c 'exec(compile(open("/dev/fd/3").read(), "nxa-config", "exec"))' "${1-menu}" "$validator" "$validator_mode" 3<<'PY'
 import json
 import getpass
 import errno
@@ -58,6 +64,9 @@ import urllib.request
 from pathlib import Path
 
 kind = sys.argv[1]
+validator = [sys.argv[2]]
+if sys.argv[3] == "multicall":
+    validator.append("server")
 path = os.environ.get("NXA_CONFIG")
 if not path:
     base = os.environ.get("XDG_CONFIG_HOME")
@@ -111,7 +120,7 @@ def optional_uint(label, old=None):
     return int(raw)
 
 def validate(path):
-    result = subprocess.run([sys.argv[2], "--config", str(path), "--check-config"],
+    result = subprocess.run([*validator, "--config", str(path), "--check-config"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     if result.returncode:
         raise ValueError("nxa rejected the configuration: " + result.stderr.strip())

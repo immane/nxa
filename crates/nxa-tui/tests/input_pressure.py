@@ -37,8 +37,8 @@ def stop_target(proc):
         proc.wait(timeout=5)
 
 
-def check(binary, controlling=False, backend="in-process", redirect_stderr=False, multicall=False):
-    if multicall:
+def check(binary, controlling=False, backend="in-process", redirect_stderr=False, entry="standalone"):
+    if entry != "standalone":
         assert backend == "stdio"
     stop = threading.Event()
     sent = []
@@ -110,7 +110,11 @@ def check(binary, controlling=False, backend="in-process", redirect_stderr=False
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
             # The helper acquires the controlling terminal after exec, avoiding
             # Python preexec_fn in this multithreaded fixture.
-            command = [binary, "tui"] if multicall else [binary, "--backend", backend]
+            command = [binary]
+            if entry == "multicall":
+                command.append("tui")
+            elif entry == "standalone":
+                command.extend(["--backend", backend])
             if controlling:
                 command = [sys.executable, __file__, "--controlling-child", *command]
             diagnostics = cleanup.enter_context(tempfile.TemporaryFile()) if redirect_stderr else None
@@ -244,7 +248,9 @@ if __name__ == "__main__":
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
         os.execv(sys.argv[2], sys.argv[2:])
     if sys.argv[2:] == ["--multicall"]:
-        check(sys.argv[1], backend="stdio", multicall=True)
+        check(sys.argv[1], backend="stdio", entry="multicall")
+    elif sys.argv[2:] == ["--installed"]:
+        check(sys.argv[1], backend="stdio", entry="installed")
     else:
         check(sys.argv[1])
         if sys.argv[2:] == ["--both"]:

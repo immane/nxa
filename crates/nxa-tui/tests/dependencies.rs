@@ -12,6 +12,7 @@ const FORBIDDEN: &[&str] = &[
     "nxa-container",
     "nxa-fakes",
     "nxa-bootstrap",
+    "nxa-tui-local",
 ];
 
 #[test]

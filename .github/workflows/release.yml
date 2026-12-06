@@ -42,6 +42,23 @@ jobs:
           python-version: "3.12"
       - name: Build native CLI archive
         run: python3 scripts/package-release.py --output-dir dist
+      - name: Verify the installed stdio TUI
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          archives=(dist/*.tar.gz)
+          test "${#archives[@]}" -eq 1
+          tar -xzf "${archives[0]}" -C "$scratch"
+          python3 "$scratch"/nxa-*/install.py "$scratch/install with spaces/bin"
+          nxa="$scratch/install with spaces/bin/nxa"
+          tui="$scratch/install with spaces/libexec/nxa/nxa-tui"
+          exit_code=0
+          "$nxa" tui --backend in-process --help || exit_code=$?
+          test "$exit_code" -eq 2
+          python3 -B crates/nxa-tui/tests/input_pressure.py "$tui" --installed
+          python3 -B crates/nxa-tui/tests/stage3_parity.py "$tui" --installed
       - name: Build macOS desktop package
         if: runner.os == 'macOS'
         shell: bash

@@ -15,7 +15,9 @@ import tomllib
 
 PACKAGES = ("nxa-tui", "nxa-server", "nxa-headless")
 BINARIES = ("nxa-tui", "nxa-server", "nxa-headless")
-FEATURES = "nxa-tui/container,nxa-server/container,nxa-headless/container"
+# Container execution belongs to the backends. nxa-tui/container would also
+# enable the in-process backend, even with default features disabled.
+FEATURES = "nxa-server/container,nxa-headless/container"
 
 
 def output(argv, root):
@@ -111,11 +113,12 @@ def main():
         "untracked_files_present": any(line.startswith("?? ") for line in status.splitlines()),
         "rustc": compiler, "cargo": output(["cargo", "--version"], root),
         "lockfile_sha256": hashlib.sha256((root / "Cargo.lock").read_bytes()).hexdigest(),
-        "profile": "release", "features": FEATURES.split(","), "locked": True,
+        "profile": "release", "features": FEATURES.split(","), "default_features": False,
+        "locked": True,
         "offline": args.offline,
     }
     target_dir = root / "target/release-package"
-    command = ["cargo", "build", "--release", "--locked", "--target", target,
+    command = ["cargo", "build", "--release", "--locked", "--no-default-features", "--target", target,
                "--target-dir", str(target_dir)]
     for package in PACKAGES:
         command.extend(["-p", package])

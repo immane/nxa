@@ -836,18 +836,26 @@ fn startup_usage(help: bool, entry: EntryPoint) -> ! {
     let (name, backend, demo, container) = match entry {
         EntryPoint::Standalone => (
             "nxa-tui",
-            "  --backend stdio     Experimental: run through the sibling nxa-headless child",
+            if cfg!(feature = "in-process") {
+                "  --backend stdio     Run through the sibling nxa-headless child (default: in-process)"
+            } else {
+                "  --backend stdio     Default: run through the sibling nxa-headless child"
+            },
             if cfg!(feature = "demo") {
                 "  --demo              Run the scripted demo (may use live models and real tools)\n"
             } else {
                 "  Demo support: disabled; rebuild with --features demo to use --demo.\n"
             },
-            concat!(
-                "  For --backend stdio, build the paired nxa-headless with --features container.\n",
-                "  For in-process execution: cargo build -p nxa-tui --features container\n",
-                "  Example: cargo run -p nxa-tui --features container -- --execution container\n",
-                "           --tools-root \"$PWD\" --gateway-image GATEWAY --container-image WORKLOAD\n",
-            ),
+            if cfg!(feature = "in-process") {
+                concat!(
+                    "  For --backend stdio, build the paired nxa-headless with --features container.\n",
+                    "  For in-process execution: cargo build -p nxa-tui --features container\n",
+                    "  Example: cargo run -p nxa-tui --features container -- --execution container\n",
+                    "           --tools-root \"$PWD\" --gateway-image GATEWAY --container-image WORKLOAD\n",
+                )
+            } else {
+                "  Container sessions require the paired nxa-headless with --features container.\n"
+            },
         ),
         EntryPoint::Multicall => (
             "nxa tui",
@@ -892,7 +900,7 @@ fn startup_usage(help: bool, entry: EntryPoint) -> ! {
         demo,
         backend,
         container,
-        if entry == EntryPoint::Multicall {
+        if entry == EntryPoint::Multicall || !cfg!(feature = "in-process") {
             ""
         } else if cfg!(feature = "container") {
             "In-process container support: enabled in this build."

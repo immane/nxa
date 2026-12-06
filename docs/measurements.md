@@ -426,3 +426,86 @@ mounted binary passed every Stage 3 parity check through `nxa tui` with no
 sibling Headless executable. This is a local candidate measurement, not a
 release artifact; the App launcher, Finder/login/restart, installed upgrade
 and container workflows are still untested.
+
+### Standalone Unix CLI: stdio-only TUI
+
+On Apple Silicon (macOS 26.3.1, Rust 1.99.0), rebuilt the Unix CLI archive
+from `6e8e95f` before and after disabling the TUI's in-process backend.
+Both use the same `aarch64-apple-darwin` target, standard `release` profile,
+lockfile, archive builder and installation layout. Server and Headless keep
+container support in both builds. This is not a DMG comparison.
+
+| Artifact | In-process default (bytes) | Stdio-only TUI (bytes) |
+| --- | ---: | ---: |
+| `nxa-tui` | 8,140,928 | 3,739,680 |
+| `nxa-server` | 6,560,480 | 6,560,496 |
+| `nxa-headless` | 6,922,432 | 6,922,400 |
+| Installed command files | 21,654,071 | 17,252,807 |
+| Download (`.tar.gz`) | 7,884,488 | 6,320,095 |
+
+The standalone TUI is 4,401,248 bytes smaller and the download is
+1,564,393 bytes smaller (19.84%). Installed command bytes include the
+launcher and config wizard, not the extracted installer, archive manifest,
+or license. The existing desktop DMG does not contain this TUI.
+
+On macOS, PTY streaming/cancellation, terminal restoration, and the Stage 3
+parity fixture passed against the extracted TUI running from an install path
+with spaces. The installed launcher passed bare interactive `nxa` startup,
+Server config validation, scripted one-shot, config help, and refusal of
+`--backend in-process`. The TUI reported a missing sibling Headless rather
+than using one from `PATH`. Installing the stdio archive over the baseline
+replaced the TUI at the same path without changing fixture config or history
+files. This does not validate native Linux or real container execution.
+
+Warm PTY measurements used an empty temporary HOME/XDG and 20 runs per
+layout, interleaved in batches of five after one discarded launch per layout.
+Spawn to first echoed composer input (p50 / p95 / max) was
+35.46 / 53.05 / 60.47 ms in-process and 38.53 / 60.51 / 61.12 ms over stdio.
+The standalone Headless spawn-to-`ready` probe was
+4.49 / 5.63 / 6.00 ms over 20 warm launches. These are warm latency samples,
+not cold-start, process memory, or five-surface release measurements.
+
+### Five-surface candidate with a native launcher
+
+Rebuilt on Apple Silicon macOS 26.3.1 with Rust 1.99.0, from `6e8e95f` plus
+the multicall launcher and CLI changes. Unlike the template probes above,
+these builds compile the Swift launcher from source. The local Command
+Line Tools exposed two identical `SwiftBridging` module definitions; a
+build-local VFS overlay hid the duplicate map without changing the SDK or
+toolchain on disk. All images use a stripped launcher, ad-hoc signing,
+HFS+/ULMO, and an `Applications` link. The desktop-only control uses the
+release Server build (`opt-level = "s"`); the five-surface candidates share
+the same container-enabled multicall executable (`opt-level = "z"`),
+configuration wizard, icon and embedded Web assets.
+
+| Layout | Swift launcher (bytes) | DMG (bytes) | Installed regular file bytes |
+| --- | ---: | ---: | ---: |
+| Desktop-only control (`-O`) | — | 1,218,824 | 3,695,594 |
+| Five surfaces (`-O`) | 256,720 | 1,640,341 | 4,166,862 |
+| Five surfaces (`-Osize`) | 241,184 | 1,638,828 | 4,151,326 |
+
+Changing only the Swift optimization flag reduced the launcher by 15,536 B
+and the image by 1,513 B. The `-Osize` image still needs 164,269 B of savings
+to fall below 1,474,560 B. A fresh run of the updated packager produced
+1,638,824 B with the same executable sizes, still 164,265 B over the
+largest allowed image. The packed multicall executable is 3,797,008 B;
+the seven embedded Web assets sum to 534,246 B before compression, the App
+icon is 81,058 B, and the wizard is 28,204 B. As separate xz streams these
+are 1,478,084 B for the executable (including Web), 113,604 B for the Web
+assets alone, 39,072 B for the icon, and 7,436 B for the wizard. These
+figures indicate where to investigate; they are neither additive nor
+predictions of savings in the DMG.
+
+The `-O` image mounted and passed strict signature verification after a
+copy to an install path with spaces. From that copy, bare interactive
+`nxa`, project/config validation, the paired wizard lookup, scripted
+one-shot, and both multicall PTY fixtures passed. All seven served asset
+bodies matched the source bytes, and the desktop-login HTTP exchange
+accepted a code only once before and after a Server restart. Isolated
+native launcher builds of both variants signed into WebKit, restarted
+with a new managed Server PID after selecting a fixture project, signed in
+again, and released the listener on quit. The isolated smoke used a
+different port, bundle identity and data directory and did not touch the
+existing App on port 8471. Launching the unmodified DMG copy from Finder,
+the default-browser menu action, upgrade and a real container run are not
+covered by these checks.
