@@ -72,18 +72,19 @@
   });
 
   // ── Copy buttons ─────────────────────────────────────────────────
+  const label = (key, fallback) => window.NXA_I18N?.t(key, fallback) ?? fallback;
   document.querySelectorAll("[data-copy]").forEach((button) => {
     button.addEventListener("click", async () => {
       const source = document.getElementById(button.dataset.copy);
       try {
         await navigator.clipboard.writeText(source.textContent);
-        button.textContent = "copied";
+        button.textContent = label("ui.copied", "copied");
         button.dataset.state = "done";
       } catch {
-        button.textContent = "select";
+        button.textContent = label("ui.select", "select");
       }
       setTimeout(() => {
-        button.textContent = "copy";
+        button.textContent = label("ui.copy", "copy");
         delete button.dataset.state;
       }, 1600);
     });
