@@ -68,9 +68,9 @@ The prototype is kept behind additive Cargo features and is explicitly exposed t
 | `crates/nxa-container/src/*.rs` | Feature-gated gateway/workload, transport, worker, keeper and ownership prototype | Complete restart recovery and isolation validation before security claims |
 | `crates/nxa-tools/src/fs.rs`, `fs_access/` | Descriptor-bound file operations | Reuse inside a Linux worker rooted at `/workspace`, not on the host |
 | `crates/nxa-tools/src/exec.rs` | Mandatory local OS sandbox | Leave local behavior unchanged; container commands use a separate adapter |
-| `crates/nxa-tui/src/main.rs` | Startup parsing, session composition, notices; mode switching is disabled for container sessions | Implement verified workload recreation before supporting read-only mode transitions |
-| `crates/nxa-server/src/main.rs`, `server.rs` | CLI, `ToolsMode`, per-session composition/cleanup under authenticated real-tools admission | Keep container setup off the sessions-map lock and cleanup outside it |
-| `crates/nxa-headless/src/main.rs` | Scripted fake runner | Preserve fake-only behavior; reject container selection rather than implying real execution |
+| `crates/nxa-tui/src/cli.rs` | Startup parsing, session composition, notices; mode switching is disabled for container sessions | Implement verified workload recreation before supporting read-only mode transitions |
+| `crates/nxa-server/src/cli.rs`, `server.rs` | CLI, `ToolsMode`, per-session composition/cleanup under authenticated real-tools admission | Keep container setup off the sessions-map lock and cleanup outside it |
+| `crates/nxa-headless/src/cli.rs` | Scripted fake runner | Preserve fake-only behavior; reject container selection rather than implying real execution |
 | `crates/nxa-config` | User/provider/mode configuration | No persistent container configuration required in the first release |
 
 The dependency direction remains frontend composition → concrete tools and runtime; runtime → domain types/shared validation. Runtime must not import Docker adapters. Do not introduce a universal execution framework, plugin registry, or permission DSL.

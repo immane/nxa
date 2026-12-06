@@ -6,6 +6,7 @@ on:
       - '.github/workflows/windows-port.yml'
       - 'crates/nxa-windows/**'
       - 'crates/nxa-server/src/main.rs'
+      - 'crates/nxa-server/src/cli.rs'
       - 'crates/nxa-server/src/server.rs'
       - 'crates/nxa-server/Cargo.toml'
       - 'crates/nxa-server/web/**'

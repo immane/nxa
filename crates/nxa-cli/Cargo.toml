@@ -1,0 +1,23 @@
+[package]
+name = "nxa-cli"
+version = "0.4.1-beta.0"
+edition = "2024"
+publish = false
+autotests = false
+
+[[bin]]
+name = "nxa"
+path = "src/main.rs"
+
+[[test]]
+name = "behavior"
+path = "tests/behavior.rs"
+
+[features]
+container = ["nxa-server/container", "nxa-headless/container"]
+windows-beta = ["nxa-server/windows-beta", "nxa-headless/windows-beta"]
+
+[dependencies]
+nxa-headless = { path = "../nxa-headless" }
+nxa-server = { path = "../nxa-server" }
+nxa-tui = { path = "../nxa-tui", default-features = false }

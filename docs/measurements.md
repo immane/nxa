@@ -325,3 +325,104 @@ run index 6), whose JSON recorded `ready.ms` 66.40 ms and `input_probe.ms`
 `spawn_to_response_ms` 228.19 ms, `ready.ms` 192.58 ms, `first_visible_ms`
 189.69 ms, and `input_probe.ms` 35.47 ms. The harness records no finer
 internal phases.
+
+## Stage 4 macOS package size probe
+
+Measured on Apple M4, macOS 26.3.1 arm64, Rust 1.99.0, from `d4c65460` plus
+the TUI change that lets the stdio child validate container capability. The
+Rust artifacts use `aarch64-apple-darwin` and the `release-package` profile
+(size optimization, full LTO, one codegen unit, stripped symbols). Both
+candidates enable container support in the engine and omit the in-process
+backend and test/demo code from the production TUI. The scratch dispatcher
+uses the existing Server, Headless and TUI entry-point implementations: A
+dispatches Server and Headless from a shared engine with an adjacent thin
+TUI; B links them with the thin TUI and adds `headless --stdio` when spawning
+itself. Neither duplicates the embedded Web assets or bundles container
+images or external runtimes.
+
+The release packager rebuilt the Server baseline but could not compile the
+launcher on this host: the local Command Line Tools reported duplicate
+`SwiftBridging` modules. For this probe only, each app uses a copy of the
+same installed launcher, plist and icon as a template, then is ad-hoc
+re-signed and packed into an HFS+/ULMO DMG with the `Applications` link.
+Installed bytes sum regular files (including signature resources), not
+filesystem blocks or symlink targets. The desktop template is a control for
+bundle overhead, **not** a feature-equivalent baseline.
+
+| Layout | Rust files (bytes) | DMG bytes | Installed file bytes | Over size limit |
+| --- | --- | ---: | ---: | ---: |
+| Desktop template + freshly built Server | `nxa-server` 3,352,608 | 1,220,952 | 3,695,610 | — |
+| A: engine + thin TUI | `nxa-engine` 3,965,168; `nxa-tui` 1,797,200 | 2,070,334 | 6,105,804 | 595,774 B |
+| B: multicall | `nxa-cli` 4,909,264 | 1,770,018 | 5,252,363 | 295,458 B |
+
+Each template also contains the 258,304 B launcher, 976 B plist and
+81,058 B icon. The signature resource manifest is 2,664 B for the desktop
+control, 3,098 B for A and 2,761 B for B. A's Server and Headless filenames
+are relative symlinks to its engine; B's Server filename is a relative
+symlink to its multicall binary.
+
+Both images verified and mounted read-only. Smoke runs from copied apps in
+paths with spaces passed ad-hoc signature verification, config validation,
+Server health and embedded Web retrieval, scripted one-shot, and the stdio
+TUI streaming/cancellation and terminal restoration fixture. A used its
+paired engine; B invoked the `tui` subcommand directly and spawned itself.
+Standalone handshakes passed 20/20 per layout, but B's standalone readiness
+probe used a shell wrapper to adapt the test harness, so those timings are
+not a matched A/B comparison. This is not native launcher acceptance.
+
+B was 300,316 B smaller on download, but neither prototype meets the
+strict `< 1,474,560 B` gate. Neither is a release candidate. A real cutover
+must validate a fresh launcher build and update its process identity check
+for the renamed executable instead of assuming that the compatibility
+symlink changes the executable path reported by the OS. Finder, login and
+restart, upgrade, container workflows, and matched cold/warm and combined
+parent/child resource measurements remain release gates.
+
+### B size-optimization follow-up
+
+Repacked the `s` build, then rebuilt B from the same scratch source and
+lockfile with only `CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z` changed.
+Both packages use the original B app as the bundle template and the same
+signing, filesystem and compression settings. The comparison keeps all five
+surfaces and the container-enabled engine; all seven embedded Web assets
+match the source bytes in both binaries. Repacking `s` changed the earlier DMG
+measurement by 8 B without changing the installed files' sizes.
+
+| `opt-level` | `nxa-cli` bytes | DMG bytes | Installed file bytes |
+| --- | ---: | ---: | ---: |
+| `s` | 4,909,264 | 1,770,026 | 5,252,363 |
+| `z` | 3,780,352 | 1,628,016 | 4,123,451 |
+
+`z` saved 142,010 B (8.0%) in the DMG. The smaller image still needs
+another 153,457 B of savings to fall strictly below 1,474,560 B. The
+experiment does not change the production profile or default backend.
+
+The `z` DMG checksum and copied app signature verified. From a path with
+spaces the copied app passed config validation, Server/Web and scripted
+one-shot smoke, plus stdio TUI streaming, cancellation and terminal
+restoration. The container feature was retained, but no container was run.
+
+For warm PTY first echoed composer input, `readiness.py` ran 20 samples per
+build in interleaved batches with an empty temporary home and one discarded
+warm-up per build. Spawn-to-input p50 / p95 / max was 41.87 / 57.91 / 72.15 ms
+for `s` and 40.98 / 64.53 / 99.90 ms for `z`. An earlier batch interrupted by
+the outer timeout included a 156.87 ms `z` sample. These small samples do not
+establish performance parity or measure full-session throughput.
+
+### Integrated multicall candidate
+
+The first in-tree Stage 4 candidate, `nxa-cli`, was built from the same
+worktree with `opt-level = "z"`, full LTO, one codegen unit, stripped symbols,
+the `aarch64-apple-darwin` target and container support. The production
+binary is 3,796,992 bytes. Packed into the same app template and DMG settings
+as the B probe, it produced a 1,633,464-byte image and 4,140,091 installed
+file bytes. It is 158,905 bytes above the largest allowed image (1,474,559
+bytes), so the package gate remains closed.
+
+The mounted image verified and passed ad-hoc strict signature checking,
+`--version`, Server config validation, scripted one-shot, `/health`, embedded
+Web retrieval, and the stdio TUI streaming/cancellation fixture. The same
+mounted binary passed every Stage 3 parity check through `nxa tui` with no
+sibling Headless executable. This is a local candidate measurement, not a
+release artifact; the App launcher, Finder/login/restart, installed upgrade
+and container workflows are still untested.

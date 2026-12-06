@@ -1,16 +1,21 @@
-"""Offline Stage 3 parity: approval, restore, model freezing and Plan denial.
+"""Offline Stage 3 parity, including persistence errors and draft retention.
 
 Runs the same fixtures against the in-process and stdio TUI backends. The
 provider is a loopback Chat Completions SSE server; no live service or user
 credential is used. Build the two executables together, then run:
 
     python3 -B crates/nxa-tui/tests/stage3_parity.py target/debug/nxa-tui --compare-backends
+    python3 -B crates/nxa-tui/tests/stage3_parity.py target/debug/nxa --multicall
+
+The `--multicall` form checks the Stage 4 candidate through `nxa tui`; it does
+not require or resolve a sibling Headless executable.
 """
 
 import fcntl
 import http.server
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import pty
 import select
@@ -83,6 +88,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
     stop = None
     sent = None
     requests = None
+    finish_save_failure_run = threading.Event()
 
     def log_message(self, *_args):
         pass
@@ -103,6 +109,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
                     {"path": "approval-note.txt", "content": "stage3-fixture"}))
             elif "approval" in prompt:
                 self.wfile.write(text_sse("approval fixture complete"))
+            elif prompt == "save failure after acceptance":
+                assert self.finish_save_failure_run.wait(20), "save-failure run was not released"
+                self.wfile.write(text_sse("save failure fixture complete"))
             elif "model freeze" in prompt and "follow-up" in prompt:
                 self.wfile.write(text_sse("freeze fixture complete"))
             elif "model freeze" in prompt:
@@ -124,7 +133,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
 
 class Tui:
-    def __init__(self, binary, mode, home, workspace, config):
+    def __init__(self, binary, mode, home, workspace, config, multicall=False):
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
         self.screen = ProbeScreen(120, 40)
@@ -135,8 +144,13 @@ class Tui:
                "XDG_CACHE_HOME": str(home / "cache"), "NXA_CONFIG": str(config),
                "TERM": "xterm-256color", "TEST_PROVIDER_KEY": "synthetic",
                "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-        command = [str(Path(binary).resolve()), "--backend", mode,
-                   "--tools-root", str(workspace), "--strict-tools", "--network", "disabled"]
+        command = [str(Path(binary).resolve())]
+        if multicall:
+            command.append("tui")
+        else:
+            command.extend(["--backend", mode])
+        command.extend(["--tools-root", str(workspace), "--strict-tools",
+                        "--network", "disabled"])
         self.proc = subprocess.Popen(command, stdin=self.slave, stdout=self.slave,
                                      stderr=self.slave, env=env, cwd=workspace,
                                      start_new_session=True)
@@ -256,11 +270,78 @@ def history_index(home):
     return store / "session-index.json"
 
 
-def check_main(binary, mode, base):
-    home, workspace = prepare_home(base, mode)
+@contextmanager
+def obstruct_session_bodies(home):
+    # An ordinary file where the private store expects its body directory
+    # fails even as root, without overwriting any saved history.
+    directory = history_index(home).parent / "sessions"
+    backup = directory.with_name("sessions-fixture-backup")
+    directory.rename(backup)
+    try:
+        directory.touch(exist_ok=False)
+        try:
+            yield
+        finally:
+            directory.unlink()
+    finally:
+        backup.rename(directory)
+
+
+def check_save_failure(binary, mode, base, multicall=False):
+    label = "multicall" if multicall else mode
+    home, workspace = prepare_home(base, label + "-save-failure")
+    tui = Tui(binary, mode, home, workspace, write_config(home), multicall=multicall)
+    release = Provider.finish_save_failure_run
+    release.clear()
+    try:
+        tui.wait(lambda: tui.contains("composer (fixed)"), "save-failure first frame")
+        before = len(Provider.requests)
+        draft = "save failure after acceptance"
+        tui.submit(draft)
+        tui.wait(lambda: tui.status() == "running" and len(Provider.requests) > before,
+                 "provider reached after admission")
+        assert last_user_text(Provider.requests[before]) == draft
+        with obstruct_session_bodies(home):
+            release.set()
+            tui.wait(lambda: tui.contains("source history save failed"),
+                     "terminal notice for failed persistence")
+            assert tui.status().startswith("finished: "), tui.row(-1)
+            assert not tui.contains("source history saved")
+        tui.quit()
+        print(label, "accepted run reports failed persistence: PASS")
+    finally:
+        release.set()
+        tui.close()
+
+
+def check_rejected_draft(binary, mode, base, multicall=False):
+    label = "multicall" if multicall else mode
+    home, workspace = prepare_home(base, label + "-rejected-draft")
+    tui = Tui(binary, mode, home, workspace, write_config(home), multicall=multicall)
+    try:
+        tui.wait(lambda: tui.contains("composer (fixed)"), "rejection first frame")
+        before = len(Provider.requests)
+        draft = "retain this rejected draft"
+        with obstruct_session_bodies(home):
+            tui.submit(draft)
+            tui.wait(lambda: tui.contains("submit not accepted (Rejected); draft preserved")
+                     and draft in tui.row(-3), "rejected draft still in the composer")
+            assert tui.status() == "idle" and "run:no run" in tui.row(0)
+            assert len(Provider.requests) == before, "rejected submit reached the provider"
+        tui.write(b"\x03")
+        tui.wait(lambda: draft not in tui.row(-3), "clear draft")
+        tui.quit()
+        print(label, "store rejection preserves draft without starting a run: PASS")
+    finally:
+        tui.close()
+
+
+def check_main(binary, mode, base, multicall=False):
+    label = "multicall" if multicall else mode
+    home, workspace = prepare_home(base, label)
     config = write_config(home)
     note = workspace / "approval-note.txt"
-    first = Tui(binary, mode, home, workspace, config)
+    first = Tui(binary, mode, home, workspace, config, multicall=multicall)
     try:
         first.wait(lambda: first.contains("composer (fixed)") and first.contains("m1 @ p"),
                    "first frame")
@@ -271,13 +352,13 @@ def check_main(binary, mode, base):
         first.wait(lambda: first.contains("sess:s2") and first.status() == "idle",
                    "new slot during approval", 10)
         assert not first.contains("approval required") and not first.contains(
-            "approval unfocused"), ("approval leaked into another slot", "".join(first.screen.cells))
+            "approval unfocused"), "approval leaked into another slot"
         first.command("session switch s1")
         first.focus_approval()
         first.write(b"a")
         first.wait(lambda: first.status() == "finished: Completed", "approved run", 15)
-        assert note.exists(), "approved write did not create its file"
-        print(mode, "approval switch/allow once: PASS")
+        assert note.read_text() == "stage3-fixture", "approved write did not create the expected file"
+        print(label, "approval switch/allow once: PASS")
         first.quit()
     finally:
         first.close()
@@ -293,15 +374,17 @@ def check_main(binary, mode, base):
     session = sessions[0]["session"]
     note.unlink()
 
-    second = Tui(binary, mode, home, workspace, config)
+    second = Tui(binary, mode, home, workspace, config, multicall=multicall)
     try:
         second.wait(lambda: second.contains("composer (fixed)"), "restart frame")
+        before = len(Provider.requests)
         second.command("session restore " + session)
         second.wait(lambda: second.contains("sess:s2") and second.contains(
             "interrupted calls remain uncertain") and second.status() == "idle",
             "restored session idle", 20)
         assert not note.exists(), "restore replayed the previous write"
-        print(mode, "restore idle without replay: PASS")
+        assert len(Provider.requests) == before, "restore called the provider"
+        print(label, "restore idle without replay: PASS")
 
         before = len(Provider.requests)
         second.submit("approval fixture")
@@ -312,7 +395,7 @@ def check_main(binary, mode, base):
         second.write(b"d")
         second.wait(lambda: second.status() == "finished: Completed", "denied restored write", 15)
         assert not note.exists(), "denied restored write created a file"
-        print(mode, "restore does not carry grants: PASS")
+        print(label, "new write after restore still requires approval: PASS")
 
         second.command("session new")
         second.wait(lambda: second.contains("sess:s3") and second.status() == "idle", "model slot")
@@ -332,7 +415,7 @@ def check_main(binary, mode, base):
         second.wait(lambda: second.status() == "finished: Completed", "follow-up complete", 10)
         assert first_model == "model-one", (first_model, Provider.requests)
         assert second_model == "model-two", (second_model, Provider.requests)
-        print(mode, "model freeze after acceptance: PASS")
+        print(label, "model freeze after acceptance: PASS")
 
         second.command("session new")
         second.wait(lambda: second.contains("sess:s4") and second.status() == "idle", "plan slot")
@@ -342,18 +425,14 @@ def check_main(binary, mode, base):
         second.submit("approval fixture")
         second.wait(lambda: second.status() == "finished: Completed", "plan denial complete", 15)
         assert not second.contains("approval required") and not second.contains(
-            "approval unfocused"), ("plan asked for approval", "".join(second.screen.cells))
+            "approval unfocused"), "Plan asked for approval"
         assert not note.exists(), "plan wrote a file"
         assert second.contains("Denied") or second.contains("read-only"), (
-            "plan denial was not visible", "".join(second.screen.cells))
-        print(mode, "plan write denial: PASS")
+            "Plan denial was not visible")
+        print(label, "plan write denial: PASS")
         second.quit()
     finally:
         second.close()
-
-
-
-
 
 
 with tempfile.TemporaryDirectory(prefix="nxa-stage3-") as directory:
@@ -366,11 +445,16 @@ with tempfile.TemporaryDirectory(prefix="nxa-stage3-") as directory:
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        modes = ["in-process"]
-        if sys.argv[2:] == ["--compare-backends"]:
-            modes.append("stdio")
-        for mode in modes:
-            check_main(sys.argv[1], mode, root)
+        if sys.argv[2:] == ["--multicall"]:
+            modes = [("stdio", True)]
+        else:
+            modes = [("in-process", False)]
+            if sys.argv[2:] == ["--compare-backends"]:
+                modes.append(("stdio", False))
+        for mode, multicall in modes:
+            check_main(sys.argv[1], mode, root, multicall)
+            check_save_failure(sys.argv[1], mode, root, multicall)
+            check_rejected_draft(sys.argv[1], mode, root, multicall)
     finally:
         Provider.stop.set()
         server.shutdown()

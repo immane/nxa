@@ -10,7 +10,8 @@ PROFILE=release-package
 BUILD="$ROOT/target/macos-app/$TARGET/$PROFILE"
 APP_ICON="$ROOT/docs/icons/nxa-icon-1024.png"
 VERSION=$(awk -F '"' '/^version = / { print $2; exit }' "$ROOT/crates/nxa-tui/Cargo.toml" | sed 's/-.*//')
-SWIFTC=$(xcrun --find swiftc)
+SWIFTC=$(xcrun --sdk macosx --find swiftc)
+MACOS_SDK=$(xcrun --sdk macosx --show-sdk-path)
 
 case "$(uname -m)" in
   arm64) ;;
@@ -31,7 +32,7 @@ cp "$ROOT/packaging/macos/Info.plist" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 cp "$BUILD/nxa-server" "$APP/Contents/Resources/nxa-server"
 chmod 755 "$APP/Contents/Resources/nxa-server"
-"$SWIFTC" -target arm64-apple-macos13.0 -parse-as-library -O -framework AppKit -framework Security -framework WebKit \
+"$SWIFTC" -sdk "$MACOS_SDK" -target arm64-apple-macos13.0 -parse-as-library -O -framework AppKit -framework Security -framework WebKit \
   "$ROOT/packaging/macos/NXA/main.swift" -o "$APP/Contents/MacOS/nxa"
 # The launcher is re-signed by the packaging step; dropping its local symbols
 # keeps the bundle small without affecting the AppKit/WebKit entry points.

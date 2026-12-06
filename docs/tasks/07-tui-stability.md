@@ -22,11 +22,11 @@ the draw path.
 These are code-based hypotheses to validate with measurements, not established
 user-facing performance claims:
 
-- `crates/nxa-tui/src/main.rs`: `interactive_loop` consumes terminal input
+- `crates/nxa-tui/src/cli.rs`: `interactive_loop` consumes terminal input
   from `handle_key_batch` on the 50 ms timer tick. Input can therefore wait for
   a tick even when it is already available. Stream events can also trigger a
   draw before the normal redraw gate is consulted.
-- `crates/nxa-tui/src/main.rs`: `read_input` polls synchronously and drains
+- `crates/nxa-tui/src/cli.rs`: `read_input` polls synchronously and drains
   non-key/non-mouse events, including resize and paste reports. There is no
   dedicated paste editing path.
 - `crates/nxa-tui/src/state.rs`: `visible_lines` derives total retained
@@ -37,13 +37,13 @@ user-facing performance claims:
 - `crates/nxa-tui/src/state.rs`: assistant Markdown is rendered to measure
   height and again to materialize visible rows. The entry height cache does
   not cache the parsed/styled Markdown representation.
-- `crates/nxa-tui/src/main.rs`: pointer hit mapping calls `window_lines`,
+- `crates/nxa-tui/src/cli.rs`: pointer hit mapping calls `window_lines`,
   which reconstructs visible text for mouse events instead of reusing the last
   rendered window.
 - `crates/nxa-tui/src/render.rs`: composer height follows logical line count;
   wrapped visual rows, caret placement, and hit testing should share one layout
   model before adding inline suggestions.
-- `crates/nxa-tui/src/main.rs`: recent-model persistence occurs in the run
+- `crates/nxa-tui/src/cli.rs`: recent-model persistence occurs in the run
   outcome handling path. Measure this path before moving work; configuration
   write failures must remain visible and must not block terminal cleanup.
 

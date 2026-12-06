@@ -76,6 +76,7 @@
 //! frames; stderr carries redacted diagnostics. The one-shot mode above is
 //! unchanged and never touches this module.
 
+pub mod cli;
 pub mod stdio;
 
 use std::collections::VecDeque;

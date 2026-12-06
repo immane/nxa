@@ -229,17 +229,37 @@ python3 -B crates/nxa-tui/tests/input_pressure.py "$PWD/target/debug/nxa-tui" --
 
 The Stage 3 parity fixture runs approval slot switching, restore without
 replay or grants, frozen model after acceptance, and Plan write denial through
-the same offline provider for both backends:
+the same offline provider for both backends. It also temporarily obstructs
+the private fixture store to verify that an accepted run reports failed
+persistence, while a rejected submission leaves its draft in the composer
+without calling the provider:
 
 ```sh
 python3 -B crates/nxa-tui/tests/stage3_parity.py "$PWD/target/debug/nxa-tui" --compare-backends
 ```
 
-On Linux the fixture also rejects native-readiness fallback and checks that the
-observer does not change stdin's `O_NONBLOCK` bit. Linux-only `input_ready` unit
-tests cover cancelled waits, stale readiness, later input, batch cooldown and
-hangup errors. Native readiness requires the Linux Tokio I/O driver; other
-platforms retain the periodic input path.
+On Linux `input_pressure.py` also rejects native-readiness fallback and checks
+that the observer does not change stdin's `O_NONBLOCK` bit. Linux-only
+`input_ready` unit tests cover cancelled waits, stale readiness, later input,
+batch cooldown and hangup errors. Native readiness requires the Linux Tokio
+I/O driver; other platforms retain the periodic input path.
+
+The experimental Stage 4 multicall candidate is an explicit build; it does not
+replace the standalone binaries or the `scripts/nxa` install path:
+
+```sh
+cargo build --locked --offline -p nxa-cli --features container
+target/debug/nxa --help
+cargo nextest run --locked --offline -p nxa-cli
+python3 -B crates/nxa-tui/tests/stage3_parity.py "$PWD/target/debug/nxa" --multicall
+```
+
+The multicall behavior tests copy only `nxa` into a path with spaces. They
+check Server config validation and authentication, scripted one-shot exit
+codes, and the interactive Headless handshake. The Unix PTY cases run the
+streaming/cancellation and Stage 3 parity fixtures through `nxa tui` with no
+sibling Headless executable. These tests do not launch the macOS App or
+exercise container isolation.
 
 The default `credential_env` regression (macOS and Linux) also needs `cc`,
 which Rust already requires as its linker. It compiles a temporary shim and
