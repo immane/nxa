@@ -2,7 +2,9 @@ NXA Windows x64 Beta
 
 Requirements: Windows 11 x64 and Microsoft Edge WebView2 Evergreen Runtime.
 Extract the entire ZIP to an ordinary local directory and open nxa.exe.
-Keep nxa-server.exe next to it. Run as a standard user, not as administrator.
+Keep nxa-cli.exe next to it. Run as a standard user, not as administrator.
+In a terminal in that directory, use .\nxa-cli.exe tui, server, or headless.
+The Windows Beta MXC workflow is provided by App/Server, not the TUI.
 
 MXC ships separately. On first startup, nxa needs network access to obtain
 the pinned MXC component from its GitHub Release if it is not already

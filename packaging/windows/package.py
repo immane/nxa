@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package a staged Windows x64 launcher and Server as a portable ZIP."""
+"""Package a staged Windows x64 launcher and multicall CLI as a portable ZIP."""
 
 import argparse
 import hashlib
@@ -13,13 +13,13 @@ import zipfile
 
 
 TARGET = "x86_64-pc-windows-msvc"
-BINARIES = ("nxa.exe", "nxa-server.exe")
+BINARIES = {"nxa.exe": 2, "nxa-cli.exe": 3}
 SDK_NOTICES = ("WebView2Loader-LICENSE.txt", "WebView2Loader-NOTICE.txt")
 MAX_IMAGE_BYTES = 128 * 1024 * 1024
 MAX_NOTICE_BYTES = 64 * 1024
 
 
-def read_image(path, *, require_gui):
+def read_image(path, *, subsystem):
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"missing staged executable: {path}")
     with path.open("rb") as source:
@@ -49,8 +49,7 @@ def read_image(path, *, require_gui):
         or struct.unpack_from("<H", image, optional)[0] != 0x020B  # PE32+
     ):
         raise unsupported()
-    subsystem = struct.unpack_from("<H", image, optional + 68)[0]
-    if subsystem not in (2, 3) or (require_gui and subsystem != 2):
+    if struct.unpack_from("<H", image, optional + 68)[0] != subsystem:
         raise ValueError(f"unexpected Windows executable subsystem: {path.name}")
     return image
 
@@ -58,10 +57,10 @@ def read_image(path, *, require_gui):
 def create_archive(root, binary_dir, destination, revision, build_inputs=None):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("expected the full Git revision from the Windows build")
-    manifest_path = root / "crates/nxa-server/Cargo.toml"
+    manifest_path = root / "crates/nxa-cli/Cargo.toml"
     version = tomllib.loads(manifest_path.read_text(encoding="utf-8"))["package"]["version"]
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}(?:[-+][0-9A-Za-z.+-]+)?", version):
-        raise ValueError("invalid nxa-server release version")
+        raise ValueError("invalid nxa-cli release version")
 
     name = f"nxa-{version}-{TARGET}"
     output = destination / f"{name}.zip"
@@ -70,9 +69,8 @@ def create_archive(root, binary_dir, destination, revision, build_inputs=None):
         if path.exists() or path.is_symlink():
             raise FileExistsError(f"release output already exists: {path}")
 
-    files = {leaf: read_image(binary_dir / leaf, require_gui=leaf == "nxa.exe") for leaf in BINARIES}
-    if files["nxa.exe"] == files["nxa-server.exe"]:
-        raise ValueError("expected distinct launcher and Server executables")
+    files = {leaf: read_image(binary_dir / leaf, subsystem=subsystem)
+             for leaf, subsystem in BINARIES.items()}
     for leaf in SDK_NOTICES:
         with (binary_dir / leaf).open("rb") as source:
             notice = source.read(MAX_NOTICE_BYTES + 1)
@@ -82,7 +80,7 @@ def create_archive(root, binary_dir, destination, revision, build_inputs=None):
     files["LICENSE"] = (root / "LICENSE").read_bytes()
     files["START-HERE.txt"] = (root / "packaging/windows/START-HERE.txt").read_bytes()
     manifest = {
-        "schema": "nxa.windows-portable/1",
+        "schema": "nxa.windows-portable/2",
         "version": version,
         "target": TARGET,
         "build_revision": revision,
@@ -113,7 +111,7 @@ def create_archive(root, binary_dir, destination, revision, build_inputs=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bin-dir", type=Path, required=True, help="staged nxa.exe and nxa-server.exe")
+    parser.add_argument("--bin-dir", type=Path, required=True, help="staged nxa.exe and nxa-cli.exe")
     parser.add_argument("--build-revision", required=True, help="full Git revision from the build")
     parser.add_argument("--output-dir", type=Path, default=Path("dist"))
     args = parser.parse_args()

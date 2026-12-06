@@ -3,7 +3,7 @@
 ## Status snapshot
 
 - See `git status` and `git log` for the current worktree and revision.
-- Implementation stage: **0.4.1-beta.0**, built on the M0 runtime:
+- Implementation stage: **0.4.1-beta.1**, built on the M0 runtime:
   Chat Completions, OpenAI Responses, and Anthropic Messages adapters
   (`nxa-openai`, HTTP or
   HTTPS through the system `openssl` TLS bridge) and development-mode file
@@ -52,11 +52,31 @@ cargo run -p nxa-headless --locked --offline -- "hello"
 cargo run -p nxa-tui --locked --offline
 ```
 
-### Build and install a native release archive
+### Build integrated platform packages
+
+| Target | Build on the target platform | Contents |
+| --- | --- | --- |
+| macOS arm64 | `sh scripts/package-macos-dmg.sh` | One DMG: native App, embedded Web, TUI, Server and both Headless modes |
+| Linux x86_64 | `python3 scripts/package-release.py --offline` | One `.tar.gz`: embedded Web through Server, TUI and both Headless modes; no desktop App |
+| Windows 11 x64 | `python -B packaging/windows/build.py --fetch-build-sdk --output-dir dist` | One portable ZIP: `nxa.exe` desktop App and the shared `nxa-cli.exe` console/backend ([prerequisites](packaging/windows/README.md)) |
+
+For a CI build without publication, run **Release** on the desired source ref
+and leave `tag` blank. Download the three platform artifacts and their SHA-256
+sidecars. Run the platform acceptance checks before tagging a release. Published
+GitHub Releases list checksums in the notes rather than attaching sidecars.
+
+The macOS build needs Python 3, the native SDK, and `xz` with ARM64 BCJ support.
+It verifies the finished DMG with `hdiutil` and requires it to be strictly
+smaller than 1,474,560 bytes. After copying the App to `/Applications`, run
+`/Applications/nxa.app/Contents/Resources/nxa tui`, or link that executable
+from a directory on `PATH` (after moving any old standalone `nxa` entry).
+No second backend executable is needed.
+
+### Build and install the Unix CLI archive
 
 Packaging requires Python 3.11+ and the normal Rust build prerequisites. It
 builds the current host target on Linux or macOS (no cross compilation), with
-the same container features as `scripts/install.sh`, in a separate
+container support in the shared backend, in a separate
 `target/release-package` directory:
 
 ```sh
@@ -69,7 +89,8 @@ Omit `--offline` only when dependency downloads are intended. The output is
 Existing output files are never overwritten; use `--output-dir PATH` for a new
 build. Packaging rejects mismatched Python/Rust architectures (including mixed
 Rosetta/native tooling) before building; platform labels come from the Rust
-target. The archive contains `bin/nxa`, four private programs in `libexec/nxa/`,
+target. The archive contains `bin/nxa`, one private multicall executable and
+its paired configuration wizard in `libexec/nxa/`,
 `LICENSE`, `install.py`, and `manifest.json` with per-file checksums and build
 provenance.
 The manifest records commit, dirty state, tracked-diff hash, a content hash of
@@ -89,9 +110,12 @@ cd nxa-<version>-<rust-host-target>
 python3 install.py "$HOME/.local/bin"
 ```
 
-The installer checks host OS/architecture and all five command checksums before
+The installer checks host OS/architecture and all three installed files before
 copying; it refuses symlink command destinations. It replaces existing regular
-command files, but does not change configuration or history. Installation is
+command files, but does not change configuration or history. Private binaries
+from older installs are no longer used and are left untouched by upgrades;
+`scripts/uninstall.sh` can remove an old installation before installing the
+new one. Installation is
 not transactional: a filesystem error during copying can leave a partial
 installation. Python 3 is also needed by `nxa config`. Native runtime
 dependencies (system OpenSSL and OS sandbox support, and compatible Linux

@@ -12,14 +12,14 @@ import tempfile
 
 def install(root, destination):
     manifest = json.loads((root / "manifest.json").read_text())
-    if manifest["schema"] != "nxa.release/2":
+    if manifest["schema"] != "nxa.release/3":
         raise ValueError("unsupported release manifest")
     if (manifest["system"], manifest["machine"]) != (platform.system(), platform.machine()):
         raise ValueError("release platform does not match this host")
     destination = destination.resolve()
     private = Path("libexec/nxa")
     paths = {private / name: destination.parent / private / name
-             for name in ("nxa-tui", "nxa-server", "nxa-headless", "nxa-config")}
+             for name in ("nxa", "nxa-config-multicall")}
     paths[Path("bin/nxa")] = destination / "nxa"
     verified = {}
     # Verify every installed file before modifying the destination. Checksums

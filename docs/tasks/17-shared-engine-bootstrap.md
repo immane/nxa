@@ -1,12 +1,13 @@
 # One Engine, two transports: shared production Bootstrap and thin clients
 
 **Status: owner-confirmed direction; Stages 1–3 are implemented and have
-macOS acceptance evidence. Stage 4 has a stdio-only build for the existing
-Unix CLI layout; the five-surface packaging decision is still pending.**
+macOS acceptance evidence. Stage 4 selects integrated multicall packages
+with separate native desktop launchers where available. Platform release
+acceptance is still open.**
 Packaged Windows acceptance remains with the
 [native Windows milestone](16-windows-native-port.md); this task did not
 require Windows Stable. The wire revision, physical crate
-layout, winning binary layout, final installer format and measured package sizes
+layout, final Windows installer format and remaining platform measurements
 are open until their respective gates below. Owner decisions D1–D5
 ([Decided assembly differences](#decided-assembly-differences)) are accepted.
 Unified history through
@@ -388,6 +389,7 @@ If a stage fails, keep the last accepted entry point/package as the default.
 | Stage 4 multicall candidate | Candidate B is available as an experimental `nxa-cli` build. Its `nxa` executable dispatches `server`, `headless`, `headless --stdio`, and `tui` through the same entry code as the standalone binaries. `nxa tui` always uses its own executable for its stdio child and rejects in-process/demo selection. Behavior tests pass for dispatch, Server auth/config refusal, one-shot exit codes, Headless framing, streaming/cancellation and all Stage 3 parity fixtures with no sibling Headless. The integrated release candidate is still 158,905 B over the DMG cap ([measurement](../measurements.md#integrated-multicall-candidate)); launcher, Finder/login/restart, upgrade and container gates remain open. |
 | Stage 4 standalone CLI | The source installer and Unix CLI archive builder retain the existing installation layout but build the TUI without `in-process` or `demo`. The paired Headless retains container support and is the only backend for that TUI. Ordinary Cargo development builds retain the in-process path for parity and demo. The release workflow gates future Unix CLI archives on the installed PTY fixtures. The matched macOS CLI download shrank by [19.84%](../measurements.md#standalone-unix-cli-stdio-only-tui). This does not alter already published releases, the Mac DMG, the Windows desktop package, or the layout decision. |
 | Stage 4 native macOS candidate | The opt-in packager compiles the App launcher against the bundled multicall executable and includes the paired `nxa config` wizard. Bare `nxa` restores terminal/help dispatch. The installed CLI and Web assets pass offline checks, and an isolated App smoke passes WebKit sign-in, an owned-child restart, and quit cleanup. The [rebuilt `-Osize` candidate](../measurements.md#five-surface-candidate-with-a-native-launcher) is still 164,265 B above the largest allowed DMG. Finder on the unmodified bundle, the browser menu, upgrade and real container acceptance remain open. The regular desktop-only release layout stays the default. |
+| Stage 4 integrated packaging | The selected layout is now one package per platform using the multicall backend. On macOS, lossless ARM64 BCJ recompression and up to 4 MiB blocks reduced a rebuilt DMG to **1,446,472 B**. Native verify, read-only mount, App signature and installed CLI/TUI checks passed on macOS 26.3.1; macOS 13 and full App acceptance remain open. Linux uses the CLI archive without a desktop App. Windows keeps its native launcher and uses the shared console binary as the owned Server; packaged Windows native acceptance remains open. |
 | Stage 5 decision | Web/desktop history is kept; old TUI history is moved aside, not migrated (#90) |
 For example, an oversized unified DMG blocks that packaging change, not a
 verified Server-only extraction. Never silently fall back from failed stdio
@@ -416,8 +418,8 @@ the installed executable/bundle, not a `PATH` search or a fixed port.
   Specify how a drag-installed app exposes an optional shell `nxa` entry
   without duplicating the backend. Test Finder launch, CLI invocation outside
   the bundle, paths with spaces, login, restart, trusted process identity and
-  signature verification. The [existing script](../../scripts/package-macos-dmg.sh)
-  packages only the launcher and Server, not today's TUI. A historical
+  signature verification. The [packager](../../scripts/package-macos-dmg.sh)
+  includes one multicall binary, including TUI. A historical desktop-only
   [full-LTO measurement](../measurements.md) was **1,196,760 bytes** for the
   DMG (about 1.14 MiB); the [README](../../README.md) reports a 3.47 MiB local
   installed app. Neither is a current five-surface baseline. Preserve the

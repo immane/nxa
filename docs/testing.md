@@ -34,15 +34,22 @@ Rust. An actual native artifact requires
 test on each intended platform; unit tests alone do not establish binary
 compatibility.
 
-The Unix CLI release workflow installs the archive into a path with spaces
-and runs both PTY fixtures against the installed TUI without a backend flag.
-The launcher must also reject `nxa tui --backend in-process --help`. After an
-offline install, repeat the checks with:
+The Linux archive workflow installs into a path with spaces and runs the CLI
+and both PTY fixtures against the installed `nxa`. The macOS workflow verifies
+and mounts the actual DMG, checks the App signature and exercises the copied
+bundle's CLI and TUI. Repeat these checks with:
 
 ```sh
-python3 -B crates/nxa-tui/tests/input_pressure.py /path/to/libexec/nxa/nxa-tui --installed
-python3 -B crates/nxa-tui/tests/stage3_parity.py /path/to/libexec/nxa/nxa-tui --installed
+python3 -B scripts/check-release-cli.py /path/to/bin/nxa
+python3 -B crates/nxa-tui/tests/input_pressure.py /path/to/bin/nxa --multicall
+python3 -B crates/nxa-tui/tests/stage3_parity.py /path/to/bin/nxa --multicall
+sh scripts/check-macos-dmg.sh /path/to/package.dmg
 ```
+
+The Windows release job runs `check-release-cli.py` on the extracted
+`nxa-cli.exe`. It does not replace interactive Windows console or WebView2/MXC
+acceptance. The macOS job likewise does not replace Finder App launch, upgrade,
+and mounting on the minimum supported macOS version.
 
 Run checks for the affected packages, **sequentially**. Concurrent Cargo builds,
 tests, and clippy commands share the target directory lock and do not accelerate

@@ -6,8 +6,10 @@ import hashlib
 import importlib.util
 import io
 import json
+import lzma
 import os
 import platform
+import plistlib
 from pathlib import Path
 import pty
 import signal
@@ -33,11 +35,64 @@ def load(name, path=None):
 
 package = load("package-release")
 installer = load("install-release")
+macos_repack = load("repack-macos-dmg")
 mxc = load("package-windows-mxc")
 windows_package = load("package-windows", SCRIPTS.parent / "packaging/windows/package.py")
 with patch.dict(sys.modules, {"package": windows_package}):
     windows_build = load("build-windows", SCRIPTS.parent / "packaging/windows/build.py")
 PRIVATE = Path("libexec/nxa")
+
+
+class MacosRepackTests(unittest.TestCase):
+    @staticmethod
+    def stock_image(blocks):
+        dmg = macos_repack
+        fork = bytearray()
+        runs = []
+        sectors = 0
+        for raw in blocks:
+            packed = lzma.compress(raw, check=lzma.CHECK_NONE)
+            count = len(raw) // dmg.SECTOR
+            runs.append((dmg.XZ, 0, sectors, count, len(fork), len(packed)))
+            fork.extend(packed)
+            sectors += count
+        runs.append((dmg.END, 0, sectors, 0, 0, 0))
+        header = bytearray(dmg.HEADER)
+        struct.pack_into(">4sIQQQ", header, 0, b"mish", 1, 0, sectors, 0)
+        struct.pack_into(">I", header, 200, len(runs))
+        table = bytes(header) + b"".join(dmg.RUN.pack(*run) for run in runs)
+        xml = plistlib.dumps({"resource-fork": {"blkx": [{"Name": "disk (Apple_HFS : 4)", "Data": table}]}})
+        footer = bytearray(dmg.FOOTER)
+        struct.pack_into(">4sII", footer, 0, b"koly", 4, dmg.FOOTER)
+        struct.pack_into(">Q", footer, 32, len(fork))
+        struct.pack_into(">2Q", footer, 216, len(fork), len(xml))
+        struct.pack_into(">Q", footer, 492, sectors)
+        return bytes(fork) + xml + footer
+
+    def test_merge_respects_run_limit_and_preserves_logical_bytes(self):
+        dmg = macos_repack
+        blocks = [bytes([byte]) * (1 << 20) for byte in range(5)]
+        stock = self.stock_image(blocks)
+
+        def codec(data, *args):
+            # The native mounted-image smoke covers actual ARM64 BCJ decoding.
+            if "--decompress" in args:
+                return lzma.decompress(data)
+            self.assertIn("--arm64", args)
+            return lzma.compress(data, check=lzma.CHECK_NONE)
+
+        with patch.object(dmg, "xz", side_effect=codec):
+            _, metadata, fork, sectors = dmg.load(dmg.repack(stock))
+            [(_, _, runs)] = list(dmg.partitions(metadata, fork, sectors))
+            self.assertEqual([run[3] for run in runs], [8192, 2048, 0])
+            self.assertEqual(b"".join(dmg.decode(run, fork) for run in runs[:-1]), b"".join(blocks))
+
+    def test_rejects_invalid_footer_and_missing_hfs_payload(self):
+        dmg = macos_repack
+        with self.assertRaisesRegex(ValueError, "truncated UDIF footer"):
+            dmg.repack(b"not a disk image")
+        with self.assertRaisesRegex(ValueError, "no HFS"):
+            dmg.repack(self.stock_image([bytes(512)]))
 
 
 class WindowsMxcPackageTests(unittest.TestCase):
@@ -127,13 +182,13 @@ class WindowsPortablePackageTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.stage = self.root / "stage"
         self.stage.mkdir()
-        (self.root / "crates/nxa-server").mkdir(parents=True)
-        (self.root / "crates/nxa-server/Cargo.toml").write_text('[package]\nversion = "1.0.0-beta.1"\n')
+        (self.root / "crates/nxa-cli").mkdir(parents=True)
+        (self.root / "crates/nxa-cli/Cargo.toml").write_text('[package]\nversion = "1.0.0-beta.1"\n')
         (self.root / "packaging/windows").mkdir(parents=True)
         (self.root / "packaging/windows/START-HERE.txt").write_text("fixture instructions")
         (self.root / "LICENSE").write_text("fixture license")
         (self.stage / "nxa.exe").write_bytes(self.image(subsystem=2))
-        (self.stage / "nxa-server.exe").write_bytes(self.image(subsystem=3))
+        (self.stage / "nxa-cli.exe").write_bytes(self.image(subsystem=3))
         for notice in windows_package.SDK_NOTICES:
             (self.stage / notice).write_text(f"fixture {notice}")
 
@@ -160,7 +215,7 @@ class WindowsPortablePackageTests(unittest.TestCase):
         package_path = self.package()
         self.assertEqual(package_path.name, "nxa-1.0.0-beta.1-x86_64-pc-windows-msvc.zip")
         prefix = package_path.stem + "/"
-        expected = {"nxa.exe", "nxa-server.exe", "LICENSE", "START-HERE.txt", *windows_package.SDK_NOTICES}
+        expected = {"nxa.exe", "nxa-cli.exe", "LICENSE", "START-HERE.txt", *windows_package.SDK_NOTICES}
         with zipfile.ZipFile(package_path) as archive:
             self.assertEqual(set(archive.namelist()), {prefix + name for name in expected | {"manifest.json"}})
             manifest = json.loads(archive.read(prefix + "manifest.json"))
@@ -189,13 +244,13 @@ class WindowsPortablePackageTests(unittest.TestCase):
                     self.package()
                 self.assertFalse((self.root / "dist").exists())
 
-    def test_rejects_missing_or_duplicate_executables_and_invalid_revision(self):
-        server = self.stage / "nxa-server.exe"
-        server.unlink()
+    def test_rejects_missing_or_non_console_backend_and_invalid_revision(self):
+        cli = self.stage / "nxa-cli.exe"
+        cli.unlink()
         with self.assertRaisesRegex(ValueError, "missing staged executable"):
             self.package()
-        server.write_bytes(self.image(subsystem=2))
-        with self.assertRaisesRegex(ValueError, "distinct launcher"):
+        cli.write_bytes(self.image(subsystem=2))
+        with self.assertRaisesRegex(ValueError, "subsystem"):
             self.package()
         with self.assertRaisesRegex(ValueError, "Git revision"):
             self.package(revision="unknown")
@@ -219,12 +274,13 @@ class WindowsPortablePackageTests(unittest.TestCase):
                 image.parent.mkdir(parents=True)
                 image.write_bytes(self.image(subsystem=2))
             if command[:2] == ["cargo", "build"]:
+                self.assertEqual(command[command.index("-p") + 1], "nxa-cli")
                 self.assertIn("windows-beta", command)
                 self.assertIn("--locked", command)
                 self.assertIn("--offline", command)
                 self.assertIn("+crt-static", kwargs["env"]["CARGO_ENCODED_RUSTFLAGS"])
                 rust = Path(command[command.index("--target-dir") + 1])
-                image = rust / windows_package.TARGET / "release/nxa-server.exe"
+                image = rust / windows_package.TARGET / "release/nxa.exe"
                 image.parent.mkdir(parents=True)
                 image.write_bytes(self.image(subsystem=3))
 
@@ -239,7 +295,7 @@ class WindowsPortablePackageTests(unittest.TestCase):
         self.assertEqual([command[0] for command in calls], ["cmake", "cmake", "cargo"])
         with zipfile.ZipFile(result) as archive:
             manifest = json.loads(archive.read(result.stem + "/manifest.json"))
-        self.assertEqual(manifest["build"]["server_features"], ["windows-beta"])
+        self.assertEqual(manifest["build"]["cli_features"], ["windows-beta"])
         self.assertEqual(manifest["build"]["webview2_sdk"]["sha256"], hashlib.sha256(raw).hexdigest())
         self.assertEqual(manifest["build_revision"], expected_revision)
 
@@ -290,9 +346,8 @@ class ReleaseTests(unittest.TestCase):
         (self.root / "LICENSE").write_text("test license")
         for name in ("config.sh", "install-release.py"):
             (self.root / "scripts" / name).write_text("test script")
-        (self.root / "scripts/nxa").write_bytes((SCRIPTS / "nxa").read_bytes())
-        for name in package.BINARIES:
-            (self.root / "binaries" / name).write_text(f"test binary {name}")
+        (self.root / "scripts/nxa-release").write_bytes((SCRIPTS / "nxa-release").read_bytes())
+        (self.root / "binaries/nxa").write_text("test binary nxa")
 
     def archive(self, directory="dist"):
         architecture = "aarch64" if platform.machine() == "arm64" else platform.machine()
@@ -320,10 +375,10 @@ class ReleaseTests(unittest.TestCase):
         installer.install(root, destination)
         self.assertEqual({path.name for path in destination.iterdir()}, {"nxa"})
         self.assertEqual({path.name for path in (destination.parent / PRIVATE).iterdir()},
-                         {"nxa-tui", "nxa-server", "nxa-headless", "nxa-config"})
+                          {"nxa", "nxa-config-multicall"})
         self.assertEqual((destination / "nxa").stat().st_mode & 0o777, 0o755)
-        self.assertEqual((destination.parent / PRIVATE / "nxa-tui").stat().st_mode & 0o777, 0o755)
-        (root / PRIVATE / "nxa-headless").write_text("tampered")
+        self.assertEqual((destination.parent / PRIVATE / "nxa").stat().st_mode & 0o777, 0o755)
+        (root / PRIVATE / "nxa-config-multicall").write_text("tampered")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             installer.install(root, self.root / "rejected")
         self.assertFalse((self.root / "rejected").exists())
@@ -336,18 +391,12 @@ class ReleaseTests(unittest.TestCase):
             installer.install(root, destination)
         self.assertFalse(destination.exists())
 
-    def test_launcher_routes_to_siblings_and_preserves_arguments_and_exit_status(self):
+    def test_launcher_preserves_arguments_and_exit_status(self):
         destination = self.root / "installed with spaces"
-        companions = {"tui": self.root / "binaries/nxa-tui",
-                      "server": self.root / "binaries/nxa-server",
-                      "headless": self.root / "binaries/nxa-headless",
-                      "config": self.root / "scripts/config.sh"}
-        for command, path in companions.items():
-            stub = f"#!/bin/sh\nprintf '%s\\n' {command} \"$@\"\nexit 17\n"
-            path.write_text(stub)
+        (self.root / "binaries/nxa").write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 17\n")
         installer.install(self.extract(), destination)
         env = dict(os.environ, PATH=str(destination))
-        for command in companions:
+        for command in ("tui", "server", "headless", "config"):
             with self.subTest(command=command):
                 args = ["--flag", "two words", "", "*", "--help"]
                 result = subprocess.run(["nxa", command, *args], env=env,
@@ -355,7 +404,12 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 17, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), [command, *args])
 
-    def test_launcher_help_and_unknown_command(self):
+    def test_launcher_passes_help_and_unknown_command_to_the_binary(self):
+        (self.root / "binaries/nxa").write_text(
+            '#!/bin/sh\ncase "${1-}" in\n'
+            '""|--help|-h) printf "fixture help\\n";;\n'
+            '*) printf "fixture unknown: %s\\n" "$1" >&2; exit 2;;\nesac\n'
+        )
         destination = self.root / "installed"
         installer.install(self.extract(), destination)
         for args in ([], ["--help"], ["-h"]):
@@ -363,17 +417,16 @@ class ReleaseTests(unittest.TestCase):
                 result = subprocess.run([destination / "nxa", *args], capture_output=True,
                                         text=True, stdin=subprocess.DEVNULL, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("Usage: nxa", result.stdout)
-                self.assertIn("not a live-model client", result.stdout)
+                self.assertEqual(result.stdout, "fixture help\n")
         result = subprocess.run([destination / "nxa", "unknown"], capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "")
-        self.assertIn("unknown command: unknown", result.stderr)
+        self.assertIn("fixture unknown: unknown", result.stderr)
 
-    def test_interactive_bare_launcher_execs_tui(self):
+    def test_interactive_bare_launcher_execs_multicall_without_injecting_arguments(self):
         root = self.extract()
-        tui = root / PRIVATE / "nxa-tui"
+        tui = root / PRIVATE / "nxa"
         tui.write_text("#!/bin/sh\nprintf '%s:%s\\n' \"$$\" \"$#\" >&2\nkill -TERM \"$$\"\n")
         master, terminal = pty.openpty()
         try:
@@ -388,7 +441,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_missing_companion_does_not_fall_back_to_path(self):
         root = self.extract()
-        sibling = root / PRIVATE / "nxa-server"
+        sibling = root / PRIVATE / "nxa"
         other = self.root / "other"
         other.mkdir()
         alternate = other / sibling.name
@@ -399,21 +452,21 @@ class ReleaseTests(unittest.TestCase):
         result = subprocess.run([root / "bin/nxa", "server"], env=env,
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 127)
-        self.assertIn("nxa-server is missing", result.stderr)
+        self.assertIn("bundled executable is missing", result.stderr)
 
     def test_installed_config_requires_its_private_validator(self):
         (self.root / "scripts/config.sh").write_bytes((SCRIPTS / "config.sh").read_bytes())
         destination = self.root / "installed"
         installer.install(self.extract(), destination)
-        server = self.root / PRIVATE / "nxa-server"
+        server = self.root / PRIVATE / "nxa"
         server.unlink()
-        alternate = destination / server.name
+        alternate = destination / "nxa-server"
         alternate.write_text("#!/bin/sh\nexit 0\n")
         alternate.chmod(0o755)
         config = self.root / "config.json"
         env = dict(os.environ, NXA_CONFIG=str(config),
                    PATH=f"{destination}{os.pathsep}{os.environ['PATH']}")
-        result = subprocess.run([destination / "nxa", "config", "provider"], input="",
+        result = subprocess.run([server.with_name("nxa-config-multicall"), "provider"], input="",
                                 env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 1)
         self.assertIn("bundled validator is missing", result.stderr)
@@ -426,6 +479,7 @@ class ReleaseTests(unittest.TestCase):
         unrelated.touch()
         previous = destination / "nxa-server"
         previous.touch()
+        (destination.parent / PRIVATE / "nxa-tui").touch()
         result = subprocess.run(["sh", SCRIPTS / "uninstall.sh", destination], input="y\n",
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -440,12 +494,12 @@ class ReleaseTests(unittest.TestCase):
         victim.write_text("unchanged")
         private = destination.parent / PRIVATE
         private.mkdir(parents=True)
-        (private / "nxa-tui").symlink_to(victim)
+        (private / "nxa").symlink_to(victim)
         with self.assertRaisesRegex(ValueError, "symbolic-link destination"):
             installer.install(root, destination)
         self.assertEqual(victim.read_text(), "unchanged")
-        (root / PRIVATE / "nxa-tui").unlink()
-        (root / PRIVATE / "nxa-tui").symlink_to(victim)
+        (root / PRIVATE / "nxa").unlink()
+        (root / PRIVATE / "nxa").symlink_to(victim)
         with self.assertRaisesRegex(ValueError, "regular release file"):
             installer.install(root, self.root / "rejected")
 
@@ -483,22 +537,22 @@ class ReleaseTests(unittest.TestCase):
         victim.write_text("old binary")
         private = destination.parent / PRIVATE
         private.mkdir(parents=True)
-        (private / "nxa-tui").hardlink_to(victim)
+        (private / "nxa").hardlink_to(victim)
         installer.install(root, destination)
         self.assertEqual(victim.read_text(), "old binary")
-        self.assertEqual((private / "nxa-tui").read_text(), "test binary nxa-tui")
+        self.assertEqual((private / "nxa").read_text(), "test binary nxa")
 
     def test_verified_bytes_survive_source_change(self):
         root = self.extract()
         original_mkdir = Path.mkdir
 
         def mutate_source(path, *args, **kwargs):
-            (root / PRIVATE / "nxa-tui").write_text("changed after verification")
+            (root / PRIVATE / "nxa").write_text("changed after verification")
             return original_mkdir(path, *args, **kwargs)
 
         with patch.object(Path, "mkdir", mutate_source):
             installer.install(root, self.root / "installed")
-        self.assertEqual((self.root / PRIVATE / "nxa-tui").read_text(), "test binary nxa-tui")
+        self.assertEqual((self.root / PRIVATE / "nxa").read_text(), "test binary nxa")
 
     def test_dangling_checksum_symlink_does_not_get_followed(self):
         destination = self.root / "dist"

@@ -13,15 +13,15 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="docs/tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.4.1--beta.0-orange.svg" alt="Stage: Beta" /></a>
+  <a href="docs/tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.4.1--beta.1-orange.svg" alt="Stage: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
 # nxa
 
-One Rust runtime powers a native terminal, an Apple Silicon desktop app, and an
-embedded Web client. Stream model responses, work in local projects, and pick up
-saved conversations without adding a separate frontend build.
+One Rust runtime powers a native terminal, an embedded Web client, and native
+desktop launchers for macOS and Windows. Stream model responses, work in local
+projects, and pick up saved conversations without a separate frontend build.
 
 [Download](https://github.com/immane/nxa/releases) · [Quickstart](QUICKSTART.md) · [Documentation](docs/index.md) · [Testing](docs/testing.md)
 
@@ -40,7 +40,7 @@ fetch, multi-language code navigation, and an MCP bridge live in
 <p align="center">
   <img src="docs/images/web.png" alt="nxa embedded web client" width="45%" /> &nbsp; <img src="docs/images/appearance.png" alt="nxa embedded web client" width="45%" />
   <br />
-  <strong>Web &amp; macOS</strong> — A visual workspace for projects, conversations, and settings.
+  <strong>Web &amp; desktop</strong> — A visual workspace for projects, conversations, and settings.
 </p>
 
 ## Fast and small
@@ -48,11 +48,11 @@ fetch, multi-language code navigation, and an MCP bridge live in
 | What we measured | Result |
 | --- | --- |
 | Warm TUI launch to composer input response, median | **32.3 ms** on macOS arm64 · **12.4 ms** on Linux x86_64 |
-| Local macOS arm64 build (0.4.0-beta.2) | **1.14 MiB** DMG · **3.47 MiB** installed app bundle |
+| Local integrated macOS arm64 preview | **1,446,472 bytes** (~1.38 MiB) DMG, including the TUI |
 
 Startup figures come from 30 runs per reference host and exclude model latency.
-The macOS first-execution security scan is reported separately. The DMG and
-app bundle sizes were measured from the local beta build used for the download.
+The macOS first-execution security scan is reported separately. The DMG size is
+a local measurement, not a guarantee for every release build.
 [Startup evidence](docs/tasks/04-m0-gates.md) · [Package sizes and compatibility measurements](docs/measurements.md)
 
 ## What you can do
@@ -82,14 +82,21 @@ app bundle sizes were measured from the local beta build used for the download.
 
 ## Get started
 
-- **macOS desktop:** download the Apple Silicon DMG and drag nxa to
-  Applications. The app opens a built-in WebKit workspace using its local server.
-- **Terminal:** build from source using the [Quickstart](QUICKSTART.md), or
-  install a native CLI archive and run `nxa` (`nxa --help` lists commands).
-  Use `nxa config` to set up a provider and model. The current preview ships
-  a macOS build only.
-- **Browser:** run `nxa server` and open `http://127.0.0.1:8471/`. Real project
-  tools require explicit server configuration. See [Web setup](docs/design/14-web-client.md).
+Choose one package from the [integrated beta release](https://github.com/immane/nxa/releases/tag/v0.4.1-beta.1).
+All three include the terminal, Server with embedded Web, and Headless.
+
+| Platform | Download | Start |
+| --- | --- | --- |
+| macOS, Apple Silicon | `.dmg` | Drag `nxa.app` to Applications. For the terminal, run `/Applications/nxa.app/Contents/Resources/nxa tui`. |
+| Linux, x86_64 | `.tar.gz` | Extract it, run `python3 install.py "$HOME/.local/bin"`, then run `nxa tui`. No desktop launcher. |
+| Windows 11, x64 | `.zip` | Extract the whole ZIP. Run `.\nxa-cli.exe tui` in PowerShell, or open `nxa.exe` for the desktop beta with [WebView2 and MXC](packaging/windows/README.md). |
+
+Source archives and the package SHA-256 hashes are listed on the release page.
+See the [Quickstart](QUICKSTART.md) for source builds and setup. On Unix,
+`nxa config` opens the provider and model wizard. To use the browser client,
+run `nxa server` (Windows: `.\nxa-cli.exe server`) and open
+`http://127.0.0.1:8471/`. Real project tools require explicit configuration;
+see [Web setup](docs/design/14-web-client.md).
 
 ## Architecture
 
@@ -247,7 +254,7 @@ not an approved isolation boundary. See [Security](SECURITY.md) and the
 
 ## Project Status
 
-**0.4.1-beta.0.** The scoped M0–M4 gates are complete for their recorded reference
+**0.4.1-beta.1.** The scoped M0–M4 gates are complete for their recorded reference
 environments. Production and security readiness are not claimed.
 [Migration status](docs/tasks/08-architecture-migration.md) · [Contributing](CONTRIBUTING.md)
 
