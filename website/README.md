@@ -31,6 +31,11 @@ title, the meta description and the `?lang=` parameter, and stores the choice.
 Commands, terminal samples, the ASCII architecture diagram, product names and
 code identifiers stay in English on purpose.
 
+The home page and CLI tab summarize the same recorded `Hello, world!` run,
+produced with `nxa run` in the `v0.4.1-beta.2` build. The
+[raw CLI transcript](assets/hello-world-cli.txt) keeps stdout and the redacted
+stderr diagnostics; it omits configuration and machine-local details.
+
 ## Editing text
 
 1. Add `data-i18n="section.key"` to the English element, or

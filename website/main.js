@@ -4,50 +4,6 @@
 
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // ── Terminal replay ──────────────────────────────────────────────
-  // The static markup already shows the full session. With motion allowed,
-  // replay it once: commands are typed, output lines appear in sequence.
-  const term = document.getElementById("term");
-  if (term && !reduceMotion) {
-    const code = term.querySelector("code");
-    const lines = code.innerHTML.split("\n");
-    const cursor = '<span class="cursor" aria-hidden="true"></span>';
-    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-    const typeCommand = async (rendered, line) => {
-      // A command line is "<prompt span> text": type only the text part.
-      const match = line.match(/^(<span class="p">\$<\/span> )(.*)$/);
-      if (!match) return line;
-      const [, prompt, text] = match;
-      for (let i = 0; i <= text.length; i += 1) {
-        code.innerHTML = rendered.concat(prompt + text.slice(0, i) + cursor).join("\n");
-        await sleep(38 + Math.random() * 46);
-      }
-      await sleep(260);
-      return prompt + text;
-    };
-
-    const play = async () => {
-      const rendered = [];
-      code.innerHTML = cursor;
-      await sleep(500);
-      for (const line of lines) {
-        const isCommand = line.startsWith('<span class="p">$</span>');
-        rendered.push(isCommand ? await typeCommand(rendered, line) : line);
-        code.innerHTML = rendered.join("\n") + "\n" + cursor;
-        await sleep(isCommand ? 120 : 220);
-      }
-    };
-
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        observer.disconnect();
-        play();
-      }
-    }, { threshold: 0.4 });
-    observer.observe(term);
-  }
-
   // ── Tabs (WAI-ARIA tabs pattern) ─────────────────────────────────
   document.querySelectorAll("[data-tabs]").forEach((root) => {
     const tabs = Array.from(root.querySelectorAll('[role="tab"]'));

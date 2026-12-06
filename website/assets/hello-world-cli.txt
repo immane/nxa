@@ -1,0 +1,18 @@
+Hello, world! — recorded nxa run transcript
+
+Command (multicall development build):
+  nxa run 'Reply with exactly Hello, world!'
+
+Configured startup model: OpenCode Go / deepseek-v4.1-flash, resolved from the
+local startup selection. The run made one model request.
+
+stdout (verbatim):
+Hello, world!
+
+stderr (verbatim):
+nxa-runtime: context budget configured_items=8192 effective_items=8192 max_bytes=1048576
+nxa-runtime: run finished run=r8cfe4c8099c031dd-1 outcome=Completed error_category=None source_persistence=Ephemeral turns=1 calls=0 elapsed_ms=1959 output_limit_recovery_used=false data_dropped=false terminal_delivery=Sent
+
+The command registered no tools, sent one task, saved no session, and left the
+empty workspace unchanged. `nxa run` ships in v0.4.1-beta.2; this transcript was
+recorded from the working tree before the version bump and packaging.
