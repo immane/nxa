@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>nxa — Nano eXecution Agent</title>
-  <meta name="description" content="One Rust runtime for a native terminal, an Apple Silicon desktop app and an embedded Web client. Small by design.">
+  <meta name="description" content="One Rust runtime for a native terminal, an embedded Web client, and native macOS and Windows desktop apps. Small by design.">
   <meta name="theme-color" content="#07080a">
   <meta property="og:title" content="nxa — Nano eXecution Agent">
-  <meta property="og:description" content="One Rust runtime for a native terminal, an Apple Silicon desktop app and an embedded Web client. Small by design.">
+  <meta property="og:description" content="One Rust runtime for a native terminal, an embedded Web client, and native macOS and Windows desktop apps. Small by design.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="assets/tui.png">
   <link rel="icon" href="assets/nxa-icon.svg" type="image/svg+xml">
@@ -45,13 +45,13 @@
           <span class="title-line">Nano eXecution Agent.</span>
           <span class="title-line dim">Small by design.</span>
         </h1>
-        <p class="lede">One Rust runtime powers a native terminal, an Apple&nbsp;Silicon desktop app and an embedded Web client. Stream model responses, work in local projects and pick up saved conversations, without a separate frontend build.</p>
+        <p class="lede">One Rust runtime powers a native terminal, an embedded Web client and native desktop launchers for macOS and Windows. Stream model responses, work in local projects and pick up saved conversations, without a separate frontend build.</p>
         <div class="actions">
-          <a class="btn primary" href="https://github.com/immane/nxa/releases/latest">download for macOS</a>
-          <a class="btn" href="#install">install from source</a>
+          <a class="btn primary" href="https://github.com/immane/nxa/releases/tag/v0.4.1-beta.1">download v0.4.1-beta.1</a>
+          <a class="btn" href="#install">all platforms ↓</a>
           <a class="btn ghost" href="https://github.com/immane/nxa/blob/main/QUICKSTART.md">quickstart →</a>
         </div>
-        <p class="note">Apple Silicon DMG · MIT licensed · Rust</p>
+        <p class="note">macOS arm64 · Linux x86_64 · Windows x64 · MIT licensed</p>
       </div>
 
       <figure class="term" aria-label="Example terminal session">
@@ -76,8 +76,8 @@
       <ul>
         <li><b>32.3 ms</b><span>warm launch → input, macOS arm64</span></li>
         <li><b>12.4 ms</b><span>warm launch → input, Linux x86_64</span></li>
-        <li><b>1.14 MiB</b><span>macOS DMG</span></li>
-        <li><b>3</b><span>surfaces, one runtime</span></li>
+        <li><b>1.38 MiB</b><span>macOS DMG, five surfaces</span></li>
+        <li><b>5</b><span>surfaces, one runtime</span></li>
       </ul>
     </section>
 
@@ -117,25 +117,57 @@
     <section id="surfaces" class="section" aria-labelledby="surfaces-title">
       <header class="section-head">
         <p class="kicker">02 / surfaces</p>
-        <h2 id="surfaces-title">One runtime, three ways in</h2>
+        <h2 id="surfaces-title">One runtime, five ways in</h2>
       </header>
       <div class="tabs" data-tabs>
         <div class="tablist" role="tablist" aria-label="Surfaces">
-          <button role="tab" id="tab-tui" aria-controls="panel-tui" aria-selected="true">terminal</button>
+          <button role="tab" id="tab-tui" aria-controls="panel-tui" aria-selected="true">tui</button>
+          <button role="tab" id="tab-cli" aria-controls="panel-cli" aria-selected="false" tabindex="-1">cli</button>
+          <button role="tab" id="tab-server" aria-controls="panel-server" aria-selected="false" tabindex="-1">server</button>
           <button role="tab" id="tab-web" aria-controls="panel-web" aria-selected="false" tabindex="-1">web</button>
-          <button role="tab" id="tab-app" aria-controls="panel-app" aria-selected="false" tabindex="-1">macOS</button>
+          <button role="tab" id="tab-app" aria-controls="panel-app" aria-selected="false" tabindex="-1">desktop</button>
         </div>
         <div class="panel" role="tabpanel" id="panel-tui" aria-labelledby="tab-tui">
           <img src="assets/tui.png" width="1100" height="698" loading="lazy" alt="nxa terminal interface with a conversation and a composer">
-          <p><b>Terminal.</b> A keyboard-first workspace for coding and reviewing changes. <code>nxa</code> opens it in an interactive terminal.</p>
+          <p><b>TUI.</b> A keyboard-first workspace for coding and reviewing changes. <code>nxa tui</code> starts it; the terminal talks to a private stdio child, never an in-process fallback.</p>
+        </div>
+        <div class="panel" role="tabpanel" id="panel-cli" aria-labelledby="tab-cli" hidden>
+          <div class="panel-text">
+            <div class="term term-compact">
+              <div class="term-bar">
+                <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="term-title">~/project — nxa</span>
+              </div>
+              <pre class="term-body"><code><span class="p">$</span> nxa --version
+nxa 0.4.1-beta.1
+<span class="p">$</span> nxa config
+<span class="o">provider › OpenCode Go · model › deepseek-v4.1-flash</span>
+<span class="p">$</span> nxa tui</code></pre>
+            </div>
+            <p><b>CLI.</b> One executable dispatches every mode. The macOS App ships it at <code>Contents/Resources/nxa</code>; Linux and Windows ship it as <code>nxa</code> and <code>nxa-cli.exe</code>.</p>
+          </div>
+        </div>
+        <div class="panel" role="tabpanel" id="panel-server" aria-labelledby="tab-server" hidden>
+          <div class="panel-text">
+            <div class="term term-compact">
+              <div class="term-bar">
+                <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="term-title">~/project — nxa</span>
+              </div>
+              <pre class="term-body"><code><span class="p">$</span> nxa server
+<span class="o">nxa-server: loopback API on 127.0.0.1:8471</span>
+<span class="o">nxa-server: embedded web client at http://127.0.0.1:8471/</span></code></pre>
+            </div>
+            <p><b>Server.</b> Loopback HTTP and SSE with the embedded Web client. The desktop App starts the same server as an owned child process and stops it on quit.</p>
+          </div>
         </div>
         <div class="panel" role="tabpanel" id="panel-web" aria-labelledby="tab-web" hidden>
           <img src="assets/web.jpg" width="1800" height="1315" loading="lazy" alt="nxa embedded Web client with projects and a conversation">
-          <p><b>Web.</b> Run <code>nxa server</code> and open <code>http://127.0.0.1:8471/</code>. Projects, conversations and settings in the browser.</p>
+          <p><b>Web.</b> Server-rendered projects, conversations and settings, with no separate frontend build. Open the loopback address in any modern browser.</p>
         </div>
         <div class="panel" role="tabpanel" id="panel-app" aria-labelledby="tab-app" hidden>
           <img src="assets/appearance.jpg" width="1800" height="1307" loading="lazy" alt="nxa macOS app appearance settings">
-          <p><b>macOS.</b> Drag nxa to Applications. The app opens a built-in WebKit workspace backed by its own local server.</p>
+          <p><b>Desktop.</b> A native AppKit/WebKit workspace on Apple Silicon, and a WebView2 launcher on Windows. Both drive their own bundled Server.</p>
         </div>
       </div>
     </section>
@@ -151,10 +183,10 @@
           <thead><tr><th scope="col">measured</th><th scope="col">result</th></tr></thead>
           <tbody>
             <tr><td>Warm TUI launch to composer input, median</td><td><b>32.3 ms</b> macOS arm64 · <b>12.4 ms</b> Linux x86_64</td></tr>
-            <tr><td>Local macOS arm64 build, 0.4.0-beta.2</td><td><b>1.14 MiB</b> DMG · <b>3.47 MiB</b> installed app</td></tr>
+            <tr><td>Integrated macOS arm64 preview, 0.4.1-beta.1</td><td><b>1,446,472 B</b> DMG including App, Web, Server, CLI and TUI</td></tr>
           </tbody>
         </table>
-        <p class="fine">30 runs per reference host, model latency excluded. The macOS first-execution security scan is reported separately. <a href="https://github.com/immane/nxa/blob/main/docs/measurements.md">Methodology and evidence →</a></p>
+        <p class="fine">30 runs per reference host, model latency excluded. The macOS first-execution security scan is reported separately, and the DMG size is a local measurement rather than a guarantee for every build. <a href="https://github.com/immane/nxa/blob/main/docs/measurements.md">Methodology and evidence →</a></p>
       </div>
     </section>
 
@@ -164,11 +196,12 @@
         <h2 id="arch-title">A small core with narrow ports</h2>
       </header>
       <div class="arch">
-        <pre class="diagram" aria-label="Architecture diagram: frontends send commands to the runtime and receive events; the runtime talks to providers, tools and the session store through ports."><code>  terminal ──┐
-  web ───────┼── commands ──▶ <span class="g">runtime</span> ──▶ provider port ──▶ model APIs
-  macOS ─────┘◀── events ────  policy     ──▶ tool port ─────▶ sandboxed tools
-                               lifecycle  ──▶ store port ────▶ session history
-                               cancel</code></pre>
+        <pre class="diagram" aria-label="Architecture diagram: the terminal, Web client, macOS and Windows desktops send commands to the runtime and receive events; the runtime talks to providers, tools and the session store through ports."><code>  terminal ───┐
+  web ────────┼── commands ──▶ <span class="g">runtime</span> ──▶ provider port ──▶ model APIs
+  macOS ──────┤
+  windows ────┘◀── events ────  policy     ──▶ tool port ─────▶ sandboxed tools
+                                lifecycle  ──▶ store port ────▶ session history
+                                cancel</code></pre>
         <ul class="points">
           <li>The core defines types and contracts. The runtime owns execution, policy and cancellation.</li>
           <li>Frontends, providers, tools and storage connect through narrow interfaces.</li>
@@ -188,6 +221,7 @@
         <div class="item"><span class="mark">✓</span><p>Development mode asks before external access. <code>--strict-tools</code> also confirms mutations and commands.</p></div>
         <div class="item"><span class="mark">✓</span><p>Approvals are scoped to one tool, held in memory and never restored from history.</p></div>
         <div class="item warn"><span class="mark">!</span><p>Cancellation is not rollback. Experimental container execution is not an approved isolation boundary.</p></div>
+        <div class="item warn"><span class="mark">!</span><p>Windows desktop is Beta: it needs WebView2 Evergreen and a verified MXC component. The terminal does not.</p></div>
         <div class="item warn"><span class="mark">!</span><p>Beta: the scoped M0–M4 gates are complete; production and security readiness are not claimed.</p></div>
       </div>
       <p class="fine"><a href="https://github.com/immane/nxa/blob/main/SECURITY.md">Security policy →</a></p>
@@ -200,24 +234,29 @@
       </header>
       <div class="install">
         <div class="step">
-          <h3>macOS desktop</h3>
-          <p>Download the Apple Silicon DMG and drag nxa to Applications.</p>
-          <a class="btn primary" href="https://github.com/immane/nxa/releases/latest">latest release</a>
+          <h3>macOS · Apple Silicon</h3>
+          <p>One DMG with the App, terminal, Server and embedded Web. Drag nxa to Applications.</p>
+          <a class="btn primary" href="https://github.com/immane/nxa/releases/download/v0.4.1-beta.1/nxa-0.4.1-beta.1-aarch64-apple-darwin.dmg">download .dmg</a>
         </div>
         <div class="step">
-          <h3>Terminal, from source</h3>
-          <p>Needs Rust stable. Then set up a provider and model with <code>nxa config</code>.</p>
+          <h3>Linux · x86_64</h3>
+          <p>One archive with the terminal, Server and embedded Web; no desktop App. Extract it, then run <code>python3 install.py "$HOME/.local/bin"</code>.</p>
+          <a class="btn" href="https://github.com/immane/nxa/releases/download/v0.4.1-beta.1/nxa-0.4.1-beta.1-x86_64-unknown-linux-gnu.tar.gz">download .tar.gz</a>
+        </div>
+        <div class="step">
+          <h3>Windows · x64</h3>
+          <p>Extract the whole ZIP. Run <code>.\nxa-cli.exe tui</code> in PowerShell, or open <code>nxa.exe</code> for the desktop beta.</p>
+          <a class="btn" href="https://github.com/immane/nxa/releases/download/v0.4.1-beta.1/nxa-0.4.1-beta.1-x86_64-pc-windows-msvc.zip">download .zip</a>
+        </div>
+        <div class="step">
+          <h3>From source</h3>
+          <p>Rust stable, then build and run the terminal from a checkout.</p>
           <div class="code"><pre><code id="cmd-src">git clone https://github.com/immane/nxa
 cd nxa
 cargo run -p nxa-tui --locked</code></pre><button class="copy" data-copy="cmd-src" type="button">copy</button></div>
         </div>
-        <div class="step">
-          <h3>Browser</h3>
-          <p>Start the local server, then open <code>http://127.0.0.1:8471/</code>.</p>
-          <div class="code"><pre><code id="cmd-web">nxa server</code></pre><button class="copy" data-copy="cmd-web" type="button">copy</button></div>
-        </div>
       </div>
-       <p class="fine">The integrated beta ships one package each for Apple Silicon macOS, Linux x86_64, and Windows x64. See the <a href="https://github.com/immane/nxa/blob/main/QUICKSTART.md">Quickstart</a> for setup and platform prerequisites.</p>
+      <p class="fine">SHA-256 hashes are in the <a href="https://github.com/immane/nxa/releases/tag/v0.4.1-beta.1">release notes</a>. The Windows desktop needs WebView2 Evergreen and a verified MXC component; its terminal does not. See the <a href="https://github.com/immane/nxa/blob/main/QUICKSTART.md">Quickstart</a> for setup and platform prerequisites.</p>
     </section>
   </main>
 
