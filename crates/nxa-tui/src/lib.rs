@@ -21,6 +21,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cli;
 pub mod decisions;
 pub mod keys;
 pub mod markdown;

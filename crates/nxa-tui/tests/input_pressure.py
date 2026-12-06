@@ -37,7 +37,9 @@ def stop_target(proc):
         proc.wait(timeout=5)
 
 
-def check(binary, controlling=False, backend="in-process", redirect_stderr=False):
+def check(binary, controlling=False, backend="in-process", redirect_stderr=False, multicall=False):
+    if multicall:
+        assert backend == "stdio"
     stop = threading.Event()
     sent = []
     errors = []
@@ -108,7 +110,7 @@ def check(binary, controlling=False, backend="in-process", redirect_stderr=False
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
             # The helper acquires the controlling terminal after exec, avoiding
             # Python preexec_fn in this multithreaded fixture.
-            command = [binary, "--backend", backend]
+            command = [binary, "tui"] if multicall else [binary, "--backend", backend]
             if controlling:
                 command = [sys.executable, __file__, "--controlling-child", *command]
             diagnostics = cleanup.enter_context(tempfile.TemporaryFile()) if redirect_stderr else None
@@ -126,18 +128,21 @@ def check(binary, controlling=False, backend="in-process", redirect_stderr=False
                     "".join(row) for row in screen.cells))
                 return max(map(int, indices), default=-1)
 
+            def read_frame():
+                if select.select([master], [], [], 0.05)[0]:
+                    data = os.read(master, 65536)
+                    screen.feed(data)
+                    captured.extend(data)
+                    assert CHILD_DIAGNOSTIC not in captured, "child diagnostics leaked onto the PTY"
+                    del captured[:-65536]
+
             def await_condition(condition, label):
                 deadline = time.monotonic() + 10
                 while not condition():
                     assert not errors, errors
                     assert proc.poll() is None, (label, proc.returncode, captured[-2000:])
                     assert time.monotonic() < deadline, (label, captured[-2000:])
-                    if select.select([master], [], [], 0.05)[0]:
-                        data = os.read(master, 65536)
-                        screen.feed(data)
-                        captured.extend(data)
-                        assert CHILD_DIAGNOSTIC not in captured, "child diagnostics leaked onto the PTY"
-                        del captured[:-65536]
+                    read_frame()
 
             def run_command(text):
                 os.write(master, b"\x1b")
@@ -204,7 +209,12 @@ def check(binary, controlling=False, backend="in-process", redirect_stderr=False
             os.write(master, b"\x03")
             await_condition(cancelled, "cancelled second slot")
             run_command(b"q")
-            assert proc.wait(timeout=10) == 0, "TUI did not quit cleanly"
+            # Keep reading while the TUI restores the terminal: a full PTY
+            # output buffer can otherwise block the exit we are testing.
+            deadline = time.monotonic() + 10
+            while proc.poll() is None and time.monotonic() < deadline:
+                read_frame()
+            assert proc.returncode == 0, ("TUI did not quit cleanly", captured[-2000:])
             assert termios.tcgetattr(input_monitor)[3] & terminal_mask == initial_terminal_flags, (
                 "TUI did not restore terminal echo and canonical mode")
             if diagnostics is not None:
@@ -233,9 +243,12 @@ if __name__ == "__main__":
     if sys.argv[1] == "--controlling-child":
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
         os.execv(sys.argv[2], sys.argv[2:])
-    check(sys.argv[1])
-    if sys.argv[2:] == ["--both"]:
-        check(sys.argv[1], controlling=True)
-    elif sys.argv[2:] == ["--compare-backends"]:
-        check(sys.argv[1], backend="stdio")
-        check(sys.argv[1], backend="stdio", redirect_stderr=True)
+    if sys.argv[2:] == ["--multicall"]:
+        check(sys.argv[1], backend="stdio", multicall=True)
+    else:
+        check(sys.argv[1])
+        if sys.argv[2:] == ["--both"]:
+            check(sys.argv[1], controlling=True)
+        elif sys.argv[2:] == ["--compare-backends"]:
+            check(sys.argv[1], backend="stdio")
+            check(sys.argv[1], backend="stdio", redirect_stderr=True)

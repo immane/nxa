@@ -153,6 +153,7 @@
 
 mod attachments;
 mod auth;
+pub mod cli;
 pub mod http;
 pub mod json;
 #[cfg(unix)]

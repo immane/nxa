@@ -432,6 +432,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nxa-cli"
+version = "0.4.1-beta.0"
+dependencies = [
+ "nxa-headless",
+ "nxa-server",
+ "nxa-tui",
+]
+
+[[package]]
 name = "nxa-config"
 version = "0.4.1-beta.0"
 dependencies = [
