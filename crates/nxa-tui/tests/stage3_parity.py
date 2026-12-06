@@ -6,9 +6,11 @@ credential is used. Build the two executables together, then run:
 
     python3 -B crates/nxa-tui/tests/stage3_parity.py target/debug/nxa-tui --compare-backends
     python3 -B crates/nxa-tui/tests/stage3_parity.py target/debug/nxa --multicall
+    python3 -B crates/nxa-tui/tests/stage3_parity.py /path/to/libexec/nxa/nxa-tui --installed
 
 The `--multicall` form checks the Stage 4 candidate through `nxa tui`; it does
-not require or resolve a sibling Headless executable.
+not require or resolve a sibling Headless executable. `--installed` exercises
+the installed TUI with its paired Headless executable and no backend override.
 """
 
 import fcntl
@@ -133,7 +135,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
 
 class Tui:
-    def __init__(self, binary, mode, home, workspace, config, multicall=False):
+    def __init__(self, binary, mode, home, workspace, config):
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
         self.screen = ProbeScreen(120, 40)
@@ -145,9 +147,9 @@ class Tui:
                "TERM": "xterm-256color", "TEST_PROVIDER_KEY": "synthetic",
                "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
         command = [str(Path(binary).resolve())]
-        if multicall:
+        if mode == "multicall":
             command.append("tui")
-        else:
+        elif mode != "installed":
             command.extend(["--backend", mode])
         command.extend(["--tools-root", str(workspace), "--strict-tools",
                         "--network", "disabled"])
@@ -287,10 +289,10 @@ def obstruct_session_bodies(home):
         backup.rename(directory)
 
 
-def check_save_failure(binary, mode, base, multicall=False):
-    label = "multicall" if multicall else mode
+def check_save_failure(binary, mode, base):
+    label = mode
     home, workspace = prepare_home(base, label + "-save-failure")
-    tui = Tui(binary, mode, home, workspace, write_config(home), multicall=multicall)
+    tui = Tui(binary, mode, home, workspace, write_config(home))
     release = Provider.finish_save_failure_run
     release.clear()
     try:
@@ -314,10 +316,10 @@ def check_save_failure(binary, mode, base, multicall=False):
         tui.close()
 
 
-def check_rejected_draft(binary, mode, base, multicall=False):
-    label = "multicall" if multicall else mode
+def check_rejected_draft(binary, mode, base):
+    label = mode
     home, workspace = prepare_home(base, label + "-rejected-draft")
-    tui = Tui(binary, mode, home, workspace, write_config(home), multicall=multicall)
+    tui = Tui(binary, mode, home, workspace, write_config(home))
     try:
         tui.wait(lambda: tui.contains("composer (fixed)"), "rejection first frame")
         before = len(Provider.requests)
@@ -336,12 +338,12 @@ def check_rejected_draft(binary, mode, base, multicall=False):
         tui.close()
 
 
-def check_main(binary, mode, base, multicall=False):
-    label = "multicall" if multicall else mode
+def check_main(binary, mode, base):
+    label = mode
     home, workspace = prepare_home(base, label)
     config = write_config(home)
     note = workspace / "approval-note.txt"
-    first = Tui(binary, mode, home, workspace, config, multicall=multicall)
+    first = Tui(binary, mode, home, workspace, config)
     try:
         first.wait(lambda: first.contains("composer (fixed)") and first.contains("m1 @ p"),
                    "first frame")
@@ -374,7 +376,7 @@ def check_main(binary, mode, base, multicall=False):
     session = sessions[0]["session"]
     note.unlink()
 
-    second = Tui(binary, mode, home, workspace, config, multicall=multicall)
+    second = Tui(binary, mode, home, workspace, config)
     try:
         second.wait(lambda: second.contains("composer (fixed)"), "restart frame")
         before = len(Provider.requests)
@@ -446,15 +448,17 @@ with tempfile.TemporaryDirectory(prefix="nxa-stage3-") as directory:
     worker.start()
     try:
         if sys.argv[2:] == ["--multicall"]:
-            modes = [("stdio", True)]
+            modes = ["multicall"]
+        elif sys.argv[2:] == ["--installed"]:
+            modes = ["installed"]
         else:
-            modes = [("in-process", False)]
+            modes = ["in-process"]
             if sys.argv[2:] == ["--compare-backends"]:
-                modes.append(("stdio", False))
-        for mode, multicall in modes:
-            check_main(sys.argv[1], mode, root, multicall)
-            check_save_failure(sys.argv[1], mode, root, multicall)
-            check_rejected_draft(sys.argv[1], mode, root, multicall)
+                modes.append("stdio")
+        for mode in modes:
+            check_main(sys.argv[1], mode, root)
+            check_save_failure(sys.argv[1], mode, root)
+            check_rejected_draft(sys.argv[1], mode, root)
     finally:
         Provider.stop.set()
         server.shutdown()

@@ -282,7 +282,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var openingInterfaceFor: Process?
     private var serverToken: String?
     private var serverExecutable: URL {
+        #if NXA_MULTICALL
+        Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/nxa")
+        #else
         Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/nxa-server")
+        #endif
+    }
+    private var serverCommand: [String] {
+        #if NXA_MULTICALL
+        ["server"]
+        #else
+        []
+        #endif
     }
     private var logURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -417,7 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             serverToken = token
             let process = Process()
             process.executableURL = serverExecutable
-            var arguments = [
+            var arguments = serverCommand + [
                 "--port", String(port),
                 "--auth-token-env", "NXA_DESKTOP_SERVER_TOKEN",
                 "--session-store", supportURL.appendingPathComponent("sessions").path,
@@ -475,6 +486,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 let (_, response) = try await URLSession.shared.data(for: request)
                 if (response as? HTTPURLResponse)?.statusCode == 200,
                    server === process, process.isRunning, !restarting {
+                    #if NXA_MULTICALL
+                    guard await ownsServerListener() else { return }
+                    #endif
                     serviceReady = true
                     rebuildMenu()
                     await loadWorkspace()
@@ -751,6 +765,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
               query.count == 1, query[0].name == "id", let id = query[0].value,
               id == "default" || id.range(of: #"^project-[0-9]{1,20}$"#, options: .regularExpression) != nil
         else { return }
+        #if NXA_MULTICALL
+        guard await ownsServerListener() else { return }
+        #endif
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/projects")!, timeoutInterval: 4)
         request.setValue("Bearer \(serverToken)", forHTTPHeaderField: "Authorization")
         struct Project: Decodable { let id: String; let path: String }
@@ -829,10 +846,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         return await panel.beginSheetModal(for: window) == .OK ? panel.urls : nil
     }
 
+    #if NXA_MULTICALL
+    // The public health route alone cannot establish which process owns
+    // the port. Never present the desktop credential to another listener.
+    private func ownsServerListener() async -> Bool {
+        guard let process = server, process.isRunning, !restarting else { return false }
+        let port = self.port
+        let pid = process.processIdentifier
+        let owned = await Task.detached {
+            Self.listeners(port)?.filter { !$0.hasPrefix("f") }
+                == ["p\(pid)", "u\(getuid())", "n127.0.0.1:\(port)"]
+        }.value
+        return owned && server === process && process.isRunning && !restarting
+    }
+    #endif
+
     private func issueLoginCode() async throws -> String {
         guard let serverToken else {
             throw NSError(domain: "nxaDesktop", code: 2)
         }
+        #if NXA_MULTICALL
+        guard await ownsServerListener() else { throw NSError(domain: "nxaDesktop", code: 3) }
+        #endif
         let code = try randomHex()
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/desktop-login/issue")!)
         request.httpMethod = "POST"
@@ -899,7 +934,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
         let validator = Process()
         validator.executableURL = serverExecutable
-        validator.arguments = ["--check-project-root", folder.path]
+        validator.arguments = serverCommand + ["--check-project-root", folder.path]
         validator.standardError = FileHandle.nullDevice
         do {
             try validator.run()
@@ -914,49 +949,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
 
+    nonisolated private static func lsof(_ arguments: [String]) -> (Int32, String)? {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        process.arguments = arguments
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    nonisolated private static func listeners(_ port: Int) -> [String]? {
+        guard let (status, output) = lsof(["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpun"])
+        else { return nil }
+        if status == 1, output.isEmpty { return [] }
+        return status == 0 ? output.split(separator: "\n").map(String.init) : nil
+    }
+
     nonisolated private static func releasePort(_ port: Int) -> String? {
-        func lsof(_ arguments: [String]) -> (Int32, String)? {
-            let process = Process()
-            let output = Pipe()
-            process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-            process.arguments = arguments
-            process.standardOutput = output
-            process.standardError = FileHandle.nullDevice
-            do { try process.run() } catch { return nil }
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return (process.terminationStatus, String(decoding: data, as: UTF8.self))
-        }
-
-        func listeners() -> [String]? {
-            guard let (status, output) = lsof(["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpun"])
-            else { return nil }
-            if status == 1, output.isEmpty { return [] }
-            return status == 0 ? output.split(separator: "\n").map(String.init) : nil
-        }
-
-        guard let entries = listeners() else { return "Could not check whether TCP port \(port) is in use." }
+        guard let entries = listeners(port) else { return "Could not check whether TCP port \(port) is in use." }
         if entries.isEmpty { return nil }
+        let conflict = "TCP port \(port) is in use by another service. That process was left running."
+        #if NXA_MULTICALL
+        // Restart has already stopped the child this launcher owns. Another
+        // listener could be a user's CLI Server or a different app bundle.
+        return conflict
+        #else
         let pids = entries.filter { $0.hasPrefix("p") }
         let users = entries.filter { $0.hasPrefix("u") }
         let sockets = entries.filter { $0.hasPrefix("n") }
-        let conflict = "TCP port \(port) is in use by another service. That process was left running."
         guard pids.count == 1, let pid = Int32(pids[0].dropFirst()), pid > 1,
               users == ["u\(getuid())"], sockets == ["n127.0.0.1:\(port)"],
               let (status, files) = lsof(["-a", "-p", String(pid), "-d", "txt", "-Fn"]),
               status == 0,
               let executable = files.split(separator: "\n").first(where: { $0.hasPrefix("n") }),
               URL(fileURLWithPath: String(executable.dropFirst())).lastPathComponent == "nxa-server",
-              listeners() == entries
+              listeners(port) == entries
         else { return conflict }
         guard kill(pid, SIGTERM) == 0 || errno == ESRCH else {
             return "Could not stop the previous nxa service using TCP port \(port)."
         }
         for _ in 0..<50 {
-            if listeners()?.isEmpty == true { return nil }
+            if listeners(port)?.isEmpty == true { return nil }
             Thread.sleep(forTimeInterval: 0.1)
         }
         return "TCP port \(port) was not released. A new service was not started."
+        #endif
     }
 
     @objc private func showLog() {

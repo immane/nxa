@@ -34,6 +34,23 @@ Rust. An actual native artifact requires
 test on each intended platform; unit tests alone do not establish binary
 compatibility.
 
+The Linux archive workflow installs into a path with spaces and runs the CLI
+and both PTY fixtures against the installed `nxa`. The macOS workflow verifies
+and mounts the actual DMG, checks the App signature and exercises the copied
+bundle's CLI and TUI. Repeat these checks with:
+
+```sh
+python3 -B scripts/check-release-cli.py /path/to/bin/nxa
+python3 -B crates/nxa-tui/tests/input_pressure.py /path/to/bin/nxa --multicall
+python3 -B crates/nxa-tui/tests/stage3_parity.py /path/to/bin/nxa --multicall
+sh scripts/check-macos-dmg.sh /path/to/package.dmg
+```
+
+The Windows release job runs `check-release-cli.py` on the extracted
+`nxa-cli.exe`. It does not replace interactive Windows console or WebView2/MXC
+acceptance. The macOS job likewise does not replace Finder App launch, upgrade,
+and mounting on the minimum supported macOS version.
+
 Run checks for the affected packages, **sequentially**. Concurrent Cargo builds,
 tests, and clippy commands share the target directory lock and do not accelerate
 validation. Avoid checking the same code immediately before clippy (which already
@@ -260,6 +277,17 @@ codes, and the interactive Headless handshake. The Unix PTY cases run the
 streaming/cancellation and Stage 3 parity fixtures through `nxa tui` with no
 sibling Headless executable. These tests do not launch the macOS App or
 exercise container isolation.
+
+Use `scripts/package-macos-dmg.sh --five-surface OUT` for a signed local App
+candidate. The script keeps an oversized experimental image for measurement;
+the release packaging command still rejects it. Verify the image and copied
+App signature. From a path with spaces, run the multicall PTY fixtures
+against `nxa.app/Contents/Resources/nxa`, and check bare `nxa`, `nxa config`,
+one-shot, and Server config/project validation. The App requires local port
+8471 and must leave another listener untouched. With the port available on
+a disposable profile, launch from Finder and verify embedded login, browser
+login, project selection, restart with a new owned child, and quit with no
+child left running.
 
 The default `credential_env` regression (macOS and Linux) also needs `cc`,
 which Rust already requires as its linker. It compiles a temporary shim and

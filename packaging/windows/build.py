@@ -114,7 +114,7 @@ def build(root, destination, sdk_archive, offline):
         )
 
         rust = work / "rust"
-        command = ["cargo", "build", "-p", "nxa-server", "--release", "--target", TARGET,
+        command = ["cargo", "build", "-p", "nxa-cli", "--bin", "nxa", "--release", "--target", TARGET,
                    "--locked", "--features", "windows-beta", "--target-dir", str(rust)]
         if offline:
             command.append("--offline")
@@ -125,12 +125,12 @@ def build(root, destination, sdk_archive, offline):
         subprocess.run(command, cwd=root, check=True, env=env)
 
         shutil.copyfile(desktop / "Release/nxa.exe", stage / "nxa.exe")
-        shutil.copyfile(rust / TARGET / "release/nxa-server.exe", stage / "nxa-server.exe")
+        shutil.copyfile(rust / TARGET / "release/nxa.exe", stage / "nxa-cli.exe")
         if source_revision(root) != revision:
             raise ValueError("source revision changed during the Windows build")
         return create_archive(root, stage, destination, revision, build_inputs={
             "webview2_sdk": {"version": SDK_VERSION, "sha256": SDK_SHA256},
-            "server_features": ["windows-beta"],
+            "cli_features": ["windows-beta"],
             "static_crt": True,
         })
 

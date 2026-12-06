@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+# The archive and the installed layout both pair this launcher with libexec.
+case "$0" in
+    /*) directory=${0%/*}/ ;;
+    */*) directory=./${0%/*}/ ;;
+    *) directory=./ ;;
+esac
+target="$directory../libexec/nxa/nxa"
+if [ ! -f "$target" ] || [ ! -x "$target" ]; then
+    printf '%s\n' 'nxa: bundled executable is missing or not executable; reinstall nxa.' >&2
+    exit 127
+fi
+exec "$target" "$@"

@@ -13,9 +13,7 @@ import tarfile
 import tomllib
 
 
-PACKAGES = ("nxa-tui", "nxa-server", "nxa-headless")
-BINARIES = ("nxa-tui", "nxa-server", "nxa-headless")
-FEATURES = "nxa-tui/container,nxa-server/container,nxa-headless/container"
+FEATURES = "container"
 
 
 def output(argv, root):
@@ -44,18 +42,17 @@ def create_archive(root, binary_dir, destination, version, target, provenance):
     destination.mkdir(parents=True, exist_ok=True)
     archive = destination / f"{name}.tar.gz"
     sidecar_path = archive.with_suffix(archive.suffix + ".sha256")
-    if archive.exists() or sidecar_path.exists() or sidecar_path.is_symlink():
+    if any(path.exists() or path.is_symlink() for path in (archive, sidecar_path)):
         raise FileExistsError(f"release output already exists: {archive}")
-    files = {f"libexec/nxa/{binary}": ((binary_dir / binary).read_bytes(), 0o755)
-             for binary in BINARIES}
-    files.update({
-        "bin/nxa": ((root / "scripts/nxa").read_bytes(), 0o755),
-        "libexec/nxa/nxa-config": ((root / "scripts/config.sh").read_bytes(), 0o755),
+    files = {
+        "bin/nxa": ((root / "scripts/nxa-release").read_bytes(), 0o755),
+        "libexec/nxa/nxa": ((binary_dir / "nxa").read_bytes(), 0o755),
+        "libexec/nxa/nxa-config-multicall": ((root / "scripts/config.sh").read_bytes(), 0o755),
         "install.py": ((root / "scripts/install-release.py").read_bytes(), 0o755),
         "LICENSE": ((root / "LICENSE").read_bytes(), 0o644),
-    })
+    }
     manifest = {
-        "schema": "nxa.release/2", "version": version, "target": target,
+        "schema": "nxa.release/3", "version": version, "target": target,
         "system": system, "machine": machine,
         "build": provenance,
         "files": {path: {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
@@ -90,14 +87,14 @@ def main():
     target = next(line.removeprefix("host: ") for line in compiler.splitlines()
                   if line.startswith("host: "))
     native_platform(target)
-    version = tomllib.loads((root / "crates/nxa-tui/Cargo.toml").read_text())["package"]["version"]
+    version = tomllib.loads((root / "crates/nxa-cli/Cargo.toml").read_text())["package"]["version"]
     commit = output(["git", "rev-parse", "HEAD"], root)
     tracked_diff = subprocess.check_output(["git", "diff", "HEAD", "--binary"], cwd=root)
     status = output(["git", "status", "--porcelain", "--untracked-files=all"], root)
     source_paths = set(subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode().split("\0"))
     source_paths.update(f"scripts/{name}.py" for name in
                          ("package-release", "install-release", "test-release"))
-    source_paths.add("scripts/nxa")
+    source_paths.add("scripts/nxa-release")
     source_hash = hashlib.sha256()
     for path in sorted(source_paths - {""}):
         file = root / path
@@ -106,20 +103,18 @@ def main():
     provenance = {
         "source_commit": commit, "source_dirty": bool(status),
         "source_files_sha256": source_hash.hexdigest(),
-        "source_files_scope": "existing tracked files plus the three release scripts; excludes other untracked files",
+        "source_files_scope": "existing tracked files plus the release scripts; excludes other untracked files",
         "tracked_diff_sha256": hashlib.sha256(tracked_diff).hexdigest(),
         "untracked_files_present": any(line.startswith("?? ") for line in status.splitlines()),
         "rustc": compiler, "cargo": output(["cargo", "--version"], root),
         "lockfile_sha256": hashlib.sha256((root / "Cargo.lock").read_bytes()).hexdigest(),
-        "profile": "release", "features": FEATURES.split(","), "locked": True,
+        "profile": "release", "features": FEATURES.split(","), "default_features": False,
+        "locked": True,
         "offline": args.offline,
     }
     target_dir = root / "target/release-package"
-    command = ["cargo", "build", "--release", "--locked", "--target", target,
-               "--target-dir", str(target_dir)]
-    for package in PACKAGES:
-        command.extend(["-p", package])
-    command.extend(["--features", FEATURES, "--bins"])
+    command = ["cargo", "build", "--release", "--locked", "--no-default-features", "--target", target,
+               "--target-dir", str(target_dir), "-p", "nxa-cli", "--features", FEATURES, "--bin", "nxa"]
     if args.offline:
         command.append("--offline")
     subprocess.run(command, cwd=root, check=True)

@@ -38,6 +38,7 @@ case "$answer" in
 esac
 
 for path in "$destination/nxa" \
+    "$private/nxa" "$private/nxa-config-multicall" \
     "$private/nxa-tui" "$private/nxa-server" "$private/nxa-headless" "$private/nxa-config"; do
     if [ -f "$path" ] || [ -L "$path" ]; then
         rm -- "$path"

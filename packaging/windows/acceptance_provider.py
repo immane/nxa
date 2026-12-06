@@ -167,7 +167,7 @@ def main():
     if os.name != "nt":
         parser.error("run the packaged app fixture on native Windows")
     app = args.app_directory.resolve(strict=True)
-    if not all((app / name).is_file() for name in ("nxa.exe", "nxa-server.exe")):
+    if not all((app / name).is_file() for name in ("nxa.exe", "nxa-cli.exe")):
         parser.error("expected the two packaged Windows executables")
     with (
         tempfile.TemporaryDirectory(prefix="nxa-desktop-fixture-") as temporary,

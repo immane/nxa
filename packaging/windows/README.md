@@ -7,7 +7,7 @@ Visual Studio C++ build tools and the native Rust MSVC toolchain:
 python -B packaging/windows/build.py --fetch-build-sdk --output-dir dist
 ```
 
-This builds the launcher and `windows-beta` Server from the same Git
+This builds the launcher and `windows-beta` multicall CLI from the same Git
 revision with a static C runtime, then writes a versioned ZIP and SHA-256
 sidecar. `--fetch-build-sdk` downloads and verifies the fixed Microsoft
 WebView2 **build SDK** from NuGet; it does not install or download
@@ -15,11 +15,18 @@ Evergreen Runtime, MXC, or any other runtime component. For an offline
 build, use `--offline --webview2-sdk-archive <path-to-nupkg>` with cached
 Cargo dependencies. The pinned SDK is `1.0.4314.35`.
 
-The ZIP contains the two x64 executables, a file manifest with the build
+The ZIP contains `nxa.exe` (desktop) and `nxa-cli.exe` (console), a file manifest with the build
 revision and SDK pin, NXA's license, the WebView2 Loader license and
 notices, and `START-HERE.txt`. It ships neither MXC, Evergreen Runtime
 nor a loader DLL. The script does not run the built application or
 publish anything.
+
+Open `nxa.exe` from Explorer, or run `.\nxa-cli.exe tui`, `server`, or
+`headless` from PowerShell in the extracted directory. The desktop launcher
+uses `nxa-cli.exe server` as its owned backend. TUI uses its own executable
+over private stdio; it does not offer the App/Server's Windows Beta MXC mode.
+Configure providers in the desktop App or with an explicit `NXA_CONFIG` file
+for the terminal. The Unix configuration wizard is not shipped on Windows.
 
 The **Windows port** workflow can also be run manually with
 `package_desktop=true` to build and upload `nxa-windows-beta-x64` as a CI
@@ -53,10 +60,12 @@ cmake --build target/windows-desktop --config Release --target nxa
 ```
 
 This produces the `nxa.exe` launcher on native Windows. Build its
-matching `nxa-server.exe` from the same revision:
+matching console executable from the same revision and stage it as
+`nxa-cli.exe` beside the launcher:
 
 ```powershell
-cargo build -p nxa-server --release --target x86_64-pc-windows-msvc --locked --features windows-beta
+cargo build -p nxa-cli --release --target x86_64-pc-windows-msvc --locked --features windows-beta
+Copy-Item target/x86_64-pc-windows-msvc/release/nxa.exe target/windows-desktop/Release/nxa-cli.exe
 ```
 
 The launcher prompts for a project folder and asks the sibling Server for
@@ -98,7 +107,7 @@ actions, edge resizing, and a maximized window above the taskbar during
 native acceptance. The WebView bridge has only these window actions and
 accepts them only from the owned loopback origin.
 
-`nxa-owned-server` starts the trusted package's sibling `nxa-server.exe`
+`nxa-owned-server` starts the trusted package's sibling `nxa-cli.exe server`
 without a shell or PATH lookup. It holds the package directory chain and
 the image during launch, passes a fresh bearer through the child's private
 stdin, and never puts it in an argument, environment variable, URL or log.
@@ -265,7 +274,7 @@ key), initialize it once. This refuses if a managed configuration
 already exists:
 
 ```powershell
-.\nxa-server.exe --initialize-windows-config C:\path\to\provider.json --tools-root C:\path\to\checkout
+.\nxa-cli.exe server --initialize-windows-config C:\path\to\provider.json --tools-root C:\path\to\checkout
 ```
 
 From the extracted application folder, inject the key for this launch:
@@ -290,5 +299,5 @@ If startup fails before opening the workspace, validate the config
 without a provider request or MXC launch:
 
 ```powershell
-.\nxa-server.exe --windows-beta --tools real --strict-tools --tools-root C:\path\to\checkout --check-config
+.\nxa-cli.exe server --windows-beta --tools real --strict-tools --tools-root C:\path\to\checkout --check-config
 ```

@@ -1,19 +1,21 @@
 # Interactive stdio Protocol
 
 Status: Draft contract, wire revision `1`. Implemented in `nxa-headless`;
-the TUI client is available behind the experimental `--backend stdio` flag
-(`nxa-wire` feature `client`). This is the private pipe mapping of
-the [command/event contract](03-command-events.md) between a terminal client
-(the TUI) and its own `nxa-headless --stdio` child.
+the source installer and Unix CLI archive builder compile the TUI with
+this transport only. Development builds that include the in-process backend
+can select it with `--backend stdio`. This is the private pipe mapping of the
+[command/event contract](03-command-events.md) between a terminal client
+(the TUI) and its own interactive Headless child.
 It is not a network API, a replacement for the HTTP/SSE mapping, or the
 One-shot Mode report. See [task 17](../tasks/17-shared-engine-bootstrap.md).
 
 ## Process model
 
 - The client starts the child itself and owns its lifetime. It resolves the
-  executable by trusted path from its own installation (the sibling
-  `nxa-headless` next to the running executable), never by `PATH` search,
-  port or a running service.
+  executable by trusted path from its own installation: the sibling
+  `nxa-headless` in the standalone layout, or its own executable with
+  `headless --stdio` in the multicall candidate. It never uses a `PATH` search,
+  port or running service.
 - stdin carries client → child frames, stdout carries child → client frames
   only, and stderr carries redacted diagnostics only. Neither side writes
   terminal control sequences, banners or Rust `Debug` output to the protocol

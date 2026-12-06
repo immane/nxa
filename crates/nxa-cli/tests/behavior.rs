@@ -60,6 +60,9 @@ fn cli_help_version_and_invalid_dispatch() {
     let help = install.command().arg("--help").output().unwrap();
     assert!(help.status.success());
     assert!(String::from_utf8_lossy(&help.stdout).contains("tui|server|headless"));
+    let bare = install.command().stdin(Stdio::null()).output().unwrap();
+    assert!(bare.status.success());
+    assert_eq!(bare.stdout, help.stdout);
     let version = install.command().arg("--version").output().unwrap();
     assert!(version.status.success());
     assert_eq!(
@@ -69,6 +72,49 @@ fn cli_help_version_and_invalid_dispatch() {
     let invalid = install.command().arg("unknown").output().unwrap();
     assert_eq!(invalid.status.code(), Some(2));
     assert!(invalid.stdout.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn config_uses_its_bundle_wizard_and_validator_through_a_shell_link() {
+    let install = Installation::new();
+    let missing = install
+        .command()
+        .args(["config", "--help"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(127), "{missing:?}");
+    fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/config.sh"),
+        install.binary.with_file_name("nxa-config-multicall"),
+    )
+    .unwrap();
+    let link = install.root.join("nxa");
+    std::os::unix::fs::symlink(&install.binary, &link).unwrap();
+    let config = install.root.join("home").join("config.json");
+    let mut child = Command::new(link)
+        .args(["config", "provider"])
+        .env("HOME", install.root.join("home"))
+        .env("XDG_CONFIG_HOME", install.root.join("home"))
+        .env("NXA_CONFIG", &config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"p\nProvider\ndirect\nchat_completions\nhttps://example.com\nenv\nNXA_TEST_KEY\nx\n1000\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        fs::read_to_string(config)
+            .unwrap()
+            .contains("\"id\": \"p\"")
+    );
 }
 
 #[test]

@@ -84,7 +84,7 @@ HRESULT BindSibling(std::wstring& directory, std::wstring& executable, std::vect
         }
         held.push_back(std::move(handle));
     }
-    executable = directory + L"\\nxa-server.exe";
+    executable = directory + L"\\nxa-cli.exe";
     auto file = OpenFile(executable, GENERIC_READ, FILE_SHARE_READ, FILE_FLAG_OPEN_REPARSE_POINT);
     if (!PlainEntry(file.get(), false)) {
         return HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT);
@@ -217,7 +217,7 @@ HRESULT OwnedServer::Start(std::span<const std::wstring> arguments) {
     if (FAILED(hr)) {
         return hr;
     }
-    std::wstring command = QuoteArgument(executable) + L" --port 0";
+    std::wstring command = QuoteArgument(executable) + L" server --port 0";
     for (const auto& argument : arguments) {
         if (argument == L"--port" || argument == L"--auth-token-env" ||
             argument.find(L'\0') != std::wstring::npos) {
