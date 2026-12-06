@@ -5,6 +5,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,6 +14,7 @@ use serde_json::{Value, json};
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const WAIT: Duration = Duration::from_secs(15);
 const SERVER: &str = env!("CARGO_BIN_EXE_nxa-server");
+static FIXTURE_IDS: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
 fn native_server_serves_embedded_web_and_ntfs_read_only() -> io::Result<()> {
@@ -342,13 +344,29 @@ struct Fixture {
     root: PathBuf,
 }
 
+#[test]
+fn fixtures_can_share_a_clock_tick_without_sharing_a_directory() -> io::Result<()> {
+    let tick = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let first = Fixture::new_at(tick)?;
+    let second = Fixture::new_at(tick)?;
+    assert_ne!(first.root, second.root);
+    assert!(first.root.join("checkout/a").is_file());
+    assert!(second.root.join("checkout/a").is_file());
+    Ok(())
+}
+
 impl Fixture {
     fn new() -> io::Result<Self> {
-        let serial = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        Self::new_at(SystemTime::now().duration_since(UNIX_EPOCH).unwrap())
+    }
+
+    fn new_at(tick: Duration) -> io::Result<Self> {
+        // Parallel tests share a PID and can observe the same clock tick.
+        let serial = FIXTURE_IDS.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
-            "nxa-server-native-{}-{}",
+            "nxa-server-native-{}-{}-{serial}",
             std::process::id(),
-            serial.as_nanos()
+            tick.as_nanos()
         ));
         fs::create_dir(&root)?;
         let fixture = Self { root };
