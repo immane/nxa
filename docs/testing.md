@@ -273,7 +273,8 @@ python3 -B crates/nxa-tui/tests/stage3_parity.py "$PWD/target/debug/nxa" --multi
 
 The multicall behavior tests copy only `nxa` into a path with spaces. They
 check Server config validation and authentication, scripted one-shot exit
-codes, and the interactive Headless handshake. The Unix PTY cases run the
+codes, live one-shot replies and failures against a loopback provider fixture,
+and the interactive Headless handshake. The Unix PTY cases run the
 streaming/cancellation and Stage 3 parity fixtures through `nxa tui` with no
 sibling Headless executable. These tests do not launch the macOS App or
 exercise container isolation.

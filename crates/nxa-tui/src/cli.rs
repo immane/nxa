@@ -585,12 +585,7 @@ fn project_dir_from(current: io::Result<std::path::PathBuf>) -> Option<String> {
 /// the first configured model, else nothing (provider-dependent work then
 /// reports not-ready).
 fn boot_model(config: &UserConfig) -> Option<String> {
-    config
-        .recent()
-        .first()
-        .or_else(|| config.favourites().first())
-        .or_else(|| config.models().first().map(|entry| &entry.id))
-        .cloned()
+    config.boot_model_id().map(str::to_owned)
 }
 
 /// Rebuilds a presentation-only document from a stdio child's safe snapshot.

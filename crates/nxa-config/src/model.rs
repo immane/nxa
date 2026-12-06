@@ -718,6 +718,17 @@ impl UserConfig {
         &self.recent
     }
 
+    /// Selects the startup model: the most recent, first favourite, or first
+    /// configured model, in that order. Availability is checked on submit.
+    #[must_use]
+    pub fn boot_model_id(&self) -> Option<&str> {
+        self.recent
+            .first()
+            .or_else(|| self.favourites.first())
+            .or_else(|| self.models.first().map(|entry| &entry.id))
+            .map(String::as_str)
+    }
+
     /// Returns custom mode definitions in admission order. The built-in
     /// `plan` and `build` modes always exist and are never listed here.
     #[must_use]
