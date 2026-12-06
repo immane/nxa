@@ -581,6 +581,15 @@ impl BackendSession {
         Self::InProcess(nxa_tui_local::InProcessSession::from_runtime(runtime))
     }
 
+    /// A child-issued session must be addressed by the ID in its reply.
+    pub(crate) fn issued_id(&self) -> Option<&SessionId> {
+        match self {
+            #[cfg(feature = "in-process")]
+            Self::InProcess(_) => None,
+            Self::Stdio(session) => Some(&session.session),
+        }
+    }
+
     pub(crate) async fn handle(&self, command: Command) -> CommandResponse {
         match self {
             #[cfg(feature = "in-process")]

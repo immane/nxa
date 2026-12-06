@@ -1005,7 +1005,9 @@ impl SessionRegistry {
             boot_model(&user_config_snapshot(&session_config.user_config))
         };
         let (backend_session, streams) = self.backend.create_session(&session_config)?;
-        let session = if self.backend.has_store() {
+        let session = if let Some(session) = backend_session.issued_id() {
+            session.clone()
+        } else if self.backend.has_store() {
             new_tui_session_id()?
         } else {
             SessionId::new(format!("{DEMO_SESSION}-{number}")).map_err(io::Error::other)?
@@ -3980,10 +3982,18 @@ async fn interactive(
     let mut terminal = Terminal::new(terminal_backend).map_err(io::Error::other)?;
     let process_backend = match &stdio {
         Some(launch) => {
-            let (client, ready) =
-                nxa_wire::StdioClient::spawn(&launch.child, &stdio_child_args(launch)).map_err(
-                    |error| io::Error::other(format!("stdio backend failed to start: {error}")),
-                )?;
+            let mut options = nxa_wire::SpawnOptions::default();
+            if io::stderr().is_terminal() {
+                // Keep draining the child's stderr, but never paint its log
+                // lines over the full-screen UI. Redirected stderr still works.
+                options.stderr = Some(Box::new(|_| {}));
+            }
+            let (client, ready) = nxa_wire::StdioClient::spawn_with_options(
+                &launch.child,
+                &stdio_child_args(launch),
+                options,
+            )
+            .map_err(|error| io::Error::other(format!("stdio backend failed to start: {error}")))?;
             InProcessBackend::stdio(Arc::new(client), ready, session_config.clone())
         }
         None => {
@@ -4063,6 +4073,9 @@ async fn interactive(
         };
     #[cfg(not(feature = "container"))]
     let (backend_session, streams) = process_backend.create_session(&session_config)?;
+    if let Some(session) = backend_session.issued_id() {
+        front.session = session.clone();
+    }
     let process_backend = process_backend.with_template(session_config.clone());
     let legacy_present = if !session_config.demo {
         process_backend

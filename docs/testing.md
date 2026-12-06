@@ -215,6 +215,26 @@ one input batch) appears intact while output continues, then checks draft
 clearing and cancellation. Its ten-second watchdog is a functional deadlock
 bound, not the 100 ms performance acceptance threshold. No live service or
 user credentials are used.
+On Unix, run the same fixture against both backends to check submission,
+streaming and cancellation in two slots, isolation when switching away from
+a streaming slot, and terminal restoration on `:q`. The stdio runs also
+verify that child diagnostics stay off a shared terminal but reach a
+redirected stderr. Build the two executables together so the stdio client
+can start its paired child:
+
+```sh
+cargo build --locked --offline -p nxa-tui -p nxa-headless
+python3 -B crates/nxa-tui/tests/input_pressure.py "$PWD/target/debug/nxa-tui" --compare-backends
+```
+
+The Stage 3 parity fixture runs approval slot switching, restore without
+replay or grants, frozen model after acceptance, and Plan write denial through
+the same offline provider for both backends:
+
+```sh
+python3 -B crates/nxa-tui/tests/stage3_parity.py "$PWD/target/debug/nxa-tui" --compare-backends
+```
+
 On Linux the fixture also rejects native-readiness fallback and checks that the
 observer does not change stdin's `O_NONBLOCK` bit. Linux-only `input_ready` unit
 tests cover cancelled waits, stale readiness, later input, batch cooldown and
