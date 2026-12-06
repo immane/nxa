@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>nxa — Nano eXecution Agent</title>
+  <meta name="description" content="One Rust runtime for a native terminal, an Apple Silicon desktop app and an embedded Web client. Small by design.">
+  <meta name="theme-color" content="#07080a">
+  <meta property="og:title" content="nxa — Nano eXecution Agent">
+  <meta property="og:description" content="One Rust runtime for a native terminal, an Apple Silicon desktop app and an embedded Web client. Small by design.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/tui.png">
+  <link rel="icon" href="assets/nxa-icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="crt" aria-hidden="true"></div>
+
+  <header class="nav" id="top">
+    <a class="brand" href="#top" aria-label="nxa home">
+      <img src="assets/nxa-icon.svg" alt="" width="22" height="22">
+      <span>nxa</span>
+    </a>
+    <nav aria-label="Primary">
+      <ul>
+        <li><a href="#features">features</a></li>
+        <li><a href="#surfaces">surfaces</a></li>
+        <li><a href="#numbers">numbers</a></li>
+        <li><a href="#architecture">architecture</a></li>
+        <li><a href="#trust">trust</a></li>
+        <li><a href="#install">install</a></li>
+      </ul>
+    </nav>
+    <a class="nav-cta" href="https://github.com/immane/nxa">github ↗</a>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>v0.4.0-beta.2 · preview</p>
+        <h1 id="hero-title">
+          <span class="logo" aria-hidden="true"><span class="chev">&gt;</span>nxa</span>
+          <span class="visually-hidden">nxa</span>
+          <span class="title-line">Nano eXecution Agent.</span>
+          <span class="title-line dim">Small by design.</span>
+        </h1>
+        <p class="lede">One Rust runtime powers a native terminal, an Apple&nbsp;Silicon desktop app and an embedded Web client. Stream model responses, work in local projects and pick up saved conversations, without a separate frontend build.</p>
+        <div class="actions">
+          <a class="btn primary" href="https://github.com/immane/nxa/releases/latest">download for macOS</a>
+          <a class="btn" href="#install">install from source</a>
+          <a class="btn ghost" href="https://github.com/immane/nxa/blob/main/QUICKSTART.md">quickstart →</a>
+        </div>
+        <p class="note">Apple Silicon DMG · MIT licensed · Rust</p>
+      </div>
+
+      <figure class="term" aria-label="Example terminal session">
+        <div class="term-bar">
+          <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="term-title">~/project — nxa</span>
+        </div>
+        <pre class="term-body" id="term" aria-live="off"><code><span class="p">$</span> nxa config
+<span class="o">provider › OpenCode Go · model › deepseek-v4.1-flash</span>
+<span class="o">saved to ~/.config/nxa/config.json</span>
+<span class="p">$</span> nxa tui
+<span class="g">› plan</span> <span class="o">explain how sessions are restored</span>
+<span class="o">  ⎿ host_read  crates/nxa-session/src/lib.rs</span>
+<span class="o">  ⎿ host_search "restore_session"</span>
+<span class="w">  Restoring history never replays tool calls.</span>
+<span class="o">  run finished · completed</span></code></pre>
+        <figcaption class="term-cap">Illustrative session</figcaption>
+      </figure>
+    </section>
+
+    <section class="strip" aria-label="Highlights">
+      <ul>
+        <li><b>32.3 ms</b><span>warm launch → input, macOS arm64</span></li>
+        <li><b>12.4 ms</b><span>warm launch → input, Linux x86_64</span></li>
+        <li><b>1.14 MiB</b><span>macOS DMG</span></li>
+        <li><b>3</b><span>surfaces, one runtime</span></li>
+      </ul>
+    </section>
+
+    <section id="features" class="section" aria-labelledby="features-title">
+      <header class="section-head">
+        <p class="kicker">01 / features</p>
+        <h2 id="features-title">What you can do</h2>
+      </header>
+      <div class="grid features">
+        <article class="card">
+          <h3><span class="tag">connect</span>Bring a model</h3>
+          <p>Stream with Chat Completions, OpenAI Responses or Anthropic Messages. Web presets include OpenCode Go, DeepSeek, OpenAI, Ollama, Anthropic and OpenRouter.</p>
+        </article>
+        <article class="card">
+          <h3><span class="tag">work</span>Work in a project</h3>
+          <p>Read, search and edit files, and run sandboxed local commands. Switch to read-only Plan mode to investigate before changing anything.</p>
+        </article>
+        <article class="card">
+          <h3><span class="tag">keep</span>Keep a conversation</h3>
+          <p>Restore saved history in the terminal or in Web and desktop. Restoring never resumes execution or replays tool calls.</p>
+        </article>
+        <article class="card">
+          <h3><span class="tag">steer</span>Keep working while it runs</h3>
+          <p>Queue prompts, steer at the next safe model-request boundary, or ask a standalone <code>/btw</code> question. Eligible sessions can delegate read-only exploration to Helpers.</p>
+        </article>
+        <article class="card">
+          <h3><span class="tag">extend</span>Add local tools</h3>
+          <p>Import JSON manifests of local commands. They run in the project sandbox and ask for approval by default. Optional tools add Git review, LSP navigation and an MCP bridge.</p>
+        </article>
+        <article class="card">
+          <h3><span class="tag">isolate</span>Containers when needed</h3>
+          <p>Opt-in, experimental container execution with a gateway and workload pair. Local execution stays the default.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="surfaces" class="section" aria-labelledby="surfaces-title">
+      <header class="section-head">
+        <p class="kicker">02 / surfaces</p>
+        <h2 id="surfaces-title">One runtime, three ways in</h2>
+      </header>
+      <div class="tabs" data-tabs>
+        <div class="tablist" role="tablist" aria-label="Surfaces">
+          <button role="tab" id="tab-tui" aria-controls="panel-tui" aria-selected="true">terminal</button>
+          <button role="tab" id="tab-web" aria-controls="panel-web" aria-selected="false" tabindex="-1">web</button>
+          <button role="tab" id="tab-app" aria-controls="panel-app" aria-selected="false" tabindex="-1">macOS</button>
+        </div>
+        <div class="panel" role="tabpanel" id="panel-tui" aria-labelledby="tab-tui">
+          <img src="assets/tui.png" width="1100" height="698" loading="lazy" alt="nxa terminal interface with a conversation and a composer">
+          <p><b>Terminal.</b> A keyboard-first workspace for coding and reviewing changes. <code>nxa</code> opens it in an interactive terminal.</p>
+        </div>
+        <div class="panel" role="tabpanel" id="panel-web" aria-labelledby="tab-web" hidden>
+          <img src="assets/web.jpg" width="1800" height="1315" loading="lazy" alt="nxa embedded Web client with projects and a conversation">
+          <p><b>Web.</b> Run <code>nxa server</code> and open <code>http://127.0.0.1:8471/</code>. Projects, conversations and settings in the browser.</p>
+        </div>
+        <div class="panel" role="tabpanel" id="panel-app" aria-labelledby="tab-app" hidden>
+          <img src="assets/appearance.jpg" width="1800" height="1307" loading="lazy" alt="nxa macOS app appearance settings">
+          <p><b>macOS.</b> Drag nxa to Applications. The app opens a built-in WebKit workspace backed by its own local server.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="numbers" class="section" aria-labelledby="numbers-title">
+      <header class="section-head">
+        <p class="kicker">03 / numbers</p>
+        <h2 id="numbers-title">Fast and small, measured</h2>
+      </header>
+      <div class="numbers">
+        <table>
+          <caption class="visually-hidden">Measured startup and package size</caption>
+          <thead><tr><th scope="col">measured</th><th scope="col">result</th></tr></thead>
+          <tbody>
+            <tr><td>Warm TUI launch to composer input, median</td><td><b>32.3 ms</b> macOS arm64 · <b>12.4 ms</b> Linux x86_64</td></tr>
+            <tr><td>Local macOS arm64 build, 0.4.0-beta.2</td><td><b>1.14 MiB</b> DMG · <b>3.47 MiB</b> installed app</td></tr>
+          </tbody>
+        </table>
+        <p class="fine">30 runs per reference host, model latency excluded. The macOS first-execution security scan is reported separately. <a href="https://github.com/immane/nxa/blob/main/docs/measurements.md">Methodology and evidence →</a></p>
+      </div>
+    </section>
+
+    <section id="architecture" class="section" aria-labelledby="arch-title">
+      <header class="section-head">
+        <p class="kicker">04 / architecture</p>
+        <h2 id="arch-title">A small core with narrow ports</h2>
+      </header>
+      <div class="arch">
+        <pre class="diagram" aria-label="Architecture diagram: frontends send commands to the runtime and receive events; the runtime talks to providers, tools and the session store through ports."><code>  terminal ──┐
+  web ───────┼── commands ──▶ <span class="g">runtime</span> ──▶ provider port ──▶ model APIs
+  macOS ─────┘◀── events ────  policy     ──▶ tool port ─────▶ sandboxed tools
+                               lifecycle  ──▶ store port ────▶ session history
+                               cancel</code></pre>
+        <ul class="points">
+          <li>The core defines types and contracts. The runtime owns execution, policy and cancellation.</li>
+          <li>Frontends, providers, tools and storage connect through narrow interfaces.</li>
+          <li>Context estimation and safe reduction keep requests bounded instead of replaying a growing transcript.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="trust" class="section" aria-labelledby="trust-title">
+      <header class="section-head">
+        <p class="kicker">05 / trust</p>
+        <h2 id="trust-title">Safety, stated plainly</h2>
+      </header>
+      <div class="grid trust">
+        <div class="item"><span class="mark">✓</span><p>The server binds to loopback. Configured providers and real tools require authentication.</p></div>
+        <div class="item"><span class="mark">✓</span><p>Local commands require an OS sandbox: <code>sandbox-exec</code> on macOS, <code>bwrap</code> on Linux. No unsandboxed fallback.</p></div>
+        <div class="item"><span class="mark">✓</span><p>Development mode asks before external access. <code>--strict-tools</code> also confirms mutations and commands.</p></div>
+        <div class="item"><span class="mark">✓</span><p>Approvals are scoped to one tool, held in memory and never restored from history.</p></div>
+        <div class="item warn"><span class="mark">!</span><p>Cancellation is not rollback. Experimental container execution is not an approved isolation boundary.</p></div>
+        <div class="item warn"><span class="mark">!</span><p>Beta: the scoped M0–M4 gates are complete; production and security readiness are not claimed.</p></div>
+      </div>
+      <p class="fine"><a href="https://github.com/immane/nxa/blob/main/SECURITY.md">Security policy →</a></p>
+    </section>
+
+    <section id="install" class="section" aria-labelledby="install-title">
+      <header class="section-head">
+        <p class="kicker">06 / install</p>
+        <h2 id="install-title">Get started</h2>
+      </header>
+      <div class="install">
+        <div class="step">
+          <h3>macOS desktop</h3>
+          <p>Download the Apple Silicon DMG and drag nxa to Applications.</p>
+          <a class="btn primary" href="https://github.com/immane/nxa/releases/latest">latest release</a>
+        </div>
+        <div class="step">
+          <h3>Terminal, from source</h3>
+          <p>Needs Rust stable. Then set up a provider and model with <code>nxa config</code>.</p>
+          <div class="code"><pre><code id="cmd-src">git clone https://github.com/immane/nxa
+cd nxa
+cargo run -p nxa-tui --locked</code></pre><button class="copy" data-copy="cmd-src" type="button">copy</button></div>
+        </div>
+        <div class="step">
+          <h3>Browser</h3>
+          <p>Start the local server, then open <code>http://127.0.0.1:8471/</code>.</p>
+          <div class="code"><pre><code id="cmd-web">nxa server</code></pre><button class="copy" data-copy="cmd-web" type="button">copy</button></div>
+        </div>
+      </div>
+      <p class="fine">The current preview ships a macOS build. Native archives can be built for Linux and macOS with <code>scripts/package-release.py</code>. See the <a href="https://github.com/immane/nxa/blob/main/QUICKSTART.md">Quickstart</a>.</p>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p><span class="g">&gt;</span> nxa · MIT · © 2026 Lam K.</p>
+    <p><a href="https://github.com/immane/nxa">source</a> · <a href="https://github.com/immane/nxa/releases">releases</a> · <a href="https://github.com/immane/nxa/blob/main/docs/index.md">docs</a></p>
+  </footer>
+
+  <script src="main.js" defer></script>
+</body>
+</html>
