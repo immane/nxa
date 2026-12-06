@@ -90,7 +90,7 @@ a local measurement, not a guarantee for every release build.
 
 ## Get started
 
-Choose one package from the [integrated beta release](https://github.com/immane/nxa/releases/tag/v0.4.1-beta.2).
+Choose one package from the [integrated beta release](https://github.com/immane/nxa/releases/latest).
 All three include the terminal, Server with embedded Web, and Headless.
 
 | Platform | Download | Start |
@@ -114,10 +114,10 @@ see [Web setup](docs/design/14-web-client.md).
 
 The core defines types and contracts. The runtime owns execution and policy;
 frontends, providers, tools, and storage connect through narrow interfaces.
-The `v0.4.1-beta.2` multicall packages expose a live, tool-free
+Current multicall releases expose a live, tool-free
 [`nxa run`](QUICKSTART.md#run-one-prompt-from-the-command-line); older
-`v0.4.1-beta.1` packages do not. The older `nxa headless TASK` entry remains a
-scripted test runner.
+packages do not. The older `nxa headless TASK` entry remains a scripted test
+runner.
 
 ```mermaid
 flowchart TB

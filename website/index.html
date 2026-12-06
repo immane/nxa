@@ -74,7 +74,7 @@
   <main id="main">
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>v0.4.1-beta.2 · <span data-i18n="hero.preview">preview</span></p>
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>latest release · <span data-i18n="hero.preview">preview</span></p>
         <h1 id="hero-title">
           <span class="logo" aria-hidden="true"><span class="chev">&gt;</span>nxa</span>
           <span class="visually-hidden">nxa</span>
@@ -83,7 +83,7 @@
         </h1>
         <p class="lede" data-i18n="hero.lede">One Rust runtime powers a native terminal, an embedded Web client and native desktop launchers for macOS and Windows. Stream model responses, work in local projects and pick up saved conversations, without a separate frontend build.</p>
         <div class="actions">
-          <a class="btn primary" href="https://github.com/immane/nxa/releases/tag/v0.4.1-beta.2" data-i18n="hero.download">download v0.4.1-beta.2</a>
+          <a class="btn primary" href="https://github.com/immane/nxa/releases/latest" data-i18n="hero.download">download latest</a>
           <a class="btn" href="#install" data-i18n="hero.platforms">all platforms ↓</a>
           <a class="btn ghost" href="https://github.com/immane/nxa/blob/main/QUICKSTART.md" data-i18n="hero.quickstart">quickstart →</a>
         </div>
@@ -95,8 +95,10 @@
           <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
           <span class="term-title">nxa run · CLI</span>
         </div>
-        <pre class="term-body" lang="en"><code><span class="p">$</span> nxa run 'Reply with exactly Hello, world!'
-<span class="w">Hello, world!</span></code></pre>
+        <pre class="term-body" lang="en"><code><span class="p">$</span> nxa run 'Hello, world!'
+<span class="w">Hello! 👋 Welcome — good to see you.
+
+That's the classic programmer's greeting, so I'll assume you're here to build something. What can I help you with today — code, debugging, explanations, or something else entirely?</span></code></pre>
         <figcaption class="term-cap"><span data-i18n="hero.termCaption">Recorded CLI run · prompt and reply quoted verbatim</span> <a href="assets/hello-world-cli.txt" data-i18n="surfaces.cli.trace">Read the raw CLI excerpt →</a></figcaption>
       </figure>
     </section>
@@ -175,8 +177,10 @@
                 <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
                 <span class="term-title">nxa run · CLI</span>
               </div>
-              <pre class="term-body" lang="en"><code><span class="p">$</span> nxa run 'Reply with exactly Hello, world!'
-<span class="w">Hello, world!</span></code></pre>
+              <pre class="term-body" lang="en"><code><span class="p">$</span> nxa run 'Hello, world!'
+<span class="w">Hello! 👋 Welcome — good to see you.
+
+That's the classic programmer's greeting, so I'll assume you're here to build something. What can I help you with today — code, debugging, explanations, or something else entirely?</span></code></pre>
             </div>
             <p data-i18n="surfaces.cli.body"><b>CLI.</b> One executable dispatches every mode. The macOS App ships it at <code>Contents/Resources/nxa</code>; Linux and Windows ship it as <code>nxa</code> and <code>nxa-cli.exe</code>.</p>
             <p><span data-i18n="surfaces.cli.run">Recorded with the local default model: one model request, no tool calls.</span> <a href="assets/hello-world-cli.txt" data-i18n="surfaces.cli.trace">Read the raw CLI excerpt →</a></p>
@@ -249,17 +253,17 @@
         <div class="step">
           <h3 data-i18n="install.macos.title">macOS · Apple Silicon</h3>
           <p data-i18n="install.macos.body">One DMG with the App, terminal, Server and embedded Web. Drag nxa to Applications.</p>
-          <a class="btn primary" href="https://github.com/immane/nxa/releases/download/v0.4.1-beta.2/nxa-0.4.1-beta.2-aarch64-apple-darwin.dmg" data-i18n="install.macos.button">download .dmg</a>
+          <a class="btn primary" href="https://github.com/immane/nxa/releases/latest" data-i18n="install.macos.button">download .dmg</a>
         </div>
         <div class="step">
           <h3 data-i18n="install.linux.title">Linux · x86_64</h3>
           <p data-i18n="install.linux.body">One archive with the terminal, Server and embedded Web; no desktop App. Extract it, then run <code>python3 install.py "$HOME/.local/bin"</code>.</p>
-          <a class="btn" href="https://github.com/immane/nxa/releases/download/v0.4.1-beta.2/nxa-0.4.1-beta.2-x86_64-unknown-linux-gnu.tar.gz" data-i18n="install.linux.button">download .tar.gz</a>
+          <a class="btn" href="https://github.com/immane/nxa/releases/latest" data-i18n="install.linux.button">download .tar.gz</a>
         </div>
         <div class="step">
           <h3 data-i18n="install.windows.title">Windows · x64</h3>
           <p data-i18n="install.windows.body">Extract the whole ZIP. Run <code>.\nxa-cli.exe tui</code> in PowerShell, or open <code>nxa.exe</code> for the desktop beta.</p>
-          <a class="btn" href="https://github.com/immane/nxa/releases/download/v0.4.1-beta.2/nxa-0.4.1-beta.2-x86_64-pc-windows-msvc.zip" data-i18n="install.windows.button">download .zip</a>
+          <a class="btn" href="https://github.com/immane/nxa/releases/latest" data-i18n="install.windows.button">download .zip</a>
         </div>
         <div class="step">
           <h3 data-i18n="install.source.title">From source</h3>
@@ -269,7 +273,7 @@ cd nxa
 cargo run -p nxa-tui --locked</code></pre><button class="copy" data-copy="cmd-src" type="button">copy</button></div>
         </div>
       </div>
-      <p class="fine" data-i18n="install.note">SHA-256 hashes are in the <a href="https://github.com/immane/nxa/releases/tag/v0.4.1-beta.2">release notes</a>. The Windows desktop needs WebView2 Evergreen and a verified MXC component; its terminal does not. See the <a href="https://github.com/immane/nxa/blob/main/QUICKSTART.md">Quickstart</a> for setup and platform prerequisites.</p>
+      <p class="fine" data-i18n="install.note">SHA-256 hashes are in the <a href="https://github.com/immane/nxa/releases/latest">release notes</a>. The Windows desktop needs WebView2 Evergreen and a verified MXC component; its terminal does not. See the <a href="https://github.com/immane/nxa/blob/main/QUICKSTART.md">Quickstart</a> for setup and platform prerequisites.</p>
     </section>
   </main>
 

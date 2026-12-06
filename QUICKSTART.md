@@ -143,8 +143,8 @@ nxa headless "hello"  # Scripted test runner, not a live-model client
 
 ### Run one prompt from the command line
 
-The `v0.4.1-beta.2` multicall packages include `nxa run`; the legacy standalone
-installer does not.
+Current multicall releases include `nxa run`; the legacy standalone installer
+does not.
 
 ```sh
 nxa run 'Reply with exactly Hello, world!'
