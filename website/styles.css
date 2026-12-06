@@ -401,6 +401,7 @@ h3 { margin: 0 0 10px; font-size: 16px; letter-spacing: -0.01em; }
 /* ── tabs ────────────────────────────────────────────── */
 .tablist {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
   margin-bottom: 18px;
@@ -436,6 +437,28 @@ h3 { margin: 0 0 10px; font-size: 16px; letter-spacing: -0.01em; }
   background: #050706;
 }
 .panel p { margin: 16px 2px 0; color: #b3bfb7; font-size: 14px; }
+
+/* Text-only surfaces share the TUI screenshot's frame height, so switching
+   tabs keeps the page still. The stage stays transparent: the terminal
+   window itself is the illustration. */
+.panel-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 18px;
+  width: 100%;
+  aspect-ratio: 1100 / 698;
+  min-height: 340px;
+  padding: clamp(12px, 3vw, 36px) 0;
+}
+.panel-text p { margin: 0; max-width: 62ch; }
+.term-compact { width: 100%; }
+.term-compact .term-body {
+  min-height: 0;
+  font-size: 13px;
+  line-height: 1.9;
+  text-shadow: none;
+}
 
 /* ── numbers ─────────────────────────────────────────── */
 .numbers table {
@@ -510,7 +533,7 @@ h3 { margin: 0 0 10px; font-size: 16px; letter-spacing: -0.01em; }
 }
 
 /* ── trust ───────────────────────────────────────────── */
-.trust { grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 12px; }
+.trust { grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 12px; }
 .item {
   display: flex;
   gap: 14px;
@@ -537,7 +560,7 @@ h3 { margin: 0 0 10px; font-size: 16px; letter-spacing: -0.01em; }
 /* ── install ─────────────────────────────────────────── */
 .install {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr));
   gap: 16px;
   counter-reset: step;
 }
@@ -635,6 +658,7 @@ h3 { margin: 0 0 10px; font-size: 16px; letter-spacing: -0.01em; }
   .nav nav { display: none; }
   .nav { justify-content: space-between; }
   body { font-size: 14.5px; }
+  .panel-text { aspect-ratio: auto; min-height: 0; }
   .term-body { min-height: 0; font-size: 12.5px; }
   .numbers th, .numbers td { padding: 12px 14px; }
 }
