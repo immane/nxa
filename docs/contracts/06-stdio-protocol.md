@@ -179,6 +179,10 @@ session created without a model (which rejects `submit` unless
 `--scripted-provider`). A later picker or `submit.model` change affects only
 later runs, never an accepted one.
 
+The `session.create` reply issues the opaque session ID the client must use
+in subsequent requests; a UI slot label is not that ID. A new session gets a
+fresh identity even after a child restart.
+
 `session.create` prepares a container session when the child was started with
 `--execution container`. Preparation happens inside the request's own task, so
 other requests stay responsive while it runs. If the container environment
@@ -200,9 +204,12 @@ ordinary run events (for example child completion); no new event kinds are
 added.
 
 `history.restore` creates a new live session whose session id is the saved
-`target`, bound like `session.create` with no default model, and loads the
-saved history into it with the runtime's restore operation (no replay and no
-restored grants). An accepted reply is
+`target` and loads the saved history into it with the runtime's restore
+operation (no replay and no restored grants). Restore does not select a
+default model or resolve credentials. To continue a restored production
+session, start the child with `--tools-root` and send an explicit
+`submit.model`. Without a workspace the child can still restore history
+but cannot submit a production run from it. An accepted reply is
 `{"session":"<target>","restored":<encoded RestoreSession CommandResponse>}`;
 `restored` is the same bounded presentation payload the in-process restore
 reply carries (`restored_history` and `restored_omitted_items`), so the
@@ -319,7 +326,9 @@ run's terminal event and shows its existing diagnostics notice once.
 - If one stdout write stays blocked for `STALL_TIMEOUT` = 30 seconds, the
   child treats the client as gone (see below).
 - The client drains stdout and stderr on separate tasks, independent of input
-  handling. Per-session queues are bounded. When the client must drop data
+  handling. The full-screen TUI only forwards child diagnostics if its own
+  stderr is redirected, so diagnostic lines cannot overwrite the terminal UI.
+  Per-session queues are bounded. When the client must drop data
   for a slot, it records the gap and resolves it with `snapshot`. It never
   drops approvals or terminal events silently.
 

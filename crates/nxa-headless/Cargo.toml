@@ -25,6 +25,8 @@ windows-beta = [
 ]
 
 [dependencies]
+# Host-issued session IDs must not be reused after a child restarts.
+getrandom = "0.4"
 # Domain types, ids, outcomes (path dep, no new capability).
 nxa-core = { path = "../nxa-core" }
 # Single-run execution loop + policy boundary (path dep, no new capability).

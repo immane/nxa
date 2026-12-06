@@ -23,6 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "perf"))
 from readiness import ProbeScreen
 
 
+CHILD_DIAGNOSTIC = b"nxa-headless: nxa-runtime: context budget"
+
+
 def stop_target(proc):
     if proc.poll() is not None:
         return
@@ -34,7 +37,7 @@ def stop_target(proc):
         proc.wait(timeout=5)
 
 
-def check(binary, controlling=False):
+def check(binary, controlling=False, backend="in-process", redirect_stderr=False):
     stop = threading.Event()
     sent = []
     errors = []
@@ -100,12 +103,17 @@ def check(binary, controlling=False):
             input_monitor = os.dup(slave)
             cleanup.callback(os.close, input_monitor)
             input_flags = fcntl.fcntl(input_monitor, fcntl.F_GETFL)
+            terminal_mask = termios.ECHO | termios.ICANON
+            initial_terminal_flags = termios.tcgetattr(input_monitor)[3] & terminal_mask
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
             # The helper acquires the controlling terminal after exec, avoiding
             # Python preexec_fn in this multithreaded fixture.
-            command = ([sys.executable, __file__, "--controlling-child", binary]
-                       if controlling else [binary])
-            proc = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave,
+            command = [binary, "--backend", backend]
+            if controlling:
+                command = [sys.executable, __file__, "--controlling-child", *command]
+            diagnostics = cleanup.enter_context(tempfile.TemporaryFile()) if redirect_stderr else None
+            proc = subprocess.Popen(command, stdin=slave, stdout=slave,
+                                    stderr=diagnostics if diagnostics is not None else slave,
                                     env=env, cwd=root, start_new_session=True)
             cleanup.callback(stop_target, proc)
             os.close(slave)
@@ -128,7 +136,20 @@ def check(binary, controlling=False):
                         data = os.read(master, 65536)
                         screen.feed(data)
                         captured.extend(data)
+                        assert CHILD_DIAGNOSTIC not in captured, "child diagnostics leaked onto the PTY"
                         del captured[:-65536]
+
+            def run_command(text):
+                os.write(master, b"\x1b")
+                await_condition(lambda: "Type i / o to edit" in "".join(screen.cells[-3]),
+                                "normal mode")
+                os.write(master, b":")
+                await_condition(lambda: "".join(screen.cells[-1]).startswith(":▊"),
+                                "command prompt")
+                os.write(master, text + b"\r")
+
+            def cancelled():
+                return "finished: Cancelled" in "".join(screen.cells[-1])
 
             await_condition(lambda: screen.contains("composer (fixed)"), "first frame")
             observed_flags = fcntl.fcntl(input_monitor, fcntl.F_GETFL)
@@ -155,14 +176,47 @@ def check(binary, controlling=False):
                             "frontend output progress during input")
             os.write(master, b"\x03")  # Clear the draft before requesting cancellation.
             await_condition(lambda: not screen.contains(marker), "clear composer")
+
+            run_command(b"session new")
+            await_condition(lambda: screen.contains("sess:s2"), "second slot")
+            before = len(sent)
+            await_condition(lambda: len(sent) > before + 16, "background provider progress")
+            assert not screen.contains("stream-"), "background output leaked into the new slot"
+            run_command(b"session switch s1")
+            await_condition(lambda: screen.contains("sess:s1") and screen.contains("stream-"),
+                            "switch back to the streaming slot")
             os.write(master, b"\x03")
             cancel_started = time.monotonic()
-            await_condition(lambda: screen.contains("Cancelled"), "cancelled terminal outcome")
+            await_condition(cancelled, "cancelled terminal outcome")
+            cancel_elapsed = (time.monotonic() - cancel_started) * 1000
+
+            # A second slot goes through a separate session.create path. It
+            # must also submit using the backend's identity, not the UI label.
+            run_command(b"session switch s2")
+            await_condition(lambda: screen.contains("sess:s2"), "second slot")
+            os.write(master, b"i")
+            await_condition(lambda: screen.contains("Type a task or ask a question"),
+                            "second slot composer")
+            before = len(sent)
+            os.write(master, b"exercise second slot\r")
+            await_condition(lambda: len(sent) >= before + 32 and screen.contains("stream-"),
+                            "visible streaming output in second slot")
+            os.write(master, b"\x03")
+            await_condition(cancelled, "cancelled second slot")
+            run_command(b"q")
+            assert proc.wait(timeout=10) == 0, "TUI did not quit cleanly"
+            assert termios.tcgetattr(input_monitor)[3] & terminal_mask == initial_terminal_flags, (
+                "TUI did not restore terminal echo and canonical mode")
+            if diagnostics is not None:
+                diagnostics.seek(0)
+                assert CHILD_DIAGNOSTIC in diagnostics.read(), "child diagnostics lost from redirected stderr"
             assert not errors, errors
-            print(json.dumps({"burst_chars": len(marker), "burst_response_ms": elapsed,
+            print(json.dumps({"backend": backend, "burst_chars": len(marker),
+                              "burst_response_ms": elapsed,
                               "provider_fragments": len(sent), "cancelled": True,
                               "controlling_terminal": controlling,
-                              "cancel_response_ms": (time.monotonic() - cancel_started) * 1000}),
+                              "redirected_stderr": redirect_stderr,
+                              "cancel_response_ms": cancel_elapsed}),
                   flush=True)
     finally:
         stop.set()
@@ -178,7 +232,10 @@ def check(binary, controlling=False):
 if __name__ == "__main__":
     if sys.argv[1] == "--controlling-child":
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-        os.execv(sys.argv[2], [sys.argv[2]])
+        os.execv(sys.argv[2], sys.argv[2:])
     check(sys.argv[1])
     if sys.argv[2:] == ["--both"]:
         check(sys.argv[1], controlling=True)
+    elif sys.argv[2:] == ["--compare-backends"]:
+        check(sys.argv[1], backend="stdio")
+        check(sys.argv[1], backend="stdio", redirect_stderr=True)

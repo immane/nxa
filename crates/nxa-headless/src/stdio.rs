@@ -648,7 +648,6 @@ struct Shared {
     test_hold_requests: Option<PathBuf>,
     sessions: Mutex<HashMap<SessionId, Arc<SessionEntry>>>,
     pending_creates: Mutex<usize>,
-    next_session: AtomicU64,
     next_request: AtomicU64,
     active: Arc<ActiveState>,
     forwarder_data: OnceLock<mpsc::Sender<WriterMsg>>,
@@ -707,7 +706,6 @@ impl Shared {
             test_hold_requests: test_hold_requests_path(options.scripted_provider),
             sessions: Mutex::new(HashMap::new()),
             pending_creates: Mutex::new(0),
-            next_session: AtomicU64::new(1),
             next_request: AtomicU64::new(1),
             active: Arc::new(ActiveState::new()),
             forwarder_data: OnceLock::new(),
@@ -1357,6 +1355,17 @@ async fn create_session(
     project_root: Option<String>,
     helpers: bool,
 ) -> Value {
+    // Saved sessions outlive this child. A process-local counter can alias a
+    // saved identity and prevent it from being restored after restart.
+    let mut bytes = [0u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        return create_failure(
+            id,
+            CreateFailure::internal("session identity could not be generated"),
+        );
+    }
+    let session = SessionId::new(format!("sess-stdio-{:032x}", u128::from_be_bytes(bytes)))
+        .expect("random session id is valid");
     {
         let mut pending = shared.pending_creates.lock().expect("sessions lockable");
         let sessions = shared.sessions.lock().expect("sessions lockable");
@@ -1375,12 +1384,7 @@ async fn create_session(
         }
         *pending += 1;
     }
-    let session = SessionId::new(format!(
-        "sess-stdio-{}",
-        shared.next_session.fetch_add(1, Ordering::SeqCst)
-    ))
-    .expect("counter session id is valid");
-    let assembled = match assemble_session(shared, model.clone(), project_root, helpers).await {
+    let assembled = match assemble_session(shared, model.is_some(), project_root, helpers).await {
         Ok(assembled) => assembled,
         Err(error) => {
             *shared.pending_creates.lock().expect("sessions lockable") -= 1;
@@ -1434,7 +1438,7 @@ struct AssembledSession {
 
 async fn assemble_session(
     shared: &Arc<Shared>,
-    model: Option<String>,
+    live_provider: bool,
     project_root: Option<String>,
     helpers: bool,
 ) -> Result<AssembledSession, CreateFailure> {
@@ -1447,7 +1451,7 @@ async fn assemble_session(
         gateway_image: shared.gateway_image.clone(),
         workload_image: shared.workload_image.clone(),
         scripted_provider: shared.scripted_provider,
-        model,
+        live_provider,
         project_root,
         helpers,
     };
@@ -1552,7 +1556,8 @@ struct CreatePlan {
     #[allow(dead_code)]
     workload_image: Option<String>,
     scripted_provider: bool,
-    model: Option<String>,
+    /// A live provider can be wired without a default model for a restored session.
+    live_provider: bool,
     project_root: Option<String>,
     helpers: bool,
 }
@@ -1991,16 +1996,15 @@ impl CreatePlan {
         let (provider, live): (
             Arc<dyn ProviderPort + Send + Sync>,
             Option<Arc<LiveRunProvider>>,
-        ) = match self.model.as_deref() {
-            Some(_) => {
-                // The model is resolved before each accepted submit so a
-                // picker change applies to later runs. Creation only wires
-                // the per-run provider.
-                let live = Arc::new(LiveRunProvider::new(self.exploration_models.clone()));
-                (live.clone(), Some(live))
-            }
-            None if self.scripted_provider => (Arc::new(PerRunProvider::new()), None),
-            None => (Arc::new(NoModelProvider::new()), None),
+        ) = if self.live_provider {
+            // The model is resolved before each accepted submit so a picker
+            // change applies to later runs. Assembly only wires the provider.
+            let live = Arc::new(LiveRunProvider::new(self.exploration_models.clone()));
+            (live.clone(), Some(live))
+        } else if self.scripted_provider {
+            (Arc::new(PerRunProvider::new()), None)
+        } else {
+            (Arc::new(NoModelProvider::new()), None)
         };
         let mode = match self.execution {
             ExecutionMode::Container => {
@@ -2036,7 +2040,7 @@ impl CreatePlan {
                 Some(root) => ToolsMode::Development {
                     root: root.to_owned(),
                 },
-                None if self.scripted_provider || self.model.is_none() => ToolsMode::Fakes,
+                None if self.scripted_provider || !self.live_provider => ToolsMode::Fakes,
                 None => {
                     return Err(CreateFailure::invalid(
                         "session tools require --tools-root unless --scripted-provider is set",
@@ -2059,7 +2063,7 @@ impl CreatePlan {
             };
         let helpers = self.helpers
             && !self.scripted_provider
-            && self.model.is_some()
+            && self.live_provider
             && delegation_root.is_some();
         let (policy, mut tools) = session_tools(SessionToolsRequest {
             mode: &mode,
@@ -2080,7 +2084,7 @@ impl CreatePlan {
         // the `eof-block` script calls this tool so a test can observe EOF
         // while a tool is still executing. Production configurations never
         // register it.
-        if self.scripted_provider && self.model.is_none() && matches!(mode, ToolsMode::Fakes) {
+        if self.scripted_provider && !self.live_provider && matches!(mode, ToolsMode::Fakes) {
             tools.push(ToolRegistration::new(Arc::new(BlockingTestTool::new())));
         }
         Ok(BuiltSession {
@@ -2293,19 +2297,26 @@ async fn submit(
         return stale_reply(id, "session is unknown");
     };
     let _submitting = entry.submit_lock.lock().await;
-    if entry.model.is_none() && !shared.scripted_provider {
-        return reply(
-            id,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::InvalidInput,
-                "no-model",
-                NO_MODEL_MESSAGE,
-                RetryGuidance::DoNotRetry,
-            )),
-            None,
-        );
-    }
+    let run_model = model.or_else(|| entry.model.clone());
+    let live_binding = match (entry.live_provider.as_ref(), run_model.as_deref()) {
+        (Some(live), Some(requested)) => Some((live, requested)),
+        // A scripted session without a live binding keeps its existing
+        // provider even when the client sends an explicit model field.
+        (None, _) if shared.scripted_provider => None,
+        _ => {
+            return reply(
+                id,
+                CommandReply::Rejected,
+                Some(static_error(
+                    ErrorCategory::InvalidInput,
+                    "no-model",
+                    NO_MODEL_MESSAGE,
+                    RetryGuidance::DoNotRetry,
+                )),
+                None,
+            );
+        }
+    };
     let skill_body = match skill.as_deref() {
         None => None,
         Some(skill) => match load_skill(shared, skill) {
@@ -2325,22 +2336,8 @@ async fn submit(
             }
         },
     };
-    let run_model = model.or_else(|| entry.model.clone());
     let mut prepared_owned = false;
-    if let Some(live) = &entry.live_provider {
-        let Some(requested) = run_model.as_deref() else {
-            return reply(
-                id,
-                CommandReply::Rejected,
-                Some(static_error(
-                    ErrorCategory::InvalidInput,
-                    "no-model",
-                    NO_MODEL_MESSAGE,
-                    RetryGuidance::DoNotRetry,
-                )),
-                None,
-            );
-        };
+    if let Some((live, requested)) = live_binding {
         let prepared = {
             let state = shared.config.lock().expect("configuration lockable");
             prepare_live_run(
@@ -2525,7 +2522,10 @@ async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> 
         *shared.pending_creates.lock().expect("sessions lockable") -= 1;
         return stale_reply(id, "saved session is unknown");
     }
-    let assembled = match assemble_session(shared, None, None, false).await {
+    // A restore has no default model. Wire the workspace's live provider so
+    // a later explicit submit can choose one without resolving it on restore.
+    let live_provider = !shared.scripted_provider && shared.tools_root.is_some();
+    let assembled = match assemble_session(shared, live_provider, None, false).await {
         Ok(assembled) => assembled,
         Err(error) => {
             *shared.pending_creates.lock().expect("sessions lockable") -= 1;
@@ -2953,9 +2953,8 @@ async fn shutdown(context: &Context, budget: Duration, wait_for_delivery: bool) 
     0
 }
 
-/// Provider for a session created without a model. It never runs: `submit`
-/// rejects before admission, and this adapter only satisfies runtime
-/// construction so the session can still accept non-run commands.
+/// Provider for a session without live or scripted wiring. It never runs:
+/// `submit` rejects before admission, but non-run commands still work.
 struct NoModelProvider {
     capabilities: ProviderCapabilities,
 }

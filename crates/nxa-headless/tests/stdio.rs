@@ -1449,6 +1449,11 @@ fn history_restore_creates_the_saved_session_and_reports_workspace() {
     assert_eq!(status["reply"], "accepted", "{status:?}");
     assert_eq!(status["result"]["legacy_present"], true);
 
+    // The TUI creates a fresh slot on startup before the user asks to
+    // restore. That slot must not claim an ID from the previous child.
+    let fresh_session = create_session(&mut child, "create-after-restart");
+    assert_ne!(fresh_session, session);
+
     let listed = send_reply(
         &mut child,
         "list-restored",
@@ -2243,6 +2248,68 @@ fn submit_model_overrides_per_run_and_reaches_the_provider() {
         ],
         "each run reached the provider with its frozen model"
     );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn restored_workspace_session_accepts_an_explicit_live_model() {
+    let mock = MockChat::spawn();
+    let workspace = TempDir::new("restore-model-workspace");
+    let history = TempDir::new("restore-model-history");
+    let config_dir = TempDir::new("restore-model-config");
+    let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let args = [
+        "--config",
+        config.to_str().expect("config path"),
+        "--tools-root",
+        workspace.path.to_str().expect("workspace path"),
+        "--history",
+        history.path.to_str().expect("history path"),
+    ];
+    let env = [("NXA_STDIO_TEST_KEY", "test-key")];
+    let mut child = StdioChild::spawn("restore-model-first", &args, &env);
+    child.handshake();
+    let (session, _) = create_session_with_model(&mut child, "create-model", "model-a");
+    let original = "remember this exact historical message";
+    let first_run = submit(&mut child, "submit-original", &session, original);
+    finish_run(&mut child, &first_run);
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+
+    let mut child = StdioChild::spawn("restore-model-second", &args, &env);
+    child.handshake();
+    let restored = send_reply(
+        &mut child,
+        "restore",
+        "history.restore",
+        json!({ "target": session }),
+    );
+    assert_eq!(restored["reply"], "accepted", "{restored:?}");
+    assert_eq!(
+        mock.models(),
+        ["a-model"],
+        "restore never calls the provider"
+    );
+
+    let missing = submit_with_model(&mut child, "missing-model", &session, None);
+    assert_target_reply(&missing, "rejected", "no-model");
+    let follow_up = submit_with_model(&mut child, "follow-up", &session, Some("model-b"));
+    assert_eq!(follow_up["reply"], "accepted", "{follow_up:?}");
+    assert_eq!(follow_up["result"]["model"], "model-b");
+    let run = follow_up["result"]["run"].as_str().expect("run");
+    assert_ne!(run, first_run);
+    finish_run(&mut child, run);
+    assert_eq!(mock.models(), ["a-model", "b-model"]);
+    let captured = mock.requests.lock().expect("requests lockable");
+    let messages = captured[1]["messages"].as_array().expect("messages");
+    assert!(
+        messages
+            .iter()
+            .any(|message| { message["role"] == "user" && message["content"] == original }),
+        "restored user text was missing from the follow-up: {messages:?}"
+    );
+    drop(captured);
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }
