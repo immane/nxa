@@ -8,8 +8,16 @@
   </samp>
 </p>
 
-<h3 align="center">Nano eXecution Agent.</h3>
-<p align="center">Small by design.</p>
+<p align="center">
+  <strong>Nano eXecution Agent</strong><br />
+  <em>Small by design.</em>
+</p>
+
+<p align="center">
+  <img src="docs/icons/nxa-floppy.svg" alt="nxa floppy disk labeled 1.44 MB" width="216" /><br />
+  <strong>One Mac download. Five ways to run.</strong><br />
+  <sub>App · Web · Server · CLI · TUI</sub>
+</p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
@@ -48,7 +56,7 @@ fetch, multi-language code navigation, and an MCP bridge live in
 | What we measured | Result |
 | --- | --- |
 | Warm TUI launch to composer input response, median | **32.3 ms** on macOS arm64 · **12.4 ms** on Linux x86_64 |
-| Local integrated macOS arm64 preview | **1,446,472 bytes** (~1.38 MiB) DMG, including the TUI |
+| Local integrated macOS arm64 preview | **1,446,472 bytes** (~1.38 MiB) DMG, including the APP / WEB / SERVER / CLI / TUI |
 
 Startup figures come from 30 runs per reference host and exclude model latency.
 The macOS first-execution security scan is reported separately. The DMG size is
