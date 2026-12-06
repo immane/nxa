@@ -474,6 +474,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nxa-frontend"
+version = "0.4.0-beta.2"
+dependencies = [
+ "nxa-config",
+ "nxa-core",
+ "tokio",
+]
+
+[[package]]
 name = "nxa-headless"
 version = "0.4.0-beta.2"
 dependencies = [
@@ -529,6 +538,7 @@ version = "0.4.0-beta.2"
 dependencies = [
  "nxa-context",
  "nxa-core",
+ "nxa-frontend",
  "nxa-permissions",
  "nxa-session",
  "nxa-validation",
@@ -559,6 +569,7 @@ dependencies = [
 name = "nxa-session"
 version = "0.4.0-beta.2"
 dependencies = [
+ "nxa-config",
  "nxa-core",
  "nxa-validation",
  "nxa-windows",
@@ -590,13 +601,14 @@ dependencies = [
  "crossterm",
  "nxa-bootstrap",
  "nxa-config",
- "nxa-container",
  "nxa-core",
  "nxa-fakes",
+ "nxa-frontend",
  "nxa-openai",
  "nxa-runtime",
  "nxa-session",
  "nxa-tools",
+ "nxa-tui-local",
  "nxa-wire",
  "pulldown-cmark",
  "ratatui",
@@ -604,6 +616,23 @@ dependencies = [
  "serde_json",
  "tokio",
  "unicode-width",
+]
+
+[[package]]
+name = "nxa-tui-local"
+version = "0.4.0-beta.2"
+dependencies = [
+ "nxa-bootstrap",
+ "nxa-config",
+ "nxa-container",
+ "nxa-core",
+ "nxa-fakes",
+ "nxa-frontend",
+ "nxa-openai",
+ "nxa-runtime",
+ "nxa-session",
+ "nxa-tools",
+ "tokio",
 ]
 
 [[package]]

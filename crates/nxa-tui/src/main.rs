@@ -36,11 +36,13 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+#[cfg(all(test, feature = "in-process"))]
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "in-process"))]
 use crate::backend::{
     ActiveProvider, LiveResolve, LiveSelection, PerRunProvider, adapter_satisfies_tui_requirements,
     admit_adapter, build_live_runtime, build_live_runtime_with_store, frozen_submit_model,
@@ -51,27 +53,29 @@ use crate::backend::{
 use crossterm::event::{
     Event, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind, poll, read,
 };
-use nxa_config::{
-    AdapterKind, AgentMode, CredentialRef, ModelEntry, ProviderProfile, UserConfig,
-    update as update_config,
-};
+#[cfg(feature = "in-process")]
+use nxa_config::update as update_config;
+use nxa_config::{AdapterKind, AgentMode, CredentialRef, ModelEntry, ProviderProfile, UserConfig};
 use nxa_core::{
-    ApprovalNotice, CommandReply, CommandResponse, EventPayload, GetSnapshotCommand, Limits,
+    ApprovalNotice, CommandReply, CommandResponse, EventPayload, GetSnapshotCommand,
     ListSessionsCommand, RequestId, RestoreSessionCommand, RunEvent, RunId, RunLifecycle,
-    RunOutcome, SessionId,
+    RunOutcome, SessionId, SkillId,
 };
-#[cfg(test)]
+#[cfg(all(test, feature = "in-process"))]
 use nxa_core::{
-    ErrorCategory, ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent,
+    ErrorCategory, Limits, ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent,
     ProviderPort, RetryGuidance, ToolRegistration,
 };
-#[cfg(test)]
+#[cfg(all(test, feature = "in-process"))]
 use nxa_fakes::{FakeProvider, FakeTool};
-#[cfg(test)]
+use nxa_frontend::transport::{ORDERED_EVENT_BUFFER_CAPACITY, OrderedEventConsumer};
+use nxa_frontend::{
+    EventStreams, ExecutionMode, SessionConfig, SharedUserConfig, UserConfigDocument,
+    shared_user_config, skill_list_text, user_config_snapshot,
+};
+#[cfg(all(test, feature = "in-process"))]
 use nxa_openai::OpenAiProvider;
-use nxa_runtime::EventStreams;
-use nxa_runtime::transport::{ORDERED_EVENT_BUFFER_CAPACITY, OrderedEventConsumer};
-#[cfg(test)]
+#[cfg(all(test, feature = "in-process"))]
 use nxa_runtime::{Policy, Runtime, RuntimeConfig, SessionStoreHandle};
 use nxa_tui::decisions::{approve_notice_command, deny_notice_command};
 use nxa_tui::{
@@ -79,6 +83,8 @@ use nxa_tui::{
     TOAST_TTL, TextSelection, cancel_command, cell_to_char_col, install_panic_hook, map_key,
     next_focus, render, submit_command,
 };
+#[cfg(all(test, feature = "in-process"))]
+use nxa_tui_local::{find_project_paths, local_skill_document};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
@@ -99,7 +105,7 @@ const DEMO_INPUT: &str = "m0 test-only demo submission";
 const TICK: Duration = Duration::from_millis(50);
 /// Periodic parser draining and burst cadence; Linux also observes input readiness.
 const INPUT_POLL: Duration = Duration::from_millis(20);
-#[cfg(any(test, feature = "demo"))]
+#[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
 const HEADLESS_TIMEOUT: Duration = Duration::from_secs(60);
 /// Bounded window for cancellation reconciliation before terminal restore.
 const RECONCILE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -128,50 +134,16 @@ fn new_tui_session_id() -> io::Result<SessionId> {
     .map_err(io::Error::other)
 }
 
+#[cfg(all(test, feature = "in-process"))]
 fn tui_runtime_limits() -> Limits {
     nxa_config::SettingsProfile::Tui.default_limits()
 }
 
 /// Test-only demo session over the shared fakes.
-#[cfg(test)]
+#[cfg(all(test, feature = "in-process"))]
 fn build_runtime() -> io::Result<(BackendSession, EventStreams)> {
-    backend::demo_session(tui_runtime_limits())
-}
-
-/// User configuration resolved once at startup, plus the path it was read
-/// from (so every session writes back to the same document) and the model the
-/// session boots with. The document itself has one shared owner across slots.
-///
-/// The provider/model document's location remains [`nxa_config`]'s
-/// `NXA_CONFIG` / platform default. Operational base and overlay files are
-/// resolved separately and never become the TUI's writeback target.
-///
-/// The shared document is process-owned; each slot keeps its own runtime,
-/// active model, and history.
-#[derive(Debug, Clone)]
-struct SessionConfig {
-    diagnostics: Option<diagnostics::DiagnosticLog>,
-    user_config: SharedUserConfig,
-    settings: nxa_config::EffectiveSettings,
-    active_model: Option<String>,
-    /// Project root for real file reads/writes: `--tools-root`, else the working
-    /// directory. `None` (tests only) keeps every tool scripted. Cloned
-    /// with the template so every slot shares the startup wiring while
-    /// keeping its own runtime and selection.
-    tools_root: Option<std::path::PathBuf>,
-    strict_tools: bool,
-    execution: ExecutionMode,
-    gateway_image: Option<String>,
-    workload_image: Option<String>,
-    /// Scripted demo explicitly requested with `--demo`. Without it the
-    /// runtime never serves fakes, however unconfigured the selection is.
-    demo: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExecutionMode {
-    Local,
-    Container,
+    let (session, streams) = backend::demo_session(tui_runtime_limits())?;
+    Ok((BackendSession::InProcess(session), streams))
 }
 
 /// How the TUI reaches the runtime. The default never leaves this process.
@@ -190,6 +162,8 @@ struct StdioLaunch {
     config_overlays: Vec<PathBuf>,
     history: Option<PathBuf>,
     diagnostics: Option<PathBuf>,
+    history_default: bool,
+    diagnostics_default: bool,
     tools_root: Option<PathBuf>,
     strict_tools: bool,
     execution: ExecutionMode,
@@ -204,26 +178,6 @@ struct StdioLaunch {
 struct LoadedSession {
     config: SessionConfig,
     stdio: Option<StdioLaunch>,
-}
-
-#[derive(Debug)]
-struct UserConfigDocument {
-    config: UserConfig,
-    path: Option<std::path::PathBuf>,
-}
-
-type SharedUserConfig = Arc<Mutex<UserConfigDocument>>;
-
-fn shared_user_config(config: UserConfig, path: Option<std::path::PathBuf>) -> SharedUserConfig {
-    Arc::new(Mutex::new(UserConfigDocument { config, path }))
-}
-
-fn user_config_snapshot(shared: &SharedUserConfig) -> UserConfig {
-    shared
-        .lock()
-        .expect("user configuration lockable")
-        .config
-        .clone()
 }
 
 /// Loads the user configuration for both the interactive and the headless
@@ -291,16 +245,12 @@ fn load_session_config() -> io::Result<LoadedSession> {
             config: config_path,
             base_config: args.base_config.clone(),
             config_overlays: args.config_overlays.clone(),
-            history: if session.demo {
-                None
-            } else {
-                nxa_session::default_data_dir()
-            },
-            diagnostics: if session.demo {
-                None
-            } else {
-                diagnostics::DiagnosticLog::default_file_path()
-            },
+            // The child owns its platform default locations; asking it to
+            // apply them here keeps the client free of `nxa-session`.
+            history: None,
+            diagnostics: None,
+            history_default: !session.demo,
+            diagnostics_default: !session.demo,
             tools_root: session.tools_root.clone(),
             strict_tools: session.strict_tools,
             execution: session.execution,
@@ -488,11 +438,15 @@ fn stdio_child_args(launch: &StdioLaunch) -> Vec<OsString> {
     if let Some(history) = &launch.history {
         args.push(OsString::from("--history"));
         args.push(history.as_os_str().to_owned());
+    } else if launch.history_default {
+        args.push(OsString::from("--history-default"));
     }
     args.push(OsString::from("--local-reasoning"));
     if let Some(diagnostics) = &launch.diagnostics {
         args.push(OsString::from("--diagnostics-log"));
         args.push(diagnostics.as_os_str().to_owned());
+    } else if launch.diagnostics_default {
+        args.push(OsString::from("--diagnostics-default"));
     }
     if launch.demo {
         args.push(OsString::from("--scripted-provider"));
@@ -500,47 +454,61 @@ fn stdio_child_args(launch: &StdioLaunch) -> Vec<OsString> {
     args
 }
 
+/// Configuration and settings resolved for the TUI launch profile.
+struct LoadedConfiguration {
+    config: UserConfig,
+    config_path: Option<PathBuf>,
+    settings: nxa_config::EffectiveSettings,
+}
+
+impl LoadedConfiguration {
+    fn config(&self) -> &UserConfig {
+        &self.config
+    }
+
+    fn config_path(&self) -> Option<&Path> {
+        self.config_path.as_deref()
+    }
+
+    fn settings(&self) -> &nxa_config::EffectiveSettings {
+        &self.settings
+    }
+}
+
 fn load_tui_configuration(
     config: Option<String>,
     network_access: Option<bool>,
     base_config: Option<std::path::PathBuf>,
     config_overlays: Vec<std::path::PathBuf>,
-) -> io::Result<nxa_bootstrap::LoadedConfiguration> {
-    let request = nxa_bootstrap::LaunchRequest {
-        config,
-        base_config,
-        config_overlays,
-        network_access,
-        windows_beta: false,
-        port: None,
-        tools: None,
-        strict_tools: false,
-        tools_root: None,
-        execution: None,
-        gateway_image: None,
-        workload_image: None,
-        auth_token_env: None,
-        benchmark_pilot: false,
-        session_store: None,
-        settings_profile: Some(nxa_config::SettingsProfile::Tui),
+) -> io::Result<LoadedConfiguration> {
+    let (config, config_path) = match nxa_config::resolve_path(config.as_deref()) {
+        Some(path) => match nxa_config::load(&path) {
+            Ok(Some(config)) => (config, Some(path)),
+            Ok(None) => (UserConfig::default_config(), Some(path)),
+            Err(error) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid user configuration: {error}"),
+                ));
+            }
+        },
+        None => (UserConfig::default_config(), None),
     };
-    nxa_bootstrap::load_configuration(&request).map_err(configuration_error)
+    let mut settings = nxa_config::load_settings(
+        nxa_config::SettingsProfile::Tui,
+        base_config.as_deref(),
+        &config_overlays,
+    )
+    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    settings.override_tool_network(network_access);
+    Ok(LoadedConfiguration {
+        config,
+        config_path,
+        settings,
+    })
 }
 
-fn configuration_error(error: nxa_bootstrap::BootstrapError) -> io::Error {
-    match error {
-        nxa_bootstrap::BootstrapError::Configuration { error, .. } => io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid user configuration: {error}"),
-        ),
-        nxa_bootstrap::BootstrapError::InvalidOperationalSettings { error, .. } => {
-            io::Error::new(io::ErrorKind::InvalidData, error)
-        }
-        _ => io::Error::other("configuration could not be loaded"),
-    }
-}
-
-fn session_config_from_loaded(loaded: &nxa_bootstrap::LoadedConfiguration) -> SessionConfig {
+fn session_config_from_loaded(loaded: &LoadedConfiguration) -> SessionConfig {
     let config = loaded.config().clone();
     let active_model = boot_model(&config);
     SessionConfig {
@@ -563,7 +531,7 @@ fn session_config_from_loaded(loaded: &nxa_bootstrap::LoadedConfiguration) -> Se
 /// Same contract as [`load_session_config`] with the resolved path supplied
 /// directly, so both the missing-file and invalid-file branches are testable
 /// without mutating the process environment.
-#[cfg(test)]
+#[cfg(all(test, feature = "in-process"))]
 fn session_config_at(path: Option<std::path::PathBuf>) -> io::Result<SessionConfig> {
     let loaded = load_tui_configuration(
         path.map(|path| path.display().to_string()),
@@ -717,7 +685,11 @@ fn parse_startup_args(argv: &[String]) -> StartupAction {
     let mut strict_tools = false;
     let mut execution = ExecutionMode::Local;
     let mut execution_set = false;
-    let mut backend = BackendMode::InProcess;
+    let mut backend = if cfg!(feature = "in-process") {
+        BackendMode::InProcess
+    } else {
+        BackendMode::Stdio
+    };
     let mut backend_set = false;
     let mut gateway_image = None;
     let mut workload_image = None;
@@ -761,7 +733,9 @@ fn parse_startup_args(argv: &[String]) -> StartupAction {
                 }
                 backend_set = true;
                 backend = match args.next().map(String::as_str) {
-                    Some("in-process") | Some("inprocess") => BackendMode::InProcess,
+                    Some("in-process") | Some("inprocess") if cfg!(feature = "in-process") => {
+                        BackendMode::InProcess
+                    }
                     Some("stdio") => BackendMode::Stdio,
                     _ => return StartupAction::Usage,
                 };
@@ -942,7 +916,7 @@ struct SessionRegistry {
 }
 
 impl SessionRegistry {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "in-process"))]
     fn new(first: SessionSlot, template: SessionConfig) -> Self {
         Self::with_backend(first, InProcessBackend::new(template, None))
     }
@@ -1203,7 +1177,7 @@ async fn run() -> io::Result<()> {
                         "terminal setup failed ({error}); container execution requires an interactive terminal and cannot fall back to scripted tools"
                     )));
                 }
-                #[cfg(any(test, feature = "demo"))]
+                #[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
                 {
                     if !session_config.demo {
                         return Err(io::Error::other(format!(
@@ -1216,11 +1190,11 @@ async fn run() -> io::Result<()> {
                         )));
                     }
                     eprintln!("terminal setup failed ({error}); demo transcript fallback");
-                    let (backend, streams) =
+                    let (session, streams) =
                         backend::demo_session(session_config.settings.limits())?;
-                    headless(backend, streams, session_config).await
+                    headless(BackendSession::InProcess(session), streams, session_config).await
                 }
-                #[cfg(not(any(test, feature = "demo")))]
+                #[cfg(not(all(any(test, feature = "demo"), feature = "in-process")))]
                 {
                     Err(io::Error::other(format!(
                         "terminal setup failed ({error}); an interactive terminal is required"
@@ -1239,7 +1213,7 @@ async fn run() -> io::Result<()> {
                 "container execution requires an interactive terminal; it cannot fall back to scripted tools",
             ));
         }
-        #[cfg(any(test, feature = "demo"))]
+        #[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
         {
             if !session_config.demo {
                 return Err(io::Error::other(if cfg!(feature = "demo") {
@@ -1248,10 +1222,10 @@ async fn run() -> io::Result<()> {
                     "no terminal attached; an interactive terminal is required"
                 }));
             }
-            let (backend, streams) = backend::demo_session(session_config.settings.limits())?;
-            headless(backend, streams, session_config).await
+            let (session, streams) = backend::demo_session(session_config.settings.limits())?;
+            headless(BackendSession::InProcess(session), streams, session_config).await
         }
-        #[cfg(not(any(test, feature = "demo")))]
+        #[cfg(not(all(any(test, feature = "demo"), feature = "in-process")))]
         {
             Err(io::Error::other(
                 "no terminal attached; an interactive terminal is required",
@@ -1304,7 +1278,7 @@ impl EventMerger {
         self.0.has_pending()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "in-process"))]
     fn pending_len(&self) -> usize {
         self.0.pending_len()
     }
@@ -1444,12 +1418,15 @@ struct Frontend {
     pending_completion: Option<PendingCompletion>,
     /// One static notice when a stdio model switch can only apply next time.
     stdio_model_notice_shown: bool,
+    /// One static notice when path completion has no child capability.
+    #[cfg(not(feature = "in-process"))]
+    completion_unavailable_noticed: bool,
     /// Queued `:session` intents in recording order: key handling appends on
     /// the active front, and the loop drains them against the registry after
     /// the batch, where runtimes can be built. At most one push per Enter
     /// keypress, drained every tick, so the queue stays tiny.
     pending_session_cmds: Vec<SessionArgs>,
-    draft_skill: Option<nxa_tools::skills::SkillId>,
+    draft_skill: Option<SkillId>,
     storage_busy: bool,
     /// Stable tool-card identity; committed on release, never on a drag.
     pointer_press: Option<usize>,
@@ -1492,6 +1469,8 @@ impl Frontend {
             completion_generation: 0,
             pending_completion: None,
             stdio_model_notice_shown: false,
+            #[cfg(not(feature = "in-process"))]
+            completion_unavailable_noticed: false,
             pending_session_cmds: Vec::new(),
             draft_skill: None,
             storage_busy: false,
@@ -1859,7 +1838,7 @@ impl Frontend {
             let request_query = query.clone();
             handle.spawn(async move {
                 let result = client
-                    .complete_paths(&request_query, nxa_tools::project_complete::MAX_RESULTS)
+                    .complete_paths(&request_query, nxa_core::PROJECT_COMPLETION_MAX_RESULTS)
                     .await;
                 let _ = sender.send(result);
             });
@@ -1874,12 +1853,22 @@ impl Frontend {
             self.state.clear_completions();
             return;
         };
-        let completion = nxa_tools::project_complete::complete_project_paths(
-            std::path::Path::new(root),
-            &query,
-            nxa_tools::project_complete::MAX_RESULTS,
-        );
-        self.apply_completion_paths(completion.paths);
+        #[cfg(feature = "in-process")]
+        {
+            let completion = nxa_tui_local::find_project_paths(std::path::Path::new(root), &query);
+            self.apply_completion_paths(completion);
+        }
+        #[cfg(not(feature = "in-process"))]
+        {
+            let _ = root;
+            self.state.clear_completions();
+            if !self.completion_unavailable_noticed {
+                self.completion_unavailable_noticed = true;
+                self.state.notice(
+                    "Path completion requires a paired nxa-headless with the project-complete capability",
+                );
+            }
+        }
     }
 
     /// Drops any in-flight child completion and the visible candidates.
@@ -2002,26 +1991,35 @@ impl Frontend {
             }
             return;
         }
-        let save_failed = {
-            let mut document = self
-                .user_config
-                .lock()
-                .expect("user configuration lockable");
-            if document.config.model(&id).is_none() {
-                return;
-            }
-            // Keep mutation and writeback serialized so concurrent terminal
-            // outcomes cannot persist stale snapshots over one another.
-            match document.path.clone() {
-                None => document.config.record_use(&id).is_err(),
-                Some(path) => {
-                    update_config(&path, &mut document.config, |fresh| fresh.record_use(&id))
-                        .is_err()
+        #[cfg(not(feature = "in-process"))]
+        {
+            self.state.notice(
+                "Saving model use requires a paired nxa-headless with the config capability",
+            );
+        }
+        #[cfg(feature = "in-process")]
+        {
+            let save_failed = {
+                let mut document = self
+                    .user_config
+                    .lock()
+                    .expect("user configuration lockable");
+                if document.config.model(&id).is_none() {
+                    return;
                 }
+                // Keep mutation and writeback serialized so concurrent terminal
+                // outcomes cannot persist stale snapshots over one another.
+                match document.path.clone() {
+                    None => document.config.record_use(&id).is_err(),
+                    Some(path) => {
+                        update_config(&path, &mut document.config, |fresh| fresh.record_use(&id))
+                            .is_err()
+                    }
+                }
+            };
+            if save_failed {
+                self.state.notice("config save failed");
             }
-        };
-        if save_failed {
-            self.state.notice("config save failed");
         }
     }
 
@@ -2047,30 +2045,39 @@ impl Frontend {
             });
             return;
         }
-        let save_failed = {
-            let mut document = self
-                .user_config
-                .lock()
-                .expect("user configuration lockable");
-            match document.path.clone() {
-                None => {
-                    document.config.set_show_reasoning(show);
-                    false
+        #[cfg(not(feature = "in-process"))]
+        {
+            self.state.notice(
+                "Reasoning settings require a paired nxa-headless with the config capability",
+            );
+        }
+        #[cfg(feature = "in-process")]
+        {
+            let save_failed = {
+                let mut document = self
+                    .user_config
+                    .lock()
+                    .expect("user configuration lockable");
+                match document.path.clone() {
+                    None => {
+                        document.config.set_show_reasoning(show);
+                        false
+                    }
+                    Some(path) => update_config(&path, &mut document.config, |fresh| {
+                        fresh.set_show_reasoning(show);
+                        Ok::<(), nxa_config::ConfigError>(())
+                    })
+                    .is_err(),
                 }
-                Some(path) => update_config(&path, &mut document.config, |fresh| {
-                    fresh.set_show_reasoning(show);
-                    Ok::<(), nxa_config::ConfigError>(())
-                })
-                .is_err(),
-            }
-        };
-        self.state.notice(if save_failed {
-            "reasoning visibility changed; config save failed"
-        } else if show {
-            "reasoning shown · Ctrl+R hides"
-        } else {
-            "reasoning hidden · Ctrl+R shows"
-        });
+            };
+            self.state.notice(if save_failed {
+                "reasoning visibility changed; config save failed"
+            } else if show {
+                "reasoning shown · Ctrl+R hides"
+            } else {
+                "reasoning hidden · Ctrl+R shows"
+            });
+        }
     }
 
     fn next_request(&mut self) -> RequestId {
@@ -2542,19 +2549,6 @@ fn write_osc52(text: &str) -> bool {
     write!(stdout, "\x1b]52;c;{encoded}\x07").is_ok() && stdout.flush().is_ok()
 }
 
-/// Bounded, symlink-free path completion beneath the canonical project root.
-/// The scan itself lives in `nxa-tools` so the stdio child computes the same
-/// candidates. It only returns relative names; it never opens file contents.
-#[cfg(test)]
-fn find_project_paths(root: &std::path::Path, query: &str) -> Vec<String> {
-    nxa_tools::project_complete::complete_project_paths(
-        root,
-        query,
-        nxa_tools::project_complete::MAX_RESULTS,
-    )
-    .paths
-}
-
 fn handle_mouse(front: &mut Frontend, mouse: MouseEvent) -> bool {
     if !front.state.settings().input.mouse_capture {
         return false;
@@ -2692,52 +2686,9 @@ async fn handle_key_batch(
     })
 }
 
-fn local_skill_document(
-    config_path: Option<&std::path::Path>,
-    id: Option<&str>,
-) -> Result<(String, String), &'static str> {
-    use nxa_tools::skills::{SkillCatalog, SkillPreviewError};
-
-    let catalog = SkillCatalog::for_user_config(config_path);
-    if let Some(id) = id {
-        let preview = catalog.preview(id).map_err(|error| match error {
-            SkillPreviewError::InvalidId => "Usage: :skills [user:<name>]",
-            SkillPreviewError::Unavailable => "This local user Skill could not be read.",
-        })?;
-        return Ok((preview.title, preview.text));
-    }
-    let entries = catalog
-        .entries()
-        .map_err(|_| "Could not read the local Skills directory.")?;
-    Ok((
-        "Skills".to_owned(),
-        skill_list_text(
-            entries
-                .iter()
-                .map(|entry| (entry.id.as_str(), entry.description.as_str())),
-        ),
-    ))
-}
-
-fn skill_list_text<'a>(entries: impl Iterator<Item = (&'a str, &'a str)>) -> String {
-    use std::fmt::Write as _;
-
-    let mut text = "Local user Skills. Previewing does not send anything to the model.\n\
-                    To preview one, close this dialog and enter :skills user:<name>.\n\n"
-        .to_owned();
-    let mut any = false;
-    for (id, description) in entries {
-        any = true;
-        let _ = writeln!(text, "{id} — {description}");
-    }
-    if !any {
-        text.push_str("No local user Skills found.");
-    }
-    text
-}
-
 /// Resolves the Skills dialog text through the child when it advertises
-/// `skills-catalog`; otherwise the local catalog remains authoritative.
+/// `skills-catalog`; otherwise the local catalog remains authoritative when
+/// the in-process implementation is linked.
 fn skills_document(front: &Frontend, id: Option<&str>) -> Result<(String, String), &'static str> {
     if let Some(client) = &front.stdio_skills {
         return match id {
@@ -2764,13 +2715,21 @@ fn skills_document(front: &Frontend, id: Option<&str>) -> Result<(String, String
                 .map_err(|_| "stdio backend Skills are unavailable."),
         };
     }
-    let path = front
-        .user_config
-        .lock()
-        .expect("user configuration lockable")
-        .path
-        .clone();
-    local_skill_document(path.as_deref(), id)
+    #[cfg(feature = "in-process")]
+    {
+        let path = front
+            .user_config
+            .lock()
+            .expect("user configuration lockable")
+            .path
+            .clone();
+        nxa_tui_local::local_skill_document(path.as_deref(), id)
+    }
+    #[cfg(not(feature = "in-process"))]
+    {
+        let _ = (front, id);
+        Err("Skills require a paired nxa-headless with the skills-catalog capability")
+    }
 }
 
 /// Executes a local desktop command. Returns true only when the loop must
@@ -2818,7 +2777,7 @@ fn handle_slash(front: &mut Frontend, command: SlashCommand) -> bool {
                 return false;
             }
             if let Some(id) = id.as_deref().and_then(|value| value.strip_prefix("use ")) {
-                match nxa_tools::skills::SkillId::parse(id.trim()) {
+                match SkillId::parse(id.trim()) {
                     Ok(id) if id.is_user() => {
                         front.state.notice(&format!(
                             "Skill {id} selected for the next task. Use :skills clear to remove it."
@@ -3738,20 +3697,26 @@ async fn handle_key_with_runtime(
                             // selected body; the TUI never reads them itself.
                             Some((id.clone(), String::new()))
                         } else {
-                            let path = front
-                                .user_config
-                                .lock()
-                                .expect("user configuration lockable")
-                                .path
-                                .clone();
-                            let catalog =
-                                nxa_tools::skills::SkillCatalog::for_user_config(path.as_deref());
-                            match catalog.load(id) {
-                                Ok(body) => Some((id.clone(), body)),
-                                Err(_) => {
-                                    front.state.notice("Selected Skill could not be read. Draft preserved; use :skills clear to remove it.");
-                                    return false;
+                            #[cfg(feature = "in-process")]
+                            {
+                                let path = front
+                                    .user_config
+                                    .lock()
+                                    .expect("user configuration lockable")
+                                    .path
+                                    .clone();
+                                match nxa_tui_local::load_skill_body(path.as_deref(), id) {
+                                    Ok(body) => Some((id.clone(), body)),
+                                    Err(_) => {
+                                        front.state.notice("Selected Skill could not be read. Draft preserved; use :skills clear to remove it.");
+                                        return false;
+                                    }
                                 }
+                            }
+                            #[cfg(not(feature = "in-process"))]
+                            {
+                                front.state.notice("Selected Skill requires a paired nxa-headless with skills-catalog. Draft preserved; use :skills clear to remove it.");
+                                return false;
                             }
                         }
                     } else {
@@ -4021,11 +3986,25 @@ async fn interactive(
                 )?;
             InProcessBackend::stdio(Arc::new(client), ready, session_config.clone())
         }
-        None if session_config.demo => InProcessBackend::new(session_config.clone(), None),
-        None => InProcessBackend::new(
-            session_config.clone(),
-            Some(backend::application_session_store()?),
-        ),
+        None => {
+            #[cfg(feature = "in-process")]
+            {
+                if session_config.demo {
+                    InProcessBackend::new(session_config.clone(), None)
+                } else {
+                    InProcessBackend::new(
+                        session_config.clone(),
+                        Some(nxa_tui_local::application_session_store()?),
+                    )
+                }
+            }
+            #[cfg(not(feature = "in-process"))]
+            {
+                return Err(io::Error::other(
+                    "the in-process backend is unavailable in this build; launch with --backend stdio",
+                ));
+            }
+        }
     };
     let session = if session_config.demo {
         SessionId::new(DEMO_SESSION).map_err(|_| io::Error::other("demo session id rejected"))?
@@ -4180,7 +4159,7 @@ async fn interactive(
     // slots first removes every session receiver and backend session clone.
     let backend = std::mem::replace(
         &mut sessions.backend,
-        InProcessBackend::new(session_config.clone(), None),
+        InProcessBackend::shutdown_placeholder(session_config.clone()),
     );
     drop(sessions);
     backend.shutdown(Duration::from_secs(5));
@@ -4223,33 +4202,9 @@ async fn cancel_slots_before_reconcile(slots: &mut [SessionSlot]) -> Vec<bool> {
     cancel_unknown
 }
 
-#[cfg(all(unix, feature = "container"))]
+#[cfg(feature = "container")]
 fn resolve_container_images(session_config: &mut SessionConfig) -> io::Result<()> {
-    let resolve = |image: Option<String>, label: &str| -> io::Result<String> {
-        let image = image.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("container mode requires {label} image; set it in user config or pass its image flag"),
-            )
-        })?;
-        nxa_bootstrap::resolve_local_image(&image).map_err(|error| {
-            io::Error::other(format!(
-                "{label} image resolution failed: {error}; check Docker on PATH, the local default context, daemon availability, and the installed image reference (no image was pulled)"
-            ))
-        })
-    };
-    session_config.gateway_image = Some(resolve(session_config.gateway_image.clone(), "gateway")?);
-    session_config.workload_image =
-        Some(resolve(session_config.workload_image.clone(), "workload")?);
-    Ok(())
-}
-
-#[cfg(all(not(unix), feature = "container"))]
-fn resolve_container_images(_session_config: &mut SessionConfig) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "container execution is not enabled on this platform",
-    ))
+    nxa_tui_local::resolve_container_images(session_config)
 }
 
 #[cfg(feature = "container")]
@@ -4605,7 +4560,7 @@ fn draw_pending(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "in-process"))]
 mod refresh_loop_tests {
     use super::*;
 
@@ -4850,7 +4805,7 @@ fn drain_available(
 /// outcome, applying merged events in order. Returns true when the run still
 /// has no terminal outcome: native provider/tool work may still be running,
 /// and no rollback or cleanup is claimed.
-#[cfg(any(test, feature = "demo"))]
+#[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
 async fn reconcile_after_stop(
     backend: &BackendSession,
     streams: &mut EventStreams,
@@ -4972,7 +4927,7 @@ fn exit_warning(front: &Frontend) -> Option<&'static str> {
 /// path fires without a user present, so it must never resolve a live
 /// adapter or touch the network. Callers pass [`build_runtime`], never
 /// [`build_live_runtime`].
-#[cfg(any(test, feature = "demo"))]
+#[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
 async fn headless(
     backend: BackendSession,
     mut streams: EventStreams,
@@ -5068,7 +5023,7 @@ async fn headless(
     Ok(())
 }
 
-#[cfg(any(test, feature = "demo"))]
+#[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
 fn ensure_headless_completeness(front: &mut Frontend) {
     if !front.merger.is_finalized()
         || front
@@ -5085,7 +5040,7 @@ fn ensure_headless_completeness(front: &mut Frontend) {
 /// Applies merged headless events in order. Approvals are denied through the
 /// runtime command path (no user can confirm them); returns true when the
 /// terminal outcome was applied.
-#[cfg(any(test, feature = "demo"))]
+#[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
 async fn apply_headless(
     backend: &BackendSession,
     front: &mut Frontend,
@@ -5121,7 +5076,7 @@ async fn apply_headless(
     false
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "in-process"))]
 mod tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyModifiers};
@@ -5965,7 +5920,7 @@ mod tests {
 /// from the library or integration tests. Each case below asserts the
 /// documented invariant directly, reads private merger state where the
 /// bound itself is the claim, and waits only inside an explicit bound.
-#[cfg(test)]
+#[cfg(all(test, feature = "in-process"))]
 mod cov_main_private {
     use super::*;
     use crossterm::event::{KeyCode, KeyModifiers};
@@ -7028,7 +6983,7 @@ mod container_startup_tests {
 /// only; no clock, sleep, thread spawn, randomness, or terminal-size query.
 /// The `headless` transcript is captured by the test harness and the redraw
 /// tests use a fixed viewport, so no real terminal is required.
-#[cfg(test)]
+#[cfg(all(test, feature = "in-process"))]
 mod cov_main_topup {
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
@@ -10677,7 +10632,7 @@ mod cov_main_topup {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "in-process"))]
 mod cov_live_wiring {
     //! Coverage for the demo-or-live wiring: startup argument parsing,
     //! per-run provider resolution with an injected credential lookup, and
@@ -11625,7 +11580,7 @@ mod cov_live_wiring {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "in-process"))]
 mod preference_tests {
     use super::*;
     use nxa_config::tui_settings::ClipboardMode;
@@ -11716,7 +11671,7 @@ mod preference_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "in-process"))]
 mod stdio_backend_tests {
     //! Unit coverage for the non-default stdio path: flag parsing, sibling
     //! resolution, launch-to-child argument mapping, and the control/data
@@ -11797,6 +11752,8 @@ mod stdio_backend_tests {
             ],
             history: Some(PathBuf::from("/data/sessions")),
             diagnostics: Some(PathBuf::from("/data/logs/tui-runtime.log")),
+            history_default: false,
+            diagnostics_default: false,
             tools_root: Some(PathBuf::from("/workspace")),
             strict_tools: true,
             execution: ExecutionMode::Local,
@@ -11845,6 +11802,8 @@ mod stdio_backend_tests {
             config_overlays: Vec::new(),
             history: None,
             diagnostics: None,
+            history_default: false,
+            diagnostics_default: false,
             tools_root: Some(PathBuf::from("/workspace")),
             strict_tools: false,
             execution: ExecutionMode::Container,

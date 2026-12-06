@@ -16,6 +16,7 @@ pub mod ids;
 pub mod limits;
 pub mod outcomes;
 pub mod provider;
+pub mod skill;
 pub mod store;
 pub mod tool;
 pub mod tool_contract;
@@ -53,6 +54,7 @@ pub use provider::{
     ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort, ProviderRef,
     ReasoningEffort,
 };
+pub use skill::{SkillId, valid_name};
 pub use store::{
     STORE_FORMAT_REVISION, SessionCheckpoint, SessionMetadata, SessionStore, SourceRecord,
     ToolIntentRecord, ToolOutcomeRecord,
@@ -60,9 +62,10 @@ pub use store::{
 pub use tool::{BackendState, ToolAccess, ToolContext, ToolPort, ToolRegistration, ToolSpec};
 pub use tool_contract::{
     BROWSE_RESULT_LIMIT, BROWSE_SCAN_LIMIT, HOST_EXEC_OUTPUT_LIMIT, IMAGE_MAX_BYTES,
-    LIST_ENTRY_LIMIT, MAX_PATH_LEN, MAX_QUERY_LEN, MAX_TOOL_OUTPUT_BYTES, READ_CHUNK_BYTES,
-    READ_DEFAULT_LIMIT, READ_DEFAULT_OFFSET, READ_MAX_LIMIT, READ_MIN_LIMIT, SEARCH_FILE_BYTES,
-    SEARCH_SCAN_ENTRY_LIMIT, SEARCH_TOTAL_READ_BYTES,
+    LIST_ENTRY_LIMIT, MAX_PATH_LEN, MAX_QUERY_LEN, MAX_TOOL_OUTPUT_BYTES,
+    PROJECT_COMPLETION_MAX_RESULTS, READ_CHUNK_BYTES, READ_DEFAULT_LIMIT, READ_DEFAULT_OFFSET,
+    READ_MAX_LIMIT, READ_MIN_LIMIT, SEARCH_FILE_BYTES, SEARCH_SCAN_ENTRY_LIMIT,
+    SEARCH_TOTAL_READ_BYTES,
 };
 
 #[cfg(test)]

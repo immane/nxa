@@ -9,7 +9,7 @@ use std::path::{Component, Path};
 use std::time::{Duration, Instant};
 
 /// Maximum returned paths for one completion request.
-pub const MAX_RESULTS: usize = 10;
+pub use nxa_core::PROJECT_COMPLETION_MAX_RESULTS as MAX_RESULTS;
 /// Maximum filesystem entries visited for one completion request.
 pub const MAX_VISITED: usize = 1_000;
 /// Maximum directory depth below the root.

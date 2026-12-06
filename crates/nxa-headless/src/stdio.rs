@@ -61,7 +61,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 /// Static usage text for interactive-mode argument failures.
-pub const USAGE: &str = "usage: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--execution local|container] [--gateway-image REF] [--workload-image REF] [--network enabled|disabled] [--history DIR] [--local-reasoning] [--diagnostics-log FILE] [--scripted-provider]";
+pub const USAGE: &str = "usage: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--execution local|container] [--gateway-image REF] [--workload-image REF] [--network enabled|disabled] [--history DIR|--history-default] [--local-reasoning] [--diagnostics-log FILE|--diagnostics-default] [--scripted-provider]";
 
 /// Maximum live sessions advertised by `ready`.
 pub const MAX_SESSIONS: usize = 8;
@@ -101,8 +101,10 @@ struct Options {
     workload_image: Option<String>,
     network_access: Option<bool>,
     history: Option<PathBuf>,
+    history_default: bool,
     local_reasoning: bool,
     diagnostics_log: Option<PathBuf>,
+    diagnostics_default: bool,
     scripted_provider: bool,
 }
 
@@ -128,6 +130,12 @@ pub fn run(args: &[String]) -> i32 {
             supported: None,
         });
         return 1;
+    }
+    if options.history_default {
+        options.history = nxa_session::default_data_dir();
+    }
+    if options.diagnostics_default {
+        options.diagnostics_log = nxa_session::diagnostics::DiagnosticLog::default_file_path();
     }
     let hello_timeout = env_timeout("NXA_STDIO_HELLO_TIMEOUT_MS", HELLO_TIMEOUT);
     let stall_timeout = env_timeout("NXA_STDIO_STALL_TIMEOUT_MS", STALL_TIMEOUT);
@@ -303,6 +311,13 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
                 }
                 options.history = Some(PathBuf::from(next_value(args, &mut index)?));
             }
+            "--history-default" => {
+                if options.history_default {
+                    return Err(());
+                }
+                options.history_default = true;
+                index += 1;
+            }
             "--local-reasoning" => {
                 if options.local_reasoning {
                     return Err(());
@@ -315,6 +330,13 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
                     return Err(());
                 }
                 options.diagnostics_log = Some(PathBuf::from(next_value(args, &mut index)?));
+            }
+            "--diagnostics-default" => {
+                if options.diagnostics_default {
+                    return Err(());
+                }
+                options.diagnostics_default = true;
+                index += 1;
             }
             "--scripted-provider" => {
                 if options.scripted_provider {

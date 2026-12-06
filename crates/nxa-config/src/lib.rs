@@ -67,17 +67,20 @@
 //! `nxa-core` supplies validated context-management types. `nxa-validation`
 //! supplies strict duplicate-rejecting user-JSON parsing. `serde_json` owns
 //! the JSON representation; typed operational settings also accept JSON comments.
-//! Filesystem access is confined to loading and saving; user saves are atomic.
+//! Filesystem access is confined to loading, saving, and the private,
+//! owner-only diagnostics log; user saves are atomic.
 //! No network, discovery, or plugin launch occurs during loading.
 
 #![forbid(unsafe_code)]
 
+pub mod diagnostics;
 pub mod model;
 pub mod projects;
 pub mod settings;
 pub mod store;
 pub mod tui_settings;
 
+pub use diagnostics::{DiagnosticLog, default_data_dir};
 pub use model::{
     AdapterKind, AgentMode, CredentialRef, ExplorationModel, ExplorationThinking, MODE_BUILD,
     MODE_PLAN, ModelEntry, ProtocolKind, ProviderProfile, UserConfig,

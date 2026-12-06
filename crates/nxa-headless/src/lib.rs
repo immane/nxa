@@ -103,7 +103,7 @@ pub const OUTPUT_REV: &str = "m0-test-1";
 pub const FAKE_BANNER: &str = "nxa-headless: FAKE TEST-ONLY wiring rev m0-test-1 (scripted FakeProvider + FakeTool, ephemeral, NO approval handler; confirmation-required calls are denied). This is never a real task run.";
 
 /// Usage hint for stderr diagnostics.
-pub const USAGE: &str = "usage: nxa-headless [--mode plan|build|<custom>] <task>; prefix with 'deny:' to exercise headless denial, 'refuse:' for refusal; interactive: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--network enabled|disabled] [--history DIR] [--scripted-provider]";
+pub const USAGE: &str = "usage: nxa-headless [--mode plan|build|<custom>] <task>; prefix with 'deny:' to exercise headless denial, 'refuse:' for refusal; interactive: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--network enabled|disabled] [--history DIR|--history-default] [--scripted-provider]";
 
 /// Exit code for a stdout consumer that closed early (broken pipe). The
 /// report is incomplete by construction, so this is deliberately distinct

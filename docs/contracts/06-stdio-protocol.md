@@ -29,12 +29,16 @@ Invocation:
 nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]...
                      [--tools-root DIR] [--strict-tools]
                      [--execution local|container] [--gateway-image REF] [--workload-image REF]
-                     [--network enabled|disabled] [--history DIR] [--local-reasoning]
-                     [--diagnostics-log FILE] [--scripted-provider]
+                     [--network enabled|disabled] [--history DIR|--history-default]
+                     [--local-reasoning] [--diagnostics-log FILE|--diagnostics-default]
+                     [--scripted-provider]
 ```
 
 `--history DIR` opens that directory store with its writer lock; without it
-the child keeps no history. `--scripted-provider` is test-only: it allows
+the child keeps no history. `--history-default` uses the child's own platform
+default history directory (the same one the in-process TUI uses) and is the
+form the TUI passes, so the client does not need session-storage path helpers.
+`--scripted-provider` is test-only: it allows
 `session.create` without a model to use the scripted offline provider. Without
 the flag, `session.create` without a model still succeeds, but the session has
 no provider and `submit` is rejected with a static error whose message is
@@ -65,7 +69,9 @@ Mode never set it.
 `--diagnostics-log FILE` opens one private runtime metadata log and attaches
 it to every session runtime, exactly like the in-process TUI. The file and its
 rotation/lock siblings use the same private permissions and bounds as the TUI
-log. Without the flag the runtime keeps writing only to redirected stderr. A
+log. `--diagnostics-default` instead uses the child's own platform default log
+path; the TUI passes that form so the client never depends on `nxa-session`.
+Without either flag the runtime keeps writing only to redirected stderr. A
 sink that cannot be opened does not fail startup or a run; it is reported once
 through `diagnostics.status`.
 

@@ -1,0 +1,48 @@
+[package]
+name = "nxa-tui-local"
+version = "0.4.0-beta.2"
+edition = "2024"
+
+[features]
+default = []
+# Scripted demo provider/tools. Kept out of ordinary builds so the TUI does
+# not link the fakes unless the user explicitly asks for the demo.
+demo = ["dep:nxa-fakes"]
+# Test-only helpers reused by the client's unit tests.
+testing = ["dep:nxa-fakes"]
+# Container-backed tools, forwarded from the client's container feature.
+container = [
+    "nxa-runtime/container",
+    "nxa-bootstrap/container",
+    "dep:nxa-container",
+    "nxa-container/container-worker",
+    "nxa-container/container-keeper",
+]
+
+[dependencies]
+# Backend-neutral launch/selection contract and event streams.
+nxa-frontend = { path = "../nxa-frontend" }
+# Domain types, ids and typed commands.
+nxa-core = { path = "../nxa-core" }
+# User/operational settings used to assemble a session.
+nxa-config = { path = "../nxa-config" }
+# Shared production assembly: tools, provider binding, store opening.
+nxa-bootstrap = { path = "../nxa-bootstrap" }
+# Single-run runtime handle: the only execution/policy path.
+nxa-runtime = { path = "../nxa-runtime" }
+# Real OpenAI-compatible adapter for a configured provider.
+nxa-openai = { path = "../nxa-openai" }
+# Real root-jailed tools and Skill/project-completion helpers.
+nxa-tools = { path = "../nxa-tools" }
+# Private local session store and bounded diagnostics.
+nxa-session = { path = "../nxa-session" }
+# Scripted demo doubles, enabled only by the `demo` feature.
+nxa-fakes = { path = "../nxa-fakes", optional = true }
+# Async driver for the in-process runtime.
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+nxa-container = { path = "../nxa-container", optional = true }
+
+[dev-dependencies]
+nxa-fakes = { path = "../nxa-fakes" }

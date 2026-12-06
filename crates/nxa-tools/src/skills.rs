@@ -5,6 +5,8 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
+pub use nxa_core::{SkillId, valid_name};
+
 const MAX_HEADER_BYTES: usize = 4096;
 const MAX_DESCRIPTION_BYTES: usize = 1024;
 const MAX_SKILLS: usize = 128;
@@ -19,51 +21,6 @@ pub struct SkillMetadata {
     pub name: String,
     /// Short, author-supplied description (not host policy).
     pub description: String,
-}
-
-/// Source-qualified Skill identifier. Identical names in different sources
-/// never replace each other.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SkillId {
-    project: bool,
-    name: String,
-}
-
-impl SkillId {
-    /// Whether the ID belongs to the local user catalog.
-    pub fn is_user(&self) -> bool {
-        !self.project
-    }
-
-    /// Parse `user:name` or `project:name`; paths are never accepted.
-    pub fn parse(id: &str) -> io::Result<Self> {
-        let (source, name) = id
-            .split_once(':')
-            .ok_or_else(|| invalid("invalid Skill ID"))?;
-        if !valid_name(name) {
-            return Err(invalid("invalid Skill ID"));
-        }
-        let project = match source {
-            "user" => false,
-            "project" => true,
-            _ => return Err(invalid("unknown Skill source")),
-        };
-        Ok(Self {
-            project,
-            name: name.to_owned(),
-        })
-    }
-}
-
-impl std::fmt::Display for SkillId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}:{}",
-            if self.project { "project" } else { "user" },
-            self.name
-        )
-    }
 }
 
 /// One discovered Skill safe to show in a list. `id` is the source-qualified
@@ -172,10 +129,7 @@ impl SkillCatalog {
                 Err(error) => return Err(error),
             };
             for entry in directory.discover()? {
-                let id = SkillId {
-                    project,
-                    name: entry.name.clone(),
-                };
+                let id = SkillId::from_parts(project, entry.name.clone());
                 catalog.push((id, entry));
             }
         }
@@ -184,16 +138,17 @@ impl SkillCatalog {
 
     /// Read a Skill from its configured source using a fresh descriptor walk.
     pub fn load(&self, id: &SkillId) -> io::Result<String> {
-        self.authorized_directory(id)?.load(&id.name)
+        self.authorized_directory(id)?.load(id.name())
     }
 
     /// Read UTF-8 reference material for a specific enabled Skill.
     pub fn reference(&self, id: &SkillId, relative: &Path) -> io::Result<String> {
-        self.authorized_directory(id)?.reference(&id.name, relative)
+        self.authorized_directory(id)?
+            .reference(id.name(), relative)
     }
 
     fn authorized_directory(&self, id: &SkillId) -> io::Result<SkillDirectory> {
-        self.directory(id.project)?.ok_or_else(|| {
+        self.directory(id.is_project())?.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Skill source is not enabled",
@@ -352,18 +307,6 @@ fn read_text(mut file: std::fs::File) -> io::Result<String> {
         return Err(invalid("invalid or oversized Skill text"));
     }
     Ok(text)
-}
-
-/// A Skill name is a lower-case ASCII slug with single interior hyphens.
-pub fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name.split('-').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        })
 }
 
 // Only the two required top-level string fields are interpreted. This is a
