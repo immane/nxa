@@ -91,6 +91,10 @@ All three include the terminal, Server with embedded Web, and Headless.
 | Linux, x86_64 | `.tar.gz` | Extract it, run `python3 install.py "$HOME/.local/bin"`, then run `nxa tui`. No desktop launcher. |
 | Windows 11, x64 | `.zip` | Extract the whole ZIP. Run `.\nxa-cli.exe tui` in PowerShell, or open `nxa.exe` for the desktop beta with [WebView2 and MXC](packaging/windows/README.md). |
 
+**Windows beta:** use the terminal on a fresh install. The desktop's pinned MXC
+download is not published yet, so desktop startup requires an existing verified
+installation of that component.
+
 Source archives and the package SHA-256 hashes are listed on the release page.
 See the [Quickstart](QUICKSTART.md) for source builds and setup. On Unix,
 `nxa config` opens the provider and model wizard. To use the browser client,

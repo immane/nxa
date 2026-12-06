@@ -159,12 +159,12 @@ jobs:
           notes=$(mktemp)
           trap 'rm -f "$notes"' EXIT
           cat "docs/releases/$TAG.md" > "$notes"
-          {
+          (
             printf '\n## SHA-256\n\n```text\n'
             cd dist
             cat ./*.sha256
             printf '```\n'
-          } >> "$notes"
+          ) >> "$notes"
           gh release create "$TAG" "${assets[@]}" --verify-tag --prerelease \
             --title "nxa $TAG" --notes-file "$notes"
           gh release view "$TAG" --json isPrerelease,assets \
