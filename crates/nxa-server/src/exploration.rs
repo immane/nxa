@@ -26,7 +26,7 @@ pub(super) struct Controls {
     handle: tokio::runtime::Handle,
     runtime: OnceLock<WeakRuntime>,
     config: Arc<Mutex<UserConfig>>,
-    binding: Option<(ProviderProfile, ModelEntry)>,
+    pub(super) parent: Mutex<Option<ParentModel>>,
     allowed_models: Vec<String>,
     provider_settings: ProviderSettings,
     credentials: Option<PathBuf>,
@@ -36,12 +36,17 @@ pub(super) struct Controls {
     handoff: OnceLock<Box<HandoffHandler>>,
 }
 
+pub(super) struct ParentModel {
+    pub(super) run: RunId,
+    pub(super) binding: Option<(ProviderProfile, ModelEntry)>,
+    pub(super) supports_child_completion: bool,
+}
+
 impl Controls {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         handle: tokio::runtime::Handle,
         config: Arc<Mutex<UserConfig>>,
-        binding: Option<(ProviderProfile, ModelEntry)>,
         allowed_models: Vec<String>,
         provider_settings: ProviderSettings,
         credentials: Option<PathBuf>,
@@ -54,7 +59,7 @@ impl Controls {
             handle,
             runtime: OnceLock::new(),
             config,
-            binding,
+            parent: Mutex::new(None),
             allowed_models,
             provider_settings,
             credentials,
@@ -197,6 +202,17 @@ impl Control {
         let args: Value = serde_json::from_str(call.args().as_str())
             .map_err(|_| "invalid exploration arguments")?;
         if self.start {
+            let (binding, supports_child_completion) = {
+                let parent = controls.parent.lock().expect("parent model lockable");
+                let parent = parent
+                    .as_ref()
+                    .filter(|parent| &parent.run == call.run())
+                    .ok_or("exploration parent model is unavailable")?;
+                (
+                    parent.binding.clone(),
+                    controls.supports_child_completion && parent.supports_child_completion,
+                )
+            };
             let role = match args["role"].as_str() {
                 Some("explore") => ExplorationRole::Explore,
                 Some("propose") => ExplorationRole::Propose,
@@ -205,19 +221,15 @@ impl Control {
             };
             let task = args["task"].as_str().ok_or("missing exploration task")?;
             let delivery = match args.get("delivery") {
-                None if controls.supports_child_completion && role == ExplorationRole::Explore => {
+                None if supports_child_completion && role == ExplorationRole::Explore => {
                     ExplorationDelivery::Steer
                 }
                 None => ExplorationDelivery::Await,
                 Some(value) if value.as_str() == Some("await") => ExplorationDelivery::Await,
-                Some(value)
-                    if controls.supports_child_completion && value.as_str() == Some("steer") =>
-                {
+                Some(value) if supports_child_completion && value.as_str() == Some("steer") => {
                     ExplorationDelivery::Steer
                 }
-                Some(value)
-                    if controls.supports_child_completion && value.as_str() == Some("queue") =>
-                {
+                Some(value) if supports_child_completion && value.as_str() == Some("queue") => {
                     ExplorationDelivery::Queue
                 }
                 Some(_) => return Err("unsupported exploration delivery".into()),
@@ -251,7 +263,7 @@ impl Control {
                 .lock()
                 .expect("config lockable")
                 .exploration_model(
-                    controls.binding.as_ref().map(|(p, m)| (p, m)),
+                    binding.as_ref().map(|(p, m)| (p, m)),
                     model,
                     &controls.allowed_models,
                     thinking,

@@ -148,6 +148,7 @@ fn status_error_with_head(status: u16, head: &str) -> ProviderEvent {
 /// Configured HTTP protocol provider, plus `https` through the system
 /// `openssl s_client` TLS bridge. The profile selects Chat Completions,
 /// Responses, or Anthropic Messages; see [`OpenAiProvider::from_profile`].
+#[derive(Clone)]
 pub struct OpenAiProvider {
     operational_settings: ProviderSettings,
     context_management: nxa_core::ContextManagementSettings,
@@ -157,6 +158,7 @@ pub struct OpenAiProvider {
     base_path: String,
     credential: CredentialRef,
     credential_value: Option<String>,
+    discovered_window: Option<std::sync::Arc<std::sync::OnceLock<Option<nxa_core::ContextWindow>>>>,
     model: String,
     use_tls: bool,
     protocol: ProtocolKind,
@@ -298,6 +300,7 @@ impl OpenAiProvider {
             base_path: base_path.trim_end_matches('/').to_owned(),
             credential,
             credential_value: None,
+            discovered_window: None,
             model,
             use_tls,
             protocol,
@@ -477,6 +480,143 @@ impl OpenAiProvider {
     #[must_use]
     pub fn supports_context_discovery(&self) -> bool {
         self.is_ollama_endpoint() || self.is_opencode_go_endpoint()
+    }
+
+    /// Opts in to discovery at run admission, off the runtime executor.
+    pub fn with_deferred_context_discovery(mut self) -> Self {
+        if self.supports_context_discovery() {
+            self.discovered_window = Some(Default::default());
+        }
+        self
+    }
+
+    /// Shares the session's discovery result only for the same wire selection.
+    pub fn reuse_context_discovery(&mut self, previous: &Self) {
+        if self.host == previous.host
+            && self.port == previous.port
+            && self.use_tls == previous.use_tls
+            && self.base_path == previous.base_path
+            && self.protocol == previous.protocol
+            && self.model == previous.model
+            && self.credential == previous.credential
+            && self.credential_value == previous.credential_value
+        {
+            self.discovered_window = previous.discovered_window.clone();
+        }
+    }
+
+    /// Lists vendor model IDs without starting inference or following redirects.
+    /// The host must first choose a preset or an explicitly configured origin.
+    pub fn list_models(&self, token: &str) -> Result<Vec<String>, AgentError> {
+        let go = self.is_opencode_go_endpoint();
+        let ollama = self.is_ollama_endpoint();
+        if (!self.allows_saved_key() && !(ollama && self.host.eq_ignore_ascii_case("localhost")))
+            || self.base_path.contains(['?', '#'])
+        {
+            return Err(provider_error_inner(
+                ErrorCategory::UnsupportedCapability,
+                "model discovery needs HTTPS or local Ollama/loopback HTTP",
+            ));
+        }
+        if (!ollama && token.is_empty()) || token.bytes().any(|byte| byte.is_ascii_control()) {
+            return Err(provider_error_inner(
+                ErrorCategory::Authentication,
+                "provide a valid API key to load models",
+            ));
+        }
+        let auth = if token.is_empty() || !self.allows_saved_key() {
+            String::new()
+        } else if self.protocol == ProtocolKind::AnthropicMessages {
+            format!("x-api-key: {token}\r\nanthropic-version: 2023-06-01\r\n")
+        } else {
+            format!("authorization: Bearer {token}\r\n")
+        };
+        let malformed = || {
+            provider_error_inner(
+                ErrorCategory::Protocol,
+                "provider model directory is invalid",
+            )
+        };
+        let path = if go {
+            // The catalog is public. Verify access separately without inference.
+            self.catalog_get("/inference/go/v1/usage", &auth, 32 * 1024)?;
+            "/inference/go/v1/models".to_owned()
+        } else if ollama {
+            format!(
+                "{}/api/tags",
+                self.base_path
+                    .strip_suffix("/v1")
+                    .unwrap_or(&self.base_path)
+            )
+        } else if self.protocol == ProtocolKind::AnthropicMessages {
+            let prefix = self
+                .base_path
+                .strip_suffix("/v1")
+                .unwrap_or(&self.base_path);
+            format!("{prefix}/v1/models?limit=100")
+        } else {
+            format!("{}/models", self.base_path)
+        };
+        let response = self.catalog_get(&path, if go { "" } else { &auth }, 2 * 1024 * 1024)?;
+        let value: Value = serde_json::from_slice(&response).map_err(|_| malformed())?;
+        let entries = value[if ollama { "models" } else { "data" }]
+            .as_array()
+            .ok_or_else(malformed)?;
+        let mut models: Vec<_> = entries
+            .iter()
+            .filter(|entry| !go || entry["type"].as_str().is_none_or(|kind| kind == "chat"))
+            .filter_map(|entry| entry[if ollama { "name" } else { "id" }].as_str())
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= MAX_MODEL_LEN
+                    && id.trim() == *id
+                    && !id.bytes().any(|byte| byte.is_ascii_control())
+                    && (token.is_empty()
+                        || (*id != token && (token.len() < 8 || !id.contains(token))))
+            })
+            .map(str::to_owned)
+            .collect();
+        models.sort_unstable();
+        models.dedup();
+        models.truncate(1000);
+        Ok(models)
+    }
+
+    fn catalog_get(&self, path: &str, auth: &str, max_bytes: usize) -> Result<Vec<u8>, AgentError> {
+        let address = join_host_port(&self.host, self.port);
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nhost: {address}\r\nuser-agent: nxa/{}\r\naccept: application/json\r\n{auth}connection: close\r\n\r\n",
+            env!("CARGO_PKG_VERSION")
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (category, message) =
+            match read_metadata_response(self, request.as_bytes(), max_bytes, deadline) {
+                Some((200..=299, body)) => return Ok(body),
+                Some((401, _)) => (
+                    ErrorCategory::Authentication,
+                    "the provider rejected the API key",
+                ),
+                Some((403, _)) => (
+                    ErrorCategory::Authentication,
+                    "this key or account is not allowed to access the provider",
+                ),
+                Some((404 | 405 | 501, _)) => (
+                    ErrorCategory::UnsupportedCapability,
+                    "this endpoint does not offer a model directory",
+                ),
+                Some((429, _)) => (
+                    ErrorCategory::RateLimited,
+                    "model directory is rate limited; try again later",
+                ),
+                None if Instant::now() >= deadline => {
+                    (ErrorCategory::Timeout, "model directory request timed out")
+                }
+                _ => (
+                    ErrorCategory::Protocol,
+                    "could not load the provider model directory",
+                ),
+            };
+        Err(provider_error_inner(category, message))
     }
 
     fn discover_opencode_go_context_window(&self) -> Option<u32> {
@@ -1225,15 +1365,23 @@ fn read_context_metadata_response(
     request: &[u8],
     max_bytes: usize,
 ) -> Option<Vec<u8>> {
-    // The request is already assembled and bounded. Split at the HTTP header
-    // terminator so the verified TLS helper can write the exact wire bytes.
-    let boundary = request.windows(4).position(|bytes| bytes == b"\r\n\r\n")? + 4;
-    let (request_head, request_body) = request.split_at(boundary);
     let deadline = Instant::now().checked_add(Duration::from_secs(
         provider
             .operational_settings
             .context_discovery_timeout_seconds,
     ))?;
+    let (status, body) = read_metadata_response(provider, request, max_bytes, deadline)?;
+    (200..300).contains(&status).then_some(body)
+}
+
+fn read_metadata_response(
+    provider: &OpenAiProvider,
+    request: &[u8],
+    max_bytes: usize,
+    deadline: Instant,
+) -> Option<(u16, Vec<u8>)> {
+    let boundary = request.windows(4).position(|bytes| bytes == b"\r\n\r\n")? + 4;
+    let (request_head, request_body) = request.split_at(boundary);
     let connect_timeout =
         Duration::from_secs(provider.operational_settings.connect_timeout_seconds);
     let context = ProviderContext::new(Duration::ZERO, false, None);
@@ -1279,7 +1427,14 @@ fn read_context_metadata_response(
         stream
             .set_read_timeout(Some(Duration::from_millis(100)))
             .ok()?;
-        stream.write_all(request).ok()?;
+        write_request(
+            &mut stream,
+            request_head,
+            request_body,
+            &context,
+            Some(deadline),
+        )
+        .ok()?;
         let mut buffer = [0u8; 8192];
         while Instant::now() < deadline {
             match stream.read(&mut buffer) {
@@ -1299,21 +1454,22 @@ fn read_context_metadata_response(
     }
     let boundary = response.windows(4).position(|bytes| bytes == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&response[..boundary]).ok()?;
-    if !head
+    let status = head
         .lines()
         .next()?
         .split_whitespace()
         .nth(1)?
-        .starts_with('2')
-    {
-        return None;
+        .parse()
+        .ok()?;
+    if !(200..300).contains(&status) {
+        return Some((status, Vec::new()));
     }
     let body = if head.to_ascii_lowercase().contains("chunked") {
         dechunk_bounded(&response[boundary + 4..], max_bytes)?
     } else {
         response[boundary + 4..].to_vec()
     };
-    (body.len() <= max_bytes).then_some(body)
+    (body.len() <= max_bytes).then_some((status, body))
 }
 
 fn parse_opencode_go_context_window(response: &[u8], model: &str) -> Option<u32> {
@@ -1383,6 +1539,15 @@ mod catalog_tests {
             ProtocolKind::ChatCompletions,
         );
         assert!(official.supports_context_discovery());
+        assert!(official.context_management_for_run().1.is_none());
+        assert!(
+            official
+                .clone()
+                .with_deferred_context_discovery()
+                .context_management_for_run()
+                .1
+                .is_some()
+        );
         for endpoint in [
             "http://opencode.ai/inference/go/openai/v1",
             "https://opencode.ai:444/inference/go/openai/v1",
@@ -3930,6 +4095,39 @@ fn events_for_json(body: &[u8]) -> Vec<ProviderEvent> {
 impl ProviderPort for OpenAiProvider {
     fn context_management(&self) -> nxa_core::ContextManagementSettings {
         self.context_management
+    }
+
+    fn context_management_for_run(
+        &self,
+    ) -> (
+        nxa_core::ContextManagementSettings,
+        Option<nxa_core::ContextWindowDiscovery>,
+    ) {
+        let mut settings = self.context_management;
+        let Some(cache) = &self.discovered_window else {
+            return (settings, None);
+        };
+        if settings.window.is_some() {
+            return (settings, None);
+        }
+        if let Some(window) = cache.get() {
+            settings.window = *window;
+            return (settings, None);
+        }
+        let cache = cache.clone();
+        let adapter = self.clone();
+        (
+            settings,
+            Some(Box::new(move || {
+                *cache.get_or_init(|| {
+                    adapter
+                        .clone()
+                        .discover_context_management()
+                        .context_management
+                        .window
+                })
+            })),
+        )
     }
 
     fn capabilities(&self) -> ProviderCapabilities {

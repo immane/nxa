@@ -11046,7 +11046,10 @@ mod cov_live_wiring {
         // instead of silently ignoring the inherited task-generation override.
         assert!(matches!(
             resolve_live_adapter(&selected, |_, _| Ok("fixture".to_owned())),
-            LiveResolve::Failed(ErrorCategory::InvalidInput, "selected provider is invalid")
+            LiveResolve::Failed(
+                ErrorCategory::InvalidInput,
+                "global thinking override requires an Ollama Direct / Chat Completions endpoint; change global thinking to Default"
+            )
         ));
         let mut latest = selected.clone();
         latest.config.set_task_reasoning_effort(None);
@@ -11060,7 +11063,10 @@ mod cov_live_wiring {
         );
         assert!(matches!(
             resolve_live_adapter(&snapshot, |_, _| Ok("fixture".to_owned())),
-            LiveResolve::Failed(ErrorCategory::InvalidInput, "selected provider is invalid")
+            LiveResolve::Failed(
+                ErrorCategory::InvalidInput,
+                "global thinking override requires an Ollama Direct / Chat Completions endpoint; change global thinking to Default"
+            )
         ));
         assert_eq!(binding.lock().unwrap().config.task_reasoning_effort(), None);
     }

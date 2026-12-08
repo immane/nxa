@@ -4197,6 +4197,10 @@ body[data-backdrop="image"] .composer {
   border: 0;
 }
 
+#model-source {
+  margin-top: 12px;
+}
+
 .segmented-field legend,
 .range-field label,
 .toggle-field label {

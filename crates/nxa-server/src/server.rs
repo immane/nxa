@@ -15,20 +15,20 @@
 //! refused, and recent-model recording stays in memory, so the existing
 //! demo wiring is unchanged.
 //!
-//! A session's provider and model are fixed when it is created
+//! A session's provider and model IDs are fixed when it is created
 //! (`POST /sessions` with an optional `"provider"`/`"model"`). Both must
 //! name configured identities (`400` otherwise), the pair must agree about
 //! which provider owns the model, and the provider's credential must
-//! resolve from the process environment (`503` otherwise). The diagnostic
-//! names only the provider id, which is a bounded lock identifier: no
-//! environment value can reach it. A session created without a selection is
+//! resolve from the configured credential store or environment (`503`
+//! otherwise). A session created without a selection is
 //! unbound and serves the scripted demo wiring.
 //!
 //! `submit` may repeat the session's own `"provider"`/`"model"` or omit
 //! both. An omitted field uses the session binding, and any other value is
 //! refused (`400`) before the runtime is touched, so a request can never
 //! invoke one model while recording another. A demo session refuses any
-//! live selection rather than recording a model that never ran. An accepted
+//! live selection rather than recording a model that never ran. Each new run
+//! snapshots the current settings for the bound IDs. An accepted
 //! run is remembered in a run-to-model map keyed by the session's bound
 //! model, and the SSE terminal event records the use in the configuration
 //! and saves it.
@@ -235,6 +235,8 @@ pub struct Session {
     /// Configured model id bound at creation. `None` means the provider
     /// default (or the demo wiring).
     model: Option<String>,
+    /// Last selection's bounded metadata-discovery cache, not a run binding.
+    discovery_adapter: Mutex<Option<Arc<nxa_openai::OpenAiProvider>>>,
     /// Project id selected at creation, when the client supplied one. The
     /// root is already captured by the session's tool registrations.
     project: Option<String>,
@@ -1524,7 +1526,6 @@ impl Server {
                     exploration::Controls::new(
                         self.handle.clone(),
                         self.config.clone(),
-                        binding.clone(),
                         self.server_settings.exploration_models.clone(),
                         self.provider_settings.clone(),
                         self.credentials_path(),
@@ -1589,8 +1590,9 @@ impl Server {
             policy,
             has_approval_handler: true,
         };
-        let provider: Arc<dyn nxa_core::ProviderPort + Send + Sync> = match provider {
-            Some((adapter, _)) => Arc::new(adapter),
+        let discovery_adapter = provider.map(|(adapter, _)| Arc::new(adapter));
+        let provider: Arc<dyn ProviderPort + Send + Sync> = match &discovery_adapter {
+            Some(adapter) => adapter.clone(),
             None => Arc::new(PerRunProvider::new()),
         };
         let (runtime, streams): (Runtime, EventStreams) = match &self.session_store {
@@ -1644,6 +1646,7 @@ impl Server {
             session,
             provider: bound_provider,
             model: bound_model,
+            discovery_adapter: Mutex::new(discovery_adapter),
             project: bound_project,
             delegation,
             #[cfg(any(
@@ -1776,7 +1779,7 @@ impl Server {
     /// a live adapter. The credential resolves here, before any socket
     /// opens; unknown identities and model/provider mismatches fail with
     /// static diagnostics. The configuration lock covers only admission;
-    /// context discovery runs after it is released, as it always has.
+    /// context discovery is deferred to the runtime's run admission.
     fn select_provider(
         &self,
         id: &str,
@@ -1800,7 +1803,8 @@ impl Server {
             )
             .map_err(SessionError::from)?
         };
-        Ok(selection.finish())
+        let (adapter, binding) = selection.into_parts();
+        Ok((adapter.with_deferred_context_discovery(), binding))
     }
 
     fn resolve_provider_credential(
@@ -2312,13 +2316,27 @@ impl Server {
                 response
             }),
             Route::SideQuestion { session } => self.with_session(session, |entry| {
-                if entry.provider.is_none() {
+                let Some(provider) = entry.provider.as_deref() else {
                     return Some(json_response(
                         409,
                         &json::error_body("side questions need a configured model"),
                     ));
-                }
-                let runtime = entry.runtime.lock().expect("runtime lockable").clone();
+                };
+                let (adapter, _) = match self.select_provider(provider, entry.model.as_deref()) {
+                    Ok(selection) => selection,
+                    Err(error) => {
+                        return Some(json_response(error.status, &json::error_body(error.message)));
+                    }
+                };
+                let runtime = match entry
+                    .runtime
+                    .lock()
+                    .expect("runtime lockable")
+                    .with_provider(Arc::new(adapter))
+                {
+                    Ok(runtime) => runtime,
+                    Err(_) => return Some(json_response(400, &json::error_body("provider capabilities do not satisfy runtime requirements"))),
+                };
                 let question = body_str(body, "question").unwrap_or("");
                 Some(
                     match self
@@ -2422,6 +2440,7 @@ impl Server {
             Route::UpdateThinking => Some(self.update_thinking(body)),
             Route::AddFavourite => Some(self.add_favourite(body)),
             Route::RemoveFavourite { model } => Some(self.remove_favourite(model)),
+            Route::ModelCatalog => Some(self.model_catalog(body)),
             Route::UpsertProvider => Some(self.upsert_provider(body)),
             Route::RemoveProvider { provider } => Some(self.remove_provider(provider)),
             Route::UpsertModel => Some(self.upsert_model(None, body)),
@@ -3314,6 +3333,9 @@ impl Server {
                 &json::error_body("server authentication is not configured"),
             );
         }
+        if body.get("preset").is_some() {
+            return self.create_preset_provider(body);
+        }
         let id = match body_str(body, "id") {
             Some(id) if !id.is_empty() => id.to_owned(),
             _ => return json_response(400, &json::error_body("provider id is invalid")),
@@ -3456,40 +3478,205 @@ impl Server {
                 &json::error_body("saved API keys require HTTPS or a literal loopback address"),
             );
         }
-        let provider_id = profile.id.clone();
+        self.save_provider(&mut config, profile, api_token.as_deref(), false)
+    }
+
+    fn save_provider(
+        &self,
+        config: &mut UserConfig,
+        profile: ProviderProfile,
+        api_token: Option<&str>,
+        add_default: bool,
+    ) -> Response {
+        let provider_id = profile.id.as_str();
+        let edit = |fresh: &mut UserConfig| -> Result<Option<String>, ConfigError> {
+            if add_default {
+                let id = available_id(&profile.default_model, |id| fresh.model(id).is_some());
+                fresh.add_provider(profile.clone())?;
+                fresh.add_model(ModelEntry::new(&id, provider_id, &profile.default_model)?)?;
+                Ok(Some(id))
+            } else {
+                fresh.upsert_provider(profile.clone())?;
+                Ok(None)
+            }
+        };
+        let response = |config: &UserConfig, model: Option<String>| {
+            let mut result = summary(config);
+            if let Some(id) = model {
+                result["added_model"] = id.into();
+            }
+            json_response(200, &body_json(result))
+        };
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if let Some(store) = &self.windows_config {
             let mut next = config.clone();
-            if let Err(error) = next.upsert_provider(profile) {
-                return json_response(400, &json::error_body(error.message()));
-            }
-            let key = api_token
-                .as_deref()
-                .map(|token| (provider_id.as_str(), token));
-            if let Err(error) = store.update(&config, &next, key) {
+            let model = match edit(&mut next) {
+                Ok(model) => model,
+                Err(error) => return json_response(400, &json::error_body(error.message())),
+            };
+            if let Err(error) =
+                store.update(config, &next, api_token.map(|token| (provider_id, token)))
+            {
                 return json_response(500, &json::error_body(error.message()));
             }
             *config = next;
-            return json_response(200, &body_json(summary(&config)));
+            return response(config, model);
         }
-        // Validate before storing the credential so a rejected provider
-        // cannot leave an orphaned secret behind.
-        let mut validation = config.clone();
-        if let Err(error) = validation.upsert_provider(profile.clone()) {
-            return json_response(400, &json::error_body(error.message()));
-        }
-        if let Some(token) = api_token {
-            let Some(path) = self.credentials_path() else {
-                return json_response(500, &json::error_body("credential storage is unavailable"));
+        let Some(path) = self.config_path.as_deref() else {
+            let mut next = config.clone();
+            let model = match edit(&mut next) {
+                Ok(model) => model,
+                Err(error) => return json_response(400, &json::error_body(error.message())),
             };
-            if store_stored_credential_at(&path, &provider_id, &token).is_err() {
+            if let Some(token) = api_token
+                && self.credentials_path().is_none_or(|path| {
+                    store_stored_credential_at(&path, provider_id, token).is_err()
+                })
+            {
                 return json_response(500, &json::error_body("API token could not be saved"));
             }
-        }
-        match self.apply_config_edit(&mut config, |next| next.upsert_provider(profile)) {
-            Ok(()) => json_response(200, &body_json(summary(&config))),
+            *config = next;
+            return response(config, model);
+        };
+        match nxa_config::store::update_with_stored_key(
+            path,
+            config,
+            api_token.map(|token| (provider_id, token)),
+            edit,
+        ) {
+            Ok(model) => response(config, model),
             Err(UpdateError::Edit(error)) => json_response(400, &json::error_body(error.message())),
+            Err(UpdateError::Save(error)) => json_response(500, &json::error_body(error.message())),
             Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
+        }
+    }
+
+    fn create_preset_provider(&self, body: &Value) -> Response {
+        let Some(preset) = body_str(body, "preset").and_then(provider_preset) else {
+            return json_response(400, &json::error_body("unknown provider preset"));
+        };
+        let token = match preset_token(body, &preset) {
+            Ok(token) => token,
+            Err(message) => return json_response(400, &json::error_body(message)),
+        };
+        let Some(model) = body_str(body, "default_model").filter(|model| !model.trim().is_empty())
+        else {
+            return json_response(400, &json::error_body("choose a default API model ID"));
+        };
+        let mut config = self.config.lock().expect("config lockable");
+        let id = available_id(preset.id, |id| {
+            config.providers().iter().any(|profile| {
+                profile.id == id || matches!(&profile.credential, CredentialRef::Stored { provider } if provider == id)
+            })
+        });
+        let credential = CredentialRef::stored(&id).expect("generated provider id is valid");
+        let profile = match ProviderProfile::new_with_protocol(
+            id,
+            preset.name,
+            AdapterKind::Direct,
+            preset.protocol,
+            Some(preset.endpoint.to_owned()),
+            credential,
+            model,
+        ) {
+            Ok(profile) => profile,
+            Err(error) => return json_response(400, &json::error_body(error.message())),
+        };
+        self.save_provider(&mut config, profile, Some(token), true)
+    }
+
+    fn model_catalog(&self, body: &Value) -> Response {
+        if self.auth_token.is_none() {
+            return json_response(
+                503,
+                &json::error_body("server authentication is not configured"),
+            );
+        }
+        let (adapter, token) = match (body_str(body, "preset"), body_str(body, "provider")) {
+            (Some(id), None) => {
+                let Some(preset) = provider_preset(id) else {
+                    return json_response(400, &json::error_body("unknown provider preset"));
+                };
+                let token = match preset_token(body, &preset) {
+                    Ok(token) => token,
+                    Err(message) => return json_response(400, &json::error_body(message)),
+                };
+                let adapter = nxa_openai::OpenAiProvider::new_for_protocol(
+                    preset.endpoint,
+                    CredentialRef::env_var("NXA_UNUSED").expect("static credential reference"),
+                    "catalog",
+                    preset.protocol,
+                )
+                .expect("static provider preset is valid");
+                (adapter, token.to_owned())
+            }
+            (None, Some(id)) if body.get("api_token").is_none() => {
+                let config = self.config.lock().expect("config lockable");
+                let Some(profile) = config.provider(id).filter(|profile| profile.enabled) else {
+                    return json_response(
+                        404,
+                        &json::error_body("provider is unknown or disabled"),
+                    );
+                };
+                let Some(endpoint) = profile
+                    .endpoint
+                    .as_deref()
+                    .filter(|_| profile.adapter == AdapterKind::Direct)
+                else {
+                    return json_response(
+                        400,
+                        &json::error_body("this provider has no direct model directory"),
+                    );
+                };
+                let adapter = match nxa_openai::OpenAiProvider::new_for_protocol(
+                    endpoint,
+                    profile.credential.clone(),
+                    "catalog",
+                    profile.protocol,
+                ) {
+                    Ok(adapter) => adapter,
+                    Err(_) => {
+                        return json_response(
+                            400,
+                            &json::error_body("provider endpoint is invalid"),
+                        );
+                    }
+                };
+                let token = match self.resolve_provider_credential(&config, &profile.credential) {
+                    Ok(token) => token,
+                    Err(_) if adapter.is_ollama_endpoint() => String::new(),
+                    Err(_) => {
+                        return json_response(
+                            422,
+                            &json::error_body("provider credential is unavailable"),
+                        );
+                    }
+                };
+                (adapter, token)
+            }
+            _ => {
+                return json_response(
+                    400,
+                    &json::error_body("select a preset or a saved provider"),
+                );
+            }
+        };
+        match adapter.list_models(&token) {
+            Ok(models) => json_response(200, &body_json(serde_json::json!({ "models": models }))),
+            Err(error) => {
+                use nxa_core::ErrorCategory::*;
+                let status = match error.category() {
+                    Authentication => 422, // Only local server auth uses 401.
+                    UnsupportedCapability => 400,
+                    Timeout => 504,
+                    RateLimited => 429,
+                    _ => 502,
+                };
+                json_response(
+                    status,
+                    &body_json(serde_json::json!({ "error": error.message() })),
+                )
+            }
         }
     }
 
@@ -3552,12 +3739,30 @@ impl Server {
                 &json::error_body("server authentication is not configured"),
             );
         }
-        let id = match body_str(body, "id") {
-            Some(id) if !id.is_empty() => id.to_owned(),
-            _ => return json_response(400, &json::error_body("model id is invalid")),
-        };
+        let automatic = body.get("id").is_none() && original.is_none();
+        let requested = body_str(body, "id").filter(|id| !id.is_empty());
+        if !automatic && requested.is_none() {
+            return json_response(400, &json::error_body("model id is invalid"));
+        }
         let mut config = self.config.lock().expect("config lockable");
-        let result = self.apply_config_edit(&mut config, |fresh| -> Result<(), &'static str> {
+        let result = self.apply_config_edit(&mut config, |fresh| -> Result<String, &'static str> {
+            let id = match requested {
+                Some(id) => id.to_owned(),
+                None => {
+                    let name = body_str(body, "name")
+                        .filter(|name| !name.trim().is_empty())
+                        .ok_or("enter an API model ID")?;
+                    let provider = body_str(body, "provider").ok_or("model provider is unknown")?;
+                    if fresh
+                        .models()
+                        .iter()
+                        .any(|model| model.provider == provider && model.name == name)
+                    {
+                        return Err("this API model is already added for the provider");
+                    }
+                    available_id(name, |id| fresh.model(id).is_some())
+                }
+            };
             let existing = fresh.model(original.unwrap_or(&id)).cloned();
             if original.is_some() && existing.is_none() {
                 return Err("model is unknown");
@@ -3614,14 +3819,22 @@ impl Server {
             } else {
                 fresh.upsert_model(entry)
             }
-            .map_err(|error| error.message())
+            .map_err(|error| error.message())?;
+            Ok(id)
         });
         match result {
-            Ok(()) => json_response(200, &body_json(summary(&config))),
+            Ok(id) => {
+                let mut result = summary(&config);
+                if automatic {
+                    result["added_model"] = id.into();
+                }
+                json_response(200, &body_json(result))
+            }
             Err(UpdateError::Edit(message)) => {
                 let status = match message {
                     "model is unknown" => 404,
-                    "model id is already registered" => 409,
+                    "model id is already registered"
+                    | "this API model is already added for the provider" => 409,
                     _ => 400,
                 };
                 json_response(status, &json::error_body(message))
@@ -4276,7 +4489,9 @@ impl Server {
         // `last` snapshot, settle the previous run's usage association if it
         // has finalized. This is independent of whether the client consumed
         // that run's SSE terminal record.
-        if let Some(previous) = session.last_run.lock().expect("last run lockable").clone() {
+        // Release `last_run` before a busy submission registers its watcher.
+        let previous = session.last_run.lock().expect("last run lockable").clone();
+        if let Some(previous) = previous {
             let snapshot = self
                 .handle
                 .block_on(runtime.get_snapshot(GetSnapshotCommand {
@@ -4285,11 +4500,69 @@ impl Server {
                 }));
             if let (response, Some(snapshot)) = snapshot
                 && response.reply() == CommandReply::Accepted
-                && snapshot.lifecycle() != nxa_core::RunLifecycle::Active
             {
+                if snapshot.lifecycle() == nxa_core::RunLifecycle::Active {
+                    if queue_if_busy && let Some(id) = queue_id {
+                        let response = inbox.push(id, input);
+                        drop(runtime);
+                        if response.status == 202 {
+                            self.watch_inbox_run(session, inbox);
+                        }
+                        return response;
+                    }
+                    return json_response(
+                        409,
+                        &body_json(
+                            serde_json::json!({ "reply": "busy", "run": previous.as_str() }),
+                        ),
+                    );
+                }
                 self.record_model_use(previous.as_str());
             }
         }
+        // IDs remain bound to the session; resolve their current settings for
+        // this run without replacing the runtime or any of its session state.
+        let selection = match session.provider.as_deref() {
+            None => None,
+            Some(id) => match self.select_provider(id, session.model.as_deref()) {
+                Ok(selection) => Some(selection),
+                Err(error) => {
+                    if !queue_if_busy {
+                        inbox.paused = Some(error.message);
+                    }
+                    return json_response(error.status, &json::error_body(error.message));
+                }
+            },
+        };
+        #[cfg(unix)]
+        let parent = selection
+            .as_ref()
+            .map(|(adapter, binding)| (binding.clone(), adapter.supports_child_completion()));
+        let run_runtime = match selection {
+            Some((mut adapter, _)) => {
+                let mut cache = session
+                    .discovery_adapter
+                    .lock()
+                    .expect("discovery adapter lockable");
+                if let Some(previous) = cache.as_ref() {
+                    adapter.reuse_context_discovery(previous);
+                }
+                let adapter = Arc::new(adapter);
+                *cache = Some(adapter.clone());
+                match runtime.with_provider(adapter) {
+                    Ok(runtime) => runtime,
+                    Err(_) => {
+                        return json_response(
+                            400,
+                            &json::error_body(
+                                "provider capabilities do not satisfy runtime requirements",
+                            ),
+                        );
+                    }
+                }
+            }
+            None => runtime.clone(),
+        };
         let mut run_models = self.run_models.lock().expect("run model map lockable");
         if model.is_some() && run_models.len() >= MAX_USAGE_ASSOCIATIONS {
             return json_response(503, &json::error_body("usage association capacity is full"));
@@ -4319,12 +4592,20 @@ impl Server {
             }
             _ => None,
         };
+        // A Helper may be dispatched before submit returns. Keep it waiting
+        // for the matching run's binding instead of exposing a newer choice
+        // to an older worker (or adopting settings on a rejected submission).
+        #[cfg(unix)]
+        let mut parent_slot = session
+            .exploration
+            .as_ref()
+            .map(|controls| controls.parent.lock().expect("parent model lockable"));
         #[cfg(unix)]
         let reply = self.handle.block_on(async {
             match input {
                 InboxInput::User(command, skill, allow_helper_edits) => match (skill, skill_body) {
                     (Some(skill), Some(body)) => {
-                        runtime
+                        run_runtime
                             .submit_task(
                                 command,
                                 Some((&skill.to_string(), &body)),
@@ -4332,11 +4613,15 @@ impl Server {
                             )
                             .await
                     }
-                    (None, None) => runtime.submit_task(command, None, allow_helper_edits).await,
+                    (None, None) => {
+                        run_runtime
+                            .submit_task(command, None, allow_helper_edits)
+                            .await
+                    }
                     _ => unreachable!("skill body is resolved before admission"),
                 },
                 InboxInput::Child(child) => {
-                    runtime
+                    run_runtime
                         .submit_child_completion(
                             session.request_id(),
                             session.session.clone(),
@@ -4350,8 +4635,24 @@ impl Server {
         let reply = match input {
             InboxInput::User(command, _, allow_helper_edits) => self
                 .handle
-                .block_on(runtime.submit_task(command, None, allow_helper_edits)),
+                .block_on(run_runtime.submit_task(command, None, allow_helper_edits)),
         };
+        #[cfg(unix)]
+        if let (Some(slot), Some((binding, supports_child_completion)), Some(run)) = (
+            parent_slot.as_mut(),
+            parent,
+            reply
+                .run()
+                .filter(|_| reply.reply() == CommandReply::Accepted),
+        ) {
+            **slot = Some(exploration::ParentModel {
+                run: run.clone(),
+                binding,
+                supports_child_completion,
+            });
+        }
+        #[cfg(unix)]
+        drop(parent_slot);
         if queue_if_busy
             && reply.reply() == CommandReply::Busy
             && let (Some(id), Some(input @ InboxInput::User(..))) = (&queue_id, &original)
@@ -4974,6 +5275,7 @@ enum Route<'a> {
     },
     /// `POST /config/providers`: add or replace one provider.
     UpsertProvider,
+    ModelCatalog,
     /// `DELETE /config/providers/{provider}`.
     RemoveProvider {
         provider: &'a str,
@@ -5085,6 +5387,7 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
             Route::RemoveFavourite { model }
         }
         ("POST", ["", "config", "providers"]) => Route::UpsertProvider,
+        ("POST", ["", "config", "model-catalog"]) => Route::ModelCatalog,
         ("DELETE", ["", "config", "providers", provider]) if !provider.is_empty() => {
             Route::RemoveProvider { provider }
         }
@@ -5119,6 +5422,99 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
 }
 
 /// Extracts one string field from a JSON object body.
+struct ProviderPreset {
+    id: &'static str,
+    name: &'static str,
+    endpoint: &'static str,
+    protocol: ProtocolKind,
+}
+
+fn provider_preset(id: &str) -> Option<ProviderPreset> {
+    let (id, name, endpoint, protocol) = match id {
+        "opencode-go" => (
+            "opencode-go",
+            "OpenCode Go",
+            "https://opencode.ai/inference/go/openai/v1",
+            ProtocolKind::ChatCompletions,
+        ),
+        "deepseek" => (
+            "deepseek",
+            "DeepSeek",
+            "https://api.deepseek.com",
+            ProtocolKind::ChatCompletions,
+        ),
+        "openai" => (
+            "openai",
+            "OpenAI",
+            "https://api.openai.com/v1",
+            ProtocolKind::ChatCompletions,
+        ),
+        "ollama" => (
+            "ollama",
+            "Ollama",
+            "http://127.0.0.1:11434/v1",
+            ProtocolKind::ChatCompletions,
+        ),
+        "anthropic" => (
+            "anthropic",
+            "Anthropic",
+            "https://api.anthropic.com",
+            ProtocolKind::AnthropicMessages,
+        ),
+        "openrouter" => (
+            "openrouter",
+            "OpenRouter",
+            "https://openrouter.ai/api/v1",
+            ProtocolKind::ChatCompletions,
+        ),
+        _ => return None,
+    };
+    Some(ProviderPreset {
+        id,
+        name,
+        endpoint,
+        protocol,
+    })
+}
+
+fn preset_token<'a>(body: &'a Value, preset: &ProviderPreset) -> Result<&'a str, &'static str> {
+    match body_str(body, "api_token") {
+        Some(token)
+            if !token.is_empty()
+                && token.len() <= nxa_config::MAX_CREDENTIAL_BYTES
+                && !token.bytes().any(|byte| byte.is_ascii_control()) =>
+        {
+            Ok(token)
+        }
+        None | Some("") if preset.id == "ollama" => Ok("ollama"),
+        _ => Err("enter a valid API key"),
+    }
+}
+
+fn available_id(name: &str, occupied: impl Fn(&str) -> bool) -> String {
+    // Keep room for a numeric suffix and preserve the exact ID separately.
+    let base: String = name
+        .chars()
+        .take(56)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let base = base.trim_matches('-');
+    let base = if base.is_empty() { "model" } else { base };
+    if !occupied(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|suffix| format!("{base}-{suffix}"))
+        .find(|id| !occupied(id))
+        .expect("configuration capacity bounds the occupied IDs")
+}
+
 fn body_str<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
     body.get(key)?.as_str()
 }

@@ -58,11 +58,20 @@ pub fn reply_name(reply: CommandReply) -> &'static str {
 /// else), so it is safe to carry.
 #[must_use]
 pub fn error_json(error: &AgentError) -> Value {
-    json!({
+    let mut result = json!({
         "category": format!("{:?}", error.category()),
         "retry": format!("{:?}", error.retry()),
         "message": error.message(),
-    })
+    });
+    if let Some(status) = error.correlation().iter().find_map(|(key, value)| {
+        (key == "http_status")
+            .then(|| value.parse::<u16>().ok())
+            .flatten()
+            .filter(|status| (100..=599).contains(status))
+    }) {
+        result["http_status"] = status.into();
+    }
+    result
 }
 
 /// Encodes usage counters; unknown stays `null`, never zero.

@@ -14,9 +14,10 @@ The client supports:
   provider is configured;
 - selecting an admitted local project root when real local tools are enabled;
 - adding and removing project roots through the authenticated API;
-- adding, updating, or deleting provider entries; updating a stored provider
-  token through the local credentials file; and adding or updating model
-  entries using credential references only;
+- adding a provider from a service preset or a custom connection; discovering its
+  model directory and adding selected models without running inference;
+- editing or deleting provider and model entries, with API keys kept in the
+  existing credential store;
 - creating one runtime session on the first accepted message;
 - submitting runs, streaming events with SSE, and rendering assistant text,
   context notices, tool activity, usage, approvals, cancellation, and terminal
@@ -150,8 +151,12 @@ system random source is unavailable. IDs remain opaque and are not credentials;
 legacy counter-based IDs remain valid inputs.
 
 `POST /sessions` is called lazily on the first send. The provider/model choice
-is bound to the runtime. The page remembers the current session id in browser
-storage and reopens saved history after a reload. Server idle cleanup can later
+is bound to the runtime by ID. Each new run, including a queued prompt when it
+starts, resolves the current settings and credentials for those same IDs.
+Saving a provider or model edit does not change an accepted run or its steering
+inputs, and does not require reopening the conversation. The page remembers the
+current session id in browser storage and reopens saved history after a reload.
+Server idle cleanup can later
 remove the ephemeral runtime. If an idle conversation's next prompt is
 explicitly rejected because the runtime no longer exists, Web restores the same
 saved session and retries the prompt once with the same submission ID. If it cannot restore the session,
@@ -361,11 +366,31 @@ demo server refuses them. Provider credentials are references: an
 environment-variable name or a stored-entry name. The configuration document
 itself has no field for a secret value.
 
+For a preset, the normal flow is choose the service, enter an API key (not needed
+for local Ollama), load models, and choose a default. An authenticated
+`POST /config/model-catalog` takes a preset and draft key or one saved provider
+ID. It makes bounded read-only requests to the preset or saved direct endpoint,
+returns only candidate API model IDs, and does not save credentials or start a
+run. OpenCode Go's public list does not indicate account access; nxa checks its
+usage endpoint with the key, but individual models can still be restricted by
+workspace settings. For unsupported, empty, or unreachable directories, the
+user can enter the exact API model ID manually. Custom provider creation still
+allows an explicit endpoint, protocol, and credential reference.
+
+The preset form saves a provider and its chosen model in one configuration
+edit. The Models form defaults to **From provider** and reloads the directory
+for the selected provider. **Custom** is a separate, explicit option for
+entering an API model ID; a failed lookup does not switch modes. nxa generates
+a local ID and keeps the vendor ID unchanged
+on the wire. Web edits preserve existing local IDs, favourites and history.
+
 For a stored reference, the optional `api_token` field on
 `POST /config/providers` writes the value to `credentials.json` beside the
-server's configured document. The file is parsed strictly before replacement,
-written atomically with owner-only permissions on Unix, and never returned by
-the API. An empty or control-character value is refused. Tokens require a stored
+server's configured document. The configuration edit is validated and saved
+under the same directory lock as the key write; each file is replaced
+atomically, though the two files are not one transaction. The file is parsed
+strictly before replacement, written atomically with owner-only permissions on
+Unix, and never returned by the API. An empty or control-character value is refused. Tokens require a stored
 reference matching the provider id. The browser uses a password field that is
 cleared after a successful save and never populated from server state.
 
@@ -381,7 +406,8 @@ uses its ID; `null` or a blank string also resets the name to the ID on edit.
 The provider form also exposes an Enabled/Disabled status. Disabled providers
 remain listed and configured, but their models are omitted from new-session
 choices and the server refuses a direct selection with a static error. The
-summary reports the effective flag. Existing sessions keep their bound adapter.
+summary reports the effective flag. A disabled or deleted provider cannot
+start another run in a bound session; an accepted run is not interrupted.
 
 Updates retain optional context limits when the form leaves them untouched.
 Model defaults and provider ownership are validated by `nxa-config`; an
@@ -396,13 +422,15 @@ forms. Choices are Default (inherit), On (low effort), and Off. Precedence is
 model, provider, then global; all inherited defaults preserve existing behavior.
 Only detected Ollama Direct / Chat Completions adapters currently support an
 effective explicit override. Other adapters reject it instead of silently
-ignoring it. Low effort may merely enable thinking on boolean-only models.
+ignoring it. Web disables unsupported overrides on model/provider editors and
+explains the effective setting rather than silently changing existing values.
+Low effort may merely enable thinking on boolean-only models.
 This control does not show/hide reasoning, remove historical traces, or change
 summary thinking. See the [configuration contract](../contracts/05-configuration.md#provider-task-reasoning-effort).
 
-Changes apply to new sessions. A live session keeps the provider adapter and tool
-registrations created for it. Provider deletion does not affect sessions that
-are already bound.
+Changes apply to the next run in an existing session. An accepted run retains
+the provider adapter with which it started; editing a model does not rebuild
+the session's tools or reload its history.
 
 ## Event handling
 
