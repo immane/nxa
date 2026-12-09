@@ -396,6 +396,16 @@ where
         }
     };
     let context_management = resolve_context_management(config, id, model)?;
+    let thinking_scope = if entry
+        .as_ref()
+        .is_some_and(|entry| entry.task_reasoning_effort.is_some())
+    {
+        "model thinking override requires an Ollama Direct / Chat Completions endpoint; change model thinking to Default"
+    } else if profile.task_reasoning_effort.is_some() {
+        "provider thinking override requires an Ollama Direct / Chat Completions endpoint; change provider thinking to Default"
+    } else {
+        "global thinking override requires an Ollama Direct / Chat Completions endpoint; change global thinking to Default"
+    };
     let mut profile = profile;
     profile.task_reasoning_effort = resolve_task_reasoning_effort(config, id, model)?;
     if !profile.enabled {
@@ -407,7 +417,16 @@ where
     let credential_value = resolve_credential(config, &profile.credential)
         .map_err(|_| credential_unavailable("provider credential is unavailable"))?;
     let adapter = OpenAiProvider::from_profile(&profile, vendor)
-        .and_then(|adapter| adapter.with_operational_settings(provider_settings))
+        .map_err(|error| {
+            if profile.task_reasoning_effort.is_some()
+                && error.category() == nxa_core::ErrorCategory::UnsupportedCapability
+            {
+                invalid(thinking_scope)
+            } else {
+                invalid("selected provider endpoint or model configuration is invalid")
+            }
+        })?
+        .with_operational_settings(provider_settings)
         .map_err(|_| invalid("selected provider is invalid"))?;
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     if matches!(&profile.credential, CredentialRef::Stored { .. }) && !adapter.allows_saved_key() {

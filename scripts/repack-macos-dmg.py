@@ -111,7 +111,10 @@ def repack(source):
 
             def emit(group):
                 raw = b"".join(decode(run, fork) for run in group)
-                packed = xz(raw, "--threads=1", "--check=none", "--arm64", "--lzma2=preset=9e,dict=8MiB")
+                # Code dominates the app bundle; retain the four-byte
+                # instruction alignment in the literal contexts after BCJ.
+                packed = xz(raw, "--threads=1", "--check=none", "--arm64",
+                            "--lzma2=preset=9e,dict=8MiB,lc=2,lp=2")
                 require(xz(packed, "--decompress", "--memlimit-decompress=16MiB") == raw,
                         "recompressed ULMO run differs from the source")
                 length = len(raw) // SECTOR

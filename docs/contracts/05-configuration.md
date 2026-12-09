@@ -193,7 +193,8 @@ Authenticated Web Settings exposes the global choice and provider/model
 overrides. Configuration writes retain the existing save-failure behavior:
 an error reports failed durability even if the in-memory update is already live.
 
-Changes apply to new Web sessions; existing adapter bindings are unchanged.
+Web resolves changes at the next run for the same bound provider/model IDs.
+An accepted run retains its adapter and thinking settings.
 The TUI resolves the same precedence from its per-run selection snapshot;
 restart it to load external configuration-file edits. Historical accepted
 reasoning remains archived and encoded by the existing adapter behavior.

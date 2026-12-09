@@ -123,6 +123,7 @@ pub struct RuntimeConfig {
 #[derive(Clone)]
 pub struct Runtime {
     shared: Arc<Shared>,
+    provider_override: Option<Arc<dyn ProviderPort + Send + Sync>>,
 }
 
 /// Non-owning reference for host tools registered inside the same runtime.
@@ -131,7 +132,10 @@ pub struct WeakRuntime(std::sync::Weak<Shared>);
 impl WeakRuntime {
     /// Returns the owning runtime if it is still live.
     pub fn upgrade(&self) -> Option<Runtime> {
-        self.0.upgrade().map(|shared| Runtime { shared })
+        self.0.upgrade().map(|shared| Runtime {
+            shared,
+            provider_override: None,
+        })
     }
 }
 
@@ -884,7 +888,10 @@ impl Runtime {
             exploration_workers: Default::default(),
         });
         Ok((
-            Self { shared },
+            Self {
+                shared,
+                provider_override: None,
+            },
             EventStreams {
                 data: data_rx,
                 control: control_rx,
@@ -1253,7 +1260,7 @@ impl Runtime {
             .rev()
             .filter(|exchange| exchange.session == session)
             .find_map(|exchange| exchange.derived_memory.clone());
-        let (context_management, discovery) = self.shared.provider.context_management_for_run();
+        let (context_management, discovery) = self.provider().context_management_for_run();
         state.active = Some(ActiveRun {
             run_instructions,
             context_management,
@@ -1686,6 +1693,32 @@ impl Runtime {
     /// Creates a non-owning reference without forming a runtime/tool cycle.
     pub fn downgrade(&self) -> WeakRuntime {
         WeakRuntime(Arc::downgrade(&self.shared))
+    }
+
+    /// Uses a host-resolved adapter for submissions on this handle only. The
+    /// accepted run's driver owns a clone of the handle, so updating the host's
+    /// selection leaves already accepted work, history, and tools untouched.
+    pub fn with_provider(
+        &self,
+        provider: Arc<dyn ProviderPort + Send + Sync>,
+    ) -> Result<Self, AgentError> {
+        let capabilities = provider.capabilities();
+        if !capabilities.text || (!self.shared.tools.is_empty() && !capabilities.tool_calls) {
+            return Err(runtime_error(
+                ErrorCategory::UnsupportedCapability,
+                "provider cannot satisfy the runtime tool and text capabilities",
+            ));
+        }
+        Ok(Self {
+            shared: self.shared.clone(),
+            provider_override: Some(provider),
+        })
+    }
+
+    fn provider(&self) -> &Arc<dyn ProviderPort + Send + Sync> {
+        self.provider_override
+            .as_ref()
+            .unwrap_or(&self.shared.provider)
     }
 
     /// Install the opted-in variant of an existing delegate_start schema.
@@ -2204,7 +2237,7 @@ impl Runtime {
         let token = CancellationToken::new();
         let provider_context = ProviderContext::new(timeout, false, None)
             .with_control(token.clone(), StdInstant::now() + timeout);
-        let provider = Arc::clone(&self.shared.provider);
+        let provider = Arc::clone(self.provider());
         let mut limits = self.shared.limits;
         limits.max_tool_output_bytes = limits.max_tool_output_bytes.min(OUTPUT_BYTES);
         let worker = tokio::task::spawn_blocking(move || {
@@ -2580,7 +2613,7 @@ impl Runtime {
                     "run duration exhausted while awaiting provider",
                 ));
             }
-            let provider = self.shared.provider.clone();
+            let provider = self.provider().clone();
             let incremental = provider.supports_incremental_streaming();
             let (stream_tx, mut stream_rx) =
                 mpsc::channel::<(ProviderEvent, OwnedSemaphorePermit)>(PROVISIONAL_STREAM_CAPACITY);
@@ -3598,8 +3631,8 @@ impl Runtime {
             Ok(finished) => {
                 active.turns_used += 1;
                 let continuation_compatible = finished.continuation().is_none_or(|continuation| {
-                    let adapter = self.shared.provider.adapter_identity();
-                    let scope = self.shared.provider.continuation_scope(&active.profile);
+                    let adapter = self.provider().adapter_identity();
+                    let scope = self.provider().continuation_scope(&active.profile);
                     continuation.is_compatible_with(adapter, &scope)
                 });
                 if finished.reason() == FinishReason::OutputLimit {

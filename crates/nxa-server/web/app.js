@@ -53,6 +53,16 @@ const dom = {
   providerFields: document.querySelector('#provider-fields'),
   providerPresets: document.querySelector('#provider-presets'),
   providerPresetHint: document.querySelector('#provider-preset-hint'),
+  providerCustomFields: document.querySelector('#provider-custom-fields'),
+  providerModelFields: document.querySelector('#provider-model-fields'),
+  providerCatalog: document.querySelector('#provider-catalog'),
+  providerCatalogStatus: document.querySelector('#provider-catalog-status'),
+  providerCatalogPicker: document.querySelector('#provider-catalog-picker'),
+  providerModelOptions: document.querySelector('#provider-model-options'),
+  providerModelSearch: document.querySelector('#provider-model-search'),
+  providerLoadModels: document.querySelector('#provider-load-models'),
+  providerManualModel: document.querySelector('#provider-manual-model'),
+  providerManualField: document.querySelector('#provider-manual-field'),
   providerAddModel: document.querySelector('#provider-add-model'),
   providerEditorTitle: document.querySelector('#provider-editor-title'),
   providerEditorMode: document.querySelector('#provider-editor-mode'),
@@ -73,6 +83,7 @@ const dom = {
   providerDefaultModel: document.querySelector('#provider-default-model'),
   providerContextWindow: document.querySelector('#provider-context-window'),
   providerTaskThinking: document.querySelector('#provider-task-thinking'),
+  providerThinkingHint: document.querySelector('#provider-thinking-hint'),
   saveProvider: document.querySelector('#save-provider'),
   newProvider: document.querySelector('#new-provider'),
   deleteProvider: document.querySelector('#delete-provider'),
@@ -89,11 +100,23 @@ const dom = {
   modelProviderGuide: document.querySelector('#model-provider-guide'),
   modelAddProvider: document.querySelector('#model-add-provider'),
   modelId: document.querySelector('#model-id'),
+  modelLocalId: document.querySelector('#model-local-id'),
   modelProvider: document.querySelector('#model-provider'),
+  modelSource: document.querySelector('#model-source'),
+  modelSourceCatalog: document.querySelector('#model-source-catalog'),
+  modelSourceCustom: document.querySelector('#model-source-custom'),
+  modelCatalog: document.querySelector('#model-catalog'),
+  modelCatalogStatus: document.querySelector('#model-catalog-status'),
+  modelCatalogPicker: document.querySelector('#model-catalog-picker'),
+  modelModelOptions: document.querySelector('#model-model-options'),
+  modelModelSearch: document.querySelector('#model-model-search'),
+  modelLoadModels: document.querySelector('#model-load-models'),
+  modelManualField: document.querySelector('#model-manual-field'),
   modelName: document.querySelector('#model-name'),
   modelContextWindow: document.querySelector('#model-context-window'),
   modelMaxOutput: document.querySelector('#model-max-output'),
   modelTaskThinking: document.querySelector('#model-task-thinking'),
+  modelThinkingHint: document.querySelector('#model-thinking-hint'),
   saveModel: document.querySelector('#save-model'),
   newModel: document.querySelector('#new-model'),
   modelStatus: document.querySelector('#model-status'),
@@ -1630,10 +1653,8 @@ function renderProviderList() {
     addModel.type = 'button';
     addModel.setAttribute('aria-label', `Add model for ${provider.display_name || provider.id}`);
     addModel.addEventListener('click', () => {
-      if (!resetModelForm({ open: true })) return;
-      dom.modelProvider.value = provider.id;
+      if (!openModelCatalog(provider.id)) return;
       selectSettingsSection('models-block');
-      dom.modelName.focus();
     });
     edit.disabled = addModel.disabled = Boolean(state.configSaving || state.thinkingSaving || !state.connected);
     actions.append(edit, addModel);
@@ -1685,56 +1706,162 @@ function renderModelList() {
   dom.newModel.disabled = !providers.length || !state.connected || Boolean(state.configSaving || state.thinkingSaving);
 }
 
-const PROVIDER_PRESETS = new Map([
-  ['opencode-go', { name: 'OpenCode Go', endpoint: 'https://opencode.ai/inference/go/openai/v1', env: 'OPENCODE_API_KEY', hint: 'Use a key from your OpenCode Go subscription and an OpenAI-compatible model ID from its catalog.' }],
-  ['deepseek', { name: 'DeepSeek', endpoint: 'https://api.deepseek.com', env: 'DEEPSEEK_API_KEY', hint: 'Use a DeepSeek API key and a model ID available to your account.' }],
-  ['openai', { name: 'OpenAI', endpoint: 'https://api.openai.com/v1', env: 'OPENAI_API_KEY', hint: 'Use an OpenAI API key. A ChatGPT subscription does not include API access.' }],
-  ['ollama', { name: 'Ollama', endpoint: 'http://127.0.0.1:11434/v1', env: 'OLLAMA_API_KEY', hint: 'Start Ollama on the nxa server host. Use an installed model name from ollama list. For the preset endpoint, leave the API key blank to use a local placeholder.' }],
-  ['anthropic', { name: 'Anthropic', endpoint: 'https://api.anthropic.com', protocol: 'anthropic_messages', env: 'ANTHROPIC_API_KEY', hint: 'Use an Anthropic API key and the exact Claude API model ID.' }],
-  ['openrouter', { name: 'OpenRouter', endpoint: 'https://openrouter.ai/api/v1', env: 'OPENROUTER_API_KEY', hint: 'Use an OpenRouter API key and the full model ID, including its provider prefix.' }],
-]);
+function catalogPicker(scope, input) {
+  return {
+    scope, input, generation: 0, models: [],
+    list: dom[`${scope}CatalogPicker`], options: dom[`${scope}ModelOptions`],
+    search: dom[`${scope}ModelSearch`], status: dom[`${scope}CatalogStatus`],
+  };
+}
+const providerCatalog = catalogPicker('provider', dom.providerDefaultModel);
+const modelCatalog = catalogPicker('model', dom.modelModelOptions);
 
-function applyProviderPreset(key) {
-  const preset = PROVIDER_PRESETS.get(key);
-  if ((!preset && key !== 'custom') || dom.providerForm.dataset.original
-    || !resetProviderForm({ open: true })) return;
-  if (!preset) return;
-  const providers = state.config?.providers || [];
-  const used = new Set(providers.flatMap(({ id, credential }) => [id, credential?.stored]));
-  let id = key;
-  for (let suffix = 2; used.has(id); suffix += 1) id = `${key}-${suffix}`;
+function resetCatalog(picker) {
+  picker.generation += 1;
+  if (picker.timer) clearTimeout(picker.timer);
+  picker.timer = null;
+  picker.models = [];
+  picker.list.hidden = true;
+  picker.search.value = '';
+  picker.options.value = '';
+  setFormStatus(picker.status, '');
+}
+
+function renderCatalog(picker) {
+  const selected = picker.input.value;
+  const query = picker.search.value.trim().toLowerCase();
+  const added = new Set(picker.scope === 'model'
+    ? (state.config?.models || []).filter(model => model.provider === dom.modelProvider.value).map(model => model.name) : []);
+  picker.options.replaceChildren();
+  const placeholder = node('option', '', 'Choose a model');
+  placeholder.value = '';
+  picker.options.append(placeholder);
+  for (const id of picker.models) {
+    if (id !== selected && !id.toLowerCase().includes(query)) continue;
+    const option = node('option', '', added.has(id) ? `${id} (added)` : id);
+    option.value = id;
+    option.disabled = added.has(id);
+    picker.options.append(option);
+  }
+  picker.options.value = picker.models.includes(selected) ? selected : '';
+}
+
+async function loadModelCatalog(picker, body) {
+  resetCatalog(picker);
+  if (!state.connected || !body) return;
+  const generation = picker.generation;
+  const connection = state.connectGeneration;
+  const current = () => generation === picker.generation && connection === state.connectGeneration && state.connected;
+  setFormStatus(picker.status, 'Loading models…', 'busy');
+  try {
+    const result = await api('/config/model-catalog', { method: 'POST', body });
+    if (!current()) return;
+    picker.models = Array.isArray(result.models) ? result.models : [];
+    picker.list.hidden = !picker.models.length;
+    renderCatalog(picker);
+    setFormStatus(picker.status, picker.models.length
+      ? (body.preset === 'opencode-go' ? 'Go key accepted. Workspace settings may restrict individual models.' : '')
+      : picker === modelCatalog
+        ? 'No models returned. Choose Custom to enter an API model ID.'
+        : 'No models returned. Enter an API model ID manually if you know it.');
+  } catch (error) {
+    if (!current()) return;
+    setFormStatus(picker.status, error.message, 'error');
+    if (error instanceof ApiError && error.status === 401) markUnauthorized();
+  }
+}
+
+function setModelSource(fromCatalog) {
+  dom.modelSourceCatalog.checked = fromCatalog;
+  dom.modelSourceCustom.checked = !fromCatalog;
+  dom.modelCatalog.hidden = !fromCatalog;
+  dom.modelManualField.hidden = fromCatalog;
+  resetCatalog(modelCatalog);
+}
+
+function loadSelectedModelCatalog() {
+  const id = dom.modelProvider.value;
+  if (!dom.modelSourceCatalog.checked) return;
+  const provider = state.config?.providers?.find(entry => entry.id === id);
+  if (!provider || provider.enabled === false) {
+    resetCatalog(modelCatalog);
+    setFormStatus(modelCatalog.status, 'Choose an enabled provider to load its models.');
+    return;
+  }
+  return loadModelCatalog(modelCatalog, { provider: id });
+}
+
+function providerCatalogRequest() {
+  const preset = dom.providerForm.dataset.preset;
+  return preset && preset !== 'custom' ? { preset, api_token: dom.providerApiToken.value.trim() }
+    : dom.providerForm.dataset.original ? { provider: dom.providerForm.dataset.original } : null;
+}
+
+function applyProviderPreset(key, label = key) {
+  if (dom.providerForm.dataset.original || !resetProviderForm({ open: true })) return;
   dom.providerForm.dataset.preset = key;
-  dom.providerForm.dataset.dirty = 'true';
-  dom.providerId.value = id;
-  dom.providerDisplay.value = preset.name;
-  dom.providerEndpoint.value = preset.endpoint;
-  dom.providerProtocol.value = preset.protocol || 'chat_completions';
-  dom.providerCredentialKind.value = 'stored';
-  updateProviderCredentialFields();
-  dom.providerPresetHint.textContent = preset.hint;
-  setFormStatus(dom.providerStatus, 'Preset applied. Review the settings before saving.', 'busy');
-  (key === 'ollama' ? dom.providerDefaultModel : dom.providerApiToken).focus();
+  for (const button of dom.providerPresets.querySelectorAll('[data-provider-preset]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.providerPreset === key));
+  }
+  const custom = key === 'custom';
+  dom.providerEditorTitle.textContent = label;
+  dom.providerCustomFields.hidden = dom.providerAdvanced.hidden = !custom;
+  dom.providerModelFields.hidden = false;
+  dom.providerManualField.hidden = !custom;
+  dom.providerCatalog.hidden = custom;
+  dom.providerTokenField.hidden = custom || key === 'ollama';
+  dom.providerId.required = dom.providerDisplay.required = dom.providerCredentialName.required = custom;
+  dom.providerPresetHint.textContent = custom ? 'Enter your connection settings.'
+    : key === 'ollama' ? 'Choose an installed model on the nxa server host.'
+    : 'Paste an API key to load models and choose a default.';
+  updateConfigBusy();
+  if (key === 'ollama') loadModelCatalog(providerCatalog, providerCatalogRequest());
+  (custom ? dom.providerId : key === 'ollama' ? dom.providerLoadModels : dom.providerApiToken).focus();
 }
 
 function updateProviderCredentialFields() {
   const stored = dom.providerCredentialKind.value === 'stored';
-  const preset = PROVIDER_PRESETS.get(dom.providerForm.dataset.preset);
-  dom.providerCredentialName.readOnly = Boolean(stored && preset);
   dom.providerTokenField.hidden = !stored;
   dom.providerCredentialName.placeholder = stored ? 'stored-name' : 'OPENAI_API_KEY';
   dom.providerCredentialLabel.textContent = stored ? 'Local key reference' : 'Environment variable name';
   dom.providerCredentialHint.textContent = stored
     ? 'The API key is saved privately on this server, never returned to the browser. The reference is a local name, not the key itself.'
     : "Set this variable in the server's environment, not in your browser.";
-  if (stored && (preset || !dom.providerCredentialName.value)) {
+  if (stored && !dom.providerCredentialName.value) {
     dom.providerCredentialName.value = dom.providerId.value.trim();
-  } else if (!stored && preset && (!dom.providerCredentialName.value
-    || dom.providerCredentialName.value === dom.providerId.value.trim())) {
-    dom.providerCredentialName.value = preset.env;
   }
   if (!stored) dom.providerApiToken.value = '';
 }
 
+function supportsThinkingOverride(adapter, protocol, endpoint) {
+  if (adapter !== 'direct' || protocol !== 'chat_completions') return false;
+  try {
+    const url = new URL(endpoint);
+    return ['http:', 'https:'].includes(url.protocol) && (url.port === '11434' || url.hostname.toLowerCase().includes('ollama'));
+  } catch (_) { return false; }
+}
+
+function updateThinkingChoices(scope, adapter, protocol, endpoint, inherited) {
+  const supported = supportsThinkingOverride(adapter, protocol, endpoint);
+  const select = dom[`${scope}TaskThinking`];
+  for (const option of select.options) option.disabled = option.value !== 'inherit' && !supported;
+  const effective = select.value === 'inherit' ? inherited : select.value;
+  dom[`${scope}ThinkingHint`].textContent = supported
+    ? 'Default inherits higher-level settings. Low may only turn thinking on.'
+    : 'Low and Off require a detected Ollama Direct / Chat Completions endpoint.'
+      + (effective && effective !== 'inherit' ? ' Clear the current model, provider or global override before running.' : '');
+}
+
+function updateProviderThinkingChoices() {
+  updateThinkingChoices('provider', dom.providerAdapter.value, dom.providerProtocol.value,
+    dom.providerEndpoint.value, state.config?.task_reasoning_effort);
+}
+
+function updateModelThinkingChoices() {
+  const provider = state.config?.providers?.find(({ id }) => id === dom.modelProvider.value);
+  updateThinkingChoices('model', provider?.adapter, provider?.protocol, provider?.endpoint,
+    provider?.task_reasoning_effort ?? state.config?.task_reasoning_effort);
+}
 function canLeaveEditor(form) {
   if (state.configSaving || state.thinkingSaving) return false;
   return form.dataset.dirty !== 'true' || globalThis.confirm('Discard unsaved changes in this editor?');
@@ -1752,6 +1879,7 @@ function updateConfigBusy() {
   dom.modelForm.setAttribute('aria-busy', String(state.configSaving === 'model'));
   dom.saveProvider.textContent = state.configSaving === 'provider' ? 'Saving…'
     : dom.providerForm.dataset.original ? 'Save changes' : 'Create provider';
+  dom.saveProvider.disabled = busy || !(dom.providerForm.dataset.original || dom.providerForm.dataset.preset);
   dom.saveModel.textContent = state.configSaving === 'model' ? 'Saving…'
     : dom.modelForm.dataset.original ? 'Save changes' : 'Create model';
 }
@@ -1768,7 +1896,15 @@ function resetProviderForm({ open = false, force = false } = {}) {
   dom.providerForm.dataset.original = '';
   dom.providerForm.dataset.preset = '';
   dom.providerPresets.hidden = false;
-  dom.providerPresetHint.textContent = 'Choose a preset to fill in connection settings, or enter them yourself.';
+  dom.providerPresetHint.textContent = 'Choose a service to get started.';
+  for (const button of dom.providerPresets.querySelectorAll('[data-provider-preset]')) {
+    button.setAttribute('aria-pressed', 'false');
+  }
+  dom.providerModelFields.hidden = dom.providerCustomFields.hidden = dom.providerAdvanced.hidden = true;
+  dom.providerCatalog.hidden = dom.providerManualModel.hidden = false;
+  dom.providerManualField.hidden = true;
+  dom.providerId.required = dom.providerDisplay.required = dom.providerCredentialName.required = false;
+  resetCatalog(providerCatalog);
   dom.providerAddModel.hidden = true;
   dom.providerId.readOnly = false;
   dom.providerId.value = '';
@@ -1788,7 +1924,8 @@ function resetProviderForm({ open = false, force = false } = {}) {
   dom.providerTaskThinking.value = 'inherit';
   setFormStatus(dom.providerStatus, '');
   renderProviderList();
-  if (open) dom.providerId.focus();
+  updateConfigBusy();
+  if (open) dom.providerPresets.querySelector('button')?.focus();
   return true;
 }
 
@@ -1806,6 +1943,12 @@ function editProvider(id, { force = false } = {}) {
   dom.providerForm.dataset.original = id;
   dom.providerForm.dataset.preset = '';
   dom.providerPresets.hidden = true;
+  dom.providerCustomFields.hidden = dom.providerAdvanced.hidden = dom.providerModelFields.hidden = false;
+  dom.providerCatalog.hidden = provider.enabled === false;
+  dom.providerManualField.hidden = false;
+  dom.providerManualModel.hidden = true;
+  dom.providerId.required = dom.providerDisplay.required = dom.providerCredentialName.required = true;
+  resetCatalog(providerCatalog);
   dom.providerAddModel.hidden = provider.enabled === false;
   dom.providerId.readOnly = true;
   dom.providerId.value = provider.id;
@@ -1831,6 +1974,7 @@ function editProvider(id, { force = false } = {}) {
   dom.providerDefaultModel.value = provider.default_model || '';
   dom.providerContextWindow.value = provider.context_window_tokens ?? '';
   dom.providerTaskThinking.value = provider.task_reasoning_effort ?? 'inherit';
+  updateProviderThinkingChoices();
   setFormStatus(dom.providerStatus, `Editing ${provider.display_name || provider.id}.`);
   renderProviderList();
   dom.providerDisplay.focus();
@@ -1878,6 +2022,9 @@ function resetModelForm({ open = false, force = false } = {}) {
   dom.modelAdvanced.open = false;
   dom.modelForm.dataset.original = '';
   dom.deleteModel.hidden = true;
+  dom.modelLocalId.hidden = true;
+  dom.modelSource.hidden = false;
+  setModelSource(true);
   dom.modelId.value = '';
   dom.modelName.value = '';
   dom.modelContextWindow.value = '';
@@ -1886,7 +2033,19 @@ function resetModelForm({ open = false, force = false } = {}) {
   if (dom.modelProvider.options.length) dom.modelProvider.selectedIndex = 0;
   setFormStatus(dom.modelStatus, '');
   renderModelList();
-  if (open) dom.modelId.focus();
+  updateModelThinkingChoices();
+  if (open) dom.modelProvider.focus();
+  return true;
+}
+
+function openModelCatalog(provider) {
+  if (!resetModelForm({ open: true })) return false;
+  const providers = state.config?.providers || [];
+  const enabled = providers.filter(entry => entry.enabled !== false);
+  dom.modelProvider.value = provider || enabled.find(entry => entry.id === state.selection?.provider)?.id
+    || enabled[0]?.id || providers[0]?.id || '';
+  updateModelThinkingChoices();
+  loadSelectedModelCatalog();
   return true;
 }
 
@@ -1903,14 +2062,18 @@ function editModel(id, { force = false } = {}) {
   dom.modelAdvanced.open = model.context_window_tokens != null || model.max_output_tokens != null || model.task_reasoning_effort != null;
   dom.modelForm.dataset.original = id;
   dom.deleteModel.hidden = false;
+  dom.modelLocalId.hidden = false;
+  dom.modelSource.hidden = true;
+  setModelSource(false);
   dom.modelId.value = model.id;
   if (state.config?.providers?.some((provider) => provider.id === model.provider)) {
     dom.modelProvider.value = model.provider;
   }
-  dom.modelName.value = model.name === id ? '' : model.name || '';
+  dom.modelName.value = model.name || model.id;
   dom.modelContextWindow.value = model.context_window_tokens ?? '';
   dom.modelMaxOutput.value = model.max_output_tokens ?? '';
   dom.modelTaskThinking.value = model.task_reasoning_effort ?? 'inherit';
+  updateModelThinkingChoices();
   setFormStatus(dom.modelStatus, `Editing ${model.name || model.id}.`);
   renderModelList();
   dom.modelName.focus();
@@ -1918,14 +2081,22 @@ function editModel(id, { force = false } = {}) {
 
 function renderConfigEditors({ hydrateThinking = false } = {}) {
   if (hydrateThinking) dom.taskThinking.value = state.config?.task_reasoning_effort ?? 'inherit';
+  const providers = state.config?.providers || [];
+  const globallySupported = providers.some(provider => provider.enabled !== false
+    && supportsThinkingOverride(provider.adapter, provider.protocol, provider.endpoint));
+  for (const option of dom.taskThinking.options) {
+    option.disabled = option.value !== 'inherit' && providers.length > 0 && !globallySupported;
+  }
   renderProjectsList();
   renderSidebarTree();
   renderProviderList();
   renderModelList();
+  updateProviderThinkingChoices();
+  updateModelThinkingChoices();
   updateProjectDisplay();
 }
 
-function populateModels() {
+function populateModels(preferred) {
   const previous = state.selection ? choiceKey(state.selection) : '';
   state.choices = buildChoices(state.config);
   const sessionChoice = state.session
@@ -1934,7 +2105,8 @@ function populateModels() {
           ? !state.sessionProvider
           : choice.provider === state.sessionProvider && choice.model === state.sessionModel)
     : null;
-  let selected = state.choices.find((choice) => choiceKey(choice) === previous) || sessionChoice;
+  let selected = (!state.session && preferred && state.choices.find(choice => choice.model === preferred))
+    || state.choices.find((choice) => choiceKey(choice) === previous) || sessionChoice;
   if (state.session && !selected) {
     selected = {
       demo: !state.sessionProvider,
@@ -3868,7 +4040,7 @@ function handleEvent(event) {
       markStreamingDone();
       break;
     case 'model-response-discarded':
-      addNotice('warning', 'A model response was discarded. The run may retry.', 'response-discarded');
+      addNotice('warning', 'An incomplete model response was discarded.', 'response-discarded');
       break;
     case 'context-reduced':
       appendContextNotice(detail);
@@ -6432,7 +6604,14 @@ function appendRunSummary(detail, fromSnapshot) {
   card.append(actions);
   if (detail.error && typeof detail.error === 'object') {
     const errorBlock = node('details', 'run-detail');
-    errorBlock.append(node('summary', '', `${detail.error.category || 'Error'} · ${retryLabel(detail.error.retry)}`));
+    const status = detail.error.http_status;
+    const providerError = Number.isInteger(status) && status >= 100 && status <= 599;
+    errorBlock.open = providerError && detail.outcome === 'failed';
+    const label = providerError ? `Provider request failed (HTTP ${status})` : detail.error.category || 'Error';
+    errorBlock.append(node('summary', '', `${label} · ${retryLabel(detail.error.retry)}`));
+    if (providerError && (status === 400 || status === 422)) {
+      errorBlock.append(node('div', '', 'Check the API model ID and Thinking settings before sending again.'));
+    }
     if (detail.error.message) {
       const message = String(detail.error.message);
       if (detail.error.category === 'ResourceLimit' && message.startsWith('context budget exhausted:')) {
@@ -7819,8 +7998,10 @@ function renderEffortOptions() {
   dom.menuEffortOptions.replaceChildren();
   const current = state.config?.task_reasoning_effort || 'inherit';
   const busy = !state.connected || state.thinkingSaving || Boolean(state.configSaving);
+  const provider = state.config?.providers?.find(({ id }) => id === state.selection?.provider);
+  const supported = supportsThinkingOverride(provider?.adapter, provider?.protocol, provider?.endpoint);
   for (const [value, detail] of [['inherit', 'Use each adapter\'s normal behavior'], ['low', 'Request low-effort thinking'], ['none', 'Turn thinking off']]) {
-    dom.menuEffortOptions.append(menuOption(EFFORT_LABELS[value], detail, value === current, busy, () => {
+    dom.menuEffortOptions.append(menuOption(EFFORT_LABELS[value], detail, value === current, busy || (!supported && value !== 'inherit'), () => {
       // Reuse the Settings form so validation, status, and refresh stay in one place.
       dom.taskThinking.value = value;
       dom.thinkingForm.requestSubmit();
@@ -7829,7 +8010,7 @@ function renderEffortOptions() {
   }
   const effective = effectiveEffort();
   const override = effective !== current ? ` This model resolves to ${EFFORT_LABELS[effective] || effective} through its own or its provider's override.` : '';
-  dom.menuEffortHelp.textContent = `Global default for new sessions. Only detected Ollama Direct / Chat Completions endpoints accept Low or Off; other adapters refuse an override.${override}`;
+  dom.menuEffortHelp.textContent = `Global default for the next run. Low and Off are only available for detected Ollama Direct / Chat Completions endpoints.${override}`;
 }
 
 /* Sidebar visibility */
@@ -8327,42 +8508,23 @@ dom.projectForm.addEventListener('submit', async (event) => {
 dom.newProvider.addEventListener('click', () => resetProviderForm({ open: true }));
 dom.providerPresets.addEventListener('click', (event) => {
   const button = event.target.closest('[data-provider-preset]');
-  if (button) applyProviderPreset(button.dataset.providerPreset);
+  if (button) applyProviderPreset(button.dataset.providerPreset, button.textContent);
 });
 dom.providerAddModel.addEventListener('click', () => {
   const provider = state.config?.providers?.find(({ id, enabled }) =>
     id === dom.providerForm.dataset.original && enabled !== false);
-  if (!provider || !canLeaveEditor(dom.providerForm)) return;
-  const model = state.config.models?.find(({ provider: id, name }) =>
-    id === provider.id && name === provider.default_model);
-  if (model) {
-    if (!canLeaveEditor(dom.modelForm)) return;
-    selectSettingsSection('models-block');
-    editModel(model.id, { force: true });
-    return;
-  }
-  if (!resetModelForm({ open: true })) return;
-  dom.modelProvider.value = provider.id;
-  dom.modelName.value = provider.default_model;
-  const base = provider.default_model.replace(/[^a-zA-Z0-9_-]+/g, '-')
-    .slice(0, 56).replace(/^-+|-+$/g, '') || 'model';
-  const used = new Set((state.config.models || []).map(({ id }) => id));
-  let id = base;
-  for (let suffix = 2; used.has(id); suffix += 1) id = `${base}-${suffix}`;
-  dom.modelId.value = id;
-  dom.modelForm.dataset.dirty = 'true';
+  if (!provider || !openModelCatalog(provider.id)) return;
   selectSettingsSection('models-block');
-  dom.modelId.focus();
 });
 dom.newModel.addEventListener('click', () => {
-  if (!state.config?.providers?.length) return;
-  resetModelForm({ open: true });
+  if (state.config?.providers?.length) openModelCatalog();
 });
 dom.cancelProvider.addEventListener('click', () => resetProviderForm());
 dom.cancelModel.addEventListener('click', () => resetModelForm());
 dom.modelAddProvider.addEventListener('click', () => selectSettingsSection('providers-block'));
 for (const form of [dom.providerForm, dom.modelForm]) {
-  const markDirty = () => {
+  const markDirty = (event) => {
+    if ([providerCatalog.search, modelCatalog.search, dom.modelSourceCatalog, dom.modelSourceCustom].includes(event.target)) return;
     form.dataset.dirty = 'true';
     const provider = form === dom.providerForm;
     setFormStatus(provider ? dom.providerStatus : dom.modelStatus, 'Unsaved changes', 'busy');
@@ -8370,12 +8532,42 @@ for (const form of [dom.providerForm, dom.modelForm]) {
   form.addEventListener('input', markDirty);
   form.addEventListener('change', markDirty);
 }
-dom.providerCredentialKind.addEventListener('change', updateProviderCredentialFields);
-dom.providerId.addEventListener('input', () => {
-  if (dom.providerForm.dataset.preset && dom.providerCredentialKind.value === 'stored') {
-    dom.providerCredentialName.value = dom.providerId.value.trim();
+providerCatalog.search.addEventListener('input', () => renderCatalog(providerCatalog));
+modelCatalog.search.addEventListener('input', () => renderCatalog(modelCatalog));
+providerCatalog.options.addEventListener('change', () => { providerCatalog.input.value = providerCatalog.options.value; });
+dom.providerManualModel.addEventListener('click', () => {
+  dom.providerManualField.hidden = false;
+  dom.providerDefaultModel.focus();
+});
+dom.providerLoadModels.addEventListener('click', () => loadModelCatalog(providerCatalog, providerCatalogRequest()));
+dom.modelLoadModels.addEventListener('click', loadSelectedModelCatalog);
+dom.modelSourceCatalog.addEventListener('change', () => {
+  if (!dom.modelSourceCatalog.checked) return;
+  setModelSource(true);
+  return loadSelectedModelCatalog();
+});
+dom.modelSourceCustom.addEventListener('change', () => {
+  if (dom.modelSourceCustom.checked) setModelSource(false);
+});
+dom.providerApiToken.addEventListener('input', () => {
+  if (!dom.providerForm.dataset.preset || dom.providerForm.dataset.preset === 'custom') return;
+  resetCatalog(providerCatalog);
+  if (dom.providerManualField.hidden) dom.providerDefaultModel.value = '';
+  const request = providerCatalogRequest();
+  if (request.api_token) {
+    providerCatalog.timer = setTimeout(() => loadModelCatalog(providerCatalog, request), 400);
   }
 });
+dom.modelProvider.addEventListener('change', () => {
+  updateModelThinkingChoices();
+  if (dom.modelForm.dataset.original) return;
+  dom.modelName.value = '';
+  return loadSelectedModelCatalog();
+});
+dom.providerCredentialKind.addEventListener('change', updateProviderCredentialFields);
+dom.providerAdapter.addEventListener('change', updateProviderThinkingChoices);
+dom.providerProtocol.addEventListener('change', updateProviderThinkingChoices);
+dom.providerEndpoint.addEventListener('input', updateProviderThinkingChoices);
 dom.deleteProvider.addEventListener('click', () => deleteProvider(dom.providerForm.dataset.original));
 dom.deleteModel.addEventListener('click', async () => {
   const id = dom.modelForm.dataset.original;
@@ -8416,7 +8608,7 @@ dom.thinkingForm.addEventListener('submit', async (event) => {
     updateConnectionDetail();
     populateModels();
     renderConfigEditors({ hydrateThinking: true });
-    setFormStatus(dom.thinkingStatus, 'Saved task thinking. Changes apply to new Web sessions.', 'ok');
+    setFormStatus(dom.thinkingStatus, 'Saved task thinking for the next run.', 'ok');
     updateSessionDisplay();
   } catch (error) {
     setFormStatus(dom.thinkingStatus, error.message, 'error');
@@ -8430,8 +8622,10 @@ dom.thinkingForm.addEventListener('submit', async (event) => {
 dom.providerForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!state.connected || state.configSaving || state.thinkingSaving) return;
+  const preset = dom.providerForm.dataset.preset;
+  const guided = preset && preset !== 'custom';
   const id = dom.providerId.value.trim();
-  if (!dom.providerForm.dataset.original && state.config?.providers?.some((provider) => provider.id === id)) {
+  if (!guided && !dom.providerForm.dataset.original && state.config?.providers?.some((provider) => provider.id === id)) {
     setFormStatus(dom.providerStatus, 'This provider ID already exists. Choose another ID or edit the existing provider.', 'error');
     dom.providerId.focus();
     return;
@@ -8439,8 +8633,8 @@ dom.providerForm.addEventListener('submit', async (event) => {
   const displayName = dom.providerDisplay.value.trim();
   const defaultModel = dom.providerDefaultModel.value.trim();
   const credentialName = dom.providerCredentialName.value.trim();
-  if (!id || !displayName || !defaultModel || !credentialName) {
-    setFormStatus(dom.providerStatus, 'Provider ID, display name, default model, and credential name are required.', 'error');
+  if (!defaultModel || (!guided && !(id && displayName && credentialName))) {
+    setFormStatus(dom.providerStatus, guided ? 'Choose a default model.' : 'Enter the provider ID, display name, default model and credential reference.', 'error');
     return;
   }
   let contextWindow;
@@ -8453,7 +8647,7 @@ dom.providerForm.addEventListener('submit', async (event) => {
   const endpoint = dom.providerEndpoint.value.trim() || null;
   const credentialKind = dom.providerCredentialKind.value;
   const credential = { [credentialKind]: credentialName };
-  const body = {
+  const body = guided ? { preset, default_model: defaultModel } : {
     id,
     display_name: displayName,
     adapter: dom.providerAdapter.value,
@@ -8465,14 +8659,10 @@ dom.providerForm.addEventListener('submit', async (event) => {
     context_window_tokens: contextWindow,
     task_reasoning_effort: dom.providerTaskThinking.value,
   };
-  if (credentialKind === 'stored') {
-    const preset = dom.providerForm.dataset.preset;
-    const token = dom.providerApiToken.value || (preset === 'ollama'
-      && endpoint === PROVIDER_PRESETS.get('ollama').endpoint && body.adapter === 'direct'
-      && body.protocol === 'chat_completions' && credentialName === id
-      && !state.config?.providers?.some((provider) => provider.credential?.stored === id) ? 'ollama' : '');
-    if (preset && !token) {
-      setFormStatus(dom.providerStatus, 'Enter an API key, or choose a server environment variable.', 'error');
+  if (guided || credentialKind === 'stored') {
+    const token = dom.providerApiToken.value.trim();
+    if (guided && preset !== 'ollama' && !token) {
+      setFormStatus(dom.providerStatus, 'Enter an API key.', 'error');
       dom.providerApiToken.focus();
       return;
     }
@@ -8486,10 +8676,15 @@ dom.providerForm.addEventListener('submit', async (event) => {
     const summary = await api('/config/providers', { method: 'POST', body });
     state.config = summary;
     updateConnectionDetail();
-    populateModels();
+    populateModels(summary.added_model);
     renderConfigEditors();
-    editProvider(id, { force: true });
-    setFormStatus(dom.providerStatus, `Saved ${displayName}. Changes apply to new sessions.`, 'ok');
+    if (guided) {
+      resetProviderForm({ force: true });
+      setFormStatus(dom.providerStatus, `Saved provider and added ${defaultModel} to the composer.`, 'ok');
+    } else {
+      editProvider(id, { force: true });
+      setFormStatus(dom.providerStatus, `Saved ${displayName}. Changes apply to the next run.`, 'ok');
+    }
     updateSessionDisplay();
     updateControls();
   } catch (error) {
@@ -8498,24 +8693,20 @@ dom.providerForm.addEventListener('submit', async (event) => {
   } finally {
     state.configSaving = false;
     updateControls();
-    dom.saveProvider.disabled = false;
   }
 });
 
 dom.modelForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!state.connected || state.configSaving || state.thinkingSaving) return;
-  const id = dom.modelId.value.trim();
   const original = dom.modelForm.dataset.original;
-  if (id !== original && state.config?.models?.some((model) => model.id === id)) {
-    setFormStatus(dom.modelStatus, 'This model ID already exists. Choose another ID or edit the existing model.', 'error');
-    dom.modelId.focus();
-    return;
-  }
   const provider = dom.modelProvider.value;
-  const name = dom.modelName.value.trim();
-  if (!id || !provider) {
-    setFormStatus(dom.modelStatus, 'Model ID and provider are required.', 'error');
+  const fromCatalog = !original && dom.modelSourceCatalog.checked;
+  const name = (fromCatalog ? dom.modelModelOptions.value : dom.modelName.value).trim();
+  if (!provider || !name || (fromCatalog && !modelCatalog.models.includes(name))) {
+    setFormStatus(dom.modelStatus, fromCatalog
+      ? 'Choose a model from the provider list, or choose Custom.'
+      : 'Choose a provider and enter an API model ID.', 'error');
     return;
   }
   let contextWindow;
@@ -8535,7 +8726,7 @@ dom.modelForm.addEventListener('submit', async (event) => {
     const summary = await api(original ? `/config/models/${encodeURIComponent(original)}` : '/config/models', {
       method: 'POST',
       body: {
-        id,
+        ...(original ? { id: original } : {}),
         provider,
         name,
         context_window_tokens: contextWindow,
@@ -8545,10 +8736,11 @@ dom.modelForm.addEventListener('submit', async (event) => {
     });
     state.config = summary;
     updateConnectionDetail();
-    populateModels();
+    populateModels(summary.added_model);
     renderConfigEditors();
-    editModel(id, { force: true });
-    setFormStatus(dom.modelStatus, `Saved ${name || id}. Changes apply to new sessions.`, 'ok');
+    if (original) editModel(original, { force: true });
+    else resetModelForm({ force: true });
+    setFormStatus(dom.modelStatus, `Saved ${name}. Changes apply to the next run.`, 'ok');
     updateSessionDisplay();
     updateControls();
   } catch (error) {

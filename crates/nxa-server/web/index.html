@@ -361,7 +361,7 @@
         <option value="low">On (low effort)</option>
         <option value="none">Off</option>
       </select>
-      <p class="hint" id="thinking-hint">Default leaves existing behavior unchanged. Model overrides provider, which overrides this global setting. On requests low effort, but may merely enable thinking. Overrides currently support only detected Ollama endpoints using Direct / Chat Completions; other selected adapters reject an effective override. Changes apply to new Web sessions only. This does not show or hide reasoning, delete history, or change summary thinking.</p>
+      <p class="hint" id="thinking-hint">Default leaves each provider's behavior unchanged. Model overrides provider, which overrides this global setting. Use Low or Off only if all models you run use a detected Ollama Direct / Chat Completions endpoint. Other providers cannot run with an effective override. Changes apply to the next run and do not change reasoning visibility.</p>
       <div class="dialog-actions"><button class="primary" id="save-thinking" type="submit">Save thinking</button></div>
       <p class="dialog-status status" id="thinking-status" role="status"></p>
     </form>
@@ -389,7 +389,7 @@
       </div>
     </section>
     <section class="settings-panel" id="providers-block" aria-labelledby="providers-title" hidden>
-      <div class="config-heading"><div><h3 id="providers-title">Providers</h3><p class="muted">Connect an API service, then add the models you want to use.</p></div><button class="primary" id="new-provider" type="button">＋ Add provider</button></div>
+      <div class="config-heading"><div><h3 id="providers-title">Providers</h3><p class="muted">Connect a service and choose a default model.</p></div><button class="primary" id="new-provider" type="button">＋ Add provider</button></div>
       <div class="config-content">
         <div class="config-list" id="provider-list"></div>
         <form class="config-form config-editor" id="provider-form" hidden aria-labelledby="provider-editor-title">
@@ -406,8 +406,9 @@
               <button type="button" data-provider-preset="openrouter">OpenRouter</button>
               <button type="button" data-provider-preset="custom">Custom endpoint</button>
             </div>
-            <p class="hint" id="provider-preset-hint" role="status">Choose a preset to fill in connection settings, or enter them yourself.</p>
+            <p class="hint" id="provider-preset-hint" role="status">Choose a service to get started.</p>
           </div>
+          <div id="provider-custom-fields" hidden>
           <h5>Connection</h5>
           <div class="form-grid">
             <div><label for="provider-id">Provider ID</label><input id="provider-id" maxlength="64" autocomplete="off" spellcheck="false" placeholder="openai-main" required aria-describedby="provider-id-hint"><p class="hint" id="provider-id-hint">Unique local ID. Cannot be renamed after creation.</p></div>
@@ -421,33 +422,43 @@
           <input id="provider-endpoint" maxlength="512" autocomplete="off" spellcheck="false" placeholder="https://api.example.com">
           <label for="provider-enabled">Status</label>
           <select id="provider-enabled"><option value="true">Enabled</option><option value="false">Disabled</option></select>
-          <p class="hint">Disabled providers stay configured but cannot be selected for new sessions.</p>
+          <p class="hint">Disabled providers and their models stay saved but cannot start a run.</p>
           <h5>Authentication</h5>
           <div class="form-grid">
             <div><label for="provider-credential-kind">API key source</label><select id="provider-credential-kind"><option value="env">Server environment variable</option><option value="stored">Save API key locally</option></select></div>
             <div><label id="provider-credential-label" for="provider-credential-name">Environment variable name</label><input id="provider-credential-name" maxlength="64" autocomplete="off" spellcheck="false" placeholder="OPENAI_API_KEY" required></div>
           </div>
           <p class="hint" id="provider-credential-hint">Set this variable in the server's environment, not in your browser.</p>
+          </div>
           <div id="provider-token-field" hidden>
-            <label for="provider-api-token">API key <span class="muted">(leave blank to keep an existing key)</span></label>
+            <label for="provider-api-token">API key</label>
             <input id="provider-api-token" type="password" maxlength="16384" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Paste a token to add or replace it">
             <p class="hint">Saved in private app storage with owner-only permissions. The key stays out of the provider document and is never returned by the API.</p>
           </div>
+          <div id="provider-model-fields" hidden>
           <h5>Default model</h5>
-          <p class="hint">Enter the exact model ID from your service. After saving, use Add model to composer to make it selectable.</p>
-          <div class="form-grid">
-            <div><label for="provider-default-model">Default model</label><input id="provider-default-model" maxlength="128" autocomplete="off" spellcheck="false" placeholder="gpt-5" required></div>
-            <div><label for="provider-context-window">Context window <span class="muted">(optional)</span></label><input id="provider-context-window" type="number" min="1" step="1" autocomplete="off" placeholder="128000"></div>
-          </div>
-          <p class="hint">The provider window applies only to its default model; model entries can override it.</p>
-          <details class="editor-advanced" id="provider-advanced"><summary>Advanced · thinking override</summary>
+           <div id="provider-catalog">
+             <div class="dialog-actions"><button id="provider-load-models" type="button">Load models</button><button id="provider-manual-model" type="button">Enter model ID manually</button></div>
+             <p class="hint" id="provider-catalog-status" role="status"></p>
+             <div id="provider-catalog-picker" hidden>
+               <label for="provider-model-search">Search models</label><input id="provider-model-search" type="search" autocomplete="off">
+               <label for="provider-model-options">Default model</label><select id="provider-model-options"></select>
+             </div>
+           </div>
+           <div id="provider-manual-field" hidden>
+             <label for="provider-default-model">Default API model ID</label><input id="provider-default-model" maxlength="128" autocomplete="off" spellcheck="false" placeholder="gpt-5">
+           </div>
+           </div>
+           <details class="editor-advanced" id="provider-advanced"><summary>Advanced · context and thinking</summary>
+           <label for="provider-context-window">Context window <span class="muted">(optional)</span></label><input id="provider-context-window" type="number" min="1" step="1" autocomplete="off" placeholder="128000">
+           <p class="hint">The provider window applies only to its default model; model entries can override it.</p>
           <label for="provider-task-thinking">Task thinking <span class="muted">(optional override)</span></label>
           <select id="provider-task-thinking" aria-describedby="provider-thinking-hint">
             <option value="inherit">Default (inherit)</option>
             <option value="low">On (low effort)</option>
             <option value="none">Off</option>
           </select>
-          <p class="hint" id="provider-thinking-hint">Inherit uses the global setting. Model overrides take priority. Only detected Ollama / Direct / Chat Completions supports overrides; low effort may merely enable thinking. Applies to new Web sessions.</p>
+           <p class="hint" id="provider-thinking-hint">Inherit uses the global setting. Model overrides take priority.</p>
           </details>
           <div class="dialog-actions">
             <button class="primary" id="save-provider" type="submit">Save provider</button>
@@ -467,14 +478,27 @@
          <form class="config-form config-editor" id="model-form" hidden aria-labelledby="model-editor-title">
            <div class="editor-heading"><div><span class="eyebrow" id="model-editor-mode">NEW MODEL</span><h4 id="model-editor-title">Add model</h4></div><button id="cancel-model" type="button">Cancel</button></div>
            <fieldset class="editor-fields" id="model-fields">
-          <div class="form-grid">
-             <div><label for="model-id">Model ID</label><input id="model-id" maxlength="64" autocomplete="off" spellcheck="false" placeholder="gpt-5-mini" required aria-describedby="model-id-hint"><p class="hint" id="model-id-hint">Unique ID in nxa. You can change it without removing the model from favourites.</p></div>
-            <div><label for="model-provider">Provider</label><select id="model-provider"></select></div>
-          </div>
-           <label for="model-name">Vendor model name <span class="muted">(optional)</span></label>
-            <input id="model-name" maxlength="128" autocomplete="off" spellcheck="false" placeholder="Same as model ID">
-            <p class="hint">Leave blank to display and send the model ID. Set this only if your provider expects a different name.</p>
-           <details class="editor-advanced" id="model-advanced"><summary>Advanced · token limits and thinking</summary>
+           <label for="model-provider">Provider</label><select id="model-provider"></select>
+           <fieldset class="segmented-field" id="model-source">
+             <legend>Model source</legend>
+             <div class="segmented">
+               <label><input class="sr-only" id="model-source-catalog" type="radio" name="model-source" checked><span>From provider</span></label>
+               <label><input class="sr-only" id="model-source-custom" type="radio" name="model-source"><span>Custom</span></label>
+             </div>
+           </fieldset>
+           <div id="model-catalog">
+             <div class="dialog-actions"><button id="model-load-models" type="button">Reload models</button></div>
+             <p class="hint" id="model-catalog-status" role="status"></p>
+             <div id="model-catalog-picker" hidden>
+               <label for="model-model-search">Search models</label><input id="model-model-search" type="search" autocomplete="off">
+               <label for="model-model-options">API model</label><select id="model-model-options"></select>
+             </div>
+           </div>
+           <div id="model-manual-field" hidden>
+             <label for="model-name">API model ID</label><input id="model-name" maxlength="128" autocomplete="off" spellcheck="false" placeholder="gpt-5-mini">
+           </div>
+            <details class="editor-advanced" id="model-advanced"><summary>Advanced · token limits and thinking</summary>
+           <div id="model-local-id" hidden><label for="model-id">Local ID (used by existing conversations)</label><input id="model-id" readonly></div>
           <div class="form-grid">
             <div><label for="model-context-window">Context window <span class="muted">(optional)</span></label><input id="model-context-window" type="number" min="1" step="1" autocomplete="off" placeholder="128000"></div>
              <div><label for="model-max-output">Max output tokens <span class="muted">(optional)</span></label><input id="model-max-output" type="number" min="1" step="1" autocomplete="off" placeholder="8192"></div>
@@ -485,7 +509,7 @@
             <option value="low">On (low effort)</option>
             <option value="none">Off</option>
           </select>
-          <p class="hint" id="model-thinking-hint">Inherit uses the provider setting, then the global setting. Only detected Ollama / Direct / Chat Completions supports overrides; low effort may merely enable thinking. Applies to new Web sessions.</p>
+           <p class="hint" id="model-thinking-hint">Inherit uses the provider setting, then the global setting.</p>
           </details>
           <div class="dialog-actions">
              <button class="primary" id="save-model" type="submit">Save model</button>
@@ -494,7 +518,7 @@
           </fieldset>
         </form>
         <p class="dialog-status status" id="model-status" role="status"></p>
-        <p class="hint">Configuration edits apply when a session is created or restored. Select a model in the composer for the next task; switching an existing session requires session storage. Active runs and project tools stay unchanged.</p>
+        <p class="hint">Edits apply to the next run, including in existing conversations. Active runs and project tools stay unchanged.</p>
     </section>
     <section class="settings-panel" id="plugins-block" aria-labelledby="plugins-title" hidden>
       <h3 id="plugins-title">Command plugins</h3>

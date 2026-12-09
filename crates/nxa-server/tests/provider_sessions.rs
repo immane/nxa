@@ -307,6 +307,113 @@ fn real_sessions_complete_with_mock_text_and_fake_sessions_coexist() {
 }
 
 #[test]
+fn an_open_session_uses_corrected_model_settings_and_keeps_history() {
+    let (base, mock) = crate::support::serve_mock_with_rejection(1_048_576, |body| {
+        serde_json::from_slice::<Value>(body).unwrap()["model"] == "misspelled-model"
+    });
+    let port = spawn_server(configured(&base, "HOME"));
+    let (status, bound) = create_session(port, r#"{"provider":"mock","model":"m"}"#);
+    assert_eq!(status, 201, "{bound}");
+    let session = bound["session"].as_str().unwrap();
+    let runs = format!("/sessions/{session}/runs");
+    for (vendor, prompt, outcome) in [
+        ("mock-model", "Keep this in history", "completed"),
+        ("misspelled-model", "This model name is wrong", "failed"),
+        ("mock-model", "Continue the same session", "completed"),
+    ] {
+        let (status, settings) = post(
+            port,
+            "/config/models/m",
+            &serde_json::json!({"id": "m", "name": vendor}).to_string(),
+        );
+        assert_eq!(status, 200, "{settings}");
+        mock.request.lock().unwrap().clear();
+        let (status, started) = post(
+            port,
+            &runs,
+            &serde_json::json!({"input": prompt}).to_string(),
+        );
+        assert_eq!(status, 201, "{started}");
+        let events = events_until_terminal(port, session, started["run"].as_str().unwrap());
+        assert_eq!(events.last().unwrap()["detail"]["outcome"], outcome);
+        if outcome == "failed" {
+            let error = &events.last().unwrap()["detail"]["error"];
+            assert_eq!(error["http_status"], 400);
+            assert_eq!(error["retry"], "DoNotRetry");
+            assert!(!error.to_string().contains("fixture rejected"));
+        }
+        let raw = mock.request.lock().unwrap();
+        let body: Value = serde_json::from_slice(
+            std::str::from_utf8(&raw)
+                .unwrap()
+                .split_once("\r\n\r\n")
+                .unwrap()
+                .1
+                .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(body["model"], vendor);
+        assert_eq!(
+            body["messages"][body["messages"].as_array().unwrap().len() - 1]["content"],
+            prompt
+        );
+        if prompt == "Continue the same session" {
+            assert!(body["messages"].as_array().unwrap().iter().any(|message| {
+                message["role"] == "assistant" && message["content"] == "mock says hi"
+            }));
+            assert!(
+                body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|message| { message["content"] == "Keep this in history" })
+            );
+        }
+    }
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn an_accepted_run_finishes_on_its_provider_after_endpoint_edit() {
+    let (arrived, arrival) = std::sync::mpsc::sync_channel(0);
+    let (release, gate) = std::sync::mpsc::sync_channel(0);
+    let (old_base, old) = crate::support::serve_mock_with_rejection(1_048_576, move |_| {
+        arrived.send(()).unwrap();
+        gate.recv_timeout(Duration::from_secs(5)).unwrap();
+        false
+    });
+    let (new_base, new) = serve_mock();
+    let port = spawn_server(configured(&old_base, "HOME"));
+    let (status, bound) = create_session(port, r#"{"provider":"mock","model":"m"}"#);
+    assert_eq!(status, 201, "{bound}");
+    let session = bound["session"].as_str().unwrap();
+    let runs = format!("/sessions/{session}/runs");
+    let (status, first) = post(port, &runs, r#"{"input":"First run"}"#);
+    assert_eq!(status, 201, "{first}");
+    arrival.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (status, saved) = post(
+        port,
+        "/config/providers",
+        &serde_json::json!({"id": "mock", "endpoint": new_base}).to_string(),
+    );
+    assert_eq!(status, 200, "{saved}");
+    let (status, busy) = post(port, &runs, r#"{"input":"Second run"}"#);
+    assert_eq!(status, 409, "{busy}");
+    assert_eq!(busy["run"], first["run"]);
+    release.send(()).unwrap();
+    let events = events_until_terminal(port, session, first["run"].as_str().unwrap());
+    assert_eq!(events.last().unwrap()["detail"]["outcome"], "completed");
+    assert_eq!(new.hits.load(Ordering::SeqCst), 0);
+
+    let (status, next) = post(port, &runs, r#"{"input":"Try the new endpoint"}"#);
+    assert_eq!(status, 201, "{next}");
+    let events = events_until_terminal(port, session, next["run"].as_str().unwrap());
+    assert_eq!(events.last().unwrap()["detail"]["outcome"], "completed");
+    assert_eq!(old.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(new.hits.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn staged_text_files_are_session_scoped_and_reach_the_model_only_on_submit() {
     let (base, mock) = serve_mock();
     let port = spawn_server(configured(&base, "HOME"));

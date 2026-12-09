@@ -215,6 +215,18 @@ pub fn update<T, E>(
     current: &mut UserConfig,
     edit: impl FnOnce(&mut UserConfig) -> Result<T, E>,
 ) -> Result<T, UpdateError<E>> {
+    update_with_stored_key(path, current, None, edit)
+}
+
+/// Updates the configuration and optionally writes one key to its credentials
+/// sidecar under the same directory lock. The edit is validated before the
+/// key is saved. Each file is replaced atomically, not as a two-file transaction.
+pub fn update_with_stored_key<T, E>(
+    path: &Path,
+    current: &mut UserConfig,
+    key: Option<(&str, &str)>,
+    edit: impl FnOnce(&mut UserConfig) -> Result<T, E>,
+) -> Result<T, UpdateError<E>> {
     let _lock = ConfigLock::acquire(path).map_err(UpdateError::Lock)?;
     let latest = match load(path) {
         Ok(Some(latest)) => latest,
@@ -222,7 +234,7 @@ pub fn update<T, E>(
         // The latest document is unknown, so writing could replace a newer
         // one. Keep the change for this process, as a save failure does, and
         // report the failure without writing.
-        Err(error) if error.kind() == ConfigErrorKind::Io => {
+        Err(error) if error.kind() == ConfigErrorKind::Io && key.is_none() => {
             let mut edited = current.clone();
             edit(&mut edited).map_err(UpdateError::Edit)?;
             *current = edited;
@@ -238,6 +250,13 @@ pub fn update<T, E>(
             return Err(UpdateError::Edit(error));
         }
     };
+    if let Some((provider, token)) = key
+        && let Err(error) =
+            write_stored_key(&path.with_file_name("credentials.json"), provider, token)
+    {
+        *current = latest;
+        return Err(UpdateError::Save(error));
+    }
     match save(&edited, path) {
         Ok(()) => {
             *current = edited;
@@ -577,6 +596,11 @@ pub fn store_stored_credential_at(
     provider: &str,
     value: &str,
 ) -> Result<(), ConfigError> {
+    let _lock = ConfigLock::acquire(path)?;
+    write_stored_key(path, provider, value)
+}
+
+fn write_stored_key(path: &Path, provider: &str, value: &str) -> Result<(), ConfigError> {
     if !crate::model::is_id_text(provider)
         || value.is_empty()
         || value.len() > MAX_CREDENTIAL_BYTES
@@ -584,7 +608,6 @@ pub fn store_stored_credential_at(
     {
         return Err(invalid("credential value is invalid"));
     }
-    let _lock = ConfigLock::acquire(path)?;
     let mut object = read_credentials_at(path)?;
     object.insert(
         provider.to_owned(),
@@ -843,6 +866,69 @@ mod write_tests {
         assert!(matches!(result, Err(UpdateError::Edit("rejected"))));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(current, base, "the unedited latest document is kept");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_provider_and_its_stored_key_commit_under_one_directory_lock() {
+        let directory = directory("provider-key");
+        let path = directory.join("config.json");
+        let credentials = path.with_file_name("credentials.json");
+        let base = base();
+        save(&base, &path).unwrap();
+        let mut current = base.clone();
+        let id: String = update_with_stored_key(
+            &path,
+            &mut current,
+            Some(("extra", "fixture-secret")),
+            |config| -> Result<String, ConfigError> {
+                config.upsert_provider(provider("extra"))?;
+                Ok("extra".to_owned())
+            },
+        )
+        .unwrap();
+        assert_eq!(id, "extra");
+        assert!(current.provider("extra").is_some());
+        assert_eq!(
+            resolve_stored_at("extra", &credentials).unwrap(),
+            "fixture-secret"
+        );
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("fixture-secret")
+        );
+
+        let before = std::fs::read(&path).unwrap();
+        let result: Result<(), UpdateError<&'static str>> = update_with_stored_key(
+            &path,
+            &mut current,
+            Some(("rejected", "unused-secret")),
+            |_| Err("rejected"),
+        );
+        assert!(matches!(result, Err(UpdateError::Edit("rejected"))));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(resolve_stored_at("rejected", &credentials).is_err());
+
+        let before_key = std::fs::read_to_string(&credentials).unwrap();
+        let result: Result<(), UpdateError<&'static str>> =
+            update_with_stored_key(&path, &mut current, Some(("extra", "line\nbreak")), |_| {
+                Ok(())
+            });
+        assert!(matches!(result, Err(UpdateError::Save(_))));
+        assert_eq!(std::fs::read_to_string(&credentials).unwrap(), before_key);
+
+        std::fs::write(&credentials, "not-json").unwrap();
+        let result: Result<(), UpdateError<&'static str>> =
+            update_with_stored_key(&path, &mut current, Some(("extra", "replacement")), |_| {
+                Ok(())
+            });
+        assert!(matches!(result, Err(UpdateError::Save(_))));
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "a rejected key save leaves the old provider document live"
+        );
         std::fs::remove_dir_all(directory).unwrap();
     }
 

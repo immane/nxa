@@ -115,6 +115,114 @@ fn delete(port: u16, path: &str) -> (u16, Value) {
 }
 
 #[test]
+fn preset_saves_the_provider_and_its_default_without_overwriting_existing_ids() {
+    let path = temp_config("provider-preset");
+    let mut config = configured(resolvable_probe());
+    config.add_favourite("fast").unwrap();
+    config
+        .add_model(ModelEntry::new("deepseek-v4-1-flash", "acme", "other").unwrap())
+        .unwrap();
+    let port = spawn_server(config, Some(path.clone()));
+    let draft = r#"{"preset":"opencode-go","api_token":"fixture-go-key","default_model":"deepseek-v4.1-flash","endpoint":"http://127.0.0.1:1"}"#;
+    let (status, saved) = post(port, "/config/providers", draft);
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["added_model"], "deepseek-v4-1-flash-2");
+    assert!(!saved.to_string().contains("fixture-go-key"));
+    let config = read_back(&path);
+    let provider = config.provider("opencode-go").unwrap();
+    assert_eq!(
+        provider.endpoint.as_deref(),
+        Some("https://opencode.ai/inference/go/openai/v1")
+    );
+    assert_eq!(provider.default_model, "deepseek-v4.1-flash");
+    assert_eq!(
+        config.model("deepseek-v4-1-flash-2").unwrap().name,
+        "deepseek-v4.1-flash"
+    );
+    assert_eq!(config.favourites(), ["fast"]);
+
+    let add = r#"{"provider":"opencode-go","name":"vendor/new:v2"}"#;
+    let (status, saved) = post(port, "/config/models", add);
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["added_model"], "vendor-new-v2");
+    assert_eq!(
+        read_back(&path).model("vendor-new-v2").unwrap().name,
+        "vendor/new:v2"
+    );
+    assert_eq!(post(port, "/config/models", add).0, 409);
+    assert_eq!(
+        post(
+            port,
+            "/config/providers",
+            r#"{"preset":"deepseek","default_model":"missing-key"}"#
+        )
+        .0,
+        400
+    );
+    assert!(read_back(&path).provider("deepseek").is_none());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn registered_model_directory_is_read_only_and_keeps_vendor_errors_private() {
+    let path = temp_config("model-directory");
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let base = format!(
+        "http://127.0.0.1:{}/v1",
+        listener.local_addr().unwrap().port()
+    );
+    let mut config = configured_at(resolvable_probe(), &base);
+    let mut profile = config.provider("acme").unwrap().clone();
+    profile.credential = CredentialRef::stored("acme").unwrap();
+    config.upsert_provider(profile).unwrap();
+    save(&config, &path).unwrap();
+    nxa_config::store_stored_credential_at(
+        &path.with_file_name("credentials.json"),
+        "acme",
+        "fixture-directory-key",
+    )
+    .unwrap();
+    let port = spawn_server(config, Some(path.clone()));
+    let worker = std::thread::spawn(move || {
+        for (status, body) in [
+            (
+                200,
+                r#"{"data":[{"id":"vendor/model:v2"},{"id":"vendor/model:v2"},{"id":"fixture-directory-key"}]}"#,
+            ),
+            (401, r#"{"error":"fixture-directory-key"}"#),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            assert!(head.starts_with("GET /v1/models HTTP/1.1\r\n"));
+            assert!(head.contains("authorization: Bearer fixture-directory-key\r\n"));
+            write!(
+                stream,
+                "HTTP/1.1 {status} Test\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let request = r#"{"provider":"acme"}"#;
+    let (status, listed) = post(port, "/config/model-catalog", request);
+    assert_eq!(status, 200, "{listed}");
+    assert_eq!(listed, serde_json::json!({"models": ["vendor/model:v2"]}));
+    let (status, denied) = post(port, "/config/model-catalog", request);
+    assert_eq!(status, 422, "{denied}");
+    assert_eq!(denied["error"], "the provider rejected the API key");
+    assert_eq!(read_back(&path).models().len(), 2);
+    worker.join().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
 fn model_edit_renames_without_duplicates_and_delete_clears_references() {
     let path = temp_config("model-rename-delete");
     let (base, _) = serve_mock();

@@ -157,10 +157,13 @@ function thinkingFixture(config = {}) {
   const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
   const dom = Object.fromEntries([...source.slice(0, source.indexOf('const state =')).matchAll(/(\w+): document.querySelector\(/g)]
     .map(([, key]) => [key, {
-      value: '', dataset: {}, options: [], disabled: false, textContent: '', listeners: {},
+      value: '', dataset: {}, options: [], disabled: false, textContent: '', listeners: {}, children: [],
       addEventListener(type, listener) { this.listeners[type] = listener; },
       setAttribute(name, value) { this[name] = value; },
       focus() {},
+      append(...children) { this.children.push(...children); },
+      replaceChildren() { this.children = []; },
+      querySelector() { return null; },
       querySelectorAll() { return []; },
     }]));
   const sections = [...html.matchAll(/data-settings-section="([^"]+)"/g)].map(([, id]) => id);
@@ -183,14 +186,24 @@ function thinkingFixture(config = {}) {
   let release;
   let wait = null;
   let discard = true;
+  const timers = new Map();
+  let nextTimer = 0;
   const context = vm.createContext({
-    dom, state,
+    dom, state, URL,
+    setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    node: (_tag, _class, textContent) => ({ textContent }),
     confirm: () => discard,
     fetch: async (path, options) => {
       const body = options.body === undefined ? undefined : JSON.parse(options.body);
       requests.push({ path, ...options, body });
       if (wait) await wait;
       if (failure) return { ok: false, status: failure.status, json: async () => ({ error: failure.message }) };
+      if (path === '/config/model-catalog') {
+        const models = body.provider === 'deepseek'
+          ? ['deepseek-v4.1-flash'] : ['qwen', 'deepseek-v4.1-flash', 'vendor/next:v2'];
+        return { ok: true, json: async () => ({ models }) };
+      }
       const summary = JSON.parse(JSON.stringify(state.config));
       if (options.method === 'DELETE') {
         const id = decodeURIComponent(path.split('/').at(-1));
@@ -199,9 +212,21 @@ function thinkingFixture(config = {}) {
       } else if (path === '/config/thinking') {
         if (body.task_reasoning_effort === 'inherit') delete summary.task_reasoning_effort;
         else summary.task_reasoning_effort = body.task_reasoning_effort;
+      } else if (body.preset) {
+        const id = body.preset;
+        summary.providers.push({ id, display_name: id, default_model: body.default_model, credential: { stored: id } });
+        summary.added_model = body.default_model.replace(/[^a-zA-Z0-9_-]/g, '-');
+        summary.models.push({ id: summary.added_model, provider: id, name: body.default_model });
       } else {
         const entries = path === '/config/providers' ? summary.providers : summary.models;
         const entry = { ...body };
+        if (entries === summary.models && !entry.id) {
+          if (entries.some(model => model.provider === entry.provider && model.name === entry.name)) {
+            return { ok: false, status: 409, json: async () => ({ error: 'this API model is already added for the provider' }) };
+          }
+          entry.id = entry.name.replace(/[^a-zA-Z0-9_-]/g, '-');
+          summary.added_model = entry.id;
+        }
         delete entry.api_token;
         if (entry.task_reasoning_effort === 'inherit') delete entry.task_reasoning_effort;
         const original = path.startsWith('/config/models/') ? decodeURIComponent(path.split('/').at(-1)) : entry.id;
@@ -222,7 +247,7 @@ function thinkingFixture(config = {}) {
   const run = (code) => vm.runInContext(code, context);
   run(source.slice(source.indexOf('class ApiError '), source.indexOf('function markUnauthorized(')));
   run(source.slice(source.indexOf('function updateProjectFormControls('), source.indexOf('function renderProviderList(')));
-  run(source.slice(source.indexOf('const PROVIDER_PRESETS ='), source.indexOf('function populateModels(')));
+  run(source.slice(source.indexOf('function catalogPicker('), source.indexOf('function populateModels(')));
   run(source.slice(source.indexOf('function updateControls('), source.indexOf('function resetRunState(')));
   run(source.slice(source.indexOf('function sessionSwitchLocked('), source.indexOf('function updateProjectTreeState(')));
   run(source.slice(source.indexOf('function selectSettingsSection('), source.indexOf('/* Wiring */')));
@@ -231,52 +256,55 @@ function thinkingFixture(config = {}) {
   return {
     dom, state, requests, run,
     submit: (form) => dom[form].listeners.submit({ preventDefault() {} }),
-    fail(status, message) { failure = { status, message }; },
+    fail(status, message) { failure = status === null ? null : { status, message }; },
     pause() { wait = new Promise((resolve) => { release = resolve; }); },
     resume() { release(); },
     allowDiscard(value) { discard = value; },
+    flushTimers() {
+      const pending = [...timers.values()];
+      timers.clear();
+      return Promise.all(pending.map(fn => fn()));
+    },
   };
 }
 
-test('provider presets fill an editable draft without writing or overwriting another provider', () => {
-  const f = thinkingFixture({ providers: [{ id: 'openai', credential: { stored: 'openai-2' } }] });
+test('provider presets keep connection fields out of the default flow and load after key entry', async () => {
+  const f = thinkingFixture();
   f.dom.newProvider.listeners.click();
-  f.run("applyProviderPreset('openai')");
-  assert.equal(f.dom.providerId.value, 'openai-3');
-  assert.equal(f.dom.providerCredentialName.value, 'openai-3');
-  f.dom.providerId.value = 'work-openai';
-  f.dom.providerId.listeners.input();
-  assert.equal(f.dom.providerCredentialName.value, 'work-openai');
-  f.dom.providerCredentialKind.value = 'env';
-  f.dom.providerCredentialKind.listeners.change();
-  assert.equal(f.dom.providerCredentialName.value, 'OPENAI_API_KEY');
-  f.allowDiscard(false);
-  f.run("applyProviderPreset('anthropic')");
-  assert.equal(f.dom.providerEndpoint.value, 'https://api.openai.com/v1');
-  f.allowDiscard(true);
-  f.run("applyProviderPreset('anthropic')");
-  assert.equal(f.dom.providerProtocol.value, 'anthropic_messages');
+  f.run("applyProviderPreset('opencode-go')");
+  assert.equal(f.dom.providerCustomFields.hidden, true);
+  assert.equal(f.dom.providerManualField.hidden, true);
   assert.equal(f.requests.length, 0);
+  f.dom.providerApiToken.value = 'fixture-go-key';
+  f.dom.providerApiToken.listeners.input();
+  assert.equal(f.requests.length, 0);
+  await f.flushTimers();
+  assert.equal(f.dom.providerCatalogPicker.hidden, false);
+  assert.deepEqual(f.requests[0].body, { preset: 'opencode-go', api_token: 'fixture-go-key' });
+  assert.equal(f.state.config.providers.length, 1, 'a lookup must not save anything');
+  f.dom.providerModelOptions.value = 'deepseek-v4.1-flash';
+  f.dom.providerModelOptions.listeners.change();
+  await f.submit('providerForm');
+  assert.deepEqual(f.requests[1].body, {
+    preset: 'opencode-go', default_model: 'deepseek-v4.1-flash', api_token: 'fixture-go-key',
+  });
+  assert.equal(f.state.config.models.at(-1).name, 'deepseek-v4.1-flash');
+  assert.equal(f.dom.providerApiToken.value, '');
 });
 
-test('local Ollama preset needs no API key but a changed endpoint is not given a placeholder', async () => {
+test('local Ollama loads installed models without a key; custom connection is explicit', async () => {
   const f = thinkingFixture();
   f.run("applyProviderPreset('ollama')");
+  assert.equal(f.dom.providerTokenField.hidden, true);
+  assert.deepEqual(f.requests[0].body, { preset: 'ollama', api_token: '' });
   f.dom.providerDefaultModel.value = 'qwen';
-  f.dom.providerEndpoint.value = 'https://ollama.example.com/v1';
   await f.submit('providerForm');
-  assert.equal(f.requests.length, 0);
-  assert.match(f.dom.providerStatus.textContent, /Enter an API key/);
-  f.dom.providerEndpoint.value = 'http://127.0.0.1:11434/v1';
-  await f.submit('providerForm');
-  assert.equal(f.requests[0].body.api_token, 'ollama');
-  assert.equal(f.dom.providerPresets.hidden, true);
-  f.dom.providerAddModel.listeners.click();
-  assert.equal(f.dom.modelProvider.value, 'ollama');
-  assert.equal(f.dom.modelName.value, 'qwen');
-  assert.equal(f.dom.modelId.value, 'qwen');
-  assert.equal(f.dom.modelForm.hidden, false);
-  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.requests[1].body, { preset: 'ollama', default_model: 'qwen' });
+  assert.equal(f.dom.providerForm.hidden, true);
+  f.run("applyProviderPreset('custom')");
+  assert.equal(f.dom.providerCustomFields.hidden, false);
+  assert.equal(f.dom.providerManualField.hidden, false);
+  assert.equal(f.dom.providerCatalog.hidden, true);
 });
 
 test('thinking controls hydrate omitted defaults without writes or copying inherited settings', () => {
@@ -306,7 +334,7 @@ test('provider and model editors preserve explicit thinking and reset new forms 
     assert.equal(dom.providerTaskThinking.value, 'inherit');
     assert.equal(dom.modelTaskThinking.value, 'inherit');
   }
-  assert.equal(requests.length, 0);
+  assert.equal(requests.filter(request => request.path !== '/config/model-catalog').length, 0);
 });
 
 test('global thinking saves low, off and explicit inherit using authenticated API and canonical config', async () => {
@@ -345,23 +373,24 @@ test('provider and model thinking overrides save and clear without changing inhe
   }
 });
 
-test('models can be renamed with a blank vendor name and deleted after confirmation', async () => {
+test('editing an API model ID preserves the local ID and deletion requires confirmation', async () => {
   const f = thinkingFixture();
   f.run("editModel('fast')");
   assert.equal(f.dom.deleteModel.hidden, false);
   f.dom.modelId.value = 'renamed';
-  f.dom.modelName.value = '';
+  f.dom.modelName.value = 'vendor/replacement:v2';
   await f.submit('modelForm');
   assert.equal(f.requests.at(-1).path, '/config/models/fast');
-  assert.equal(f.requests.at(-1).body.name, '');
+  assert.equal(f.requests.at(-1).body.name, 'vendor/replacement:v2');
+  assert.equal(f.requests.at(-1).body.id, 'fast');
   assert.equal(f.state.config.models.length, 1);
-  assert.equal(f.state.config.models[0].name, 'renamed');
+  assert.equal(f.state.config.models[0].name, 'vendor/replacement:v2');
   f.allowDiscard(false);
   await f.dom.deleteModel.listeners.click();
   assert.equal(f.requests.length, 1);
   f.allowDiscard(true);
   await f.dom.deleteModel.listeners.click();
-  assert.equal(f.requests.at(-1).path, '/config/models/renamed');
+  assert.equal(f.requests.at(-1).path, '/config/models/fast');
   assert.equal(f.requests.at(-1).method, 'DELETE');
   assert.equal(f.state.config.models.length, 0);
   assert.equal(f.dom.deleteModel.hidden, true);
@@ -455,7 +484,7 @@ test('editors separate list, create and edit modes and protect unsaved drafts', 
   assert.equal(f.dom.providerEditorMode.textContent, 'NEW PROVIDER');
   assert.equal(f.dom.saveProvider.textContent, 'Create provider');
   f.dom.providerDisplay.value = 'Draft connection';
-  f.dom.providerForm.listeners.input();
+  f.dom.providerForm.listeners.input({ target: f.dom.providerDisplay });
   f.allowDiscard(false);
   f.run("editProvider('local')");
   assert.equal(f.dom.providerDisplay.value, 'Draft connection');
@@ -472,7 +501,7 @@ test('editors separate list, create and edit modes and protect unsaved drafts', 
   f.dom.newModel.listeners.click();
   assert.equal(f.dom.modelForm.hidden, false);
   assert.equal(f.dom.modelAdvanced.open, false);
-  f.dom.modelForm.listeners.change();
+  f.dom.modelForm.listeners.change({ target: f.dom.modelProvider });
   f.allowDiscard(false);
   f.run("editModel('fast')");
   assert.equal(f.dom.modelEditorMode.textContent, 'NEW MODEL');
@@ -481,23 +510,109 @@ test('editors separate list, create and edit modes and protect unsaved drafts', 
   assert.equal(f.dom.modelEditorMode.textContent, 'EDIT MODEL');
 });
 
-test('new entries cannot silently replace an existing provider or model ID', async () => {
+test('new entries cannot silently replace an existing provider or duplicate a model', async () => {
   const f = thinkingFixture();
   f.dom.newProvider.listeners.click();
   f.dom.providerId.value = 'local';
   await f.submit('providerForm');
   assert.match(f.dom.providerStatus.textContent, /already exists/);
   f.dom.newModel.listeners.click();
-  f.dom.modelId.value = 'fast';
+  f.dom.modelSourceCustom.checked = true;
+  f.dom.modelSourceCustom.listeners.change();
+  f.dom.modelName.value = 'qwen';
   await f.submit('modelForm');
-  assert.match(f.dom.modelStatus.textContent, /already exists/);
-  assert.equal(f.requests.length, 0);
+  assert.match(f.dom.modelStatus.textContent, /already added/);
+  assert.equal(f.requests.at(-1).body.id, undefined);
+  assert.equal(f.state.config.models.length, 1);
+});
+
+test('model catalog searches exact API IDs and marks added entries; late results cannot reopen a form', async () => {
+  const f = thinkingFixture();
+  await f.run("loadModelCatalog(modelCatalog, { provider: 'local' })");
+  assert.equal(f.dom.modelModelOptions.children.find(option => option.value === 'qwen').disabled, false);
+  f.dom.modelProvider.value = 'local';
+  f.run('renderCatalog(modelCatalog)');
+  assert.equal(f.dom.modelModelOptions.children.find(option => option.value === 'qwen').disabled, true);
+  f.dom.modelModelSearch.value = 'NEXT';
+  f.dom.modelModelSearch.listeners.input();
+  assert.deepEqual(f.dom.modelModelOptions.children.map(option => option.value), ['', 'vendor/next:v2']);
+  f.pause();
+  const request = f.run("loadModelCatalog(modelCatalog, { provider: 'local' })");
+  f.dom.cancelModel.listeners.click();
+  f.resume();
+  await request;
+  assert.equal(f.dom.modelCatalogPicker.hidden, true);
+});
+
+test('adding a model defaults to the selected provider and reloads the directory when the provider changes', async () => {
+  const f = thinkingFixture();
+  f.state.config.providers.push({ id: 'deepseek', display_name: 'DeepSeek' });
+  f.state.selection = { provider: 'local' };
+  f.dom.newModel.listeners.click();
+  assert.equal(f.dom.modelSourceCatalog.checked, true);
+  assert.equal(f.dom.modelCatalog.hidden, false);
+  assert.equal(f.dom.modelManualField.hidden, true);
+  assert.deepEqual(f.requests[0].body, { provider: 'local' });
+  f.dom.modelProvider.value = 'deepseek';
+  await f.dom.modelProvider.listeners.change();
+  assert.deepEqual(f.requests[1].body, { provider: 'deepseek' });
+  assert.deepEqual(f.dom.modelModelOptions.children.map(option => option.value), ['', 'deepseek-v4.1-flash']);
+  f.dom.modelModelOptions.value = 'deepseek-v4.1-flash';
+  await f.submit('modelForm');
+  assert.equal(f.requests.at(-1).path, '/config/models');
+  assert.equal(f.requests.at(-1).body.provider, 'deepseek');
+  assert.equal(f.requests.at(-1).body.name, 'deepseek-v4.1-flash');
+  assert.equal(f.dom.modelForm.hidden, true);
+});
+
+test('Custom is opt-in and stale directory results cannot overwrite or submit it', async () => {
+  const f = thinkingFixture();
+  f.dom.newModel.listeners.click();
+  f.pause();
+  const pending = f.dom.modelLoadModels.listeners.click();
+  f.dom.modelSourceCustom.checked = true;
+  f.dom.modelSourceCustom.listeners.change();
+  f.dom.modelName.value = 'vendor/custom';
+  f.resume();
+  await pending;
+  assert.equal(f.dom.modelCatalog.hidden, true);
+  assert.equal(f.dom.modelCatalogPicker.hidden, true);
+  assert.equal(f.dom.modelName.value, 'vendor/custom');
+  const count = f.requests.length;
+  await f.dom.modelProvider.listeners.change();
+  assert.equal(f.requests.length, count, 'Custom does not load models');
+  f.dom.modelName.value = 'vendor/custom';
+  f.dom.modelSourceCatalog.checked = true;
+  await f.dom.modelSourceCatalog.listeners.change();
+  assert.equal(f.dom.modelManualField.hidden, true);
+  await f.submit('modelForm');
+  assert.equal(f.requests.at(-1).path, '/config/model-catalog', 'hidden manual ID must not be saved');
+  assert.match(f.dom.modelStatus.textContent, /Choose a model from the provider list/);
+});
+
+test('a directory failure retains the connection and does not switch to Custom', async () => {
+  const f = thinkingFixture();
+  f.fail(422, 'The provider rejected the API key');
+  f.dom.newModel.listeners.click();
+  await f.run("loadModelCatalog(modelCatalog, { provider: 'local' })");
+  assert.equal(f.state.connected, true);
+  assert.equal(f.dom.modelSourceCatalog.checked, true);
+  assert.equal(f.dom.modelManualField.hidden, true);
+  assert.match(f.dom.modelCatalogStatus.textContent, /rejected the API key/);
+  f.dom.modelSourceCustom.checked = true;
+  f.dom.modelSourceCustom.listeners.change();
+  assert.equal(f.dom.modelManualField.hidden, false);
+  f.dom.modelName.value = 'vendor/model.v2:latest';
+  f.fail(null, '');
+  await f.submit('modelForm');
+  assert.equal(f.requests.at(-1).body.name, 'vendor/model.v2:latest');
+  assert.equal(f.requests.at(-1).body.id, undefined);
 });
 
 test('saving freezes editors, prevents duplicate writes, preserves failures and clears successful drafts', async () => {
   const f = thinkingFixture();
   f.run("editProvider('local')");
-  f.dom.providerForm.listeners.input();
+  f.dom.providerForm.listeners.input({ target: f.dom.providerDisplay });
   f.pause();
   const pending = f.submit('providerForm');
   assert.equal(f.dom.providerFields.disabled, true);
@@ -519,13 +634,28 @@ test('saving freezes editors, prevents duplicate writes, preserves failures and 
 
   f.run("editModel('fast')");
   f.dom.modelName.value = 'draft-model';
-  f.dom.modelForm.listeners.input();
+  f.dom.modelForm.listeners.input({ target: f.dom.modelName });
   f.fail(500, 'Cannot save');
   await f.submit('modelForm');
   assert.equal(f.dom.modelFields.disabled, false);
   assert.equal(f.dom.modelName.value, 'draft-model');
   assert.equal(f.dom.modelForm.dataset.dirty, 'true');
   assert.equal(f.dom.modelStatus.dataset.state, 'error');
+});
+
+test('unsupported thinking choices explain inherited overrides without altering them', () => {
+  const f = thinkingFixture({ task_reasoning_effort: 'low' });
+  f.state.config.providers[0].endpoint = 'https://api.deepseek.com';
+  for (const scope of ['provider', 'model']) {
+    const select = f.dom[`${scope}TaskThinking`];
+    select.options = ['inherit', 'low', 'none'].map(value => ({ value }));
+    f.run(scope === 'provider' ? "editProvider('local')" : "editModel('fast')");
+    assert.deepEqual(select.options.map(option => option.disabled), [false, true, true]);
+    assert.match(f.dom[`${scope}ThinkingHint`].textContent, /global override/);
+    assert.equal(select.value, 'inherit');
+  }
+  assert.equal(f.state.config.task_reasoning_effort, 'low');
+  assert.equal(f.requests.length, 0);
 });
 
 test('referenced providers explain deletion refusal without sending a request', async () => {

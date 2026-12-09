@@ -929,20 +929,21 @@ collapsed unless the edited entry already has overrides. A provider's **+ Model*
 action opens a new model with that provider selected. Local IDs cannot be renamed,
 and a new entry cannot silently overwrite an existing ID.
 
-When adding a provider, pick an OpenCode Go, DeepSeek, OpenAI, Ollama,
-Anthropic, or OpenRouter preset, or enter a custom connection. Presets fill
-connection settings without contacting the service; review them and enter a
-model ID your account or local installation supports. Local Ollama at the
-preset loopback endpoint can be saved without a real API key. After saving,
-**Add model to composer…** opens an editable model draft for the default
-model (or opens that model if it already exists).
+When adding a provider, pick OpenCode Go, DeepSeek, OpenAI, Ollama, Anthropic,
+or OpenRouter, then enter the service's API key. nxa reads the service's model
+directory; choose a default model and save to add it to the composer. Local
+Ollama lists installed models without a key. Listing does not send a chat or
+guarantee access to every listed model. **Add model** defaults to **From
+provider**: select a provider to load and search its directory. Select
+**Custom** to enter an exact API model ID instead, or **Custom endpoint**
+when creating a provider that is not covered by the presets.
 
 Providers support environment-variable credential references or an API key saved
 privately on the server. Stored keys are never returned to the browser. Providers
-can be deleted once all referencing models are reassigned; model deletion still
-requires editing `config.json`. Configuration edits apply to new or restored
-sessions. The composer model selector changes the next task's model in an existing
-session when `--session-store` is enabled; active runs and project tools are unchanged.
+can be deleted once all referencing models are reassigned or removed.
+Configuration edits apply to the next run, including in an already open
+conversation. Changing to a different model in the composer of an existing
+session requires `--session-store`. Active runs and project tools are unchanged.
 
 After a successful connection, the bearer token is saved in same-origin browser
 storage and reused on launch. Disconnect removes it; invalid saved credentials
