@@ -1,6 +1,6 @@
 [package]
 name = "nxa-tools"
-version = "0.4.1-beta.2"
+version = "0.4.1-beta.3"
 edition = "2024"
 autotests = false
 

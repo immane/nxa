@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { label } from '../web/i18n.mjs';
 
 const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 
@@ -64,6 +65,7 @@ function fixture(respond, streams) {
     return target[key] ||= {
       dataset: {}, value: 'draft', childElementCount: 1,
       setAttribute(name, value) { this[name] = value; }, querySelectorAll() { return []; },
+      getAttribute(name) { return this[name]; },
     };
   } });
   const requests = [];
@@ -93,7 +95,7 @@ function fixture(respond, streams) {
   let release;
   let failure;
   const context = vm.createContext({
-    state, dom,
+    state, dom, label,
     api: async (path, options) => {
       requests.push({ path, ...options });
       if (release) await release.promise;

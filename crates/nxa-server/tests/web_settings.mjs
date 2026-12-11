@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { installLocalePicker, label, t } from '../web/i18n.mjs';
 
 test('project settings display reported tool networking without guessing old-server defaults', () => {
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
@@ -158,9 +159,11 @@ function thinkingFixture(config = {}) {
   const dom = Object.fromEntries([...source.slice(0, source.indexOf('const state =')).matchAll(/(\w+): document.querySelector\(/g)]
     .map(([, key]) => [key, {
       value: '', dataset: {}, options: [], disabled: false, textContent: '', listeners: {}, children: [],
+      validity: { badInput: false },
       addEventListener(type, listener) { this.listeners[type] = listener; },
       setAttribute(name, value) { this[name] = value; },
-      focus() {},
+      getAttribute(name) { return this[name]; },
+      focus() { this.focused = true; },
       append(...children) { this.children.push(...children); },
       replaceChildren() { this.children = []; },
       querySelector() { return null; },
@@ -172,6 +175,7 @@ function thinkingFixture(config = {}) {
     dataset: { settingsSection: id }, setAttribute() {}, removeAttribute() {},
   }));
   dom.settingsContent = { scrollTop: 0 };
+  dom.settings.open = true;
   const state = {
     connected: true, credential: 'test-token', thinkingSaving: false, approvals: new Map(),
     config: {
@@ -189,10 +193,10 @@ function thinkingFixture(config = {}) {
   const timers = new Map();
   let nextTimer = 0;
   const context = vm.createContext({
-    dom, state, URL,
+    dom, state, URL, label, t,
     setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id; },
     clearTimeout(id) { timers.delete(id); },
-    node: (_tag, _class, textContent) => ({ textContent }),
+    node: (_tag, _class, textContent) => ({ textContent, setAttribute(name, value) { this[name] = value; } }),
     confirm: () => discard,
     fetch: async (path, options) => {
       const body = options.body === undefined ? undefined : JSON.parse(options.body);
@@ -238,7 +242,6 @@ function thinkingFixture(config = {}) {
       return { ok: true, json: async () => summary };
     },
     setFormStatus(element, message, status) { element.textContent = message; element.dataset.state = status; },
-    optionalCount(element) { return element.value ? Number(element.value) : null; },
     markUnauthorized() { state.connected = false; },
     renderProjectsList() {}, renderSidebarTree() {}, renderProviderList() {}, renderModelList() {},
     updateProjectDisplay() {}, updateModelDisplay() {}, updateSidebarProjectControls() {},
@@ -246,6 +249,7 @@ function thinkingFixture(config = {}) {
   });
   const run = (code) => vm.runInContext(code, context);
   run(source.slice(source.indexOf('class ApiError '), source.indexOf('function markUnauthorized(')));
+  run(source.slice(source.indexOf('function optionalCount('), source.indexOf('function updateConnectionDetail(')));
   run(source.slice(source.indexOf('function updateProjectFormControls('), source.indexOf('function renderProviderList(')));
   run(source.slice(source.indexOf('function catalogPicker('), source.indexOf('function populateModels(')));
   run(source.slice(source.indexOf('function updateControls('), source.indexOf('function resetRunState(')));
@@ -290,6 +294,8 @@ test('provider presets keep connection fields out of the default flow and load a
   });
   assert.equal(f.state.config.models.at(-1).name, 'deepseek-v4.1-flash');
   assert.equal(f.dom.providerApiToken.value, '');
+  assert.equal(f.dom.providerForm.hidden, true);
+  assert.equal(f.dom.providerList.hidden, false);
 });
 
 test('local Ollama loads installed models without a key; custom connection is explicit', async () => {
@@ -368,7 +374,9 @@ test('provider and model thinking overrides save and clear without changing inhe
       assert.equal(state.config[entries][0].task_reasoning_effort, effort === 'inherit' ? undefined : effort);
       assert.equal(Object.hasOwn(state.config[entries][0], 'task_reasoning_effort'), effort !== 'inherit');
       assert.equal(state.config.task_reasoning_effort, 'low');
-      assert.equal(dom[`${scope}Status`].dataset.state, 'ok');
+      assert.equal(dom[`${scope}Form`].hidden, true);
+      assert.equal(dom[`${scope}List`].hidden, false);
+      assert.equal(dom.settingsSaveError.textContent, '');
     }
   }
 });
@@ -385,6 +393,7 @@ test('editing an API model ID preserves the local ID and deletion requires confi
   assert.equal(f.requests.at(-1).body.id, 'fast');
   assert.equal(f.state.config.models.length, 1);
   assert.equal(f.state.config.models[0].name, 'vendor/replacement:v2');
+  f.run("editModel('fast')");
   f.allowDiscard(false);
   await f.dom.deleteModel.listeners.click();
   assert.equal(f.requests.length, 1);
@@ -462,9 +471,9 @@ test('provider API tokens save only with a stored reference and clear after succ
   assert.equal(request.body.credential.stored, 'local');
   assert.equal(request.body.api_token, 'secret-token');
   assert.equal(dom.providerApiToken.value, '');
-  assert.equal(dom.deleteProvider.hidden, false);
+  assert.equal(dom.providerForm.hidden, true);
   assert.equal(Object.hasOwn(state.config.providers[0], 'api_token'), false);
-  assert.equal(dom.providerStatus.dataset.state, 'ok');
+  assert.equal(dom.settingsSaveError.textContent, '');
 
   run("editProvider('local')");
   dom.providerCredentialKind.value = 'env';
@@ -515,15 +524,66 @@ test('new entries cannot silently replace an existing provider or duplicate a mo
   f.dom.newProvider.listeners.click();
   f.dom.providerId.value = 'local';
   await f.submit('providerForm');
-  assert.match(f.dom.providerStatus.textContent, /already exists/);
+  assert.match(f.dom.settingsSaveError.textContent, /^Could not save provider.*already exists/);
   f.dom.newModel.listeners.click();
   f.dom.modelSourceCustom.checked = true;
   f.dom.modelSourceCustom.listeners.change();
   f.dom.modelName.value = 'qwen';
   await f.submit('modelForm');
-  assert.match(f.dom.modelStatus.textContent, /already added/);
+  assert.match(f.dom.settingsSaveError.textContent, /^Could not save model.*already added/);
   assert.equal(f.requests.at(-1).body.id, undefined);
   assert.equal(f.state.config.models.length, 1);
+});
+
+test('provider validation shows a temporary alert and a successful retry closes the editor', async () => {
+  const f = thinkingFixture();
+  f.dom.newProvider.listeners.click();
+  f.run("applyProviderPreset('openai', 'OpenAI')");
+  await f.submit('providerForm');
+  assert.equal(f.dom.settingsSaveError.textContent, 'Could not save provider. Enter an API key.');
+  assert.equal(f.dom.providerStatus.textContent, '');
+  assert.equal(f.dom.providerForm.hidden, false);
+  assert.equal(f.requests.length, 0);
+  await f.flushTimers();
+  assert.equal(f.dom.settingsSaveError.textContent, '');
+  assert.equal(f.dom.providerForm.hidden, false);
+
+  f.dom.providerApiToken.value = 'fixture-key';
+  f.dom.providerDefaultModel.value = 'gpt-5';
+  await f.submit('providerForm');
+  assert.equal(f.dom.providerList.hidden, false);
+  assert.equal(f.dom.settingsSaveError.textContent, '');
+});
+
+test('invalid numeric input shows the model save alert instead of submitting an empty limit', async () => {
+  const f = thinkingFixture();
+  f.run("editModel('fast')");
+  f.dom.modelMaxOutput.validity.badInput = true;
+  await f.submit('modelForm');
+  assert.equal(f.dom.settingsSaveError.textContent, 'Could not save model. Max output tokens must be a positive integer.');
+  assert.equal(f.dom.modelForm.hidden, false);
+  assert.equal(f.requests.length, 0);
+});
+
+test('creating a custom provider returns to the provider list without discarding confirmation', async () => {
+  const f = thinkingFixture();
+  f.run("selectSettingsSection('providers-block')");
+  f.dom.newProvider.listeners.click();
+  f.run("applyProviderPreset('custom', 'Custom endpoint')");
+  f.dom.providerId.value = 'custom';
+  f.dom.providerDisplay.value = 'Custom provider';
+  f.dom.providerCredentialName.value = 'CUSTOM_KEY';
+  f.dom.providerDefaultModel.value = 'vendor/model';
+  f.dom.providerForm.listeners.input({ target: f.dom.providerDisplay });
+  f.allowDiscard(false);
+  f.dom.settingsContent.scrollTop = 200;
+  await f.submit('providerForm');
+  assert.equal(f.state.config.providers.at(-1).id, 'custom');
+  assert.equal(f.dom.providerForm.hidden, true);
+  assert.equal(f.dom.providerList.hidden, false);
+  assert.equal(f.dom.providerForm.dataset.dirty, 'false');
+  assert.equal(f.dom.settingsContent.scrollTop, 0);
+  assert.equal(f.dom.newProvider.focused, true);
 });
 
 test('model catalog searches exact API IDs and marks added entries; late results cannot reopen a form', async () => {
@@ -563,6 +623,7 @@ test('adding a model defaults to the selected provider and reloads the directory
   assert.equal(f.requests.at(-1).body.provider, 'deepseek');
   assert.equal(f.requests.at(-1).body.name, 'deepseek-v4.1-flash');
   assert.equal(f.dom.modelForm.hidden, true);
+  assert.equal(f.dom.modelList.hidden, false);
 });
 
 test('Custom is opt-in and stale directory results cannot overwrite or submit it', async () => {
@@ -587,7 +648,7 @@ test('Custom is opt-in and stale directory results cannot overwrite or submit it
   assert.equal(f.dom.modelManualField.hidden, true);
   await f.submit('modelForm');
   assert.equal(f.requests.at(-1).path, '/config/model-catalog', 'hidden manual ID must not be saved');
-  assert.match(f.dom.modelStatus.textContent, /Choose a model from the provider list/);
+  assert.match(f.dom.settingsSaveError.textContent, /Choose a model from the provider list/);
 });
 
 test('a directory failure retains the connection and does not switch to Custom', async () => {
@@ -607,10 +668,13 @@ test('a directory failure retains the connection and does not switch to Custom',
   await f.submit('modelForm');
   assert.equal(f.requests.at(-1).body.name, 'vendor/model.v2:latest');
   assert.equal(f.requests.at(-1).body.id, undefined);
+  assert.equal(f.dom.modelForm.hidden, true);
+  assert.equal(f.dom.modelList.hidden, false);
 });
 
 test('saving freezes editors, prevents duplicate writes, preserves failures and clears successful drafts', async () => {
   const f = thinkingFixture();
+  f.run("selectSettingsSection('providers-block')");
   f.run("editProvider('local')");
   f.dom.providerForm.listeners.input({ target: f.dom.providerDisplay });
   f.pause();
@@ -621,26 +685,37 @@ test('saving freezes editors, prevents duplicate writes, preserves failures and 
   assert.equal(f.dom.cancelProvider.disabled, true);
   assert.equal(f.dom.saveThinking.disabled, true);
   assert.equal(f.dom.saveProvider.textContent, 'Saving…');
+  assert.equal(f.dom.providerForm.hidden, false);
+  assert.equal(f.dom.providerList.hidden, true);
   await f.submit('providerForm');
   await f.submit('thinkingForm');
   f.dom.newProvider.listeners.click();
   assert.equal(f.dom.providerId.value, 'local');
   assert.equal(f.requests.length, 1);
+  f.run("selectSettingsSection('thinking-form')");
+  f.dom.settingsContent.scrollTop = 100;
   f.resume();
   await pending;
   assert.equal(f.dom.providerFields.disabled, false);
   assert.equal(f.dom.providerForm.dataset.dirty, 'false');
-  assert.equal(f.dom.saveProvider.textContent, 'Save changes');
+  assert.equal(f.dom.providerForm.hidden, true);
+  assert.equal(f.dom.providerList.hidden, false);
+  assert.equal(f.dom.settingsPanels.find(panel => !panel.hidden).id, 'thinking-form');
+  assert.equal(f.dom.settingsContent.scrollTop, 100);
+  assert.equal(f.dom.newProvider.focused, undefined);
 
   f.run("editModel('fast')");
   f.dom.modelName.value = 'draft-model';
   f.dom.modelForm.listeners.input({ target: f.dom.modelName });
-  f.fail(500, 'Cannot save');
+  f.fail(500, 'configuration could not be saved');
   await f.submit('modelForm');
   assert.equal(f.dom.modelFields.disabled, false);
   assert.equal(f.dom.modelName.value, 'draft-model');
   assert.equal(f.dom.modelForm.dataset.dirty, 'true');
-  assert.equal(f.dom.modelStatus.dataset.state, 'error');
+  assert.equal(f.dom.modelForm.hidden, false);
+  assert.equal(f.dom.modelList.hidden, true);
+  assert.equal(f.dom.modelStatus.textContent, '');
+  assert.match(f.dom.settingsSaveError.textContent, /^Could not save model.*Check that the configuration directory is writable/);
 });
 
 test('unsupported thinking choices explain inherited overrides without altering them', () => {
@@ -714,8 +789,16 @@ test('failed thinking saves leave config unchanged and preserve drafts; auth err
       assert.equal(state.config, before);
       assert.equal(JSON.stringify(state.config), serialized);
       assert.equal(control.value, 'none');
-      assert.equal(dom[`${scope}Status`].textContent, 'Thinking override rejected');
-      assert.equal(dom[`${scope}Status`].dataset.state, 'error');
+      if (scope === 'thinking') {
+        assert.equal(dom.thinkingStatus.textContent, 'Thinking override rejected');
+        assert.equal(dom.thinkingStatus.dataset.state, 'error');
+      } else {
+        assert.equal(dom[`${scope}Status`].textContent, '');
+        const detail = status === 401 ? 'Reconnect in Settings → Connection.' : 'Thinking override rejected';
+        assert.equal(dom.settingsSaveError.textContent, `Could not save ${scope}. ${detail}`);
+        assert.equal(dom[`${scope}Form`].hidden, false);
+        assert.equal(dom[`${scope}List`].hidden, true);
+      }
       assert.equal(state.connected, status !== 401);
       assert.equal(state.thinkingSaving, false);
     }
@@ -730,4 +813,28 @@ test('disconnected thinking settings cannot save', async () => {
   assert.equal(dom.taskThinking.disabled, true);
   await submit('thinkingForm');
   assert.equal(requests.length, 0);
+});
+
+test('Chinese save feedback preserves the provider draft without writing it', async () => {
+  const handlers = {};
+  const picker = { addEventListener(kind, listener) { handlers[kind] = listener; } };
+  const root = { documentElement: {}, querySelectorAll: () => [] };
+  await installLocalePicker(root, picker, {
+    navigator: { languages: ['zh-CN'] },
+    addEventListener() {},
+  });
+  try {
+    const f = thinkingFixture();
+    f.dom.newProvider.listeners.click();
+    f.run("applyProviderPreset('custom', 'Custom endpoint')");
+    f.dom.providerId.value = 'unsaved-id';
+    await f.submit('providerForm');
+    assert.equal(f.dom.settingsSaveError.textContent, '提供商保存失败。请输入显示名称。');
+    assert.equal(f.dom.providerId.value, 'unsaved-id');
+    assert.equal(f.dom.providerForm.hidden, false);
+    assert.equal(f.requests.length, 0);
+  } finally {
+    picker.value = 'en';
+    await handlers.change();
+  }
 });

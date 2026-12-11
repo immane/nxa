@@ -13,6 +13,14 @@ pub(crate) fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/javascript; charset=utf-8",
             include_bytes!("../web/app.js"),
         )),
+        "/assets/i18n.mjs" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../web/i18n.mjs"),
+        )),
+        "/assets/zh-CN.mjs" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../web/zh-CN.mjs"),
+        )),
         "/assets/manifest.webmanifest" => Some((
             "application/manifest+json; charset=utf-8",
             include_bytes!("../web/manifest.webmanifest"),
@@ -48,7 +56,14 @@ mod tests {
 
     #[test]
     fn only_the_fixed_assets_are_served() {
-        for path in ["/", "/assets/app.css", "/assets/app.js", "/sw.js"] {
+        for path in [
+            "/",
+            "/assets/app.css",
+            "/assets/app.js",
+            "/assets/i18n.mjs",
+            "/assets/zh-CN.mjs",
+            "/sw.js",
+        ] {
             let (mime, body) = asset(path).expect("documented asset resolves");
             assert!(mime.starts_with("text/"));
             assert!(!body.is_empty());
