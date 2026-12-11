@@ -17,6 +17,7 @@ import zipfile
 from package import MAX_NOTICE_BYTES, TARGET, create_archive
 
 
+CLI_PROFILE = "release-package"
 SDK_VERSION = "1.0.4314.35"
 SDK_FILE = f"microsoft.web.webview2.{SDK_VERSION}.nupkg"
 SDK_URL = f"https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/{SDK_VERSION}/{SDK_FILE}"
@@ -114,8 +115,9 @@ def build(root, destination, sdk_archive, offline):
         )
 
         rust = work / "rust"
-        command = ["cargo", "build", "-p", "nxa-cli", "--bin", "nxa", "--release", "--target", TARGET,
-                   "--locked", "--features", "windows-beta", "--target-dir", str(rust)]
+        command = ["cargo", "build", "-p", "nxa-cli", "--bin", "nxa", "--profile", CLI_PROFILE,
+                   "--target", TARGET, "--locked", "--features", "windows-beta",
+                   "--target-dir", str(rust)]
         if offline:
             command.append("--offline")
         # Keep the portable package independent of a separately installed
@@ -125,12 +127,13 @@ def build(root, destination, sdk_archive, offline):
         subprocess.run(command, cwd=root, check=True, env=env)
 
         shutil.copyfile(desktop / "Release/nxa.exe", stage / "nxa.exe")
-        shutil.copyfile(rust / TARGET / "release/nxa.exe", stage / "nxa-cli.exe")
+        shutil.copyfile(rust / TARGET / CLI_PROFILE / "nxa.exe", stage / "nxa-cli.exe")
         if source_revision(root) != revision:
             raise ValueError("source revision changed during the Windows build")
         return create_archive(root, stage, destination, revision, build_inputs={
             "webview2_sdk": {"version": SDK_VERSION, "sha256": SDK_SHA256},
             "cli_features": ["windows-beta"],
+            "cli_profile": CLI_PROFILE,
             "static_crt": True,
         })
 

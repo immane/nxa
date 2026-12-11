@@ -275,12 +275,13 @@ class WindowsPortablePackageTests(unittest.TestCase):
                 image.write_bytes(self.image(subsystem=2))
             if command[:2] == ["cargo", "build"]:
                 self.assertEqual(command[command.index("-p") + 1], "nxa-cli")
+                self.assertEqual(command[command.index("--profile") + 1], "release-package")
                 self.assertIn("windows-beta", command)
                 self.assertIn("--locked", command)
                 self.assertIn("--offline", command)
                 self.assertIn("+crt-static", kwargs["env"]["CARGO_ENCODED_RUSTFLAGS"])
                 rust = Path(command[command.index("--target-dir") + 1])
-                image = rust / windows_package.TARGET / "release/nxa.exe"
+                image = rust / windows_package.TARGET / "release-package/nxa.exe"
                 image.parent.mkdir(parents=True)
                 image.write_bytes(self.image(subsystem=3))
 
@@ -296,6 +297,8 @@ class WindowsPortablePackageTests(unittest.TestCase):
         with zipfile.ZipFile(result) as archive:
             manifest = json.loads(archive.read(result.stem + "/manifest.json"))
         self.assertEqual(manifest["build"]["cli_features"], ["windows-beta"])
+        self.assertEqual(manifest["build"]["cli_profile"], "release-package")
+        self.assertIs(manifest["build"]["static_crt"], True)
         self.assertEqual(manifest["build"]["webview2_sdk"]["sha256"], hashlib.sha256(raw).hexdigest())
         self.assertEqual(manifest["build_revision"], expected_revision)
 
