@@ -392,7 +392,7 @@
       <div class="config-heading"><div><h3 id="providers-title">Providers</h3><p class="muted">Connect a service and choose a default model.</p></div><button class="primary" id="new-provider" type="button">＋ Add provider</button></div>
       <div class="config-content">
         <div class="config-list" id="provider-list"></div>
-        <form class="config-form config-editor" id="provider-form" hidden aria-labelledby="provider-editor-title">
+        <form class="config-form config-editor" id="provider-form" hidden novalidate aria-labelledby="provider-editor-title">
           <div class="editor-heading"><div><span class="eyebrow" id="provider-editor-mode">NEW PROVIDER</span><h4 id="provider-editor-title">Add provider</h4></div><button id="cancel-provider" type="button">Cancel</button></div>
           <fieldset class="editor-fields" id="provider-fields">
           <div id="provider-presets">
@@ -475,7 +475,7 @@
          <div class="config-heading"><div><h3 id="models-title">Models</h3><p class="muted">Models available in the conversation's model selector.</p></div><button class="primary" id="new-model" type="button">＋ Add model</button></div>
          <div class="config-empty-guide" id="model-provider-guide" hidden><strong>Add a provider first</strong><p class="muted">A model needs an API connection and credentials.</p><button id="model-add-provider" type="button">Go to Providers →</button></div>
          <div class="config-list" id="model-list"></div>
-         <form class="config-form config-editor" id="model-form" hidden aria-labelledby="model-editor-title">
+         <form class="config-form config-editor" id="model-form" hidden novalidate aria-labelledby="model-editor-title">
            <div class="editor-heading"><div><span class="eyebrow" id="model-editor-mode">NEW MODEL</span><h4 id="model-editor-title">Add model</h4></div><button id="cancel-model" type="button">Cancel</button></div>
            <fieldset class="editor-fields" id="model-fields">
            <label for="model-provider">Provider</label><select id="model-provider"></select>
@@ -540,6 +540,7 @@
     </section>
     </div>
     </div>
+    <div id="settings-save-error" class="settings-save-error" role="alert" aria-atomic="true"></div>
   </dialog>
 </body>
 </html>

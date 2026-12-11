@@ -14,6 +14,7 @@ const dom = {
   settingsButtons: [...document.querySelectorAll('[data-settings-section]')],
   settingsPanels: [...document.querySelectorAll('.settings-panel')],
   settingsContent: document.querySelector('.settings-content'),
+  settingsSaveError: document.querySelector('#settings-save-error'),
   serverVersion: document.querySelector('#server-version'),
   installApp: document.querySelector('#install-app'),
   installNote: document.querySelector('#install-note'),
@@ -1485,7 +1486,7 @@ function setFormStatus(element, text, stateName) {
 
 function optionalCount(input, label) {
   const raw = input.value.trim();
-  if (!raw) return null;
+  if (!raw && !input.validity.badInput) return null;
   const value = Number(raw);
   if (!Number.isInteger(value) || value <= 0) throw new Error(`${label} must be a positive integer.`);
   return value;
@@ -1929,10 +1930,10 @@ function resetProviderForm({ open = false, force = false } = {}) {
   return true;
 }
 
-function editProvider(id, { force = false } = {}) {
+function editProvider(id) {
   const provider = state.config?.providers?.find((entry) => entry.id === id);
   if (!provider) return;
-  if (!force && !canLeaveEditor(dom.providerForm)) return;
+  if (!canLeaveEditor(dom.providerForm)) return;
   dom.providerForm.hidden = false;
   dom.providerList.hidden = true;
   dom.providerForm.dataset.dirty = 'false';
@@ -1975,7 +1976,7 @@ function editProvider(id, { force = false } = {}) {
   dom.providerContextWindow.value = provider.context_window_tokens ?? '';
   dom.providerTaskThinking.value = provider.task_reasoning_effort ?? 'inherit';
   updateProviderThinkingChoices();
-  setFormStatus(dom.providerStatus, `Editing ${provider.display_name || provider.id}.`);
+  setFormStatus(dom.providerStatus, '');
   renderProviderList();
   dom.providerDisplay.focus();
 }
@@ -2049,10 +2050,10 @@ function openModelCatalog(provider) {
   return true;
 }
 
-function editModel(id, { force = false } = {}) {
+function editModel(id) {
   const model = state.config?.models?.find((entry) => entry.id === id);
   if (!model) return;
-  if (!force && !canLeaveEditor(dom.modelForm)) return;
+  if (!canLeaveEditor(dom.modelForm)) return;
   dom.modelForm.hidden = false;
   dom.modelList.hidden = true;
   dom.modelForm.dataset.dirty = 'false';
@@ -2074,7 +2075,7 @@ function editModel(id, { force = false } = {}) {
   dom.modelMaxOutput.value = model.max_output_tokens ?? '';
   dom.modelTaskThinking.value = model.task_reasoning_effort ?? 'inherit';
   updateModelThinkingChoices();
-  setFormStatus(dom.modelStatus, `Editing ${model.name || model.id}.`);
+  setFormStatus(dom.modelStatus, '');
   renderModelList();
   dom.modelName.focus();
 }
@@ -8346,6 +8347,7 @@ dom.addProjectSidebar.addEventListener('click', () => {
 });
 dom.settings.addEventListener('close', () => {
   dom.token.value = '';
+  clearSettingsSaveError();
 });
 
 dom.imageLightbox?.addEventListener('click', closeImageLightbox);
@@ -8526,8 +8528,6 @@ for (const form of [dom.providerForm, dom.modelForm]) {
   const markDirty = (event) => {
     if ([providerCatalog.search, modelCatalog.search, dom.modelSourceCatalog, dom.modelSourceCustom].includes(event.target)) return;
     form.dataset.dirty = 'true';
-    const provider = form === dom.providerForm;
-    setFormStatus(provider ? dom.providerStatus : dom.modelStatus, 'Unsaved changes', 'busy');
   };
   form.addEventListener('input', markDirty);
   form.addEventListener('change', markDirty);
@@ -8619,33 +8619,84 @@ dom.thinkingForm.addEventListener('submit', async (event) => {
   }
 });
 
+let settingsSaveErrorTimer;
+
+function clearSettingsSaveError() {
+  clearTimeout(settingsSaveErrorTimer);
+  dom.settingsSaveError.textContent = '';
+}
+
+function showSettingsSaveError(entry, detail, input) {
+  if (!dom.settings.open) return;
+  input?.focus();
+  dom.settingsSaveError.textContent = `Could not save ${entry}. ${detail}`;
+  settingsSaveErrorTimer = setTimeout(clearSettingsSaveError, 7_000);
+}
+
+function configSaveErrorDetail(error) {
+  if (error instanceof ApiError && error.status === 401) {
+    return state.desktopLogin ? 'Sign in again in the desktop app.' : 'Reconnect in Settings → Connection.';
+  }
+  if (error instanceof TypeError) {
+    return 'The server did not confirm the save. Check your connection before retrying.';
+  }
+  if (error.message === 'configuration could not be saved') {
+    return 'The server could not write its configuration. Check that the configuration directory is writable and try again.';
+  }
+  return error.message;
+}
+
+function focusConfigList(section, addButton) {
+  if (!dom.settings.open || !dom.settingsPanels.some(panel => panel.id === section && !panel.hidden)) return;
+  dom.settingsContent.scrollTop = 0;
+  addButton.focus();
+}
+
 dom.providerForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!state.connected || state.configSaving || state.thinkingSaving) return;
+  clearSettingsSaveError();
+  setFormStatus(dom.providerStatus, '');
   const preset = dom.providerForm.dataset.preset;
   const guided = preset && preset !== 'custom';
   const id = dom.providerId.value.trim();
   if (!guided && !dom.providerForm.dataset.original && state.config?.providers?.some((provider) => provider.id === id)) {
-    setFormStatus(dom.providerStatus, 'This provider ID already exists. Choose another ID or edit the existing provider.', 'error');
-    dom.providerId.focus();
+    showSettingsSaveError('provider', 'This provider ID already exists. Choose another ID or edit the existing provider.', dom.providerId);
     return;
   }
   const displayName = dom.providerDisplay.value.trim();
   const defaultModel = dom.providerDefaultModel.value.trim();
   const credentialName = dom.providerCredentialName.value.trim();
-  if (!defaultModel || (!guided && !(id && displayName && credentialName))) {
-    setFormStatus(dom.providerStatus, guided ? 'Choose a default model.' : 'Enter the provider ID, display name, default model and credential reference.', 'error');
+  if (!guided) {
+    const missing = [
+      [id, 'Enter a provider ID.', dom.providerId],
+      [displayName, 'Enter a display name.', dom.providerDisplay],
+      [credentialName, `Enter the ${dom.providerCredentialLabel.textContent.toLowerCase()}.`, dom.providerCredentialName],
+    ].find(([value]) => !value);
+    if (missing) {
+      const [, detail, input] = missing;
+      showSettingsSaveError('provider', detail, input);
+      return;
+    }
+  }
+  const credentialKind = dom.providerCredentialKind.value;
+  const token = guided || credentialKind === 'stored' ? dom.providerApiToken.value.trim() : '';
+  if (guided && preset !== 'ollama' && !token) {
+    showSettingsSaveError('provider', 'Enter an API key.', dom.providerApiToken);
+    return;
+  }
+  if (!defaultModel) {
+    showSettingsSaveError('provider', 'Choose or enter a default model.');
     return;
   }
   let contextWindow;
   try {
     contextWindow = optionalCount(dom.providerContextWindow, 'Context window');
   } catch (error) {
-    setFormStatus(dom.providerStatus, error.message, 'error');
+    showSettingsSaveError('provider', error.message, dom.providerContextWindow);
     return;
   }
   const endpoint = dom.providerEndpoint.value.trim() || null;
-  const credentialKind = dom.providerCredentialKind.value;
   const credential = { [credentialKind]: credentialName };
   const body = guided ? { preset, default_model: defaultModel } : {
     id,
@@ -8659,54 +8710,46 @@ dom.providerForm.addEventListener('submit', async (event) => {
     context_window_tokens: contextWindow,
     task_reasoning_effort: dom.providerTaskThinking.value,
   };
-  if (guided || credentialKind === 'stored') {
-    const token = dom.providerApiToken.value.trim();
-    if (guided && preset !== 'ollama' && !token) {
-      setFormStatus(dom.providerStatus, 'Enter an API key.', 'error');
-      dom.providerApiToken.focus();
-      return;
-    }
-    if (token) body.api_token = token;
-  }
+  if (token) body.api_token = token;
   dom.saveProvider.disabled = true;
   state.configSaving = 'provider';
   updateControls();
-  setFormStatus(dom.providerStatus, 'Saving provider…', 'busy');
   try {
     const summary = await api('/config/providers', { method: 'POST', body });
     state.config = summary;
     updateConnectionDetail();
     populateModels(summary.added_model);
     renderConfigEditors();
-    if (guided) {
-      resetProviderForm({ force: true });
-      setFormStatus(dom.providerStatus, `Saved provider and added ${defaultModel} to the composer.`, 'ok');
-    } else {
-      editProvider(id, { force: true });
-      setFormStatus(dom.providerStatus, `Saved ${displayName}. Changes apply to the next run.`, 'ok');
-    }
+    resetProviderForm({ force: true });
     updateSessionDisplay();
     updateControls();
   } catch (error) {
-    setFormStatus(dom.providerStatus, error.message, 'error');
-    if (error instanceof ApiError && error.status === 401) markUnauthorized();
+    showSettingsSaveError('provider', configSaveErrorDetail(error));
+    return;
   } finally {
     state.configSaving = false;
     updateControls();
   }
+  focusConfigList('providers-block', dom.newProvider);
 });
 
 dom.modelForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!state.connected || state.configSaving || state.thinkingSaving) return;
+  clearSettingsSaveError();
+  setFormStatus(dom.modelStatus, '');
   const original = dom.modelForm.dataset.original;
   const provider = dom.modelProvider.value;
   const fromCatalog = !original && dom.modelSourceCatalog.checked;
   const name = (fromCatalog ? dom.modelModelOptions.value : dom.modelName.value).trim();
-  if (!provider || !name || (fromCatalog && !modelCatalog.models.includes(name))) {
-    setFormStatus(dom.modelStatus, fromCatalog
+  if (!provider) {
+    showSettingsSaveError('model', 'Choose a provider.', dom.modelProvider);
+    return;
+  }
+  if (!name || (fromCatalog && !modelCatalog.models.includes(name))) {
+    showSettingsSaveError('model', fromCatalog
       ? 'Choose a model from the provider list, or choose Custom.'
-      : 'Choose a provider and enter an API model ID.', 'error');
+      : 'Enter an API model ID.', fromCatalog ? undefined : dom.modelName);
     return;
   }
   let contextWindow;
@@ -8715,13 +8758,12 @@ dom.modelForm.addEventListener('submit', async (event) => {
     contextWindow = optionalCount(dom.modelContextWindow, 'Context window');
     maxOutput = optionalCount(dom.modelMaxOutput, 'Max output tokens');
   } catch (error) {
-    setFormStatus(dom.modelStatus, error.message, 'error');
+    showSettingsSaveError('model', error.message);
     return;
   }
   dom.saveModel.disabled = true;
   state.configSaving = 'model';
   updateControls();
-  setFormStatus(dom.modelStatus, 'Saving model…', 'busy');
   try {
     const summary = await api(original ? `/config/models/${encodeURIComponent(original)}` : '/config/models', {
       method: 'POST',
@@ -8738,19 +8780,18 @@ dom.modelForm.addEventListener('submit', async (event) => {
     updateConnectionDetail();
     populateModels(summary.added_model);
     renderConfigEditors();
-    if (original) editModel(original, { force: true });
-    else resetModelForm({ force: true });
-    setFormStatus(dom.modelStatus, `Saved ${name}. Changes apply to the next run.`, 'ok');
+    resetModelForm({ force: true });
     updateSessionDisplay();
     updateControls();
   } catch (error) {
-    setFormStatus(dom.modelStatus, error.message, 'error');
-    if (error instanceof ApiError && error.status === 401) markUnauthorized();
+    showSettingsSaveError('model', configSaveErrorDetail(error));
+    return;
   } finally {
     state.configSaving = false;
     updateControls();
     dom.saveModel.disabled = !state.config?.providers?.length;
   }
+  focusConfigList('models-block', dom.newModel);
 });
 
 /* Composer palette */

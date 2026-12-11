@@ -3570,6 +3570,25 @@ dialog .theme-card {
   letter-spacing: -0.02em;
 }
 
+.settings-save-error {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: 56px;
+  inset-inline-end: 12px;
+  max-inline-size: min(360px, calc(100% - 24px));
+  pointer-events: none;
+}
+
+.settings-save-error:not(:empty) {
+  padding: 10px 14px;
+  border: 1px solid var(--danger);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--danger);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+
 .settings-version strong {
   color: var(--accent);
 }
