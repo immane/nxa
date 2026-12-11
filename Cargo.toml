@@ -16,9 +16,9 @@ debug = false
 inherits = "dev"
 debug = true
 
-# Distributed macOS app artifacts. Dropping the symbol table and favoring size
-# removes about 30% of the packaged app; measured spawn-to-health latency was
-# unchanged. The ordinary release profile keeps symbols for local diagnosis.
+# Size-focused release packages. Dropping the symbol table and favoring size
+# removed about 30% of the packaged Mac app; measured spawn-to-health latency
+# was unchanged. Ordinary release keeps symbols.
 [profile.release-package]
 inherits = "release"
 opt-level = "s"

@@ -46,10 +46,11 @@ python3 -B crates/nxa-tui/tests/stage3_parity.py /path/to/bin/nxa --multicall
 sh scripts/check-macos-dmg.sh /path/to/package.dmg
 ```
 
-The Windows release job runs `check-release-cli.py` on the extracted
-`nxa-cli.exe`. It does not replace interactive Windows console or WebView2/MXC
-acceptance. The macOS job likewise does not replace Finder App launch, upgrade,
-and mounting on the minimum supported macOS version.
+The Windows release job builds `nxa-cli.exe` with `release-package` and runs
+`check-release-cli.py` on that executable after extraction. It does not replace
+interactive Windows console or WebView2/MXC acceptance. The macOS job likewise
+does not replace Finder App launch, upgrade, and mounting on the minimum
+supported macOS version.
 
 Run checks for the affected packages, **sequentially**. Concurrent Cargo builds,
 tests, and clippy commands share the target directory lock and do not accelerate

@@ -9,7 +9,9 @@ python -B packaging/windows/build.py --fetch-build-sdk --output-dir dist
 
 This builds the launcher and `windows-beta` multicall CLI from the same Git
 revision with a static C runtime, then writes a versioned ZIP and SHA-256
-sidecar. `--fetch-build-sdk` downloads and verifies the fixed Microsoft
+sidecar. The CLI uses the size-focused `release-package` Cargo profile and
+records it in the manifest; the desktop launcher keeps its native Release
+build. `--fetch-build-sdk` downloads and verifies the fixed Microsoft
 WebView2 **build SDK** from NuGet; it does not install or download
 Evergreen Runtime, MXC, or any other runtime component. For an offline
 build, use `--offline --webview2-sdk-archive <path-to-nupkg>` with cached
@@ -59,14 +61,16 @@ cmake -S packaging/windows -B target/windows-desktop -A x64 `
 cmake --build target/windows-desktop --config Release --target nxa
 ```
 
-This produces the `nxa.exe` launcher on native Windows. Build its
-matching console executable from the same revision and stage it as
+This produces the `nxa.exe` launcher on native Windows. For local development,
+build its matching console executable from the same revision and stage it as
 `nxa-cli.exe` beside the launcher:
 
 ```powershell
 cargo build -p nxa-cli --release --target x86_64-pc-windows-msvc --locked --features windows-beta
 Copy-Item target/x86_64-pc-windows-msvc/release/nxa.exe target/windows-desktop/Release/nxa-cli.exe
 ```
+
+Use `build.py` for the portable release instead of these development commands.
 
 The launcher prompts for a project folder and asks the sibling Server for
 `--windows-beta` explicitly. An unavailable or invalid MXC component blocks
