@@ -953,6 +953,9 @@ works in memory only. **Settings → Appearance** offers clickable palette previ
 Graphite, Midnight, Forest, Ocean and Amethyst (dark), Paper, Sand, Blossom and
 Lavender (light), or System to follow the device. Changes apply immediately and
 are remembered in this browser; the radio cards also support arrow-key selection.
+Use **Settings → Appearance → Language** to follow the browser language or
+choose English or 简体中文. The interface changes without reloading the page;
+chat content is unchanged.
 The static shell is public, but API authentication and Host/Origin checks remain
 enforced. Assistant text renders a bounded Markdown subset (headings, emphasis,
 lists, quotes, fenced code, tables, and safe links); raw HTML, images, and syntax

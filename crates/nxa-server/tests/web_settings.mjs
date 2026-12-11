@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { installLocalePicker, label, t } from '../web/i18n.mjs';
 
 test('project settings display reported tool networking without guessing old-server defaults', () => {
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
@@ -161,6 +162,7 @@ function thinkingFixture(config = {}) {
       validity: { badInput: false },
       addEventListener(type, listener) { this.listeners[type] = listener; },
       setAttribute(name, value) { this[name] = value; },
+      getAttribute(name) { return this[name]; },
       focus() { this.focused = true; },
       append(...children) { this.children.push(...children); },
       replaceChildren() { this.children = []; },
@@ -191,10 +193,10 @@ function thinkingFixture(config = {}) {
   const timers = new Map();
   let nextTimer = 0;
   const context = vm.createContext({
-    dom, state, URL,
+    dom, state, URL, label, t,
     setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id; },
     clearTimeout(id) { timers.delete(id); },
-    node: (_tag, _class, textContent) => ({ textContent }),
+    node: (_tag, _class, textContent) => ({ textContent, setAttribute(name, value) { this[name] = value; } }),
     confirm: () => discard,
     fetch: async (path, options) => {
       const body = options.body === undefined ? undefined : JSON.parse(options.body);
@@ -811,4 +813,28 @@ test('disconnected thinking settings cannot save', async () => {
   assert.equal(dom.taskThinking.disabled, true);
   await submit('thinkingForm');
   assert.equal(requests.length, 0);
+});
+
+test('Chinese save feedback preserves the provider draft without writing it', async () => {
+  const handlers = {};
+  const picker = { addEventListener(kind, listener) { handlers[kind] = listener; } };
+  const root = { documentElement: {}, querySelectorAll: () => [] };
+  await installLocalePicker(root, picker, {
+    navigator: { languages: ['zh-CN'] },
+    addEventListener() {},
+  });
+  try {
+    const f = thinkingFixture();
+    f.dom.newProvider.listeners.click();
+    f.run("applyProviderPreset('custom', 'Custom endpoint')");
+    f.dom.providerId.value = 'unsaved-id';
+    await f.submit('providerForm');
+    assert.equal(f.dom.settingsSaveError.textContent, '提供商保存失败。请输入显示名称。');
+    assert.equal(f.dom.providerId.value, 'unsaved-id');
+    assert.equal(f.dom.providerForm.hidden, false);
+    assert.equal(f.requests.length, 0);
+  } finally {
+    picker.value = 'en';
+    await handlers.change();
+  }
 });

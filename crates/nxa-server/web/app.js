@@ -1,9 +1,13 @@
+import { installLocalePicker, label, t } from './i18n.mjs';
+
 const MAX_ASSISTANT_CHARS = 200_000;
 const MAX_TOOL_CHARS = 64_000;
 const MAX_TITLE_CHARS = 56;
 const MAX_STREAM_RETRIES = 2;
 const MAX_SSE_FRAME_CHARS = 4 * 1024 * 1024;
 const TOKEN_PATTERN = /^[a-f\d]{64}$/i;
+
+void installLocalePicker(document, document.querySelector('#ui-language'));
 
 const dom = {
   root: document.documentElement,
@@ -442,20 +446,22 @@ function clip(text, limit) {
   return text.slice(0, end);
 }
 
-function setStatus(element, text, stateName) {
-  element.textContent = text;
+function setStatus(element, text, stateName, localize = false) {
+  if (localize) label(element, text);
+  else element.textContent = text;
   if (stateName) element.dataset.state = stateName;
   else delete element.dataset.state;
 }
 
 function setRunStatus(text, stateName) {
   if (state.historyRender) return;
-  setStatus(dom.runStatus, text, stateName);
-  dom.runStatus.title = text;
+  setStatus(dom.runStatus, text, stateName, true);
+  label(dom.runStatus, text, undefined, 'title');
+  dom.runStatus.dataset.message = text;
 }
 
 function setConnectionStatus(text, stateName) {
-  setStatus(dom.connectionStatus, text, stateName);
+  setStatus(dom.connectionStatus, text, stateName, true);
 }
 
 function describeModelLabel() {
@@ -481,19 +487,19 @@ function updateWelcome() {
     dom.desktopReconnect.hidden = !state.embedded || state.connected || state.connecting || !dom.welcome.hidden;
   }
   if (!state.connected) {
-    dom.welcomeContext.textContent = state.connecting
+    label(dom.welcomeContext, state.connecting
       ? 'Connecting to your local nxa server…'
       : state.desktopLogin
         ? state.embedded
           ? 'Sign in with nxa to continue.'
           : 'Choose Open in Default Browser from the nxa menu to sign in again.'
-        : 'Connect to your local nxa server to start.';
+        : 'Connect to your local nxa server to start.');
     return;
   }
   const parts = [];
   if (state.projects?.enabled) parts.push(state.projectSelection?.label || 'No project');
   parts.push(describeModelLabel());
-  dom.welcomeContext.textContent = `Next task uses ${parts.join(' · ')}.`;
+  label(dom.welcomeContext, 'Next task uses {selection}.', { selection: parts.join(' · ') });
 }
 
 function selectedOutcome(outcome) {
@@ -1628,7 +1634,7 @@ function renderProviderList() {
   dom.providerList.replaceChildren();
   const providers = Array.isArray(state.config?.providers) ? state.config.providers : [];
   if (!providers.length) {
-    dom.providerList.append(node('p', 'config-empty', 'No providers configured. The demo script is still available.'));
+    dom.providerList.append(label(node('p', 'config-empty'), 'No providers configured. The demo script is still available.'));
   }
   for (const provider of providers) {
     const item = node('div', 'config-item');
@@ -1636,23 +1642,22 @@ function renderProviderList() {
     const text = node('div', 'config-item-text');
     text.append(node('span', 'config-item-title', provider.display_name || provider.id));
     const count = state.config?.models?.filter((model) => model.provider === provider.id).length || 0;
-    const availability = provider.enabled === false ? 'Disabled' : 'Enabled';
-    text.append(node(
-      'span',
-      'config-item-meta',
-      `${provider.id} · ${availability} · ${count} model${count === 1 ? '' : 's'}`,
-    ));
-    text.append(node('span', 'config-item-meta', `${provider.protocol} · ${provider.endpoint || 'Default endpoint'}`));
+    const summary = provider.enabled === false
+      ? (count === 1 ? '{id} · Disabled · {count} model' : '{id} · Disabled · {count} models')
+      : (count === 1 ? '{id} · Enabled · {count} model' : '{id} · Enabled · {count} models');
+    text.append(label(node('span', 'config-item-meta'), summary, { id: provider.id, count }));
+    text.append(provider.endpoint ? node('span', 'config-item-meta', `${provider.protocol} · ${provider.endpoint}`)
+      : label(node('span', 'config-item-meta'), '{protocol} · Default endpoint', { protocol: provider.protocol }));
     item.append(text);
     const actions = node('div', 'config-item-actions');
-    const edit = node('button', '', 'Edit');
+    const edit = label(node('button'), 'Edit');
     edit.type = 'button';
-    edit.setAttribute('aria-label', `Edit provider ${provider.display_name || provider.id}`);
+    label(edit, 'Edit provider {name}', { name: provider.display_name || provider.id }, 'aria-label');
     edit.setAttribute('aria-pressed', item.dataset.selected);
     edit.addEventListener('click', () => editProvider(provider.id));
-    const addModel = node('button', '', '＋ Model');
+    const addModel = label(node('button'), '＋ Model');
     addModel.type = 'button';
-    addModel.setAttribute('aria-label', `Add model for ${provider.display_name || provider.id}`);
+    label(addModel, 'Add model for {name}', { name: provider.display_name || provider.id }, 'aria-label');
     addModel.addEventListener('click', () => {
       if (!openModelCatalog(provider.id)) return;
       selectSettingsSection('models-block');
@@ -1669,7 +1674,7 @@ function renderModelList() {
   const models = Array.isArray(state.config?.models) ? state.config.models : [];
   const providers = Array.isArray(state.config?.providers) ? state.config.providers : [];
   if (!models.length) {
-    dom.modelList.append(node('p', 'config-empty', 'No selectable models configured.'));
+    dom.modelList.append(label(node('p', 'config-empty'), 'No selectable models configured.'));
   }
   for (const model of models) {
     const item = node('div', 'config-item');
@@ -1677,12 +1682,15 @@ function renderModelList() {
     const text = node('div', 'config-item-text');
     text.append(node('span', 'config-item-title', model.name || model.id));
     const provider = providers.find((entry) => entry.id === model.provider);
-    text.append(node('span', 'config-item-meta', `${model.id} · ${provider?.display_name || model.provider}${provider?.enabled === false ? ' · Provider disabled' : ''}`));
+    const providerName = provider?.display_name || model.provider;
+    text.append(provider?.enabled === false
+      ? label(node('span', 'config-item-meta'), '{id} · {provider} · Provider disabled', { id: model.id, provider: providerName })
+      : node('span', 'config-item-meta', `${model.id} · ${providerName}`));
     item.append(text);
     const actions = node('div', 'config-item-actions');
-    const edit = node('button', '', 'Edit');
+    const edit = label(node('button'), 'Edit');
     edit.type = 'button';
-    edit.setAttribute('aria-label', `Edit model ${model.name || model.id}`);
+    label(edit, 'Edit model {name}', { name: model.name || model.id }, 'aria-label');
     edit.setAttribute('aria-pressed', item.dataset.selected);
     edit.disabled = Boolean(state.configSaving || state.thinkingSaving || !state.connected);
     edit.addEventListener('click', () => editModel(model.id));
@@ -1693,7 +1701,9 @@ function renderModelList() {
   const previous = dom.modelProvider.value;
   dom.modelProvider.replaceChildren();
   for (const provider of providers) {
-    const option = node('option', '', `${provider.display_name || provider.id}${provider.enabled === false ? ' (disabled)' : ''}`);
+    const name = provider.display_name || provider.id;
+    const option = provider.enabled === false
+      ? label(node('option'), '{name} (disabled)', { name }) : node('option', '', name);
     option.value = provider.id;
     dom.modelProvider.append(option);
   }
@@ -1717,6 +1727,11 @@ function catalogPicker(scope, input) {
 const providerCatalog = catalogPicker('provider', dom.providerDefaultModel);
 const modelCatalog = catalogPicker('model', dom.modelModelOptions);
 
+function setLocalizedFormStatus(element, english, stateName, values) {
+  setFormStatus(element, '', stateName);
+  label(element, english, values);
+}
+
 function resetCatalog(picker) {
   picker.generation += 1;
   if (picker.timer) clearTimeout(picker.timer);
@@ -1725,7 +1740,7 @@ function resetCatalog(picker) {
   picker.list.hidden = true;
   picker.search.value = '';
   picker.options.value = '';
-  setFormStatus(picker.status, '');
+  setLocalizedFormStatus(picker.status, '');
 }
 
 function renderCatalog(picker) {
@@ -1734,12 +1749,12 @@ function renderCatalog(picker) {
   const added = new Set(picker.scope === 'model'
     ? (state.config?.models || []).filter(model => model.provider === dom.modelProvider.value).map(model => model.name) : []);
   picker.options.replaceChildren();
-  const placeholder = node('option', '', 'Choose a model');
+  const placeholder = label(node('option'), 'Choose a model');
   placeholder.value = '';
   picker.options.append(placeholder);
   for (const id of picker.models) {
     if (id !== selected && !id.toLowerCase().includes(query)) continue;
-    const option = node('option', '', added.has(id) ? `${id} (added)` : id);
+    const option = added.has(id) ? label(node('option'), '{id} (added)', { id }) : node('option', '', id);
     option.value = id;
     option.disabled = added.has(id);
     picker.options.append(option);
@@ -1753,21 +1768,21 @@ async function loadModelCatalog(picker, body) {
   const generation = picker.generation;
   const connection = state.connectGeneration;
   const current = () => generation === picker.generation && connection === state.connectGeneration && state.connected;
-  setFormStatus(picker.status, 'Loading models…', 'busy');
+  setLocalizedFormStatus(picker.status, 'Loading models…', 'busy');
   try {
     const result = await api('/config/model-catalog', { method: 'POST', body });
     if (!current()) return;
     picker.models = Array.isArray(result.models) ? result.models : [];
     picker.list.hidden = !picker.models.length;
     renderCatalog(picker);
-    setFormStatus(picker.status, picker.models.length
+    setLocalizedFormStatus(picker.status, picker.models.length
       ? (body.preset === 'opencode-go' ? 'Go key accepted. Workspace settings may restrict individual models.' : '')
       : picker === modelCatalog
         ? 'No models returned. Choose Custom to enter an API model ID.'
         : 'No models returned. Enter an API model ID manually if you know it.');
   } catch (error) {
     if (!current()) return;
-    setFormStatus(picker.status, error.message, 'error');
+    setLocalizedFormStatus(picker.status, '{detail}', 'error', { detail: error.message });
     if (error instanceof ApiError && error.status === 401) markUnauthorized();
   }
 }
@@ -1786,7 +1801,7 @@ function loadSelectedModelCatalog() {
   const provider = state.config?.providers?.find(entry => entry.id === id);
   if (!provider || provider.enabled === false) {
     resetCatalog(modelCatalog);
-    setFormStatus(modelCatalog.status, 'Choose an enabled provider to load its models.');
+    setLocalizedFormStatus(modelCatalog.status, 'Choose an enabled provider to load its models.');
     return;
   }
   return loadModelCatalog(modelCatalog, { provider: id });
@@ -1798,23 +1813,25 @@ function providerCatalogRequest() {
     : dom.providerForm.dataset.original ? { provider: dom.providerForm.dataset.original } : null;
 }
 
-function applyProviderPreset(key, label = key) {
+function applyProviderPreset(key, serviceName = key) {
   if (dom.providerForm.dataset.original || !resetProviderForm({ open: true })) return;
   dom.providerForm.dataset.preset = key;
   for (const button of dom.providerPresets.querySelectorAll('[data-provider-preset]')) {
     button.setAttribute('aria-pressed', String(button.dataset.providerPreset === key));
   }
   const custom = key === 'custom';
-  dom.providerEditorTitle.textContent = label;
+  if (custom) label(dom.providerEditorTitle, 'Custom endpoint');
+  else if (key === 'ollama') label(dom.providerEditorTitle, 'Ollama · local');
+  else label(dom.providerEditorTitle, '{name}', { name: serviceName });
   dom.providerCustomFields.hidden = dom.providerAdvanced.hidden = !custom;
   dom.providerModelFields.hidden = false;
   dom.providerManualField.hidden = !custom;
   dom.providerCatalog.hidden = custom;
   dom.providerTokenField.hidden = custom || key === 'ollama';
   dom.providerId.required = dom.providerDisplay.required = dom.providerCredentialName.required = custom;
-  dom.providerPresetHint.textContent = custom ? 'Enter your connection settings.'
+  label(dom.providerPresetHint, custom ? 'Enter your connection settings.'
     : key === 'ollama' ? 'Choose an installed model on the nxa server host.'
-    : 'Paste an API key to load models and choose a default.';
+    : 'Paste an API key to load models and choose a default.');
   updateConfigBusy();
   if (key === 'ollama') loadModelCatalog(providerCatalog, providerCatalogRequest());
   (custom ? dom.providerId : key === 'ollama' ? dom.providerLoadModels : dom.providerApiToken).focus();
@@ -1823,11 +1840,11 @@ function applyProviderPreset(key, label = key) {
 function updateProviderCredentialFields() {
   const stored = dom.providerCredentialKind.value === 'stored';
   dom.providerTokenField.hidden = !stored;
-  dom.providerCredentialName.placeholder = stored ? 'stored-name' : 'OPENAI_API_KEY';
-  dom.providerCredentialLabel.textContent = stored ? 'Local key reference' : 'Environment variable name';
-  dom.providerCredentialHint.textContent = stored
+  label(dom.providerCredentialName, stored ? 'stored-name' : 'OPENAI_API_KEY', undefined, 'placeholder');
+  label(dom.providerCredentialLabel, stored ? 'Local key reference' : 'Environment variable name');
+  label(dom.providerCredentialHint, stored
     ? 'The API key is saved privately on this server, never returned to the browser. The reference is a local name, not the key itself.'
-    : "Set this variable in the server's environment, not in your browser.";
+    : "Set this variable in the server's environment, not in your browser.");
   if (stored && !dom.providerCredentialName.value) {
     dom.providerCredentialName.value = dom.providerId.value.trim();
   }
@@ -1847,10 +1864,11 @@ function updateThinkingChoices(scope, adapter, protocol, endpoint, inherited) {
   const select = dom[`${scope}TaskThinking`];
   for (const option of select.options) option.disabled = option.value !== 'inherit' && !supported;
   const effective = select.value === 'inherit' ? inherited : select.value;
-  dom[`${scope}ThinkingHint`].textContent = supported
-    ? 'Default inherits higher-level settings. Low may only turn thinking on.'
-    : 'Low and Off require a detected Ollama Direct / Chat Completions endpoint.'
-      + (effective && effective !== 'inherit' ? ' Clear the current model, provider or global override before running.' : '');
+  const hint = dom[`${scope}ThinkingHint`];
+  if (supported) label(hint, 'Default inherits higher-level settings. Low may only turn thinking on.');
+  else if (effective && effective !== 'inherit') label(hint,
+    'Low and Off require a detected Ollama Direct / Chat Completions endpoint. Clear the current model, provider or global override before running.');
+  else label(hint, 'Low and Off require a detected Ollama Direct / Chat Completions endpoint.');
 }
 
 function updateProviderThinkingChoices() {
@@ -1865,7 +1883,7 @@ function updateModelThinkingChoices() {
 }
 function canLeaveEditor(form) {
   if (state.configSaving || state.thinkingSaving) return false;
-  return form.dataset.dirty !== 'true' || globalThis.confirm('Discard unsaved changes in this editor?');
+  return form.dataset.dirty !== 'true' || globalThis.confirm(t('Discard unsaved changes in this editor?'));
 }
 
 function updateConfigBusy() {
@@ -1878,11 +1896,11 @@ function updateConfigBusy() {
   }
   dom.providerForm.setAttribute('aria-busy', String(state.configSaving === 'provider'));
   dom.modelForm.setAttribute('aria-busy', String(state.configSaving === 'model'));
-  dom.saveProvider.textContent = state.configSaving === 'provider' ? 'Saving…'
-    : dom.providerForm.dataset.original ? 'Save changes' : 'Create provider';
+  label(dom.saveProvider, state.configSaving === 'provider' ? 'Saving…'
+    : dom.providerForm.dataset.original ? 'Save changes' : 'Create provider');
   dom.saveProvider.disabled = busy || !(dom.providerForm.dataset.original || dom.providerForm.dataset.preset);
-  dom.saveModel.textContent = state.configSaving === 'model' ? 'Saving…'
-    : dom.modelForm.dataset.original ? 'Save changes' : 'Create model';
+  label(dom.saveModel, state.configSaving === 'model' ? 'Saving…'
+    : dom.modelForm.dataset.original ? 'Save changes' : 'Create model');
 }
 
 function resetProviderForm({ open = false, force = false } = {}) {
@@ -1890,14 +1908,13 @@ function resetProviderForm({ open = false, force = false } = {}) {
   dom.providerForm.hidden = !open;
   dom.providerList.hidden = open;
   dom.providerForm.dataset.dirty = 'false';
-  dom.providerEditorMode.textContent = 'NEW PROVIDER';
-  dom.providerEditorTitle.textContent = 'Add provider';
-  dom.saveProvider.textContent = 'Create provider';
+  label(dom.providerEditorMode, 'NEW PROVIDER');
+  label(dom.providerEditorTitle, 'Add provider');
   dom.providerAdvanced.open = false;
   dom.providerForm.dataset.original = '';
   dom.providerForm.dataset.preset = '';
   dom.providerPresets.hidden = false;
-  dom.providerPresetHint.textContent = 'Choose a service to get started.';
+  label(dom.providerPresetHint, 'Choose a service to get started.');
   for (const button of dom.providerPresets.querySelectorAll('[data-provider-preset]')) {
     button.setAttribute('aria-pressed', 'false');
   }
@@ -1923,7 +1940,7 @@ function resetProviderForm({ open = false, force = false } = {}) {
   dom.providerDefaultModel.value = '';
   dom.providerContextWindow.value = '';
   dom.providerTaskThinking.value = 'inherit';
-  setFormStatus(dom.providerStatus, '');
+  setLocalizedFormStatus(dom.providerStatus, '');
   renderProviderList();
   updateConfigBusy();
   if (open) dom.providerPresets.querySelector('button')?.focus();
@@ -1937,9 +1954,8 @@ function editProvider(id) {
   dom.providerForm.hidden = false;
   dom.providerList.hidden = true;
   dom.providerForm.dataset.dirty = 'false';
-  dom.providerEditorMode.textContent = 'EDIT PROVIDER';
-  dom.providerEditorTitle.textContent = provider.display_name || provider.id;
-  dom.saveProvider.textContent = 'Save changes';
+  label(dom.providerEditorMode, 'EDIT PROVIDER');
+  label(dom.providerEditorTitle, '{name}', { name: provider.display_name || provider.id });
   dom.providerAdvanced.open = provider.task_reasoning_effort != null;
   dom.providerForm.dataset.original = id;
   dom.providerForm.dataset.preset = '';
@@ -1967,31 +1983,34 @@ function editProvider(id) {
   dom.deleteProvider.hidden = false;
   const usedBy = state.config?.models?.filter((model) => model.provider === id) || [];
   dom.deleteProvider.disabled = Boolean(usedBy.length);
-  dom.deleteProvider.title = usedBy.length ? `Used by: ${usedBy.map((model) => model.id).join(', ')}. Reassign these models before deleting this provider.` : 'Delete this provider';
+  const models = usedBy.map(model => model.id).join(', ');
+  label(dom.deleteProvider, usedBy.length
+    ? 'Used by: {models}. Reassign these models before deleting this provider.' : 'Delete this provider', { models }, 'title');
   dom.providerDeleteHint.hidden = !usedBy.length;
-  dom.providerDeleteHint.textContent = usedBy.length
-    ? `Used by ${usedBy.map((model) => model.id).join(', ')}. Reassign these models in Models before deleting this provider.` : '';
+  label(dom.providerDeleteHint, usedBy.length
+    ? 'Used by {models}. Reassign these models in Models before deleting this provider.' : '', { models });
   updateProviderCredentialFields();
   dom.providerDefaultModel.value = provider.default_model || '';
   dom.providerContextWindow.value = provider.context_window_tokens ?? '';
   dom.providerTaskThinking.value = provider.task_reasoning_effort ?? 'inherit';
   updateProviderThinkingChoices();
-  setFormStatus(dom.providerStatus, '');
+  setLocalizedFormStatus(dom.providerStatus, '');
   renderProviderList();
+  updateConfigBusy();
   dom.providerDisplay.focus();
 }
 
 async function deleteProvider(id) {
   if (!id || !state.connected || state.configSaving || state.thinkingSaving) return;
   if (state.config?.models?.some((model) => model.provider === id)) {
-    setFormStatus(dom.providerStatus, 'Reassign this provider’s models before deleting it.', 'error');
+    setLocalizedFormStatus(dom.providerStatus, 'Reassign this provider’s models before deleting it.', 'error');
     return;
   }
-  if (!globalThis.confirm(`Delete provider ${id}? Models that still reference it must be removed first.`)) return;
+  if (!globalThis.confirm(t('Delete provider {id}? Models that still reference it must be removed first.', { id }))) return;
   dom.deleteProvider.disabled = true;
   state.configSaving = 'provider';
   updateControls();
-  setFormStatus(dom.providerStatus, `Deleting ${id}…`, 'busy');
+  setLocalizedFormStatus(dom.providerStatus, 'Deleting {id}…', 'busy', { id });
   try {
     const summary = await api(`/config/providers/${encodeURIComponent(id)}`, { method: 'DELETE' });
     state.config = summary;
@@ -1999,11 +2018,11 @@ async function deleteProvider(id) {
     populateModels();
     renderConfigEditors();
     resetProviderForm({ force: true });
-    setFormStatus(dom.providerStatus, `Deleted ${id}.`, 'ok');
+    setLocalizedFormStatus(dom.providerStatus, 'Deleted {id}.', 'ok', { id });
     updateSessionDisplay();
     updateControls();
   } catch (error) {
-    setFormStatus(dom.providerStatus, error.message, 'error');
+    setLocalizedFormStatus(dom.providerStatus, '{detail}', 'error', { detail: error.message });
     if (error instanceof ApiError && error.status === 401) markUnauthorized();
   } finally {
     state.configSaving = false;
@@ -2017,9 +2036,8 @@ function resetModelForm({ open = false, force = false } = {}) {
   dom.modelForm.hidden = !open;
   dom.modelList.hidden = open;
   dom.modelForm.dataset.dirty = 'false';
-  dom.modelEditorMode.textContent = 'NEW MODEL';
-  dom.modelEditorTitle.textContent = 'Add model';
-  dom.saveModel.textContent = 'Create model';
+  label(dom.modelEditorMode, 'NEW MODEL');
+  label(dom.modelEditorTitle, 'Add model');
   dom.modelAdvanced.open = false;
   dom.modelForm.dataset.original = '';
   dom.deleteModel.hidden = true;
@@ -2032,8 +2050,9 @@ function resetModelForm({ open = false, force = false } = {}) {
   dom.modelMaxOutput.value = '';
   dom.modelTaskThinking.value = 'inherit';
   if (dom.modelProvider.options.length) dom.modelProvider.selectedIndex = 0;
-  setFormStatus(dom.modelStatus, '');
+  setLocalizedFormStatus(dom.modelStatus, '');
   renderModelList();
+  updateConfigBusy();
   updateModelThinkingChoices();
   if (open) dom.modelProvider.focus();
   return true;
@@ -2057,9 +2076,8 @@ function editModel(id) {
   dom.modelForm.hidden = false;
   dom.modelList.hidden = true;
   dom.modelForm.dataset.dirty = 'false';
-  dom.modelEditorMode.textContent = 'EDIT MODEL';
-  dom.modelEditorTitle.textContent = model.name || model.id;
-  dom.saveModel.textContent = 'Save changes';
+  label(dom.modelEditorMode, 'EDIT MODEL');
+  label(dom.modelEditorTitle, '{name}', { name: model.name || model.id });
   dom.modelAdvanced.open = model.context_window_tokens != null || model.max_output_tokens != null || model.task_reasoning_effort != null;
   dom.modelForm.dataset.original = id;
   dom.deleteModel.hidden = false;
@@ -2075,8 +2093,9 @@ function editModel(id) {
   dom.modelMaxOutput.value = model.max_output_tokens ?? '';
   dom.modelTaskThinking.value = model.task_reasoning_effort ?? 'inherit';
   updateModelThinkingChoices();
-  setFormStatus(dom.modelStatus, '');
+  setLocalizedFormStatus(dom.modelStatus, '');
   renderModelList();
+  updateConfigBusy();
   dom.modelName.focus();
 }
 
@@ -2421,7 +2440,8 @@ function updateProjectTreeState() {
 function updateSessionDisplay() {
   syncCurrentSessionTree();
   updateProjectTreeState();
-  dom.conversationTitle.textContent = state.sessionTitle || 'New conversation';
+  if (state.sessionTitle) label(dom.conversationTitle, '{name}', { name: state.sessionTitle });
+  else label(dom.conversationTitle, 'New conversation');
 }
 
 function updateComposerActivity() {
@@ -2983,8 +3003,8 @@ function updateControls() {
     || blocked || (!state.session && !state.selection)
     || (!dom.message.value.trim() && !state.attachmentDraft?.length);
   const sendLabel = state.active || state.inbox?.items?.length ? 'Queue' : 'Send';
-  dom.send.setAttribute('aria-label', sendLabel);
-  dom.send.title = state.active ? 'Queue for after the current run' : sendLabel;
+  label(dom.send, sendLabel, undefined, 'aria-label');
+  label(dom.send, state.active ? 'Queue for after the current run' : sendLabel, undefined, 'title');
   if (dom.steerRun) {
     dom.steerRun.hidden = !state.active;
     dom.steerRun.disabled = dom.send.disabled || !state.run || state.cancelRequested || Boolean(state.skillDraft);
@@ -2996,7 +3016,7 @@ function updateControls() {
   dom.model.disabled = !connected || state.connecting || state.historyLoading || state.submitting || blocked;
   // The native select is the data source; the composer shows the model menu trigger.
   dom.model.hidden = true;
-  dom.model.title = 'Model for the next task; active runs keep their current model';
+  label(dom.model, 'Model for the next task; active runs keep their current model', undefined, 'title');
   dom.modelTrigger.disabled = !connected || state.connecting || state.historyLoading;
   dom.modelLabel.hidden = true;
   dom.project.disabled = !connected || busy || Boolean(state.session) || !projectEnabled;
@@ -3005,18 +3025,18 @@ function updateControls() {
   dom.composerProject.hidden = !projectEnabled;
   dom.cancel.hidden = !state.active;
   dom.cancel.disabled = !connected || !state.active || state.cancelling || state.cancelRequested || !state.run;
-  dom.cancel.title = state.cancelling || state.cancelRequested ? 'Cancelling…' : 'Cancel run';
+  label(dom.cancel, state.cancelling || state.cancelRequested ? 'Cancelling…' : 'Cancel run', undefined, 'title');
   dom.connect.disabled = state.connecting || (connected && anyRunningSession());
   dom.disconnect.disabled = !connected || busy || anyRunningSession() || state.projectPicking || state.projectSaving;
   dom.taskThinking.disabled = !connected || state.thinkingSaving || Boolean(state.configSaving);
   dom.saveThinking.disabled = !connected || state.thinkingSaving || Boolean(state.configSaving);
-  dom.message.placeholder = !connected
+  label(dom.message, !connected
     ? 'Connect to start a task…'
     : blocked
       ? 'Resolve the previous submission first…'
       : state.active
         ? 'A run is active. Send to queue the next task, or Steer to redirect it…'
-        : 'Message or run a task · / commands · @ project files';
+        : 'Message or run a task · / commands · @ project files', undefined, 'placeholder');
   const savedBusy = sessionSwitchLocked() || Boolean(state.projectSaving);
   for (const button of dom.sidebarTree.querySelectorAll('.tree-session-open')) {
     button.disabled = savedBusy;
@@ -3119,7 +3139,7 @@ function leaveCurrentSession() {
       : state.runTerminal ? 'completed' : 'queued';
     const view = {
       fields, nodes: [...dom.conversation.childNodes], scrollTop: dom.main.scrollTop,
-      draft: dom.message.value, status: [dom.runStatus.textContent, dom.runStatus.dataset.state],
+      draft: dom.message.value, status: [dom.runStatus.dataset.message ?? dom.runStatus.textContent, dom.runStatus.dataset.state],
       run: state.run, lastSeq: state.lastSeq, approvals, inbox: state.inbox, outcome: state.lastOutcome,
       activity,
       events: [], eventChars: 0, pendingApprovalEvents: new Map(), transcriptTruncated: false,
@@ -8572,19 +8592,19 @@ dom.deleteProvider.addEventListener('click', () => deleteProvider(dom.providerFo
 dom.deleteModel.addEventListener('click', async () => {
   const id = dom.modelForm.dataset.original;
   if (!id || !state.connected || state.configSaving || state.thinkingSaving) return;
-  if (!globalThis.confirm(`Delete model ${id}? It will be removed from favourites and recent models. Existing conversations are kept.`)) return;
+  if (!globalThis.confirm(t('Delete model {id}? It will be removed from favourites and recent models. Existing conversations are kept.', { id }))) return;
   state.configSaving = 'model';
   updateControls();
-  setFormStatus(dom.modelStatus, `Deleting ${id}…`, 'busy');
+  setLocalizedFormStatus(dom.modelStatus, 'Deleting {id}…', 'busy', { id });
   try {
     state.config = await api(`/config/models/${encodeURIComponent(id)}`, { method: 'DELETE' });
     populateModels();
     renderConfigEditors();
     resetModelForm({ force: true });
-    setFormStatus(dom.modelStatus, `Deleted ${id}.`, 'ok');
+    setLocalizedFormStatus(dom.modelStatus, 'Deleted {id}.', 'ok', { id });
     updateSessionDisplay();
   } catch (error) {
-    setFormStatus(dom.modelStatus, error.message, 'error');
+    setLocalizedFormStatus(dom.modelStatus, '{detail}', 'error', { detail: error.message });
     if (error instanceof ApiError && error.status === 401) markUnauthorized();
   } finally {
     state.configSaving = false;
@@ -8598,7 +8618,7 @@ dom.thinkingForm.addEventListener('submit', async (event) => {
   const effort = dom.taskThinking.value;
   state.thinkingSaving = true;
   updateControls();
-  setFormStatus(dom.thinkingStatus, 'Saving thinking…', 'busy');
+  setLocalizedFormStatus(dom.thinkingStatus, 'Saving thinking…', 'busy');
   try {
     const summary = await api('/config/thinking', {
       method: 'POST',
@@ -8608,10 +8628,10 @@ dom.thinkingForm.addEventListener('submit', async (event) => {
     updateConnectionDetail();
     populateModels();
     renderConfigEditors({ hydrateThinking: true });
-    setFormStatus(dom.thinkingStatus, 'Saved task thinking for the next run.', 'ok');
+    setLocalizedFormStatus(dom.thinkingStatus, 'Saved task thinking for the next run.', 'ok');
     updateSessionDisplay();
   } catch (error) {
-    setFormStatus(dom.thinkingStatus, error.message, 'error');
+    setLocalizedFormStatus(dom.thinkingStatus, '{detail}', 'error', { detail: error.message });
     if (error instanceof ApiError && error.status === 401) markUnauthorized();
   } finally {
     state.thinkingSaving = false;
@@ -8623,25 +8643,25 @@ let settingsSaveErrorTimer;
 
 function clearSettingsSaveError() {
   clearTimeout(settingsSaveErrorTimer);
-  dom.settingsSaveError.textContent = '';
+  label(dom.settingsSaveError, '');
 }
 
 function showSettingsSaveError(entry, detail, input) {
   if (!dom.settings.open) return;
   input?.focus();
-  dom.settingsSaveError.textContent = `Could not save ${entry}. ${detail}`;
+  label(dom.settingsSaveError, entry === 'provider' ? 'Could not save provider. {detail}' : 'Could not save model. {detail}', { detail });
   settingsSaveErrorTimer = setTimeout(clearSettingsSaveError, 7_000);
 }
 
 function configSaveErrorDetail(error) {
   if (error instanceof ApiError && error.status === 401) {
-    return state.desktopLogin ? 'Sign in again in the desktop app.' : 'Reconnect in Settings → Connection.';
+    return t(state.desktopLogin ? 'Sign in again in the desktop app.' : 'Reconnect in Settings → Connection.');
   }
   if (error instanceof TypeError) {
-    return 'The server did not confirm the save. Check your connection before retrying.';
+    return t('The server did not confirm the save. Check your connection before retrying.');
   }
   if (error.message === 'configuration could not be saved') {
-    return 'The server could not write its configuration. Check that the configuration directory is writable and try again.';
+    return t('The server could not write its configuration. Check that the configuration directory is writable and try again.');
   }
   return error.message;
 }
@@ -8656,44 +8676,44 @@ dom.providerForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!state.connected || state.configSaving || state.thinkingSaving) return;
   clearSettingsSaveError();
-  setFormStatus(dom.providerStatus, '');
+  setLocalizedFormStatus(dom.providerStatus, '');
   const preset = dom.providerForm.dataset.preset;
   const guided = preset && preset !== 'custom';
   const id = dom.providerId.value.trim();
   if (!guided && !dom.providerForm.dataset.original && state.config?.providers?.some((provider) => provider.id === id)) {
-    showSettingsSaveError('provider', 'This provider ID already exists. Choose another ID or edit the existing provider.', dom.providerId);
+    showSettingsSaveError('provider', t('This provider ID already exists. Choose another ID or edit the existing provider.'), dom.providerId);
     return;
   }
   const displayName = dom.providerDisplay.value.trim();
   const defaultModel = dom.providerDefaultModel.value.trim();
   const credentialName = dom.providerCredentialName.value.trim();
+  const credentialKind = dom.providerCredentialKind.value;
   if (!guided) {
     const missing = [
       [id, 'Enter a provider ID.', dom.providerId],
       [displayName, 'Enter a display name.', dom.providerDisplay],
-      [credentialName, `Enter the ${dom.providerCredentialLabel.textContent.toLowerCase()}.`, dom.providerCredentialName],
+      [credentialName, credentialKind === 'stored' ? 'Enter the local key reference.' : 'Enter the environment variable name.', dom.providerCredentialName],
     ].find(([value]) => !value);
     if (missing) {
       const [, detail, input] = missing;
-      showSettingsSaveError('provider', detail, input);
+      showSettingsSaveError('provider', t(detail), input);
       return;
     }
   }
-  const credentialKind = dom.providerCredentialKind.value;
   const token = guided || credentialKind === 'stored' ? dom.providerApiToken.value.trim() : '';
   if (guided && preset !== 'ollama' && !token) {
-    showSettingsSaveError('provider', 'Enter an API key.', dom.providerApiToken);
+    showSettingsSaveError('provider', t('Enter an API key.'), dom.providerApiToken);
     return;
   }
   if (!defaultModel) {
-    showSettingsSaveError('provider', 'Choose or enter a default model.');
+    showSettingsSaveError('provider', t('Choose or enter a default model.'));
     return;
   }
   let contextWindow;
   try {
     contextWindow = optionalCount(dom.providerContextWindow, 'Context window');
   } catch (error) {
-    showSettingsSaveError('provider', error.message, dom.providerContextWindow);
+    showSettingsSaveError('provider', t(error.message), dom.providerContextWindow);
     return;
   }
   const endpoint = dom.providerEndpoint.value.trim() || null;
@@ -8737,19 +8757,19 @@ dom.modelForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!state.connected || state.configSaving || state.thinkingSaving) return;
   clearSettingsSaveError();
-  setFormStatus(dom.modelStatus, '');
+  setLocalizedFormStatus(dom.modelStatus, '');
   const original = dom.modelForm.dataset.original;
   const provider = dom.modelProvider.value;
   const fromCatalog = !original && dom.modelSourceCatalog.checked;
   const name = (fromCatalog ? dom.modelModelOptions.value : dom.modelName.value).trim();
   if (!provider) {
-    showSettingsSaveError('model', 'Choose a provider.', dom.modelProvider);
+    showSettingsSaveError('model', t('Choose a provider.'), dom.modelProvider);
     return;
   }
   if (!name || (fromCatalog && !modelCatalog.models.includes(name))) {
-    showSettingsSaveError('model', fromCatalog
+    showSettingsSaveError('model', t(fromCatalog
       ? 'Choose a model from the provider list, or choose Custom.'
-      : 'Enter an API model ID.', fromCatalog ? undefined : dom.modelName);
+      : 'Enter an API model ID.'), fromCatalog ? undefined : dom.modelName);
     return;
   }
   let contextWindow;
@@ -8758,7 +8778,7 @@ dom.modelForm.addEventListener('submit', async (event) => {
     contextWindow = optionalCount(dom.modelContextWindow, 'Context window');
     maxOutput = optionalCount(dom.modelMaxOutput, 'Max output tokens');
   } catch (error) {
-    showSettingsSaveError('model', error.message);
+    showSettingsSaveError('model', t(error.message));
     return;
   }
   dom.saveModel.disabled = true;

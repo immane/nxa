@@ -22,6 +22,9 @@ fn embedded_assets_keep_host_origin_and_api_authentication_checks() {
         ("GET", "/", host.as_str(), "", 200),
         ("GET", "/assets/app.css", host.as_str(), "", 200),
         ("GET", "/assets/app.js?v=1", host.as_str(), "", 200),
+        ("GET", "/assets/i18n.mjs", host.as_str(), "", 200),
+        ("GET", "/assets/zh-CN.mjs", host.as_str(), "", 200),
+        ("GET", "/assets/zh-TW.mjs", host.as_str(), "", 401),
         (
             "GET",
             "/assets/manifest.webmanifest",
@@ -34,6 +37,7 @@ fn embedded_assets_keep_host_origin_and_api_authentication_checks() {
         ("POST", "/", host.as_str(), "", 401),
         ("GET", "/assets/../app.js", host.as_str(), "", 401),
         ("GET", "/", "evil.test", "", 403),
+        ("GET", "/assets/zh-CN.mjs", "evil.test", "", 403),
         (
             "GET",
             "/",
@@ -88,6 +92,9 @@ fn embedded_assets_keep_host_origin_and_api_authentication_checks() {
                     assert!(head.contains("text/javascript; charset=utf-8"));
                     assert!(body.contains("beforeinstallprompt"));
                     assert!(body.contains("/sw.js"));
+                }
+                "/assets/i18n.mjs" | "/assets/zh-CN.mjs" => {
+                    assert!(head.contains("text/javascript; charset=utf-8"));
                 }
                 "/sw.js" => {
                     assert!(head.contains("text/javascript; charset=utf-8"));

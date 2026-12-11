@@ -355,6 +355,11 @@ session is created. The client sends the selected project id in
 Settings uses a wide dialog with category navigation for Appearance, Connection,
 Thinking, Projects, Providers, Models, and About. On narrow screens the navigation becomes
 a horizontally scrollable row. Switching categories preserves unsaved form values.
+**Appearance → Language** can follow the browser or use English or Simplified
+Chinese. The preference is local to the browser or embedded desktop WebView.
+Switching languages does not reload the page or reset drafts. Untranslated
+interface text falls back to English; conversation content and provider
+diagnostics are not translated.
 Saving a new or edited provider or model returns to its list. If saving fails,
 the editor keeps the draft and shows a temporary error notice that does not
 require confirmation.
