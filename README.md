@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="docs/tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.4.1--beta.1-orange.svg" alt="Stage: Beta" /></a>
+  <a href="docs/tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.4.1--beta.3-orange.svg" alt="Stage: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -56,7 +56,7 @@ fetch, multi-language code navigation, and an MCP bridge live in
 | What we measured | Result |
 | --- | --- |
 | Warm TUI launch to composer input response, median | **32.3 ms** on macOS arm64 · **12.4 ms** on Linux x86_64 |
-| Local integrated macOS arm64 preview | **1,460,617 bytes** (~1.39 MiB) DMG, including the APP / WEB / SERVER / CLI / TUI |
+| Local integrated macOS arm64 preview | **1,467,553 bytes** (~1.40 MiB) DMG, including the APP / WEB / SERVER / CLI / TUI |
 
 Startup figures come from 30 runs per reference host and exclude model latency.
 The macOS first-execution security scan is reported separately. The DMG size is
@@ -269,7 +269,7 @@ not an approved isolation boundary. See [Security](SECURITY.md) and the
 
 ## Project Status
 
-**0.4.1-beta.2.** The scoped M0–M4 gates are complete for their recorded reference
+**0.4.1-beta.3.** The scoped M0–M4 gates are complete for their recorded reference
 environments. Production and security readiness are not claimed.
 [Migration status](docs/tasks/08-architecture-migration.md) · [Contributing](CONTRIBUTING.md)
 
