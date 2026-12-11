@@ -86,7 +86,8 @@ def main():
     compiler = output(["rustc", "-vV"], root)
     target = next(line.removeprefix("host: ") for line in compiler.splitlines()
                   if line.startswith("host: "))
-    native_platform(target)
+    system, _ = native_platform(target)
+    profile = "release-linux-package" if system == "Linux" else "release"
     version = tomllib.loads((root / "crates/nxa-cli/Cargo.toml").read_text())["package"]["version"]
     commit = output(["git", "rev-parse", "HEAD"], root)
     tracked_diff = subprocess.check_output(["git", "diff", "HEAD", "--binary"], cwd=root)
@@ -108,17 +109,18 @@ def main():
         "untracked_files_present": any(line.startswith("?? ") for line in status.splitlines()),
         "rustc": compiler, "cargo": output(["cargo", "--version"], root),
         "lockfile_sha256": hashlib.sha256((root / "Cargo.lock").read_bytes()).hexdigest(),
-        "profile": "release", "features": FEATURES.split(","), "default_features": False,
+        "profile": profile, "features": FEATURES.split(","), "default_features": False,
         "locked": True,
         "offline": args.offline,
     }
     target_dir = root / "target/release-package"
-    command = ["cargo", "build", "--release", "--locked", "--no-default-features", "--target", target,
+    command = ["cargo", "build", "--profile", profile, "--locked",
+               "--no-default-features", "--target", target,
                "--target-dir", str(target_dir), "-p", "nxa-cli", "--features", FEATURES, "--bin", "nxa"]
     if args.offline:
         command.append("--offline")
     subprocess.run(command, cwd=root, check=True)
-    archive = create_archive(root, target_dir / target / "release", args.output_dir.resolve(),
+    archive = create_archive(root, target_dir / target / profile, args.output_dir.resolve(),
                              version, target, provenance)
     print(f"{archive} ({archive.stat().st_size} bytes)")
 

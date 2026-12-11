@@ -24,8 +24,8 @@ The [macOS packaging script](../scripts/package-macos-dmg.sh) builds the server
 with `opt-level = "s"`, full LTO, one codegen unit, and symbol stripping, and
 strips local symbols from the Swift launcher. The DMG uses LZMA (`ULMO`), which
 needs macOS 10.15 or later; the bundle targets macOS 13. Current packaging uses
-HFS+ inside the DMG and rejects images of 1,474,560 bytes or more. CLI archives
-still use the standard `release` profile.
+HFS+ inside the DMG and rejects images of 1,474,560 bytes or more. At the time,
+CLI archives used the standard `release` profile.
 
 The local command-plugin preview measured **1,314,257 bytes** as HFS+/ULMO
 with the unchanged launcher reused from the previous macOS preview. The image
@@ -83,6 +83,32 @@ launcher for these images was compiled with a temporary, invocation-only VFS
 overlay for that duplicate module map; no system toolchain files were changed.
 This is a local packaging workaround, not a change to the packaging script's
 requirements.
+
+## Linux x86_64 integrated archive size
+
+Local `0.4.1-beta.3` comparison: `x86_64-unknown-linux-gnu`, Rust 1.99.0,
+Debian Bookworm under Docker Desktop on Apple Silicon, locked dependencies, and
+the same multicall commands, embedded Web assets, `container` feature and
+installer layout in all builds. Sizes are in bytes; these are not published
+release sizes.
+
+| Build | ELF | `.tar.gz` | XZ recompression trial |
+| --- | ---: | ---: | ---: |
+| Standard `release` | 15,148,928 | 5,099,878 | 3,005,460 |
+| Full LTO, stripped, `opt-level = "s"` | 5,516,424 | 2,440,186 | 1,706,824 |
+| `release-linux-package` (`opt-level = "z"`) | 5,063,920 | 2,214,005 | 1,572,424 |
+
+The `s` trial substituted its rebuilt ELF and updated the manifest. The new
+packager produced the `z` archive directly, reducing the `.tar.gz` by 56.6%.
+Its SHA-256, offline install into a path with spaces, CLI smoke, both PTY
+fixtures, Server health and all nine embedded Web assets passed. The `container`
+feature was retained, but no workload container or live provider was run.
+The experimental XZ column uses the x86 BCJ filter followed by LZMA2; it does
+not change the release archive format.
+
+The 500,000-byte target was not reached. The `z` build's `.text` section alone
+is 1,067,716 bytes when compressed separately with the same XZ filters. That
+is a diagnostic, not a prediction of its contribution inside the archive.
 
 ## Native CLI archives at M0 close
 

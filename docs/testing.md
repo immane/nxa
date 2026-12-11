@@ -34,10 +34,12 @@ Rust. An actual native artifact requires
 test on each intended platform; unit tests alone do not establish binary
 compatibility.
 
-The Linux archive workflow installs into a path with spaces and runs the CLI
-and both PTY fixtures against the installed `nxa`. The macOS workflow verifies
-and mounts the actual DMG, checks the App signature and exercises the copied
-bundle's CLI and TUI. Repeat these checks with:
+The Linux archive uses the size-focused `release-linux-package` profile but
+keeps the same `.tar.gz` layout and container feature. Its workflow installs
+into a path with spaces and runs the CLI and both PTY fixtures against the
+installed `nxa`. The macOS workflow verifies and mounts the actual DMG, checks
+the App signature and exercises the copied bundle's CLI and TUI. Repeat these
+checks with:
 
 ```sh
 python3 -B scripts/check-release-cli.py /path/to/bin/nxa
