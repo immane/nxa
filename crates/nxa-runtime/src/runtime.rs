@@ -370,6 +370,10 @@ struct StreamedPrefix {
     retained_bytes: usize,
     identity_bytes: usize,
     event_count: usize,
+    /// The adapter published retry progress for this invocation. Such an
+    /// adapter already owns a bounded retry schedule, so a fresh-turn runtime
+    /// recovery would multiply it instead of adding coverage.
+    retry_reported: bool,
     usage_updates: usize,
     usage_prefix: Vec<Usage>,
     usage_replayed: Vec<Usage>,
@@ -548,6 +552,39 @@ fn provider_access_failure(error: &AgentError) -> bool {
             | ErrorCategory::Timeout
             | ErrorCategory::Protocol
     ) && error.retry() != nxa_core::RetryGuidance::DoNotRetry
+}
+
+/// Fresh-turn recoveries after the adapter's own bounded retry schedule.
+/// Each recovery can itself re-run that schedule, so this stays small: a
+/// persistent outage must surface as a terminal failure, not an hours-long
+/// wait. Real adapters that retried internally also emit retry notices, which
+/// already suppress this path; it remains for adapters without their own
+/// bounded schedule. Failed access attempts still do not spend successful
+/// model turns.
+const MAX_PROVIDER_RECOVERY_ATTEMPTS: usize = 2;
+
+/// Whether one fresh-turn recovery may start. Summary requests and replayed
+/// failures without provisional output can recover; a request whose adapter
+/// already published retry progress must not, because that adapter exhausted
+/// its own bounded schedule and another runtime turn would repeat it.
+fn provider_recovery_allowed(
+    summary: bool,
+    adapter_reported_retry: bool,
+    attempts: usize,
+    replayed_without_output: bool,
+) -> bool {
+    !adapter_reported_retry
+        && attempts < MAX_PROVIDER_RECOVERY_ATTEMPTS
+        && (summary || replayed_without_output)
+}
+
+/// A retry notice is adapter-owned progress, whether it arrived through the
+/// streaming sink or in the returned batch.
+fn adapter_reported_retry(events: &[ProviderEvent], prefix: &StreamedPrefix) -> bool {
+    prefix.retry_reported
+        || events
+            .iter()
+            .any(|event| matches!(event, ProviderEvent::Retrying { .. }))
 }
 
 fn provider_recovery_delay(attempt: usize) -> Duration {
@@ -2636,6 +2673,7 @@ impl Runtime {
                             ProviderEvent::TextDelta { .. }
                                 | ProviderEvent::ReasoningDelta { .. }
                                 | ProviderEvent::ToolCallDelta { .. }
+                                | ProviderEvent::Retrying { .. }
                         ) && !matches!(&event, ProviderEvent::Usage(usage) if usage.finality() == UsageFinality::Provisional)
                         {
                             return;
@@ -2769,18 +2807,20 @@ impl Runtime {
                     // request. Task output must be absent; summary text is
                     // private staging and can be discarded without replaying
                     // client-visible text or admitting any proposed tool call.
+                    let adapter_reported_retry = adapter_reported_retry(&events, &prefix);
+                    let replayed_without_output = events.len() == 1 && prefix.event_count == 0;
                     if response_validated
                         && let Some(ProviderEvent::Failed(error)) = events.last()
                         && provider_access_failure(error)
                     {
-                        let summary = {
+                        let (summary, recovery_attempts) = {
                             let mut state = self.shared.state.lock().await;
                             let active = state
                                 .active
                                 .as_mut()
                                 .filter(|active| &active.run == run)
                                 .ok_or_else(Terminal::cancelled)?;
-                            if active.pending_compaction.is_some() {
+                            let summary = if active.pending_compaction.is_some() {
                                 context_compaction::record_summary_usage(
                                     &self.shared,
                                     active,
@@ -2797,10 +2837,16 @@ impl Runtime {
                                 true
                             } else {
                                 false
-                            }
+                            };
+                            (summary, active.access_failure_attempts)
                         };
-                        if summary || (events.len() == 1 && prefix.event_count == 0) {
-                            self.wait_provider_recovery(run, error.category()).await?;
+                        if provider_recovery_allowed(
+                            summary,
+                            adapter_reported_retry,
+                            recovery_attempts,
+                            replayed_without_output,
+                        ) {
+                            self.wait_provider_recovery(run, &turn, error).await?;
                             let mut state = self.shared.state.lock().await;
                             let active = state
                                 .active
@@ -3024,9 +3070,11 @@ impl Runtime {
     async fn wait_provider_recovery(
         &self,
         run: &RunId,
-        category: ErrorCategory,
+        turn: &TurnId,
+        error: &AgentError,
     ) -> Result<(), Terminal> {
-        let (token, wake, deadline, context, attempt) = {
+        let category = error.category();
+        let (token, wake, deadline, context, attempt, delay, retry_at) = {
             let mut state = self.shared.state.lock().await;
             let active = state
                 .active
@@ -3039,19 +3087,56 @@ impl Runtime {
                     error: active.terminal_error.clone(),
                 });
             }
-            if active.cancelled {
+            if active.cancelled || active.token.is_cancelled() {
                 return Err(Terminal::cancelled());
+            }
+            let now = StdInstant::now();
+            if now >= active.deadline {
+                return Err(Terminal::limit(
+                    "run duration exhausted while recovering provider access",
+                ));
+            }
+            let attempt = active.access_failure_attempts;
+            let mut delay = provider_recovery_delay(attempt);
+            if let Some(seconds) = error
+                .correlation()
+                .iter()
+                .find(|(key, _)| key == "retry_after_seconds")
+                .and_then(|(_, value)| value.parse::<u64>().ok())
+            {
+                delay = delay.max(Duration::from_secs(seconds));
+            }
+            if delay >= active.deadline.duration_since(now) {
+                return Err(Terminal::failed(error.clone()));
             }
             let context = ProviderContext::new(active.started.elapsed(), false, None)
                 .with_control(active.token.clone(), active.deadline);
-            let attempt = active.access_failure_attempts;
             active.access_failure_attempts = attempt.saturating_add(1);
+            if active.pending_compaction.is_none() {
+                let outcome = emit_control(
+                    &self.shared,
+                    active,
+                    run,
+                    EventPayload::ModelRequestRetrying {
+                        turn: turn.clone(),
+                        attempt: u32::try_from(attempt).unwrap_or(u32::MAX).saturating_add(1),
+                        max_attempts: u32::try_from(MAX_PROVIDER_RECOVERY_ATTEMPTS)
+                            .unwrap_or(u32::MAX)
+                            .saturating_add(1),
+                        delay_seconds: delay.as_secs(),
+                        category,
+                    },
+                );
+                apply_control_outcome(active, outcome);
+            }
             (
                 active.token.clone(),
                 active.wake.clone(),
                 active.deadline,
                 context,
                 attempt,
+                delay,
+                tokio::time::Instant::from_std(now + delay),
             )
         };
         let check = || {
@@ -3065,13 +3150,14 @@ impl Runtime {
                     _ => Terminal::failed(error),
                 })
         };
-        check()?;
-        let delay = provider_recovery_delay(attempt);
         self.shared.diagnostic(format_args!(
-            "nxa-runtime: provider access recovery run={} attempt={} delay_seconds={} error_category={category:?}",
-            run.as_str(), attempt.saturating_add(1), delay.as_secs(),
+            "nxa-runtime: provider access recovery run={} turn={} attempt={}/{} delay_seconds={} error_category={category:?}",
+            run.as_str(),
+            turn.as_str(),
+            attempt.saturating_add(1),
+            MAX_PROVIDER_RECOVERY_ATTEMPTS.saturating_add(1),
+            delay.as_secs(),
         ));
-        let retry_at = tokio::time::Instant::now() + delay;
         loop {
             if let Some(terminal) = self.active_terminal(run).await {
                 return Err(terminal);
@@ -3268,6 +3354,34 @@ impl Runtime {
                         run,
                         EventPayload::ToolCallPreview { item_key },
                     );
+                }
+            }
+            ProviderEvent::Retrying {
+                attempt,
+                max_attempts,
+                delay_seconds,
+                category,
+            } => {
+                prefix.retry_reported = true;
+                self.shared.diagnostic(format_args!(
+                    "nxa-runtime: provider retry run={} turn={} attempt={attempt}/{max_attempts} delay_seconds={delay_seconds} error_category={category:?}",
+                    run.as_str(),
+                    turn.as_str(),
+                ));
+                if active.pending_compaction.is_none() {
+                    let outcome = emit_control(
+                        &self.shared,
+                        active,
+                        run,
+                        EventPayload::ModelRequestRetrying {
+                            turn: turn.clone(),
+                            attempt,
+                            max_attempts,
+                            delay_seconds,
+                            category,
+                        },
+                    );
+                    apply_control_outcome(active, outcome);
                 }
             }
             ProviderEvent::Usage(usage) => {
@@ -3571,6 +3685,7 @@ impl Runtime {
                         false,
                     );
                 }
+                ProviderEvent::Retrying { .. } => {}
                 ProviderEvent::Failed(_) => {}
             }
         }
@@ -3610,11 +3725,24 @@ impl Runtime {
                 return Ok(RunState::Finished);
             }
         }
+        // Retry notices also count as streamed events. Without any accepted
+        // prefix content they mean the adapter already exhausted its own
+        // bounded schedule, so a fresh runtime turn would only repeat it.
+        let partial_output = !prefix.text.is_empty()
+            || !prefix.reasoning.is_empty()
+            || !prefix.preview_keys.is_empty()
+            || !prefix.usage_prefix.is_empty()
+            || !text_items.is_empty()
+            || !reasoning.is_empty();
         match terminal {
             Err(error) => {
                 if error.category() == ErrorCategory::Cancelled {
                     Err(Terminal::cancelled_with(error))
-                } else if provider_access_failure(&error) && active.continuation.is_none() {
+                } else if provider_access_failure(&error)
+                    && active.continuation.is_none()
+                    && partial_output
+                    && active.access_failure_attempts < MAX_PROVIDER_RECOVERY_ATTEMPTS
+                {
                     // Output may already be visible, so this is a fresh model
                     // turn, not a replay. No failed candidate or partial text
                     // enters accepted context; the host notice is bounded.
@@ -3622,7 +3750,7 @@ impl Runtime {
                         "The previous model invocation failed before a complete response was accepted. Its partial response and proposed tool calls were discarded; no proposed action executed. Choose the next small step from the accepted conversation, without reconstructing incomplete tool calls.",
                     );
                     drop(state);
-                    self.wait_provider_recovery(run, error.category()).await?;
+                    self.wait_provider_recovery(run, turn, &error).await?;
                     Ok(RunState::CallingModel)
                 } else {
                     Err(Terminal::failed(error))
@@ -5307,9 +5435,10 @@ impl Runtime {
             delivery == ControlOutcome::Closed || self.shared.control_closed.load(Ordering::SeqCst);
         let delivery_truncated = delivery_closed || delivery == ControlOutcome::Exhausted;
         self.shared.diagnostic(format_args!(
-            "nxa-runtime: run finished run={} outcome={outcome:?} error_category={:?} source_persistence={persistence:?} turns={} calls={} elapsed_ms={} output_limit_recovery_used={} data_dropped={} terminal_delivery={delivery:?}",
+            "nxa-runtime: run finished run={} outcome={outcome:?} error_category={:?} source_persistence={persistence:?} adapter={} turns={} calls={} elapsed_ms={} output_limit_recovery_used={} data_dropped={} terminal_delivery={delivery:?}",
             run.as_str(),
             error.as_ref().map(AgentError::category),
+            self.provider().adapter_identity(),
             active.turns_used,
             active.calls_used,
             active.started.elapsed().as_millis(),
@@ -6257,6 +6386,7 @@ fn provisional_event_bytes(event: &ProviderEvent) -> usize {
             .saturating_add(candidate.tool_name().len())
             .saturating_add(candidate.arguments_json().len()),
         ProviderEvent::ReasoningDelta { text } => text.len(),
+        ProviderEvent::Retrying { .. } => 32,
         ProviderEvent::Failed(error) => error.message().len(),
         ProviderEvent::Usage(_) => std::mem::size_of::<Usage>(),
         ProviderEvent::TurnFinished(finished) => finished
@@ -6288,7 +6418,8 @@ fn control_event_bytes(event: &RunEvent) -> usize {
         } => method.as_str().len() + 5 * std::mem::size_of::<usize>(),
         EventPayload::ModelRequestStarted { turn, .. } => turn.as_str().len() + 64,
         EventPayload::ModelRequestFinished { turn, .. }
-        | EventPayload::ModelResponseDiscarded { turn } => turn.as_str().len() + 16,
+        | EventPayload::ModelResponseDiscarded { turn }
+        | EventPayload::ModelRequestRetrying { turn, .. } => turn.as_str().len() + 32,
         EventPayload::ToolCallPreview { item_key } => item_key.len(),
         EventPayload::ApprovalRequired(notice) => {
             notice.approval.as_str().len()
@@ -12201,6 +12332,159 @@ mod cov_runtime_topup_private {
     }
 
     #[test]
+    fn streamed_retry_progress_marks_the_adapter_as_self_managed() {
+        let bed = make_bed(Limits::m0_test(), true, Vec::new(), None, None);
+        let run = run_id("retry-prefix");
+        test_rt().block_on(async {
+            install(&bed, active_for(&run)).await;
+            let mut prefix = StreamedPrefix::default();
+            bed.runtime
+                .publish_provisional(
+                    &run,
+                    &turn_id("retry"),
+                    ProviderEvent::Retrying {
+                        attempt: 1,
+                        max_attempts: 7,
+                        delay_seconds: 1,
+                        category: ErrorCategory::Protocol,
+                    },
+                    &mut prefix,
+                )
+                .await;
+            assert!(prefix.retry_reported);
+            assert!(
+                adapter_reported_retry(&[], &prefix),
+                "a streamed notice alone must suppress fresh-turn recovery"
+            );
+        });
+    }
+
+    #[test]
+    fn summary_adapter_retry_exhaustion_preserves_the_provider_failure() {
+        let failure = vec![
+            ProviderEvent::Retrying {
+                attempt: 7,
+                max_attempts: 7,
+                delay_seconds: 60,
+                category: ErrorCategory::RateLimited,
+            },
+            ProviderEvent::Failed(
+                AgentError::new(
+                    ErrorCategory::RateLimited,
+                    "provider rate limit reached",
+                    RetryGuidance::RetryAfterBackoff,
+                )
+                .unwrap(),
+            ),
+        ];
+        let bed = make_bed(
+            Limits::m0_test(),
+            true,
+            vec![failure, stop_turn("must not run")],
+            None,
+            None,
+        );
+        let run = run_id("summary-retry-exhausted");
+        test_rt().block_on(async {
+            let mut active = active_for(&run);
+            active.pending_compaction = Some(context_compaction::PendingCompaction::test_chunk(
+                "one historical chunk",
+            ));
+            install(&bed, active).await;
+            let terminal = bed
+                .runtime
+                .on_calling_model(&run)
+                .await
+                .expect_err("completed");
+            assert_eq!(terminal.outcome, RunOutcome::Failed);
+            let error = terminal.error.expect("keeps its cause");
+            assert_eq!(error.category(), ErrorCategory::RateLimited);
+            assert_eq!(error.message(), "provider rate limit reached");
+        });
+        assert_eq!(
+            bed.provider.requests.lock().unwrap().len(),
+            1,
+            "a summary must not replay an exhausted adapter schedule"
+        );
+    }
+
+    #[test]
+    fn adapter_retry_progress_prevents_another_recovery_schedule() {
+        let mut prefix = StreamedPrefix::default();
+        assert!(!adapter_reported_retry(&[], &prefix));
+        prefix.retry_reported = true;
+        assert!(adapter_reported_retry(&[], &prefix));
+        let batch = [ProviderEvent::Retrying {
+            attempt: 1,
+            max_attempts: 7,
+            delay_seconds: 1,
+            category: ErrorCategory::Protocol,
+        }];
+        assert!(adapter_reported_retry(&batch, &StreamedPrefix::default()));
+
+        // Summary requests recover for adapters without their own schedule,
+        // but never on top of adapter-owned retry progress.
+        assert!(provider_recovery_allowed(true, false, 0, false));
+        assert!(!provider_recovery_allowed(true, true, 0, false));
+        assert!(provider_recovery_allowed(false, false, 1, true));
+        assert!(!provider_recovery_allowed(
+            false,
+            false,
+            MAX_PROVIDER_RECOVERY_ATTEMPTS,
+            true
+        ));
+        assert!(!provider_recovery_allowed(false, false, 0, false));
+    }
+
+    #[test]
+    fn adapter_retry_exhaustion_is_terminal_without_another_runtime_cycle() {
+        let failure = || {
+            vec![
+                ProviderEvent::Retrying {
+                    attempt: 6,
+                    max_attempts: 7,
+                    delay_seconds: 60,
+                    category: ErrorCategory::Protocol,
+                },
+                ProviderEvent::Failed(
+                    AgentError::new(
+                        ErrorCategory::Protocol,
+                        "access unavailable",
+                        RetryGuidance::RetryAfterBackoff,
+                    )
+                    .unwrap(),
+                ),
+            ]
+        };
+        let bed = make_bed(
+            Limits::m0_test(),
+            true,
+            vec![failure(), stop_turn("must not run")],
+            None,
+            None,
+        );
+        let run = run_id("retry-exhausted");
+        test_rt().block_on(async {
+            install(&bed, active_for(&run)).await;
+            let terminal = bed
+                .runtime
+                .on_calling_model(&run)
+                .await
+                .expect_err("completed");
+            assert_eq!(terminal.outcome, RunOutcome::Failed);
+            assert_eq!(
+                terminal.error.expect("keeps its cause").category(),
+                ErrorCategory::Protocol
+            );
+        });
+        assert_eq!(
+            bed.provider.requests.lock().unwrap().len(),
+            1,
+            "an exhausted adapter schedule must not start another runtime cycle"
+        );
+    }
+
+    #[test]
     fn access_recovery_reuses_prepared_request_beyond_turn_budget() {
         let mut limits = Limits::m0_test();
         limits.max_model_turns_per_run = 1;
@@ -12286,16 +12570,17 @@ mod cov_runtime_topup_private {
             let run = run_id("backoff-controls");
             test_rt().block_on(async {
                 let mut active = active_for(&run);
-                active.access_failure_attempts = 5;
                 if !cancelled {
-                    active.deadline = StdInstant::now() + Duration::from_millis(10);
+                    active.deadline = StdInstant::now();
                 }
                 let token = active.token.clone();
                 let wake = active.wake.clone();
                 install(&bed, active).await;
+                let recovery_turn = turn_id("recovery");
+                let error = runtime_error(ErrorCategory::Timeout, "provider response interrupted");
                 let wait = bed
                     .runtime
-                    .wait_provider_recovery(&run, ErrorCategory::Timeout);
+                    .wait_provider_recovery(&run, &recovery_turn, &error);
                 let cancel = async {
                     tokio::task::yield_now().await;
                     if cancelled {
@@ -12315,6 +12600,49 @@ mod cov_runtime_topup_private {
                 );
                 assert_eq!(bed.provider.call_count(), 0);
             });
+        }
+    }
+
+    #[test]
+    fn access_recovery_that_cannot_fit_preserves_failure_without_notice_or_dispatch() {
+        for retry_after in [None, Some("3600")] {
+            let mut correlation = nxa_core::CorrelationData::new();
+            if let Some(seconds) = retry_after {
+                correlation.push("retry_after_seconds", seconds).unwrap();
+            }
+            let error = AgentError::with_correlation(
+                ErrorCategory::RateLimited,
+                "provider rate limit reached",
+                correlation,
+                RetryGuidance::RetryAfterBackoff,
+            )
+            .unwrap();
+            let mut bed = make_bed(
+                Limits::m0_test(),
+                true,
+                vec![vec![ProviderEvent::Failed(error.clone())]],
+                None,
+                None,
+            );
+            let run = run_id("retry-cannot-fit");
+            test_rt().block_on(async {
+                let mut active = active_for(&run);
+                if retry_after.is_none() {
+                    active.access_failure_attempts = 1;
+                    active.deadline = StdInstant::now() + Duration::from_secs(1);
+                }
+                install(&bed, active).await;
+                let terminal = bed.runtime.on_calling_model(&run).await.unwrap_err();
+                assert_eq!(terminal.outcome, RunOutcome::Failed);
+                assert_eq!(terminal.error, Some(error));
+                while let Ok(event) = bed.control.try_recv() {
+                    assert!(!matches!(
+                        event.payload(),
+                        EventPayload::ModelRequestRetrying { .. }
+                    ));
+                }
+            });
+            assert_eq!(bed.provider.call_count(), 1);
         }
     }
 
@@ -12686,8 +13014,10 @@ mod cov_runtime_topup_private {
             );
         });
         let log = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-        assert!(log.contains("attempt=1 delay_seconds=1 error_category=Protocol"));
-        assert!(log.contains("attempt=2 delay_seconds=2 error_category=Protocol"));
+        assert!(log.contains("attempt=1/3"));
+        assert!(log.contains("delay_seconds=1 error_category=Protocol"));
+        assert!(log.contains("attempt=2/3"));
+        assert!(log.contains("delay_seconds=2 error_category=Protocol"));
         assert!(!log.contains("private"));
         let requests = bed.provider.requests.lock().unwrap();
         assert_eq!(requests.len(), 3);
@@ -12932,7 +13262,8 @@ mod cov_runtime_topup_private {
         assert!(log.contains("model output limit: run=run-diagnostic-run turn=turn-diagnostic-turn text_bytes=16 reasoning_bytes=17"), "{log}");
         assert!(log.contains("recovery_attempted=true"));
         assert!(log.contains("run finished run=run-diagnostic-run outcome=LimitReached error_category=Some(ResourceLimit)"));
-        assert!(log.contains("source_persistence=Ephemeral turns=1 calls=0 elapsed_ms="));
+        assert!(log.contains("source_persistence=Ephemeral adapter="));
+        assert!(log.contains(" turns=1 calls=0 elapsed_ms="));
         assert!(
             log.contains(
                 "output_limit_recovery_used=true data_dropped=false terminal_delivery=Sent"

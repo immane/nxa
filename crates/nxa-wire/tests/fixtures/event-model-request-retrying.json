@@ -1,0 +1,15 @@
+{
+  "kind": "event",
+  "payload": {
+    "attempt": 1,
+    "category": "protocol",
+    "delay_seconds": 2,
+    "max_attempts": 3,
+    "turn": "turn-1",
+    "type": "model-request-retrying"
+  },
+  "run": "run-1",
+  "seq": 16,
+  "session": "sess-1",
+  "v": 1
+}

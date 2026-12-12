@@ -1367,6 +1367,18 @@ impl AppState {
                 "model response {} was discarded as incomplete; its partial text and proposed actions were not accepted",
                 turn.as_str()
             )),
+            EventPayload::ModelRequestRetrying {
+                attempt,
+                max_attempts,
+                delay_seconds,
+                category,
+                ..
+            } => {
+                self.status = format!(
+                    "provider retry {attempt}/{max_attempts} ({}): retrying in {delay_seconds}s",
+                    category.as_str()
+                );
+            }
             EventPayload::ToolCallPreview { item_key } => {
                 self.push_tool_with_fold(
                     format!("preview {item_key}"),

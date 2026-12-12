@@ -265,6 +265,7 @@ const state = {
   streaming: false,
   sessionStreams: new Map(),
   parkedSessions: new Map(),
+  runStatusValues: undefined,
   inboxFollowers: new Map(),
   sessionViewGeneration: 0,
   lastSeq: null,
@@ -446,18 +447,29 @@ function clip(text, limit) {
   return text.slice(0, end);
 }
 
-function setStatus(element, text, stateName, localize = false) {
-  if (localize) label(element, text);
+function setStatus(element, text, stateName, localize = false, values) {
+  if (localize) label(element, text, values);
   else element.textContent = text;
   if (stateName) element.dataset.state = stateName;
   else delete element.dataset.state;
 }
 
-function setRunStatus(text, stateName) {
+function setRunStatus(text, stateName, values) {
   if (state.historyRender) return;
-  setStatus(dom.runStatus, text, stateName, true);
-  label(dom.runStatus, text, undefined, 'title');
+  setStatus(dom.runStatus, text, stateName, true, values);
+  label(dom.runStatus, text, values, 'title');
   dom.runStatus.dataset.message = text;
+  // Parked sessions keep the translated template, so retain its placeholders
+  // for the status restored when the conversation is reopened.
+  state.runStatusValues = values;
+}
+
+function parkedRunStatus() {
+  return [
+    dom.runStatus.dataset.message ?? dom.runStatus.textContent,
+    dom.runStatus.dataset.state,
+    state.runStatusValues,
+  ];
 }
 
 function setConnectionStatus(text, stateName) {
@@ -3139,7 +3151,8 @@ function leaveCurrentSession() {
       : state.runTerminal ? 'completed' : 'queued';
     const view = {
       fields, nodes: [...dom.conversation.childNodes], scrollTop: dom.main.scrollTop,
-      draft: dom.message.value, status: [dom.runStatus.dataset.message ?? dom.runStatus.textContent, dom.runStatus.dataset.state],
+      draft: dom.message.value,
+      status: parkedRunStatus(),
       run: state.run, lastSeq: state.lastSeq, approvals, inbox: state.inbox, outcome: state.lastOutcome,
       activity,
       events: [], eventChars: 0, pendingApprovalEvents: new Map(), transcriptTruncated: false,
@@ -4057,11 +4070,21 @@ function handleEvent(event) {
       if (detail.purpose !== 'summary') updateContextEstimate(detail);
       break;
     case 'model-request-finished':
-      setRunStatus('Model response received', 'busy');
+      setRunStatus(
+        detail.response_validated === false ? 'Model response rejected' : 'Model response received',
+        'busy',
+      );
       markStreamingDone();
       break;
     case 'model-response-discarded':
       addNotice('warning', 'An incomplete model response was discarded.', 'response-discarded');
+      break;
+    case 'model-request-retrying':
+      setRunStatus('Retrying model request ({attempt}/{max}) in {seconds}s…', 'busy', {
+        attempt: Number(detail.attempt) || 1,
+        max: Number(detail.max_attempts) || 1,
+        seconds: Number(detail.delay_seconds) || 0,
+      });
       break;
     case 'context-reduced':
       appendContextNotice(detail);

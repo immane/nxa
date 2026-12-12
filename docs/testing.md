@@ -90,11 +90,12 @@ text from diagnostics. These are heuristic estimates, not exact provider token
 counts. `planning_output_reserve_tokens` is the task policy's headroom, including
 on summary diagnostic lines; `request_max_output_tokens` is the separate cap on
 that particular request. The retained view may be larger than the final
-previewed request. Public event and persistence formats are unchanged.
-For unknown windows, detailed budget diagnostics require a host-owned diagnostic
-writer. The default scripted headless runner retains its existing stderr
-contract; `nxa-headless` CLI tests cover separate and merged streams and a
-closed stdout pipe without relaxing their output assertions.
+previewed request. Persistence formats are unchanged; the event stream adds the
+`model-request-retrying` progress event. Detailed budget diagnostics require a
+host-owned diagnostic writer; ordinary stderr receives one concise utilization
+line per request. The default scripted headless runner retains its existing
+stderr contract; `nxa-headless` CLI tests cover separate and merged streams and
+a closed stdout pipe without relaxing their output assertions.
 
 Runtime output-projection regressions cover a 128 KiB old warning log under large
 and unknown windows, an untouched latest complete non-command exchange,

@@ -573,6 +573,7 @@ contracts:
 | `assistant-reasoning` | Live thinking, keyed by turn and item; collapsed last-line preview, expandable scrolling text |
 | `reasoning-redacted` | Compatibility status for older servers; no hidden content |
 | `model-request-started/finished` | Waiting/status transitions; a task request's estimate updates the context meter |
+| `model-request-retrying` | Retry status with attempt, maximum attempts, and delay; no provisional output is implied |
 | `model-response-discarded` | Warning notice |
 | `context-reduced` | Informational notice |
 | `tool-call-preview` | Preparing-tool status |

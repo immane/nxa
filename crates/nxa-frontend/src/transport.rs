@@ -45,6 +45,7 @@ pub fn is_control_payload(payload: &EventPayload) -> bool {
             | EventPayload::ModelRequestStarted { .. }
             | EventPayload::ModelRequestFinished { .. }
             | EventPayload::ModelResponseDiscarded { .. }
+            | EventPayload::ModelRequestRetrying { .. }
             | EventPayload::UsageUpdated(_)
             | EventPayload::RunFinished(_)
     )

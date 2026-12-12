@@ -15,7 +15,8 @@ use serde_json::{Map, Value, json};
 
 use crate::envelope::{
     DecodeError, category_name, optional_bool, optional_str, optional_u64, parse_category,
-    parse_retry, parse_turn, required_bool, required_str, required_u64, required_usize, retry_name,
+    parse_retry, parse_turn, required_bool, required_str, required_u32, required_u64,
+    required_usize, retry_name,
 };
 
 /// Stable wire name for a command reply.
@@ -146,6 +147,20 @@ fn encode_payload(payload: &EventPayload) -> Value {
         EventPayload::ModelResponseDiscarded { turn } => {
             json!({ "type": "model-response-discarded", "turn": turn.as_str() })
         }
+        EventPayload::ModelRequestRetrying {
+            turn,
+            attempt,
+            max_attempts,
+            delay_seconds,
+            category,
+        } => json!({
+            "type": "model-request-retrying",
+            "turn": turn.as_str(),
+            "attempt": attempt,
+            "max_attempts": max_attempts,
+            "delay_seconds": delay_seconds,
+            "category": category_name(*category),
+        }),
         EventPayload::ToolCallPreview { item_key } => {
             json!({ "type": "tool-call-preview", "item": item_key })
         }
@@ -249,6 +264,13 @@ fn decode_payload(value: &Value) -> Result<EventPayload, DecodeError> {
         }),
         "model-response-discarded" => Ok(EventPayload::ModelResponseDiscarded {
             turn: parse_turn(map, "turn")?,
+        }),
+        "model-request-retrying" => Ok(EventPayload::ModelRequestRetrying {
+            turn: parse_turn(map, "turn")?,
+            attempt: required_u32(map, "attempt")?,
+            max_attempts: required_u32(map, "max_attempts")?,
+            delay_seconds: required_u64(map, "delay_seconds")?,
+            category: parse_category(required_str(map, "category")?)?,
         }),
         "tool-call-preview" => Ok(EventPayload::ToolCallPreview {
             item_key: required_str(map, "item")?.to_owned(),

@@ -386,6 +386,62 @@ fn test_rt() -> tokio::runtime::Runtime {
 }
 
 #[test]
+fn runtime_does_not_replay_a_rate_limit_that_exceeds_the_call_budget() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let provider = OpenAiProvider::new(
+        &endpoint,
+        CredentialRef::env_var("PATH").unwrap(),
+        "rate-limited-model",
+    )
+    .unwrap()
+    .with_operational_settings(&nxa_config::settings::ProviderSettings {
+        fallback_call_timeout_seconds: 5,
+        ..Default::default()
+    })
+    .unwrap();
+    let (runtime, mut streams) = Runtime::try_new(
+        RuntimeConfig {
+            limits: Limits::m0_test(),
+            policy: Policy::m0_test(),
+            has_approval_handler: false,
+        },
+        Arc::new(provider),
+        Vec::new(),
+    )
+    .unwrap();
+    let peer = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_request(&mut stream);
+        stream
+            .write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        listener
+    });
+
+    let finished = test_rt().block_on(async {
+        let reply = runtime.submit(submit("rate-limit", "try")).await;
+        assert_eq!(reply.reply(), CommandReply::Accepted);
+        finish(&mut streams).await
+    });
+    let listener = peer.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let error = finished.error().expect("original provider failure");
+    assert_eq!(error.category(), ErrorCategory::RateLimited);
+    assert_eq!(error.retry(), RetryGuidance::DoNotRetry);
+    assert!(
+        error
+            .correlation()
+            .iter()
+            .any(|(key, value)| { key == "retry_after_seconds" && value == "3600" })
+    );
+}
+
+#[test]
 fn runtime_keeps_wire_prefix_stable_as_occupancy_and_calibration_change() {
     // Final usage deliberately exceeds the initial estimate to force real
     // runtime calibration before the next request is constructed.

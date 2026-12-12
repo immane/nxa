@@ -19,6 +19,30 @@ test('project import matches session IDs, skips unknown projects and never overw
   assert.deepEqual(Array.from(rows, row => [row.session, row.project.id]), [['a', 'math']]);
 });
 
+test('parked run status keeps retry placeholders for reopening', () => {
+  const state = { historyRender: false, runStatusValues: undefined };
+  const dom = { runStatus: { dataset: {}, textContent: '' } };
+  const context = vm.createContext({
+    state, dom,
+    label: () => {},
+  });
+  vm.runInContext(source.slice(source.indexOf('function setStatus('),
+    source.indexOf('function setConnectionStatus(')), context);
+  const template = 'Retrying model request ({attempt}/{max}) in {seconds}s…';
+  vm.runInContext(
+    `setRunStatus(${JSON.stringify(template)}, 'busy', {attempt: 2, max: 7, seconds: 60})`,
+    context,
+  );
+  const status = vm.runInContext('[dom.runStatus.dataset.message, dom.runStatus.dataset.state, state.runStatusValues]', context);
+  assert.equal(status[0], template);
+  assert.equal(status[1], 'busy');
+  assert.equal(status[2].attempt, 2);
+  assert.equal(status[2].max, 7);
+  assert.equal(status[2].seconds, 60);
+  vm.runInContext("setRunStatus('Ready', 'ok')", context);
+  assert.equal(state.runStatusValues, undefined);
+});
+
 test('long histories request only the latest page until explicitly paginated', async () => {
   const paths = [];
   const context = vm.createContext({
@@ -155,6 +179,7 @@ function fixture(respond, streams) {
     context,
   );
   for (const [start, end] of [
+    ['function parkedRunStatus(', 'function setConnectionStatus('],
     ['function sessionSwitchLocked(', 'function updateProjectTreeState('],
     ['async function loadSessionHistory(', 'function renderHistoricalAssistant('],
     ['function currentSavedView(', 'function setSessionTitleFromInput('],

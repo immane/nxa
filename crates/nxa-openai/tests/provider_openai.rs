@@ -1328,15 +1328,20 @@ fn transient_http_failure_retries_before_nonretryable_status() {
 }
 
 #[test]
-fn authentication_access_failure_retries_then_succeeds() {
-    let (base, served) = serve_sequence(&[401, 200], &stop_body("recovered"), Duration::ZERO);
+fn authentication_failure_is_terminal_without_another_attempt() {
+    let (base, served) = serve(401, r#"{"error":"invalid key"}"#, Duration::ZERO);
     let context = live_context().with_control(
         CancellationToken::new(),
         Instant::now() + Duration::from_secs(5),
     );
-    let events = provider(&base).stream(&base_request(), &context);
-    assert_eq!(finished(&events).reason(), FinishReason::Stop);
-    assert_eq!(served.hits.load(Ordering::SeqCst), 2);
+    let (category, retry) = failed(provider(&base).stream(&base_request(), &context));
+    assert_eq!(category, ErrorCategory::Authentication);
+    assert_eq!(retry, RetryGuidance::DoNotRetry);
+    assert_eq!(
+        served.hits.load(Ordering::SeqCst),
+        1,
+        "a rejected credential cannot be repaired by replaying the request"
+    );
 }
 
 #[test]
@@ -1936,15 +1941,20 @@ fn http_status_classes_point_in_different_directions() {
 }
 
 #[test]
-fn payment_access_failure_retries_then_succeeds() {
-    let (base, served) = serve_sequence(&[402, 200], &stop_body("recovered"), Duration::ZERO);
+fn payment_failure_is_terminal_without_another_attempt() {
+    let (base, served) = serve(402, r#"{"error":"payment required"}"#, Duration::ZERO);
     let context = live_context().with_control(
         CancellationToken::new(),
         Instant::now() + Duration::from_secs(5),
     );
-    let events = provider(&base).stream(&base_request(), &context);
-    assert_eq!(finished(&events).reason(), FinishReason::Stop);
-    assert_eq!(served.hits.load(Ordering::SeqCst), 2);
+    let (category, retry) = failed(provider(&base).stream(&base_request(), &context));
+    assert_eq!(category, ErrorCategory::PermissionDenied);
+    assert_eq!(retry, RetryGuidance::DoNotRetry);
+    assert_eq!(
+        served.hits.load(Ordering::SeqCst),
+        1,
+        "a billing refusal cannot be repaired by replaying the request"
+    );
 }
 
 #[test]

@@ -134,12 +134,37 @@ pub(super) fn diagnose_budget(
         .window
         .map(|window| u64::from(window.tokens()));
     let reserve = window.map(|window| active.context_management.output_reserve_tokens(window));
-    shared.diagnostic(format_args!(
-        "nxa-runtime: context budget run={} turn={} stage={stage} purpose={purpose:?} window_tokens={window:?} configured_max_output_tokens={:?} planning_output_reserve_tokens={reserve:?} request_max_output_tokens={:?} raw_estimated_input_tokens={raw} estimated_input_tokens={} estimate_scale_millis={} framing_tokens={} payload_bytes={payload:?} measurement=heuristic_not_provider_usage",
-        request.run().as_str(), request.turn().as_str(), active.context_management.max_output_tokens,
-        request.max_output_tokens(), estimator.estimate(request), estimator.scale_millis(),
-        ((request.conversation().len() + 2) * 32 + request.tool_definitions().len() * 64),
-    ));
+    let estimated = estimator.estimate(request);
+    // Host-owned diagnostic sinks (TUI log files, test captures) keep the
+    // disjoint byte breakdown. Ordinary server stderr gets one concise line:
+    // per-turn component details otherwise bury transport failures.
+    let detailed = shared
+        .diagnostic_writer
+        .lock()
+        .is_ok_and(|writer| writer.is_some());
+    if detailed {
+        shared.diagnostic(format_args!(
+            "nxa-runtime: context budget run={} turn={} stage={stage} purpose={purpose:?} window_tokens={window:?} configured_max_output_tokens={:?} planning_output_reserve_tokens={reserve:?} request_max_output_tokens={:?} raw_estimated_input_tokens={raw} estimated_input_tokens={estimated} estimate_scale_millis={} framing_tokens={} payload_bytes={payload:?} measurement=heuristic_not_provider_usage",
+            request.run().as_str(), request.turn().as_str(), active.context_management.max_output_tokens,
+            request.max_output_tokens(), estimator.scale_millis(),
+            ((request.conversation().len() + 2) * 32 + request.tool_definitions().len() * 64),
+        ));
+    } else {
+        let utilization = window.map(|window| {
+            let permille = estimated
+                .saturating_mul(1_000)
+                .checked_div(window)
+                .unwrap_or(0);
+            format!("{}.{}", permille / 10, permille % 10)
+        });
+        shared.diagnostic(format_args!(
+            "nxa-runtime: context budget run={} turn={} stage={stage} purpose={purpose:?} window_tokens={window:?} estimated_input_tokens={estimated} request_max_output_tokens={:?} utilization_percent={} measurement=heuristic_not_provider_usage",
+            request.run().as_str(),
+            request.turn().as_str(),
+            request.max_output_tokens(),
+            utilization.as_deref().unwrap_or("unknown"),
+        ));
+    }
 }
 
 pub(super) fn projection_overhead(active: &ActiveRun, note: &str) -> usize {
@@ -163,6 +188,25 @@ pub(super) struct PendingCompaction {
     summary_retry_depth: u8,
     // Empty and incomplete summaries share one no-progress retry per compaction.
     no_progress_retry_used: bool,
+}
+
+#[cfg(test)]
+impl PendingCompaction {
+    /// Installs one summary chunk without driving a full reduction. Test-only
+    /// setup for steps that must start from an already staged summary.
+    pub(super) fn test_chunk(chunk: &str) -> Self {
+        Self {
+            items: Vec::new(),
+            history_len: 0,
+            removed: 1,
+            summary_chunks: vec![chunk.to_owned()],
+            summary_index: 0,
+            summary_memory: None,
+            summary_in_flight: false,
+            summary_retry_depth: 0,
+            no_progress_retry_used: false,
+        }
+    }
 }
 
 fn summary_source_chunks(items: &[ModelContextItem]) -> Vec<String> {
@@ -863,6 +907,10 @@ pub(super) fn ingest_summary(
                 error: Some(error.clone()),
             });
         }
+        // A provider failure is the cause of the failed summary request.
+        // Relabeling it as summary validation would hide credentials,
+        // rate limits, and transport outages from the terminal report.
+        return Err(Terminal::failed(error.clone()));
     }
     if shared.limits.check_model_turns(active.turns_used).is_err() {
         return Err(Terminal::limit(
@@ -2217,16 +2265,25 @@ mod tests {
 
     #[test]
     fn invalid_incomplete_oversized_and_failed_summaries_preserve_conversation() {
-        for events in [
-            stop(&"x".repeat(MAX_MEMORY_BYTES + 1)),
-            vec![ProviderEvent::TextDelta {
-                item_key: "partial".to_owned(),
-                text: "incomplete".to_owned(),
-            }],
-            vec![ProviderEvent::Failed(runtime_error(
-                ErrorCategory::Protocol,
-                "summary failed",
-            ))],
+        for (events, expected) in [
+            (
+                stop(&"x".repeat(MAX_MEMORY_BYTES + 1)),
+                RunOutcome::LimitReached,
+            ),
+            (
+                vec![ProviderEvent::TextDelta {
+                    item_key: "partial".to_owned(),
+                    text: "incomplete".to_owned(),
+                }],
+                RunOutcome::LimitReached,
+            ),
+            (
+                vec![ProviderEvent::Failed(runtime_error(
+                    ErrorCategory::Protocol,
+                    "summary failed",
+                ))],
+                RunOutcome::Failed,
+            ),
         ] {
             let (shared, _data) = shared_with_data();
             let mut active = loaded_history(ContextCompactionStrategy::Summarize);
@@ -2243,7 +2300,14 @@ mod tests {
                 &mut StreamedPrefix::default(),
             )
             .expect_err("must not discard history after summary failure");
-            assert_eq!(terminal.outcome, RunOutcome::LimitReached);
+            assert_eq!(terminal.outcome, expected);
+            if expected == RunOutcome::Failed {
+                assert_eq!(
+                    terminal.error.as_ref().map(AgentError::message),
+                    Some("summary failed"),
+                    "the provider failure is not relabelled"
+                );
+            }
             assert_eq!(active.conversation, original);
             assert_eq!(
                 active.derived_memory.as_deref(),
@@ -2388,6 +2452,45 @@ mod tests {
                 Some("Prior accepted memory.")
             );
         }
+    }
+
+    #[test]
+    fn summary_provider_failure_keeps_its_original_cause() {
+        let (shared, _data) = shared_with_data();
+        let mut active = loaded_history(ContextCompactionStrategy::Summarize);
+        roomy_summary_budget(&mut active);
+        let original = active.conversation.clone();
+        let run = active.run.clone();
+        prepare(&shared, &mut active);
+        let events = vec![
+            ProviderEvent::Retrying {
+                attempt: 7,
+                max_attempts: 7,
+                delay_seconds: 60,
+                category: ErrorCategory::RateLimited,
+            },
+            ProviderEvent::Failed(
+                AgentError::new(
+                    ErrorCategory::RateLimited,
+                    "provider rate limit reached",
+                    RetryGuidance::RetryAfterBackoff,
+                )
+                .expect("static safe provider error"),
+            ),
+        ];
+        let terminal = ingest_summary(
+            &shared,
+            &mut active,
+            &run,
+            events,
+            &mut StreamedPrefix::default(),
+        )
+        .expect_err("a failed provider request must stop the summary stage");
+        assert_eq!(terminal.outcome, RunOutcome::Failed);
+        let error = terminal.error.expect("original cause is retained");
+        assert_eq!(error.category(), ErrorCategory::RateLimited);
+        assert_eq!(error.message(), "provider rate limit reached");
+        assert_eq!(active.conversation, original);
     }
 
     #[test]

@@ -197,8 +197,9 @@ pub enum BootstrapError {
     ContainerFeatureDisabled,
     /// A selected container image lacks an immutable digest.
     ContainerImageDigest,
-    /// The explicit session store cannot be opened or locked.
-    SessionStoreUnavailable,
+    /// The explicit session store cannot be opened or locked. The detail is
+    /// one of the store's static safe diagnostics, never raw I/O text.
+    SessionStoreUnavailable { detail: String },
     /// The automatic directory session store cannot be opened or locked.
     DirectorySessionStoreUnavailable { detail: String },
 }
@@ -583,8 +584,11 @@ pub fn open_session_store(
     let Some(directory) = resolved.session_store.as_deref() else {
         return Ok(None);
     };
-    let store =
-        FileSessionStore::open(directory).map_err(|_| BootstrapError::SessionStoreUnavailable)?;
+    let store = FileSessionStore::open(directory).map_err(|error| {
+        BootstrapError::SessionStoreUnavailable {
+            detail: error.message().to_owned(),
+        }
+    })?;
     Ok(Some(OpenedSessionStore {
         handle: SessionStoreHandle::new(Box::new(store)),
         directory: directory.to_owned(),
@@ -863,7 +867,9 @@ mod tests {
         let first = open_session_store(&resolved).unwrap();
         assert!(first.is_some());
         match open_session_store(&resolved) {
-            Err(BootstrapError::SessionStoreUnavailable) => {}
+            Err(BootstrapError::SessionStoreUnavailable { detail }) => {
+                assert_eq!(detail, "session store already has a writer");
+            }
             Ok(_) => panic!("the same store must not open twice"),
             Err(other) => panic!("expected a locked store, got {other:?}"),
         }

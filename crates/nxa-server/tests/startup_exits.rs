@@ -152,7 +152,7 @@ fn a_locked_session_store_exits_one() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        "nxa-server: cannot open session store\n"
+        "nxa-server: cannot open session store (session store already has a writer)\n"
     );
 }
 

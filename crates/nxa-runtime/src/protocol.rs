@@ -215,7 +215,9 @@ impl Scan {
                     self.final_usage = Some(*usage);
                 }
             }
-            ProviderEvent::TurnFinished(_) | ProviderEvent::Failed(_) => {}
+            ProviderEvent::Retrying { .. }
+            | ProviderEvent::TurnFinished(_)
+            | ProviderEvent::Failed(_) => {}
             ProviderEvent::ReasoningDelta { text } => {
                 self.reasoning_bytes = self.reasoning_bytes.saturating_add(text.len());
                 if self.reasoning_bytes > Limits::M0_TEST_TOOL_OUTPUT_BYTES
@@ -243,6 +245,9 @@ impl Scan {
                 // presentation data, so no success-only agreement applies.
                 Ok(())
             }
+            ProviderEvent::Retrying { .. } => Err(protocol_error(
+                "provider retry notice cannot terminate a batch",
+            )),
             ProviderEvent::TurnFinished(finished) => {
                 finished.validate()?;
                 if let Some(final_usage) = self.final_usage
@@ -352,7 +357,7 @@ fn event_payload_bytes(event: &ProviderEvent) -> usize {
                 + candidate.tool_name().len()
                 + candidate.arguments_json().len()
         }
-        ProviderEvent::Usage(_) => 0,
+        ProviderEvent::Usage(_) | ProviderEvent::Retrying { .. } => 0,
         ProviderEvent::TurnFinished(finished) => {
             finished.continuation().map_or(0, |continuation| {
                 continuation.adapter().len()
