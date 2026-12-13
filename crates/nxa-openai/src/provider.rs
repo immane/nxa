@@ -1,13 +1,14 @@
 //! OpenAI-compatible chat completions adapter over blocking std sockets,
 //! with streaming SSE parsing and platform-specific verified TLS.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{IsTerminal, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 use std::process::{Child, Stdio};
+use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -66,10 +67,36 @@ fn provider_error(category: ErrorCategory, message: &'static str) -> ProviderEve
     )
 }
 
+#[cfg(any(
+    test,
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
 fn retryable_provider_error(category: ErrorCategory, message: &'static str) -> ProviderEvent {
     ProviderEvent::Failed(
         AgentError::new(category, message, RetryGuidance::RetryAfterBackoff)
             .expect("static safe retryable provider message builds"),
+    )
+}
+
+/// Retryable failure annotated with the transport phase that failed. The phase
+/// is a static token, never response data, so it stays safe for diagnostics.
+fn retryable_phase_error(
+    category: ErrorCategory,
+    message: &'static str,
+    phase: &'static str,
+) -> ProviderEvent {
+    let mut correlation = CorrelationData::new();
+    correlation
+        .push("phase", phase)
+        .expect("static transport phase is safe");
+    ProviderEvent::Failed(
+        AgentError::with_correlation(
+            category,
+            message,
+            correlation,
+            RetryGuidance::RetryAfterBackoff,
+        )
+        .expect("static safe retryable provider message builds"),
     )
 }
 
@@ -100,10 +127,12 @@ fn status_class(status: u16) -> (ErrorCategory, &'static str) {
 }
 
 fn status_retry_guidance(status: u16) -> RetryGuidance {
-    // Remote access refusals (including auth, billing, routing and redirects)
-    // can recover without changing the local request. Request validation and
-    // size errors remain terminal; redirects are never followed with credentials.
-    if (300..=599).contains(&status) && !matches!(status, 400 | 413 | 422 | 431) {
+    // Retry only transient refusal/outage statuses that can clear without a
+    // local change. Authentication, billing, routing, and request-validation
+    // failures stay terminal: resending the same request cannot fix them, and
+    // repeating them leaves the user waiting on an outcome that cannot change.
+    // Redirects are never followed with credentials.
+    if matches!(status, 408 | 425 | 429) || (500..=599).contains(&status) {
         RetryGuidance::RetryAfterBackoff
     } else {
         RetryGuidance::DoNotRetry
@@ -158,10 +187,42 @@ pub struct OpenAiProvider {
     base_path: String,
     credential: CredentialRef,
     credential_value: Option<String>,
-    discovered_window: Option<std::sync::Arc<std::sync::OnceLock<Option<nxa_core::ContextWindow>>>>,
+    discovered_window: Option<std::sync::Arc<Mutex<Option<nxa_core::ContextWindow>>>>,
     model: String,
     use_tls: bool,
     protocol: ProtocolKind,
+}
+
+/// One automatic metadata lookup. Only a definitive metadata answer may be
+/// shared through the process-wide cache: credential and transport failures
+/// must remain retryable for other sessions using the same model.
+#[derive(Clone, Copy)]
+struct ContextDiscovery {
+    window: Option<u32>,
+    cacheable: bool,
+}
+
+impl ContextDiscovery {
+    const fn found(window: u32) -> Self {
+        Self {
+            window: Some(window),
+            cacheable: true,
+        }
+    }
+
+    const fn absent() -> Self {
+        Self {
+            window: None,
+            cacheable: true,
+        }
+    }
+
+    const fn unknown() -> Self {
+        Self {
+            window: None,
+            cacheable: false,
+        }
+    }
 }
 
 impl OpenAiProvider {
@@ -440,12 +501,52 @@ impl OpenAiProvider {
         {
             return self;
         }
-        let tokens = if self.is_opencode_go_endpoint() {
+        let key = self.context_discovery_cache_key();
+        let now = Instant::now();
+        if let Some(key) = key.as_deref()
+            && let Some(window) = cached_context_window(key, now)
+        {
+            diagnostic(format_args!(
+                "nxa-openai: context discovery source={} outcome=cached window_tokens={window:?}",
+                self.context_discovery_source(),
+            ));
+            return self.apply_discovered_context(window);
+        }
+        let discovery = if self.is_opencode_go_endpoint() {
             self.discover_opencode_go_context_window()
         } else {
             self.discover_ollama_context_window()
         };
-        self.apply_discovered_context(tokens)
+        if let Some(key) = key.as_deref()
+            && discovery.cacheable
+        {
+            store_context_window(key, discovery.window, now);
+        }
+        self.apply_discovered_context(discovery.window)
+    }
+
+    /// Process-wide discovery reuse key. Model metadata is a property of the
+    /// model (and, for local Ollama, of the selected endpoint), not of one
+    /// session, so a fresh server session must not refetch it.
+    fn context_discovery_cache_key(&self) -> Option<String> {
+        if self.is_opencode_go_endpoint() {
+            Some(format!("opencode-go|{}", self.model))
+        } else if self.is_ollama_endpoint() {
+            Some(format!(
+                "ollama|{}|{}|{}|{}|{}",
+                self.use_tls, self.host, self.port, self.base_path, self.model
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn context_discovery_source(&self) -> &'static str {
+        if self.is_opencode_go_endpoint() {
+            "models.dev/opencode-go"
+        } else {
+            "ollama"
+        }
     }
 
     fn apply_discovered_context(mut self, tokens: Option<u32>) -> Self {
@@ -619,15 +720,16 @@ impl OpenAiProvider {
         Err(provider_error_inner(category, message))
     }
 
-    fn discover_opencode_go_context_window(&self) -> Option<u32> {
-        let catalog = Self::new("https://models.dev", self.credential.clone(), &self.model)
-            .ok()?
-            .with_operational_settings(&self.operational_settings)
-            .ok()?;
+    fn discover_opencode_go_context_window(&self) -> ContextDiscovery {
+        let Ok(catalog) = Self::new("https://models.dev", self.credential.clone(), &self.model)
+            .and_then(|catalog| catalog.with_operational_settings(&self.operational_settings))
+        else {
+            return ContextDiscovery::unknown();
+        };
         self.discover_opencode_go_from(&catalog)
     }
 
-    fn discover_opencode_go_from(&self, catalog: &Self) -> Option<u32> {
+    fn discover_opencode_go_from(&self, catalog: &Self) -> ContextDiscovery {
         let started = Instant::now();
         let address = join_host_port(&catalog.host, catalog.port);
         let request = format!(
@@ -636,14 +738,16 @@ impl OpenAiProvider {
         );
         let response =
             read_context_metadata_response(catalog, request.as_bytes(), MAX_CATALOG_BYTES);
-        let window = response
+        let metadata = response
             .as_deref()
             .and_then(|response| parse_opencode_go_context_window(response, &self.model));
-        let outcome = match (&response, window) {
-            (None, _) => "request_failed",
-            (Some(_), None) => "model_metadata_missing_or_invalid",
-            (Some(_), Some(_)) => "discovered",
+        let (discovery, outcome) = match (&response, metadata) {
+            (None, _) => (ContextDiscovery::unknown(), "request_failed"),
+            (Some(_), None) => (ContextDiscovery::unknown(), "model_metadata_invalid"),
+            (Some(_), Some(None)) => (ContextDiscovery::absent(), "model_metadata_missing"),
+            (Some(_), Some(Some(window))) => (ContextDiscovery::found(window), "discovered"),
         };
+        let window = discovery.window;
         // Log only bounded metadata: never credentials, response bodies or URLs.
         diagnostic(format_args!(
             "nxa-openai: context discovery source=models.dev/opencode-go outcome={outcome} elapsed_ms={} timeout_seconds={} window_tokens={window:?}",
@@ -652,20 +756,24 @@ impl OpenAiProvider {
                 .operational_settings
                 .context_discovery_timeout_seconds,
         ));
-        window
+        discovery
     }
 
-    fn discover_ollama_context_window(&self) -> Option<u32> {
-        let token = self.resolved_credential()?;
+    fn discover_ollama_context_window(&self) -> ContextDiscovery {
+        let Some(token) = self.resolved_credential() else {
+            return ContextDiscovery::unknown();
+        };
         if token.bytes().any(|byte| byte.is_ascii_control()) {
-            return None;
+            return ContextDiscovery::unknown();
         }
         let api_prefix = self
             .base_path
             .strip_suffix("/v1")
             .unwrap_or(&self.base_path);
         let path = format!("{api_prefix}/api/show");
-        let body = serde_json::to_vec(&json!({ "model": self.model })).ok()?;
+        let Ok(body) = serde_json::to_vec(&json!({ "model": self.model })) else {
+            return ContextDiscovery::unknown();
+        };
         let address = join_host_port(&self.host, self.port);
         let head = format!(
             "POST {path} HTTP/1.1\r\nhost: {address}\r\ncontent-type: application/json\r\naccept: application/json\r\nauthorization: Bearer {token}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -673,8 +781,8 @@ impl OpenAiProvider {
         );
         let mut request = head.into_bytes();
         request.extend_from_slice(&body);
-        let response = read_context_metadata_response(self, &request, MAX_CONTEXT_METADATA_BYTES)?;
-        parse_ollama_context_window(&response)
+        let response = read_context_metadata_response(self, &request, MAX_CONTEXT_METADATA_BYTES);
+        ollama_discovery(response)
     }
 
     /// Returns the vendor model string sent on the wire.
@@ -915,8 +1023,11 @@ fn retry_exchange(
     // Keep this guard here as well as at the public entry point: no caller of
     // the retry driver can accidentally create an unbounded deadline-free loop.
     let deadline = Some(call_deadline(deadline, settings, Instant::now()));
+    let max_attempts =
+        u32::try_from(settings.retry_backoff_seconds.len().saturating_add(1)).unwrap_or(u32::MAX);
     let mut retry = 0usize;
     loop {
+        let attempt_started = Instant::now();
         if let Err(failure) = check_live(context, deadline) {
             return vec![failure];
         }
@@ -925,26 +1036,69 @@ fn retry_exchange(
             emitted.store(true, Ordering::Relaxed);
             sink(event);
         };
-        let events = exchange(&tracked_sink);
+        let mut events = exchange(&tracked_sink);
+        let attempt_elapsed = attempt_started.elapsed();
         if let Err(failure) = check_live(context, deadline) {
             return vec![failure];
         }
-        let will_retry = !emitted.load(Ordering::Relaxed) && has_retryable_terminal(&events);
+        let retryable = !emitted.load(Ordering::Relaxed) && has_retryable_terminal(&events);
         let mut delay = retry_delay(settings, retry);
+        if let Some(ProviderEvent::Failed(error)) = events.last()
+            && let (Some(current), Some(seconds)) = (
+                delay,
+                error
+                    .correlation()
+                    .iter()
+                    .find(|(key, _)| key == "retry_after_seconds")
+                    .and_then(|(_, value)| value.parse::<u64>().ok()),
+            )
+        {
+            // A server-directed wait is always a minimum.
+            delay = Some(current.max(Duration::from_secs(seconds)));
+        }
+        // Do not promise a retry that cannot start before the call deadline.
+        // Returning the original failure (for example a rate limit with a
+        // long Retry-After) is more accurate than replacing it with a timeout.
+        let scheduled = delay.filter(|delay| retryable && retry_fits(deadline, *delay));
         if let Some(ProviderEvent::Failed(error)) = events.last() {
-            if let Some(seconds) = error
-                .correlation()
-                .iter()
-                .find(|(key, _)| key == "retry_after_seconds")
-                .and_then(|(_, value)| value.parse::<u64>().ok())
+            log_provider_failure(
+                error,
+                retry.saturating_add(1),
+                max_attempts,
+                scheduled,
+                attempt_elapsed,
+            );
+        }
+        let Some(delay) = scheduled else {
+            if retryable
+                && delay.is_some()
+                && let Some(ProviderEvent::Failed(error)) = events.last_mut()
             {
-                delay = delay.max(Duration::from_secs(seconds));
+                // A new runtime invocation must not bypass this deadline
+                // decision, especially a server-directed minimum wait.
+                *error = AgentError::with_correlation(
+                    error.category(),
+                    error.message(),
+                    error.correlation().clone(),
+                    RetryGuidance::DoNotRetry,
+                )
+                .expect("existing provider error is valid");
             }
-            log_provider_failure(error, retry.saturating_add(1), will_retry.then_some(delay));
-        }
-        if !will_retry {
             return events;
-        }
+        };
+        // This notice bypasses `tracked_sink`: it is retry progress, not
+        // provisional output, and must not suppress replay of the failed
+        // attempt. It is emitted only when no provisional event escaped.
+        let category = match events.last() {
+            Some(ProviderEvent::Failed(error)) => error.category(),
+            _ => ErrorCategory::Protocol,
+        };
+        sink(ProviderEvent::Retrying {
+            attempt: u32::try_from(retry).unwrap_or(u32::MAX).saturating_add(1),
+            max_attempts,
+            delay_seconds: delay.as_secs(),
+            category,
+        });
         if let Err(failure) = wait(context, deadline, delay) {
             return vec![failure];
         }
@@ -963,20 +1117,31 @@ fn has_retryable_terminal(events: &[ProviderEvent]) -> bool {
 /// Logs only static provider diagnostics, retry classification, and numeric
 /// HTTP status. Request/response bodies, prompts, and credentials never enter
 /// this diagnostic line.
-fn log_provider_failure(error: &AgentError, attempt: usize, delay: Option<Duration>) {
-    let http_status = error
-        .correlation()
-        .iter()
-        .find(|(key, _)| key == "http_status")
-        .map_or("none", |(_, value)| value.as_str());
+fn log_provider_failure(
+    error: &AgentError,
+    attempt: usize,
+    max_attempts: u32,
+    delay: Option<Duration>,
+    elapsed: Duration,
+) {
+    let correlation = |name: &str| {
+        error
+            .correlation()
+            .iter()
+            .find(|(key, _)| key == name)
+            .map_or("none", |(_, value)| value.as_str())
+    };
+    let http_status = correlation("http_status");
+    let phase = correlation("phase");
     let retry = delay.map_or_else(
         || "not-scheduled".to_owned(),
         |delay| format!("in {delay:?}"),
     );
     diagnostic(format_args!(
-        "nxa-openai: provider attempt {attempt} failed: category={:?}, retry={:?} ({retry}), http_status={http_status}, message={}",
+        "nxa-openai: provider attempt {attempt}/{max_attempts} failed: category={:?}, retry={:?} ({retry}), http_status={http_status}, phase={phase}, elapsed_ms={}, message={}",
         error.category(),
         error.retry(),
+        elapsed.as_millis(),
         error.message(),
     ));
 }
@@ -1017,13 +1182,76 @@ mod diagnostic_tests {
     }
 }
 
-fn call_deadline(deadline: Option<Instant>, settings: &ProviderSettings, now: Instant) -> Instant {
-    deadline.unwrap_or_else(|| now + Duration::from_secs(settings.fallback_call_timeout_seconds))
+const CONTEXT_DISCOVERY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const CONTEXT_DISCOVERY_NEGATIVE_TTL: Duration = Duration::from_secs(5 * 60);
+const CONTEXT_DISCOVERY_CACHE_LIMIT: usize = 64;
+
+struct CachedContextWindow {
+    window: Option<u32>,
+    expires: Instant,
 }
 
-fn retry_delay(settings: &ProviderSettings, retry: usize) -> Duration {
-    let delays = &settings.retry_backoff_seconds;
-    Duration::from_secs(delays[retry.min(delays.len() - 1)])
+static CONTEXT_DISCOVERY_CACHE: OnceLock<Mutex<HashMap<String, CachedContextWindow>>> =
+    OnceLock::new();
+
+fn discovery_cache() -> &'static Mutex<HashMap<String, CachedContextWindow>> {
+    CONTEXT_DISCOVERY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_context_window(key: &str, now: Instant) -> Option<Option<u32>> {
+    let cache = discovery_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache
+        .get(key)
+        .filter(|entry| entry.expires > now)
+        .map(|entry| entry.window)
+}
+
+fn store_context_window(key: &str, window: Option<u32>, now: Instant) {
+    let ttl = if window.is_some() {
+        CONTEXT_DISCOVERY_TTL
+    } else {
+        CONTEXT_DISCOVERY_NEGATIVE_TTL
+    };
+    let mut cache = discovery_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= CONTEXT_DISCOVERY_CACHE_LIMIT && !cache.contains_key(key) {
+        cache.clear();
+    }
+    cache.insert(
+        key.to_owned(),
+        CachedContextWindow {
+            window,
+            expires: now + ttl,
+        },
+    );
+}
+
+fn call_deadline(deadline: Option<Instant>, settings: &ProviderSettings, now: Instant) -> Instant {
+    // A caller-supplied run deadline may be much farther out than one call
+    // should ever take (the server default is 24 hours). Cap every invocation,
+    // including its retries, at the configured call timeout so a stalled or
+    // half-open response cannot hold the run open indefinitely.
+    let cap = now + Duration::from_secs(settings.fallback_call_timeout_seconds);
+    deadline.map_or(cap, |at| at.min(cap))
+}
+
+fn retry_delay(settings: &ProviderSettings, retry: usize) -> Option<Duration> {
+    settings
+        .retry_backoff_seconds
+        .get(retry)
+        .map(|seconds| Duration::from_secs(*seconds))
+}
+
+/// True when the wait leaves time for another attempt before the deadline.
+fn retry_fits(deadline: Option<Instant>, delay: Duration) -> bool {
+    deadline.is_none_or(|at| {
+        Instant::now()
+            .checked_add(delay)
+            .is_some_and(|retry_at| retry_at < at)
+    })
 }
 
 fn connect_timeout_for(timeout: Duration, deadline: Option<Instant>, now: Instant) -> Duration {
@@ -1259,6 +1487,83 @@ fn protocol_request_body(
     }
 }
 
+const MAX_CONCURRENT_ADDRESS_LOOKUPS: usize = 16;
+static ACTIVE_ADDRESS_LOOKUPS: Mutex<usize> = Mutex::new(0);
+
+struct AddressLookupSlot(&'static Mutex<usize>);
+
+impl AddressLookupSlot {
+    fn acquire(counter: &'static Mutex<usize>) -> Option<Self> {
+        let mut active = counter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *active >= MAX_CONCURRENT_ADDRESS_LOOKUPS {
+            return None;
+        }
+        *active += 1;
+        Some(Self(counter))
+    }
+}
+
+impl Drop for AddressLookupSlot {
+    fn drop(&mut self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
+    }
+}
+
+/// The caller waits only until its deadline. A detached system lookup retains
+/// its slot until it exits, so repeated timeouts cannot grow the thread count.
+fn resolve_socket_addresses(
+    address: &str,
+    context: &ProviderContext,
+    deadline: Option<Instant>,
+) -> Result<Option<Vec<SocketAddr>>, ProviderEvent> {
+    if let Ok(address) = address.parse::<SocketAddr>() {
+        return Ok(Some(vec![address]));
+    }
+    check_live(context, deadline)?;
+    let slot = AddressLookupSlot::acquire(&ACTIVE_ADDRESS_LOOKUPS).ok_or_else(|| {
+        provider_error(
+            ErrorCategory::ResourceLimit,
+            "provider address lookup capacity exhausted",
+        )
+    })?;
+    let (sender, receiver) = mpsc::channel();
+    let target = address.to_owned();
+    if std::thread::Builder::new()
+        .name("nxa-provider-resolve".to_owned())
+        .spawn(move || {
+            let _slot = slot;
+            let resolved = target
+                .to_socket_addrs()
+                .ok()
+                .map(|addresses| addresses.collect::<Vec<_>>());
+            let _ = sender.send(resolved);
+        })
+        .is_err()
+    {
+        // Never fall back to an unbounded lookup on the caller thread.
+        return Err(provider_error(
+            ErrorCategory::Protocol,
+            "provider address resolution failed",
+        ));
+    }
+    loop {
+        check_live(context, deadline)?;
+        match receiver.recv_timeout(quantum_for(deadline).min(Duration::from_millis(50))) {
+            Ok(resolved) => {
+                check_live(context, deadline)?;
+                return Ok(resolved);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+        }
+    }
+}
+
 /// Opens a plain-HTTP connection with a bounded connect timeout.
 fn connect_plain(
     host: &str,
@@ -1269,30 +1574,41 @@ fn connect_plain(
 ) -> Result<TcpStream, ProviderEvent> {
     check_live(context, deadline)?;
     let address = join_host_port(host, port);
-    if let Ok(addresses) = address.to_socket_addrs() {
-        for address in addresses {
+    let addresses = match resolve_socket_addresses(&address, context, deadline) {
+        Ok(Some(addresses)) => addresses,
+        Ok(None) => {
             check_live(context, deadline)?;
-            let timeout = connect_timeout_for(connect_timeout, deadline, Instant::now());
-            match TcpStream::connect_timeout(&address, timeout.max(Duration::from_millis(1))) {
-                Ok(stream) => {
-                    check_live(context, deadline)?;
-                    return Ok(stream);
-                }
-                Err(error) if retryable_connection_error(&error) => {}
-                Err(_) => {
-                    check_live(context, deadline)?;
-                    return Err(provider_error(
-                        ErrorCategory::Protocol,
-                        "provider socket creation failed locally",
-                    ));
-                }
+            return Err(retryable_phase_error(
+                ErrorCategory::Protocol,
+                "provider is unreachable",
+                "connect",
+            ));
+        }
+        Err(failure) => return Err(failure),
+    };
+    for address in addresses {
+        check_live(context, deadline)?;
+        let timeout = connect_timeout_for(connect_timeout, deadline, Instant::now());
+        match TcpStream::connect_timeout(&address, timeout.max(Duration::from_millis(1))) {
+            Ok(stream) => {
+                check_live(context, deadline)?;
+                return Ok(stream);
+            }
+            Err(error) if retryable_connection_error(&error) => {}
+            Err(_) => {
+                check_live(context, deadline)?;
+                return Err(provider_error(
+                    ErrorCategory::Protocol,
+                    "provider socket creation failed locally",
+                ));
             }
         }
     }
     check_live(context, deadline)?;
-    Err(retryable_provider_error(
+    Err(retryable_phase_error(
         ErrorCategory::Protocol,
         "provider is unreachable",
+        "connect",
     ))
 }
 
@@ -1333,9 +1649,10 @@ fn write_request(
                 })?;
             match stream.write(bytes) {
                 Ok(0) => {
-                    return Err(retryable_provider_error(
+                    return Err(retryable_phase_error(
                         ErrorCategory::Protocol,
                         "provider request failed",
+                        "request_write",
                     ));
                 }
                 Ok(written) => bytes = &bytes[written..],
@@ -1347,9 +1664,10 @@ fn write_request(
                             | std::io::ErrorKind::TimedOut
                     ) => {}
                 Err(_) => {
-                    return Err(retryable_provider_error(
+                    return Err(retryable_phase_error(
                         ErrorCategory::Protocol,
                         "provider request failed",
+                        "request_write",
                     ));
                 }
             }
@@ -1418,7 +1736,8 @@ fn read_metadata_response(
         }
     } else {
         let address = join_host_port(&provider.host, provider.port);
-        let mut stream = address.to_socket_addrs().ok()?.find_map(|address| {
+        let addresses = resolve_socket_addresses(&address, &context, Some(deadline)).ok()??;
+        let mut stream = addresses.into_iter().find_map(|address| {
             let timeout = connect_timeout_for(connect_timeout, Some(deadline), Instant::now());
             (!timeout.is_zero())
                 .then(|| TcpStream::connect_timeout(&address, timeout))
@@ -1472,17 +1791,20 @@ fn read_metadata_response(
     (body.len() <= max_bytes).then_some((status, body))
 }
 
-fn parse_opencode_go_context_window(response: &[u8], model: &str) -> Option<u32> {
+/// Distinguishes a missing model in the catalog from malformed metadata.
+fn parse_opencode_go_context_window(response: &[u8], model: &str) -> Option<Option<u32>> {
     let value: Value = serde_json::from_slice(response).ok()?;
-    value
-        .get("opencode-go")?
-        .get("models")?
-        .get(model)?
+    let models = value.get("opencode-go")?.get("models")?.as_object()?;
+    let Some(model) = models.get(model) else {
+        return Some(None);
+    };
+    model
         .get("limit")?
         .get("context")?
         .as_u64()
         .and_then(|tokens| u32::try_from(tokens).ok())
         .filter(|tokens| *tokens > 0)
+        .map(Some)
 }
 
 #[cfg(test)]
@@ -1521,9 +1843,12 @@ mod catalog_tests {
         let json = br#"{"opencode-go":{"models":{"model-a":{"limit":{"context":1000000}},"zero":{"limit":{"context":0}},"huge":{"limit":{"context":4294967296}}}},"other":{"models":{"missing":{"limit":{"context":123}}}}}"#;
         assert_eq!(
             parse_opencode_go_context_window(json, "model-a"),
-            Some(1_000_000)
+            Some(Some(1_000_000))
         );
-        for model in ["Model-a", "missing", "zero", "huge"] {
+        for model in ["Model-a", "missing"] {
+            assert_eq!(parse_opencode_go_context_window(json, model), Some(None));
+        }
+        for model in ["zero", "huge"] {
             assert_eq!(parse_opencode_go_context_window(json, model), None);
         }
         assert_eq!(
@@ -1606,9 +1931,10 @@ mod catalog_tests {
             ProtocolKind::ChatCompletions,
         );
         let catalog = adapter(&format!("http://{address}"), ProtocolKind::ChatCompletions);
-        let tokens = official.discover_opencode_go_from(&catalog);
+        let discovery = official.discover_opencode_go_from(&catalog);
+        assert!(discovery.cacheable);
         let window = official
-            .apply_discovered_context(tokens)
+            .apply_discovered_context(discovery.window)
             .context_management()
             .window
             .unwrap();
@@ -1619,6 +1945,15 @@ mod catalog_tests {
         assert!(!request.to_ascii_lowercase().contains("authorization"));
         assert!(request.contains(concat!("user-agent: nxa/", env!("CARGO_PKG_VERSION"))));
     }
+}
+
+/// Only a usable window is shared. A successful HTTP status can still carry
+/// an error envelope, a truncated body, or invalid model metadata.
+fn ollama_discovery(response: Option<Vec<u8>>) -> ContextDiscovery {
+    response
+        .as_deref()
+        .and_then(parse_ollama_context_window)
+        .map_or(ContextDiscovery::unknown(), ContextDiscovery::found)
 }
 
 /// Reads the positive context limit exposed by Ollama's model-details API.
@@ -1729,7 +2064,11 @@ fn spawn_tls(
                     return Err(if security {
                         provider_error(ErrorCategory::Protocol, "TLS verification failed")
                     } else {
-                        retryable_provider_error(ErrorCategory::Protocol, "provider request failed")
+                        retryable_phase_error(
+                            ErrorCategory::Protocol,
+                            "provider request failed",
+                            "tls_handshake",
+                        )
                     });
                 }
             }
@@ -1860,9 +2199,10 @@ impl ChunkSource for TcpSource<'_> {
                 check_live(context, deadline)?;
                 Ok(Some(Vec::new()))
             }
-            Err(_) => Err(retryable_provider_error(
+            Err(_) => Err(retryable_phase_error(
                 ErrorCategory::Protocol,
                 "provider response failed",
+                "tcp_read",
             )),
         }
     }
@@ -1905,16 +2245,18 @@ impl ChunkSource for TlsSource {
                 self.first_byte = false;
                 Ok(Some(chunk))
             }
-            Ok(Err(_)) => Err(retryable_provider_error(
+            Ok(Err(_)) => Err(retryable_phase_error(
                 ErrorCategory::Protocol,
                 "provider response failed",
+                "tls_read",
             )),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 check_live(context, deadline)?;
                 if self.first_byte && self.started.elapsed() >= self.connect_timeout {
-                    return Err(retryable_provider_error(
+                    return Err(retryable_phase_error(
                         ErrorCategory::Protocol,
                         "provider is unreachable",
+                        "connect",
                     ));
                 }
                 Ok(Some(Vec::new()))
@@ -1992,9 +2334,10 @@ fn stream_response(
         match source.next_chunk(quantum_for(deadline), deadline, context) {
             Err(failure) => return vec![failure],
             Ok(None) => {
-                return vec![retryable_provider_error(
+                return vec![retryable_phase_error(
                     ErrorCategory::Protocol,
                     "provider response failed",
+                    "response_head",
                 )];
             }
             Ok(Some(bytes)) => {
@@ -2046,9 +2389,10 @@ fn stream_response(
                 .flatten()
         }) && body.len() < length
         {
-            return vec![retryable_provider_error(
+            return vec![retryable_phase_error(
                 ErrorCategory::Protocol,
                 "provider response ended early",
+                "response_body",
             )];
         }
         let body = decode_body(&head, &body);
@@ -2056,9 +2400,10 @@ fn stream_response(
         if matches!(events.as_slice(), [ProviderEvent::Failed(error)] if error.category() == ErrorCategory::Protocol)
             && serde_json::from_slice::<Value>(&body).is_err_and(|error| error.is_eof())
         {
-            return vec![retryable_provider_error(
+            return vec![retryable_phase_error(
                 ErrorCategory::Protocol,
                 "provider response ended early",
+                "response_body",
             )];
         }
         return events;
@@ -2077,9 +2422,10 @@ fn stream_response(
             match source.next_chunk(quantum_for(deadline), deadline, context) {
                 Err(failure) => return vec![failure],
                 Ok(None) => {
-                    return vec![retryable_provider_error(
+                    return vec![retryable_phase_error(
                         ErrorCategory::Protocol,
                         "provider stream ended without termination",
+                        "response_stream",
                     )];
                 }
                 Ok(Some(bytes)) => match live.feed(&bytes, sink) {
@@ -2102,9 +2448,10 @@ fn stream_response(
         match source.next_chunk(quantum_for(deadline), deadline, context) {
             Err(failure) => return vec![failure],
             Ok(None) => {
-                return vec![retryable_provider_error(
+                return vec![retryable_phase_error(
                     ErrorCategory::Protocol,
                     "provider stream ended without termination",
+                    "response_stream",
                 )];
             }
             Ok(Some(bytes)) => match live.feed(&bytes, sink) {
@@ -4110,8 +4457,13 @@ impl ProviderPort for OpenAiProvider {
         if settings.window.is_some() {
             return (settings, None);
         }
-        if let Some(window) = cache.get() {
-            settings.window = *window;
+        if let Some(window) = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .copied()
+        {
+            settings.window = Some(window);
             return (settings, None);
         }
         let cache = cache.clone();
@@ -4119,13 +4471,28 @@ impl ProviderPort for OpenAiProvider {
         (
             settings,
             Some(Box::new(move || {
-                *cache.get_or_init(|| {
-                    adapter
-                        .clone()
-                        .discover_context_management()
-                        .context_management
-                        .window
-                })
+                if let Some(window) = cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .copied()
+                {
+                    return Some(window);
+                }
+                let window = adapter
+                    .clone()
+                    .discover_context_management()
+                    .context_management
+                    .window;
+                // Keep only a definitive answer. A failed lookup must be
+                // retried by the next run instead of pinning this session to
+                // an unknown window forever.
+                if window.is_some() {
+                    *cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = window;
+                }
+                window
             })),
         )
     }
@@ -4495,7 +4862,89 @@ mod retry_policy_tests {
     use nxa_core::CancellationToken;
 
     #[test]
-    fn custom_settings_select_timeouts_without_overriding_a_run_deadline() {
+    fn context_discovery_cache_reuses_positive_and_negative_results() {
+        let now = Instant::now();
+        let key = format!("cache-test-{}", std::process::id());
+        assert_eq!(cached_context_window(&key, now), None);
+        store_context_window(&key, Some(1_234), now);
+        assert_eq!(
+            cached_context_window(&key, now + Duration::from_secs(1)),
+            Some(Some(1_234))
+        );
+        assert_eq!(
+            cached_context_window(&key, now + CONTEXT_DISCOVERY_TTL + Duration::from_secs(1)),
+            None
+        );
+
+        let negative = format!("{key}-negative");
+        store_context_window(&negative, None, now);
+        assert_eq!(
+            cached_context_window(&negative, now + Duration::from_secs(1)),
+            Some(None)
+        );
+        assert_eq!(
+            cached_context_window(
+                &negative,
+                now + CONTEXT_DISCOVERY_NEGATIVE_TTL + Duration::from_secs(1)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn discovery_only_shares_definitive_metadata_answers() {
+        assert!(ContextDiscovery::found(4096).cacheable);
+        assert!(ContextDiscovery::absent().cacheable);
+        assert!(!ContextDiscovery::unknown().cacheable);
+
+        let failed = ollama_discovery(None);
+        assert_eq!(failed.window, None);
+        assert!(!failed.cacheable, "transient failures must stay retryable");
+
+        for body in [
+            b"not json".as_slice(),
+            b"{}",
+            br#"{"error":"unauthorized"}"#,
+            br#"{"model_info":{"qwen.context_length":"invalid"}}"#,
+        ] {
+            let discovery = ollama_discovery(Some(body.to_vec()));
+            assert_eq!(discovery.window, None);
+            assert!(!discovery.cacheable);
+        }
+
+        let found = ollama_discovery(Some(br#"{"parameters":"num_ctx 4096"}"#.to_vec()));
+        assert_eq!(found.window, Some(4096));
+        assert!(found.cacheable);
+    }
+
+    #[test]
+    fn address_lookup_capacity_is_released_with_the_slot() {
+        static ACTIVE: Mutex<usize> = Mutex::new(0);
+        let mut slots = (0..MAX_CONCURRENT_ADDRESS_LOOKUPS)
+            .map(|_| AddressLookupSlot::acquire(&ACTIVE).expect("lookup slot"))
+            .collect::<Vec<_>>();
+        assert!(AddressLookupSlot::acquire(&ACTIVE).is_none());
+        drop(slots.pop());
+        assert!(AddressLookupSlot::acquire(&ACTIVE).is_some());
+    }
+
+    #[test]
+    fn retry_fits_only_before_the_call_deadline() {
+        let now = Instant::now();
+        assert!(retry_fits(
+            Some(now + Duration::from_secs(5)),
+            Duration::from_secs(1)
+        ));
+        assert!(!retry_fits(
+            Some(now + Duration::from_secs(1)),
+            Duration::from_secs(2)
+        ));
+        assert!(retry_fits(None, Duration::from_secs(3_600)));
+        assert!(!retry_fits(Some(now), Duration::ZERO));
+    }
+
+    #[test]
+    fn custom_settings_select_timeouts_and_cap_each_call() {
         let settings = ProviderSettings {
             connect_timeout_seconds: 7,
             context_discovery_timeout_seconds: 11,
@@ -4518,7 +4967,10 @@ mod retry_policy_tests {
         );
         for seconds in [2, 30] {
             let deadline = now + Duration::from_secs(seconds);
-            assert_eq!(call_deadline(Some(deadline), &settings, now), deadline);
+            assert_eq!(
+                call_deadline(Some(deadline), &settings, now),
+                deadline.min(now + Duration::from_secs(19))
+            );
             assert_eq!(
                 connect_timeout_for(Duration::from_secs(7), Some(deadline), now),
                 Duration::from_secs(seconds.min(7))
@@ -4535,7 +4987,7 @@ mod retry_policy_tests {
     }
 
     #[test]
-    fn custom_retry_schedule_is_used_and_last_delay_repeats() {
+    fn custom_retry_schedule_is_used_once_and_then_stops() {
         let settings = ProviderSettings {
             retry_backoff_seconds: vec![3, 9],
             fallback_call_timeout_seconds: 17,
@@ -4551,21 +5003,21 @@ mod retry_policy_tests {
             &|_| {},
             |_| {
                 attempts += 1;
-                if attempts <= 4 {
-                    vec![status_error(503)]
-                } else {
-                    Vec::new()
-                }
+                vec![status_error(503)]
             },
             |_, _, delay| {
                 waits.push(delay);
                 Ok(())
             },
         );
-        assert!(events.is_empty());
-        assert_eq!(attempts, 5);
-        assert_eq!(waits, [3, 9, 9, 9].map(Duration::from_secs));
-        assert_eq!(retry_delay(&settings, usize::MAX), Duration::from_secs(9));
+        assert_eq!(attempts, 3);
+        assert_eq!(waits, [3, 9].map(Duration::from_secs));
+        assert!(
+            matches!(events.as_slice(), [ProviderEvent::Failed(error)] if error.retry() == RetryGuidance::RetryAfterBackoff)
+        );
+        assert_eq!(retry_delay(&settings, 0), Some(Duration::from_secs(3)));
+        assert_eq!(retry_delay(&settings, 1), Some(Duration::from_secs(9)));
+        assert_eq!(retry_delay(&settings, 2), None);
     }
 
     #[test]
@@ -4626,36 +5078,36 @@ mod retry_policy_tests {
     }
 
     #[test]
-    fn retry_schedule_increases_then_stays_at_one_minute() {
+    fn retry_schedule_is_bounded_by_the_configured_delays() {
         let settings = ProviderSettings::default();
         assert_eq!(
             (0..6)
                 .map(|retry| retry_delay(&settings, retry))
                 .collect::<Vec<_>>(),
             vec![
-                std::time::Duration::from_secs(1),
-                std::time::Duration::from_secs(2),
-                std::time::Duration::from_secs(5),
-                std::time::Duration::from_secs(10),
-                std::time::Duration::from_secs(30),
-                std::time::Duration::from_secs(60),
+                Some(std::time::Duration::from_secs(1)),
+                Some(std::time::Duration::from_secs(2)),
+                Some(std::time::Duration::from_secs(5)),
+                Some(std::time::Duration::from_secs(10)),
+                Some(std::time::Duration::from_secs(30)),
+                Some(std::time::Duration::from_secs(60)),
             ]
         );
         for index in [6, 7, 100, usize::MAX] {
-            assert_eq!(retry_delay(&settings, index), Duration::from_secs(60));
+            assert_eq!(retry_delay(&settings, index), None);
         }
     }
 
     #[test]
-    fn remote_access_refusals_retry_but_invalid_requests_do_not() {
-        for status in [301, 401, 402, 403, 404, 408, 425, 429, 500, 503, 599] {
+    fn only_transient_refusals_retry() {
+        for status in [408, 425, 429, 500, 502, 503, 504, 520, 599] {
             assert_eq!(
                 status_retry_guidance(status),
                 RetryGuidance::RetryAfterBackoff,
                 "status {status}"
             );
         }
-        for status in [200, 400, 413, 422, 431, 600] {
+        for status in [200, 301, 400, 401, 402, 403, 404, 413, 422, 431, 600] {
             assert_eq!(
                 status_retry_guidance(status),
                 RetryGuidance::DoNotRetry,
@@ -4669,7 +5121,7 @@ mod retry_policy_tests {
         assert!(matches!(status_error(402), ProviderEvent::Failed(error)
             if error.category() == ErrorCategory::PermissionDenied
                 && error.message() == "provider payment is required"
-                && error.retry() == RetryGuidance::RetryAfterBackoff));
+                && error.retry() == RetryGuidance::DoNotRetry));
     }
 
     #[test]
@@ -4715,22 +5167,34 @@ mod retry_policy_tests {
     }
 
     #[test]
-    fn success_after_more_than_six_failures_uses_capped_schedule() {
+    fn persistent_failures_stop_after_the_schedule_and_publish_retry_progress() {
         let context = ProviderContext::new(Duration::ZERO, false, None);
         let mut attempts = 0;
         let mut waits = Vec::new();
+        let retries = std::sync::Mutex::new(Vec::new());
         let events = retry_exchange(
             &ProviderSettings::default(),
             &context,
             None,
-            &|_| {},
+            &|event| {
+                if let ProviderEvent::Retrying {
+                    attempt,
+                    max_attempts,
+                    delay_seconds,
+                    category,
+                } = event
+                {
+                    retries.lock().expect("retry capture").push((
+                        attempt,
+                        max_attempts,
+                        delay_seconds,
+                        category,
+                    ));
+                }
+            },
             |_| {
                 attempts += 1;
-                if attempts <= 10 {
-                    vec![status_error(401)]
-                } else {
-                    Vec::new()
-                }
+                vec![status_error(503)]
             },
             |_, deadline, delay| {
                 assert!(
@@ -4741,14 +5205,64 @@ mod retry_policy_tests {
                 Ok(())
             },
         );
-        assert!(events.is_empty());
-        assert_eq!(attempts, 11);
+        assert_eq!(attempts, 7);
         assert_eq!(
             waits,
-            (0..10)
-                .map(|retry| retry_delay(&ProviderSettings::default(), retry))
+            (0..6)
+                .map(|retry| retry_delay(&ProviderSettings::default(), retry).unwrap())
                 .collect::<Vec<_>>()
         );
+        let retries = retries.into_inner().expect("retry capture");
+        assert_eq!(retries.len(), 6);
+        assert_eq!(retries[0], (1, 7, 1, ErrorCategory::Protocol));
+        assert_eq!(retries[5], (6, 7, 60, ErrorCategory::Protocol));
+        assert!(
+            matches!(events.as_slice(), [ProviderEvent::Failed(error)] if error.retry() == RetryGuidance::RetryAfterBackoff)
+        );
+    }
+
+    #[test]
+    fn a_retry_that_cannot_start_before_the_deadline_keeps_the_original_failure() {
+        for failure in [
+            status_error(503),
+            status_error_with_head(429, "retry-after: 3600\r\n"),
+        ] {
+            let settings = ProviderSettings {
+                retry_backoff_seconds: vec![3],
+                ..ProviderSettings::default()
+            };
+            let context = ProviderContext::new(Duration::ZERO, false, None);
+            let deadline = Some(Instant::now() + Duration::from_secs(2));
+            let mut attempts = 0;
+            let retries = Mutex::new(0);
+            let events = retry_exchange(
+                &settings,
+                &context,
+                deadline,
+                &|event| {
+                    if matches!(event, ProviderEvent::Retrying { .. }) {
+                        *retries.lock().expect("retry capture") += 1;
+                    }
+                },
+                |_| {
+                    attempts += 1;
+                    vec![failure.clone()]
+                },
+                |_, _, _| panic!("must not wait past the call deadline"),
+            );
+            assert_eq!(attempts, 1);
+            assert_eq!(*retries.lock().expect("retry capture"), 0);
+            let [ProviderEvent::Failed(error)] = events.as_slice() else {
+                panic!("expected a terminal provider failure");
+            };
+            let ProviderEvent::Failed(original) = failure else {
+                unreachable!("fixture is a provider failure");
+            };
+            assert_eq!(error.category(), original.category());
+            assert_eq!(error.message(), original.message());
+            assert_eq!(error.correlation(), original.correlation());
+            assert_eq!(error.retry(), RetryGuidance::DoNotRetry);
+        }
     }
 
     #[test]
@@ -4939,7 +5453,12 @@ mod retry_policy_tests {
             &ProviderSettings::default(),
             &context,
             None,
-            &|_| panic!("metadata must not publish provisional output"),
+            &|event| {
+                assert!(
+                    matches!(event, ProviderEvent::Retrying { .. }),
+                    "metadata must not publish provisional output"
+                );
+            },
             |sink| {
                 attempts += 1;
                 if attempts == 2 {

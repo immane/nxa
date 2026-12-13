@@ -700,6 +700,20 @@ pub enum EventPayload {
         /// Provider turn identity matching `ModelRequestStarted`.
         turn: TurnId,
     },
+    /// A provider request will be retried after a transient failure. This is
+    /// progress only and never means partial output was accepted.
+    ModelRequestRetrying {
+        /// Provider turn identity whose attempt failed.
+        turn: TurnId,
+        /// Failed attempt, one-based.
+        attempt: u32,
+        /// Total attempts the configured schedule allows, including the first.
+        max_attempts: u32,
+        /// Delay before the next attempt.
+        delay_seconds: u64,
+        /// Failure class that triggered the retry.
+        category: ErrorCategory,
+    },
     /// Non-executable proposed-call progress.
     ToolCallPreview {
         /// Turn-local item key.
@@ -735,7 +749,8 @@ impl EventPayload {
             Self::ContextReduced { .. }
             | Self::ModelRequestStarted { .. }
             | Self::ModelRequestFinished { .. }
-            | Self::ModelResponseDiscarded { .. } => Ok(()),
+            | Self::ModelResponseDiscarded { .. }
+            | Self::ModelRequestRetrying { .. } => Ok(()),
             Self::ToolCallPreview { item_key } => {
                 if item_key.is_empty() || item_key.len() > crate::content::MAX_ITEM_KEY_LEN {
                     return Err(command_error("tool call preview is invalid"));

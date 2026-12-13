@@ -180,14 +180,32 @@ The core MUST NOT interpret opaque state as permissions or expose it as ordinary
 
 Surface safe authentication, rate-limit, transport, protocol, and capability errors. Any retry must obey runtime limits and policy.
 
-Remote access failures use increasing backoff until success, explicit user
-cancellation, or the absolute run deadline, rather than a fixed attempt count.
-Failed access attempts do not spend successful model turns. Each runtime retry
-has a fresh turn identity and paired request-started/request-finished events,
-so usage remains attributable to its invocation. Retries retain the
-prepared request payload when no provisional event has been delivered; a recoverable
+Transient transport and rate-limit failures use the configured backoff schedule
+and stop after its final delay; a persistent outage surfaces as a terminal
+failure instead of an unbounded wait. Authentication, billing, routing, and
+request-validation failures are terminal on the first response. Failed access
+attempts do not spend successful model turns. Each runtime recovery has a fresh
+turn identity and paired request-started/request-finished events, so usage
+remains attributable to its invocation. The runtime also caps fresh-turn
+recovery after the adapter's own bounded schedule. Retries retain the prepared
+request payload when no provisional event has been delivered; a recoverable
 partial task response instead requires a fresh invocation with a bounded host
-recovery note.
+recovery note. A runtime recovery is not added on top of adapter retry
+progress. Every retry scheduled before provisional delivery publishes a
+bounded `model-request-retrying` notice (attempt, maximum attempts, delay, and
+error category) so frontends show progress rather than an indefinite wait.
+A retry whose delay cannot complete before the applicable call or run
+deadline is neither announced nor attempted. The reported failure retains
+its original category, message, and correlation data. A call-level
+deadline refusal also prevents the runtime from retrying the same failure
+under a fresh call budget. Runtime recovery honors a numeric `Retry-After`
+as a minimum wait.
+
+Automatic metadata discovery does not share transport failures or invalid
+responses. Ollama discovery shares only usable context windows. Blocking
+provider address lookups stop holding up the caller at its deadline;
+lookups still running in the system resolver continue to count toward the
+process-wide concurrency limit.
 No failed response authorizes tool dispatch. Local invalid requests, unsafe
 credentials, untrusted continuation or identity/usage inconsistencies, storage
 integrity failures, and hard resource bounds remain terminal. Explicit user
@@ -195,8 +213,9 @@ cancellation takes precedence until finalization and stops new model requests,
 retry waits, and tool dispatch; it does not establish worker termination or
 rollback.
 
-HTTP 400/413/422/431 request-validation and request-size failures are terminal:
-waiting and replaying an unchanged request cannot repair them.
+HTTP 400/401/402/403/404/413/422/431 request, credential, billing, routing, and
+size failures are terminal: waiting and replaying an unchanged request cannot
+repair them. Only 408, 425, 429, and 5xx server-error statuses are retryable.
 
 After partial output, a retry MUST not silently concatenate a new attempt onto the previous turn, reuse ambiguous tool candidates, or replay already executed calls. Make the abandoned attempt and replacement turn explicit.
 

@@ -211,6 +211,22 @@ pub fn event_json(event: &RunEvent) -> Value {
         EventPayload::ModelResponseDiscarded { turn } => {
             ("model-response-discarded", json!({ "turn": turn.as_str() }))
         }
+        EventPayload::ModelRequestRetrying {
+            turn,
+            attempt,
+            max_attempts,
+            delay_seconds,
+            category,
+        } => (
+            "model-request-retrying",
+            json!({
+                "turn": turn.as_str(),
+                "attempt": attempt,
+                "max_attempts": max_attempts,
+                "delay_seconds": delay_seconds,
+                "category": format!("{category:?}"),
+            }),
+        ),
         EventPayload::ToolCallPreview { item_key } => {
             ("tool-call-preview", json!({ "item": item_key }))
         }

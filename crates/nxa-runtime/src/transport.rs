@@ -274,6 +274,16 @@ mod cov_transport_private {
                 EventPayload::ModelResponseDiscarded { turn: turn.clone() },
             ),
             (
+                "ModelRequestRetrying",
+                EventPayload::ModelRequestRetrying {
+                    turn: turn.clone(),
+                    attempt: 1,
+                    max_attempts: 3,
+                    delay_seconds: 2,
+                    category: nxa_core::ErrorCategory::Protocol,
+                },
+            ),
+            (
                 "ToolCallPreview",
                 EventPayload::ToolCallPreview {
                     item_key: "item-0".to_owned(),
@@ -323,7 +333,7 @@ mod cov_transport_private {
     #[test]
     fn control_classification_covers_every_payload_variant() {
         let payloads = all_payloads();
-        assert_eq!(payloads.len(), 14, "one fixture per EventPayload variant");
+        assert_eq!(payloads.len(), 15, "one fixture per EventPayload variant");
 
         let mut control = Vec::new();
         let mut data = Vec::new();
@@ -342,6 +352,7 @@ mod cov_transport_private {
                 | EventPayload::ModelRequestStarted { .. }
                 | EventPayload::ModelRequestFinished { .. }
                 | EventPayload::ModelResponseDiscarded { .. }
+                | EventPayload::ModelRequestRetrying { .. }
                 | EventPayload::UsageUpdated(_)
                 | EventPayload::RunFinished(_) => true,
                 EventPayload::AssistantTextDelta(_)
@@ -367,6 +378,7 @@ mod cov_transport_private {
                 "ModelRequestStarted",
                 "ModelRequestFinished",
                 "ModelResponseDiscarded",
+                "ModelRequestRetrying",
                 "ApprovalRequired",
                 "ToolStarted",
                 "ToolFinished",

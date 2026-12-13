@@ -642,6 +642,7 @@ fn is_mandatory(payload: &EventPayload) -> bool {
             | EventPayload::ModelRequestStarted { .. }
             | EventPayload::ModelRequestFinished { .. }
             | EventPayload::ModelResponseDiscarded { .. }
+            | EventPayload::ModelRequestRetrying { .. }
             | EventPayload::ApprovalRequired(_)
             | EventPayload::ToolStarted(_)
             | EventPayload::ToolFinished(_)
@@ -1014,6 +1015,17 @@ fn format_event(event: &RunEvent) -> String {
         EventPayload::ModelResponseDiscarded { turn } => {
             format!("{head}model-response-discarded turn={}", turn.as_str())
         }
+        EventPayload::ModelRequestRetrying {
+            turn,
+            attempt,
+            max_attempts,
+            delay_seconds,
+            category,
+        } => format!(
+            "{head}model-retry turn={} attempt={attempt}/{max_attempts} delay-seconds={delay_seconds} category={}",
+            turn.as_str(),
+            category.as_str(),
+        ),
         EventPayload::ToolCallPreview { item_key } => {
             format!("{head}preview item={}", sanitize(item_key))
         }

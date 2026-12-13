@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 use native_tls::{HandshakeError, Protocol, TlsConnector, TlsStream};
 use nxa_core::{ErrorCategory, ProviderContext, ProviderEvent};
 
-use super::{ChunkSource, check_live, connect_plain, provider_error, retryable_provider_error};
+use super::{
+    ChunkSource, check_live, connect_plain, provider_error, retryable_phase_error,
+    retryable_provider_error,
+};
 
 const TLS_POLL: Duration = Duration::from_millis(20);
 
@@ -121,9 +124,10 @@ impl ChunkSource for NativeTlsSource {
                 Ok(Some(Vec::new()))
             }
             Err(error) if error.kind() == ErrorKind::Interrupted => Ok(Some(Vec::new())),
-            Err(_) => Err(retryable_provider_error(
+            Err(_) => Err(retryable_phase_error(
                 ErrorCategory::Protocol,
                 "provider response failed",
+                "tls_read",
             )),
         }
     }

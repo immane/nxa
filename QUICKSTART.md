@@ -3,7 +3,7 @@
 ## Status snapshot
 
 - See `git status` and `git log` for the current worktree and revision.
-- Implementation stage: **0.4.1-beta.3**, built on the M0 runtime:
+- Implementation stage: **0.4.1-beta.4**, built on the M0 runtime:
   Chat Completions, OpenAI Responses, and Anthropic Messages adapters
   (`nxa-openai`, HTTP or
   HTTPS through the system `openssl` TLS bridge) and development-mode file
@@ -500,8 +500,10 @@ with valid immutable references. See the [benchmark run notes](docs/research/age
 for image preparation and workspace requirements. There is no benchmark-specific
 config option, environment variable, or reserved file name. Provider sections
 include `connect_timeout_seconds` (10),
-`context_discovery_timeout_seconds` (10), `fallback_call_timeout_seconds` (600),
-and `retry_backoff_seconds` ([1, 2, 5, 10, 30, 60]). Frontend presentation
+`context_discovery_timeout_seconds` (10), `fallback_call_timeout_seconds` (600,
+also the hard per-call cap when the run deadline is farther out), and
+`retry_backoff_seconds` ([1, 2, 5, 10, 30, 60]; retries stop after the final
+delay). Frontend presentation
 overrides belong in top-level `tui`, `defaults.tui`, or `profiles.tui.tui`; nested partial
 overrides inherit previous values. Unknown fields, invalid types, duplicate
 keys, and invalid inactive profiles fail validation. Each file is limited to

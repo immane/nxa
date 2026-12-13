@@ -252,7 +252,7 @@ fn agent_error_round_trips() {
 #[test]
 fn every_event_payload_round_trips() {
     let events = support::run_events();
-    assert_eq!(events.len(), 16, "every EventPayload variant is sampled");
+    assert_eq!(events.len(), 17, "every EventPayload variant is sampled");
     for event in events {
         round_trip(&nxa_wire::Frame::Event(event));
     }

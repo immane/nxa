@@ -890,6 +890,17 @@ fn every_payload_kind_has_a_distinct_name_and_only_run_finished_is_terminal() {
             false,
         ),
         (
+            EventPayload::ModelRequestRetrying {
+                turn: turn(),
+                attempt: 2,
+                max_attempts: 7,
+                delay_seconds: 5,
+                category: ErrorCategory::Protocol,
+            },
+            "model-request-retrying",
+            false,
+        ),
+        (
             EventPayload::ToolCallPreview {
                 item_key: "item-1".to_owned(),
             },
@@ -954,6 +965,18 @@ fn every_payload_kind_has_a_distinct_name_and_only_run_finished_is_terminal() {
         );
         assert_eq!(encoded["seq"], seq, "the envelope sequence is preserved");
         assert_eq!(encoded["run"], "run-1", "the envelope run is preserved");
+        if kind == "model-request-retrying" {
+            assert_eq!(
+                encoded["detail"],
+                json!({
+                    "turn": turn().as_str(),
+                    "attempt": 2,
+                    "max_attempts": 7,
+                    "delay_seconds": 5,
+                    "category": "Protocol",
+                })
+            );
+        }
         if kind == "context-reduced" {
             assert_eq!(
                 encoded["detail"],
@@ -989,6 +1012,7 @@ fn every_payload_kind_has_a_distinct_name_and_only_run_finished_is_terminal() {
             "context-reduced",
             "model-request-started",
             "model-request-finished",
+            "model-request-retrying",
             "tool-call-preview",
             "approval-required",
             "tool-started",
@@ -997,7 +1021,7 @@ fn every_payload_kind_has_a_distinct_name_and_only_run_finished_is_terminal() {
             "usage",
             "run-finished",
         ],
-        "all twelve payload kinds are covered"
+        "all thirteen payload kinds are covered"
     );
 }
 

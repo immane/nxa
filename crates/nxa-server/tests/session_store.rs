@@ -39,7 +39,7 @@ fn an_unopenable_session_store_aborts_startup_without_disclosing_its_path() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        "nxa-server: cannot open session store\n"
+        "nxa-server: cannot open session store (session store directory is not private)\n"
     );
     std::fs::remove_dir_all(directory).unwrap();
 }

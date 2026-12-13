@@ -379,8 +379,8 @@ fn bootstrap_failure(error: BootstrapError) -> ! {
             eprintln!("nxa-server: container images must use immutable sha256 digests");
             2
         }
-        BootstrapError::SessionStoreUnavailable => {
-            eprintln!("nxa-server: cannot open session store");
+        BootstrapError::SessionStoreUnavailable { detail } => {
+            eprintln!("nxa-server: cannot open session store ({detail})");
             1
         }
         BootstrapError::DirectorySessionStoreUnavailable { detail } => {

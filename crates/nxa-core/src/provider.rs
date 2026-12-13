@@ -1195,6 +1195,19 @@ pub enum ProviderEvent {
     ToolCallReady(CallCandidate),
     /// Available usage counters with their finality.
     Usage(Usage),
+    /// The adapter will wait before another attempt. Emitted only when the
+    /// failed attempt produced no provisional output, so callers never replay
+    /// accepted text. `attempt` is the attempt that just failed, one-based.
+    Retrying {
+        /// Failed attempt, one-based.
+        attempt: u32,
+        /// Total attempts the configured schedule allows, including the first.
+        max_attempts: u32,
+        /// Delay before the next attempt.
+        delay_seconds: u64,
+        /// Failure class that triggered the retry.
+        category: ErrorCategory,
+    },
     /// Terminal success: complete turn, finish reason, final usage.
     TurnFinished(TurnFinished),
     /// Terminal failure for this invocation.
@@ -1252,8 +1265,10 @@ pub trait ProviderPort {
 
     /// Performs one model turn while offering provisional events to `sink`
     /// as they arrive. `TextDelta`, sensitive `ReasoningDelta`,
-    /// `ToolCallDelta`, and `Usage` may travel the sink. Consumers must keep
-    /// reasoning private unless explicitly configured for local presentation. Candidates
+    /// `ToolCallDelta`, `Usage`, and `Retrying` may travel the sink. Consumers
+    /// must keep reasoning private unless explicitly configured for local
+    /// presentation. Retrying is progress only: it never authorizes dispatch
+    /// and mirrors the adapter's bounded retry schedule. Candidates
     /// (`ToolCallReady`) and terminal events are withheld from the sink and
     /// arrive only in the returned batch, so nothing streamed can dispatch
     /// or conclude a turn before the full batch validates. Callers must

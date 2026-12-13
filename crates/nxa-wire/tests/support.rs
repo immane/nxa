@@ -169,6 +169,13 @@ pub fn payloads() -> Vec<EventPayload> {
             .expect("valid terminal record")
             .with_error(error(ErrorCategory::Timeout, "run deadline exceeded")),
         ),
+        EventPayload::ModelRequestRetrying {
+            turn: turn(),
+            attempt: 1,
+            max_attempts: 3,
+            delay_seconds: 2,
+            category: ErrorCategory::Protocol,
+        },
     ]
 }
 
@@ -430,6 +437,7 @@ fn payload_fixture_name(payload: &EventPayload) -> &'static str {
         EventPayload::ModelRequestStarted { .. } => "model-request-started",
         EventPayload::ModelRequestFinished { .. } => "model-request-finished",
         EventPayload::ModelResponseDiscarded { .. } => "model-response-discarded",
+        EventPayload::ModelRequestRetrying { .. } => "model-request-retrying",
         EventPayload::ToolCallPreview { .. } => "tool-call-preview",
         EventPayload::ApprovalRequired(_) => "approval-required",
         EventPayload::ToolStarted(_) => "tool-started",
