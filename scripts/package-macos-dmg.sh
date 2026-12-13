@@ -62,6 +62,9 @@ for SIZE in 16 32 128 256 512; do
   sips -z "$DOUBLE" "$DOUBLE" "$APP_ICON" --out "$ICONSET/icon_${SIZE}x${SIZE}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/nxa.icns"
+# iconutil inflates the 512@2x PNG; substitute the pixel-identical source so
+# the bundled icon keeps the 1024px representation without the extra bytes.
+python3 "$ROOT/scripts/optimize-macos-icns.py" "$APP/Contents/Resources/nxa.icns" "$APP_ICON"
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 
