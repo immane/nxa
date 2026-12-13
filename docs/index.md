@@ -151,6 +151,10 @@ before the [shared Engine Bootstrap and thin-client migration](tasks/17-shared-e
 The latter records the agreed direction, compatibility gates and packaging
 experiment; it does not describe a shipped interactive stdio backend.
 
+The follow-on [shared and remote container environments task](tasks/18-shared-and-remote-environments.md)
+covers project-level reuse, opt-in multi-project sharing, Web and desktop
+integration, and an SSH-based remote workspace pilot.
+
 ## Reading Order
 
 1. Read the overview and accepted decisions for confirmed scope and defaults.
