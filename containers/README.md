@@ -40,11 +40,11 @@ receives a read-only `/etc/resolv.conf` bind mount containing
 `nameserver 127.0.0.1`.
 
 The workload image recipe and pinned **linux/arm64** builder/runtime inputs are
-documented in [`workload/README.md`](workload/README.md). A keeper-only smoke
-test passed on Docker Desktop with `--network none`, a read-only rootfs, no
-capabilities, and no workspace mount; it verified only keeper process
-liveness. The worker was not dispatched. This is not workload or network
-isolation evidence. The workload Dockerfile currently rejects non-arm64 targets.
+documented in [`workload/README.md`](workload/README.md). A smoke test on Docker
+Desktop passed the keeper healthcheck and executed a Bash command as UID 1000
+with `--network none`, a read-only rootfs, no capabilities, and no workspace
+mount. This scope covers image startup and shell execution. The workload
+Dockerfile currently rejects non-arm64 targets.
 
 The gateway uses Docker's default `bridge`, not a per-session user-defined
 bridge. In the observed Docker Engine configuration, cached-image containers on
@@ -183,6 +183,34 @@ Set `CHECK_NPM_REGISTRY=1` to additionally install the small public
 container sharing the gateway namespace. npm lifecycle scripts are disabled;
 the test uses no project or host credentials and requires the Node image to be
 cached locally.
+
+## Recovering after an interrupted session
+
+NXA leaves its ownership records in `${XDG_STATE_HOME:-$HOME/.local/state}/nxa/container`
+when it cannot confirm cleanup. This can block subsequent container sessions.
+Recovery is manual; restarting NXA does not resume a workload or undo writes
+already made to the workspace.
+
+1. Stop NXA processes using this state directory and keep them stopped during
+   recovery. `owner.lock` contains the original PID for reference; the PID
+   alone does not establish that the lock is stale. Confirm the original
+   Docker daemon is reachable via the same local `default` context and Docker
+   config. If Docker disconnected during a create, establish that no pending
+   create can still complete before treating a missing container as gone.
+2. For each `<nonce>.json`, inspect containers by the recorded full IDs, or
+   list by ownership label if an ID was never recorded. Compare the full ID
+   when present, the exact generated name, and the ownership label. Expected
+   pairs are `nxa-gw-<nonce>` with `io.nxa.gateway-owner=nxa-gw-<nonce>` and
+   `nxa-workload-<nonce>` with `io.nxa.workload-owner=workload-<nonce>`.
+   Stop reconciliation if the daemon identity, record, or container identity
+   is ambiguous. A failed inspect alone does not establish absence.
+3. Remove the verified workload by full ID first, then the verified gateway.
+   Confirm both are absent with successful daemon queries. Leave the ownership
+   record and resolver file in place if cleanup fails or remains uncertain.
+4. Once all recorded environments are verified gone, archive the matching
+   ownership records and the stale `owner.lock` outside the state directory.
+   Remove a leftover resolver file only after verifying it is the private
+   temporary file generated for that session. Then restart NXA.
 
 ## Validation status
 

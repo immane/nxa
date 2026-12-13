@@ -7,6 +7,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,6 +25,45 @@ const LABEL: &str = "io.nxa.gateway-owner";
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 const DISCOVERY_OUTPUT_LIMIT: usize = 256 * 1024;
 const MAX_DISCOVERED_CIDRS: usize = 64;
+const MAX_LIVE_SESSIONS: usize = 2;
+static LIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+
+struct LifecycleSlot<'a> {
+    active: &'a AtomicUsize,
+    quarantined: bool,
+}
+
+impl<'a> LifecycleSlot<'a> {
+    fn reserve(active: &'a AtomicUsize) -> Result<Self, ContainerError> {
+        let mut count = active.load(Ordering::Acquire);
+        loop {
+            if count >= MAX_LIVE_SESSIONS {
+                return Err(ContainerError::SessionCapacity);
+            }
+            match active.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => count = actual,
+            }
+        }
+        Ok(Self {
+            active,
+            quarantined: false,
+        })
+    }
+}
+
+impl Drop for LifecycleSlot<'_> {
+    fn drop(&mut self) {
+        if !self.quarantined {
+            self.active.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
 
 /// Discovers host interface networks and best-effort non-default route networks.
 /// Broad macOS `utun` routes are omitted: split-default VPN routes describe
@@ -448,6 +488,7 @@ pub enum ContainerError {
     InvalidImage,
     InvalidCidrs,
     UnsafeDockerContext,
+    SessionCapacity,
     OwnershipUnresolved,
     DockerFailure,
     WorkloadPreparation(&'static str),
@@ -468,13 +509,14 @@ impl std::fmt::Display for ContainerError {
             Self::InvalidImage => "gateway image must be an immutable image reference",
             Self::InvalidCidrs => "a non-empty bounded list of IPv4 CIDRs is required",
             Self::UnsafeDockerContext => "Docker must use a local default engine context",
+            Self::SessionCapacity => "container session capacity is exhausted",
             Self::OwnershipUnresolved => {
-                "container ownership state is unresolved; explicit reconciliation is required"
+                "container ownership state is unresolved; see containers/README.md#recovering-after-an-interrupted-session"
             }
             Self::DockerFailure => "Docker gateway lifecycle operation failed",
             Self::Timeout => "Docker gateway operation timed out",
             Self::CleanupUncertain { .. } => {
-                "gateway cleanup is uncertain; inspect the named container before retrying"
+                "gateway cleanup is uncertain; see containers/README.md#recovering-after-an-interrupted-session"
             }
         })
     }
@@ -502,6 +544,7 @@ pub struct ContainerEnvironment {
     healthy: bool,
     deadline: Instant,
     cleanup_done: bool,
+    slot: LifecycleSlot<'static>,
 }
 
 impl ContainerEnvironment {
@@ -569,6 +612,7 @@ impl ContainerEnvironment {
             healthy: false,
             deadline: Instant::now() + PREPARE_TIMEOUT,
             cleanup_done: true,
+            slot: LifecycleSlot::reserve(&LIVE_SESSIONS)?,
         };
         let docker_desktop_proxy = env.verify_local()?;
         let owner = env.identity.container.clone();
@@ -636,13 +680,7 @@ impl ContainerEnvironment {
                 mutation_failed = true;
             }
             create_result?;
-            let start_result = env.run(&["start", &owner]);
-            if start_result.is_err() {
-                mutation_failed = true;
-            }
-            start_result?;
-            env.wait_healthy()?;
-            match env.inspect_owned("container", &env.identity.container) {
+            match env.inspect_owned(&env.identity.container) {
                 Inspect::Owned(id) if valid_container_id(&id) => {
                     env.container_id = Some(id.clone());
                     env.ownership
@@ -653,6 +691,12 @@ impl ContainerEnvironment {
                 }
                 _ => return Err(ContainerError::DockerFailure),
             }
+            let id = env
+                .container_id
+                .as_deref()
+                .ok_or(ContainerError::DockerFailure)?;
+            env.run(&["start", id])?;
+            env.wait_healthy(id)?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -661,7 +705,7 @@ impl ContainerEnvironment {
                 // the daemon. Keep the durable owner record for explicit
                 // reconciliation rather than treating a momentary absence as
                 // proof that no resource will appear later.
-                env.cleanup_done = true;
+                env.quarantine();
                 return Err(env.cleanup_uncertain());
             }
             let cleanup = env.cleanup();
@@ -700,6 +744,7 @@ impl ContainerEnvironment {
     pub(crate) fn quarantine(&mut self) {
         self.healthy = false;
         self.cleanup_done = true;
+        self.slot.quarantined = true;
     }
 
     pub fn close(mut self) -> Result<(), ContainerError> {
@@ -765,17 +810,12 @@ impl ContainerEnvironment {
         }
         Ok(is_docker_desktop(&operating_system))
     }
-    fn wait_healthy(&self) -> Result<(), ContainerError> {
+    fn wait_healthy(&self, id: &str) -> Result<(), ContainerError> {
         let deadline = self.deadline;
         loop {
             let out = run_bounded(
                 self.base(),
-                &[
-                    "inspect",
-                    "--format",
-                    "{{.State.Health.Status}}",
-                    &self.identity.container,
-                ],
+                &["inspect", "--format", "{{.State.Health.Status}}", id],
                 deadline.saturating_duration_since(Instant::now()),
             )?;
             if out.as_slice() == b"healthy\n" || out.as_slice() == b"healthy" {
@@ -789,12 +829,27 @@ impl ContainerEnvironment {
     }
     fn cleanup(&mut self) -> Result<(), ContainerError> {
         if self.cleanup_done {
-            return Ok(());
+            return if self.slot.quarantined {
+                Err(self.cleanup_uncertain())
+            } else {
+                Ok(())
+            };
         }
         self.healthy = false;
+        if self
+            .ownership
+            .as_ref()
+            .is_some_and(|owner| owner.snapshot().workload_name.is_some())
+        {
+            self.quarantine();
+            return Err(self.cleanup_uncertain());
+        }
         let mut uncertain = false;
-        let (kind, name) = ("container", self.identity.container.as_str());
-        match self.inspect_owned(kind, name) {
+        let target = self
+            .container_id
+            .as_deref()
+            .unwrap_or(&self.identity.container);
+        match self.inspect_owned(target) {
             Inspect::Owned(id) => {
                 let id_matches = self.ownership.as_ref().is_none_or(|ownership| {
                     ownership
@@ -803,12 +858,13 @@ impl ContainerEnvironment {
                         .as_deref()
                         .is_none_or(|expected| expected == id)
                 });
-                let recorded = self.ownership.as_ref().is_none_or(|ownership| {
-                    ownership
-                        .update(|record| record.gateway_id = Some(id.clone()))
-                        .is_ok()
-                });
-                if !id_matches || !recorded {
+                let recorded = id_matches
+                    && self.ownership.as_ref().is_none_or(|ownership| {
+                        ownership
+                            .update(|record| record.gateway_id = Some(id.clone()))
+                            .is_ok()
+                    });
+                if !recorded {
                     uncertain = true;
                 } else {
                     let args = vec!["rm", "--force", id.as_str()];
@@ -822,7 +878,7 @@ impl ContainerEnvironment {
         }
         if !uncertain
             && let Some(ownership) = &self.ownership
-            && (ownership.snapshot().workload_name.is_some() || ownership.remove().is_err())
+            && ownership.remove().is_err()
         {
             uncertain = true;
         }
@@ -830,6 +886,7 @@ impl ContainerEnvironment {
         // potentially non-idempotent/ambiguous cleanup attempt.
         self.cleanup_done = true;
         if uncertain {
+            self.quarantine();
             Err(self.cleanup_uncertain())
         } else {
             Ok(())
@@ -841,37 +898,26 @@ impl ContainerEnvironment {
             container: self.identity.container.clone(),
         }
     }
-    fn inspect_owned(&self, kind: &str, name: &str) -> Inspect {
-        let args = if kind == "container" {
-            vec![
-                "inspect",
-                "--format",
-                "{{.Id}} {{index .Config.Labels \"io.nxa.gateway-owner\"}}",
-                name,
-            ]
-        } else {
-            return Inspect::Error;
-        };
+    fn inspect_owned(&self, target: &str) -> Inspect {
+        let args = [
+            "container",
+            "inspect",
+            "--format",
+            "{{.Id}} {{index .Config.Labels \"io.nxa.gateway-owner\"}}",
+            target,
+        ];
         let out = match run_bounded(self.base(), &args, CLEANUP_TIMEOUT) {
             Ok(out) => out,
             Err(_) => {
                 // A failed inspect is not proof of absence: Docker also fails
                 // when the daemon/context is unavailable. Confirm absence with
-                // a successful exact-name listing before treating it as gone.
-                let filter = format!("name=^{name}$");
-                let listed: Vec<&str> = if kind == "container" {
-                    vec![
-                        "container",
-                        "ls",
-                        "-a",
-                        "--filter",
-                        &filter,
-                        "--format",
-                        "{{.Names}}",
-                    ]
+                // a successful exact-ID or exact-name listing before treating it as gone.
+                let filter = if valid_container_id(target) {
+                    format!("id={target}")
                 } else {
-                    return Inspect::Error;
+                    format!("name=^{target}$")
                 };
+                let listed = ["container", "ls", "-aq", "--filter", &filter];
                 return match run_bounded(self.base(), &listed, CLEANUP_TIMEOUT) {
                     Ok(out) if out.is_empty() || out == b"\n" => Inspect::Absent,
                     _ => Inspect::Error,
@@ -1053,6 +1099,25 @@ pub(crate) fn run_bounded(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admission_counts_preparing_and_quarantined_gateways() {
+        let active = AtomicUsize::new(0);
+        let first = LifecycleSlot::reserve(&active).unwrap();
+        let mut second = LifecycleSlot::reserve(&active).unwrap();
+        assert!(matches!(
+            LifecycleSlot::reserve(&active),
+            Err(ContainerError::SessionCapacity)
+        ));
+        second.quarantined = true;
+        drop(second);
+        assert!(LifecycleSlot::reserve(&active).is_err());
+        drop(first);
+        let replacement = LifecycleSlot::reserve(&active).unwrap();
+        assert!(LifecycleSlot::reserve(&active).is_err());
+        drop(replacement);
+        assert_eq!(active.load(Ordering::Acquire), 1);
+    }
 
     #[test]
     #[ignore = "requires local Docker and NXA_TEST_GATEWAY_IMAGE pointing to a cached immutable gateway image"]

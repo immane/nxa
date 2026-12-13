@@ -6,10 +6,7 @@
 use std::time::Duration;
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
 use nxa_core::{
@@ -26,9 +23,6 @@ const INSPECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 const HEALTH_POLL: Duration = Duration::from_millis(200);
 const PROCESS_CLEANUP_GRACE: Duration = Duration::from_millis(250);
-const MAX_LIVE_SESSIONS: usize = 2;
-
-static LIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 static QUARANTINED: OnceLock<Mutex<Vec<QuarantinedEnvironment>>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -526,6 +520,27 @@ impl<R: Runner> Workload<R> {
         }
     }
 
+    fn probe_shell(&self, id: &str) -> Result<(), ()> {
+        let args = [
+            "exec",
+            "--env",
+            "BASH_ENV=/dev/null",
+            id,
+            crate::exec::SHELL_PATH,
+            "-c",
+            ":",
+        ]
+        .map(str::to_owned);
+        let result = self
+            .runner
+            .run(&args, INSPECT_TIMEOUT, RUNNER_OUTPUT_LIMIT)?;
+        if result.status == Some(0) && !result.timed_out {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
     fn create_args(&self) -> Vec<String> {
         let mut a = vec![
             "create".into(),
@@ -716,8 +731,6 @@ impl<R: Runner> Workload<R> {
 pub(crate) struct ContainerWorkloadSession {
     workload: Arc<Mutex<Workload<DockerRunner>>>,
     resources: Arc<Mutex<LifecycleResources>>,
-    slot: Option<LifecycleSlot>,
-    quarantined: bool,
     pub(crate) files:
         crate::file_tools::ContainerFileTools<crate::worker_transport::DockerExecTransport>,
     pub(crate) exec: crate::exec::ContainerExecTool<crate::worker_transport::DockerExecTransport>,
@@ -902,7 +915,6 @@ impl ContainerWorkloadSession {
         if !gateway.is_healthy() {
             return Err("gateway readiness");
         }
-        let mut slot = Some(LifecycleSlot::reserve().map_err(|_| "session capacity")?);
         let gateway_id = gateway.container_id().ok_or("gateway identity")?;
         let resolver_file = ResolverConfigFile::new(nonce).map_err(|_| "resolver file")?;
         let config = Config::new(workspace, &resolver_file.path, image, nonce, gateway_id)
@@ -914,52 +926,38 @@ impl ContainerWorkloadSession {
         let mut workload = Workload::new_with_ownership(runner, config, Some(ownership));
         if workload.prepare().is_err() {
             if workload.close().is_err() {
-                retain_quarantined(
-                    workload,
-                    gateway,
-                    resolver_file,
-                    slot.take().expect("reserved lifecycle slot"),
-                );
+                retain_quarantined(workload, gateway, resolver_file);
             }
             return Err("workload creation");
         }
         if workload.start().is_err() {
             if workload.state != State::Removed {
-                retain_quarantined(
-                    workload,
-                    gateway,
-                    resolver_file,
-                    slot.take().expect("reserved lifecycle slot"),
-                );
+                retain_quarantined(workload, gateway, resolver_file);
             }
             return Err("workload readiness");
         }
         let Some(id) = workload.id.as_deref() else {
             if workload.close().is_err() {
-                retain_quarantined(
-                    workload,
-                    gateway,
-                    resolver_file,
-                    slot.take().expect("reserved lifecycle slot"),
-                );
+                retain_quarantined(workload, gateway, resolver_file);
             }
             return Err("workload identity");
         };
-        let transport =
-            match crate::worker_transport::DockerExecTransport::new(docker, id, trusted_config) {
-                Ok(transport) => transport,
-                Err(_) => {
-                    if workload.close().is_err() {
-                        retain_quarantined(
-                            workload,
-                            gateway,
-                            resolver_file,
-                            slot.take().expect("reserved lifecycle slot"),
-                        );
-                    }
-                    return Err("worker transport");
+        let transport = workload
+            .probe_shell(id)
+            .map_err(|()| "workload Bash probe (image must provide /bin/bash)")
+            .and_then(|()| {
+                crate::worker_transport::DockerExecTransport::new(docker, id, trusted_config)
+                    .map_err(|_| "worker transport")
+            });
+        let transport = match transport {
+            Ok(transport) => transport,
+            Err(stage) => {
+                if workload.close().is_err() {
+                    retain_quarantined(workload, gateway, resolver_file);
                 }
-            };
+                return Err(stage);
+            }
+        };
         let workload = Arc::new(Mutex::new(workload));
         let cleanup_workload = Arc::clone(&workload);
         let resources = Arc::new(Mutex::new(LifecycleResources {
@@ -985,8 +983,6 @@ impl ContainerWorkloadSession {
         Ok(Self {
             workload,
             resources,
-            slot,
-            quarantined: false,
             files,
             exec,
         })
@@ -996,7 +992,6 @@ impl ContainerWorkloadSession {
         self.files.quarantine();
         if lock_workload(&self.workload).close().is_err() {
             quarantine_resources(&self.resources);
-            self.quarantined = true;
             return Err(());
         }
         let gateway = lock_resources(&self.resources).gateway.take();
@@ -1007,35 +1002,19 @@ impl ContainerWorkloadSession {
                     let mut resources = lock_resources(&self.resources);
                     resources.gateway = Some(*gateway);
                     resources.resolver_file.preserve();
-                    self.quarantined = true;
                     Err(())
                 }
-            }
-            .inspect(|()| {
-                self.slot.take();
-            }),
-            None => {
-                self.slot.take();
-                Ok(())
-            }
+            },
+            None => Ok(()),
         }
     }
 }
 
 impl Drop for ContainerWorkloadSession {
     fn drop(&mut self) {
-        let cleanup_failed = self.close().is_err();
-        if cleanup_failed || self.quarantined {
+        if self.close().is_err() {
             quarantine_resources(&self.resources);
-            if let Some(slot) = self.slot.take() {
-                retain_quarantined_shared(
-                    Arc::clone(&self.workload),
-                    Arc::clone(&self.resources),
-                    slot,
-                );
-            }
-        } else {
-            self.slot.take();
+            retain_quarantined_shared(Arc::clone(&self.workload), Arc::clone(&self.resources));
         }
     }
 }
@@ -1053,45 +1032,15 @@ struct LifecycleResources {
     resolver_file: ResolverConfigFile,
 }
 
-struct LifecycleSlot;
-
-impl LifecycleSlot {
-    fn reserve() -> Result<Self, ()> {
-        let mut current = LIVE_SESSIONS.load(Ordering::Acquire);
-        loop {
-            if current >= MAX_LIVE_SESSIONS {
-                return Err(());
-            }
-            match LIVE_SESSIONS.compare_exchange_weak(
-                current,
-                current + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return Ok(Self),
-                Err(actual) => current = actual,
-            }
-        }
-    }
-}
-
-impl Drop for LifecycleSlot {
-    fn drop(&mut self) {
-        LIVE_SESSIONS.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
 struct QuarantinedEnvironment {
     _workload: Arc<Mutex<Workload<DockerRunner>>>,
     _resources: Arc<Mutex<LifecycleResources>>,
-    _slot: LifecycleSlot,
 }
 
 fn retain_quarantined(
     workload: Workload<DockerRunner>,
     mut gateway: crate::gateway::ContainerEnvironment,
     mut resolver_file: ResolverConfigFile,
-    slot: LifecycleSlot,
 ) {
     gateway.quarantine();
     resolver_file.preserve();
@@ -1101,14 +1050,12 @@ fn retain_quarantined(
             gateway: Some(gateway),
             resolver_file,
         })),
-        slot,
     );
 }
 
 fn retain_quarantined_shared(
     workload: Arc<Mutex<Workload<DockerRunner>>>,
     resources: Arc<Mutex<LifecycleResources>>,
-    slot: LifecycleSlot,
 ) {
     QUARANTINED
         .get_or_init(|| Mutex::new(Vec::new()))
@@ -1117,7 +1064,6 @@ fn retain_quarantined_shared(
         .push(QuarantinedEnvironment {
             _workload: workload,
             _resources: resources,
-            _slot: slot,
         });
 }
 
@@ -1435,6 +1381,40 @@ mod tests {
         )
         .unwrap()
     }
+
+    #[test]
+    fn shell_probe_requires_bash_to_execute_in_the_workload() {
+        let fake = Fake::default();
+        fake.0.lock().unwrap().replies.extend([
+            ok(""),
+            ResultBytes {
+                status: Some(127),
+                ..ok("")
+            },
+            ResultBytes {
+                timed_out: true,
+                ..ok("")
+            },
+        ]);
+        let workload = Workload::new(fake.clone(), config());
+        let id = "a".repeat(64);
+        assert!(workload.probe_shell(&id).is_ok());
+        assert!(workload.probe_shell(&id).is_err());
+        assert!(workload.probe_shell(&id).is_err());
+        assert_eq!(
+            fake.0.lock().unwrap().calls[0],
+            [
+                "exec",
+                "--env",
+                "BASH_ENV=/dev/null",
+                &id,
+                "/bin/bash",
+                "-c",
+                ":"
+            ]
+        );
+    }
+
     #[test]
     fn create_argv_uses_fixed_security_and_escaped_mount() {
         let f = Fake::default();
@@ -1505,15 +1485,6 @@ mod tests {
         assert!(!path.exists());
     }
 
-    #[test]
-    fn lifecycle_slots_bound_active_and_quarantined_environments() {
-        let first = LifecycleSlot::reserve().unwrap();
-        let second = LifecycleSlot::reserve().unwrap();
-        assert!(LifecycleSlot::reserve().is_err());
-        drop(first);
-        let replacement = LifecycleSlot::reserve().unwrap();
-        drop((second, replacement));
-    }
     #[test]
     fn start_failure_cleans_up_in_verified_order() {
         let f = Fake::default();

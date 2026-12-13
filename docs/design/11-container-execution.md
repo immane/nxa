@@ -1,6 +1,6 @@
 # Optional Container Execution
 
-Status: Partial, feature-gated and explicitly selectable through TUI/server startup options. Container tool registrations are composed with container-specific runtime authorization, and each TUI/server session owns its workload lifetime. This is **not a validated isolation boundary**. A pinned linux/arm64 prototype image builds, and a keeper-only Docker Desktop smoke test passed; neither is evidence of workload or network isolation. Native Linux host/LAN, metadata, IPv6/DNS, and public-egress validation remain outstanding security gates. Local execution remains the default and does not require container features.
+Status: Partial, feature-gated and explicitly selectable through TUI/server startup options. Container tool registrations are composed with container-specific runtime authorization, and each TUI/server session owns its workload lifetime. This is **not a validated isolation boundary**. The pinned linux/arm64 prototype image passed a keeper and Bash smoke test on Docker Desktop. Native Linux host/LAN, metadata, IPv6/DNS, and public-egress validation remain outstanding security gates. Local execution remains the default and does not require container features.
 
 ### Implementation snapshot
 
@@ -9,9 +9,9 @@ Status: Partial, feature-gated and explicitly selectable through TUI/server star
 | Build | `nxa-container` owns the `container-worker` and `container-keeper` targets; TUI/server `container` features enable the crate and forward its binary features; local default build remains unchanged | Supported release artifacts, amd64 image inputs |
 | Transport/tools | Bounded Docker worker protocol/transport, workspace file adapters, container `host_exec`, shared poison state | Native Linux isolation validation; tool cancellation stops local transport and quarantines uncertain remote work |
 | Lifecycle | Gateway/workload creation, keeper health gate, exact ID/label checks, two-slot process-local cap, TUI/server session ownership, cleanup/quarantine | Durable restart reconciliation or operator cleanup UX; cancellation/expiry behavior beyond normal runtime/session drop |
-| Ownership | Owner-only records under XDG state path (fallback `~/.local/state`); process lock; stale state blocks admission | Automatic stale-resource recovery; no record is ever automatically trusted as authority to delete after restart |
+| Ownership | Owner-only records under XDG state path (fallback `~/.local/state`); process lock; stale state blocks admission; [manual recovery procedure](../../containers/README.md#recovering-after-an-interrupted-session) | Automated restart reconciliation |
 | Images | Pinned linux/arm64 builder/runtime manifests and pinned Rust toolchain; Alpine CA package version recorded in `containers/workload/README.md` | Release image approval, amd64/multi-arch inputs, complete provenance/reproducibility review |
-| Isolation | Gateway policy/parser tests and Docker Desktop gateway checks; isolated keeper-only health smoke test | Native Linux isolation checklist, public egress, host/LAN/metadata denial, IPv6 and DNS/rebinding validation |
+| Isolation | Gateway policy/parser tests, Docker Desktop gateway checks, and separate keeper/Bash smoke test | Native Linux isolation checklist, public egress, host/LAN/metadata denial, IPv6 and DNS/rebinding validation |
 
 Current opt-in flow and isolation boundary:
 
@@ -279,7 +279,7 @@ No shared persistent dependency volume in the first release: it risks cross-sess
 
 ## Implementation Sequence and Review Gates
 
-Completed slices: bounded ownership/create/inspect/cleanup, worker protocol and workspace adapters, `host_exec`, keeper health gate, gateway/workload image recipes, durable owner-only records, fake-runner coverage, feature-gated runtime authorization, and opt-in TUI/server selection. A keeper-only smoke test has run on Docker Desktop with no network or workspace mount; it validates process liveness only.
+Completed slices: bounded ownership/create/inspect/cleanup, worker protocol and workspace adapters, `host_exec`, keeper health and Bash readiness gates, gateway/workload image recipes, durable owner-only records, fake-runner coverage, feature-gated runtime authorization, and opt-in TUI/server selection. The keeper/Bash smoke test ran on Docker Desktop with no network or workspace mount.
 
 Outstanding security/release gates: complete explicit crash/stale-owner reconciliation; obtain native Linux validation of gateway policy, host/LAN and metadata denial, IPv6/DNS behavior, and controlled public egress; review image provenance and supported architecture inputs. Container mode is intentionally selectable before these gates pass, per operator opt-in, but must not be described or relied on as a security boundary until validation is complete.
 
@@ -302,7 +302,7 @@ Live container tests must be explicit opt-in, use preloaded pinned fixture image
 | Network | Public TCP/UDP succeeds as promised; private/host/gateway/metadata/sibling destinations fail for direct IP and DNS/rebinding paths; IPv6 bypass and unsolicited ingress fail |
 | Processes | Shell, compiler and project package installation work unprivileged; fork/PID/memory pressure is bounded; workspace disk exhaustion remains explicitly unguaranteed |
 | Cancellation | Detached child, retained pipes, CLI death, deadline, daemon loss, and concurrent exit produce verified removal or explicit unknown/quarantine, never automatic replay |
-| Lifecycle | Fake-runner checks cover partial setup, exact ownership, timeout/uncertainty, cleanup and process-local quarantine; restart reconciliation remains unimplemented |
+| Lifecycle | Fake-runner checks cover partial setup, exact ownership, timeout/uncertainty, cleanup and process-local quarantine; restart reconciliation is manual |
 | Mode changes | Build-to-plan terminates background work, replaces writable bind with read-only bind, rejects stale scopes, and keeps reads working |
 | Platforms | Real Linux Engine and macOS Desktop behavior verified separately; supported image architecture/UID and VM sharing documented |
 | Footprint | Executable/dependency delta, unchanged local startup, image/VM/cache cost and cold/warm container readiness measured separately |
