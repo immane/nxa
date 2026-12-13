@@ -36,6 +36,7 @@ def load(name, path=None):
 package = load("package-release")
 installer = load("install-release")
 macos_repack = load("repack-macos-dmg")
+macos_icns = load("optimize-macos-icns")
 mxc = load("package-windows-mxc")
 windows_package = load("package-windows", SCRIPTS.parent / "packaging/windows/package.py")
 with patch.dict(sys.modules, {"package": windows_package}):
@@ -93,6 +94,56 @@ class MacosRepackTests(unittest.TestCase):
             dmg.repack(b"not a disk image")
         with self.assertRaisesRegex(ValueError, "no HFS"):
             dmg.repack(self.stock_image([bytes(512)]))
+
+
+class MacosIcnsTests(unittest.TestCase):
+    @staticmethod
+    def png(width, height, marker=b"payload"):
+        return (b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR"
+                + struct.pack(">II", width, height) + marker)
+
+    @staticmethod
+    def icns(elements):
+        body = b"".join(kind + struct.pack(">I", len(payload) + 8) + payload
+                        for kind, payload in elements)
+        return b"icns" + struct.pack(">I", len(body) + 8) + body
+
+    @staticmethod
+    def elements(icns):
+        result, offset = [], 8
+        while offset < len(icns):
+            kind = icns[offset:offset + 4]
+            length = struct.unpack(">I", icns[offset + 4:offset + 8])[0]
+            result.append((kind, icns[offset + 8:offset + length]))
+            offset += length
+        return result
+
+    def test_replaces_only_the_1024px_payload(self):
+        icon = self.png(1024, 1024, b"icon")
+        source = self.icns([
+            (b"ic14", self.png(512, 512, b"small")),
+            (b"ic10", self.png(1024, 1024, b"old")),
+            (b"info", b"meta"),
+        ])
+        result = macos_icns.optimize(source, icon)
+        self.assertEqual(struct.unpack(">I", result[4:8])[0], len(result))
+        self.assertEqual(self.elements(result), [
+            (b"ic14", self.png(512, 512, b"small")),
+            (b"ic10", icon),
+            (b"info", b"meta"),
+        ])
+
+    def test_rejects_bad_inputs(self):
+        icon = self.png(1024, 1024)
+        valid = self.icns([(b"ic10", self.png(1024, 1024))])
+        for icns, source_icon in [
+            (b"nope", icon),
+            (self.icns([(b"ic14", self.png(512, 512))]), icon),
+            (self.icns([(b"ic10", icon), (b"ic10", icon)]), icon),
+            (valid, self.png(512, 512)),
+        ]:
+            with self.assertRaises(macos_icns.Error):
+                macos_icns.optimize(icns, source_icon)
 
 
 class WindowsMxcPackageTests(unittest.TestCase):

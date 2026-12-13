@@ -28,8 +28,8 @@ The `--network disabled` flag disables tool networking, not provider requests.
 
 Release packaging has offline stdlib-only regression tests:
 `python3 scripts/test-release.py`. These cover archive determinism, checksums,
-installation, tampering, symlink rejection, and CLI dispatch without compiling
-Rust. An actual native artifact requires
+installation, tampering, symlink rejection, macOS ICNS payload replacement, and
+CLI dispatch without compiling Rust. An actual native artifact requires
 `python3 scripts/package-release.py --offline` and an extracted-install smoke
 test on each intended platform; unit tests alone do not establish binary
 compatibility.
