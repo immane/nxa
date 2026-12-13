@@ -56,7 +56,7 @@ fetch, multi-language code navigation, and an MCP bridge live in
 | What we measured | Result |
 | --- | --- |
 | Warm TUI launch to composer input response, median | **32.3 ms** on macOS arm64 · **12.4 ms** on Linux x86_64 |
-| Local integrated macOS arm64 preview | **1,467,553 bytes** (~1.40 MiB) DMG, including the APP / WEB / SERVER / CLI / TUI |
+| Local integrated macOS arm64 preview | **1,463,581 bytes** (~1.40 MiB) DMG, including the APP / WEB / SERVER / CLI / TUI |
 
 Startup figures come from 30 runs per reference host and exclude model latency.
 The macOS first-execution security scan is reported separately. The DMG size is
