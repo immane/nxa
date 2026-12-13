@@ -187,6 +187,13 @@ pub struct ToolContext {
 }
 
 impl ToolContext {
+    /// Replaces the scope after an adapter has verified its environment binding.
+    #[must_use]
+    pub fn with_scope(mut self, scope: ApprovedScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
     /// Builds the legacy context with a finite output budget (never
     /// infinity). `deadline_elapsed` is a monotonic reading and `cancelled`
     /// is a snapshot observed at dispatch.
@@ -334,6 +341,16 @@ pub enum BackendState {
 pub trait ToolPort {
     /// Returns the immutable registered descriptor for this revision.
     fn describe(&self) -> ToolSpec;
+
+    /// Prepares a session-owned backend for the next run's access mode.
+    fn prepare_run_mode(&self, _read_only: bool) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    /// Binds a policy-approved scope to the current backend environment.
+    fn bind_dispatch_scope(&self, scope: ApprovedScope) -> Option<ApprovedScope> {
+        Some(scope)
+    }
 
     /// Overrides the argument preview when an adapter maps arguments to a
     /// different operation. The returned text is for display, not authority.

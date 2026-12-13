@@ -39,12 +39,25 @@ rejects `--dns 127.0.0.1` with `--network container:<id>`, so the workload inste
 receives a read-only `/etc/resolv.conf` bind mount containing
 `nameserver 127.0.0.1`.
 
-The workload image recipe and pinned **linux/arm64** builder/runtime inputs are
+The workload image recipe and pinned **linux/arm64** and **linux/amd64** inputs are
 documented in [`workload/README.md`](workload/README.md). A smoke test on Docker
 Desktop passed the keeper healthcheck and executed a Bash command as UID 1000
 with `--network none`, a read-only rootfs, no capabilities, and no workspace
-mount. This scope covers image startup and shell execution. The workload
-Dockerfile currently rejects non-arm64 targets.
+mount. This scope covers image startup and shell execution.
+
+To exercise Build → Plan → Build against locally cached images, set
+`NXA_TEST_GATEWAY_IMAGE` and `NXA_TEST_WORKLOAD_IMAGE` to immutable local image
+IDs, and `NXA_TEST_CONTAINER_WORKSPACE` to a disposable absolute workspace. Run:
+
+```sh
+cargo nextest run -p nxa-container container_mode_switch_recreates_environment \
+  --run-ignored all --locked --offline
+```
+
+The smoke test runs offline and checks that a fresh scope is required after
+recreation, an old scope is denied, and list still works in Plan. This passed
+with both architectures on Docker Desktop (amd64 under emulation); native
+Linux workspace permission and isolation checks are still outstanding.
 
 The gateway uses Docker's default `bridge`, not a per-session user-defined
 bridge. In the observed Docker Engine configuration, cached-image containers on
@@ -108,12 +121,12 @@ exception is off for ordinary Docker Engine. This adapts the firewall to Docker
 Desktop's synthetic routing and does not pass host proxy variables or credentials
 into the gateway/workload.
 
-The workload bind-mounts the project source but overlays `/workspace/node_modules`
+Build workloads bind-mount the project source and overlay `/workspace/node_modules`
 and `/workspace/.next` with private tmpfs mounts. Dependency installs therefore
 use Linux binaries and Linux filesystem rename semantics without modifying or
 reusing host `node_modules`; generated dependencies/build output are ephemeral
 when the workload is removed. Source and lockfile changes remain on the workspace
-bind mount.
+bind mount. Plan workloads use a read-only bind without either overlay.
 
 ## Build and checks
 
@@ -128,7 +141,7 @@ containers/check-docker.sh
 ```
 
 The separate workload image is a development prototype and is built from the
-repository root (default inputs are digest-pinned and arm64-only):
+repository root (choose `linux/arm64` or `linux/amd64` for the local engine):
 
 ```sh
 docker buildx build --platform linux/arm64 --load \

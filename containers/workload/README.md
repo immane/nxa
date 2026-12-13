@@ -5,11 +5,11 @@ the bounded file protocol and `nxa-keeper` as the idle container entrypoint.
 The current host requires worker protocol version 2 with mandatory tool budgets.
 Rebuild workload and benchmark adapter images from the current sources; see
 [protocol compatibility](../README.md#worker-protocol-compatibility).
-The Dockerfile defaults pin the `linux/arm64` manifests for
-`rust:1.99.0-alpine3.23` (`sha256:58d81a4631c273a704b725e6e3f2b0f207301c82bcb50523f082eaed6d21e768`)
-and `alpine:3.23` (`sha256:8793abc479381bafd16c9d538b01c5a8dd7eef6aa10a737f2ad828ac73cb80e9`).
-The Dockerfile rejects other target architectures and explicitly selects the
-builder's installed `1.99.0-aarch64-unknown-linux-musl` toolchain, overriding
+The Dockerfile defaults pin the image indexes for
+`rust:1.99.0-alpine3.23` (`sha256:42c2519fdf75d9e34cc61a1aaf34b1a684da9bfd65fe5daefef98d92a801b001`)
+and `alpine:3.23` (`sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2`).
+Choose `linux/arm64` or `linux/amd64`; other architectures are rejected.
+The recipe selects the builder's installed Rust `1.99.0` toolchain, overriding
 the workspace's floating `stable` channel. The Rust builder and runtime both
 use musl/Alpine; the runtime installs `bash=5.3.3-r1` and
 `ca-certificates=20261020-r0` from the Alpine 3.23 repository. Base manifests
@@ -30,6 +30,11 @@ security of an image that has not been reviewed and pinned.
 After Docker reports the workload healthy, NXA also runs a bounded `/bin/bash`
 probe before admitting tools. Older or custom workload images without Bash fail
 at this stage even if their own healthcheck passes.
+Before registering tools, NXA also checks resolver/workspace access and runs a
+read-only v2 worker request. On Linux the workload runs with NXA's effective
+non-root numeric UID/GID; Docker Desktop on macOS retains `1000:1000`. Linux
+engines that remap users or lack matching workspace access can fail this
+admission check. The startup path does not change host ownership or mode bits.
 
 The lifecycle explicitly passes `--entrypoint /usr/local/bin/nxa-keeper`
 and the `run` argument; overriding the image entrypoint without that argument
