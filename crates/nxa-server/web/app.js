@@ -9590,6 +9590,12 @@ function handleComposerKeydown(event) {
   dom.composer.requestSubmit();
 }
 dom.message.addEventListener('keydown', handleComposerKeydown);
+function focusComposerFromClick(event) {
+  if (dom.message.disabled) return;
+  if (event.target.closest('button, select, input, textarea, a, label, summary, [role="button"], [contenteditable="true"]')) return;
+  dom.message.focus();
+}
+dom.composer.addEventListener('click', focusComposerFromClick);
 dom.composer.addEventListener('submit', (event) => {
   event.preventDefault();
   void sendMessage();
