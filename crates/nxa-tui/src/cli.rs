@@ -3834,12 +3834,14 @@ async fn handle_key_with_runtime(
             // Composer-only binding: the mode gates the next submit. No
             // transcript entry is added; the composer border and title
             // already report the switch where the user is looking.
-            if front.execution == ExecutionMode::Container {
+            let was_read_only = front.state.mode().read_only;
+            front.state.cycle_mode();
+            if front.execution == ExecutionMode::Container
+                && was_read_only != front.state.mode().read_only
+            {
                 front
                     .state
-                    .notice("mode switching is unavailable in container execution");
-            } else {
-                front.state.cycle_mode();
+                    .notice("The next task will switch container access mode and discard container-local caches if the mode changed.");
             }
         }
         Action::ParkFocus => {
@@ -9461,7 +9463,7 @@ mod cov_main_topup {
     }
 
     #[tokio::test]
-    async fn container_execution_refuses_mode_switching() {
+    async fn container_execution_selects_the_next_task_mode() {
         let (runtime, _streams) = build_runtime().expect("demo wiring is valid");
         let mut front = Frontend::new(session());
         front.execution = ExecutionMode::Container;
@@ -9469,13 +9471,13 @@ mod cov_main_topup {
         let before = front.state.mode().id.clone();
 
         assert!(!handle_key(&mut front, &runtime, press(KeyCode::Tab)).await);
-        assert_eq!(front.state.mode().id, before);
+        assert_ne!(front.state.mode().id, before);
         assert!(
             front
                 .state
                 .transcript()
                 .iter()
-                .any(|entry| entry.contains("mode switching is unavailable"))
+                .any(|entry| entry.contains("next task will switch container access mode"))
         );
     }
 

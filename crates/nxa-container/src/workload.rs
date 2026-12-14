@@ -6,15 +6,12 @@
 use std::time::Duration;
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
 use nxa_core::{
-    BackendState, ToolAccess, ToolCall, ToolContext, ToolOutcome, ToolPort, ToolRegistration,
-    ToolSpec,
+    ApprovedScope, BackendState, EffectState, Evidence, ExecutionStatus, ToolAccess, ToolCall,
+    ToolContext, ToolOutcome, ToolPort, ToolRegistration, ToolSpec,
 };
 
 const OWNER_LABEL: &str = "io.nxa.workload-owner";
@@ -26,9 +23,6 @@ const INSPECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 const HEALTH_POLL: Duration = Duration::from_millis(200);
 const PROCESS_CLEANUP_GRACE: Duration = Duration::from_millis(250);
-const MAX_LIVE_SESSIONS: usize = 2;
-
-static LIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 static QUARANTINED: OnceLock<Mutex<Vec<QuarantinedEnvironment>>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +275,9 @@ pub(crate) struct Config {
     owner: String,
     name: String,
     gateway_id: String,
+    read_only: bool,
+    uid: u32,
+    gid: u32,
 }
 
 impl Config {
@@ -320,6 +317,9 @@ impl Config {
             owner: format!("workload-{nonce}"),
             name: format!("nxa-workload-{nonce}"),
             gateway_id: gateway_id.to_ascii_lowercase(),
+            read_only: false,
+            uid: 1000,
+            gid: 1000,
         })
     }
 }
@@ -526,7 +526,47 @@ impl<R: Runner> Workload<R> {
         }
     }
 
+    fn probe_shell(&self, id: &str, script: &str) -> Result<(), ()> {
+        let args = [
+            "exec",
+            "--env",
+            "BASH_ENV=/dev/null",
+            id,
+            crate::exec::SHELL_PATH,
+            "-c",
+            script,
+        ]
+        .map(str::to_owned);
+        let result = self
+            .runner
+            .run(&args, INSPECT_TIMEOUT, RUNNER_OUTPUT_LIMIT)?;
+        if result.status == Some(0) && !result.timed_out {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    fn probe_mount_access(&self, id: &str) -> Result<(), ()> {
+        let workspace_check = if self.config.read_only {
+            ":"
+        } else {
+            "test -w /workspace"
+        };
+        let script = format!(
+            "test -r /etc/resolv.conf && test -r /workspace && test -x /workspace && {workspace_check}"
+        );
+        self.probe_shell(id, &script)
+    }
+
     fn create_args(&self) -> Vec<String> {
+        let Config {
+            uid,
+            gid,
+            read_only,
+            ..
+        } = self.config;
+        let access = if read_only { ",readonly" } else { "" };
         let mut a = vec![
             "create".into(),
             "--pull=never".into(),
@@ -538,7 +578,7 @@ impl<R: Runner> Workload<R> {
             format!("container:{}", self.config.gateway_id),
             "--init".into(),
             "--user".into(),
-            "1000:1000".into(),
+            format!("{uid}:{gid}"),
             "--cap-drop=ALL".into(),
             "--security-opt=no-new-privileges:true".into(),
             "--read-only".into(),
@@ -547,23 +587,26 @@ impl<R: Runner> Workload<R> {
             "--memory-swap=4g".into(),
             "--cpus=2".into(),
             "--tmpfs".into(),
-            "/tmp:rw,noexec,nosuid,nodev,size=512m,uid=1000,gid=1000,mode=0700".into(),
+            format!("/tmp:rw,noexec,nosuid,nodev,size=512m,uid={uid},gid={gid},mode=0700"),
             "--tmpfs".into(),
-            "/home/worker:rw,noexec,nosuid,nodev,size=1g,uid=1000,gid=1000,mode=0700".into(),
+            format!("/home/worker:rw,noexec,nosuid,nodev,size=1g,uid={uid},gid={gid},mode=0700"),
             "--mount".into(),
             format!(
-                "type=bind,src={},dst=/workspace,bind-propagation=rprivate,bind-recursive=disabled",
+                "type=bind,src={},dst=/workspace,bind-propagation=rprivate,bind-recursive=disabled{access}",
                 self.config.workspace.display()
             ),
-            // Keep Linux dependency trees and Next build artifacts off the
-            // host bind mount. Besides avoiding cross-OS native packages,
-            // this sidesteps Docker Desktop's non-POSIX rename behavior that
-            // makes npm fail with ENOTEMPTY while replacing package folders.
-            "--tmpfs".into(),
-            "/workspace/node_modules:rw,exec,nosuid,nodev,size=1g,uid=1000,gid=1000,mode=0755"
-                .into(),
-            "--tmpfs".into(),
-            "/workspace/.next:rw,nosuid,nodev,size=1g,uid=1000,gid=1000,mode=0755".into(),
+        ];
+        if !read_only {
+            // Build artifacts use Linux tmpfs semantics and stay off the host bind.
+            // Plan must not mount writable overlays inside the read-only workspace.
+            a.extend([
+                "--tmpfs".into(),
+                format!("/workspace/node_modules:rw,exec,nosuid,nodev,size=1g,uid={uid},gid={gid},mode=0755"),
+                "--tmpfs".into(),
+                format!("/workspace/.next:rw,nosuid,nodev,size=1g,uid={uid},gid={gid},mode=0755"),
+            ]);
+        }
+        a.extend([
             "--mount".into(),
             format!(
                 "type=bind,src={},dst=/etc/resolv.conf,readonly,bind-propagation=rprivate",
@@ -576,9 +619,7 @@ impl<R: Runner> Workload<R> {
             "/usr/local/bin/nxa-keeper".into(),
             self.config.image.clone(),
             "run".into(),
-        ];
-        // Image entrypoint is explicitly overridden; no image defaults execute.
-        a.shrink_to_fit();
+        ]);
         a
     }
 
@@ -714,10 +755,10 @@ impl<R: Runner> Workload<R> {
 /// Owns one workload and creates tool adapters only after the keeper passes
 /// Docker's bounded health gate.
 pub(crate) struct ContainerWorkloadSession {
+    read_only: bool,
+    dispatch_scope: ApprovedScope,
     workload: Arc<Mutex<Workload<DockerRunner>>>,
     resources: Arc<Mutex<LifecycleResources>>,
-    slot: Option<LifecycleSlot>,
-    quarantined: bool,
     pub(crate) files:
         crate::file_tools::ContainerFileTools<crate::worker_transport::DockerExecTransport>,
     pub(crate) exec: crate::exec::ContainerExecTool<crate::worker_transport::DockerExecTransport>,
@@ -734,28 +775,83 @@ enum OwnedPortKind {
 }
 
 struct OwnedContainerPort {
-    owner: Arc<Mutex<ContainerWorkloadSession>>,
+    owner: Arc<Mutex<ContainerOwner>>,
     kind: OwnedPortKind,
+    spec: ToolSpec,
+}
+
+struct ContainerOwner {
+    workspace: PathBuf,
+    gateway_image: String,
+    workload_image: String,
+    settings: nxa_config::ToolsSettings,
+    current: Option<ContainerWorkloadSession>,
 }
 
 impl ToolPort for OwnedContainerPort {
     fn describe(&self) -> ToolSpec {
-        let owner = lock_container_session(&self.owner);
-        match self.kind {
-            OwnedPortKind::Read => owner.files.read.describe(),
-            OwnedPortKind::List => owner.files.list.describe(),
-            OwnedPortKind::Search => owner.files.search.describe(),
-            OwnedPortKind::Write => owner.files.write.describe(),
-            OwnedPortKind::Patch => owner.files.patch.describe(),
-            OwnedPortKind::Exec => owner.exec.describe(),
+        self.spec.clone()
+    }
+
+    fn prepare_run_mode(&self, read_only: bool) -> Result<(), &'static str> {
+        let mut owner = self
+            .owner
+            .lock()
+            .map_err(|_| "container session lock failed")?;
+        let current = owner
+            .current
+            .as_ref()
+            .ok_or("container session is unavailable; reopen it")?;
+        if current.read_only == read_only {
+            return Ok(());
         }
+        let mut previous = owner
+            .current
+            .take()
+            .expect("current environment was checked");
+        previous.close().map_err(
+            |()| "previous container cleanup is uncertain; reopen the session after reconciliation",
+        )?;
+        drop(previous);
+        owner.current = Some(
+            prepare_session(
+                &owner.workspace,
+                &owner.gateway_image,
+                &owner.workload_image,
+                &owner.settings,
+                read_only,
+            )
+            .map_err(|error| match error {
+                crate::gateway::ContainerError::WorkloadPreparation(stage) => stage,
+                _ => "could not prepare the new container mode; reopen the session",
+            })?,
+        );
+        Ok(())
+    }
+
+    fn bind_dispatch_scope(&self, scope: ApprovedScope) -> Option<ApprovedScope> {
+        if scope.as_str() != "/workspace" {
+            return None;
+        }
+        Some(
+            self.owner
+                .lock()
+                .ok()?
+                .current
+                .as_ref()?
+                .dispatch_scope
+                .clone(),
+        )
     }
 
     fn backend_state(&self) -> BackendState {
         let owner = match self.owner.try_lock() {
             Ok(owner) => owner,
             Err(std::sync::TryLockError::WouldBlock) => return BackendState::Ready,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::Poisoned(_)) => return BackendState::Unavailable,
+        };
+        let Some(owner) = owner.current.as_ref() else {
+            return BackendState::Unavailable;
         };
         match self.kind {
             OwnedPortKind::Read => owner.files.read.backend_state(),
@@ -768,7 +864,28 @@ impl ToolPort for OwnedContainerPort {
     }
 
     fn execute(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome {
-        let owner = lock_container_session(&self.owner);
+        let guard = self.owner.lock().ok();
+        let session = guard.as_ref().and_then(|owner| owner.current.as_ref());
+        let Some(owner) = session.filter(|owner| {
+            context.scope() == &owner.dispatch_scope
+                && (!owner.read_only
+                    || matches!(
+                        self.kind,
+                        OwnedPortKind::Read | OwnedPortKind::List | OwnedPortKind::Search
+                    ))
+        }) else {
+            return ToolOutcome::new(
+                ExecutionStatus::Denied,
+                EffectState::NotStarted,
+                Evidence::HostObserved,
+                "container environment or access mode no longer matches the dispatch",
+                false,
+            )
+            .expect("static outcome");
+        };
+        let context = &context
+            .clone()
+            .with_scope(ApprovedScope::new("/workspace").expect("fixed scope"));
         match self.kind {
             OwnedPortKind::Read => owner.files.read.execute(call, context),
             OwnedPortKind::List => owner.files.list.execute(call, context),
@@ -778,14 +895,6 @@ impl ToolPort for OwnedContainerPort {
             OwnedPortKind::Exec => owner.exec.execute(call, context),
         }
     }
-}
-
-fn lock_container_session(
-    owner: &Mutex<ContainerWorkloadSession>,
-) -> MutexGuard<'_, ContainerWorkloadSession> {
-    owner
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Prepares one gateway/workload pair and returns host-registered container
@@ -817,6 +926,85 @@ pub fn tool_registrations_with_settings(
         .map_err(|_| crate::gateway::ContainerError::WorkloadPreparation("tool settings"))?;
     crate::gateway::validate_image_reference(gateway_image)?;
     crate::gateway::validate_image_reference(workload_image)?;
+    if !workspace.is_absolute() {
+        return Err(crate::gateway::ContainerError::InvalidWorkspace);
+    }
+    let workspace = std::fs::canonicalize(workspace)
+        .map_err(|_| crate::gateway::ContainerError::InvalidWorkspace)?;
+    let session = prepare_session(&workspace, gateway_image, workload_image, settings, false)?;
+    let specs = [
+        (
+            OwnedPortKind::Read,
+            ToolAccess::Read,
+            session.files.read.describe(),
+        ),
+        (
+            OwnedPortKind::List,
+            ToolAccess::Read,
+            session.files.list.describe(),
+        ),
+        (
+            OwnedPortKind::Search,
+            ToolAccess::Read,
+            session.files.search.describe(),
+        ),
+        (
+            OwnedPortKind::Write,
+            ToolAccess::Mutation,
+            session.files.write.describe(),
+        ),
+        (
+            OwnedPortKind::Patch,
+            ToolAccess::Mutation,
+            session.files.patch.describe(),
+        ),
+        (
+            OwnedPortKind::Exec,
+            ToolAccess::Process,
+            session.exec.describe(),
+        ),
+    ];
+    let owner = Arc::new(Mutex::new(ContainerOwner {
+        workspace,
+        gateway_image: gateway_image.to_owned(),
+        workload_image: workload_image.to_owned(),
+        settings: settings.clone(),
+        current: Some(session),
+    }));
+    Ok(specs
+        .into_iter()
+        .map(|(kind, access, spec)| {
+            let port: Arc<dyn ToolPort + Send + Sync> = Arc::new(OwnedContainerPort {
+                owner: Arc::clone(&owner),
+                kind,
+                spec,
+            });
+            match access {
+                ToolAccess::Read => ToolRegistration::read(port),
+                ToolAccess::Mutation => ToolRegistration::mutation(port),
+                ToolAccess::Process => ToolRegistration::process(port),
+                ToolAccess::Unknown => unreachable!("container built-ins are classified"),
+            }
+        })
+        .collect())
+}
+
+fn prepare_session(
+    workspace: &Path,
+    gateway_image: &str,
+    workload_image: &str,
+    settings: &nxa_config::ToolsSettings,
+    read_only: bool,
+) -> Result<ContainerWorkloadSession, crate::gateway::ContainerError> {
+    if std::fs::canonicalize(workspace).as_deref().ok() != Some(workspace) {
+        return Err(crate::gateway::ContainerError::InvalidWorkspace);
+    }
+    #[cfg(target_os = "linux")]
+    if rustix::process::geteuid().as_raw() == 0 || rustix::process::getegid().as_raw() == 0 {
+        return Err(crate::gateway::ContainerError::WorkloadPreparation(
+            "use a non-root Linux UID and GID for container execution",
+        ));
+    }
     let docker = resolve_docker_executable()
         .ok_or(crate::gateway::ContainerError::InvalidDockerExecutable)?;
     let blocked_cidrs = if settings.network_access {
@@ -839,30 +1027,15 @@ pub fn tool_registrations_with_settings(
         .strip_prefix("nxa-gw-")
         .ok_or(crate::gateway::ContainerError::DockerFailure)?
         .to_owned();
-    let session =
-        ContainerWorkloadSession::prepare(gateway, workspace, workload_image, &nonce, settings)
-            .map_err(crate::gateway::ContainerError::WorkloadPreparation)?;
-    let owner = Arc::new(Mutex::new(session));
-    let registration = |kind, access| {
-        let port: Arc<dyn ToolPort + Send + Sync> = Arc::new(OwnedContainerPort {
-            owner: Arc::clone(&owner),
-            kind,
-        });
-        match access {
-            ToolAccess::Read => ToolRegistration::read(port),
-            ToolAccess::Mutation => ToolRegistration::mutation(port),
-            ToolAccess::Process => ToolRegistration::process(port),
-            ToolAccess::Unknown => unreachable!("container built-ins are classified"),
-        }
-    };
-    Ok(vec![
-        registration(OwnedPortKind::Read, ToolAccess::Read),
-        registration(OwnedPortKind::List, ToolAccess::Read),
-        registration(OwnedPortKind::Search, ToolAccess::Read),
-        registration(OwnedPortKind::Write, ToolAccess::Mutation),
-        registration(OwnedPortKind::Patch, ToolAccess::Mutation),
-        registration(OwnedPortKind::Exec, ToolAccess::Process),
-    ])
+    ContainerWorkloadSession::prepare(
+        gateway,
+        workspace,
+        workload_image,
+        &nonce,
+        settings,
+        read_only,
+    )
+    .map_err(crate::gateway::ContainerError::WorkloadPreparation)
 }
 
 pub(crate) fn resolve_docker_executable() -> Option<PathBuf> {
@@ -897,16 +1070,22 @@ impl ContainerWorkloadSession {
         image: &str,
         nonce: &str,
         settings: &nxa_config::ToolsSettings,
+        read_only: bool,
     ) -> Result<Self, &'static str> {
         settings.validate().map_err(|_| "tool settings")?;
         if !gateway.is_healthy() {
             return Err("gateway readiness");
         }
-        let mut slot = Some(LifecycleSlot::reserve().map_err(|_| "session capacity")?);
         let gateway_id = gateway.container_id().ok_or("gateway identity")?;
         let resolver_file = ResolverConfigFile::new(nonce).map_err(|_| "resolver file")?;
-        let config = Config::new(workspace, &resolver_file.path, image, nonce, gateway_id)
+        let mut config = Config::new(workspace, &resolver_file.path, image, nonce, gateway_id)
             .map_err(|_| "workload configuration")?;
+        config.read_only = read_only;
+        #[cfg(target_os = "linux")]
+        {
+            config.uid = rustix::process::geteuid().as_raw();
+            config.gid = rustix::process::getegid().as_raw();
+        }
         let docker = gateway.docker_executable();
         let trusted_config = gateway.trusted_docker_config();
         let ownership = gateway.ownership_record().ok_or("ownership record")?;
@@ -914,52 +1093,60 @@ impl ContainerWorkloadSession {
         let mut workload = Workload::new_with_ownership(runner, config, Some(ownership));
         if workload.prepare().is_err() {
             if workload.close().is_err() {
-                retain_quarantined(
-                    workload,
-                    gateway,
-                    resolver_file,
-                    slot.take().expect("reserved lifecycle slot"),
-                );
+                retain_quarantined(workload, gateway, resolver_file);
             }
             return Err("workload creation");
         }
         if workload.start().is_err() {
             if workload.state != State::Removed {
-                retain_quarantined(
-                    workload,
-                    gateway,
-                    resolver_file,
-                    slot.take().expect("reserved lifecycle slot"),
-                );
+                retain_quarantined(workload, gateway, resolver_file);
             }
             return Err("workload readiness");
         }
         let Some(id) = workload.id.as_deref() else {
             if workload.close().is_err() {
-                retain_quarantined(
-                    workload,
-                    gateway,
-                    resolver_file,
-                    slot.take().expect("reserved lifecycle slot"),
-                );
+                retain_quarantined(workload, gateway, resolver_file);
             }
             return Err("workload identity");
         };
-        let transport =
-            match crate::worker_transport::DockerExecTransport::new(docker, id, trusted_config) {
-                Ok(transport) => transport,
-                Err(_) => {
-                    if workload.close().is_err() {
-                        retain_quarantined(
-                            workload,
-                            gateway,
-                            resolver_file,
-                            slot.take().expect("reserved lifecycle slot"),
-                        );
-                    }
-                    return Err("worker transport");
+        let transport = workload
+            .probe_shell(id, ":")
+            .map_err(|()| "workload Bash probe (image must provide /bin/bash)")
+            .and_then(|()| {
+                workload
+                    .probe_mount_access(id)
+                    .map_err(|()| "workload UID/GID cannot access the workspace or resolver bind")
+            })
+            .and_then(|()| {
+                crate::worker_transport::DockerExecTransport::new(docker, id, trusted_config)
+                    .map_err(|_| "worker transport")
+            })
+            .and_then(|transport| {
+                let mut client = crate::worker_client::ContainerWorkerClient::new(transport)
+                    .with_settings(settings)
+                    .expect("settings validated before workload preparation");
+                // A fixed read probes the worker without touching workspace metadata.
+                let ready = client
+                    .execute(
+                        "host_list",
+                        &serde_json::json!({"path":"/workspace"}),
+                        1024,
+                        std::time::Instant::now() + INSPECT_TIMEOUT,
+                    )
+                    .is_ok_and(|outcome| outcome.status() == ExecutionStatus::Succeeded);
+                ready
+                    .then_some(client)
+                    .ok_or("workload worker protocol v2 probe")
+            });
+        let client = match transport {
+            Ok(client) => client,
+            Err(stage) => {
+                if workload.close().is_err() {
+                    retain_quarantined(workload, gateway, resolver_file);
                 }
-            };
+                return Err(stage);
+            }
+        };
         let workload = Arc::new(Mutex::new(workload));
         let cleanup_workload = Arc::clone(&workload);
         let resources = Arc::new(Mutex::new(LifecycleResources {
@@ -973,20 +1160,17 @@ impl ContainerWorkloadSession {
                 quarantine_resources(&cleanup_resources);
             }
         });
-        let files = crate::file_tools::container_file_tools_with_handler(
-            crate::worker_client::ContainerWorkerClient::new(transport)
-                .with_settings(settings)
-                .expect("settings validated before workload preparation"),
-            Some(poison_handler),
-        );
+        let files =
+            crate::file_tools::container_file_tools_with_handler(client, Some(poison_handler));
         let exec = files
             .exec_adapter()
             .with_network_access(settings.network_access);
         Ok(Self {
+            read_only,
+            dispatch_scope: ApprovedScope::new(format!("container:{nonce}:/workspace"))
+                .expect("generated environment scope"),
             workload,
             resources,
-            slot,
-            quarantined: false,
             files,
             exec,
         })
@@ -996,7 +1180,6 @@ impl ContainerWorkloadSession {
         self.files.quarantine();
         if lock_workload(&self.workload).close().is_err() {
             quarantine_resources(&self.resources);
-            self.quarantined = true;
             return Err(());
         }
         let gateway = lock_resources(&self.resources).gateway.take();
@@ -1007,35 +1190,19 @@ impl ContainerWorkloadSession {
                     let mut resources = lock_resources(&self.resources);
                     resources.gateway = Some(*gateway);
                     resources.resolver_file.preserve();
-                    self.quarantined = true;
                     Err(())
                 }
-            }
-            .inspect(|()| {
-                self.slot.take();
-            }),
-            None => {
-                self.slot.take();
-                Ok(())
-            }
+            },
+            None => Ok(()),
         }
     }
 }
 
 impl Drop for ContainerWorkloadSession {
     fn drop(&mut self) {
-        let cleanup_failed = self.close().is_err();
-        if cleanup_failed || self.quarantined {
+        if self.close().is_err() {
             quarantine_resources(&self.resources);
-            if let Some(slot) = self.slot.take() {
-                retain_quarantined_shared(
-                    Arc::clone(&self.workload),
-                    Arc::clone(&self.resources),
-                    slot,
-                );
-            }
-        } else {
-            self.slot.take();
+            retain_quarantined_shared(Arc::clone(&self.workload), Arc::clone(&self.resources));
         }
     }
 }
@@ -1053,45 +1220,15 @@ struct LifecycleResources {
     resolver_file: ResolverConfigFile,
 }
 
-struct LifecycleSlot;
-
-impl LifecycleSlot {
-    fn reserve() -> Result<Self, ()> {
-        let mut current = LIVE_SESSIONS.load(Ordering::Acquire);
-        loop {
-            if current >= MAX_LIVE_SESSIONS {
-                return Err(());
-            }
-            match LIVE_SESSIONS.compare_exchange_weak(
-                current,
-                current + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return Ok(Self),
-                Err(actual) => current = actual,
-            }
-        }
-    }
-}
-
-impl Drop for LifecycleSlot {
-    fn drop(&mut self) {
-        LIVE_SESSIONS.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
 struct QuarantinedEnvironment {
     _workload: Arc<Mutex<Workload<DockerRunner>>>,
     _resources: Arc<Mutex<LifecycleResources>>,
-    _slot: LifecycleSlot,
 }
 
 fn retain_quarantined(
     workload: Workload<DockerRunner>,
     mut gateway: crate::gateway::ContainerEnvironment,
     mut resolver_file: ResolverConfigFile,
-    slot: LifecycleSlot,
 ) {
     gateway.quarantine();
     resolver_file.preserve();
@@ -1101,14 +1238,12 @@ fn retain_quarantined(
             gateway: Some(gateway),
             resolver_file,
         })),
-        slot,
     );
 }
 
 fn retain_quarantined_shared(
     workload: Arc<Mutex<Workload<DockerRunner>>>,
     resources: Arc<Mutex<LifecycleResources>>,
-    slot: LifecycleSlot,
 ) {
     QUARANTINED
         .get_or_init(|| Mutex::new(Vec::new()))
@@ -1117,7 +1252,6 @@ fn retain_quarantined_shared(
         .push(QuarantinedEnvironment {
             _workload: workload,
             _resources: resources,
-            _slot: slot,
         });
 }
 
@@ -1435,6 +1569,114 @@ mod tests {
         )
         .unwrap()
     }
+
+    #[test]
+    fn shell_probe_requires_bash_to_execute_in_the_workload() {
+        let fake = Fake::default();
+        fake.0.lock().unwrap().replies.extend([
+            ok(""),
+            ResultBytes {
+                status: Some(127),
+                ..ok("")
+            },
+            ResultBytes {
+                timed_out: true,
+                ..ok("")
+            },
+        ]);
+        let workload = Workload::new(fake.clone(), config());
+        let id = "a".repeat(64);
+        assert!(workload.probe_shell(&id, ":").is_ok());
+        assert!(workload.probe_shell(&id, ":").is_err());
+        assert!(workload.probe_shell(&id, ":").is_err());
+        assert_eq!(
+            fake.0.lock().unwrap().calls[0],
+            [
+                "exec",
+                "--env",
+                "BASH_ENV=/dev/null",
+                &id,
+                "/bin/bash",
+                "-c",
+                ":"
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_mount_is_read_only_and_uses_the_selected_identity() {
+        let mut config = config();
+        config.read_only = true;
+        config.uid = 1234;
+        config.gid = 2345;
+        let workload = Workload::new(Fake::default(), config);
+        let args = workload.create_args();
+        assert!(args.windows(2).any(|pair| pair == ["--user", "1234:2345"]));
+        assert!(
+            args.iter()
+                .any(|arg| arg.starts_with("/tmp:") && arg.contains("uid=1234,gid=2345"))
+        );
+        assert!(
+            args.iter()
+                .any(|arg| arg.contains("dst=/workspace,") && arg.ends_with(",readonly"))
+        );
+        assert!(!args.iter().any(|arg| arg.starts_with("/workspace/")));
+    }
+
+    #[test]
+    #[ignore = "requires local Docker, cached immutable gateway and workload images, and a disposable workspace"]
+    fn container_mode_switch_recreates_environment_and_revokes_old_scopes() {
+        let workspace = std::env::var_os("NXA_TEST_CONTAINER_WORKSPACE").expect("test workspace");
+        let gateway = std::env::var("NXA_TEST_GATEWAY_IMAGE").expect("gateway image");
+        let image = std::env::var("NXA_TEST_WORKLOAD_IMAGE").expect("workload image");
+        let settings = nxa_config::ToolsSettings {
+            network_access: false,
+            ..Default::default()
+        };
+        let registrations =
+            tool_registrations_with_settings(Path::new(&workspace), &gateway, &image, &settings)
+                .unwrap();
+        let list = registrations
+            .iter()
+            .map(ToolRegistration::port)
+            .find(|port| port.describe().id().name() == "host_list")
+            .unwrap();
+        let request = ToolCall::new(
+            nxa_core::RunId::new("mode-test").unwrap(),
+            nxa_core::TurnId::new("mode-test").unwrap(),
+            nxa_core::CallId::new("mode-test").unwrap(),
+            list.describe().id().clone(),
+            nxa_core::NormalizedArgs::new(r#"{"path":"/workspace"}"#).unwrap(),
+        );
+        let list_with = |scope| {
+            list.execute(
+                &request,
+                &ToolContext::new(1024, Duration::from_secs(15), false, scope)
+                    .unwrap()
+                    .with_control(
+                        nxa_core::CancellationToken::new(),
+                        std::time::Instant::now() + Duration::from_secs(15),
+                    ),
+            )
+            .status()
+        };
+        let scope = || {
+            list.bind_dispatch_scope(ApprovedScope::new("/workspace").unwrap())
+                .unwrap()
+        };
+        let build = scope();
+        list.prepare_run_mode(true).unwrap();
+        let plan = scope();
+        assert_ne!(build, plan);
+        assert_eq!(list_with(build.clone()), ExecutionStatus::Denied);
+        assert_eq!(list_with(plan.clone()), ExecutionStatus::Succeeded);
+        list.prepare_run_mode(true).unwrap();
+        assert_eq!(scope(), plan);
+        list.prepare_run_mode(false).unwrap();
+        assert_ne!(scope(), plan);
+        assert_ne!(scope(), build);
+    }
+
     #[test]
     fn create_argv_uses_fixed_security_and_escaped_mount() {
         let f = Fake::default();
@@ -1505,15 +1747,6 @@ mod tests {
         assert!(!path.exists());
     }
 
-    #[test]
-    fn lifecycle_slots_bound_active_and_quarantined_environments() {
-        let first = LifecycleSlot::reserve().unwrap();
-        let second = LifecycleSlot::reserve().unwrap();
-        assert!(LifecycleSlot::reserve().is_err());
-        drop(first);
-        let replacement = LifecycleSlot::reserve().unwrap();
-        drop((second, replacement));
-    }
     #[test]
     fn start_failure_cleans_up_in_verified_order() {
         let f = Fake::default();

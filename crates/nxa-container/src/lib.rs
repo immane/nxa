@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod allocation;
 mod exec;
 pub mod file_tools;
 pub mod gateway;
@@ -17,6 +18,7 @@ pub mod worker_protocol;
 mod worker_transport;
 mod workload;
 
+pub use allocation::{ContainerAllocation, ContainerManager};
 pub use gateway::{
     ContainerEnvironment, ContainerError, GatewayIdentity, discover_host_ipv4_cidrs,
     validate_image_reference,

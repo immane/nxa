@@ -1,5 +1,28 @@
 # Container execution prototypes and gateway checks
 
+## Server allocation preview (0.4.2-beta.1)
+
+On Unix, set `NXA_CONTAINER_ALLOCATION=shared` or
+`NXA_CONTAINER_ALLOCATION=dedicated` before starting a container-enabled
+`nxa-server` with the usual `--execution container`, workspace and image
+options. Leave it unset for disposable per-session execution. Local, TUI
+and headless startup are unchanged.
+
+Shared reserves one slot per manager; Dedicated keys slots by canonical
+project directory. The server accepts one fixed workspace at startup, so
+both options currently let chats in that workspace reuse one workload and
+gateway. A conflicting root for Shared, image, network policy or tool budget
+is rejected rather than silently changing an active allocation. No extra
+projects are mounted. Sessions share writable state and may see processes
+left by earlier commands; only use reuse within a single trust domain.
+
+One run holds the allocation through preparation, approvals and tool calls.
+A competing run fails before provider dispatch; retry when the slot is free.
+Plan/Build switches still recreate the pair and clear disposable state.
+Closing one chat does not interrupt another. The last session or outstanding
+call releases the pair for cleanup. Uncertain cleanup still consumes capacity;
+see the recovery procedure below. There is no persistent idle pool.
+
 ## Tool network selection
 
 TUI/server tool networking defaults to enabled, using the existing experimental
@@ -39,12 +62,25 @@ rejects `--dns 127.0.0.1` with `--network container:<id>`, so the workload inste
 receives a read-only `/etc/resolv.conf` bind mount containing
 `nameserver 127.0.0.1`.
 
-The workload image recipe and pinned **linux/arm64** builder/runtime inputs are
-documented in [`workload/README.md`](workload/README.md). A keeper-only smoke
-test passed on Docker Desktop with `--network none`, a read-only rootfs, no
-capabilities, and no workspace mount; it verified only keeper process
-liveness. The worker was not dispatched. This is not workload or network
-isolation evidence. The workload Dockerfile currently rejects non-arm64 targets.
+The workload image recipe and pinned **linux/arm64** and **linux/amd64** inputs are
+documented in [`workload/README.md`](workload/README.md). A smoke test on Docker
+Desktop passed the keeper healthcheck and executed a Bash command as UID 1000
+with `--network none`, a read-only rootfs, no capabilities, and no workspace
+mount. This scope covers image startup and shell execution.
+
+To exercise Build → Plan → Build against locally cached images, set
+`NXA_TEST_GATEWAY_IMAGE` and `NXA_TEST_WORKLOAD_IMAGE` to immutable local image
+IDs, and `NXA_TEST_CONTAINER_WORKSPACE` to a disposable absolute workspace. Run:
+
+```sh
+cargo nextest run -p nxa-container container_mode_switch_recreates_environment \
+  --run-ignored all --locked --offline
+```
+
+The smoke test runs offline and checks that a fresh scope is required after
+recreation, an old scope is denied, and list still works in Plan. This passed
+with both architectures on Docker Desktop (amd64 under emulation); native
+Linux workspace permission and isolation checks are still outstanding.
 
 The gateway uses Docker's default `bridge`, not a per-session user-defined
 bridge. In the observed Docker Engine configuration, cached-image containers on
@@ -108,12 +144,12 @@ exception is off for ordinary Docker Engine. This adapts the firewall to Docker
 Desktop's synthetic routing and does not pass host proxy variables or credentials
 into the gateway/workload.
 
-The workload bind-mounts the project source but overlays `/workspace/node_modules`
+Build workloads bind-mount the project source and overlay `/workspace/node_modules`
 and `/workspace/.next` with private tmpfs mounts. Dependency installs therefore
 use Linux binaries and Linux filesystem rename semantics without modifying or
 reusing host `node_modules`; generated dependencies/build output are ephemeral
 when the workload is removed. Source and lockfile changes remain on the workspace
-bind mount.
+bind mount. Plan workloads use a read-only bind without either overlay.
 
 ## Build and checks
 
@@ -128,7 +164,7 @@ containers/check-docker.sh
 ```
 
 The separate workload image is a development prototype and is built from the
-repository root (default inputs are digest-pinned and arm64-only):
+repository root (choose `linux/arm64` or `linux/amd64` for the local engine):
 
 ```sh
 docker buildx build --platform linux/arm64 --load \
@@ -183,6 +219,34 @@ Set `CHECK_NPM_REGISTRY=1` to additionally install the small public
 container sharing the gateway namespace. npm lifecycle scripts are disabled;
 the test uses no project or host credentials and requires the Node image to be
 cached locally.
+
+## Recovering after an interrupted session
+
+NXA leaves its ownership records in `${XDG_STATE_HOME:-$HOME/.local/state}/nxa/container`
+when it cannot confirm cleanup. This can block subsequent container sessions.
+Recovery is manual; restarting NXA does not resume a workload or undo writes
+already made to the workspace.
+
+1. Stop NXA processes using this state directory and keep them stopped during
+   recovery. `owner.lock` contains the original PID for reference; the PID
+   alone does not establish that the lock is stale. Confirm the original
+   Docker daemon is reachable via the same local `default` context and Docker
+   config. If Docker disconnected during a create, establish that no pending
+   create can still complete before treating a missing container as gone.
+2. For each `<nonce>.json`, inspect containers by the recorded full IDs, or
+   list by ownership label if an ID was never recorded. Compare the full ID
+   when present, the exact generated name, and the ownership label. Expected
+   pairs are `nxa-gw-<nonce>` with `io.nxa.gateway-owner=nxa-gw-<nonce>` and
+   `nxa-workload-<nonce>` with `io.nxa.workload-owner=workload-<nonce>`.
+   Stop reconciliation if the daemon identity, record, or container identity
+   is ambiguous. A failed inspect alone does not establish absence.
+3. Remove the verified workload by full ID first, then the verified gateway.
+   Confirm both are absent with successful daemon queries. Leave the ownership
+   record and resolver file in place if cleanup fails or remains uncertain.
+4. Once all recorded environments are verified gone, archive the matching
+   ownership records and the stale `owner.lock` outside the state directory.
+   Remove a leftover resolver file only after verifying it is the private
+   temporary file generated for that session. Then restart NXA.
 
 ## Validation status
 

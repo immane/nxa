@@ -868,6 +868,11 @@ pub struct Server {
     /// Tool wiring for sessions created after the call. Startup-only: set
     /// before serving, alongside [`Server::set_config`].
     tools_mode: ToolsMode,
+    #[cfg(all(unix, feature = "container"))]
+    container_manager: Option<(
+        nxa_container::ContainerManager,
+        nxa_container::ContainerAllocation,
+    )>,
     #[cfg(all(
         target_os = "windows",
         target_arch = "x86_64",
@@ -1026,6 +1031,8 @@ impl Server {
             run_models: Mutex::new(HashMap::new()),
             completion_watchers: Arc::new(AtomicUsize::new(0)),
             tools_mode: ToolsMode::Fakes,
+            #[cfg(all(unix, feature = "container"))]
+            container_manager: None,
             #[cfg(all(
                 target_os = "windows",
                 target_arch = "x86_64",
@@ -1099,6 +1106,12 @@ impl Server {
             .get_mut()
             .expect("session projects lockable") = Some(SessionProjects { path, entries });
         Ok(())
+    }
+
+    /// Opt in to shared or project-dedicated reuse before serving sessions.
+    #[cfg(all(unix, feature = "container"))]
+    pub fn set_container_allocation(&mut self, allocation: nxa_container::ContainerAllocation) {
+        self.container_manager = Some((Default::default(), allocation));
     }
 
     /// Installs the tool wiring for sessions created after this call.
@@ -1744,8 +1757,12 @@ impl Server {
         &self,
         project_root: Option<&Path>,
     ) -> Result<(Policy, Vec<ToolRegistration>), SessionError> {
-        let (policy, tools) =
-            nxa_bootstrap::session::session_tools(nxa_bootstrap::session::SessionToolsRequest {
+        #[cfg(not(all(unix, feature = "container")))]
+        use nxa_bootstrap::session::session_tools as assemble;
+        #[cfg(all(unix, feature = "container"))]
+        use nxa_bootstrap::session::session_tools_with_allocation as assemble;
+        let (policy, tools) = assemble(
+            nxa_bootstrap::session::SessionToolsRequest {
                 mode: &self.tools_mode,
                 project_root,
                 settings: &self.tools_settings,
@@ -1759,8 +1776,13 @@ impl Server {
                 ))]
                 windows_beta: self.windows_beta.as_ref(),
                 desktop_launcher: self.desktop_launcher,
-            })
-            .map_err(SessionError::from)?;
+            },
+            #[cfg(all(unix, feature = "container"))]
+            self.container_manager
+                .as_ref()
+                .map(|(manager, mode)| (manager, *mode)),
+        )
+        .map_err(SessionError::from)?;
         #[cfg(unix)]
         let tools = {
             let mut tools = tools;

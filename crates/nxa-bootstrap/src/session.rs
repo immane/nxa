@@ -151,6 +151,21 @@ pub struct SessionToolsRequest<'a> {
 pub fn session_tools(
     request: SessionToolsRequest<'_>,
 ) -> Result<(Policy, Vec<ToolRegistration>), SessionBuildError> {
+    session_tools_with_allocation(
+        request,
+        #[cfg(all(unix, feature = "container"))]
+        None,
+    )
+}
+
+/// Supply a backend-owned manager only when the operator opted into reuse.
+pub fn session_tools_with_allocation(
+    request: SessionToolsRequest<'_>,
+    #[cfg(all(unix, feature = "container"))] managed: Option<(
+        &nxa_container::ContainerManager,
+        nxa_container::ContainerAllocation,
+    )>,
+) -> Result<(Policy, Vec<ToolRegistration>), SessionBuildError> {
     match request.mode {
         ToolsMode::Fakes => {
             if request.project_root.is_some() {
@@ -237,12 +252,21 @@ pub fn session_tools(
             if request.project_root.is_some() {
                 return Err(invalid("projects are not enabled"));
             }
-            let tools = nxa_container::tool_registrations_with_settings(
-                root,
-                gateway_image,
-                workload_image,
-                request.settings,
-            )
+            let tools = match managed {
+                Some((manager, allocation)) => manager.tools(
+                    allocation,
+                    root,
+                    gateway_image,
+                    workload_image,
+                    request.settings,
+                ),
+                None => nxa_container::tool_registrations_with_settings(
+                    root,
+                    gateway_image,
+                    workload_image,
+                    request.settings,
+                ),
+            }
             .map_err(|error| {
                 // ContainerError contains fixed host-side diagnostics only,
                 // never Docker output, environment values, or credentials.

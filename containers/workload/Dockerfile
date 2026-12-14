@@ -1,8 +1,8 @@
-ARG RUST_BUILDER_IMAGE=rust:1.99.0-alpine3.23@sha256:58d81a4631c273a704b725e6e3f2b0f207301c82bcb50523f082eaed6d21e768
-ARG WORKLOAD_BASE_IMAGE=alpine:3.23@sha256:8793abc479381bafd16c9d538b01c5a8dd7eef6aa10a737f2ad828ac73cb80e9
+ARG RUST_BUILDER_IMAGE=rust:1.99.0-alpine3.23@sha256:42c2519fdf75d9e34cc61a1aaf34b1a684da9bfd65fe5daefef98d92a801b001
+ARG WORKLOAD_BASE_IMAGE=alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 FROM ${RUST_BUILDER_IMAGE} AS build
 
-ENV RUSTUP_TOOLCHAIN=1.99.0-aarch64-unknown-linux-musl
+ENV RUSTUP_TOOLCHAIN=1.99.0
 
 WORKDIR /src
 COPY . .
@@ -17,8 +17,8 @@ ARG WORKLOAD_BASE_IMAGE
 ARG TARGETARCH
 RUN case "$RUST_BUILDER_IMAGE" in *@sha256:????????????????????????????????????????????????????????????????) ;; *) exit 1 ;; esac \
     && case "$WORKLOAD_BASE_IMAGE" in *@sha256:????????????????????????????????????????????????????????????????) ;; *) exit 1 ;; esac \
-    && test "$TARGETARCH" = arm64 \
-    && apk add --no-cache ca-certificates=20261020-r0 \
+    && case "$TARGETARCH" in arm64|amd64) ;; *) exit 1 ;; esac \
+    && apk add --no-cache bash=5.3.3-r1 ca-certificates=20261020-r0 \
     && test -x /bin/sh \
     && test -f /etc/ssl/certs/ca-certificates.crt \
     && addgroup -S -g 1000 worker \
@@ -36,5 +36,5 @@ ENV PATH=/usr/local/bin:/usr/bin:/bin \
 
 USER 1000:1000
 WORKDIR /workspace
-HEALTHCHECK --interval=2s --timeout=1s --retries=3 --start-period=1s CMD ["/usr/local/bin/nxa-keeper", "healthcheck"]
+HEALTHCHECK --interval=2s --timeout=1s --retries=3 --start-period=1s CMD ["/bin/bash", "-c", "exec /usr/local/bin/nxa-keeper healthcheck"]
 ENTRYPOINT ["/usr/local/bin/nxa-keeper", "run"]

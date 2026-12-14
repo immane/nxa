@@ -1,6 +1,11 @@
 # Optional Container Execution
 
-Status: Partial, feature-gated and explicitly selectable through TUI/server startup options. Container tool registrations are composed with container-specific runtime authorization, and each TUI/server session owns its workload lifetime. This is **not a validated isolation boundary**. A pinned linux/arm64 prototype image builds, and a keeper-only Docker Desktop smoke test passed; neither is evidence of workload or network isolation. Native Linux host/LAN, metadata, IPv6/DNS, and public-egress validation remain outstanding security gates. Local execution remains the default and does not require container features.
+Status: Partial, feature-gated and explicitly selectable through TUI/server startup options. Container tool registrations use container-specific runtime authorization. Workloads are session-owned by default; the [server allocation preview](../../containers/README.md#server-allocation-preview-042-beta1) supports opt-in reuse. This is **not a validated isolation boundary**. The pinned linux/arm64 prototype image passed a keeper and Bash smoke test on Docker Desktop. Native Linux host/LAN, metadata, IPv6/DNS, and public-egress validation remain outstanding security gates. Local execution remains the default and does not require container features.
+
+The [Shared and Dedicated allocation plan](../tasks/18-shared-and-remote-environments.md)
+tracks the follow-on container lifecycle, project-scoped file tools in a
+Shared trust domain, Dedicated mount isolation, and the remote pilot. The
+preview currently accepts one workspace per server.
 
 ### Implementation snapshot
 
@@ -8,10 +13,10 @@ Status: Partial, feature-gated and explicitly selectable through TUI/server star
 | --- | --- | --- |
 | Build | `nxa-container` owns the `container-worker` and `container-keeper` targets; TUI/server `container` features enable the crate and forward its binary features; local default build remains unchanged | Supported release artifacts, amd64 image inputs |
 | Transport/tools | Bounded Docker worker protocol/transport, workspace file adapters, container `host_exec`, shared poison state | Native Linux isolation validation; tool cancellation stops local transport and quarantines uncertain remote work |
-| Lifecycle | Gateway/workload creation, keeper health gate, exact ID/label checks, two-slot process-local cap, TUI/server session ownership, cleanup/quarantine | Durable restart reconciliation or operator cleanup UX; cancellation/expiry behavior beyond normal runtime/session drop |
-| Ownership | Owner-only records under XDG state path (fallback `~/.local/state`); process lock; stale state blocks admission | Automatic stale-resource recovery; no record is ever automatically trusted as authority to delete after restart |
-| Images | Pinned linux/arm64 builder/runtime manifests and pinned Rust toolchain; Alpine CA package version recorded in `containers/workload/README.md` | Release image approval, amd64/multi-arch inputs, complete provenance/reproducibility review |
-| Isolation | Gateway policy/parser tests and Docker Desktop gateway checks; isolated keeper-only health smoke test | Native Linux isolation checklist, public egress, host/LAN/metadata denial, IPv6 and DNS/rebinding validation |
+| Lifecycle | Gateway/workload creation, keeper health gate, exact ID/label checks, two-slot process-local cap, disposable sessions or opt-in server reuse with exclusive run leases, cleanup/quarantine | Multi-project mounts, independent Plan workloads, durable restart reconciliation or operator cleanup UX |
+| Ownership | Owner-only records under XDG state path (fallback `~/.local/state`); process lock; stale state blocks admission; [manual recovery procedure](../../containers/README.md#recovering-after-an-interrupted-session) | Automated restart reconciliation |
+| Images | Digest-pinned indexes for linux/arm64 and linux/amd64, pinned Rust toolchain and Alpine packages, and a v2 worker startup probe | Release image approval and complete provenance/reproducibility review |
+| Isolation | Gateway policy/parser tests, Docker Desktop gateway checks, and separate keeper/Bash smoke test | Native Linux isolation checklist, public egress, host/LAN/metadata denial, IPv6 and DNS/rebinding validation |
 
 Current opt-in flow and isolation boundary:
 
@@ -54,7 +59,7 @@ Provide two build variants: local-only by default, and local plus container supp
 
 The isolation objective is to expose only the selected host workspace, not to prevent access to the container's own operating-system files. Shells and compilers must read the image's libraries and toolchain. Writable container-local home, temporary storage, and caches are permitted. Container execution is not privileged execution and is not a guarantee against kernel, runtime, or VM vulnerabilities.
 
-The proposed first release covers Linux containers through a local Docker Engine endpoint on Linux or Docker Desktop on macOS, for separately validated architectures. The current workload prototype is arm64-only. It does not add Podman, remote engines, Windows, Kubernetes, arbitrary extra mounts, port publishing, host credentials, external plugins, or live-provider headless support. Rootless Engine is desirable but must pass the same capability tests before being advertised as supported.
+The proposed first release covers Linux containers through a local Docker Engine endpoint on Linux or Docker Desktop on macOS, for separately validated architectures. The workload recipe targets arm64 and amd64. It does not add Podman, remote engines, Windows, Kubernetes, arbitrary extra mounts, port publishing, host credentials, or external plugins. Rootless Engine must pass the same capability tests before being advertised as supported.
 
 The prototype is kept behind additive Cargo features and is explicitly exposed through TUI/server startup and container-specific runtime policy. Local execution remains the default. Do not infer validated isolation from the existence of this executable backend.
 
@@ -68,7 +73,7 @@ The prototype is kept behind additive Cargo features and is explicitly exposed t
 | `crates/nxa-container/src/*.rs` | Feature-gated gateway/workload, transport, worker, keeper and ownership prototype | Complete restart recovery and isolation validation before security claims |
 | `crates/nxa-tools/src/fs.rs`, `fs_access/` | Descriptor-bound file operations | Reuse inside a Linux worker rooted at `/workspace`, not on the host |
 | `crates/nxa-tools/src/exec.rs` | Mandatory local OS sandbox | Leave local behavior unchanged; container commands use a separate adapter |
-| `crates/nxa-tui/src/cli.rs` | Startup parsing, session composition, notices; mode switching is disabled for container sessions | Implement verified workload recreation before supporting read-only mode transitions |
+| `crates/nxa-tui/src/cli.rs` | Startup parsing, session composition, and selection of access mode for the next task | Keep the next-task selection separate from the effective mode of an active task |
 | `crates/nxa-server/src/cli.rs`, `server.rs` | CLI, `ToolsMode`, per-session composition/cleanup under authenticated real-tools admission | Keep container setup off the sessions-map lock and cleanup outside it |
 | `crates/nxa-headless/src/cli.rs` | Scripted fake runner | Preserve fake-only behavior; reject container selection rather than implying real execution |
 | `crates/nxa-config` | User/provider/mode configuration | No persistent container configuration required in the first release |
@@ -113,8 +118,8 @@ default build remains local-only.
 
 The `container-worker` and `container-keeper` features gate their binaries in
 `nxa-container`. The workload image builds both Linux executables in its
-digest-pinned musl/Alpine builder stage. The image defaults currently pin arm64
-manifests; do not claim amd64 support.
+digest-pinned musl/Alpine builder stage. Select either linux/arm64 or linux/amd64
+to build the local prototype image.
 
 Verified prototype build (not a release command):
 
@@ -160,7 +165,7 @@ nxa-server --tools real --execution container \
 
 A local-only binary recognizes a container request and returns a clear unsupported-build error with the feature/build remedy. It never substitutes local execution or fake tools. Container-only options with local execution are rejected.
 
-Use the shared config's optional `container_images` object (or the two CLI overrides) to name locally installed gateway/workload images. For example: `{ "container_images": { "gateway": "nxa-gateway:dev", "workload": "nxa-workload:dev" } }`. Missing local images fail with an instruction to install the image; there is no pull/build fallback. There is no approved default: the arm64 prototype image is not a release artifact. Before workspace access, validate protocol, architecture, user, and image layout; supply the controlled worker/keeper entrypoint rather than executing a custom image default. Custom images remain trusted operator choices and must not weaken enforced create options.
+Use the shared config's optional `container_images` object (or the two CLI overrides) to name locally installed gateway/workload images. For example: `{ "container_images": { "gateway": "nxa-gateway:dev", "workload": "nxa-workload:dev" } }`. Missing local images fail with an instruction to install the image; there is no pull/build fallback. There is no approved default. Before admitting tools, NXA probes Bash, resolver/workspace access, and the v2 worker. It supplies the controlled worker/keeper entrypoint rather than executing a custom image default. Custom images remain trusted operator choices.
 
 Missing local images fail with an actionable install-first message. There is no pull flag or automatic image build, daemon installation, context switching, or privilege escalation.
 
@@ -170,8 +175,8 @@ The TUI shows a persistent `LOCAL` or `CONTAINER` indicator and container readin
 
 The following describes the integration contract, not a guarantee of
 isolation. The prototype canonicalizes the selected workspace,
-rejects its comma/control-character mount forms, and binds it read/write at
-`/workspace`; worker file operations are rooted there. Host socket/device
+rejects its comma/control-character mount forms, and binds it at `/workspace`
+with mode-dependent access; worker file operations are rooted there. Host socket/device
 scanning, adversarial concurrent mount insertion defense, runtime path-scope
 authorization, and frontend display are implemented; operating-system isolation
 and adversarial concurrent mount insertion remain unvalidated.
@@ -192,7 +197,7 @@ Known local protected-path guards are not a secret barrier in this mode: arbitra
 
 ## Runtime Authorization
 
-Container-specific runtime authorization is implemented for trusted host-registered revisions of the built-in read/list/search/write/patch/exec tools, with schema validation and the fixed `/workspace` scope. Neither a tool name alone, an external descriptor, nor a model argument opts into it. The current implementation does not yet bind authorization to a generation-specific environment identity, and mode switching does not recreate the workload read-only; container mode therefore disables TUI mode switching until that lifecycle is implemented.
+Container-specific runtime authorization applies to trusted host-registered revisions of the built-in read/list/search/write/patch/exec tools, with schema validation and the fixed logical `/workspace` scope. The host binds dispatch scopes to the current environment generation and verifies that binding under the same lock used for recreation and execution.
 
 | Agent mode / tool | Container policy |
 | --- | --- |
@@ -205,12 +210,12 @@ Container-specific runtime authorization is implemented for trusted host-registe
 
 Continue enforcing runtime limits, stale-call protection, output sanitization, deadlines, cancellation, and quarantine. Automatic authorization is not removal of validation. Use a bounded domain scope bound to environment identity and logical workspace target; no Docker IDs, host mount strings, secrets, or platform structs belong in core messages. If tool revision changes are needed, update schemas, registry lookup, policy validation, and compatibility tests together; do not weaken the existing M0 revision check globally.
 
-Read-only mode is an admission policy, not historical rollback. Before switching a container session from build to plan, stop and verify removal of the workload and gateway to terminate background commands, then recreate with a read-only workspace bind. Refuse the transition if termination cannot be confirmed. Container-local caches are lost in this transition. A later build switch similarly creates a writable environment with a new identity; old scopes are invalid. Reads must remain usable in a read-only workspace without writing worker metadata there.
+The TUI selects the next task's mode. Before a task with a different access mode contacts the model or dispatches tools, NXA stops and removes the old workload and gateway, then creates a new pair. Plan gets a read-only bind with no writable submounts in `/workspace`; Build gets a writable bind and new caches. Unconfirmed termination or failed recreation stops the task. Container-local state is discarded during successful recreation and old dispatch scopes no longer authorize calls. Previous workspace writes survive.
 
 ## Workload and Image Profile
 
-Target profile and current image details are not identical. The prototype uses
-UID/GID `1000:1000` (without host UID mapping), read-only rootfs, all workload
+The workload uses NXA's effective non-root UID/GID on Linux and `1000:1000`
+on macOS, read-only rootfs, all workload
 capabilities dropped, `no-new-privileges`, `--init`, a 256 PID limit, 4 GiB
 memory/no extra swap, and bounded `/tmp`/home tmpfs. It supplies a read-only
 resolver bind and fixed PATH/HOME/TMPDIR/locale. Docker Desktop ownership
@@ -218,7 +223,7 @@ behavior and effective resource enforcement are not validated. The keeper
 image currently includes Alpine, CA certificates, shell, worker and keeper; it
 does not promise a compiler/toolchain in the runtime image.
 
-Run as a fixed non-root user, mapped to a compatible host UID/GID on Linux where supported. Test Docker Desktop ownership separately. Never recursively chown the host workspace, enable sudo, or make root the fallback for a permission error. Explain mismatches and require an operator-selected compatible image/configuration.
+NXA checks resolver readability and workspace access inside the workload without changing host ownership. Denied access can indicate a remapped engine or incompatible workspace permissions.
 
 Use a read-only image root filesystem, all workload capabilities dropped, no-new-privileges, default seccomp plus available host LSM protection, separate PID/IPC namespaces, no host network, no devices, no published ports, no Docker/SSH-agent sockets, and no extra hosts alias granting host access. Keep the trusted worker executable on the read-only image, outside `/workspace`. The image contains the worker and keeper, common CA certificates, a shell, and a deliberately documented minimal toolchain. No promise that every language/compiler is included.
 
@@ -279,7 +284,7 @@ No shared persistent dependency volume in the first release: it risks cross-sess
 
 ## Implementation Sequence and Review Gates
 
-Completed slices: bounded ownership/create/inspect/cleanup, worker protocol and workspace adapters, `host_exec`, keeper health gate, gateway/workload image recipes, durable owner-only records, fake-runner coverage, feature-gated runtime authorization, and opt-in TUI/server selection. A keeper-only smoke test has run on Docker Desktop with no network or workspace mount; it validates process liveness only.
+Completed slices: bounded ownership/create/inspect/cleanup, worker protocol and workspace adapters, `host_exec`, keeper health and Bash readiness gates, gateway/workload image recipes, durable owner-only records, fake-runner coverage, feature-gated runtime authorization, and opt-in TUI/server selection. The keeper/Bash smoke test ran on Docker Desktop with no network or workspace mount.
 
 Outstanding security/release gates: complete explicit crash/stale-owner reconciliation; obtain native Linux validation of gateway policy, host/LAN and metadata denial, IPv6/DNS behavior, and controlled public egress; review image provenance and supported architecture inputs. Container mode is intentionally selectable before these gates pass, per operator opt-in, but must not be described or relied on as a security boundary until validation is complete.
 
@@ -302,7 +307,7 @@ Live container tests must be explicit opt-in, use preloaded pinned fixture image
 | Network | Public TCP/UDP succeeds as promised; private/host/gateway/metadata/sibling destinations fail for direct IP and DNS/rebinding paths; IPv6 bypass and unsolicited ingress fail |
 | Processes | Shell, compiler and project package installation work unprivileged; fork/PID/memory pressure is bounded; workspace disk exhaustion remains explicitly unguaranteed |
 | Cancellation | Detached child, retained pipes, CLI death, deadline, daemon loss, and concurrent exit produce verified removal or explicit unknown/quarantine, never automatic replay |
-| Lifecycle | Fake-runner checks cover partial setup, exact ownership, timeout/uncertainty, cleanup and process-local quarantine; restart reconciliation remains unimplemented |
+| Lifecycle | Fake-runner checks cover partial setup, exact ownership, timeout/uncertainty, cleanup and process-local quarantine; restart reconciliation is manual |
 | Mode changes | Build-to-plan terminates background work, replaces writable bind with read-only bind, rejects stale scopes, and keeps reads working |
 | Platforms | Real Linux Engine and macOS Desktop behavior verified separately; supported image architecture/UID and VM sharing documented |
 | Footprint | Executable/dependency delta, unchanged local startup, image/VM/cache cost and cold/warm container readiness measured separately |
@@ -327,7 +332,7 @@ Add explicit worker-target compilation/testing inside each supported Linux image
 
 Current startup selection is deliberately explicit and opt-in, while remaining an experimental interface: `--execution container` requires a container-enabled build and immutable image references; the workspace is `--tools-root` or cwd by default (the server additionally requires `--tools real` and its normal authentication token). Keep the unvalidated-isolation warning next to every user-facing description. User documentation must not suggest secure isolation, restart recovery, or a supported release workflow.
 
-Before release, obtain explicit approval for the proposed Docker-only scope, pinned default image/toolchain, trusted gateway with namespace NET_ADMIN, internet-only restrictions versus private-network workflows, and non-root/user-package-only installation. The local secret-guard behavior differs in container mode and must remain clearly disclosed. TUI mode switching is currently disabled in container sessions; any future re-enablement requires verified termination and read-only workload recreation, including a decision on container-local state loss. These are material product/security choices; if a choice changes, revise enforcement and acceptance criteria, not just wording.
+Before release, obtain explicit approval for the proposed Docker-only scope, pinned default image/toolchain, trusted gateway with namespace NET_ADMIN, internet-only restrictions versus private-network workflows, and non-root/user-package-only installation. The local secret-guard behavior differs in container mode and must remain clearly disclosed. Mode changes discard container-local state. These are material product/security choices; if a choice changes, revise enforcement and acceptance criteria, not just wording.
 
 ## References
 

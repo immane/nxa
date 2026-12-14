@@ -2367,7 +2367,7 @@ impl Runtime {
     }
 
     async fn drive(&self, run: RunId, discovery: Option<nxa_core::ContextWindowDiscovery>) {
-        let (request, child) = {
+        let (request, child, read_only) = {
             let state = self.shared.state.lock().await;
             match state.active.as_ref() {
                 Some(active) if active.run == run => (
@@ -2380,6 +2380,7 @@ impl Runtime {
                         }
                         _ => None,
                     },
+                    active.read_only,
                 ),
                 _ => return,
             }
@@ -2391,6 +2392,56 @@ impl Runtime {
         {
             self.finish_run(&run, RunOutcome::Cancelled, None).await;
             return;
+        }
+        // Reserve the allocation before any port can change its access mode.
+        let _container_lease;
+        if self.shared.policy.is_container() {
+            let ports: Vec<_> = self
+                .shared
+                .tools
+                .values()
+                .map(|tool| Arc::clone(&tool.port))
+                .collect();
+            // Retain the active run until preparation settles, even if cancelled.
+            let prepared = tokio::task::spawn_blocking(move || {
+                let mut lease = None;
+                for port in &ports {
+                    lease = port.acquire_run_lease()?;
+                    if lease.is_some() {
+                        break;
+                    }
+                }
+                ports
+                    .iter()
+                    .try_for_each(|port| port.prepare_run_mode(read_only))?;
+                Ok(lease)
+            })
+            .await
+            .unwrap_or(Err("container preparation worker failed"));
+            _container_lease = match prepared {
+                Ok(lease) => lease,
+                Err(message) => {
+                    self.finish_run(
+                        &run,
+                        RunOutcome::Failed,
+                        Some(runtime_error(ErrorCategory::ToolFailure, message)),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let cancelled = self
+                .shared
+                .state
+                .lock()
+                .await
+                .active
+                .as_ref()
+                .is_none_or(|active| active.run != run || active.cancelled);
+            if cancelled {
+                self.finish_run(&run, RunOutcome::Cancelled, None).await;
+                return;
+            }
         }
         if let Some(child) = child
             && self
@@ -4547,6 +4598,13 @@ impl Runtime {
                 ));
                 return Ok(RunState::RecordingResult);
             }
+            let Some(scope) = registered.port.bind_dispatch_scope(scope) else {
+                active.outcome_slot = Some((
+                    call.call().clone(),
+                    denied_outcome("tool environment is unavailable for dispatch"),
+                ));
+                return Ok(RunState::RecordingResult);
+            };
             let tool_deadline = now
                 .checked_add(self.shared.limits.per_tool_timeout)
                 .map_or(active.deadline, |candidate| candidate.min(active.deadline));
@@ -4696,6 +4754,13 @@ impl Runtime {
                     )
                     .ok()
             };
+            let authorization = authorization.and_then(|scope| {
+                self.shared
+                    .tools
+                    .get(call.tool().name())?
+                    .port
+                    .bind_dispatch_scope(scope)
+            });
             if authorization.as_ref() != Some(&intent.scope) {
                 active.outcome_slot = Some((
                     call_id,
@@ -8082,6 +8147,48 @@ mod tests {
                     .values()
                     .all(|outcome| outcome.status() == ExecutionStatus::Denied)
             );
+        });
+    }
+
+    #[cfg(feature = "container")]
+    #[test]
+    fn container_mode_preparation_failure_stops_before_the_provider() {
+        struct UnreadyContainer(FakeTool);
+        impl ToolPort for UnreadyContainer {
+            fn describe(&self) -> ToolSpec {
+                self.0.describe()
+            }
+
+            fn prepare_run_mode(&self, read_only: bool) -> Result<(), &'static str> {
+                assert!(read_only);
+                Err("previous container cleanup is uncertain")
+            }
+
+            fn execute(&self, _: &ToolCall, _: &ToolContext) -> ToolOutcome {
+                panic!("failed container preparation must not dispatch tools");
+            }
+        }
+
+        let provider = Arc::new(FakeProvider::new(vec![FakeProvider::stop_turn(
+            "unexpected",
+        )]));
+        let mut config = quick_config();
+        config.policy = Policy::container();
+        let tool = UnreadyContainer(FakeTool::succeeding("host_list", nxa_core::M0_REVISION));
+        let (runtime, mut streams) = Runtime::new(
+            config,
+            provider.clone(),
+            vec![ToolRegistration::read(Arc::new(tool))],
+        );
+        test_rt().block_on(async {
+            let response = runtime
+                .submit(submit_cmd("container-plan").with_read_only(true))
+                .await;
+            assert_eq!(response.reply(), CommandReply::Accepted);
+            let (_, finished) =
+                collect_until_finished(&mut streams.data, &mut streams.control).await;
+            assert_eq!(finished.outcome(), RunOutcome::Failed);
+            assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
         });
     }
 

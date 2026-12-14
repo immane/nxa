@@ -99,7 +99,7 @@ interfaces remain proposed; this link is not a claim of completed implementation
 | [08 - API relay](design/08-api-relay.md) | Relay provider plugins and existing-service/local-executor boundaries | Draft design; integration scope accepted |
 | [09 - Implementation readiness](design/09-implementation-readiness.md) | Engineering gates, M0 acceptance, and concise-code review | Draft engineering gates |
 | [10 - Pi architecture reference](design/10-pi-reference.md) | Observed Pi patterns adopted in principle and explicitly excluded | Draft reference note |
-| [11 - Optional container execution](design/11-container-execution.md) | Internal prototype status, target backend architecture, isolation gates, lifecycle, and acceptance | Partial feature-gated tools prototype; no runtime/frontend integration; isolation unvalidated |
+| [11 - Optional container execution](design/11-container-execution.md) | Internal prototype status, target backend architecture, isolation gates, lifecycle, and acceptance | Feature-gated TUI/server integration; native Linux isolation unvalidated |
 | [12 - Context management](design/12-context-management.md) | Source history, transactional compaction, evidence-system evolution, benchmark metrics, and shrinking-window validation | Owner-confirmed priority/direction; detailed design proposed; partial existing implementation |
 | [13 - Tool execution reliability](design/13-tool-execution-reliability.md) | Global worker admission, process exit observations, bounded progress, long-call presentation, cleanup reconciliation, and compatibility boundaries | Draft design proposal; benchmark-only mitigations distinguished from proposed global behavior |
 | [14 - Built-in web client](design/14-web-client.md) | Embedded HTML/CSS/JS session client, project selection, provider/model editing, authentication, streaming, recovery, and known limits | Partial implementation; live sessions only |
@@ -150,6 +150,11 @@ Finish the current [native Windows milestone](tasks/16-windows-native-port.md)
 before the [shared Engine Bootstrap and thin-client migration](tasks/17-shared-engine-bootstrap.md).
 The latter records the agreed direction, compatibility gates and packaging
 experiment; it does not describe a shipped interactive stdio backend.
+
+The follow-on [shared and remote container environments task](tasks/18-shared-and-remote-environments.md)
+covers Shared allocation with project-scoped file tools in one trust domain,
+Dedicated allocation with separate project mounts, Web/TUI/desktop options,
+and a later SSH-based remote workspace pilot.
 
 ## Reading Order
 

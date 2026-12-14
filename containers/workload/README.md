@@ -5,26 +5,36 @@ the bounded file protocol and `nxa-keeper` as the idle container entrypoint.
 The current host requires worker protocol version 2 with mandatory tool budgets.
 Rebuild workload and benchmark adapter images from the current sources; see
 [protocol compatibility](../README.md#worker-protocol-compatibility).
-The Dockerfile defaults pin the `linux/arm64` manifests for
-`rust:1.99.0-alpine3.23` (`sha256:58d81a4631c273a704b725e6e3f2b0f207301c82bcb50523f082eaed6d21e768`)
-and `alpine:3.23` (`sha256:8793abc479381bafd16c9d538b01c5a8dd7eef6aa10a737f2ad828ac73cb80e9`).
-The Dockerfile rejects other target architectures and explicitly selects the
-builder's installed `1.99.0-aarch64-unknown-linux-musl` toolchain, overriding
+The Dockerfile defaults pin the image indexes for
+`rust:1.99.0-alpine3.23` (`sha256:42c2519fdf75d9e34cc61a1aaf34b1a684da9bfd65fe5daefef98d92a801b001`)
+and `alpine:3.23` (`sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2`).
+Choose `linux/arm64` or `linux/amd64`; other architectures are rejected.
+The recipe selects the builder's installed Rust `1.99.0` toolchain, overriding
 the workspace's floating `stable` channel. The Rust builder and runtime both
-use musl/Alpine; the runtime installs `ca-certificates=20261020-r0` from the
-Alpine 3.23 repository. Base manifests and the package version are pinned, but
-package availability still depends on the repository retaining that version.
+use musl/Alpine; the runtime installs `bash=5.3.3-r1` and
+`ca-certificates=20261020-r0` from the Alpine 3.23 repository. Base manifests
+and package versions are pinned, but package availability still depends on
+the repository retaining those versions.
 Build arguments can override the defaults and must remain digest-pinned and
 reviewed. The root `.dockerignore` excludes build outputs and common local
 secret files from the build context.
 
-The keeper healthcheck verifies that the expected `nxa-keeper run` process is
+The image runs its healthcheck through `/bin/bash -c`, the same shell used by
+`host_exec.shell_command`. The keeper healthcheck verifies that `nxa-keeper run` is
 still a direct child of the container init process (the workload uses Docker's
 init shim to forward stop signals and reap the keeper). The workload lifecycle also
 checks the exact container ID, ownership label, running state, and Docker health
 status before constructing its file/exec adapters. This is a process-liveness
 gate only; it does not validate network isolation, worker correctness, or
 security of an image that has not been reviewed and pinned.
+After Docker reports the workload healthy, NXA also runs a bounded `/bin/bash`
+probe before admitting tools. Older or custom workload images without Bash fail
+at this stage even if their own healthcheck passes.
+Before registering tools, NXA also checks resolver/workspace access and runs a
+read-only v2 worker request. On Linux the workload runs with NXA's effective
+non-root numeric UID/GID; Docker Desktop on macOS retains `1000:1000`. Linux
+engines that remap users or lack matching workspace access can fail this
+admission check. The startup path does not change host ownership or mode bits.
 
 The lifecycle explicitly passes `--entrypoint /usr/local/bin/nxa-keeper`
 and the `run` argument; overriding the image entrypoint without that argument
@@ -54,13 +64,13 @@ workload is not left with its DNS backing removed. A local Docker Desktop arm64
 lifecycle smoke check passed with the resolver mount; other host sharing
 configurations and network isolation remain unvalidated.
 
-The internal owner caps active plus quarantined environments at two. A durable,
+The internal owner reserves one of two slots before gateway creation and
+keeps the slot occupied if cleanup is uncertain. A durable,
 owner-only metadata record is written under `XDG_STATE_HOME/nxa/container`
 (fallback: `~/.local/state/nxa/container`) before workload creation. It
 contains only generated names/IDs and trusted Docker/resolver paths. A process
 lock prevents another nxa process from taking ownership; a stale lock or
-leftover record fails closed and is never automatically removed. Operator-facing
-inspection and targeted restart reconciliation are not implemented.
+leftover record fails closed. See [manual crash recovery](../README.md#recovering-after-an-interrupted-session).
 
 These are development prototype inputs, not approved release image inputs. Do
 not publish this prototype as a supported image until its architecture,
