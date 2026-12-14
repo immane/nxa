@@ -170,8 +170,6 @@ const dom = {
   toolsModeReadOnly: document.querySelector('#tools-mode-read-only'),
   toolsModeAnnouncement: document.querySelector('#tools-mode-announcement'),
   composerModeHint: document.querySelector('#composer-mode-hint'),
-  toolsModeHelper: document.querySelector('#tools-mode-helper'),
-  allowHelperEdits: document.querySelector('#allow-helper-edits'),
   appBackdrop: document.querySelector('#app-backdrop'),
   backgroundPreview: document.querySelector('#background-preview'),
   backgroundFile: document.querySelector('#background-file'),
@@ -290,8 +288,6 @@ const state = {
   teamwork: true,
   sessionDelegation: null,
   sessionDelegationActive: null,
-  sessionWritableHelpers: false,
-  allowHelperEditsNextTask: false,
   pinned: true,
   connectGeneration: 0,
   healthWatching: false,
@@ -2951,7 +2947,6 @@ async function restoreSavedView(job) {
       ensureProjectExpanded(state.sessionProjectId || '');
     }
     state.sessionDelegationActive = typeof reply.delegation === 'boolean' ? reply.delegation : null;
-    state.sessionWritableHelpers = reply.writable_helpers === true;
     rememberSession(view.id, {
       title: state.sessionTitle,
       provider: state.sessionProvider,
@@ -3140,7 +3135,6 @@ async function openSavedSession(id) {
   state.sessionProjectId = project?.id || null;
   state.sessionDelegation = body.delegation !== false;
   state.sessionDelegationActive = null;
-  state.sessionWritableHelpers = false;
   state.context = null;
   state.selection = choice || state.selection;
   populateModels();
@@ -3279,7 +3273,7 @@ function resetRunState() {
 // receiving events while the DOM is detached.
 const PARKED_SESSION_FIELDS = [
   'session', 'sessionTitle', 'sessionProvider', 'sessionModel', 'sessionProjectId',
-  'sessionDelegation', 'sessionDelegationActive', 'sessionWritableHelpers', 'selection', 'savedView',
+  'sessionDelegation', 'sessionDelegationActive', 'selection', 'savedView',
   'run', 'active', 'runTerminal', 'inFlightUnknown', 'cancelRequested',
   'lastSeq', 'lastOutcome', 'lastUsage', 'context', 'inbox', 'imageRetry',
   'assistantItems', 'reasoningItems', 'tools', 'approvals', 'pendingApprovalSeen',
@@ -3310,7 +3304,6 @@ function trimCompletedSessionViews() {
 
 function leaveCurrentSession() {
   state.sessionViewGeneration += 1;
-  state.allowHelperEditsNextTask = false;
   flushText();
   if (canParkCurrentSession()) {
     for (const record of state.assistantItems.values()) {
@@ -3432,7 +3425,6 @@ function startNewSession({ force = false } = {}) {
   state.sessionProjectId = null;
   state.sessionDelegation = null;
   state.sessionDelegationActive = null;
-  state.sessionWritableHelpers = false;
   state.context = null;
   state.delegateJobs.clear();
   state.sessionTitle = '';
@@ -3487,7 +3479,6 @@ async function ensureSession({ restore = false } = {}) {
     state.sessionModel = model;
     state.sessionDelegation = delegation;
     state.sessionDelegationActive = typeof restored?.delegation === 'boolean' ? restored.delegation : null;
-    state.sessionWritableHelpers = restored?.writable_helpers === true;
     rememberSession(state.session, { provider, model, delegation });
     return;
   }
@@ -3512,7 +3503,6 @@ async function ensureSession({ restore = false } = {}) {
     : null;
   state.sessionDelegation = state.teamwork !== false;
   state.sessionDelegationActive = typeof reply.delegation === 'boolean' ? reply.delegation : null;
-  state.sessionWritableHelpers = reply.writable_helpers === true;
   ensureProjectExpanded(state.sessionProjectId || '');
   rememberSession(state.session, {
     title: state.sessionTitle || 'New conversation',
@@ -3786,8 +3776,6 @@ async function sendMessage({ steer = false } = {}) {
   const queued = state.active || Boolean(state.inbox?.items?.length);
   const steerRun = steer ? state.run : null;
   const readOnly = !steer && state.readOnlyNextTask;
-  const allowHelperEdits = !steer && !readOnly && state.allowHelperEditsNextTask === true;
-  if (!steer) state.allowHelperEditsNextTask = false;
   const attachmentId = state.attachmentDraftId;
   state.submitting = true;
   state.pinned = true;
@@ -3801,15 +3789,11 @@ async function sendMessage({ steer = false } = {}) {
 
   try {
     await ensureSession();
-    if (allowHelperEdits && state.sessionWritableHelpers !== true) {
-      throw new ApiError(409, 'This session does not support writable Helpers. Restore the draft to send it without Helper edits.');
-    }
     const path = `/sessions/${encodeURIComponent(state.session)}/runs`;
     const options = {
       method: 'POST',
       body: { input: text, delivery: steer ? 'steer' : 'queue', submission_id: crypto.randomUUID(),
         ...(readOnly ? { mode: 'read_only' } : {}),
-        ...(allowHelperEdits ? { allow_helper_edits: true } : {}),
         ...(skill ? { skill_id: skill.id } : {}),
         ...(steerRun ? { run: steerRun } : {}) },
     };
@@ -3837,9 +3821,6 @@ async function sendMessage({ steer = false } = {}) {
     } catch (error) {
       if (steer || state.active || !(error instanceof ApiError)
           || error.status !== 404 || error.message !== 'unknown session') throw error;
-      if (allowHelperEdits) {
-        throw new ApiError(409, 'The session expired. Restore the draft, reopen the session, and explicitly allow Helper edits again.');
-      }
       // Session lookup rejected the request before a run could start.
       submittingRun = false;
       setRunStatus('Restoring session…', 'busy');
@@ -7805,7 +7786,7 @@ function teamworkEligibility() {
 }
 
 function teamworkHelpText() {
-  const base = 'Lets the agent explore or propose changes in the background. In eligible projects you can also allow file edits for one task. Helpers cannot run commands.';
+  const base = 'Lets the agent explore or propose changes in the background. In eligible projects Helpers can also edit assigned files. Helpers cannot run commands.';
   const blocked = teamworkEligibility();
   if (blocked) return `${base} ${blocked}`;
   if (state.session && state.sessionDelegation === true && state.sessionDelegationActive === false) {
@@ -7860,15 +7841,6 @@ function updateToolsModeChip() {
   const canChoose = canChooseToolsMode();
   if (!canChoose) state.readOnlyNextTask = false;
   const readOnly = canChoose && Boolean(state.readOnlyNextTask);
-  const canEdit = canChoose && !readOnly && canAllowHelperEdits();
-  const helperHidden = !canEdit;
-  const helperVisibilityChanged = dom.toolsModeHelper.hidden !== helperHidden;
-  const helperDisabled = helperHidden || Boolean(state.submitting);
-  const moveHelperFocus = helperDisabled && document.activeElement === dom.allowHelperEdits;
-  if (!canEdit) state.allowHelperEditsNextTask = false;
-  dom.toolsModeHelper.hidden = helperHidden;
-  dom.allowHelperEdits.disabled = helperDisabled;
-  dom.allowHelperEdits.checked = state.allowHelperEditsNextTask === true;
   dom.composerModeHint.hidden = !canChoose;
   if (canChoose) dom.message.setAttribute('aria-describedby', dom.composerModeHint.id);
   else dom.message.removeAttribute('aria-describedby');
@@ -7891,18 +7863,6 @@ function updateToolsModeChip() {
   dom.toolsModeAuto.setAttribute('aria-pressed', String(!readOnly));
   dom.toolsModeReadOnly.textContent = readOnlyLabel;
   dom.toolsModeReadOnly.setAttribute('aria-pressed', String(readOnly));
-  if (canChoose && (helperVisibilityChanged || moveHelperFocus) && popoverIsOpen(dom.toolsModeMenu)) {
-    if (helperVisibilityChanged) positionPopover(dom.toolsModeMenu, dom.toolsMode, 'start');
-    if (moveHelperFocus) (readOnly ? dom.toolsModeReadOnly : dom.toolsModeAuto).focus();
-  }
-}
-
-function canAllowHelperEdits() {
-  if (state.projects?.mode !== 'development'
-    || state.teamwork === false || teamworkEligibility() || state.readOnlyNextTask) return false;
-  if (!state.session) return state.projects?.writable_helpers === true;
-  return state.sessionWritableHelpers === true && state.sessionDelegation !== false
-    && state.selection.provider === state.sessionProvider && state.selection.model === state.sessionModel;
 }
 
 function chooseToolsMode(readOnly) {
@@ -8498,12 +8458,6 @@ dom.contextPanel.addEventListener('toggle', (event) => {
 });
 dom.toolsModeAuto.addEventListener('click', () => chooseToolsMode(false));
 dom.toolsModeReadOnly.addEventListener('click', () => chooseToolsMode(true));
-dom.allowHelperEdits.addEventListener('change', () => {
-  if (!dom.allowHelperEdits.disabled && canChooseToolsMode() && canAllowHelperEdits()) {
-    state.allowHelperEditsNextTask = dom.allowHelperEdits.checked;
-  }
-  updateToolsModeChip();
-});
 dom.toolsModeMenu.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
   event.preventDefault();

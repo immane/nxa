@@ -41,8 +41,6 @@ export default {
   "Steer": "引导",
   "Cancel run": "取消运行",
   "Mode for next task": "下一个任务的模式",
-  "Allow helpers to edit files": "允许助手编辑文件",
-  "Next task only": "仅下一个任务",
   "Context usage": "上下文用量",
   "of model window used": "的模型窗口已使用",
   "Token estimate for the latest model request. nxa also enforces a separate local context size limit. Provider usage is shown per reply.": "最新模型请求的令牌估算值。nxa 还会执行单独的本地上下文大小限制。提供商用量会按回复显示。",

@@ -135,25 +135,24 @@ test('the explicit Steer action targets the current run without adding a prematu
   assert.deepEqual(f.messages, []);
 });
 
-test('Helper edit opt-in is used for exactly one queued task, never Steer or Read only', async () => {
+test('submissions leave Helper edit authority to the server default', async () => {
   const f = fixture();
-  f.state.sessionWritableHelpers = true;
-  f.state.allowHelperEditsNextTask = true;
   await f.run('sendMessage({ steer: true })');
   assert.equal(f.submitted[0].allow_helper_edits, undefined);
-  assert.equal(f.state.allowHelperEditsNextTask, true);
-  f.dom.message.value = 'edit once';
+  f.dom.message.value = 'edit task';
   await f.run('sendMessage()');
-  assert.equal(f.submitted[1].allow_helper_edits, true);
-  assert.equal(f.state.allowHelperEditsNextTask, false);
-  f.dom.message.value = 'ordinary';
-  await f.run('sendMessage()');
-  assert.equal(f.submitted[2].allow_helper_edits, undefined);
-  f.state.readOnlyNextTask = f.state.allowHelperEditsNextTask = true;
+  assert.equal(f.submitted[1].allow_helper_edits, undefined);
+  f.state.readOnlyNextTask = true;
   f.dom.message.value = 'read only';
   await f.run('sendMessage()');
-  assert.equal(f.submitted[3].allow_helper_edits, undefined);
-  assert.equal(f.submitted[3].mode, 'read_only');
+  assert.equal(f.submitted[2].allow_helper_edits, undefined);
+  assert.equal(f.submitted[2].mode, 'read_only');
+});
+
+test('the composer exposes no Helper edit option', () => {
+  const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /allow-helper-edits|tools-mode-helper|Allow helpers to edit files/);
+  assert.doesNotMatch(source, /allowHelperEdits|sessionWritableHelpers|allow-helper-edits/);
 });
 
 function toolsModeFixture() {
@@ -167,14 +166,13 @@ function toolsModeFixture() {
     focus() { document.activeElement = this; },
   });
   const dom = {
-    allowHelperEdits: control(), toolsMode: control(), toolsModeAuto: control(),
-    toolsModeReadOnly: control('Read only'), toolsModeHelper: { hidden: true },
+    toolsMode: control(), toolsModeAuto: control(), toolsModeReadOnly: control('Read only'),
     composerModeHint: { id: 'composer-mode-hint' }, toolsModeAnnouncement: {},
     toolsModeMenu: control(), message: control(),
   };
   const state = {
-    connected: true, teamwork: true, projects: { mode: 'development', enabled: true, writable_helpers: true },
-    session: 'example', sessionProjectId: 'project', sessionWritableHelpers: true,
+    connected: true, teamwork: true, projects: { mode: 'development', enabled: true },
+    session: 'example', sessionProjectId: 'project',
     selection: { provider: 'p', model: 'm' }, sessionProvider: 'p', sessionModel: 'm',
   };
   const document = { createTextNode: text => text, activeElement: null };
@@ -210,75 +208,33 @@ test('container sessions offer Build and Plan for the next task', () => {
   assert.equal(dom.toolsMode.textContent, 'Build');
 });
 
-test('tool mode stays open and exposes a native, independently checked Helper permission only in Auto', () => {
-  const { state, dom, document } = toolsModeFixture();
-  assert.equal(dom.toolsModeHelper.hidden, false);
-  assert.equal(dom.allowHelperEdits.checked, false);
+test('tool mode stays open with only next-task modes', () => {
+  const { dom, document } = toolsModeFixture();
+  assert.equal('allowHelperEdits' in dom, false);
   dom.toolsModeMenu.open = true;
   dom.toolsModeMenu.handlers.toggle({ newState: 'open' });
   assert.equal(document.activeElement, dom.toolsModeAuto);
-  dom.allowHelperEdits.checked = true;
-  dom.allowHelperEdits.handlers.change();
-  assert.equal(state.allowHelperEditsNextTask, true);
   assert.equal(dom.toolsMode.textContent, 'Auto in project');
   assert.equal(dom.toolsModeAuto.attributes['aria-pressed'], 'true');
   dom.toolsModeReadOnly.handlers.click();
   assert.equal(dom.toolsModeMenu.open, true);
   assert.equal(dom.toolsMode.textContent, 'Read only');
-  assert.equal(dom.toolsModeHelper.hidden, true);
-  assert.equal(dom.allowHelperEdits.checked, false);
-  assert.equal(state.allowHelperEditsNextTask, false);
+  assert.equal(dom.toolsModeReadOnly.attributes['aria-pressed'], 'true');
   assert.equal(dom.toolsModeAnnouncement.textContent, 'Read only for the next task.');
   dom.toolsModeAuto.handlers.click();
-  assert.equal(dom.toolsModeHelper.hidden, false);
-  assert.equal(dom.allowHelperEdits.checked, false);
+  assert.equal(dom.toolsMode.textContent, 'Auto in project');
   dom.toolsModeMenu.handlers.keydown({ key: 'Escape', preventDefault() {} });
   assert.equal(dom.toolsModeMenu.open, false);
   assert.equal(document.activeElement, dom.toolsMode);
 });
 
-test('the draft edit control clears on Read only, disabled teamwork, or ineligible binding', () => {
-  const { state, dom, document, update } = toolsModeFixture();
-  for (const blocker of [
-    {readOnlyNextTask: true}, {teamwork: false}, {sessionWritableHelpers: false}, {sessionModel: 'other'},
-  ]) {
-    state.allowHelperEditsNextTask = true;
-    update();
-    assert.equal(dom.toolsModeHelper.hidden, false);
-    assert.equal(dom.allowHelperEdits.checked, true);
-    dom.toolsModeMenu.open = true;
-    dom.allowHelperEdits.focus();
-    const original = Object.fromEntries(Object.keys(blocker).map(key => [key, state[key]]));
-    Object.assign(state, blocker);
-    update();
-    assert.equal(dom.toolsModeHelper.hidden, true);
-    assert.equal(dom.allowHelperEdits.disabled, true);
-    assert.equal(dom.allowHelperEdits.checked, false);
-    assert.equal(state.allowHelperEditsNextTask, false);
-    assert.equal(document.activeElement, blocker.readOnlyNextTask ? dom.toolsModeReadOnly : dom.toolsModeAuto);
-    Object.assign(state, original);
-  }
-  state.projects.mode = 'windows-read-only';
-  state.readOnlyNextTask = state.allowHelperEditsNextTask = true;
-  update();
-  assert.equal(dom.toolsMode.hidden, false);
-  assert.equal(dom.toolsMode.disabled, true);
-  assert.equal(dom.toolsModeAuto.textContent, 'Windows read/list only');
-  assert.equal(state.readOnlyNextTask, false);
-  assert.equal(state.allowHelperEditsNextTask, false);
-});
-
-test('Windows Beta can switch task modes without exposing Helper edits', () => {
+test('Windows Beta can switch task modes', () => {
   const { state, dom, update } = toolsModeFixture();
   state.projects.mode = 'windows-beta';
   state.projects.automatic_creation = true;
   state.projects.automatic_commands = true;
-  state.allowHelperEditsNextTask = true;
   update();
   assert.equal(dom.toolsMode.disabled, false);
-  assert.equal(state.allowHelperEditsNextTask, false);
-  assert.equal(dom.toolsModeHelper.hidden, true);
-  assert.equal(dom.allowHelperEdits.disabled, true);
   assert.match(dom.toolsModeAuto.title, /new files run automatically.*PowerShell commands run automatically through MXC/);
   dom.toolsModeReadOnly.handlers.click();
   assert.equal(state.readOnlyNextTask, true);
@@ -286,7 +242,6 @@ test('Windows Beta can switch task modes without exposing Helper edits', () => {
   assert.equal(dom.toolsModeAnnouncement.textContent, 'Read only for the next task.');
   dom.toolsModeAuto.handlers.click();
   assert.equal(state.readOnlyNextTask, false);
-  assert.equal(dom.toolsModeHelper.hidden, true);
   state.projects.automatic_creation = state.projects.automatic_commands = false;
   update();
   assert.equal(dom.toolsModeAuto.textContent, 'Ask first · Windows Beta');
