@@ -167,8 +167,7 @@ function toolsModeFixture() {
   });
   const dom = {
     toolsMode: control(), toolsModeAuto: control(), toolsModeReadOnly: control('Read only'),
-    composerModeHint: { id: 'composer-mode-hint' }, toolsModeAnnouncement: {},
-    toolsModeMenu: control(), message: control(),
+    toolsModeAnnouncement: {}, toolsModeMenu: control(), message: control(),
   };
   const state = {
     connected: true, teamwork: true, projects: { mode: 'development', enabled: true },

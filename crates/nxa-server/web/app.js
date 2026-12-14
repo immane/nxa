@@ -169,7 +169,6 @@ const dom = {
   toolsModeAuto: document.querySelector('#tools-mode-auto'),
   toolsModeReadOnly: document.querySelector('#tools-mode-read-only'),
   toolsModeAnnouncement: document.querySelector('#tools-mode-announcement'),
-  composerModeHint: document.querySelector('#composer-mode-hint'),
   appBackdrop: document.querySelector('#app-backdrop'),
   backgroundPreview: document.querySelector('#background-preview'),
   backgroundFile: document.querySelector('#background-file'),
@@ -7841,9 +7840,6 @@ function updateToolsModeChip() {
   const canChoose = canChooseToolsMode();
   if (!canChoose) state.readOnlyNextTask = false;
   const readOnly = canChoose && Boolean(state.readOnlyNextTask);
-  dom.composerModeHint.hidden = !canChoose;
-  if (canChoose) dom.message.setAttribute('aria-describedby', dom.composerModeHint.id);
-  else dom.message.removeAttribute('aria-describedby');
   dom.toolsMode.disabled = !canChoose;
   if (!canChoose) {
     dom.toolsModeAnnouncement.textContent = '';
