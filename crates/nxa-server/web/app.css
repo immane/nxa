@@ -2743,38 +2743,6 @@ button.mode-chip:not(:disabled):hover {
   transform: translateY(-1px) rotate(-45deg);
 }
 
-.tools-mode-helper {
-  margin: 4px 4px 0;
-  padding: 8px;
-  border-top: 1px solid var(--line);
-}
-
-.tools-mode-helper label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-}
-
-.tools-mode-helper input {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent);
-}
-
-.tools-mode-helper input:focus-visible {
-  outline-offset: 1px;
-}
-
-.tools-mode-helper p {
-  margin: 3px 0 0 22px;
-  color: var(--muted);
-  font-size: 11px;
-}
-
 .helper-edit-list {
   margin: 0.35rem 0 0.6rem;
   padding-inline-start: 1.25rem;

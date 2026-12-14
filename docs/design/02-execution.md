@@ -32,7 +32,8 @@ Multiple calls from a turn execute in declared order. Background Helpers have
 their own child runs, so independent jobs can overlap without changing the
 parent's tool ordering.
 
-An eligible local Web/desktop task can explicitly authorize an **Edit** Helper.
+An eligible local Web/desktop task automatically authorizes an **Edit** Helper
+unless the API caller explicitly opts out with `allow_helper_edits: false`.
 The host checks a whole set of existing project files and reserves their
 directory entries together. The only child mutation is an exact-text patch of
 an assigned file; overlapping matches are ambiguous and refused. Participating

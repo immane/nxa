@@ -262,7 +262,7 @@ impl Fixture {
 }
 
 #[test]
-fn writable_helpers_are_opt_in_per_submission_and_checked_on_queue() {
+fn writable_helpers_default_on_for_eligible_tasks_and_opt_out_is_checked_on_queue() {
     let f = Fixture::new(false, 8192);
     let session = f.session(true, true, true);
     let runs = format!("/sessions/{session}/runs");
@@ -289,7 +289,16 @@ fn writable_helpers_are_opt_in_per_submission_and_checked_on_queue() {
             409
         );
     }
-    let run = f.submit(&session, json!({"input":"old client"}));
+    let run = f.submit(&session, json!({"input":"default"}));
+    let request = f.request();
+    assert!(request.offers_edits());
+    request.answer();
+    f.drain(&session, &run, 0);
+
+    let run = f.submit(
+        &session,
+        json!({"input":"opt out","allow_helper_edits":false}),
+    );
     let request = f.request();
     assert!(!request.offers_edits());
     request.calls(vec![start("forged", "front", &["a"])]);
@@ -300,8 +309,7 @@ fn writable_helpers_are_opt_in_per_submission_and_checked_on_queue() {
         "{}",
         next.last()
     );
-    let waiting =
-        json!({"input":"next","delivery":"queue","submission_id":"once","allow_helper_edits":true});
+    let waiting = json!({"input":"next","delivery":"queue","submission_id":"once"});
     assert_eq!(f.post(&runs, waiting.clone()).0, 202);
     assert_eq!(f.post(&runs, waiting.clone()).0, 202);
     let mut changed = waiting;
@@ -410,7 +418,10 @@ fn writable_helpers_edit_front_and_back_collect_partial_receipts_and_parent_runs
         404
     );
 
-    let other_run = f.submit(&other, json!({"input":"independent session"}));
+    let other_run = f.submit(
+        &other,
+        json!({"input":"independent session","allow_helper_edits":false}),
+    );
     let other_request = f.request();
     assert!(!other_request.offers_edits());
     other_request.calls(vec![call(

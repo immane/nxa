@@ -4206,7 +4206,9 @@ impl Server {
             },
         };
         let allow_helper_edits = match body.get("allow_helper_edits") {
-            None => false,
+            // Writable Helpers are automatic for eligible Build tasks. Steering
+            // and Read only never acquire edit authority.
+            None => !read_only && steer_run.is_none() && self.helper_edits_eligible(session),
             Some(value) => {
                 let Some(allow) = value.as_bool() else {
                     return Some(json_response(

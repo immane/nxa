@@ -530,15 +530,13 @@ runs and queued prompts keep the mode recorded when they were submitted, and
 Steer rejects mode changes. Strict, fake, and container wiring keeps its
 static `Ask first`, `Demo tools`, or `Container` label.
 
-In **Auto in project**, eligible teamwork-enabled tasks show an **Allow helpers
-to edit files** checkbox under the two modes. Choosing a mode keeps the menu
-open so the checkbox can be reached immediately. It is unchecked by default, is
-not a saved preference, and is consumed by the next Send or Queue, not by Steer.
-Turning off teamwork or choosing **Read only** clears it. To avoid conflicting
-writes, use Propose if another tool or editor is modifying the same files;
-wait until Collect before running mutating validation on assigned files.
-
-![Composer tool-mode menu with Auto in project selected and the one-task Helper checkbox checked](../images/web-composer-tools-mode.png)
+In **Auto in project**, eligible teamwork-enabled local tasks can use Edit
+Helpers automatically; the menu exposes only the task modes. Choosing a mode
+keeps the menu open. Helper edit authority applies to the next Send or Queue,
+not Steer, and never to **Read only**. Turning off teamwork disables it. To
+avoid conflicting writes, use Propose if another tool or editor is modifying
+the same files; wait until Collect before running mutating validation on
+assigned files.
 
 The **context meter** shows the latest task request's
 `estimated_input_tokens / context_window_tokens` as a ring and percentage. Its

@@ -30,14 +30,14 @@ Helpers in TUI, headless, demo, strict, or container modes.
 
 | Surface | Proposed behavior |
 | --- | --- |
-| Web/desktop composer | An explicit **Allow Helpers to edit files** option for the next task, off by default and not a persistent preference. Only offer it for a configured teamwork-enabled local development session in writable mode. Turning off teamwork or selecting Read only clears the draft opt-in. |
-| `POST /sessions/{sid}/runs` | Add an optional boolean `allow_helper_edits`, default `false`. Validate on submission; permit only for eligible writable task runs. Freeze it in admission and prompt-inbox entries, include it in submission identity, and recheck eligibility when queued work starts. Steer cannot grant or change authority. Restore, child follow-ups, and older clients never implicitly opt in. |
+| Web/desktop composer | No separate Helper edit option. Eligible writable local development tasks can use Edit Helpers automatically; wording explains that Helpers can edit assigned files. Turning off teamwork or selecting Read only disables it for that task. |
+| `POST /sessions/{sid}/runs` | Optional boolean `allow_helper_edits`. Omitted enables it for an eligible writable Build task; `false` opts out. Validate on submission; permit only for eligible writable task runs. Freeze the resolved value in admission and prompt-inbox entries, include it in submission identity, and recheck eligibility when queued work starts. Steer cannot grant or change authority. Read-only tasks, restore, and child follow-ups never inherit it. |
 | `delegate_start` | Add `role: "edit"` and an explicit `files` list of 1–8 distinct project-relative paths (each at most 1 KiB UTF-8). `files` is invalid for other roles. Edit defaults to `delivery: "await"` and rejects `steer` or `queue`. Existing model, brief, deadlines, and usage rules still apply. |
 | `delegate_await` | Same owner-bound, claim-once operation. For Edit, add an `edits` array with host-observed per-file outcomes; keep the existing result status, text and usage fields. A wait timeout does not consume the job, release reservations, or retry a mutation. |
 
-The parent may choose the file list only within the authority granted by the user
-and host; model instructions and tool responses cannot grant authority. Do not
-advertise Edit or `files` to a run that did not opt in. The runtime must still
+The parent may choose the file list only within the authority granted by the host;
+model instructions and tool responses cannot grant authority. Do not advertise
+Edit or `files` to a run without that authority. The runtime must still
 deny a forged or stale Edit request, even if a model emits it. No Edit admission
 without the same bound project, an active non-read-only parent, time remaining,
 and valid model selection. Do not inherit external-directory grants or loosen

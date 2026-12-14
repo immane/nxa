@@ -39,16 +39,17 @@ A second run is rejected as busy in the baseline. Changing this behavior require
 
 ### Local Web/desktop Helper authority
 
-`POST /sessions/{sid}/runs` accepts optional `allow_helper_edits` (boolean,
-default `false`). `true` is allowed only for a writable task in an
+`POST /sessions/{sid}/runs` accepts optional `allow_helper_edits` (boolean).
+Omitted enables Helper edits for an eligible writable Build task; `false`
+opts out for that task. `true` is allowed only for a writable task in an
 authenticated, configured, teamwork-enabled local development project.
 `POST /sessions` and `/sessions/{sid}/restore` report `writable_helpers` as
-capability, not permission. The prompt inbox retains the submitted flag,
+capability, not permission. The prompt inbox retains the resolved flag,
 includes it in `submission_id` equality and rechecks eligibility before
-admission. Changes to authority on Steer are rejected; restore and automatic
-child follow-ups grant no edit authority.
+admission. Changes to authority on Steer are rejected; read-only tasks,
+restore and automatic child follow-ups grant no edit authority.
 
-An opted-in task's `delegate_start` additionally accepts `role: "edit"` with
+An eligible task's `delegate_start` additionally accepts `role: "edit"` with
 `files` (one to eight distinct existing, project-relative paths, each at most
 1024 UTF-8 bytes). `files` is rejected for other roles. Edit only supports
 `delivery: "await"` (the default for Edit). A successful start means
