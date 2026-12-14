@@ -80,6 +80,20 @@ tools so the in-app folder picker works. If the configured container cannot
 start, the app reports a stopped service and points at the log; it does not
 retry with local execution.
 
+A Finder-launched app receives no CLI settings flags, so it reads an optional
+overlay at `~/Library/Application Support/nxa/desktop/settings.json` when that
+file exists. Create it to select container execution, then quit and reopen the
+app:
+
+```json
+{"revision":1,"defaults":{"launch":{"execution":"container"}}}
+```
+
+Image references stay in the user configuration (`container_images.gateway`
+and `container_images.workload`), which the desktop server already loads.
+Remove the file to return to local execution. The overlay applies to settings
+only; it cannot grant mounts or credentials.
+
 ## Tool network selection
 
 TUI/server tool networking defaults to enabled, using the existing experimental

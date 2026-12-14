@@ -103,8 +103,10 @@ the only copy of unexported work.
   launcher honors the configured execution mode once a project is open;
   before a project exists it keeps the local fake service so the folder
   picker can run, and an unavailable container stops the service instead of
-  falling back to local execution. Remaining: TUI options and calling out
-  restart-only settings in the interface.
+  falling back to local execution. A Finder-launched app reads
+  `~/Library/Application Support/nxa/desktop/settings.json` when present, so an
+  operator can select the execution mode without CLI flags. Remaining: TUI
+  options and calling out restart-only settings in the interface.
 - **0.4.2-beta.4:** Allow operators to authorize workspace roots explicitly.
   Select projects beneath an already mounted root without recreating the
   workload. Shell can see the entire root, including unregistered siblings.

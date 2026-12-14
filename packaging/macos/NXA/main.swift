@@ -433,6 +433,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 "--auth-token-env", "NXA_DESKTOP_SERVER_TOKEN",
                 "--session-store", supportURL.appendingPathComponent("sessions").path,
             ]
+            // An operator-written desktop overlay selects the execution mode and
+            // related operational settings; images stay in the user configuration.
+            let settingsOverlay = supportURL.appendingPathComponent("settings.json")
+            if FileManager.default.fileExists(atPath: settingsOverlay.path) {
+                arguments += ["--config-overlay", settingsOverlay.path]
+            }
             if let root = UserDefaults.standard.string(forKey: "projectRoot") {
                 // Once a project is open, honor the operator's configured
                 // execution mode. A container that cannot start fails the
