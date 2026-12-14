@@ -99,15 +99,17 @@ the only copy of unexported work.
   directory comparisons for large mount sets. Test more than eight grants,
   late duplicate and nested paths, read-only enforcement, and actionable
   failures when host or runtime limits are reached.
-- **0.4.2-beta.3:** Web sessions now choose Build or Plan for the next task,
-  and `/projects` reports the allocation and extra mount names. The macOS
-  launcher honors the configured execution mode once a project is open;
-  before a project exists it keeps the local fake service so the folder
-  picker can run, and an unavailable container stops the service instead of
-  falling back to local execution. Settings → Execution supplies the launch
-  options and restart action in the embedded Web UI. Keep release blocked
-  pending feature parity, including delegation, plugins, concurrent workload
-  capacity, clean shutdown and end-to-end desktop restart checks.
+- **0.4.2-beta.3:** Container sessions resolve the same project catalog, and
+  sessions in one project share a Build container concurrently. Web sessions
+  choose Build or Plan for the next task. Settings → Execution exposes the
+  backend, local policy, network, allocation, per-project mounts, images and
+  Docker limits, then restarts the service from the embedded app; the macOS
+  launcher persists those options and refuses invalid ones. The launch
+  environment accepts `NXA_CONTAINER_MOUNTS` for catalog IDs and
+  `NXA_CONTAINER_LIMITS` for CPU, memory and process budgets. Keep release
+  blocked pending feature parity, including delegation, plugins and MCP,
+  native Linux isolation acceptance, clean shutdown, and end-to-end desktop
+  restart and session-resume checks.
 - **0.4.2-beta.4:** Allow operators to authorize workspace roots explicitly.
   Select projects beneath an already mounted root without recreating the
   workload. Shell can see the entire root, including unregistered siblings.
