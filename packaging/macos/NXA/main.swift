@@ -432,12 +432,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 "--port", String(port),
                 "--auth-token-env", "NXA_DESKTOP_SERVER_TOKEN",
                 "--session-store", supportURL.appendingPathComponent("sessions").path,
-                "--execution", "local",
             ]
             if let root = UserDefaults.standard.string(forKey: "projectRoot") {
+                // Once a project is open, honor the operator's configured
+                // execution mode. A container that cannot start fails the
+                // service instead of falling back to local execution.
                 arguments += ["--tools", "real", "--tools-root", root]
             } else {
-                arguments += ["--tools", "fake"]
+                // The folder picker needs a running service before any project
+                // exists, so the pre-project service stays local and fake-only.
+                arguments += ["--execution", "local", "--tools", "fake"]
             }
             process.arguments = arguments
             var environment = ProcessInfo.processInfo.environment
@@ -460,7 +464,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     self.serviceReady = false
                     self.rebuildMenu()
                     if !self.restarting {
-                        self.showStartup("nxa service stopped", detail: "Try again or check the service log from the menu bar.")
+                        self.showStartup(
+                            "nxa service stopped",
+                            detail: "Try again, check the configured execution mode, or view the service log from the menu bar."
+                        )
                     }
                 }
             }
@@ -926,7 +933,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         NSApp.activate(ignoringOtherApps: true)
         let picker = NSOpenPanel()
         picker.title = "Open Project"
-        picker.message = "Choose a project folder to enable local tools for it. Restarting nxa interrupts any running tasks."
+        picker.message = "Choose a project folder to enable the configured tools for it. Restarting nxa interrupts any running tasks."
         picker.prompt = "Open and Restart"
         picker.canChooseDirectories = true
         picker.canChooseFiles = false

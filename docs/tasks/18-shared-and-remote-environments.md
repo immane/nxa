@@ -20,7 +20,8 @@ The product rules below describe the target behavior.
 **0.4.2-beta.3:** Container-backed Web sessions choose Build or Plan for the
 next task; Plan uses the managed read-only workload. The project settings page
 reports the allocation, tool network and extra mount names from `/projects`.
-No host paths are reported in container mode.
+No host paths are reported in container mode. The macOS launcher no longer
+forces local execution once a project is open.
 
 ## Goal
 
@@ -98,9 +99,12 @@ the only copy of unexported work.
   late duplicate and nested paths, read-only enforcement, and actionable
   failures when host or runtime limits are reached.
 - **0.4.2-beta.3:** Web sessions now choose Build or Plan for the next task,
-  and `/projects` reports the allocation and extra mount names. Remaining:
-  TUI options, macOS launcher configuration, and any setting that needs a
-  restart called out in the interface.
+  and `/projects` reports the allocation and extra mount names. The macOS
+  launcher honors the configured execution mode once a project is open;
+  before a project exists it keeps the local fake service so the folder
+  picker can run, and an unavailable container stops the service instead of
+  falling back to local execution. Remaining: TUI options and calling out
+  restart-only settings in the interface.
 - **0.4.2-beta.4:** Allow operators to authorize workspace roots explicitly.
   Select projects beneath an already mounted root without recreating the
   workload. Shell can see the entire root, including unregistered siblings.

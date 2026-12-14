@@ -439,6 +439,12 @@ Select several images and text files at once. Remove one image from the draft
 and check that the remaining images reach the mock as ordered native parts in
 one user message, with the text files included as reference text.
 
+With a container execution mode configured and Docker available, open a
+project in the launcher and verify the service starts in that mode instead of
+local execution. Then make the container unavailable, for example by stopping
+Docker, and verify the app reports a stopped service that points at the log
+rather than silently starting local tools.
+
 For image recovery, have the local mock reject an image request with HTTP 400.
 **Edit without image** should restore the original text without submitting it.
 An existing unsent draft must not be overwritten. After restarting the server

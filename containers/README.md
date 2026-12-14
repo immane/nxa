@@ -71,6 +71,15 @@ Managed Shared, or Managed Dedicated), tool network state, and extra mount
 names with `rw`/`ro` access. Host paths are never reported in container mode.
 Changing grants or images still requires restarting the server.
 
+### macOS app
+
+Once a project is open, the desktop launcher stops forcing local execution and
+passes the project root to the server, which resolves the configured execution
+mode. Before any project is selected, the service still runs locally with fake
+tools so the in-app folder picker works. If the configured container cannot
+start, the app reports a stopped service and points at the log; it does not
+retry with local execution.
+
 ## Tool network selection
 
 TUI/server tool networking defaults to enabled, using the existing experimental
