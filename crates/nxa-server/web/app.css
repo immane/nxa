@@ -2365,17 +2365,6 @@ pre {
   border-color: var(--accent);
 }
 
-.composer-mode-hint {
-  margin: 0 16px 3px;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-/* Keep the composer height steady when keyboard focus moves to its tools. */
-.composer:not(:has(textarea:focus)) .composer-mode-hint {
-  visibility: hidden;
-}
-
 .attachment-draft {
   display: flex;
   flex-wrap: wrap;

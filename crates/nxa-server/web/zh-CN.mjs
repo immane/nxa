@@ -33,7 +33,6 @@ export default {
   "Composer suggestions": "输入建议",
   "Message": "消息",
   "Draft attachments": "草稿附件",
-  "Tab switches mode · Esc, then Tab moves to the next control": "Tab 切换模式 · 按 Esc，再按 Tab 移到下一个控件",
   "Remove selected skill": "移除所选技能",
   "Attach files": "添加附件",
   "Project": "项目",
