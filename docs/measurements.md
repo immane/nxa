@@ -20,12 +20,27 @@ same server features, including optional container support.
 | DMG | 2,715,501 bytes | 1,468,701 bytes | 45.9% |
 | App ZIP | 2,219,141 bytes | 1,671,112 bytes | 24.7% |
 
-The [macOS packaging script](../scripts/package-macos-dmg.sh) builds the server
-with `opt-level = "s"`, full LTO, one codegen unit, and symbol stripping, and
-strips local symbols from the Swift launcher. The DMG uses LZMA (`ULMO`), which
+The `0.3.0-alpha` build used `opt-level = "s"`, full LTO, one codegen unit,
+and symbol stripping, and stripped local symbols from the Swift launcher.
+The DMG uses LZMA (`ULMO`), which
 needs macOS 10.15 or later; the bundle targets macOS 13. Current packaging uses
 HFS+ inside the DMG and rejects images of 1,474,560 bytes or more. At the time,
 CLI archives used the standard `release` profile.
+
+For `0.4.2-beta.3`, the [macOS packager](../scripts/package-macos-dmg.sh)
+uses `opt-level = "z"` and disables LLVM machine outlining for the final
+arm64 multicall binary. Local comparison with rustc 1.99.0 / LLVM 23.1.1,
+the same Web assets and icons, and the same Swift SDK overlay:
+
+| Machine outlining | Bundled `nxa` | Repacked DMG |
+| --- | ---: | ---: |
+| Default | 3,979,488 B | 1,488,317 B |
+| Disabled | 4,315,776 B | 1,396,401 B |
+
+Keeping repeated instruction sequences inline cost 336,288 bytes on disk
+but saved 91,916 bytes in the compressed image. Recheck both sizes when
+updating LLVM. Packaging warns at 1,450,000 bytes and still rejects a DMG
+of 1,474,560 bytes or more.
 
 The local command-plugin preview measured **1,314,257 bytes** as HFS+/ULMO
 with the unchanged launcher reused from the previous macOS preview. The image

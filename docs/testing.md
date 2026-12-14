@@ -284,9 +284,9 @@ sibling Headless executable. These tests do not launch the macOS App or
 exercise container isolation.
 
 Use `scripts/package-macos-dmg.sh --five-surface OUT` for a signed local App
-candidate. The script keeps an oversized experimental image for measurement;
-the release packaging command still rejects it. Verify the image and copied
-App signature. From a path with spaces, run the multicall PTY fixtures
+candidate. Both invocations report the repacked size and reject oversized
+images. Run `sh scripts/check-macos-dmg.sh OUT/nxa-macos-arm64.dmg` to verify
+the image and copied App signature and run the multicall PTY fixtures
 against `nxa.app/Contents/Resources/nxa`, and check bare `nxa`, `nxa config`,
 one-shot, and Server config/project validation. The App requires local port
 8471 and must leave another listener untouched. With the port available on
