@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="docs/tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.4.2--beta.2-orange.svg" alt="Stage: Beta" /></a>
+  <a href="docs/tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.4.2--beta.3-orange.svg" alt="Stage: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -56,7 +56,7 @@ fetch, multi-language code navigation, and an MCP bridge live in
 | What we measured | Result |
 | --- | --- |
 | Warm TUI launch to composer input response, median | **32.3 ms** on macOS arm64 · **12.4 ms** on Linux x86_64 |
-| Local integrated macOS arm64 preview | **1,463,581 bytes** (~1.40 MiB) DMG, including the APP / WEB / SERVER / CLI / TUI |
+| Local integrated macOS arm64 preview | **1,396,401 bytes** (~1.33 MiB) DMG, including the APP / WEB / SERVER / CLI / TUI |
 
 Startup figures come from 30 runs per reference host and exclude model latency.
 The macOS first-execution security scan is reported separately. The DMG size is
@@ -75,8 +75,9 @@ a local measurement, not a guarantee for every release build.
   or replays tool calls.
 - **Keep working while the agent runs.** In Web/desktop, queue prompts, steer
   at the next safe model-request boundary, or ask a standalone `/btw` question.
-  Eligible local sessions can delegate read-only exploration; the TUI collects
-  helper results explicitly.
+  Eligible local Web/desktop Build sessions can delegate read-only exploration
+  and, by default, Edit Helpers that patch disjoint files with host-enforced
+  ownership; the TUI collects read-only helper results explicitly.
 - **Extend with local tools.** Web and desktop can import JSON manifests of
   local commands under Settings → Plugins. Enabled tools run in the existing
   project sandbox; calls require approval by default, and session-based tools
@@ -112,39 +113,61 @@ see [Web setup](docs/design/14-web-client.md).
 
 ## Architecture
 
+One engine serves two transports. `nxa-bootstrap` resolves configuration,
+credentials, tools, policy, and the selected session store, then assembles a
+session and returns its `nxa-runtime` handle. The loopback HTTP/SSE Server
+adapter serves the browser and the desktop app. Packaged TUI builds drive a
+private Headless child over the stdio protocol in `nxa-wire`; ordinary Cargo
+builds keep the in-process backend for development.
+
 The core defines types and contracts. The runtime owns execution and policy;
-frontends, providers, tools, and storage connect through narrow interfaces.
+transports, providers, tools, and storage connect through narrow interfaces.
 Current multicall releases expose a live, tool-free
 [`nxa run`](QUICKSTART.md#run-one-prompt-from-the-command-line); older
 packages do not. The older `nxa headless TASK` entry remains a scripted test
-runner.
+runner. The [shared engine task](docs/tasks/17-shared-engine-bootstrap.md)
+records the transport split and packaging stages.
 
 ```mermaid
 flowchart TB
-    Frontend["Rust TUI / headless / HTTP frontend"]
+    TUI["TUI<br/>Terminal presentation"]
+    Web["Web / desktop app<br/>Browser or system webview"]
+
+    subgraph Transports["Transport adapters"]
+        Headless["Headless stdio adapter<br/>Private pipes + nxa-wire frames"]
+        Server["Server HTTP/SSE adapter<br/>Loopback, auth, static Web assets"]
+    end
+
+    Bootstrap["nxa-bootstrap<br/>Config, credentials, tools, policy, store"]
     Core["Domain core<br/>Types, transitions, contracts"]
     Runtime["Agent runtime<br/>Policy, lifecycle, cancellation"]
     Context["Context engine: nxa-context<br/>Estimation, safe reduction, memory projection"]
     Provider["Provider adapters<br/>Protocol and direct/relay routing"]
     Tools["Tool execution adapters"]
-    Container["Container environment crate<br/>Gateway, worker, lifecycle"]
+    Container["Container environment crate<br/>Gateway, worker, allocation, lifecycle"]
     Store["nxa-session<br/>TUI default; server opt-in"]
     Builtin["Built-in Rust coding tools"]
     Bridge["Command plugin adapter<br/>Manifest + sandboxed runtime"]
     Plugins["User-installed local commands<br/>checks, LSP, MCP bridge"]
 
-    Frontend <-->|Commands / events| Runtime
-    Frontend -. "optional composition" .-> Container
+    TUI <-->|Commands / events| Headless
+    TUI -. "in-process development backend" .-> Bootstrap
+    Web <-->|HTTP + SSE| Server
+    Headless --> Bootstrap
+    Server --> Bootstrap
+    Bootstrap -->|Session assembly| Runtime
+    Bootstrap -. "opt-in container composition" .-> Container
+    Bootstrap -->|"Opens selected store"| Store
     Core --- Runtime
     Runtime --> Context
     Context --> Core
     Runtime <-->|Provider port| Provider
     Runtime <-->|Tool port| Tools
-    Container -. "file and command executors" .-> Tools
+    Container -. "File and command executors" .-> Tools
     Runtime <-->|Store port| Store
     Tools -->|Direct calls| Builtin
     Tools --> Bridge
-    Bridge -->|Bounded argv or stdin| Plugins
+    Bridge -->|"Bounded argv or stdin"| Plugins
 ```
 
 <details>
@@ -152,15 +175,15 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    Runtime["Runtime / frontend<br/>local or opt-in container tools"]
+    Runtime["Bootstrap / runtime<br/>local or opt-in container tools"]
     ContainerTools["Feature-gated container adapters<br/>file tools + host_exec"]
-    Session["Internal workload session<br/>lifecycle + quarantine"]
+    Session["Disposable or managed allocation<br/>run leases, Plan / Build, quarantine"]
     Transport["Bounded Docker CLI transport"]
     Owner["Owner-only state record<br/>fail-closed on leftovers"]
     Daemon["Local Docker Engine<br/>or Docker Desktop VM"]
     Gateway["Gateway container<br/>nftables + DNS"]
-    Workload["Workload container<br/>keeper + worker"]
-    Workspace["Selected host workspace<br/>only user-data bind"]
+    Workload["Build or Plan workload container<br/>keeper + worker"]
+    Workspace["Selected host projects<br/>primary + explicit extra mounts"]
 
     Runtime -->|"explicit container selection"| ContainerTools
     ContainerTools <--> Session
@@ -170,7 +193,7 @@ flowchart LR
     Daemon --> Gateway
     Daemon --> Workload
     Workload -. "shares network namespace" .-> Gateway
-    Workspace -->|"read/write bind"| Workload
+    Workspace -->|"read-only or read/write bind"| Workload
 ```
 
 </details>
@@ -229,8 +252,9 @@ sequenceDiagram
 
 ### Extensions
 
-Built-in tools run in process. Web and desktop can import local command-tool
-manifests under **Settings → Plugins**. v2 manifests receive schema-validated
+Built-in tools run in process, or inside the workload when container execution
+is selected. Web and desktop can import local command-tool manifests under
+**Settings → Plugins**. v2 manifests receive schema-validated
 JSON on stdin, plugins run with a private `TMPDIR` and `HOME`, and macOS can
 grant a v2 plugin one read-only runtime directory. Session-based tools can be
 approved once, for the task, or for the live session. Grants are scoped to one
