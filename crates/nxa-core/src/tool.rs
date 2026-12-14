@@ -348,6 +348,14 @@ pub trait ToolPort {
         Ok(None)
     }
 
+    /// Select the workload before reservation when Plan and Build are independent.
+    fn acquire_mode_lease(
+        &self,
+        _read_only: bool,
+    ) -> Result<Option<Box<dyn Send + Sync>>, &'static str> {
+        self.acquire_run_lease()
+    }
+
     /// Prepares the backend for the next run's access mode.
     fn prepare_run_mode(&self, _read_only: bool) -> Result<(), &'static str> {
         Ok(())

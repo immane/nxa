@@ -7,11 +7,15 @@ local Docker engine, and recreates the environment when a task changes between
 Build and Plan. Docker Desktop smoke tests cover both workload architectures;
 native Linux permission and isolation acceptance remains open.
 
-**0.4.2-beta.1:** The [server allocation preview](../../containers/README.md#server-allocation-preview-042-beta1)
+**0.4.2-beta.1:** The [server allocation preview](../../containers/README.md#server-allocation-preview)
 adds opt-in Shared and Dedicated allocation, same-root session reuse, exclusive
-run leases, and last-user cleanup. The server still selects one workspace at
-startup. Multi-project mounts, separate Plan workloads and frontend selection
-remain follow-on work. The product rules below describe the target behavior.
+run leases, and last-user cleanup.
+
+**0.4.2-beta.2:** Managed server allocations support explicit additional
+project mounts and an independent read-only Plan workload. The primary
+workspace and grants are fixed at startup for all chats. Per-chat project
+selection, live grant changes and frontend controls remain follow-on work.
+The product rules below describe the target behavior.
 
 ## Goal
 
@@ -63,6 +67,50 @@ stage.
   Idle timeout and cache retention defaults remain to be decided. Environments
   created outside NXA are a later option and would not be stopped or removed
   by NXA on session close.
+
+## Workspace storage and delivery plan
+
+Keep execution location, container allocation, and workspace storage independent.
+Workspace preparation supplies validated paths and access modes to the existing
+container manager. The manager continues to own workload creation, run leases,
+Plan/Build separation, and cleanup. Rebuilding a container must not discard
+the only copy of unexported work.
+
+| Workspace | Source of files | How edits reach the user |
+| --- | --- | --- |
+| Direct (current) | Explicit host directory mounts | Edits affect the host working tree immediately. |
+| Managed (proposed) | Import a project into NXA-owned storage outside the disposable workload. | Review a diff and apply selected changes. Detect conflicting host edits before writing back. |
+| Git (proposed) | Clone or check out a repository in a managed workspace. | Return a diff, commit, or pull request. |
+
+### Proposed milestones
+
+- **0.4.2-beta.2 closeout:** The eight-extra-project cap has been removed.
+  `host_list` on `/workspace/@projects` pages through granted paths and modes.
+  Distinguish registered projects, mounted directories, and the current project.
+  Do not impose a fixed project count or silently truncate grants. Keep tool
+  descriptions bounded and discover authorized paths on demand. Avoid pairwise
+  directory comparisons for large mount sets. Test more than eight grants,
+  late duplicate and nested paths, read-only enforcement, and actionable
+  failures when host or runtime limits are reached.
+- **0.4.2-beta.3:** Expose the existing allocation and mount settings in Web,
+  TUI, and the macOS launcher. Identify changes that require a restart.
+- **0.4.2-beta.4:** Allow operators to authorize workspace roots explicitly.
+  Select projects beneath an already mounted root without recreating the
+  workload. Shell can see the entire root, including unregistered siblings.
+  Never infer permission to mount a parent from individual project grants.
+  Keep individual mounts for narrower access.
+- **0.4.3:** Evaluate Managed and Git workspaces. A pre-mounted storage root
+  allows importing a project while the workload is running. Verify project
+  identity and check for local changes before reusing an existing copy.
+  Continuous two-way synchronization is deferred.
+- **0.4.4:** Pilot remote execution over SSH using a remote workspace.
+
+These version targets are provisional. The stages below describe the broader
+implementation and acceptance requirements.
+
+The separate [container MCP proposal](19-container-mcp.md) would reuse this
+allocation and workspace model. It is not a prerequisite for local or remote
+container execution.
 
 ## Implementation stages
 

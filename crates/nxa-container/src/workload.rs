@@ -270,6 +270,7 @@ fn cleanup_child(
 #[derive(Clone)]
 pub(crate) struct Config {
     workspace: PathBuf,
+    projects: Vec<crate::allocation::ProjectMount>,
     resolver_file: PathBuf,
     image: String,
     owner: String,
@@ -312,6 +313,7 @@ impl Config {
         }
         Ok(Self {
             workspace,
+            projects: Vec::new(),
             resolver_file: resolver_file.to_owned(),
             image: image.to_owned(),
             owner: format!("workload-{nonce}"),
@@ -324,7 +326,7 @@ impl Config {
     }
 }
 
-fn is_protected_workspace(workspace: &Path, home: Option<&Path>) -> bool {
+pub(crate) fn is_protected_workspace(workspace: &Path, home: Option<&Path>) -> bool {
     if home.is_some_and(|home| home == workspace || home.starts_with(workspace)) {
         return true;
     }
@@ -551,11 +553,23 @@ impl<R: Runner> Workload<R> {
         let workspace_check = if self.config.read_only {
             ":"
         } else {
-            "test -w /workspace"
+            "test -w ."
         };
-        let script = format!(
-            "test -r /etc/resolv.conf && test -r /workspace && test -x /workspace && {workspace_check}"
-        );
+        let checks =
+            format!("test -r /etc/resolv.conf && test -r . && test -x . && {workspace_check}");
+        let mut script = checks.clone();
+        for project in &self.config.projects {
+            // Bound each Bash argument independently of the number of mounts.
+            if script.len() >= 16 * 1024 {
+                self.probe_shell(id, &script)?;
+                script.clone_from(&checks);
+            }
+            let path = format!("/workspace/{}", project.name);
+            script.push_str(&format!(" && test -r {path} && test -x {path}"));
+            if project.writable && !self.config.read_only {
+                script.push_str(&format!(" && test -w {path}"));
+            }
+        }
         self.probe_shell(id, &script)
     }
 
@@ -567,6 +581,11 @@ impl<R: Runner> Workload<R> {
             ..
         } = self.config;
         let access = if read_only { ",readonly" } else { "" };
+        let root = if self.config.projects.is_empty() {
+            "/workspace"
+        } else {
+            "/workspace/main"
+        };
         let mut a = vec![
             "create".into(),
             "--pull=never".into(),
@@ -592,18 +611,31 @@ impl<R: Runner> Workload<R> {
             format!("/home/worker:rw,noexec,nosuid,nodev,size=1g,uid={uid},gid={gid},mode=0700"),
             "--mount".into(),
             format!(
-                "type=bind,src={},dst=/workspace,bind-propagation=rprivate,bind-recursive=disabled{access}",
+                "type=bind,src={},dst={root},bind-propagation=rprivate,bind-recursive=disabled{access}",
                 self.config.workspace.display()
             ),
         ];
+        for project in &self.config.projects {
+            let access = if read_only || !project.writable {
+                ",readonly"
+            } else {
+                ""
+            };
+            a.extend(["--mount".into(), format!(
+                "type=bind,src={},dst=/workspace/{},bind-propagation=rprivate,bind-recursive=disabled{access}",
+                project.root.display(), project.name
+            )]);
+        }
         if !read_only {
             // Build artifacts use Linux tmpfs semantics and stay off the host bind.
             // Plan must not mount writable overlays inside the read-only workspace.
             a.extend([
                 "--tmpfs".into(),
-                format!("/workspace/node_modules:rw,exec,nosuid,nodev,size=1g,uid={uid},gid={gid},mode=0755"),
+                format!(
+                    "{root}/node_modules:rw,exec,nosuid,nodev,size=1g,uid={uid},gid={gid},mode=0755"
+                ),
                 "--tmpfs".into(),
-                format!("/workspace/.next:rw,nosuid,nodev,size=1g,uid={uid},gid={gid},mode=0755"),
+                format!("{root}/.next:rw,nosuid,nodev,size=1g,uid={uid},gid={gid},mode=0755"),
             ]);
         }
         a.extend([
@@ -612,7 +644,7 @@ impl<R: Runner> Workload<R> {
                 "type=bind,src={},dst=/etc/resolv.conf,readonly,bind-propagation=rprivate",
                 self.config.resolver_file.display()
             ),
-            "--workdir=/workspace".into(),
+            format!("--workdir={root}"),
             "--env=HOME=/home/worker".into(),
             "--env=TMPDIR=/tmp".into(),
             "--entrypoint".into(),
@@ -782,6 +814,7 @@ struct OwnedContainerPort {
 
 struct ContainerOwner {
     workspace: PathBuf,
+    projects: Vec<crate::allocation::ProjectMount>,
     gateway_image: String,
     workload_image: String,
     settings: nxa_config::ToolsSettings,
@@ -820,6 +853,7 @@ impl ToolPort for OwnedContainerPort {
                 &owner.workload_image,
                 &owner.settings,
                 read_only,
+                &owner.projects,
             )
             .map_err(|error| match error {
                 crate::gateway::ContainerError::WorkloadPreparation(stage) => stage,
@@ -921,6 +955,24 @@ pub fn tool_registrations_with_settings(
     workload_image: &str,
     settings: &nxa_config::ToolsSettings,
 ) -> Result<Vec<ToolRegistration>, crate::gateway::ContainerError> {
+    registrations(
+        workspace,
+        gateway_image,
+        workload_image,
+        settings,
+        false,
+        &[],
+    )
+}
+
+pub(crate) fn registrations(
+    workspace: &Path,
+    gateway_image: &str,
+    workload_image: &str,
+    settings: &nxa_config::ToolsSettings,
+    read_only: bool,
+    projects: &[crate::allocation::ProjectMount],
+) -> Result<Vec<ToolRegistration>, crate::gateway::ContainerError> {
     settings
         .validate()
         .map_err(|_| crate::gateway::ContainerError::WorkloadPreparation("tool settings"))?;
@@ -931,7 +983,14 @@ pub fn tool_registrations_with_settings(
     }
     let workspace = std::fs::canonicalize(workspace)
         .map_err(|_| crate::gateway::ContainerError::InvalidWorkspace)?;
-    let session = prepare_session(&workspace, gateway_image, workload_image, settings, false)?;
+    let session = prepare_session(
+        &workspace,
+        gateway_image,
+        workload_image,
+        settings,
+        read_only,
+        projects,
+    )?;
     let specs = [
         (
             OwnedPortKind::Read,
@@ -966,6 +1025,7 @@ pub fn tool_registrations_with_settings(
     ];
     let owner = Arc::new(Mutex::new(ContainerOwner {
         workspace,
+        projects: projects.to_vec(),
         gateway_image: gateway_image.to_owned(),
         workload_image: workload_image.to_owned(),
         settings: settings.clone(),
@@ -995,6 +1055,7 @@ fn prepare_session(
     workload_image: &str,
     settings: &nxa_config::ToolsSettings,
     read_only: bool,
+    projects: &[crate::allocation::ProjectMount],
 ) -> Result<ContainerWorkloadSession, crate::gateway::ContainerError> {
     if std::fs::canonicalize(workspace).as_deref().ok() != Some(workspace) {
         return Err(crate::gateway::ContainerError::InvalidWorkspace);
@@ -1034,6 +1095,7 @@ fn prepare_session(
         &nonce,
         settings,
         read_only,
+        projects,
     )
     .map_err(crate::gateway::ContainerError::WorkloadPreparation)
 }
@@ -1071,6 +1133,7 @@ impl ContainerWorkloadSession {
         nonce: &str,
         settings: &nxa_config::ToolsSettings,
         read_only: bool,
+        projects: &[crate::allocation::ProjectMount],
     ) -> Result<Self, &'static str> {
         settings.validate().map_err(|_| "tool settings")?;
         if !gateway.is_healthy() {
@@ -1081,6 +1144,7 @@ impl ContainerWorkloadSession {
         let mut config = Config::new(workspace, &resolver_file.path, image, nonce, gateway_id)
             .map_err(|_| "workload configuration")?;
         config.read_only = read_only;
+        config.projects = projects.to_vec();
         #[cfg(target_os = "linux")]
         {
             config.uid = rustix::process::geteuid().as_raw();
@@ -1119,6 +1183,12 @@ impl ContainerWorkloadSession {
             })
             .and_then(|()| {
                 crate::worker_transport::DockerExecTransport::new(docker, id, trusted_config)
+                    .map(|mut transport| {
+                        if !projects.is_empty() {
+                            transport.workdir = "/workspace/main";
+                        }
+                        transport
+                    })
                     .map_err(|_| "worker transport")
             })
             .and_then(|transport| {

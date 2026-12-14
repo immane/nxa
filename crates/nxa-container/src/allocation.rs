@@ -2,7 +2,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use nxa_config::ToolsSettings;
@@ -19,16 +19,109 @@ pub enum ContainerAllocation {
     Dedicated,
 }
 
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProjectMount {
+    pub name: String,
+    pub root: PathBuf,
+    #[serde(default)]
+    pub writable: bool,
+}
+
+fn validate_projects(primary: &Path, projects: &[ProjectMount]) -> Result<(), ContainerError> {
+    let home = std::env::var_os("HOME").and_then(|path| std::fs::canonicalize(path).ok());
+    let invalid = ContainerError::InvalidWorkspace;
+    if primary.canonicalize().as_deref().ok() != Some(primary) {
+        return Err(invalid);
+    }
+    let mut names = std::collections::BTreeSet::new();
+    let mut roots = vec![primary];
+    for project in projects {
+        let name = &project.name;
+        let root = &project.root;
+        if name.is_empty()
+            || name.len() > 32
+            || name == "main"
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+            || !root.is_absolute()
+            || !root.is_dir()
+            || root.canonicalize().as_deref().ok() != Some(root)
+            || root
+                .to_str()
+                .is_none_or(|s| s.contains(',') || s.chars().any(char::is_control))
+            || crate::workload::is_protected_workspace(root, home.as_deref())
+            || !names.insert(name)
+        {
+            return Err(invalid);
+        }
+        roots.push(root);
+    }
+    // Path ordering groups descendants immediately after their ancestor.
+    roots.sort_unstable();
+    if roots.windows(2).any(|pair| pair[1].starts_with(pair[0])) {
+        return Err(invalid);
+    }
+    Ok(())
+}
+
 #[derive(PartialEq, Eq)]
 struct Configuration {
     allocation: ContainerAllocation,
     root: PathBuf,
+    projects: Vec<ProjectMount>,
     gateway: String,
     workload: String,
     settings: ToolsSettings,
 }
 
 impl Configuration {
+    fn project_page(&self, offset: usize, read_only: bool, budget: usize) -> String {
+        let mut page = String::new();
+        for (i, project) in self.projects.iter().enumerate().skip(offset) {
+            let mode = if project.writable && !read_only {
+                "rw"
+            } else {
+                "ro"
+            };
+            let line = format!("/workspace/{} {mode}\n", project.name);
+            let next = format!("next: /workspace/@projects/{i}");
+            let reserve = if i + 1 < self.projects.len() {
+                next.len() + 1
+            } else {
+                0
+            };
+            if i - offset >= self.settings.list_entry_limit
+                || page.len() + line.len() + reserve > budget
+            {
+                page.push_str(if page.is_empty() {
+                    "Increase the output budget to list projects."
+                } else {
+                    &next
+                });
+                break;
+            }
+            page.push_str(&line);
+        }
+        if page.is_empty() {
+            page.push_str("No more projects.");
+        }
+        page
+    }
+
+    fn registrations(&self, read_only: bool) -> Result<Vec<ToolRegistration>, ContainerError> {
+        validate_projects(&self.root, &self.projects)?;
+        crate::workload::registrations(
+            &self.root,
+            &self.gateway,
+            &self.workload,
+            &self.settings,
+            read_only,
+            &self.projects,
+        )
+    }
+
     fn same_slot(&self, other: &Self) -> bool {
         self.allocation == other.allocation
             && (self.allocation == ContainerAllocation::Shared || self.root == other.root)
@@ -38,6 +131,8 @@ impl Configuration {
 #[derive(Default)]
 pub struct ContainerManager {
     slots: Mutex<Vec<Entry>>,
+    projects: Vec<ProjectMount>,
+    primary: Option<PathBuf>,
 }
 
 struct Entry {
@@ -48,6 +143,8 @@ struct Entry {
 struct Slot {
     tools: Vec<ToolRegistration>,
     runs: Mutex<Runs>,
+    plan_runs: Mutex<Runs>,
+    plan: OnceLock<Vec<ToolRegistration>>,
     // Drop last: the slot cannot be upgraded once teardown starts, but the
     // allocation must stay reserved until all tool owners finish cleanup.
     config: Arc<Configuration>,
@@ -62,15 +159,28 @@ struct Runs {
 struct RunLease {
     session: Arc<Session>,
     generation: u64,
+    read_only: bool,
 }
 
 struct Session {
     slot: Arc<Slot>,
+    active: Mutex<Weak<RunLease>>,
 }
 
 impl ContainerManager {
-    /// Attach to a compatible allocation or prepare one. Until multi-mount
-    /// support lands, even Shared must reject a different workspace.
+    /// Parse an operator-owned, immutable list of additional project grants.
+    pub fn with_projects(primary: &Path, json: &str) -> Result<Self, ContainerError> {
+        let projects: Vec<ProjectMount> =
+            serde_json::from_str(json).map_err(|_| ContainerError::InvalidWorkspace)?;
+        validate_projects(primary, &projects)?;
+        Ok(Self {
+            projects,
+            primary: Some(primary.to_owned()),
+            ..Self::default()
+        })
+    }
+
+    /// Attach only to a matching primary workspace and grant set.
     pub fn tools(
         &self,
         allocation: ContainerAllocation,
@@ -85,16 +195,23 @@ impl ContainerManager {
         let root = workspace
             .canonicalize()
             .map_err(|_| ContainerError::InvalidWorkspace)?;
+        if self
+            .primary
+            .as_ref()
+            .is_some_and(|expected| expected != &root)
+        {
+            return Err(ContainerError::InvalidWorkspace);
+        }
         let config = Configuration {
             allocation,
             root,
+            projects: self.projects.clone(),
             gateway: gateway.to_owned(),
             workload: workload.to_owned(),
             settings: settings.clone(),
         };
-        self.attach(config, |config| {
-            crate::tool_registrations_with_settings(&config.root, gateway, workload, settings)
-        })
+        validate_projects(&config.root, &config.projects)?;
+        self.attach(config, |config| config.registrations(false))
     }
 
     fn attach(
@@ -132,6 +249,8 @@ impl ContainerManager {
                     config: Arc::new(config),
                     tools,
                     runs: Mutex::default(),
+                    plan_runs: Mutex::default(),
+                    plan: OnceLock::new(),
                 });
                 slots.push(Entry {
                     slot: Arc::downgrade(&slot),
@@ -140,7 +259,10 @@ impl ContainerManager {
                 slot
             }
         };
-        let session = Arc::new(Session { slot });
+        let session = Arc::new(Session {
+            slot,
+            active: Mutex::default(),
+        });
         Ok(session
             .slot
             .tools
@@ -178,18 +300,113 @@ struct Port {
 }
 
 impl Port {
+    fn list_projects(
+        &self,
+        call: &ToolCall,
+        context: &ToolContext,
+        read_only: bool,
+    ) -> Option<ToolOutcome> {
+        if call.tool().name() != "host_list" || call.tool() != self.inner().describe().id() {
+            return None;
+        }
+        let args = crate::worker_protocol::parse_unique(call.args().as_str().as_bytes()).ok()?;
+        if !crate::worker_protocol::valid_arguments("host_list", &args) {
+            return None;
+        }
+        let path = args.get("path")?.as_str()?;
+        let offset = match path {
+            "/workspace/@projects" => 0,
+            _ => path.strip_prefix("/workspace/@projects/")?.parse().ok()?,
+        };
+        if let Err(outcome) = crate::file_tools::active_outcome(context) {
+            return Some(outcome);
+        }
+        let budget = context.output_budget_bytes();
+        let page = self
+            .session
+            .slot
+            .config
+            .project_page(offset, read_only, budget);
+        Some(
+            ToolOutcome::new(
+                ExecutionStatus::Succeeded,
+                EffectState::KnownNotApplied,
+                Evidence::HostObserved,
+                page,
+                false,
+            )
+            .expect("bounded project list")
+            .enforce_budget(budget)
+            .expect("validated tool budget"),
+        )
+    }
+
+    fn project_call(&self, call: &ToolCall, read_only: bool) -> Option<ToolCall> {
+        let mut args =
+            crate::worker_protocol::parse_unique(call.args().as_str().as_bytes()).ok()?;
+        crate::worker_protocol::validate_workspace_paths(call.tool().name(), &args).ok()?;
+        let path = Path::new(args.get("path")?.as_str()?);
+        let main = Path::new("/workspace/main");
+        let resolved = if path == Path::new("/workspace") {
+            main.to_owned()
+        } else {
+            main.join(path)
+        };
+        let mutation = matches!(call.tool().name(), "host_write" | "host_patch");
+        if mutation && read_only {
+            return None;
+        }
+        if !resolved.starts_with(main) {
+            let name = resolved
+                .strip_prefix("/workspace")
+                .ok()?
+                .iter()
+                .next()?
+                .to_str()?;
+            let grant = self
+                .session
+                .slot
+                .config
+                .projects
+                .iter()
+                .find(|project| project.name == name)?;
+            if mutation && !grant.writable {
+                return None;
+            }
+        }
+        args["path"] = serde_json::Value::String(resolved.to_str()?.to_owned());
+        Some(ToolCall::new(
+            call.run().clone(),
+            call.turn().clone(),
+            call.call().clone(),
+            call.tool().clone(),
+            nxa_core::NormalizedArgs::new(args.to_string()).ok()?,
+        ))
+    }
+
     fn inner(&self) -> &dyn ToolPort {
         self.session.slot.tools[self.index].port().as_ref()
     }
 
     fn active(&self) -> Option<Arc<RunLease>> {
-        let lease = self.session.slot.runs.lock().ok()?.active.upgrade()?;
-        Arc::ptr_eq(&lease.session, &self.session).then_some(lease)
+        self.session.active.lock().ok()?.upgrade()
+    }
+
+    fn selected<'a>(&self, lease: &'a RunLease) -> &'a dyn ToolPort {
+        let slot = &lease.session.slot;
+        let tools = if lease.read_only {
+            slot.plan
+                .get()
+                .expect("Plan prepared before lease publication")
+        } else {
+            &slot.tools
+        };
+        tools[self.index].port().as_ref()
     }
 
     fn scopes(&self, lease: &RunLease) -> Option<(ApprovedScope, ApprovedScope)> {
         let inner = self
-            .inner()
+            .selected(lease)
             .bind_dispatch_scope(ApprovedScope::new("/workspace").ok()?)?;
         let outer =
             ApprovedScope::new(format!("{}:run:{}", inner.as_str(), lease.generation)).ok()?;
@@ -199,20 +416,71 @@ impl Port {
 
 impl ToolPort for Port {
     fn describe(&self) -> ToolSpec {
-        self.inner().describe()
+        let spec = self.inner().describe();
+        let projects = &self.session.slot.config.projects;
+        if projects.is_empty() {
+            return spec;
+        }
+        let mut description = spec.description().replace("/workspace", "/workspace/main");
+        description.push_str(" Default: /workspace/main. Use host_list on /workspace/@projects to discover additional paths and permissions.");
+        ToolSpec::new(spec.id().clone(), description, spec.input_schema_json())
+            .expect("fixed built-in project description")
     }
 
     fn backend_state(&self) -> BackendState {
-        self.inner().backend_state()
+        match self.active() {
+            Some(lease) => self.selected(&lease).backend_state(),
+            None => self.inner().backend_state(),
+        }
     }
 
     fn acquire_run_lease(&self) -> Result<Option<Box<dyn Send + Sync>>, &'static str> {
+        self.acquire_mode_lease(false)
+    }
+
+    fn acquire_mode_lease(
+        &self,
+        read_only: bool,
+    ) -> Result<Option<Box<dyn Send + Sync>>, &'static str> {
         let slot = &self.session.slot;
-        let mut runs = slot.runs.lock().map_err(|_| "container run lock failed")?;
+        let mut session = self
+            .session
+            .active
+            .lock()
+            .map_err(|_| "session lock failed")?;
+        if session.strong_count() != 0 {
+            return Err("session busy");
+        }
+        let gate = if read_only {
+            &slot.plan_runs
+        } else {
+            &slot.runs
+        };
+        let mut runs = gate.lock().map_err(|_| "container run lock failed")?;
         if runs.active.strong_count() != 0 {
             return Err("container busy; retry after the active run finishes");
         }
         slot.check_ready()?;
+        if read_only {
+            // The Plan gate serializes creation. Never replace Build on failure.
+            if slot.plan.get().is_none() {
+                let tools = slot.config.registrations(true).map_err(
+                    |_| "could not prepare isolated Plan workload; check capacity and mounts",
+                )?;
+                slot.plan
+                    .set(tools)
+                    .map_err(|_| "Plan workload already initialized")?;
+            }
+            if slot
+                .plan
+                .get()
+                .unwrap()
+                .iter()
+                .any(|tool| tool.port().backend_state() == BackendState::Unavailable)
+            {
+                return Err("Plan workload unavailable; close attached sessions and reconcile");
+            }
+        }
         runs.generation = runs
             .generation
             .checked_add(1)
@@ -220,14 +488,19 @@ impl ToolPort for Port {
         let lease = Arc::new(RunLease {
             session: self.session.clone(),
             generation: runs.generation,
+            read_only,
         });
         runs.active = Arc::downgrade(&lease);
+        *session = runs.active.clone();
         Ok(Some(Box::new(lease)))
     }
 
     fn prepare_run_mode(&self, read_only: bool) -> Result<(), &'static str> {
-        let _lease = self.active().ok_or("container run lease required")?;
-        self.inner().prepare_run_mode(read_only)
+        let lease = self.active().ok_or("container run lease required")?;
+        if lease.read_only != read_only {
+            return Err("container run mode does not match lease");
+        }
+        self.selected(&lease).prepare_run_mode(read_only)
     }
 
     fn bind_dispatch_scope(&self, scope: ApprovedScope) -> Option<ApprovedScope> {
@@ -244,8 +517,30 @@ impl ToolPort for Port {
             && let Some((inner, outer)) = self.scopes(&lease)
             && context.scope() == &outer
         {
+            let mapped;
+            let call = if !self.session.slot.config.projects.is_empty()
+                && call.tool().name() != "host_exec"
+            {
+                if let Some(page) = self.list_projects(call, context, lease.read_only) {
+                    return page;
+                }
+                let Some(project_call) = self.project_call(call, lease.read_only) else {
+                    return ToolOutcome::new(
+                        ExecutionStatus::Denied,
+                        EffectState::NotStarted,
+                        Evidence::HostObserved,
+                        "invalid project path or access mode",
+                        false,
+                    )
+                    .expect("static outcome");
+                };
+                mapped = project_call;
+                &mapped
+            } else {
+                call
+            };
             return self
-                .inner()
+                .selected(&lease)
                 .execute(call, &context.clone().with_scope(inner));
         }
         ToolOutcome::new(
@@ -268,6 +563,7 @@ mod tests {
         Configuration {
             allocation,
             root: root.into(),
+            projects: vec![],
             gateway: "gateway".into(),
             workload: "workload".into(),
             settings: ToolsSettings::default(),
@@ -357,6 +653,116 @@ mod tests {
     }
 
     #[test]
+    fn plan_and_build_use_distinct_leases_without_reconfiguring_each_other() {
+        let manager = ContainerManager::default();
+        let open = || manager.attach(config(Shared, "/a"), create).unwrap();
+        let build = open();
+        let plan = open();
+        let competing = open();
+        let slot = manager.slots.lock().unwrap()[0].slot.upgrade().unwrap();
+        assert!(slot.plan.set(create(&slot.config).unwrap()).is_ok());
+        let build = build[0].port();
+        let plan = plan[0].port();
+        let _build = build.acquire_mode_lease(false).unwrap().unwrap();
+        let _plan = plan.acquire_mode_lease(true).unwrap().unwrap();
+        assert!(plan.prepare_run_mode(false).is_err());
+        assert!(build.prepare_run_mode(true).is_err());
+        assert!(plan.prepare_run_mode(true).is_ok());
+        assert!(build.prepare_run_mode(false).is_ok());
+        for mode in [false, true] {
+            assert!(competing[0].port().acquire_mode_lease(mode).is_err());
+        }
+        drop(_plan);
+        assert!(competing[0].port().acquire_mode_lease(true).is_ok());
+        assert!(competing[0].port().acquire_mode_lease(false).is_err());
+    }
+
+    #[test]
+    fn many_grants_are_discoverable_without_disclosing_host_paths() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let mut cfg = config(Shared, "/unused");
+        cfg.root = crates.join("nxa-container");
+        for name in [
+            "core",
+            "config",
+            "cli",
+            "runtime",
+            "tools",
+            "bootstrap",
+            "headless",
+            "tui",
+            "server",
+            "wire",
+        ] {
+            cfg.projects.push(ProjectMount {
+                name: name.into(),
+                root: crates.join(format!("nxa-{name}")),
+                writable: true,
+            });
+        }
+        validate_projects(&cfg.root, &cfg.projects).unwrap();
+        cfg.settings.list_entry_limit = 2;
+        assert_eq!(
+            cfg.project_page(0, false, 512),
+            "/workspace/core rw\n/workspace/config rw\nnext: /workspace/@projects/2"
+        );
+        assert_eq!(
+            cfg.project_page(8, true, 512),
+            "/workspace/server ro\n/workspace/wire ro\n"
+        );
+        assert!(cfg.project_page(0, false, 54).ends_with("@projects/1"));
+        let last = cfg.projects.pop().unwrap();
+        for root in [
+            cfg.projects[0].root.clone(),
+            cfg.projects[0].root.join("src"),
+        ] {
+            cfg.projects.push(ProjectMount {
+                root,
+                ..last.clone()
+            });
+            assert!(validate_projects(&cfg.root, &cfg.projects).is_err());
+            cfg.projects.pop();
+        }
+    }
+
+    #[test]
+    fn reject_invalid_project_grants_before_docker() {
+        let primary = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .unwrap();
+        let other = primary.parent().unwrap().join("nxa-core");
+        let mount = |name: &str, root: &Path| serde_json::json!({"name": name, "root":root});
+        let manager = |items| {
+            ContainerManager::with_projects(&primary, &serde_json::Value::Array(items).to_string())
+        };
+        let valid = mount("core", &other);
+        assert!(!manager(vec![valid.clone()]).unwrap().projects[0].writable);
+        for bad in [
+            mount("main", &other),
+            mount("../outside", &other),
+            mount("a;id", &other),
+            mount("same", &primary),
+            mount("nested", &primary.join("src")),
+            mount("relative", Path::new("src")),
+            mount("system", Path::new("/etc")),
+        ] {
+            assert!(manager(vec![bad]).is_err());
+        }
+        assert!(manager(vec![valid.clone(), mount("other", &other)]).is_err());
+        assert!(
+            manager(vec![
+                valid,
+                mount("core", &primary.parent().unwrap().join("nxa-tools"))
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
     #[ignore = "requires disposable workspace and cached Docker images"]
     fn docker_managed_sessions_reuse_and_release() {
         let manager = ContainerManager::default();
@@ -416,5 +822,117 @@ mod tests {
         assert_ne!(original, scope(&dedicated));
         drop(second);
         assert_ne!(original, scope(&attach(Shared)));
+        drop(dedicated);
+
+        let base = root.join(format!("multi-{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        for name in ["primary", "api", "docs"] {
+            std::fs::create_dir(base.join(name)).unwrap();
+        }
+        let primary = base.join("primary");
+        let mut grants = serde_json::json!([
+            {"name":"api","root":base.join("api"),"writable":true},
+            {"name":"docs","root":base.join("docs")}
+        ]);
+        for i in 0..12 {
+            let name = format!("extra{i}");
+            let path = base.join(&name);
+            std::fs::create_dir(&path).unwrap();
+            grants
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({"name":name,"root":path}));
+        }
+        let manager = ContainerManager::with_projects(&primary, &grants.to_string()).unwrap();
+        let attach = || {
+            manager
+                .tools(Shared, &primary, &gateway, &image, &settings)
+                .unwrap()
+        };
+        let build = attach();
+        let plan = attach();
+        let _build = build[0].port().acquire_mode_lease(false).unwrap().unwrap();
+        let _plan = plan[0].port().acquire_mode_lease(true).unwrap().unwrap();
+        let invoke = |tools: &[ToolRegistration], name: &str, args: serde_json::Value| {
+            let port = tools
+                .iter()
+                .map(ToolRegistration::port)
+                .find(|p| p.describe().id().name() == name)
+                .unwrap();
+            let scope = port
+                .bind_dispatch_scope(ApprovedScope::new("/workspace").unwrap())
+                .unwrap();
+            let call = ToolCall::new(
+                nxa_core::RunId::new("multi").unwrap(),
+                nxa_core::TurnId::new("multi").unwrap(),
+                nxa_core::CallId::new("multi").unwrap(),
+                port.describe().id().clone(),
+                nxa_core::NormalizedArgs::new(args.to_string()).unwrap(),
+            );
+            let timeout = std::time::Duration::from_secs(15);
+            let context = ToolContext::new(1024, timeout, false, scope)
+                .unwrap()
+                .with_control(
+                    nxa_core::CancellationToken::new(),
+                    std::time::Instant::now() + timeout,
+                );
+            port.execute(&call, &context)
+        };
+        let list = serde_json::json!({"path":"/workspace/@projects"});
+        let page = invoke(&build, "host_list", list.clone());
+        assert!(page.content().contains("/workspace/api rw"));
+        assert!(page.content().contains("/workspace/extra11 ro"));
+        assert!(!invoke(&plan, "host_list", list).content().contains(" rw"));
+        let write = |path| serde_json::json!({"path":path,"content":"ok"});
+        for path in ["note", "/workspace/api/note"] {
+            let result = invoke(&build, "host_write", write(path));
+            assert_eq!(
+                result.status(),
+                ExecutionStatus::Succeeded,
+                "{}",
+                result.content()
+            );
+            assert_eq!(
+                invoke(&plan, "host_write", write(path)).status(),
+                ExecutionStatus::Denied
+            );
+            let read = invoke(&plan, "host_read", serde_json::json!({"path":path}));
+            assert_eq!(
+                read.status(),
+                ExecutionStatus::Succeeded,
+                "{}",
+                read.content()
+            );
+        }
+        for path in [
+            "/workspace/docs/note",
+            "/workspace/other/note",
+            "../docs/note",
+        ] {
+            assert_eq!(
+                invoke(&build, "host_write", write(path)).status(),
+                ExecutionStatus::Denied
+            );
+        }
+        let exec = serde_json::json!({"shell_command":"test \"$PWD\" = /workspace/main && test ! -w /workspace/docs && test -f /workspace/api/note"});
+        assert_eq!(
+            invoke(&plan, "host_exec", exec.clone()).status(),
+            ExecutionStatus::Denied
+        );
+        let result = invoke(&build, "host_exec", exec);
+        assert_eq!(
+            result.status(),
+            ExecutionStatus::Succeeded,
+            "{}",
+            result.content()
+        );
+        assert!(primary.join("note").is_file());
+        assert!(base.join("api/note").is_file());
+        assert!(!base.join("docs/note").exists());
+        drop(_plan);
+        drop(_build);
+        drop(plan);
+        drop(build);
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

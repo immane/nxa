@@ -63,6 +63,7 @@ pub(crate) struct DockerExecTransport {
     docker: PathBuf,
     config: Option<PathBuf>,
     container_id: String,
+    pub(crate) workdir: &'static str,
     reaper: Sender<Child>,
 }
 
@@ -99,6 +100,7 @@ impl DockerExecTransport {
             docker,
             config,
             container_id: container_id.to_ascii_lowercase(),
+            workdir: "/workspace",
             reaper,
         };
         transport.verify_default_context()?;
@@ -185,7 +187,7 @@ impl DockerExecTransport {
         }
         let mut command = self.command();
         command
-            .args(["exec", "--workdir", "/workspace"])
+            .args(["exec", "--workdir", self.workdir])
             .arg(&self.container_id)
             .args(argv);
         #[cfg(unix)]
