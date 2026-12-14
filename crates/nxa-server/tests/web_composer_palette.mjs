@@ -80,6 +80,96 @@ test('directory completion has priority over task mode and Escape dismisses it b
   assert.deepEqual(f.actions, ['accept 0', 'close', 'submit']);
 });
 
+function escapeCancelFixture() {
+  let now = 1000;
+  let timerId = 0;
+  let cancelled = 0;
+  let overlay = false;
+  const timers = new Map();
+  const state = {
+    session: 'session', run: 'run', active: true,
+    runTerminal: false, cancelInFlight: false, cancelRequested: false,
+  };
+  const dom = { imageLightbox: { hidden: true }, sidebarBackdrop: { hidden: true } };
+  const document = { querySelector: () => overlay ? {} : null };
+  const context = vm.createContext({
+    state, dom, document,
+    cancelRun() { cancelled++; return Promise.resolve(); },
+    setTimeout(fn, ms) { timers.set(++timerId, { fn, ms }); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+    Date: { now: () => now },
+  });
+  const handler = source.slice(
+    source.indexOf('const ESC_CANCEL_WINDOW_MS'),
+    source.indexOf("document.addEventListener('keydown', handleRunCancelEscape)"),
+  );
+  vm.runInContext(handler, context);
+  return {
+    state, timers, press(props = {}) {
+      context.event = {
+        key: 'Escape', repeat: false, shiftKey: false, ctrlKey: false,
+        altKey: false, metaKey: false, isComposing: false, defaultPrevented: false,
+        ...props,
+      };
+      vm.runInContext('handleRunCancelEscape(event)', context);
+    },
+    advance(ms) { now += ms; },
+    overlay(value) { overlay = value; },
+    cancelled: () => cancelled,
+  };
+}
+
+test('two Escape presses within five seconds cancel the active run', () => {
+  const f = escapeCancelFixture();
+  f.press();
+  assert.equal(f.cancelled(), 0);
+  assert.equal(f.timers.size, 1);
+  assert.equal([...f.timers.values()][0].ms, 5000);
+  f.advance(4999);
+  f.press();
+  assert.equal(f.cancelled(), 1);
+  assert.equal(f.timers.size, 0, 'a completed double press clears its timeout');
+
+  f.press();
+  f.advance(5001);
+  f.press();
+  assert.equal(f.cancelled(), 1, 'an expired first press only rearms');
+  f.advance(5000);
+  f.press();
+  assert.equal(f.cancelled(), 2, 'the five-second boundary is inclusive');
+});
+
+test('Escape cancellation ignores repeats, consumed keys, overlays, and other runs', () => {
+  const f = escapeCancelFixture();
+  f.press();
+  f.press({ repeat: true });
+  f.press({ repeat: true });
+  assert.equal(f.cancelled(), 0, 'holding Escape does not count as a second press');
+
+  f.press({ defaultPrevented: true });
+  assert.equal(f.timers.size, 0, 'a consumed Escape clears the pending press');
+  f.press();
+  f.overlay(true);
+  f.press();
+  assert.equal(f.cancelled(), 0);
+  assert.equal(f.timers.size, 0, 'a dialog or popover Escape does not arm cancellation');
+  f.overlay(false);
+
+  f.press();
+  f.state.run = 'next-run';
+  f.press();
+  assert.equal(f.cancelled(), 0, 'a different run needs two fresh presses');
+  f.state.cancelInFlight = true;
+  f.press();
+  assert.equal(f.cancelled(), 0);
+  assert.equal(f.timers.size, 0);
+  f.state.cancelInFlight = false;
+  f.state.active = false;
+  f.press();
+  f.press();
+  assert.equal(f.cancelled(), 0);
+});
+
 test('clipboard detection falls back to file items without intercepting plain text', () => {
   const context = vm.createContext({});
   vm.runInContext(source.slice(source.indexOf('function pastedFiles('), source.indexOf('async function readDraftAttachments(')), context);
