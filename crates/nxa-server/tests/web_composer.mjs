@@ -25,3 +25,30 @@ test('composer activity follows run lifecycle, including subsequent submissions'
   check({ connected: false }, false);
   check({ connected: true, inFlightUnknown: true }, false);
 });
+
+test('clicking the composer frame focuses the message field outside its controls', () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function focusComposerFromClick(');
+  const end = source.indexOf("dom.composer.addEventListener('click', focusComposerFromClick)", start);
+  assert.ok(start >= 0 && end > start);
+  let focused = 0;
+  const dom = {
+    message: { disabled: false, focus() { focused++; } },
+  };
+  const handler = source.slice(start, end);
+  const controls = 'button, select, input, textarea, a, label, summary, [role="button"], [contenteditable="true"]';
+  assert.match(handler, /closest\('button, select, input, textarea, a, label, summary, \[role="button"\], \[contenteditable="true"\]'\)/);
+  const context = vm.createContext({ dom });
+  vm.runInContext(handler, context);
+  const click = (target) => vm.runInContext('focusComposerFromClick(event)', vm.createContext({
+    ...context,
+    event: { target },
+  }));
+  click({ closest: () => null });
+  assert.equal(focused, 1, 'empty composer space focuses the message field');
+  click({ closest: (selector) => selector === controls ? {} : null });
+  assert.equal(focused, 1, 'interactive controls keep their own click behavior');
+  dom.message.disabled = true;
+  click({ closest: () => null });
+  assert.equal(focused, 1, 'a disabled message field is not focused');
+});
