@@ -1679,9 +1679,9 @@ function renderContainerSettings() {
     ['Execution', 'Container · selected at server startup'],
     ['Allocation', allocation],
     ['Tool network', network],
-    ['Gateway image', typeof images.gateway === 'string' ? images.gateway : 'Not reported'],
-    ['Workload image', typeof images.workload === 'string' ? images.workload : 'Not reported'],
-    ['Project mounts', mounts.length === 0 ? 'Primary workspace only'
+    ['Gateway image', typeof images.gateway === 'string' ? images.gateway : t('Not reported')],
+    ['Workload image', typeof images.workload === 'string' ? images.workload : t('Not reported')],
+    ['Project mounts', mounts.length === 0 ? t('Primary workspace only')
       : mounts.map(project => `${project.name} (${project.writable === true ? 'rw' : 'ro'})`).join(', ')],
     ['Workspace selection', state.projects.enabled ? 'Selected per session · sessions in one project share a container' : 'Primary workspace is fixed at server startup'],
   ];
@@ -1689,15 +1689,16 @@ function renderContainerSettings() {
   for (const [title, value] of rows) {
     const item = node('div', 'config-item');
     const text = node('div', 'config-item-text');
-    text.append(node('span', 'config-item-title', title));
-    text.append(node('span', 'config-item-meta', value));
+    text.append(node('span', 'config-item-title', t(title)));
+    const literal = ['Gateway image', 'Workload image', 'Project mounts'].includes(title);
+    text.append(node('span', 'config-item-meta', literal ? value : t(value)));
     item.append(text);
     dom.containerSettings.append(item);
   }
   if (dom.containerNote) {
-    dom.containerNote.textContent = state.projects.allocation
+    dom.containerNote.textContent = t(state.projects.allocation
       ? 'Container execution is active. These values come from the server’s startup configuration.'
-      : 'Container execution is active with a disposable per-session workload.';
+      : 'Container execution is active with a disposable per-session workload.');
   }
 }
 
@@ -1705,7 +1706,7 @@ function executionOptions(mode, network, gateway, workload) {
   if (!['local', 'container'].includes(mode) || !['enabled', 'disabled'].includes(network)) return null;
   const args = ['--execution', mode, '--network', network];
   if (mode === 'container') {
-    if (![gateway, workload].every(image => /^sha256:[a-f0-9]{64}$/.test(image))) return null;
+    if (![gateway, workload].every(image => image.length <= 512 && /^(?:[a-z0-9][a-z0-9._:/-]*@)?sha256:[a-fA-F0-9]{64}$/.test(image))) return null;
     args.push('--gateway-image', gateway, '--container-image', workload);
   }
   return args;
@@ -1715,7 +1716,8 @@ function hydrateExecutionForm() {
   const form = dom.executionForm;
   const projects = state.projects;
   const container = projects?.mode === 'container';
-  form.hidden = !container && projects?.mode !== 'development';
+  form.hidden = !['development', 'strict', 'container'].includes(projects?.mode)
+    || (container && !projects.enabled);
   if (form.hidden) {
     delete form.dataset.generation;
     return;
@@ -1723,26 +1725,85 @@ function hydrateExecutionForm() {
   const field = id => form.elements.namedItem(`execution-${id}`);
   const apply = document.querySelector('#execution-apply');
   const status = document.querySelector('#execution-status');
-  if (form.dataset.generation !== String(state.connectGeneration)) {
+  const mountList = document.querySelector('#execution-mounts');
+  const currentMounts = new Map((projects.mounts || []).map(m => [m.name, m.writable ? 'rw' : 'ro']));
+  const fresh = form.dataset.generation !== String(state.connectGeneration);
+  const previous = new Map(fresh ? [] : [...mountList.querySelectorAll('select')].map(s => [s.dataset.project, s.value]));
+  mountList.replaceChildren();
+  for (const project of projects.projects || []) {
+    const row = node('label', '', project.name);
+    const access = node('select');
+    access.dataset.project = project.id;
+    for (const [value, title] of [['off', 'Not mounted'], ['ro', 'Read only'], ['rw', 'Read and write']]) {
+      const option = node('option', '', t(title));
+      option.value = value;
+      access.append(option);
+    }
+    access.value = previous.get(project.id) || currentMounts.get(project.id) || 'off';
+    row.append(access);
+    mountList.append(row);
+  }
+  field('mode').options[1].disabled = projects.container_supported === false;
+  if (fresh) {
     form.dataset.generation = String(state.connectGeneration);
     field('mode').value = container ? 'container' : 'local';
+    field('policy').value = projects.mode === 'strict' ? 'strict' : 'development';
+    field('allocation').value = projects.allocation === 'shared' ? 'shared' : 'dedicated';
+    field('cpus').value = projects.limits?.cpus ?? 2;
+    field('memory').value = projects.limits?.memory_gib ?? 4;
+    field('pids').value = projects.limits?.pids ?? 256;
     field('network').value = projects.network_access === true ? 'enabled' : 'disabled';
-    field('gateway').value = projects.images?.gateway || '';
-    field('workload').value = projects.images?.workload || '';
+    for (const name of ['gateway', 'workload']) {
+      const image = projects.images?.[name];
+      field(name).value = image || '';
+      // Keep only the two image references, never grants, across local restarts.
+      try {
+        const key = `nxa.execution.${name}`;
+        if (image) localStorage.setItem(key, image);
+        else field(name).value = localStorage.getItem(key) || '';
+      } catch { /* Storage is optional. */ }
+    }
   }
   const update = () => {
     const mode = field('mode').value;
+    const shared = mode === 'container' && field('allocation').value === 'shared';
+    document.querySelector('#execution-local').hidden = mode !== 'local';
+    document.querySelector('#execution-shared').hidden = !shared;
     document.querySelector('#execution-images').hidden = mode !== 'container';
+    for (const name of ['gateway', 'workload', 'cpus', 'memory', 'pids']) field(name).disabled = mode !== 'container';
     const args = executionOptions(mode, field('network').value, field('gateway').value.trim(), field('workload').value.trim());
-    status.textContent = args ? '' : t('Both images require a sha256 digest.');
+    const env = [];
+    const mounts = [...mountList.querySelectorAll('select')].filter(s => s.value !== 'off')
+      .map(s => `${s.dataset.project}:${s.value}`);
+    let error = args ? '' : t('Both images require a sha256 digest.');
+    if (mode === 'container') {
+      const limits = ['cpus', 'memory', 'pids'].map(name => Number(field(name).value));
+      if (!limits.every((n, i) => Number.isInteger(n) && n >= [1, 1, 32][i] && n <= [64, 256, 4096][i])) {
+        error = t('Use 1–64 CPU cores, 1–256 GiB and 32–4096 processes.');
+      }
+      env.push(`NXA_CONTAINER_ALLOCATION=${shared ? 'shared' : 'dedicated'}`, `NXA_CONTAINER_LIMITS=${limits.join(':')}`);
+      if (shared) {
+        if (!mounts.length || !mounts.every(m => /^project-[0-9]{1,20}:(ro|rw)$/.test(m))) error = t('Select at least one project to share.');
+        env.push(`NXA_CONTAINER_MOUNTS=${mounts.join(',')}`);
+      }
+    } else if (args && field('policy').value === 'strict') {
+      args.push('--strict-tools');
+    }
+    status.textContent = error;
     field('cli').hidden = document.querySelector('#execution-cli-label').hidden = state.embedded;
-    field('cli').value = args?.join(' ') || '';
-    apply.hidden = !state.embedded || !args;
-    if (apply.hidden) apply.removeAttribute('href');
-    else apply.href = `nxa://execution?${new URLSearchParams({ args: args.join(',') })}`;
+    field('cli').value = error ? '' : [args.join(' '), ...(env.length ? [t('Environment variables'), ...env] : [])].join('\n');
+    apply.hidden = !state.embedded;
+    apply.setAttribute('aria-disabled', String(Boolean(error)));
+    if (apply.hidden || error) apply.removeAttribute('href');
+    else apply.href = `nxa://execution?${new URLSearchParams({ args: [...args, ...env].join(';') })}`;
+  };
+  document.querySelector('#execution-reset').onclick = () => {
+    delete form.dataset.generation;
+    hydrateExecutionForm();
   };
   form.onsubmit = event => event.preventDefault();
   form.oninput = update;
+  form.onchange = update;
   apply.onclick = event => {
     if (!state.connected || state.active || state.inbox?.items?.length || state.inbox?.pending_child_results
       || [...(state.parkedSessions?.values() || [])].some(view => view.activity !== 'completed' || view.inbox?.items?.length || view.inbox?.pending_child_results)) {
@@ -8318,6 +8379,7 @@ for (const button of dom.settingsButtons) {
   button.addEventListener('click', () => {
     const id = button.dataset.settingsSection;
     selectSettingsSection(id);
+    if (id === 'container-block' && dom.executionForm?.elements) renderContainerSettings();
     if (id === 'plugins-block' && pluginFile) void loadPlugins();
   });
 }

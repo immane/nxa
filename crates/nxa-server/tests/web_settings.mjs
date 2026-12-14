@@ -132,12 +132,19 @@ test('container settings list the server startup configuration', () => {
 test('execution settings switch from local to container without dispatching invalid options', () => {
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
   const elements = {};
-  const field = id => elements[id] ??= { removeAttribute(name) { delete this[name]; } };
+  const field = id => elements[id] ??= {
+    options: [{}, {}], setAttribute(name, value) { this[name] = value; },
+    removeAttribute(name) { delete this[name]; },
+  };
+  const mounts = field('execution-mounts');
+  mounts.replaceChildren = () => { mounts.rows = []; };
+  mounts.append = row => mounts.rows.push(row);
+  mounts.querySelectorAll = () => mounts.rows.map(row => row.children[0]);
   const executionForm = { dataset: {}, elements: { namedItem: field } };
-  const state = { connected: true, embedded: true, projects: { mode: 'development', network_access: false } };
+  const state = { connected: true, embedded: true, projects: { mode: 'development', enabled: true, network_access: false, projects: [{id: 'project-3', name: 'Docs'}] } };
   const context = vm.createContext({
     state, dom: { executionForm }, document: { querySelector: selector => field(selector.slice(1)) },
-    URLSearchParams, t,
+    URLSearchParams, t, node: () => ({ dataset: {}, children: [], append(child) { this.children.push(child); } }),
   });
   vm.runInContext(source.slice(source.indexOf('function executionOptions('), source.indexOf('function renderProviderList(')), context);
   for (const id of ['gateway', 'workload']) field(`execution-${id}`).value = '';
@@ -145,6 +152,9 @@ test('execution settings switch from local to container without dispatching inva
   assert.equal(executionForm.hidden, false);
   assert.equal(field('execution-mode').value, 'local');
   const apply = field('execution-apply');
+  field('execution-policy').value = 'strict';
+  executionForm.onchange();
+  assert.match(new URL(apply.href).searchParams.get('args'), /;--strict-tools$/);
   field('execution-mode').value = 'container';
   executionForm.oninput();
   assert.equal(apply.href, undefined);
@@ -152,7 +162,18 @@ test('execution settings switch from local to container without dispatching inva
   field('execution-gateway').value = field('execution-workload').value = digest;
   executionForm.oninput();
   assert.equal(new URL(apply.href).searchParams.get('args'),
-    `--execution,container,--network,disabled,--gateway-image,${digest},--container-image,${digest}`);
+    `--execution;container;--network;disabled;--gateway-image;${digest};--container-image;${digest};NXA_CONTAINER_ALLOCATION=dedicated;NXA_CONTAINER_LIMITS=2:4:256`);
+  field('execution-cpus').value = 0;
+  executionForm.oninput();
+  assert.equal(apply.href, undefined);
+  field('execution-cpus').value = 4;
+  field('execution-allocation').value = 'shared';
+  executionForm.onchange();
+  assert.equal(apply.href, undefined);
+  mounts.querySelectorAll()[0].value = 'ro';
+  field('execution-workload').value = `registry.example:5000/nxa@${digest}`;
+  executionForm.oninput();
+  assert.match(new URL(apply.href).searchParams.get('args'), /LIMITS=4:4:256;NXA_CONTAINER_MOUNTS=project-3:ro$/);
   state.parkedSessions = new Map([['other', { activity: 'active' }]]);
   let blocked = false;
   apply.onclick({ preventDefault() { blocked = true; } });

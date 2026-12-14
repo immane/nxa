@@ -80,7 +80,21 @@ start, the app reports a stopped service and points at the log; it does not
 retry with local execution.
 
 In Settings → Execution choose Local or Container and the tool network policy.
-For Container enter both local `sha256:` image IDs. Finish running tasks first.
+Local supports automatic project tools or approval before edits and commands.
+Container accepts local `sha256:` image IDs and pinned `repository@sha256:…`
+references. The UI remembers the last active images if browser storage is available.
+
+Dedicated is the default. Shared lets the startup workspace mount selected
+catalog projects read-only or read/write. Its Shell can access every selected
+mount. Sessions opened directly in other projects retain their own Dedicated
+containers. Remove a grant and restart before deleting the mounted project.
+For CLI launches, set `NXA_CONTAINER_ALLOCATION=shared` and
+`NXA_CONTAINER_MOUNTS=project-1:ro,project-2:rw` instead of a fixed path list.
+`NXA_CONTAINER_LIMITS=2:4:256` specifies CPU cores (1–64), memory in GiB
+(1–256), and maximum processes (32–4096) per workload. Memory and swap
+limits are equal. These limits apply separately to Build and Plan.
+
+Finish running tasks first.
 Choose Save and restart service and confirm the settings in the native dialog.
 The launcher remembers the options in app preferences after the new server
 is ready. A standalone browser shows the equivalent startup arguments for

@@ -873,6 +873,9 @@ pub struct Server {
         nxa_container::ContainerManager,
         nxa_container::ContainerAllocation,
     )>,
+    /// Catalog sessions outside the startup workspace never inherit its grants.
+    #[cfg(all(unix, feature = "container"))]
+    catalog_containers: Option<nxa_container::ContainerManager>,
     #[cfg(all(
         target_os = "windows",
         target_arch = "x86_64",
@@ -1003,13 +1006,13 @@ impl Server {
             #[cfg(all(unix, feature = "container"))]
             ToolsMode::Container { root, .. }
                 if self.auth_token.is_some()
-                    && self
-                        .container_manager
-                        .as_ref()
-                        .is_some_and(|(manager, allocation)| {
-                            *allocation == nxa_container::ContainerAllocation::Dedicated
-                                && manager.supports_project_selection()
-                        }) =>
+                    && (self.catalog_containers.is_some()
+                        || self.container_manager.as_ref().is_some_and(
+                            |(manager, allocation)| {
+                                *allocation == nxa_container::ContainerAllocation::Dedicated
+                                    && manager.supports_project_selection()
+                            },
+                        )) =>
             {
                 Some(root)
             }
@@ -1053,6 +1056,8 @@ impl Server {
             tools_mode: ToolsMode::Fakes,
             #[cfg(all(unix, feature = "container"))]
             container_manager: None,
+            #[cfg(all(unix, feature = "container"))]
+            catalog_containers: None,
             #[cfg(all(
                 target_os = "windows",
                 target_arch = "x86_64",
@@ -1132,6 +1137,40 @@ impl Server {
     #[cfg(all(unix, feature = "container"))]
     pub fn set_container_allocation(&mut self, allocation: nxa_container::ContainerAllocation) {
         self.container_manager = Some((Default::default(), allocation));
+        self.catalog_containers = None;
+    }
+
+    #[cfg(all(unix, feature = "container"))]
+    pub(crate) fn set_catalog_mounts(
+        &mut self,
+        root: &Path,
+        selection: &str,
+    ) -> Result<(), &'static str> {
+        if !matches!(
+            self.container_manager,
+            Some((_, nxa_container::ContainerAllocation::Shared))
+        ) {
+            return Err("catalog mounts require shared allocation");
+        }
+        let mut grants = Vec::new();
+        for item in selection.split(',') {
+            let (id, access) = item.split_once(':').ok_or("invalid catalog mount")?;
+            let project = self
+                .projects
+                .get_mut()
+                .expect("projects lockable")
+                .find(id)
+                .ok_or("unknown catalog mount")?;
+            let writable = match access {
+                "ro" => false,
+                "rw" => true,
+                _ => return Err("invalid catalog mount access"),
+            };
+            grants.push(serde_json::json!({"name":id,"root":project.path,"writable":writable}));
+        }
+        self.set_container_projects(root, &Value::Array(grants).to_string())?;
+        self.catalog_containers = Some(Default::default());
+        Ok(())
     }
 
     #[cfg(all(unix, feature = "container"))]
@@ -1809,9 +1848,15 @@ impl Server {
                 desktop_launcher: self.desktop_launcher,
             },
             #[cfg(all(unix, feature = "container"))]
-            self.container_manager
-                .as_ref()
-                .map(|(manager, mode)| (manager, *mode)),
+            match (project_root, &self.catalog_containers) {
+                (Some(_), Some(manager)) => {
+                    Some((manager, nxa_container::ContainerAllocation::Dedicated))
+                }
+                _ => self
+                    .container_manager
+                    .as_ref()
+                    .map(|(manager, mode)| (manager, *mode)),
+            },
         )
         .map_err(SessionError::from)?;
         #[cfg(unix)]
@@ -3051,8 +3096,17 @@ impl Server {
         if self.desktop_launcher && mode == "fakes" {
             document["desktop_project_picker"] = Value::Bool(true);
         }
+        #[cfg(unix)]
+        if matches!(mode, "development" | "strict" | "container") {
+            document["container_supported"] = Value::Bool(cfg!(feature = "container"));
+        }
         #[cfg(all(unix, feature = "container"))]
         if mode == "container" {
+            if let Ok(limits) = nxa_container::WorkloadLimits::configured() {
+                document["limits"] = serde_json::json!({
+                    "cpus":limits.cpus, "memory_gib":limits.memory_gib, "pids":limits.pids
+                });
+            }
             let managed = self
                 .container_manager
                 .as_ref()
@@ -3280,6 +3334,18 @@ impl Server {
         }
         if self.catalog_root().is_none() {
             return json_response(409, &json::error_body("projects are not enabled"));
+        }
+        #[cfg(all(unix, feature = "container"))]
+        if self.catalog_containers.is_some()
+            && self
+                .container_manager
+                .as_ref()
+                .is_some_and(|(manager, _)| manager.mounts().iter().any(|(name, _)| *name == id))
+        {
+            return json_response(
+                409,
+                &json::error_body("remove this mount in Execution settings and restart first"),
+            );
         }
         if id == DEFAULT_PROJECT_ID {
             return json_response(
@@ -6206,6 +6272,48 @@ mod tests {
         assert!(project.path.is_dir());
         drop(server);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(all(unix, feature = "container"))]
+    #[test]
+    fn shared_mounts_require_catalog_ids_and_keep_project_selection() {
+        let (mut server, _runtime) = server_with_gated_config();
+        server.set_auth_token(&"a".repeat(64)).unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .unwrap();
+        let peer = root.parent().unwrap().join("nxa-container");
+        let mut catalog = ProjectCatalog::default();
+        let id = catalog.add("Peer", &peer).unwrap().id.clone();
+        server.set_projects(catalog, None);
+        server.set_container_allocation(nxa_container::ContainerAllocation::Shared);
+        for invalid in [
+            "",
+            "unknown:ro",
+            "/tmp:rw",
+            "project-1:invalid",
+            "project-1:ro,project-1:rw",
+        ] {
+            assert!(server.set_catalog_mounts(&root, invalid).is_err());
+        }
+        server
+            .set_catalog_mounts(&root, &format!("{id}:ro"))
+            .unwrap();
+        server
+            .set_tools_mode(ToolsMode::Container {
+                root,
+                gateway_image: "gateway".into(),
+                workload_image: "workload".into(),
+            })
+            .unwrap();
+        let projects: Value = serde_json::from_slice(&server.projects_body()).unwrap();
+        assert_eq!(projects["enabled"], true);
+        assert_eq!(
+            projects["mounts"],
+            serde_json::json!([{"name":id,"writable":false}])
+        );
+        assert!(projects["projects"][0].get("path").is_none());
+        assert_eq!(server.remove_project(&id).status, 409);
     }
 
     #[cfg(all(unix, feature = "container"))]

@@ -720,33 +720,65 @@ pub fn run(argv: &[String]) {
             ExecutionMode::Container => {
                 #[cfg(feature = "container")]
                 {
+                    #[cfg(unix)]
+                    if let Err(message) = nxa_container::WorkloadLimits::configured() {
+                        eprintln!("nxa-server: {message}");
+                        std::process::exit(1);
+                    }
                     let canonical_root = std::fs::canonicalize(&root).unwrap_or_else(|error| {
                         eprintln!("nxa-server: container workspace is unusable ({error})");
                         std::process::exit(1);
                     });
                     #[cfg(unix)]
-                    if let Some(value) = std::env::var_os("NXA_CONTAINER_ALLOCATION") {
-                        let allocation = match value.to_str() {
-                            Some("shared") => nxa_container::ContainerAllocation::Shared,
-                            Some("dedicated") => nxa_container::ContainerAllocation::Dedicated,
-                            _ => {
-                                eprintln!(
-                                    "nxa-server: NXA_CONTAINER_ALLOCATION must be shared or dedicated"
-                                );
-                                std::process::exit(1);
-                            }
-                        };
-                        eprintln!(
-                            "nxa-server: {allocation:?} container; sessions share writable state and processes"
-                        );
-                        server.set_container_allocation(allocation);
-                    } else if std::env::var_os("NXA_CONTAINER_PROJECTS").is_none() {
-                        server.set_container_allocation(
-                            nxa_container::ContainerAllocation::Dedicated,
-                        );
+                    let mounts = std::env::var_os("NXA_CONTAINER_MOUNTS");
+                    #[cfg(unix)]
+                    let fixed_grants = std::env::var_os("NXA_CONTAINER_PROJECTS");
+                    #[cfg(unix)]
+                    if mounts.is_some() && fixed_grants.is_some() {
+                        eprintln!("nxa-server: cannot combine fixed grants and catalog mounts");
+                        std::process::exit(1);
                     }
                     #[cfg(unix)]
-                    if let Some(value) = std::env::var_os("NXA_CONTAINER_PROJECTS") {
+                    match std::env::var_os("NXA_CONTAINER_ALLOCATION") {
+                        Some(value) => {
+                            let allocation = match value.to_str() {
+                                Some("shared") => nxa_container::ContainerAllocation::Shared,
+                                Some("dedicated") => nxa_container::ContainerAllocation::Dedicated,
+                                _ => {
+                                    eprintln!(
+                                        "nxa-server: NXA_CONTAINER_ALLOCATION must be shared or dedicated"
+                                    );
+                                    std::process::exit(1);
+                                }
+                            };
+                            eprintln!(
+                                "nxa-server: {allocation:?} container; sessions share writable state and processes"
+                            );
+                            server.set_container_allocation(allocation);
+                        }
+                        // Catalog mounts attach to the startup workspace's slot.
+                        None if mounts.is_some() => {
+                            eprintln!(
+                                "nxa-server: Shared container; mount access comes from NXA_CONTAINER_MOUNTS"
+                            );
+                            server.set_container_allocation(
+                                nxa_container::ContainerAllocation::Shared,
+                            );
+                        }
+                        None if fixed_grants.is_none() => server.set_container_allocation(
+                            nxa_container::ContainerAllocation::Dedicated,
+                        ),
+                        None => {}
+                    }
+                    #[cfg(unix)]
+                    if let Some(value) = mounts {
+                        server
+                            .set_catalog_mounts(&canonical_root, value.to_str().unwrap_or_default())
+                            .unwrap_or_else(|message| {
+                                eprintln!("nxa-server: {message}");
+                                std::process::exit(1);
+                            });
+                    } else if let Some(value) = fixed_grants {
                         server
                             .set_container_projects(
                                 &canonical_root,

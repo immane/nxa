@@ -408,14 +408,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var pendingExecution: [String]?
 
     private func validExecution(_ args: [String]) -> Bool {
-        guard args.count == 4 || args.count == 8, args[0] == "--execution",
+        guard args.count >= 4, args[0] == "--execution",
               args[2] == "--network", ["enabled", "disabled"].contains(args[3]) else { return false }
-        if args[1] == "local" { return args.count == 4 }
-        return args[1] == "container" && args.count == 8 &&
-            args[4] == "--gateway-image" && args[6] == "--container-image" &&
-            [args[5], args[7]].allSatisfy {
-                $0.utf8.count == 71 && $0.range(of: "^sha256:[a-f0-9]{64}$", options: .regularExpression) != nil
-            }
+        if args[1] == "local" {
+            return args.count == 4 || (args.count == 5 && args[4] == "--strict-tools")
+        }
+        guard args[1] == "container", [8, 10, 11].contains(args.count),
+            args[4] == "--gateway-image", args[6] == "--container-image",
+            [args[5], args[7]].allSatisfy({
+                $0.utf8.count <= 512 && $0.range(of: #"^(?:[a-z0-9][a-z0-9._:/-]*@)?sha256:[a-fA-F0-9]{64}\z"#, options: .regularExpression) != nil
+            }) else { return false }
+        if args.count == 8 { return true } // Previously saved desktop options.
+        let prefix = "NXA_CONTAINER_LIMITS="
+        guard args[9].hasPrefix(prefix) else { return false }
+        let limits = args[9].dropFirst(prefix.count).split(separator: ":", omittingEmptySubsequences: false)
+        guard limits.count == 3, let cpu = Int(limits[0]), (1...64).contains(cpu),
+              let memory = Int(limits[1]), (1...256).contains(memory),
+              let pids = Int(limits[2]), (32...4096).contains(pids) else { return false }
+        if args.count == 10 { return args[8] == "NXA_CONTAINER_ALLOCATION=dedicated" }
+        return args[8] == "NXA_CONTAINER_ALLOCATION=shared" &&
+            args[10].range(of: #"^NXA_CONTAINER_MOUNTS=project-[0-9]{1,20}:(ro|rw)(,project-[0-9]{1,20}:(ro|rw))*\z"#, options: .regularExpression) != nil
     }
 
     private func startServer() {
@@ -446,6 +458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 "--auth-token-env", "NXA_DESKTOP_SERVER_TOKEN",
                 "--session-store", supportURL.appendingPathComponent("sessions").path,
             ]
+            var environment = ProcessInfo.processInfo.environment
             if let root = UserDefaults.standard.string(forKey: "projectRoot") {
                 // Once a project is open, honor the operator's configured
                 // execution mode. A container that cannot start fails the
@@ -456,7 +469,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                         showStartup("Invalid execution settings", detail: "Check the saved backend and image digests.")
                         return
                     }
-                    arguments += execution
+                    arguments += execution.prefix(8)
+                    if execution.count > 8 {
+                        environment.removeValue(forKey: "NXA_CONTAINER_PROJECTS")
+                        environment.removeValue(forKey: "NXA_CONTAINER_MOUNTS")
+                        for assignment in execution.dropFirst(8) {
+                            let pair = assignment.components(separatedBy: "=")
+                            environment[pair[0]] = pair[1]
+                        }
+                    }
                 }
             } else {
                 // The folder picker needs a running service before any project
@@ -464,7 +485,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 arguments += ["--execution", "local", "--tools", "fake"]
             }
             process.arguments = arguments
-            var environment = ProcessInfo.processInfo.environment
             environment["NXA_DESKTOP_SERVER_TOKEN"] = token
             environment["NXA_DESKTOP_LAUNCHER"] = "1"
             // Finder does not inherit the terminal's Homebrew PATH. Apple's
@@ -784,13 +804,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard serviceReady, !restarting, let window,
                   let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
                   query.count == 1, query[0].name == "args",
-                  let args = query[0].value?.components(separatedBy: ","), validExecution(args)
+                  let args = query[0].value?.components(separatedBy: ";"), validExecution(args)
             else { return .cancel }
             // A link may also originate in rendered conversation content.
             let alert = NSAlert()
             alert.messageText = "Restart with \(args[1]) execution?"
             alert.informativeText = "Tool network: \(args[3]). Saved sessions can be reopened. Restarting interrupts running tasks in all windows."
-                + (args.count == 8 ? "\nGateway: \(args[5])\nWorkload: \(args[7])" : "\nTools will run on this Mac.")
+                + (args.count >= 8 ? "\nGateway: \(args[5])\nWorkload: \(args[7])\n" + args.dropFirst(8).joined(separator: "\n")
+                    : "\nTools will run on this Mac. " + (args.count == 5 ? "Ask before edits and commands." : "Automatic project access."))
+                + (args.count == 11 ? "\nShell can access all selected mounts." : "")
             alert.addButton(withTitle: "Cancel")
             alert.addButton(withTitle: "Restart Service")
             if await alert.beginSheetModal(for: window) == .alertSecondButtonReturn,
@@ -965,6 +987,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 return
             }
             if let project {
+                // A different startup project must not inherit cross-project grants.
+                if project.path != UserDefaults.standard.string(forKey: "projectRoot"),
+                   let options = UserDefaults.standard.stringArray(forKey: "executionOptions"),
+                   options.count == 11, validExecution(options) {
+                    UserDefaults.standard.set(Array(options.prefix(8)) + ["NXA_CONTAINER_ALLOCATION=dedicated", options[9]], forKey: "executionOptions")
+                }
                 UserDefaults.standard.set(project.path, forKey: "projectRoot")
             }
             startServer()
