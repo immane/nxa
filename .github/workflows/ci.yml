@@ -81,6 +81,7 @@ jobs:
           (test(=gateway::tests::offline_gateway_and_shared_namespace_have_no_external_routes)
           or test(=workload::tests::container_mode_switch_recreates_environment_and_revokes_old_scopes)
           or test(=allocation::tests::docker_managed_sessions_reuse_and_release)))
+          or (package(=nxa-server) and test(=server::tests::docker_project_session_round_trip))
           or (package(=nxa-windows) and test(=mxc::component::tests::verifies_the_real_candidate_without_launching_it)))'
 
       - name: Benchmark tooling tests (offline)

@@ -405,6 +405,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         return true
     }
 
+    private var pendingExecution: [String]?
+
+    private func validExecution(_ args: [String]) -> Bool {
+        guard args.count == 4 || args.count == 8, args[0] == "--execution",
+              args[2] == "--network", ["enabled", "disabled"].contains(args[3]) else { return false }
+        if args[1] == "local" { return args.count == 4 }
+        return args[1] == "container" && args.count == 8 &&
+            args[4] == "--gateway-image" && args[6] == "--container-image" &&
+            [args[5], args[7]].allSatisfy {
+                $0.utf8.count == 71 && $0.range(of: "^sha256:[a-f0-9]{64}$", options: .regularExpression) != nil
+            }
+    }
+
     private func startServer() {
         guard server == nil else { return }
         serviceReady = false
@@ -433,17 +446,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 "--auth-token-env", "NXA_DESKTOP_SERVER_TOKEN",
                 "--session-store", supportURL.appendingPathComponent("sessions").path,
             ]
-            // An operator-written desktop overlay selects the execution mode and
-            // related operational settings; images stay in the user configuration.
-            let settingsOverlay = supportURL.appendingPathComponent("settings.json")
-            if FileManager.default.fileExists(atPath: settingsOverlay.path) {
-                arguments += ["--config-overlay", settingsOverlay.path]
-            }
             if let root = UserDefaults.standard.string(forKey: "projectRoot") {
                 // Once a project is open, honor the operator's configured
                 // execution mode. A container that cannot start fails the
                 // service instead of falling back to local execution.
                 arguments += ["--tools", "real", "--tools-root", root]
+                if let execution = pendingExecution ?? UserDefaults.standard.stringArray(forKey: "executionOptions") {
+                    guard validExecution(execution) else {
+                        showStartup("Invalid execution settings", detail: "Check the saved backend and image digests.")
+                        return
+                    }
+                    arguments += execution
+                }
             } else {
                 // The folder picker needs a running service before any project
                 // exists, so the pre-project service stays local and fake-only.
@@ -470,6 +484,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     self.serviceReady = false
                     self.rebuildMenu()
                     if !self.restarting {
+                        self.pendingExecution = nil
                         self.showStartup(
                             "nxa service stopped",
                             detail: "Try again, check the configured execution mode, or view the service log from the menu bar."
@@ -503,6 +518,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     guard await ownsServerListener() else { return }
                     #endif
                     serviceReady = true
+                    if let execution = pendingExecution {
+                        UserDefaults.standard.set(execution, forKey: "executionOptions")
+                        pendingExecution = nil
+                    }
                     rebuildMenu()
                     await loadWorkspace()
                     return
@@ -759,6 +778,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
               let source = action.sourceFrame.request.url, isWorkspaceURL(source) else { return .cancel }
         if url.scheme == "nxa", url.host == "reveal-project", url.path.isEmpty {
             await revealProjectInFinder(url)
+            return .cancel
+        }
+        if url.scheme == "nxa", url.host == "execution" {
+            guard serviceReady, !restarting, let window,
+                  let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                  query.count == 1, query[0].name == "args",
+                  let args = query[0].value?.components(separatedBy: ","), validExecution(args)
+            else { return .cancel }
+            // A link may also originate in rendered conversation content.
+            let alert = NSAlert()
+            alert.messageText = "Restart with \(args[1]) execution?"
+            alert.informativeText = "Tool network: \(args[3]). Saved sessions can be reopened. Restarting interrupts running tasks in all windows."
+                + (args.count == 8 ? "\nGateway: \(args[5])\nWorkload: \(args[7])" : "\nTools will run on this Mac.")
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Restart Service")
+            if await alert.beginSheetModal(for: window) == .alertSecondButtonReturn,
+               serviceReady, !restarting, webView === view {
+                pendingExecution = args
+                restartService(project: nil)
+            }
             return .cancel
         }
         switch url.absoluteString {

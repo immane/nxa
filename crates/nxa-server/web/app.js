@@ -54,7 +54,7 @@ const dom = {
   addProject: document.querySelector('#add-project'),
   projectStatus: document.querySelector('#project-status'),
   containerBlock: document.querySelector('#container-block'),
-  containerNav: document.querySelector('[data-settings-section="container-block"]'),
+  executionForm: document.querySelector('#execution-form'),
   containerNote: document.querySelector('#container-note'),
   containerSettings: document.querySelector('#container-settings'),
   providerList: document.querySelector('#provider-list'),
@@ -1585,7 +1585,7 @@ function renderProjectsList() {
     const item = node('div', 'config-item');
     const text = node('div', 'config-item-text');
     text.append(node('span', 'config-item-title', project.name));
-    text.append(node('span', 'config-item-meta', `${project.id} · ${project.path}`));
+    text.append(node('span', 'config-item-meta', project.path ? `${project.id} · ${project.path}` : project.id));
     item.append(text);
     if (removable) {
       const actions = node('div', 'config-item-actions');
@@ -1660,11 +1660,12 @@ function containerProjectsNote() {
 
 function renderContainerSettings() {
   const isContainer = state.projects?.mode === 'container';
-  if (dom.containerNav) dom.containerNav.hidden = !isContainer;
+  if (dom.executionForm?.elements) hydrateExecutionForm();
   if (!dom.containerSettings) return;
   if (!isContainer) {
     dom.containerSettings.replaceChildren();
-    if (dom.containerBlock && dom.containerBlock.hidden === false) selectSettingsSection('appearance-panel');
+    if (dom.containerNote) dom.containerNote.textContent = state.projects?.enabled
+      ? t('Current backend: Local') : t('Connect to inspect execution settings.');
     return;
   }
   const network = state.projects.network_access === false ? 'Disabled'
@@ -1682,7 +1683,7 @@ function renderContainerSettings() {
     ['Workload image', typeof images.workload === 'string' ? images.workload : 'Not reported'],
     ['Project mounts', mounts.length === 0 ? 'Primary workspace only'
       : mounts.map(project => `${project.name} (${project.writable === true ? 'rw' : 'ro'})`).join(', ')],
-    ['Workspace selection', 'Primary workspace is fixed at server startup'],
+    ['Workspace selection', state.projects.enabled ? 'Selected per session · sessions in one project share a container' : 'Primary workspace is fixed at server startup'],
   ];
   dom.containerSettings.replaceChildren();
   for (const [title, value] of rows) {
@@ -1698,6 +1699,58 @@ function renderContainerSettings() {
       ? 'Container execution is active. These values come from the server’s startup configuration.'
       : 'Container execution is active with a disposable per-session workload.';
   }
+}
+
+function executionOptions(mode, network, gateway, workload) {
+  if (!['local', 'container'].includes(mode) || !['enabled', 'disabled'].includes(network)) return null;
+  const args = ['--execution', mode, '--network', network];
+  if (mode === 'container') {
+    if (![gateway, workload].every(image => /^sha256:[a-f0-9]{64}$/.test(image))) return null;
+    args.push('--gateway-image', gateway, '--container-image', workload);
+  }
+  return args;
+}
+
+function hydrateExecutionForm() {
+  const form = dom.executionForm;
+  const projects = state.projects;
+  const container = projects?.mode === 'container';
+  form.hidden = !container && projects?.mode !== 'development';
+  if (form.hidden) {
+    delete form.dataset.generation;
+    return;
+  }
+  const field = id => form.elements.namedItem(`execution-${id}`);
+  const apply = document.querySelector('#execution-apply');
+  const status = document.querySelector('#execution-status');
+  if (form.dataset.generation !== String(state.connectGeneration)) {
+    form.dataset.generation = String(state.connectGeneration);
+    field('mode').value = container ? 'container' : 'local';
+    field('network').value = projects.network_access === true ? 'enabled' : 'disabled';
+    field('gateway').value = projects.images?.gateway || '';
+    field('workload').value = projects.images?.workload || '';
+  }
+  const update = () => {
+    const mode = field('mode').value;
+    document.querySelector('#execution-images').hidden = mode !== 'container';
+    const args = executionOptions(mode, field('network').value, field('gateway').value.trim(), field('workload').value.trim());
+    status.textContent = args ? '' : t('Both images require a sha256 digest.');
+    field('cli').hidden = document.querySelector('#execution-cli-label').hidden = state.embedded;
+    field('cli').value = args?.join(' ') || '';
+    apply.hidden = !state.embedded || !args;
+    if (apply.hidden) apply.removeAttribute('href');
+    else apply.href = `nxa://execution?${new URLSearchParams({ args: args.join(',') })}`;
+  };
+  form.onsubmit = event => event.preventDefault();
+  form.oninput = update;
+  apply.onclick = event => {
+    if (!state.connected || state.active || state.inbox?.items?.length || state.inbox?.pending_child_results
+      || [...(state.parkedSessions?.values() || [])].some(view => view.activity !== 'completed' || view.inbox?.items?.length || view.inbox?.pending_child_results)) {
+      event.preventDefault();
+      status.textContent = t('Wait for running tasks to finish before restarting.');
+    }
+  };
+  update();
 }
 
 function renderProviderList() {

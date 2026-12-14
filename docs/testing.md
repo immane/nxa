@@ -443,10 +443,12 @@ With a container execution mode configured and Docker available, open a
 project in the launcher and verify the service starts in that mode instead of
 local execution. Then make the container unavailable, for example by stopping
 Docker, and verify the app reports a stopped service that points at the log
-rather than silently starting local tools. For a Finder launch, write
-`~/Library/Application Support/nxa/desktop/settings.json` containing
-`{"revision":1,"defaults":{"launch":{"execution":"container"}}}` and quit and
-reopen the app; removing the file must return it to local execution.
+rather than silently starting local tools. In Settings → Execution, switch
+from Local to Container and back, using pinned image IDs. Verify that the
+same project and saved conversation can continue after both restarts.
+With the disposable Docker fixture variables set, run
+`cargo test -p nxa-server --features container --lib -- docker_project_session_round_trip --ignored --test-threads=1`
+to exercise the server-side round trip separately.
 
 For image recovery, have the local mock reject an image request with HTTP 400.
 **Edit without image** should restore the original text without submitting it.

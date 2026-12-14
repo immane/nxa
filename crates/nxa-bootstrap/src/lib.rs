@@ -497,7 +497,8 @@ pub fn resolve_launch(
         }
     }
     #[cfg(unix)]
-    let projects_path = (options.tools_real && options.execution == ExecutionMode::Local)
+    let projects_path = options
+        .tools_real
         .then(|| config_path.as_ref().map(|path| path_near_config(path)))
         .flatten();
     #[cfg(not(unix))]

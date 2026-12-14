@@ -997,6 +997,26 @@ impl Drop for SessionAdmission<'_> {
 }
 
 impl Server {
+    fn catalog_root(&self) -> Option<&Path> {
+        match &self.tools_mode {
+            ToolsMode::Development { root } | ToolsMode::RealFiles { root } => Some(root),
+            #[cfg(all(unix, feature = "container"))]
+            ToolsMode::Container { root, .. }
+                if self.auth_token.is_some()
+                    && self
+                        .container_manager
+                        .as_ref()
+                        .is_some_and(|(manager, allocation)| {
+                            *allocation == nxa_container::ContainerAllocation::Dedicated
+                                && manager.supports_project_selection()
+                        }) =>
+            {
+                Some(root)
+            }
+            _ => None,
+        }
+    }
+
     /// Creates shared state around the Tokio handle used for `block_on`.
     ///
     /// The server starts with [`UserConfig::default_config`], no
@@ -1157,14 +1177,6 @@ impl Server {
             if let ToolsMode::Development { root } = &mode {
                 Policy::development(root)?;
             }
-            self.default_image_root = match &mode {
-                ToolsMode::RealFiles { root } | ToolsMode::Development { root } => {
-                    std::path::absolute(root)
-                        .ok()
-                        .and_then(|root| crate::projects::validate_project_root(&root).ok())
-                }
-                _ => None,
-            };
         }
         #[cfg(not(unix))]
         match &mode {
@@ -1180,6 +1192,13 @@ impl Server {
             }
         }
         self.tools_mode = mode;
+        #[cfg(unix)]
+        {
+            self.default_image_root = self
+                .catalog_root()
+                .and_then(|root| std::path::absolute(root).ok())
+                .and_then(|root| crate::projects::validate_project_root(&root).ok());
+        }
         Ok(())
     }
 
@@ -1509,10 +1528,7 @@ impl Server {
         let (project_root, bound_project) = match project {
             None => (None, None),
             Some(id) => {
-                if !matches!(
-                    self.tools_mode,
-                    ToolsMode::Development { .. } | ToolsMode::RealFiles { .. }
-                ) {
+                if self.catalog_root().is_none() {
                     return Err(SessionError::new(400, "projects are not enabled"));
                 }
                 let root = if id == DEFAULT_PROJECT_ID {
@@ -2496,13 +2512,13 @@ impl Server {
             Route::BrowseProject { project } => {
                 let root = match &self.tools_mode {
                     #[cfg(unix)]
-                    ToolsMode::Development { .. } | ToolsMode::RealFiles { .. }
-                        if project == DEFAULT_PROJECT_ID =>
+                    _ if self.catalog_root().is_some()
+                        && project == DEFAULT_PROJECT_ID =>
                     {
                         self.default_image_root.clone()
                     }
                     #[cfg(unix)]
-                    ToolsMode::Development { .. } | ToolsMode::RealFiles { .. } => self
+                    _ if self.catalog_root().is_some() => self
                         .projects
                         .lock()
                         .expect("projects lockable")
@@ -2713,12 +2729,7 @@ impl Server {
 
     fn import_session_projects(&self, body: &Value) -> Response {
         let fail = |status, message| json_response(status, &json::error_body(message));
-        if self.auth_token.is_none()
-            || !matches!(
-                self.tools_mode,
-                ToolsMode::Development { .. } | ToolsMode::RealFiles { .. }
-            )
-        {
+        if self.auth_token.is_none() || self.catalog_root().is_none() {
             return fail(409, "project import requires authenticated local projects");
         }
         let Some(store) = &self.session_store else {
@@ -2997,8 +3008,7 @@ impl Server {
     }
 
     /// Reports the local real-tool mode, the reserved startup workspace, and
-    /// operator-added projects. In fake or container mode projects are
-    /// reported as unavailable and no paths are exposed.
+    /// operator-added projects. Container clients select by ID only.
     fn projects_body(&self) -> Vec<u8> {
         let (mode, enabled, default_root) = match &self.tools_mode {
             ToolsMode::Development { root } => ("development", true, Some(root)),
@@ -3021,6 +3031,10 @@ impl Server {
                 (mode, true, Some(root))
             }
             ToolsMode::Fakes => ("fakes", false, None),
+            #[cfg(all(unix, feature = "container"))]
+            ToolsMode::Container { root, .. } if self.catalog_root().is_some() => {
+                ("container", true, Some(root))
+            }
             // Only `Container` remains. It exists whenever nxa-bootstrap is
             // built with `container`, which another package in the same build
             // (for example nxa-tui) can enable without nxa-server's feature.
@@ -3083,19 +3097,24 @@ impl Server {
                 document["default"] = serde_json::json!({
                     "id": DEFAULT_PROJECT_ID,
                     "name": projects.startup_name(&root).unwrap_or("Startup workspace"),
-                    "path": root.to_string_lossy(),
                 });
+                if mode != "container" {
+                    document["default"]["path"] = serde_json::json!(root.to_string_lossy());
+                }
             }
             document["projects"] = Value::Array(
                 projects
                     .projects()
                     .iter()
                     .map(|project| {
-                        serde_json::json!({
+                        let mut item = serde_json::json!({
                             "id": project.id,
                             "name": project.name,
-                            "path": project.path_text(),
-                        })
+                        });
+                        if mode != "container" {
+                            item["path"] = serde_json::json!(project.path_text());
+                        }
+                        item
                     })
                     .collect(),
             );
@@ -3114,10 +3133,7 @@ impl Server {
                 &json::error_body("server authentication is not configured"),
             );
         }
-        if !matches!(
-            self.tools_mode,
-            ToolsMode::Development { .. } | ToolsMode::RealFiles { .. }
-        ) {
+        if self.catalog_root().is_none() {
             return json_response(409, &json::error_body("projects are not enabled"));
         }
         let Ok(_guard) = self.project_picker.try_lock() else {
@@ -3151,10 +3167,7 @@ impl Server {
                 &json::error_body("server authentication is not configured"),
             );
         }
-        if !matches!(
-            self.tools_mode,
-            ToolsMode::Development { .. } | ToolsMode::RealFiles { .. }
-        ) {
+        if self.catalog_root().is_none() {
             return json_response(409, &json::error_body("projects are not enabled"));
         }
         let name = match body.get("name") {
@@ -3166,12 +3179,9 @@ impl Server {
             Some(path) => path,
             None => return json_response(400, &json::error_body("project path is invalid")),
         };
-        let default_root = match &self.tools_mode {
-            ToolsMode::Development { root } | ToolsMode::RealFiles { root } => {
-                std::fs::canonicalize(root).ok()
-            }
-            _ => None,
-        };
+        let default_root = self
+            .catalog_root()
+            .and_then(|root| root.canonicalize().ok());
         if let (Some(default_root), Ok(candidate)) = (default_root, std::fs::canonicalize(path))
             && default_root == candidate
         {
@@ -3204,8 +3214,10 @@ impl Server {
         reply["project"] = serde_json::json!({
             "id": project.id,
             "name": project.name,
-            "path": project.path_text(),
         });
+        if reply["mode"] != "container" {
+            reply["project"]["path"] = serde_json::json!(project.path_text());
+        }
         json_response(201, &body_json(reply))
     }
 
@@ -3216,9 +3228,8 @@ impl Server {
                 &json::error_body("server authentication is not configured"),
             );
         }
-        let root = match &self.tools_mode {
-            ToolsMode::Development { root } | ToolsMode::RealFiles { root } => root,
-            _ => return json_response(409, &json::error_body("projects are not enabled")),
+        let Some(root) = self.catalog_root() else {
+            return json_response(409, &json::error_body("projects are not enabled"));
         };
         let Some(name) =
             body_str(body, "name").filter(|_| body.as_object().is_some_and(|body| body.len() == 1))
@@ -3267,10 +3278,7 @@ impl Server {
                 &json::error_body("server authentication is not configured"),
             );
         }
-        if !matches!(
-            self.tools_mode,
-            ToolsMode::Development { .. } | ToolsMode::RealFiles { .. }
-        ) {
+        if self.catalog_root().is_none() {
             return json_response(409, &json::error_body("projects are not enabled"));
         }
         if id == DEFAULT_PROJECT_ID {
@@ -6198,6 +6206,84 @@ mod tests {
         assert!(project.path.is_dir());
         drop(server);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(all(unix, feature = "container"))]
+    #[test]
+    #[ignore = "requires disposable Docker workspace and pinned local images"]
+    fn docker_project_session_round_trip() {
+        let root = PathBuf::from(std::env::var_os("NXA_TEST_CONTAINER_WORKSPACE").unwrap());
+        let base = root.join(format!("resume-{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let project = base.join("project");
+        let startup = base.join("startup");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&startup).unwrap();
+        let directory = base.join("history");
+        let mut catalog = ProjectCatalog::default();
+        let id = catalog.add("Example", &project).unwrap().id.clone();
+        let mut token = String::new();
+        for (step, prompt) in ["local first", "container second", "local again"]
+            .iter()
+            .enumerate()
+        {
+            let (mut server, runtime) = server_with_gated_config();
+            server.set_auth_token(&"a".repeat(64)).unwrap();
+            server.set_session_store(SessionStoreHandle::new(Box::new(
+                nxa_session::FileSessionStore::open(&directory).unwrap(),
+            )));
+            server.load_session_projects(&directory).unwrap();
+            server.set_projects(catalog.clone(), None);
+            let mode = if step == 1 {
+                server.set_container_allocation(nxa_container::ContainerAllocation::Dedicated);
+                ToolsMode::Container {
+                    root: startup.clone(),
+                    gateway_image: std::env::var("NXA_TEST_GATEWAY_IMAGE").unwrap(),
+                    workload_image: std::env::var("NXA_TEST_WORKLOAD_IMAGE").unwrap(),
+                }
+            } else {
+                ToolsMode::Development {
+                    root: startup.clone(),
+                }
+            };
+            server.set_tools_mode(mode).unwrap();
+            if step == 0 {
+                token = server
+                    .create_session_in_project(None, None, &id)
+                    .unwrap_or_else(|e| panic!("{}", e.message()));
+            } else {
+                let listed: Value = serde_json::from_slice(&server.saved_sessions().body).unwrap();
+                assert_eq!(listed["sessions"][0]["project"], id);
+                let restored = server
+                    .restore_session(&token, None, None, Some(&id), true)
+                    .unwrap_or_else(|e| panic!("{}", e.message()));
+                assert_eq!(restored, token);
+                let history: Value =
+                    serde_json::from_slice(&server.saved_history(&token, 0, 100).body).unwrap();
+                assert_eq!(history["items"][0]["text"], "local first");
+                if step == 2 {
+                    assert!(history.to_string().contains("container second"));
+                }
+            }
+            let server = Arc::new(server);
+            let entry = server.sessions.lock().unwrap()[&token].clone();
+            assert_eq!(
+                server
+                    .submit_run(&entry, &serde_json::json!({"input":prompt}))
+                    .unwrap()
+                    .status,
+                201
+            );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !server.session_is_reclaimable(&entry) {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            drop(entry);
+            drop(server);
+            drop(runtime);
+        }
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

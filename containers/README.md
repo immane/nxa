@@ -2,23 +2,22 @@
 
 ## Server allocation preview
 
-On Unix, set `NXA_CONTAINER_ALLOCATION=shared` or
-`NXA_CONTAINER_ALLOCATION=dedicated` before starting a container-enabled
-`nxa-server` with the usual `--execution container`, workspace and image
-options. Leave it unset for disposable per-session execution. Local, TUI
-and headless startup are unchanged.
+On Unix, `nxa-server --execution container` defaults to Dedicated allocation.
+Authenticated sessions select the same project IDs as local execution.
+The server resolves each ID through the existing catalog; registering a
+project does not mount it in other projects' containers.
 
 Shared reserves one slot per manager; Dedicated keys slots by canonical
-project directory. The server accepts one fixed workspace at startup, so
-both options let chats in that workspace reuse one Build workload and
-gateway. A conflicting primary root for Shared, image, network policy or tool budget
+project directory. Explicit `NXA_CONTAINER_ALLOCATION=shared` or a fixed
+grant list retains the single-startup-workspace preview described below.
+A conflicting primary root for Shared, image, network policy or tool budget
 is rejected rather than silently changing an active allocation. Sessions
 share writable state and may see processes left by earlier commands.
 Only enable reuse within a single trust domain.
 
-One run holds each workload through preparation, approvals and tool calls.
-A competing run in the same mode fails before provider dispatch; retry when
-the slot is free. Managed Plan starts a separate read-only pair on demand,
+Each session holds its own run lease. Concurrent sessions can run commands
+in the same workload. An uncertain dispatch can quarantine the whole workload,
+affecting its peers. Managed Plan starts a separate read-only pair on demand,
 so another chat can inspect live files without stopping Build. Plan cannot
 execute commands. The two pairs consume both process capacity slots until
 released; if no slot is free, Plan fails without replacing Build. Disposable
@@ -66,7 +65,7 @@ container-backed sessions. Plan dispatches through the managed read-only
 workload, so it does not stop Build. The chip shows "Container" state from the
 server; the choice applies to the next task only, and a restart is not needed.
 
-Settings → Projects reports the effective allocation (Disposable session,
+Settings → Execution reports the effective allocation (Disposable session,
 Managed Shared, or Managed Dedicated), tool network state, and extra mount
 names with `rw`/`ro` access. Host paths are never reported in container mode.
 Changing grants or images still requires restarting the server.
@@ -80,19 +79,13 @@ tools so the in-app folder picker works. If the configured container cannot
 start, the app reports a stopped service and points at the log; it does not
 retry with local execution.
 
-A Finder-launched app receives no CLI settings flags, so it reads an optional
-overlay at `~/Library/Application Support/nxa/desktop/settings.json` when that
-file exists. Create it to select container execution, then quit and reopen the
-app:
-
-```json
-{"revision":1,"defaults":{"launch":{"execution":"container"}}}
-```
-
-Image references stay in the user configuration (`container_images.gateway`
-and `container_images.workload`), which the desktop server already loads.
-Remove the file to return to local execution. The overlay applies to settings
-only; it cannot grant mounts or credentials.
+In Settings → Execution choose Local or Container and the tool network policy.
+For Container enter both local `sha256:` image IDs. Finish running tasks first.
+Choose Save and restart service and confirm the settings in the native dialog.
+The launcher remembers the options in app preferences after the new server
+is ready. A standalone browser shows the equivalent startup arguments for
+the server operator. Preserve the project catalog and session store to reopen
+saved conversations. Restart does not resume an in-flight command.
 
 ## Tool network selection
 

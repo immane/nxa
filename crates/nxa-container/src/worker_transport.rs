@@ -59,6 +59,7 @@ impl fmt::Display for DockerExecError {
 }
 impl Error for DockerExecError {}
 
+#[derive(Clone)]
 pub(crate) struct DockerExecTransport {
     docker: PathBuf,
     config: Option<PathBuf>,

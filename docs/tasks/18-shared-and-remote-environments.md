@@ -21,7 +21,9 @@ The product rules below describe the target behavior.
 next task; Plan uses the managed read-only workload. The project settings page
 reports the allocation, tool network and extra mount names from `/projects`.
 No host paths are reported in container mode. The macOS launcher no longer
-forces local execution once a project is open.
+forces local execution once a project is open. The default authenticated
+container server uses the local project catalog and shares a Dedicated
+workload per canonical root, with concurrent session leases.
 
 ## Goal
 
@@ -35,9 +37,8 @@ stage.
 
 ## Product rules
 
-- **Local remains the default until container execution is selected.** Shared
-  is the default container allocation: projects on the same backend process
-  reuse one managed Build workload. Dedicated reserves a Build workload for
+- **Local remains the default until container execution is selected.** Dedicated
+  is the default server allocation. It reserves a Build workload for
   one project; its sessions still reuse it. Dedicated may override the image,
   network policy, and resource limits. Keep the existing disposable
   per-session path compatible during migration.
@@ -103,10 +104,10 @@ the only copy of unexported work.
   launcher honors the configured execution mode once a project is open;
   before a project exists it keeps the local fake service so the folder
   picker can run, and an unavailable container stops the service instead of
-  falling back to local execution. A Finder-launched app reads
-  `~/Library/Application Support/nxa/desktop/settings.json` when present, so an
-  operator can select the execution mode without CLI flags. Remaining: TUI
-  options and calling out restart-only settings in the interface.
+  falling back to local execution. Settings → Execution supplies the launch
+  options and restart action in the embedded Web UI. Keep release blocked
+  pending feature parity, including delegation, plugins, concurrent workload
+  capacity, clean shutdown and end-to-end desktop restart checks.
 - **0.4.2-beta.4:** Allow operators to authorize workspace roots explicitly.
   Select projects beneath an already mounted root without recreating the
   workload. Shell can see the entire root, including unregistered siblings.

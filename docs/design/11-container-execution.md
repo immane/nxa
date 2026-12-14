@@ -1,12 +1,13 @@
 # Optional Container Execution
 
-Status: Partial, feature-gated and explicitly selectable through TUI/server startup options. Container tool registrations use container-specific runtime authorization. Workloads are session-owned by default; the [server allocation preview](../../containers/README.md#server-allocation-preview) supports opt-in reuse. This is **not a validated isolation boundary**. The pinned linux/arm64 prototype image passed a keeper and Bash smoke test on Docker Desktop. Native Linux host/LAN, metadata, IPv6/DNS, and public-egress validation remain outstanding security gates. Local execution remains the default and does not require container features.
+Status: Partial, feature-gated and explicitly selectable through TUI/server startup options. Container tool registrations use container-specific runtime authorization. The [server allocation preview](../../containers/README.md#server-allocation-preview) reuses workloads per project. This is **not a validated isolation boundary**. The pinned linux/arm64 prototype image passed a keeper and Bash smoke test on Docker Desktop. Native Linux host/LAN, metadata, IPv6/DNS, and public-egress validation remain outstanding security gates. Local execution remains the default and does not require container features.
 
 The [Shared and Dedicated allocation plan](../tasks/18-shared-and-remote-environments.md)
 tracks the follow-on container lifecycle, project-scoped file tools in a
 Shared trust domain, Dedicated mount isolation, and the remote pilot. The
-preview accepts a fixed primary workspace and explicit additional project
-mounts per server. Managed Plan has an independent read-only workload, and
+authenticated server resolves session project IDs against the existing catalog
+unless fixed startup grants or Shared allocation are configured.
+Managed Plan has an independent read-only workload, and
 container-backed Web sessions choose Build or Plan for the next task.
 
 The current backend uses **Direct** storage. A managed allocation controls

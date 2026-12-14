@@ -28,6 +28,13 @@ pub(crate) struct ContainerExecTool<T = DockerExecTransport> {
 }
 
 pub(crate) trait ExecTransport: crate::worker_client::WorkerTransport + Send {
+    fn independent_command(&self) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     fn run(
         &mut self,
         argv: &[&str],
@@ -38,6 +45,10 @@ pub(crate) trait ExecTransport: crate::worker_client::WorkerTransport + Send {
 }
 
 impl ExecTransport for DockerExecTransport {
+    fn independent_command(&self) -> Option<Self> {
+        Some(self.clone())
+    }
+
     fn run(
         &mut self,
         argv: &[&str],
@@ -169,10 +180,33 @@ impl<T: ExecTransport> ContainerExecTool<T> {
         }
         active(context)?;
         let cancelled = || context.is_cancelled();
-        match session
-            .transport
-            .run(&argv, HOST_EXEC_OUTPUT_LIMIT, deadline, &cancelled)
-        {
+        // Each Docker command owns its CLI process. Keep the poison flag and
+        // cleanup handler shared, without locking out peers while it runs.
+        let result = if let Some(mut command) = session.transport.independent_command() {
+            drop(session);
+            command.run(&argv, HOST_EXEC_OUTPUT_LIMIT, deadline, &cancelled)
+        } else {
+            let result = session
+                .transport
+                .run(&argv, HOST_EXEC_OUTPUT_LIMIT, deadline, &cancelled);
+            drop(session);
+            result
+        };
+        if !matches!(
+            &result,
+            Ok(_)
+                | Err(DockerExecError::Deadline
+                    | DockerExecError::CancelledBeforeStart
+                    | DockerExecError::InvalidConfiguration
+                    | DockerExecError::RequestTooLarge)
+        ) {
+            self.session
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .poison();
+        }
+        match result {
             Ok((code, out, err)) => {
                 let mut bytes = out;
                 if !err.is_empty() {
@@ -197,18 +231,12 @@ impl<T: ExecTransport> ContainerExecTool<T> {
                 Ok((code, text, truncated))
             }
             Err(DockerExecError::Deadline) => Err(OutcomeFailure::TimedOut),
-            Err(DockerExecError::ExecutionTimedOut) => {
-                session.poison();
-                Err(OutcomeFailure::TimedOutAfterDispatch)
-            }
+            Err(DockerExecError::ExecutionTimedOut) => Err(OutcomeFailure::TimedOutAfterDispatch),
             Err(DockerExecError::CancelledBeforeStart) => Err(OutcomeFailure::Cancelled),
             Err(DockerExecError::InvalidConfiguration | DockerExecError::RequestTooLarge) => {
                 Err(OutcomeFailure::Invalid)
             }
-            Err(_) => {
-                session.poison();
-                Err(OutcomeFailure::Uncertain)
-            }
+            Err(_) => Err(OutcomeFailure::Uncertain),
         }
     }
 }

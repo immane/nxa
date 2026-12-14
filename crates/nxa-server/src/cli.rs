@@ -740,6 +740,10 @@ pub fn run(argv: &[String]) {
                             "nxa-server: {allocation:?} container; sessions share writable state and processes"
                         );
                         server.set_container_allocation(allocation);
+                    } else if std::env::var_os("NXA_CONTAINER_PROJECTS").is_none() {
+                        server.set_container_allocation(
+                            nxa_container::ContainerAllocation::Dedicated,
+                        );
                     }
                     #[cfg(unix)]
                     if let Some(value) = std::env::var_os("NXA_CONTAINER_PROJECTS") {

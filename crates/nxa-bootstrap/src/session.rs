@@ -147,7 +147,7 @@ pub struct SessionToolsRequest<'a> {
 }
 
 /// Builds the policy and built-in tool registrations for one session root.
-/// A project override is accepted only for the local real-tool modes.
+/// A project override must come from the transport's authorized catalog.
 pub fn session_tools(
     request: SessionToolsRequest<'_>,
 ) -> Result<(Policy, Vec<ToolRegistration>), SessionBuildError> {
@@ -249,9 +249,7 @@ pub fn session_tools_with_allocation(
             gateway_image,
             workload_image,
         } => {
-            if request.project_root.is_some() {
-                return Err(invalid("projects are not enabled"));
-            }
+            let root = request.project_root.unwrap_or(root);
             let tools = match managed {
                 Some((manager, allocation)) => manager.tools(
                     allocation,

@@ -210,7 +210,7 @@
       <button type="button" data-settings-section="connection-form" aria-controls="connection-form" data-i18n>Connection</button>
       <button type="button" data-settings-section="thinking-form" aria-controls="thinking-form" data-i18n>Thinking</button>
       <button type="button" data-settings-section="projects-block" aria-controls="projects-block" data-i18n>Projects</button>
-      <button type="button" data-settings-section="container-block" aria-controls="container-block" data-i18n hidden>Container</button>
+      <button type="button" data-settings-section="container-block" aria-controls="container-block" data-i18n>Execution</button>
       <button type="button" data-settings-section="providers-block" aria-controls="providers-block" data-i18n>Providers</button>
       <button type="button" data-settings-section="models-block" aria-controls="models-block" data-i18n>Models</button>
       <button type="button" data-settings-section="plugins-block" aria-controls="plugins-block" data-i18n>Plugins</button>
@@ -398,11 +398,27 @@
       </div>
     </section>
     <section class="settings-panel" id="container-block" aria-labelledby="container-title" hidden>
-      <h3 id="container-title" data-i18n>Container</h3>
+      <h3 id="container-title" data-i18n>Execution</h3>
       <div class="config-content">
-        <p class="muted" id="container-note">Container execution is configured when the server starts.</p>
+        <p class="muted" id="container-note" data-i18n>Connect to inspect execution settings.</p>
+        <form id="execution-form" class="config-form" hidden>
+          <label for="execution-mode" data-i18n>Execution backend</label>
+          <select id="execution-mode"><option value="local" data-i18n>Local</option><option value="container" data-i18n>Container</option></select>
+          <label for="execution-network" data-i18n>Tool network</label>
+          <select id="execution-network"><option value="disabled" data-i18n>Disabled</option><option value="enabled" data-i18n>Enabled</option></select>
+          <div id="execution-images" hidden>
+            <label for="execution-gateway" data-i18n>Gateway image</label>
+            <input id="execution-gateway" placeholder="sha256:…" required>
+            <label for="execution-workload" data-i18n>Workload image</label>
+            <input id="execution-workload" placeholder="sha256:…" required>
+            <p class="hint" data-i18n>Sessions share a container within each project. Plan is read-only.</p>
+          </div>
+          <a id="execution-apply" hidden data-i18n>Save and restart service</a>
+          <label id="execution-cli-label" for="execution-cli" data-i18n>Restart the server with these execution options</label>
+          <textarea id="execution-cli" rows="4" readonly></textarea>
+          <p role="status" id="execution-status"></p>
+        </form>
         <div class="config-list" id="container-settings"></div>
-        <p class="hint" id="container-hint" data-i18n>Execution mode, images, network access, and project mounts are startup settings. Restart the server with different options to change them.</p>
       </div>
     </section>
     <section class="settings-panel" id="providers-block" aria-labelledby="providers-title" hidden>

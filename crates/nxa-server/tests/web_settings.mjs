@@ -81,7 +81,6 @@ test('container settings list the server startup configuration', () => {
     },
   };
   const dom = {
-    containerNav: { hidden: true },
     containerBlock: { hidden: true },
     containerNote: {},
     containerSettings: {
@@ -93,14 +92,13 @@ test('container settings list the server startup configuration', () => {
     tag, cls, text, children: [],
     append(child) { this.children.push(child); },
   });
-  const context = vm.createContext({ state, dom, node, selectSettingsSection() {} });
+  const context = vm.createContext({ state, dom, node, t });
   vm.runInContext(source.slice(
     source.indexOf('function renderContainerSettings('),
     source.indexOf('function renderProviderList('),
   ), context);
   const render = () => vm.runInContext('renderContainerSettings()', context);
   render();
-  assert.equal(dom.containerNav.hidden, false);
   const values = Object.fromEntries(rows.map(row => {
     const [title, meta] = row.children[0].children;
     return [title.text, meta.text];
@@ -121,8 +119,48 @@ test('container settings list the server startup configuration', () => {
 
   state.projects = { mode: 'development' };
   vm.runInContext('renderContainerSettings()', context);
-  assert.equal(dom.containerNav.hidden, true);
+  assert.match(dom.containerNote.textContent, /Connect/);
+  const options = context.executionOptions;
+  assert.equal(options('container', 'enabled', 'tag', 'tag'), null);
+  assert.equal(options('local', '--tools', '', ''), null);
+  assert.equal(options('local', 'disabled', 'tag', 'tag').join(' '), '--execution local --network disabled');
+  const digest = `sha256:${'a'.repeat(64)}`;
+  assert.equal(options('container', 'enabled', digest, digest).length, 8);
   assert.deepEqual(rows, []);
+});
+
+test('execution settings switch from local to container without dispatching invalid options', () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const elements = {};
+  const field = id => elements[id] ??= { removeAttribute(name) { delete this[name]; } };
+  const executionForm = { dataset: {}, elements: { namedItem: field } };
+  const state = { connected: true, embedded: true, projects: { mode: 'development', network_access: false } };
+  const context = vm.createContext({
+    state, dom: { executionForm }, document: { querySelector: selector => field(selector.slice(1)) },
+    URLSearchParams, t,
+  });
+  vm.runInContext(source.slice(source.indexOf('function executionOptions('), source.indexOf('function renderProviderList(')), context);
+  for (const id of ['gateway', 'workload']) field(`execution-${id}`).value = '';
+  context.hydrateExecutionForm();
+  assert.equal(executionForm.hidden, false);
+  assert.equal(field('execution-mode').value, 'local');
+  const apply = field('execution-apply');
+  field('execution-mode').value = 'container';
+  executionForm.oninput();
+  assert.equal(apply.href, undefined);
+  const digest = `sha256:${'a'.repeat(64)}`;
+  field('execution-gateway').value = field('execution-workload').value = digest;
+  executionForm.oninput();
+  assert.equal(new URL(apply.href).searchParams.get('args'),
+    `--execution,container,--network,disabled,--gateway-image,${digest},--container-image,${digest}`);
+  state.parkedSessions = new Map([['other', { activity: 'active' }]]);
+  let blocked = false;
+  apply.onclick({ preventDefault() { blocked = true; } });
+  assert.equal(blocked, true);
+  state.embedded = false;
+  context.hydrateExecutionForm();
+  assert.equal(apply.hidden, true);
+  assert.match(field('execution-cli').value, /^--execution container --network disabled/);
 });
 
 test('settings categories select one panel, retain form drafts and reset scrolling', () => {

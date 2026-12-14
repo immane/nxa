@@ -497,12 +497,20 @@ fn container_mode_reports_allocation_without_host_paths() {
         true,
     );
     assert_eq!(body["allocation"], "shared");
-    let (_, body) = get(
-        server(Some(nxa_server::ContainerAllocation::Dedicated)),
-        "/projects",
-        true,
-    );
+    let port = server(Some(nxa_server::ContainerAllocation::Dedicated));
+    let (_, body) = get(port, "/projects", true);
     assert_eq!(body["allocation"], "dedicated");
+    assert_eq!(body["enabled"], true);
+    assert_eq!(body["default"]["id"], "default");
+    let other = temp_root("container-other");
+    let payload = serde_json::json!({"name":"Other","path":other});
+    let (status, added) = post(port, "/projects", &payload.to_string());
+    assert_eq!(status, 201, "{added}");
+    assert!(!added.to_string().contains(other.to_str().unwrap()));
+    let id = added["project"]["id"].as_str().unwrap();
+    let (status, _) = post(port, &format!("/projects/{id}/files"), "{}");
+    assert_eq!(status, 200);
+    std::fs::remove_dir_all(other).unwrap();
     let text = String::from_utf8(body.to_string().into_bytes()).unwrap();
     assert!(
         !text.contains(root.to_str().unwrap()),

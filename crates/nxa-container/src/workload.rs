@@ -807,7 +807,7 @@ enum OwnedPortKind {
 }
 
 struct OwnedContainerPort {
-    owner: Arc<Mutex<ContainerOwner>>,
+    owner: Arc<std::sync::RwLock<ContainerOwner>>,
     kind: OwnedPortKind,
     spec: ToolSpec,
 }
@@ -827,9 +827,19 @@ impl ToolPort for OwnedContainerPort {
     }
 
     fn prepare_run_mode(&self, read_only: bool) -> Result<(), &'static str> {
+        if self
+            .owner
+            .read()
+            .map_err(|_| "container session lock failed")?
+            .current
+            .as_ref()
+            .is_some_and(|current| current.read_only == read_only)
+        {
+            return Ok(());
+        }
         let mut owner = self
             .owner
-            .lock()
+            .write()
             .map_err(|_| "container session lock failed")?;
         let current = owner
             .current
@@ -869,7 +879,7 @@ impl ToolPort for OwnedContainerPort {
         }
         Some(
             self.owner
-                .lock()
+                .read()
                 .ok()?
                 .current
                 .as_ref()?
@@ -879,7 +889,7 @@ impl ToolPort for OwnedContainerPort {
     }
 
     fn backend_state(&self) -> BackendState {
-        let owner = match self.owner.try_lock() {
+        let owner = match self.owner.try_read() {
             Ok(owner) => owner,
             Err(std::sync::TryLockError::WouldBlock) => return BackendState::Ready,
             Err(std::sync::TryLockError::Poisoned(_)) => return BackendState::Unavailable,
@@ -898,7 +908,7 @@ impl ToolPort for OwnedContainerPort {
     }
 
     fn execute(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome {
-        let guard = self.owner.lock().ok();
+        let guard = self.owner.read().ok();
         let session = guard.as_ref().and_then(|owner| owner.current.as_ref());
         let Some(owner) = session.filter(|owner| {
             context.scope() == &owner.dispatch_scope
@@ -1023,7 +1033,7 @@ pub(crate) fn registrations(
             session.exec.describe(),
         ),
     ];
-    let owner = Arc::new(Mutex::new(ContainerOwner {
+    let owner = Arc::new(std::sync::RwLock::new(ContainerOwner {
         workspace,
         projects: projects.to_vec(),
         gateway_image: gateway_image.to_owned(),
