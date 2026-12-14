@@ -1114,6 +1114,21 @@ impl Server {
         self.container_manager = Some((Default::default(), allocation));
     }
 
+    #[cfg(all(unix, feature = "container"))]
+    pub(crate) fn set_container_projects(
+        &mut self,
+        root: &Path,
+        json: &str,
+    ) -> Result<(), &'static str> {
+        let (manager, _) = self
+            .container_manager
+            .as_mut()
+            .ok_or("NXA_CONTAINER_PROJECTS requires NXA_CONTAINER_ALLOCATION")?;
+        *manager = nxa_container::ContainerManager::with_projects(root, json)
+            .map_err(|_| "invalid NXA_CONTAINER_PROJECTS grants or project directories")?;
+        Ok(())
+    }
+
     /// Installs the tool wiring for sessions created after this call.
     /// Real roots are validated eagerly so an unreadable jail fails at
     /// startup, never at the first submit.

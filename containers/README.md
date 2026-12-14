@@ -1,6 +1,6 @@
 # Container execution prototypes and gateway checks
 
-## Server allocation preview (0.4.2-beta.1)
+## Server allocation preview
 
 On Unix, set `NXA_CONTAINER_ALLOCATION=shared` or
 `NXA_CONTAINER_ALLOCATION=dedicated` before starting a container-enabled
@@ -10,18 +10,54 @@ and headless startup are unchanged.
 
 Shared reserves one slot per manager; Dedicated keys slots by canonical
 project directory. The server accepts one fixed workspace at startup, so
-both options currently let chats in that workspace reuse one workload and
-gateway. A conflicting root for Shared, image, network policy or tool budget
-is rejected rather than silently changing an active allocation. No extra
-projects are mounted. Sessions share writable state and may see processes
-left by earlier commands; only use reuse within a single trust domain.
+both options let chats in that workspace reuse one Build workload and
+gateway. A conflicting primary root for Shared, image, network policy or tool budget
+is rejected rather than silently changing an active allocation. Sessions
+share writable state and may see processes left by earlier commands.
+Only enable reuse within a single trust domain.
 
-One run holds the allocation through preparation, approvals and tool calls.
-A competing run fails before provider dispatch; retry when the slot is free.
-Plan/Build switches still recreate the pair and clear disposable state.
+One run holds each workload through preparation, approvals and tool calls.
+A competing run in the same mode fails before provider dispatch; retry when
+the slot is free. Managed Plan starts a separate read-only pair on demand,
+so another chat can inspect live files without stopping Build. Plan cannot
+execute commands. The two pairs consume both process capacity slots until
+released; if no slot is free, Plan fails without replacing Build. Disposable
+sessions still recreate the pair on mode changes.
 Closing one chat does not interrupt another. The last session or outstanding
 call releases the pair for cleanup. Uncertain cleanup still consumes capacity;
 see the recovery procedure below. There is no persistent idle pool.
+
+### Additional project grants (0.4.2-beta.2)
+
+Set these variables in the server's launch environment, alongside the normal
+container startup options. The example grants read access to `docs` and
+read/write access to `api` in Build:
+
+```sh
+export NXA_CONTAINER_ALLOCATION=shared
+export NXA_CONTAINER_PROJECTS='[{"name":"docs","root":"/projects/docs"},{"name":"api","root":"/projects/api","writable":true}]'
+```
+
+NXA imposes no fixed project count. The host environment, command-line size
+and Docker resources still limit the mount set. If preparation fails with a
+large configuration, reduce the mount set and restart. Use existing, canonical,
+absolute directories and unique
+names of 1–32 lowercase ASCII letters, digits, underscores or hyphens; `main`
+is reserved. Duplicate, nested, protected and comma-containing paths are
+rejected. Omit the variable for the original `/workspace` layout.
+
+These are direct mounts: edits to writable files immediately affect the host
+working tree. NXA does not import or synchronize a separate copy.
+With grants, the primary directory is `/workspace/main`, the default for
+relative file paths and Shell commands. Use absolute paths such as
+`/workspace/api/src` for additional projects. Call `host_list` on the virtual
+path `/workspace/@projects` to discover extra mounts and effective `ro`/`rw`
+access. Follow the `next:` path for more entries. This listing is a file-tool
+operation, not a directory visible to Shell. Both allocation policies mount
+only the primary and explicit extras. All chats on this server receive the
+same grants. Shell can access all mounted projects within their mount
+permissions. Plan mounts all projects read-only. To change or revoke grants,
+stop the server and confirm cleanup before restarting with the new list.
 
 ## Tool network selection
 

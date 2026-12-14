@@ -2406,7 +2406,7 @@ impl Runtime {
             let prepared = tokio::task::spawn_blocking(move || {
                 let mut lease = None;
                 for port in &ports {
-                    lease = port.acquire_run_lease()?;
+                    lease = port.acquire_mode_lease(read_only)?;
                     if lease.is_some() {
                         break;
                     }

@@ -741,6 +741,21 @@ pub fn run(argv: &[String]) {
                         );
                         server.set_container_allocation(allocation);
                     }
+                    #[cfg(unix)]
+                    if let Some(value) = std::env::var_os("NXA_CONTAINER_PROJECTS") {
+                        server
+                            .set_container_projects(
+                                &canonical_root,
+                                value.to_str().unwrap_or_default(),
+                            )
+                            .unwrap_or_else(|message| {
+                                eprintln!("nxa-server: {message}");
+                                std::process::exit(1);
+                            });
+                        eprintln!(
+                            "nxa-server: all sessions and shell commands can access the configured project mounts"
+                        );
+                    }
                     ToolsMode::Container {
                         root: canonical_root,
                         gateway_image: gateway_image

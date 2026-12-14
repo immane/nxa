@@ -237,7 +237,7 @@ impl<T: WorkerTransport> ToolPort for ContainerFileTool<T> {
     }
 }
 
-fn active_outcome(context: &ToolContext) -> Result<(), ToolOutcome> {
+pub(crate) fn active_outcome(context: &ToolContext) -> Result<(), ToolOutcome> {
     context.check_active().map_err(|_| {
         not_started(
             if context.is_cancelled() {

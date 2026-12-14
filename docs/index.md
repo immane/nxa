@@ -156,6 +156,10 @@ covers Shared allocation with project-scoped file tools in one trust domain,
 Dedicated allocation with separate project mounts, Web/TUI/desktop options,
 and a later SSH-based remote workspace pilot.
 
+The [container MCP proposal](tasks/19-container-mcp.md) explores exposing
+NXA's container tools to external agents over stdio, then running third-party
+MCP services in separate containers.
+
 ## Reading Order
 
 1. Read the overview and accepted decisions for confirmed scope and defaults.
