@@ -8550,7 +8550,9 @@ dom.toggleSidebar.addEventListener('click', () => {
 dom.sidebarBackdrop.addEventListener('click', closeNarrowSidebar);
 narrowSidebar.addEventListener('change', applySidebarLayout);
 dom.sidebar.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') closeNarrowSidebar();
+  if (event.key !== 'Escape' || !narrowSidebar.matches || document.body.dataset.sidebar !== 'open') return;
+  event.preventDefault();
+  closeNarrowSidebar();
 });
 // Choosing something in the drawer returns to the conversation.
 dom.sidebar.addEventListener('click', (event) => {
@@ -8582,6 +8584,53 @@ document.addEventListener('keydown', (event) => {
     hideAttachmentTooltip();
   }
 });
+const ESC_CANCEL_WINDOW_MS = 5000;
+let runCancelEscape = null;
+let runCancelEscapeTimer = 0;
+
+function clearRunCancelEscape() {
+  runCancelEscape = null;
+  if (runCancelEscapeTimer) {
+    clearTimeout(runCancelEscapeTimer);
+    runCancelEscapeTimer = 0;
+  }
+}
+
+function escapeHasOpenOverlay() {
+  if (dom.imageLightbox && !dom.imageLightbox.hidden) return true;
+  if (dom.sidebarBackdrop && !dom.sidebarBackdrop.hidden) return true;
+  if (document.querySelector?.('dialog[open], .popover-fallback-open')) return true;
+  try {
+    if (document.querySelector?.(':popover-open')) return true;
+  } catch {
+    // Older engines reject the popover pseudo-class.
+  }
+  return false;
+}
+
+function handleRunCancelEscape(event) {
+  if (event.key !== 'Escape') return;
+  if (event.repeat) return;
+  const active = Boolean(state.session && state.run && state.active
+    && !state.runTerminal && !state.cancelInFlight && !state.cancelRequested);
+  if (event.defaultPrevented || event.isComposing || event.shiftKey || event.ctrlKey
+      || event.altKey || event.metaKey || !active || escapeHasOpenOverlay()) {
+    clearRunCancelEscape();
+    return;
+  }
+  const now = Date.now();
+  if (runCancelEscape && runCancelEscape.session === state.session
+      && runCancelEscape.run === state.run
+      && now - runCancelEscape.at <= ESC_CANCEL_WINDOW_MS) {
+    clearRunCancelEscape();
+    void cancelRun();
+    return;
+  }
+  clearRunCancelEscape();
+  runCancelEscape = { session: state.session, run: state.run, at: now };
+  runCancelEscapeTimer = setTimeout(clearRunCancelEscape, ESC_CANCEL_WINDOW_MS);
+}
+document.addEventListener('keydown', handleRunCancelEscape);
 dom.conversation.addEventListener('click', (event) => {
   const image = imageFromEvent(event);
   if (!image) return;

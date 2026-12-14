@@ -173,8 +173,9 @@ controls. If a background transcript reaches its in-memory limit, the client
 marks it incomplete but keeps reading approvals and run outcomes. Queue
 tracking resumes when the tab becomes visible again or the session is reopened.
 Sending additional prompts to the same session still queues them.
-Cancelling a run affects only its own session. Different sessions can still
-share the same working directory; parallel changes to the same files are not
+Cancelling a run affects only its own session; in the active session, pressing
+Escape twice within five seconds also requests cancellation. Different sessions
+can still share the same working directory; parallel changes to the same files are not
 isolated by the conversation switch.
 
 When the server starts with `--session-store DIRECTORY`, the sidebar lists saved
