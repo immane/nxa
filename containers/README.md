@@ -59,6 +59,18 @@ same grants. Shell can access all mounted projects within their mount
 permissions. Plan mounts all projects read-only. To change or revoke grants,
 stop the server and confirm cleanup before restarting with the new list.
 
+### Web controls (0.4.2-beta.3)
+
+The composer mode chip now offers **Build** and **Plan** for the next task in
+container-backed sessions. Plan dispatches through the managed read-only
+workload, so it does not stop Build. The chip shows "Container" state from the
+server; the choice applies to the next task only, and a restart is not needed.
+
+Settings → Projects reports the effective allocation (Disposable session,
+Managed Shared, or Managed Dedicated), tool network state, and extra mount
+names with `rw`/`ro` access. Host paths are never reported in container mode.
+Changing grants or images still requires restarting the server.
+
 ## Tool network selection
 
 TUI/server tool networking defaults to enabled, using the existing experimental

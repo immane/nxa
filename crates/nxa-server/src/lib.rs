@@ -162,4 +162,6 @@ pub use nxa_config::projects;
 pub mod server;
 mod web;
 
+#[cfg(all(unix, feature = "container"))]
+pub use nxa_container::{ContainerAllocation, ContainerManager};
 pub use server::{Server, Session, ToolsMode};

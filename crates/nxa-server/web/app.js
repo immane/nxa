@@ -1546,7 +1546,7 @@ function renderProjectsList() {
     dom.projectsNote.textContent = state.projects?.desktop_project_picker === true
       ? 'Local tools are off. Open a project to enable them for that folder.'
       : state.projects?.mode === 'container'
-      ? `Container tools are active. Tool network ${state.projects.network_access === false ? 'disabled' : state.projects.network_access === true ? 'enabled (experimental public-egress gateway)' : 'not reported'}. Per-project roots are not available in container mode.`
+      ? containerProjectsNote()
       : 'Real tools are not enabled. Start nxa-server with --tools real --tools-root PATH to bind projects.';
     if (state.projects?.desktop_project_picker === true) {
       const open = node('a', '', 'Open Project…');
@@ -1640,6 +1640,18 @@ async function chooseProjectFolder() {
     state.projectPicking = false;
     updateControls();
   }
+}
+
+function containerProjectsNote() {
+  const network = state.projects.network_access === false ? 'disabled'
+    : state.projects.network_access === true ? 'enabled (experimental public-egress gateway)' : 'not reported';
+  const allocation = state.projects.allocation === 'shared' ? 'Managed Shared allocation'
+    : state.projects.allocation === 'dedicated' ? 'Managed Dedicated allocation'
+    : 'Disposable session container';
+  const mounts = Array.isArray(state.projects.mounts) ? state.projects.mounts : [];
+  const extra = mounts.length === 0 ? 'No extra project mounts.'
+    : `Extra mounts: ${mounts.map(project => `${project.name} (${project.writable === true ? 'rw' : 'ro'})`).join(', ')}.`;
+  return `Container tools are active · ${allocation} · tool network ${network}. ${extra} Session project roots are configured at server startup.`;
 }
 
 function renderProviderList() {
@@ -7666,7 +7678,7 @@ function updateModelTrigger() {
 
 function canChooseToolsMode() {
   const mode = state.projects?.mode;
-  return state.connected && (mode === 'development' || mode === 'windows-beta');
+  return state.connected && (mode === 'development' || mode === 'container' || mode === 'windows-beta');
 }
 
 function updateToolsModeChip() {
@@ -7679,9 +7691,10 @@ function updateToolsModeChip() {
       ? ['Auto in project · Windows Beta', `Project reads and new files run automatically. ${state.projects?.automatic_commands === true ? 'PowerShell commands run automatically through MXC.' : 'PowerShell commands require approval.'} Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.`]
       : ['Ask first · Windows Beta', 'New files and PowerShell commands require approval. Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.'],
     fakes: ['Demo tools', 'Scripted test tools; nothing touches your files.'],
-    container: ['Container', 'Tools run in the configured container.'],
+    container: ['Build', 'Container Build: project edits and commands run in the managed container. Plan uses a separate read-only workload, so it does not stop Build.'],
   };
   const entry = labels[mode];
+  const readOnlyLabel = mode === 'container' ? 'Plan' : 'Read only';
   dom.toolsMode.hidden = !entry;
   const canChoose = canChooseToolsMode();
   if (!canChoose) state.readOnlyNextTask = false;
@@ -7704,15 +7717,18 @@ function updateToolsModeChip() {
     hidePopoverIfOpen(dom.toolsModeMenu);
   }
   if (!entry) return;
-  const label = readOnly ? dom.toolsModeReadOnly.textContent : entry[0];
+  const label = readOnly ? readOnlyLabel : entry[0];
   dom.toolsMode.replaceChildren(icon(ICONS.shield, 13), document.createTextNode(label));
   if (canChoose) dom.toolsMode.append(node('span', 'chevron'));
   dom.toolsMode.title = readOnly
-    ? 'Read and search only. Edits and commands are blocked for the next task.'
+    ? mode === 'container'
+      ? 'Plan reads through a separate read-only workload. Edits and commands are blocked for the next task.'
+      : 'Read and search only. Edits and commands are blocked for the next task.'
     : entry[1];
   dom.toolsModeAuto.textContent = entry[0];
   dom.toolsModeAuto.title = entry[1];
   dom.toolsModeAuto.setAttribute('aria-pressed', String(!readOnly));
+  dom.toolsModeReadOnly.textContent = readOnlyLabel;
   dom.toolsModeReadOnly.setAttribute('aria-pressed', String(readOnly));
   if (canChoose && (helperVisibilityChanged || moveHelperFocus) && popoverIsOpen(dom.toolsModeMenu)) {
     if (helperVisibilityChanged) positionPopover(dom.toolsModeMenu, dom.toolsMode, 'start');

@@ -51,7 +51,14 @@ test('project settings display reported tool networking without guessing old-ser
   assert.match(dom.projectsNote.textContent, /Commands require approval/);
   state.projects = { enabled: false, mode: 'container', network_access: false };
   vm.runInContext('renderProjectsList()', context);
-  assert.ok(dom.projectsNote.textContent.includes('Tool network disabled'));
+  assert.match(dom.projectsNote.textContent, /Disposable session container.*tool network disabled.*No extra project mounts/);
+  state.projects = {
+    enabled: false, mode: 'container', network_access: true, allocation: 'shared',
+    mounts: [{ name: 'api', writable: true }, { name: 'docs', writable: false }],
+  };
+  vm.runInContext('renderProjectsList()', context);
+  assert.match(dom.projectsNote.textContent, /Managed Shared allocation.*tool network enabled/);
+  assert.match(dom.projectsNote.textContent, /api \(rw\), docs \(ro\)/);
   state.projects = { enabled: false, mode: 'fakes' };
   vm.runInContext('renderProjectsList()', context);
   assert.deepEqual(dom.projectList.children, []);

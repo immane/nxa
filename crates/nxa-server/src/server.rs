@@ -3037,6 +3037,30 @@ impl Server {
         if self.desktop_launcher && mode == "fakes" {
             document["desktop_project_picker"] = Value::Bool(true);
         }
+        #[cfg(all(unix, feature = "container"))]
+        if mode == "container" {
+            let managed = self
+                .container_manager
+                .as_ref()
+                .map(|(manager, allocation)| (*allocation, manager));
+            document["allocation"] = match managed {
+                Some((nxa_container::ContainerAllocation::Shared, _)) => {
+                    Value::String("shared".into())
+                }
+                Some((nxa_container::ContainerAllocation::Dedicated, _)) => {
+                    Value::String("dedicated".into())
+                }
+                None => Value::Null,
+            };
+            let mounts: Vec<Value> = managed.map_or_else(Vec::new, |(_, manager)| {
+                manager
+                    .mounts()
+                    .into_iter()
+                    .map(|(name, writable)| serde_json::json!({"name": name, "writable": writable}))
+                    .collect()
+            });
+            document["mounts"] = Value::Array(mounts);
+        }
         if mode == "windows-beta" {
             document["automatic_creation"] = Value::Bool(self.desktop_launcher);
             document["automatic_commands"] = Value::Bool(self.desktop_launcher);

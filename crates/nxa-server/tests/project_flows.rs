@@ -452,6 +452,64 @@ fn fake_or_container_modes_refuse_projects_without_exposing_paths() {
     assert!(body["error"].is_string());
 }
 
+#[cfg(feature = "container")]
+#[test]
+fn container_mode_reports_allocation_without_host_paths() {
+    let root = temp_root("container-report");
+    std::fs::create_dir_all(&root).unwrap();
+    let server = |allocation: Option<nxa_server::ContainerAllocation>| {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_time()
+            .build()
+            .expect("test executor builds");
+        let mut server = Server::new(runtime.handle().clone());
+        std::mem::forget(runtime);
+        server.set_auth_token(TOKEN).expect("token validates");
+        server
+            .set_tools_mode(nxa_server::ToolsMode::Container {
+                root: root.clone(),
+                gateway_image: "nxa-gateway:test".into(),
+                workload_image: "nxa-workload:test".into(),
+            })
+            .expect("container root binds");
+        if let Some(allocation) = allocation {
+            server.set_container_allocation(allocation);
+        }
+        spawn(server)
+    };
+
+    let (status, body) = get(server(None), "/projects", true);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["mode"], "container");
+    assert_eq!(body["enabled"], false);
+    assert!(
+        body["allocation"].is_null(),
+        "disposable sessions are unmanaged"
+    );
+    assert_eq!(body["mounts"], serde_json::json!([]));
+
+    let (_, body) = get(
+        server(Some(nxa_server::ContainerAllocation::Shared)),
+        "/projects",
+        true,
+    );
+    assert_eq!(body["allocation"], "shared");
+    let (_, body) = get(
+        server(Some(nxa_server::ContainerAllocation::Dedicated)),
+        "/projects",
+        true,
+    );
+    assert_eq!(body["allocation"], "dedicated");
+    let text = String::from_utf8(body.to_string().into_bytes()).unwrap();
+    assert!(
+        !text.contains(root.to_str().unwrap()),
+        "no host paths are reported"
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn configuration_and_project_writes_require_configured_authentication() {
     let runtime = tokio::runtime::Builder::new_multi_thread()

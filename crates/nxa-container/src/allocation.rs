@@ -180,6 +180,15 @@ impl ContainerManager {
         })
     }
 
+    /// Reports configured extra mounts as names and effective write access.
+    /// Host paths stay on the host side.
+    pub fn mounts(&self) -> Vec<(&str, bool)> {
+        self.projects
+            .iter()
+            .map(|project| (project.name.as_str(), project.writable))
+            .collect()
+    }
+
     /// Attach only to a matching primary workspace and grant set.
     pub fn tools(
         &self,

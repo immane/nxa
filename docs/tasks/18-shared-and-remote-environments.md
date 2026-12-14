@@ -17,6 +17,11 @@ workspace and grants are fixed at startup for all chats. Per-chat project
 selection, live grant changes and frontend controls remain follow-on work.
 The product rules below describe the target behavior.
 
+**0.4.2-beta.3:** Container-backed Web sessions choose Build or Plan for the
+next task; Plan uses the managed read-only workload. The project settings page
+reports the allocation, tool network and extra mount names from `/projects`.
+No host paths are reported in container mode.
+
 ## Goal
 
 Give projects three choices: **Local**, **Shared Container**, and **Dedicated
@@ -92,8 +97,10 @@ the only copy of unexported work.
   directory comparisons for large mount sets. Test more than eight grants,
   late duplicate and nested paths, read-only enforcement, and actionable
   failures when host or runtime limits are reached.
-- **0.4.2-beta.3:** Expose the existing allocation and mount settings in Web,
-  TUI, and the macOS launcher. Identify changes that require a restart.
+- **0.4.2-beta.3:** Web sessions now choose Build or Plan for the next task,
+  and `/projects` reports the allocation and extra mount names. Remaining:
+  TUI options, macOS launcher configuration, and any setting that needs a
+  restart called out in the interface.
 - **0.4.2-beta.4:** Allow operators to authorize workspace roots explicitly.
   Select projects beneath an already mounted root without recreating the
   workload. Shell can see the entire root, including unregistered siblings.

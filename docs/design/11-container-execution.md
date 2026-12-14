@@ -6,7 +6,8 @@ The [Shared and Dedicated allocation plan](../tasks/18-shared-and-remote-environ
 tracks the follow-on container lifecycle, project-scoped file tools in a
 Shared trust domain, Dedicated mount isolation, and the remote pilot. The
 preview accepts a fixed primary workspace and explicit additional project
-mounts per server. Managed Plan has an independent read-only workload.
+mounts per server. Managed Plan has an independent read-only workload, and
+container-backed Web sessions choose Build or Plan for the next task.
 
 The current backend uses **Direct** storage. A managed allocation controls
 container lifetime; it does not copy project files. The proposed
