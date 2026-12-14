@@ -267,8 +267,47 @@ fn cleanup_child(
     let _ = reaper.send(child);
 }
 
+/// Per-workload Docker limits. The gateway has separate fixed limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkloadLimits {
+    pub cpus: u32,
+    pub memory_gib: u32,
+    pub pids: u32,
+}
+
+impl WorkloadLimits {
+    pub fn configured() -> Result<Self, &'static str> {
+        match std::env::var("NXA_CONTAINER_LIMITS") {
+            Ok(value) => Self::parse(&value),
+            Err(std::env::VarError::NotPresent) => Self::parse("2:4:256"),
+            Err(_) => Err("invalid NXA_CONTAINER_LIMITS"),
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, &'static str> {
+        let mut fields = value.split(':');
+        let mut number = |min: u32, max: u32| {
+            fields
+                .next()
+                .and_then(|v| v.parse::<u32>().ok())
+                .filter(|n| (min..=max).contains(n))
+                .ok_or("invalid NXA_CONTAINER_LIMITS: expected CPU:GiB:PIDs")
+        };
+        let limits = Self {
+            cpus: number(1, 64)?,
+            memory_gib: number(1, 256)?,
+            pids: number(32, 4096)?,
+        };
+        if fields.next().is_some() {
+            return Err("unexpected NXA_CONTAINER_LIMITS field");
+        }
+        Ok(limits)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Config {
+    limits: WorkloadLimits,
     workspace: PathBuf,
     projects: Vec<crate::allocation::ProjectMount>,
     resolver_file: PathBuf,
@@ -312,6 +351,7 @@ impl Config {
             return Err(());
         }
         Ok(Self {
+            limits: WorkloadLimits::configured().map_err(|_| ())?,
             workspace,
             projects: Vec::new(),
             resolver_file: resolver_file.to_owned(),
@@ -601,10 +641,10 @@ impl<R: Runner> Workload<R> {
             "--cap-drop=ALL".into(),
             "--security-opt=no-new-privileges:true".into(),
             "--read-only".into(),
-            "--pids-limit=256".into(),
-            "--memory=4g".into(),
-            "--memory-swap=4g".into(),
-            "--cpus=2".into(),
+            format!("--pids-limit={}", self.config.limits.pids),
+            format!("--memory={}g", self.config.limits.memory_gib),
+            format!("--memory-swap={}g", self.config.limits.memory_gib),
+            format!("--cpus={}", self.config.limits.cpus),
             "--tmpfs".into(),
             format!("/tmp:rw,noexec,nosuid,nodev,size=512m,uid={uid},gid={gid},mode=0700"),
             "--tmpfs".into(),
@@ -807,7 +847,7 @@ enum OwnedPortKind {
 }
 
 struct OwnedContainerPort {
-    owner: Arc<Mutex<ContainerOwner>>,
+    owner: Arc<std::sync::RwLock<ContainerOwner>>,
     kind: OwnedPortKind,
     spec: ToolSpec,
 }
@@ -827,9 +867,19 @@ impl ToolPort for OwnedContainerPort {
     }
 
     fn prepare_run_mode(&self, read_only: bool) -> Result<(), &'static str> {
+        if self
+            .owner
+            .read()
+            .map_err(|_| "container session lock failed")?
+            .current
+            .as_ref()
+            .is_some_and(|current| current.read_only == read_only)
+        {
+            return Ok(());
+        }
         let mut owner = self
             .owner
-            .lock()
+            .write()
             .map_err(|_| "container session lock failed")?;
         let current = owner
             .current
@@ -869,7 +919,7 @@ impl ToolPort for OwnedContainerPort {
         }
         Some(
             self.owner
-                .lock()
+                .read()
                 .ok()?
                 .current
                 .as_ref()?
@@ -879,7 +929,7 @@ impl ToolPort for OwnedContainerPort {
     }
 
     fn backend_state(&self) -> BackendState {
-        let owner = match self.owner.try_lock() {
+        let owner = match self.owner.try_read() {
             Ok(owner) => owner,
             Err(std::sync::TryLockError::WouldBlock) => return BackendState::Ready,
             Err(std::sync::TryLockError::Poisoned(_)) => return BackendState::Unavailable,
@@ -898,7 +948,7 @@ impl ToolPort for OwnedContainerPort {
     }
 
     fn execute(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome {
-        let guard = self.owner.lock().ok();
+        let guard = self.owner.read().ok();
         let session = guard.as_ref().and_then(|owner| owner.current.as_ref());
         let Some(owner) = session.filter(|owner| {
             context.scope() == &owner.dispatch_scope
@@ -1023,7 +1073,7 @@ pub(crate) fn registrations(
             session.exec.describe(),
         ),
     ];
-    let owner = Arc::new(Mutex::new(ContainerOwner {
+    let owner = Arc::new(std::sync::RwLock::new(ContainerOwner {
         workspace,
         projects: projects.to_vec(),
         gateway_image: gateway_image.to_owned(),
@@ -1638,6 +1688,31 @@ mod tests {
             &"f".repeat(64),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn workload_limits_require_three_bounded_values() {
+        let mut cfg = config();
+        cfg.limits = WorkloadLimits::parse("4:8:512").unwrap();
+        let argv = Workload::new(Fake::default(), cfg).create_args();
+        for flag in [
+            "--cpus=4",
+            "--memory=8g",
+            "--memory-swap=8g",
+            "--pids-limit=512",
+        ] {
+            assert!(argv.iter().any(|arg| arg == flag));
+        }
+        for invalid in [
+            "0:4:256",
+            "1:0:32",
+            "1:1:4097",
+            "2:4",
+            "2:4:256:1",
+            "65:4:32",
+        ] {
+            assert!(WorkloadLimits::parse(invalid).is_err());
+        }
     }
 
     #[test]

@@ -284,9 +284,9 @@ sibling Headless executable. These tests do not launch the macOS App or
 exercise container isolation.
 
 Use `scripts/package-macos-dmg.sh --five-surface OUT` for a signed local App
-candidate. The script keeps an oversized experimental image for measurement;
-the release packaging command still rejects it. Verify the image and copied
-App signature. From a path with spaces, run the multicall PTY fixtures
+candidate. Both invocations report the repacked size and reject oversized
+images. Run `sh scripts/check-macos-dmg.sh OUT/nxa-macos-arm64.dmg` to verify
+the image and copied App signature and run the multicall PTY fixtures
 against `nxa.app/Contents/Resources/nxa`, and check bare `nxa`, `nxa config`,
 one-shot, and Server config/project validation. The App requires local port
 8471 and must leave another listener untouched. With the port available on
@@ -438,6 +438,17 @@ image bytes if the uploaded attachment was over 192 KiB.
 Select several images and text files at once. Remove one image from the draft
 and check that the remaining images reach the mock as ordered native parts in
 one user message, with the text files included as reference text.
+
+With a container execution mode configured and Docker available, open a
+project in the launcher and verify the service starts in that mode instead of
+local execution. Then make the container unavailable, for example by stopping
+Docker, and verify the app reports a stopped service that points at the log
+rather than silently starting local tools. In Settings → Execution, switch
+from Local to Container and back, using pinned image IDs. Verify that the
+same project and saved conversation can continue after both restarts.
+With the disposable Docker fixture variables set, run
+`cargo test -p nxa-server --features container --lib -- docker_project_session_round_trip --ignored --test-threads=1`
+to exercise the server-side round trip separately.
 
 For image recovery, have the local mock reject an image request with HTTP 400.
 **Edit without image** should restore the original text without submitting it.

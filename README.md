@@ -269,7 +269,7 @@ not an approved isolation boundary. See [Security](SECURITY.md) and the
 
 ## Project Status
 
-**0.4.2-beta.2.** The scoped M0–M4 gates are complete for their recorded reference
+**0.4.2-beta.3.** The scoped M0–M4 gates are complete for their recorded reference
 environments. Production and security readiness are not claimed.
 [Migration status](docs/tasks/08-architecture-migration.md) · [Contributing](CONTRIBUTING.md)
 

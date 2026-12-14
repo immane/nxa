@@ -51,7 +51,14 @@ test('project settings display reported tool networking without guessing old-ser
   assert.match(dom.projectsNote.textContent, /Commands require approval/);
   state.projects = { enabled: false, mode: 'container', network_access: false };
   vm.runInContext('renderProjectsList()', context);
-  assert.ok(dom.projectsNote.textContent.includes('Tool network disabled'));
+  assert.match(dom.projectsNote.textContent, /Disposable session container.*tool network disabled.*No extra project mounts/);
+  state.projects = {
+    enabled: false, mode: 'container', network_access: true, allocation: 'shared',
+    mounts: [{ name: 'api', writable: true }, { name: 'docs', writable: false }],
+  };
+  vm.runInContext('renderProjectsList()', context);
+  assert.match(dom.projectsNote.textContent, /Managed Shared allocation.*tool network enabled/);
+  assert.match(dom.projectsNote.textContent, /api \(rw\), docs \(ro\)/);
   state.projects = { enabled: false, mode: 'fakes' };
   vm.runInContext('renderProjectsList()', context);
   assert.deepEqual(dom.projectList.children, []);
@@ -61,6 +68,120 @@ test('project settings display reported tool networking without guessing old-ser
   assert.deepEqual(dom.projectList.children, [
     { tag: 'a', text: 'Open Project…', href: 'nxa://open-project' },
   ]);
+});
+
+test('container settings list the server startup configuration', () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  let rows = [];
+  const state = {
+    projects: {
+      mode: 'container', enabled: false, network_access: false, allocation: 'shared',
+      mounts: [{ name: 'api', writable: true }, { name: 'docs', writable: false }],
+      images: { gateway: 'sha256:g', workload: 'sha256:w' },
+    },
+  };
+  const dom = {
+    containerBlock: { hidden: true },
+    containerNote: {},
+    containerSettings: {
+      replaceChildren() { rows = []; },
+      append(item) { rows.push(item); },
+    },
+  };
+  const node = (tag, cls, text) => ({
+    tag, cls, text, children: [],
+    append(child) { this.children.push(child); },
+  });
+  const context = vm.createContext({ state, dom, node, t });
+  vm.runInContext(source.slice(
+    source.indexOf('function renderContainerSettings('),
+    source.indexOf('function renderProviderList('),
+  ), context);
+  const render = () => vm.runInContext('renderContainerSettings()', context);
+  render();
+  const values = Object.fromEntries(rows.map(row => {
+    const [title, meta] = row.children[0].children;
+    return [title.text, meta.text];
+  }));
+  assert.equal(values.Execution, 'Container · selected at server startup');
+  assert.match(values.Allocation, /Managed Shared/);
+  assert.equal(values['Tool network'], 'Disabled');
+  assert.equal(values['Gateway image'], 'sha256:g');
+  assert.equal(values['Workload image'], 'sha256:w');
+  assert.equal(values['Project mounts'], 'api (rw), docs (ro)');
+  assert.match(dom.containerNote.textContent, /startup configuration/);
+
+  state.projects.allocation = null;
+  state.projects.mounts = [];
+  vm.runInContext('renderContainerSettings()', context);
+  assert.match(rows[1].children[0].children[1].text, /Disposable/);
+  assert.equal(rows[5].children[0].children[1].text, 'Primary workspace only');
+
+  state.projects = { mode: 'development' };
+  vm.runInContext('renderContainerSettings()', context);
+  assert.match(dom.containerNote.textContent, /Connect/);
+  const options = context.executionOptions;
+  assert.equal(options('container', 'enabled', 'tag', 'tag'), null);
+  assert.equal(options('local', '--tools', '', ''), null);
+  assert.equal(options('local', 'disabled', 'tag', 'tag').join(' '), '--execution local --network disabled');
+  const digest = `sha256:${'a'.repeat(64)}`;
+  assert.equal(options('container', 'enabled', digest, digest).length, 8);
+  assert.deepEqual(rows, []);
+});
+
+test('execution settings switch from local to container without dispatching invalid options', () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const elements = {};
+  const field = id => elements[id] ??= {
+    options: [{}, {}], setAttribute(name, value) { this[name] = value; },
+    removeAttribute(name) { delete this[name]; },
+  };
+  const mounts = field('execution-mounts');
+  mounts.replaceChildren = () => { mounts.rows = []; };
+  mounts.append = row => mounts.rows.push(row);
+  mounts.querySelectorAll = () => mounts.rows.map(row => row.children[0]);
+  const executionForm = { dataset: {}, elements: { namedItem: field } };
+  const state = { connected: true, embedded: true, projects: { mode: 'development', enabled: true, network_access: false, projects: [{id: 'project-3', name: 'Docs'}] } };
+  const context = vm.createContext({
+    state, dom: { executionForm }, document: { querySelector: selector => field(selector.slice(1)) },
+    URLSearchParams, t, node: () => ({ dataset: {}, children: [], append(child) { this.children.push(child); } }),
+  });
+  vm.runInContext(source.slice(source.indexOf('function executionOptions('), source.indexOf('function renderProviderList(')), context);
+  for (const id of ['gateway', 'workload']) field(`execution-${id}`).value = '';
+  context.hydrateExecutionForm();
+  assert.equal(executionForm.hidden, false);
+  assert.equal(field('execution-mode').value, 'local');
+  const apply = field('execution-apply');
+  field('execution-policy').value = 'strict';
+  executionForm.onchange();
+  assert.match(new URL(apply.href).searchParams.get('args'), /;--strict-tools$/);
+  field('execution-mode').value = 'container';
+  executionForm.oninput();
+  assert.equal(apply.href, undefined);
+  const digest = `sha256:${'a'.repeat(64)}`;
+  field('execution-gateway').value = field('execution-workload').value = digest;
+  executionForm.oninput();
+  assert.equal(new URL(apply.href).searchParams.get('args'),
+    `--execution;container;--network;disabled;--gateway-image;${digest};--container-image;${digest};NXA_CONTAINER_ALLOCATION=dedicated;NXA_CONTAINER_LIMITS=2:4:256`);
+  field('execution-cpus').value = 0;
+  executionForm.oninput();
+  assert.equal(apply.href, undefined);
+  field('execution-cpus').value = 4;
+  field('execution-allocation').value = 'shared';
+  executionForm.onchange();
+  assert.equal(apply.href, undefined);
+  mounts.querySelectorAll()[0].value = 'ro';
+  field('execution-workload').value = `registry.example:5000/nxa@${digest}`;
+  executionForm.oninput();
+  assert.match(new URL(apply.href).searchParams.get('args'), /LIMITS=4:4:256;NXA_CONTAINER_MOUNTS=project-3:ro$/);
+  state.parkedSessions = new Map([['other', { activity: 'active' }]]);
+  let blocked = false;
+  apply.onclick({ preventDefault() { blocked = true; } });
+  assert.equal(blocked, true);
+  state.embedded = false;
+  context.hydrateExecutionForm();
+  assert.equal(apply.hidden, true);
+  assert.match(field('execution-cli').value, /^--execution container --network disabled/);
 });
 
 test('settings categories select one panel, retain form drafts and reset scrolling', () => {

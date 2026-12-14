@@ -452,6 +452,74 @@ fn fake_or_container_modes_refuse_projects_without_exposing_paths() {
     assert!(body["error"].is_string());
 }
 
+#[cfg(feature = "container")]
+#[test]
+fn container_mode_reports_allocation_without_host_paths() {
+    let root = temp_root("container-report");
+    std::fs::create_dir_all(&root).unwrap();
+    let server = |allocation: Option<nxa_server::ContainerAllocation>| {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_time()
+            .build()
+            .expect("test executor builds");
+        let mut server = Server::new(runtime.handle().clone());
+        std::mem::forget(runtime);
+        server.set_auth_token(TOKEN).expect("token validates");
+        server
+            .set_tools_mode(nxa_server::ToolsMode::Container {
+                root: root.clone(),
+                gateway_image: "nxa-gateway:test".into(),
+                workload_image: "nxa-workload:test".into(),
+            })
+            .expect("container root binds");
+        if let Some(allocation) = allocation {
+            server.set_container_allocation(allocation);
+        }
+        spawn(server)
+    };
+
+    let (status, body) = get(server(None), "/projects", true);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["mode"], "container");
+    assert_eq!(body["enabled"], false);
+    assert!(
+        body["allocation"].is_null(),
+        "disposable sessions are unmanaged"
+    );
+    assert_eq!(body["mounts"], serde_json::json!([]));
+    assert_eq!(body["images"]["gateway"], "nxa-gateway:test");
+    assert_eq!(body["images"]["workload"], "nxa-workload:test");
+
+    let (_, body) = get(
+        server(Some(nxa_server::ContainerAllocation::Shared)),
+        "/projects",
+        true,
+    );
+    assert_eq!(body["allocation"], "shared");
+    let port = server(Some(nxa_server::ContainerAllocation::Dedicated));
+    let (_, body) = get(port, "/projects", true);
+    assert_eq!(body["allocation"], "dedicated");
+    assert_eq!(body["enabled"], true);
+    assert_eq!(body["default"]["id"], "default");
+    let other = temp_root("container-other");
+    let payload = serde_json::json!({"name":"Other","path":other});
+    let (status, added) = post(port, "/projects", &payload.to_string());
+    assert_eq!(status, 201, "{added}");
+    assert!(!added.to_string().contains(other.to_str().unwrap()));
+    let id = added["project"]["id"].as_str().unwrap();
+    let (status, _) = post(port, &format!("/projects/{id}/files"), "{}");
+    assert_eq!(status, 200);
+    std::fs::remove_dir_all(other).unwrap();
+    let text = String::from_utf8(body.to_string().into_bytes()).unwrap();
+    assert!(
+        !text.contains(root.to_str().unwrap()),
+        "no host paths are reported"
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn configuration_and_project_writes_require_configured_authentication() {
     let runtime = tokio::runtime::Builder::new_multi_thread()

@@ -37,8 +37,11 @@ if ! xz --arm64 --lzma2 </dev/null >/dev/null; then
   echo 'An xz build with ARM64 BCJ support is required.' >&2
   exit 1
 fi
-CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z cargo build --profile "$PROFILE" --locked \
-  --target "$TARGET" --target-dir "$BUILD" -p nxa-cli --features container --bins
+# Repeated ARM64 instruction sequences compress better in ULMO than the
+# smaller executable produced by outlining. Scope this to the final LTO link.
+CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z cargo rustc --profile "$PROFILE" --locked \
+  --target "$TARGET" --target-dir "$BUILD" -p nxa-cli --features container --bin nxa \
+  -- -C llvm-args=--enable-machine-outliner=never
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/packaging/macos/Info.plist" "$APP/Contents/Info.plist"
@@ -79,6 +82,9 @@ BYTES=$(wc -c < "$STAGING/package.dmg")
 if [ "$BYTES" -ge 1474560 ]; then
   echo "DMG exceeds the floppy budget: $BYTES bytes (must be < 1474560)." >&2
   exit 1
+fi
+if [ "$BYTES" -ge 1450000 ]; then
+  echo "::warning::DMG has only $((1474560 - BYTES - 1)) bytes of headroom."
 fi
 hdiutil verify "$STAGING/package.dmg"
 mv "$STAGING/package.dmg" "$DMG"

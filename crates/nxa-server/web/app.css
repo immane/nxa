@@ -3762,6 +3762,13 @@ dialog .theme-card {
   margin-top: 12px;
 }
 
+#execution-form :is(input, select, textarea) { width: 100%; min-width: 0; }
+#execution-form .execution-limits { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 12px; }
+#execution-mounts label { display: grid; grid-template-columns: 1fr 45%; gap: 10px; align-items: center; overflow-wrap: anywhere; }
+#execution-apply { padding: 7px 12px; border-radius: 7px; color: var(--accent-ink); background: var(--accent); text-decoration: none; font-weight: 600; }
+#execution-apply[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+#execution-cli { min-height: 88px; overflow-wrap: anywhere; resize: vertical; }
+
 .config-form .form-grid > div > label {
   margin-top: 0;
 }

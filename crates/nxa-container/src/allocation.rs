@@ -153,7 +153,6 @@ struct Slot {
 #[derive(Default)]
 struct Runs {
     generation: u64,
-    active: Weak<RunLease>,
 }
 
 struct RunLease {
@@ -168,6 +167,11 @@ struct Session {
 }
 
 impl ContainerManager {
+    /// Explicit startup grants are bound to one primary root.
+    pub fn supports_project_selection(&self) -> bool {
+        self.primary.is_none()
+    }
+
     /// Parse an operator-owned, immutable list of additional project grants.
     pub fn with_projects(primary: &Path, json: &str) -> Result<Self, ContainerError> {
         let projects: Vec<ProjectMount> =
@@ -178,6 +182,15 @@ impl ContainerManager {
             primary: Some(primary.to_owned()),
             ..Self::default()
         })
+    }
+
+    /// Reports configured extra mounts as names and effective write access.
+    /// Host paths stay on the host side.
+    pub fn mounts(&self) -> Vec<(&str, bool)> {
+        self.projects
+            .iter()
+            .map(|project| (project.name.as_str(), project.writable))
+            .collect()
     }
 
     /// Attach only to a matching primary workspace and grant set.
@@ -457,9 +470,6 @@ impl ToolPort for Port {
             &slot.runs
         };
         let mut runs = gate.lock().map_err(|_| "container run lock failed")?;
-        if runs.active.strong_count() != 0 {
-            return Err("container busy; retry after the active run finishes");
-        }
         slot.check_ready()?;
         if read_only {
             // The Plan gate serializes creation. Never replace Build on failure.
@@ -490,8 +500,7 @@ impl ToolPort for Port {
             generation: runs.generation,
             read_only,
         });
-        runs.active = Arc::downgrade(&lease);
-        *session = runs.active.clone();
+        *session = Arc::downgrade(&lease);
         Ok(Some(Box::new(lease)))
     }
 
@@ -639,11 +648,11 @@ mod tests {
             let old = a.bind_dispatch_scope(scope()).unwrap();
             assert!(b.bind_dispatch_scope(scope()).is_none());
             assert!(b.prepare_run_mode(true).is_err());
+            assert!(a.acquire_run_lease().is_err());
             drop(first);
-            assert!(b.acquire_run_lease().is_err());
-            drop(lease);
             let next = b.acquire_run_lease().unwrap().unwrap();
             assert_ne!(b.bind_dispatch_scope(scope()).unwrap(), old);
+            drop(lease);
             drop(second);
             let slot = manager.slots.lock().unwrap()[0].slot.clone();
             assert!(slot.upgrade().is_some());
@@ -670,11 +679,18 @@ mod tests {
         assert!(plan.prepare_run_mode(true).is_ok());
         assert!(build.prepare_run_mode(false).is_ok());
         for mode in [false, true] {
-            assert!(competing[0].port().acquire_mode_lease(mode).is_err());
+            let other = competing[0]
+                .port()
+                .acquire_mode_lease(mode)
+                .unwrap()
+                .unwrap();
+            assert!(competing[0].port().prepare_run_mode(mode).is_ok());
+            assert!(competing[0].port().acquire_mode_lease(!mode).is_err());
+            drop(other);
         }
         drop(_plan);
         assert!(competing[0].port().acquire_mode_lease(true).is_ok());
-        assert!(competing[0].port().acquire_mode_lease(false).is_err());
+        assert!(competing[0].port().acquire_mode_lease(false).is_ok());
     }
 
     #[test]
@@ -878,6 +894,20 @@ mod tests {
                 );
             port.execute(&call, &context)
         };
+        // Each command must see both peers before it can finish. Sequential
+        // dispatch would time out even if all leases were granted.
+        let peers = [attach(), attach()];
+        std::thread::scope(|scope| {
+            for (index, tools) in [&build, &peers[0], &peers[1]].into_iter().enumerate() {
+                scope.spawn(move || {
+                    let _lease = (index != 0).then(|| tools[0].port().acquire_run_lease().unwrap().unwrap());
+                    let command = format!(": > ready{index}; for i in {{1..100}}; do if [[ -f ready0 && -f ready1 && -f ready2 ]]; then exit 0; fi; sleep 0.05; done; exit 1");
+                    let result = invoke(tools, "host_exec", serde_json::json!({"shell_command":command}));
+                    assert_eq!(result.status(), ExecutionStatus::Succeeded, "{}", result.content());
+                });
+            }
+        });
+        drop(peers);
         let list = serde_json::json!({"path":"/workspace/@projects"});
         let page = invoke(&build, "host_list", list.clone());
         assert!(page.content().contains("/workspace/api rw"));

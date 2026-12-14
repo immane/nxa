@@ -2,23 +2,22 @@
 
 ## Server allocation preview
 
-On Unix, set `NXA_CONTAINER_ALLOCATION=shared` or
-`NXA_CONTAINER_ALLOCATION=dedicated` before starting a container-enabled
-`nxa-server` with the usual `--execution container`, workspace and image
-options. Leave it unset for disposable per-session execution. Local, TUI
-and headless startup are unchanged.
+On Unix, `nxa-server --execution container` defaults to Dedicated allocation.
+Authenticated sessions select the same project IDs as local execution.
+The server resolves each ID through the existing catalog; registering a
+project does not mount it in other projects' containers.
 
 Shared reserves one slot per manager; Dedicated keys slots by canonical
-project directory. The server accepts one fixed workspace at startup, so
-both options let chats in that workspace reuse one Build workload and
-gateway. A conflicting primary root for Shared, image, network policy or tool budget
+project directory. Explicit `NXA_CONTAINER_ALLOCATION=shared` or a fixed
+grant list retains the single-startup-workspace preview described below.
+A conflicting primary root for Shared, image, network policy or tool budget
 is rejected rather than silently changing an active allocation. Sessions
 share writable state and may see processes left by earlier commands.
 Only enable reuse within a single trust domain.
 
-One run holds each workload through preparation, approvals and tool calls.
-A competing run in the same mode fails before provider dispatch; retry when
-the slot is free. Managed Plan starts a separate read-only pair on demand,
+Each session holds its own run lease. Concurrent sessions can run commands
+in the same workload. An uncertain dispatch can quarantine the whole workload,
+affecting its peers. Managed Plan starts a separate read-only pair on demand,
 so another chat can inspect live files without stopping Build. Plan cannot
 execute commands. The two pairs consume both process capacity slots until
 released; if no slot is free, Plan fails without replacing Build. Disposable
@@ -58,6 +57,49 @@ only the primary and explicit extras. All chats on this server receive the
 same grants. Shell can access all mounted projects within their mount
 permissions. Plan mounts all projects read-only. To change or revoke grants,
 stop the server and confirm cleanup before restarting with the new list.
+
+### Web controls (0.4.2-beta.3)
+
+The composer mode chip now offers **Build** and **Plan** for the next task in
+container-backed sessions. Plan dispatches through the managed read-only
+workload, so it does not stop Build. The chip shows "Container" state from the
+server; the choice applies to the next task only, and a restart is not needed.
+
+Settings → Execution reports the effective allocation (Disposable session,
+Managed Shared, or Managed Dedicated), tool network state, and extra mount
+names with `rw`/`ro` access. Host paths are never reported in container mode.
+Changing grants or images still requires restarting the server.
+
+### macOS app
+
+Once a project is open, the desktop launcher stops forcing local execution and
+passes the project root to the server, which resolves the configured execution
+mode. Before any project is selected, the service still runs locally with fake
+tools so the in-app folder picker works. If the configured container cannot
+start, the app reports a stopped service and points at the log; it does not
+retry with local execution.
+
+In Settings → Execution choose Local or Container and the tool network policy.
+Local supports automatic project tools or approval before edits and commands.
+Container accepts local `sha256:` image IDs and pinned `repository@sha256:…`
+references. The UI remembers the last active images if browser storage is available.
+
+Dedicated is the default. Shared lets the startup workspace mount selected
+catalog projects read-only or read/write. Its Shell can access every selected
+mount. Sessions opened directly in other projects retain their own Dedicated
+containers. Remove a grant and restart before deleting the mounted project.
+For CLI launches, set `NXA_CONTAINER_ALLOCATION=shared` and
+`NXA_CONTAINER_MOUNTS=project-1:ro,project-2:rw` instead of a fixed path list.
+`NXA_CONTAINER_LIMITS=2:4:256` specifies CPU cores (1–64), memory in GiB
+(1–256), and maximum processes (32–4096) per workload. Memory and swap
+limits are equal. These limits apply separately to Build and Plan.
+
+Finish running tasks first.
+Choose Save and restart service and confirm the settings in the native dialog.
+The launcher remembers the options in app preferences after the new server
+is ready. A standalone browser shows the equivalent startup arguments for
+the server operator. Preserve the project catalog and session store to reopen
+saved conversations. Restart does not resume an in-flight command.
 
 ## Tool network selection
 

@@ -191,6 +191,25 @@ function toolsModeFixture() {
   return { state, dom, document, update };
 }
 
+test('container sessions offer Build and Plan for the next task', () => {
+  const { state, dom, update } = toolsModeFixture();
+  state.projects = { mode: 'container', enabled: false };
+  state.session = null;
+  update();
+  assert.equal(dom.toolsMode.hidden, false);
+  assert.equal(dom.toolsMode.disabled, false);
+  assert.equal(dom.toolsMode.textContent, 'Build');
+  assert.equal(dom.toolsModeAuto.textContent, 'Build');
+  assert.equal(dom.toolsModeReadOnly.textContent, 'Plan');
+  dom.toolsModeReadOnly.handlers.click();
+  assert.equal(state.readOnlyNextTask, true);
+  assert.equal(dom.toolsMode.textContent, 'Plan');
+  assert.equal(dom.toolsModeAnnouncement.textContent, 'Plan for the next task.');
+  dom.toolsModeAuto.handlers.click();
+  assert.equal(state.readOnlyNextTask, false);
+  assert.equal(dom.toolsMode.textContent, 'Build');
+});
+
 test('tool mode stays open and exposes a native, independently checked Helper permission only in Auto', () => {
   const { state, dom, document } = toolsModeFixture();
   assert.equal(dom.toolsModeHelper.hidden, false);

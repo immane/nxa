@@ -210,6 +210,7 @@
       <button type="button" data-settings-section="connection-form" aria-controls="connection-form" data-i18n>Connection</button>
       <button type="button" data-settings-section="thinking-form" aria-controls="thinking-form" data-i18n>Thinking</button>
       <button type="button" data-settings-section="projects-block" aria-controls="projects-block" data-i18n>Projects</button>
+      <button type="button" data-settings-section="container-block" aria-controls="container-block" data-i18n>Execution</button>
       <button type="button" data-settings-section="providers-block" aria-controls="providers-block" data-i18n>Providers</button>
       <button type="button" data-settings-section="models-block" aria-controls="models-block" data-i18n>Models</button>
       <button type="button" data-settings-section="plugins-block" aria-controls="plugins-block" data-i18n>Plugins</button>
@@ -394,6 +395,57 @@
           <div class="dialog-actions"><button class="primary" id="add-project" type="submit">Add project</button></div>
           <p class="dialog-status status" id="project-status" role="status"></p>
         </form>
+      </div>
+    </section>
+    <section class="settings-panel" id="container-block" aria-labelledby="container-title" hidden>
+      <h3 id="container-title" data-i18n>Execution</h3>
+      <div class="config-content">
+        <p class="muted" id="container-note" data-i18n>Connect to inspect execution settings.</p>
+        <form id="execution-form" class="config-form" hidden>
+          <div class="form-grid">
+            <div><label for="execution-mode" data-i18n>Execution backend</label>
+              <select id="execution-mode"><option value="local" data-i18n>Local</option><option value="container" data-i18n>Container</option></select>
+            </div>
+            <div><label for="execution-network" data-i18n>Tool network</label>
+              <select id="execution-network"><option value="disabled" data-i18n>Disabled</option><option value="enabled" data-i18n>Enabled</option></select>
+            </div>
+          </div>
+          <div id="execution-local">
+            <label for="execution-policy" data-i18n>Local permissions</label>
+            <select id="execution-policy"><option value="development" data-i18n>Auto in project</option><option value="strict" data-i18n>Ask before edits and commands</option></select>
+          </div>
+          <div id="execution-images" hidden>
+            <label for="execution-allocation" data-i18n>Container allocation</label>
+            <select id="execution-allocation">
+              <option value="dedicated" data-i18n>Dedicated · one container per project</option>
+              <option value="shared" data-i18n>Shared · mount other projects in the startup workspace</option>
+            </select>
+            <p class="hint" data-i18n>Sessions share a container within each project. Plan is read-only.</p>
+            <div id="execution-shared" hidden>
+              <p class="hint" data-i18n>Shell in the startup workspace can access every selected mount. Other project sessions keep their own containers.</p>
+              <div id="execution-mounts"></div>
+            </div>
+            <label for="execution-gateway" data-i18n>Gateway image</label>
+            <input id="execution-gateway" placeholder="sha256:…" spellcheck="false" maxlength="512" required>
+            <label for="execution-workload" data-i18n>Workload image</label>
+            <input id="execution-workload" placeholder="registry/image@sha256:…" spellcheck="false" maxlength="512" required>
+            <p class="hint" data-i18n>Use locally available image IDs or repository digests. Tags are not supported.</p>
+            <div class="form-grid execution-limits">
+              <div><label for="execution-cpus" data-i18n>CPU cores</label><input id="execution-cpus" type="number" min="1" max="64" value="2" required></div>
+              <div><label for="execution-memory" data-i18n>Memory (GiB)</label><input id="execution-memory" type="number" min="1" max="256" value="4" required></div>
+              <div><label for="execution-pids" data-i18n>Process limit</label><input id="execution-pids" type="number" min="32" max="4096" value="256" required></div>
+            </div>
+          </div>
+          <p class="hint" data-i18n>Changes take effect after a service restart. Saved conversations can be reopened.</p>
+          <div class="dialog-actions">
+            <button id="execution-reset" type="button" data-i18n>Reset</button>
+            <a id="execution-apply" hidden data-i18n>Save and restart service</a>
+          </div>
+          <label id="execution-cli-label" for="execution-cli" data-i18n>Restart the server with these execution options</label>
+          <textarea id="execution-cli" rows="4" readonly></textarea>
+          <p role="status" id="execution-status"></p>
+        </form>
+        <div class="config-list" id="container-settings"></div>
       </div>
     </section>
     <section class="settings-panel" id="providers-block" aria-labelledby="providers-title" hidden>

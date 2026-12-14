@@ -53,6 +53,10 @@ const dom = {
   chooseProjectFolder: document.querySelector('#choose-project-folder'),
   addProject: document.querySelector('#add-project'),
   projectStatus: document.querySelector('#project-status'),
+  containerBlock: document.querySelector('#container-block'),
+  executionForm: document.querySelector('#execution-form'),
+  containerNote: document.querySelector('#container-note'),
+  containerSettings: document.querySelector('#container-settings'),
   providerList: document.querySelector('#provider-list'),
   providerForm: document.querySelector('#provider-form'),
   providerFields: document.querySelector('#provider-fields'),
@@ -1546,7 +1550,7 @@ function renderProjectsList() {
     dom.projectsNote.textContent = state.projects?.desktop_project_picker === true
       ? 'Local tools are off. Open a project to enable them for that folder.'
       : state.projects?.mode === 'container'
-      ? `Container tools are active. Tool network ${state.projects.network_access === false ? 'disabled' : state.projects.network_access === true ? 'enabled (experimental public-egress gateway)' : 'not reported'}. Per-project roots are not available in container mode.`
+      ? containerProjectsNote()
       : 'Real tools are not enabled. Start nxa-server with --tools real --tools-root PATH to bind projects.';
     if (state.projects?.desktop_project_picker === true) {
       const open = node('a', '', 'Open Project…');
@@ -1581,7 +1585,7 @@ function renderProjectsList() {
     const item = node('div', 'config-item');
     const text = node('div', 'config-item-text');
     text.append(node('span', 'config-item-title', project.name));
-    text.append(node('span', 'config-item-meta', `${project.id} · ${project.path}`));
+    text.append(node('span', 'config-item-meta', project.path ? `${project.id} · ${project.path}` : project.id));
     item.append(text);
     if (removable) {
       const actions = node('div', 'config-item-actions');
@@ -1640,6 +1644,174 @@ async function chooseProjectFolder() {
     state.projectPicking = false;
     updateControls();
   }
+}
+
+function containerProjectsNote() {
+  const network = state.projects.network_access === false ? 'disabled'
+    : state.projects.network_access === true ? 'enabled (experimental public-egress gateway)' : 'not reported';
+  const allocation = state.projects.allocation === 'shared' ? 'Managed Shared allocation'
+    : state.projects.allocation === 'dedicated' ? 'Managed Dedicated allocation'
+    : 'Disposable session container';
+  const mounts = Array.isArray(state.projects.mounts) ? state.projects.mounts : [];
+  const extra = mounts.length === 0 ? 'No extra project mounts.'
+    : `Extra mounts: ${mounts.map(project => `${project.name} (${project.writable === true ? 'rw' : 'ro'})`).join(', ')}.`;
+  return `Container tools are active · ${allocation} · tool network ${network}. ${extra} Session project roots are configured at server startup.`;
+}
+
+function renderContainerSettings() {
+  const isContainer = state.projects?.mode === 'container';
+  if (dom.executionForm?.elements) hydrateExecutionForm();
+  if (!dom.containerSettings) return;
+  if (!isContainer) {
+    dom.containerSettings.replaceChildren();
+    if (dom.containerNote) dom.containerNote.textContent = state.projects?.enabled
+      ? t('Current backend: Local') : t('Connect to inspect execution settings.');
+    return;
+  }
+  const network = state.projects.network_access === false ? 'Disabled'
+    : state.projects.network_access === true ? 'Enabled (experimental public egress)' : 'Not reported';
+  const allocation = state.projects.allocation === 'shared' ? 'Managed Shared · sessions share writable state and processes'
+    : state.projects.allocation === 'dedicated' ? 'Managed Dedicated · one workload per project'
+    : 'Disposable · the workload is recreated for each session';
+  const mounts = Array.isArray(state.projects.mounts) ? state.projects.mounts : [];
+  const images = state.projects.images || {};
+  const rows = [
+    ['Execution', 'Container · selected at server startup'],
+    ['Allocation', allocation],
+    ['Tool network', network],
+    ['Gateway image', typeof images.gateway === 'string' ? images.gateway : t('Not reported')],
+    ['Workload image', typeof images.workload === 'string' ? images.workload : t('Not reported')],
+    ['Project mounts', mounts.length === 0 ? t('Primary workspace only')
+      : mounts.map(project => `${project.name} (${project.writable === true ? 'rw' : 'ro'})`).join(', ')],
+    ['Workspace selection', state.projects.enabled ? 'Selected per session · sessions in one project share a container' : 'Primary workspace is fixed at server startup'],
+  ];
+  dom.containerSettings.replaceChildren();
+  for (const [title, value] of rows) {
+    const item = node('div', 'config-item');
+    const text = node('div', 'config-item-text');
+    text.append(node('span', 'config-item-title', t(title)));
+    const literal = ['Gateway image', 'Workload image', 'Project mounts'].includes(title);
+    text.append(node('span', 'config-item-meta', literal ? value : t(value)));
+    item.append(text);
+    dom.containerSettings.append(item);
+  }
+  if (dom.containerNote) {
+    dom.containerNote.textContent = t(state.projects.allocation
+      ? 'Container execution is active. These values come from the server’s startup configuration.'
+      : 'Container execution is active with a disposable per-session workload.');
+  }
+}
+
+function executionOptions(mode, network, gateway, workload) {
+  if (!['local', 'container'].includes(mode) || !['enabled', 'disabled'].includes(network)) return null;
+  const args = ['--execution', mode, '--network', network];
+  if (mode === 'container') {
+    if (![gateway, workload].every(image => image.length <= 512 && /^(?:[a-z0-9][a-z0-9._:/-]*@)?sha256:[a-fA-F0-9]{64}$/.test(image))) return null;
+    args.push('--gateway-image', gateway, '--container-image', workload);
+  }
+  return args;
+}
+
+function hydrateExecutionForm() {
+  const form = dom.executionForm;
+  const projects = state.projects;
+  const container = projects?.mode === 'container';
+  form.hidden = !['development', 'strict', 'container'].includes(projects?.mode)
+    || (container && !projects.enabled);
+  if (form.hidden) {
+    delete form.dataset.generation;
+    return;
+  }
+  const field = id => form.elements.namedItem(`execution-${id}`);
+  const apply = document.querySelector('#execution-apply');
+  const status = document.querySelector('#execution-status');
+  const mountList = document.querySelector('#execution-mounts');
+  const currentMounts = new Map((projects.mounts || []).map(m => [m.name, m.writable ? 'rw' : 'ro']));
+  const fresh = form.dataset.generation !== String(state.connectGeneration);
+  const previous = new Map(fresh ? [] : [...mountList.querySelectorAll('select')].map(s => [s.dataset.project, s.value]));
+  mountList.replaceChildren();
+  for (const project of projects.projects || []) {
+    const row = node('label', '', project.name);
+    const access = node('select');
+    access.dataset.project = project.id;
+    for (const [value, title] of [['off', 'Not mounted'], ['ro', 'Read only'], ['rw', 'Read and write']]) {
+      const option = node('option', '', t(title));
+      option.value = value;
+      access.append(option);
+    }
+    access.value = previous.get(project.id) || currentMounts.get(project.id) || 'off';
+    row.append(access);
+    mountList.append(row);
+  }
+  field('mode').options[1].disabled = projects.container_supported === false;
+  if (fresh) {
+    form.dataset.generation = String(state.connectGeneration);
+    field('mode').value = container ? 'container' : 'local';
+    field('policy').value = projects.mode === 'strict' ? 'strict' : 'development';
+    field('allocation').value = projects.allocation === 'shared' ? 'shared' : 'dedicated';
+    field('cpus').value = projects.limits?.cpus ?? 2;
+    field('memory').value = projects.limits?.memory_gib ?? 4;
+    field('pids').value = projects.limits?.pids ?? 256;
+    field('network').value = projects.network_access === true ? 'enabled' : 'disabled';
+    for (const name of ['gateway', 'workload']) {
+      const image = projects.images?.[name];
+      field(name).value = image || '';
+      // Keep only the two image references, never grants, across local restarts.
+      try {
+        const key = `nxa.execution.${name}`;
+        if (image) localStorage.setItem(key, image);
+        else field(name).value = localStorage.getItem(key) || '';
+      } catch { /* Storage is optional. */ }
+    }
+  }
+  const update = () => {
+    const mode = field('mode').value;
+    const shared = mode === 'container' && field('allocation').value === 'shared';
+    document.querySelector('#execution-local').hidden = mode !== 'local';
+    document.querySelector('#execution-shared').hidden = !shared;
+    document.querySelector('#execution-images').hidden = mode !== 'container';
+    for (const name of ['gateway', 'workload', 'cpus', 'memory', 'pids']) field(name).disabled = mode !== 'container';
+    const args = executionOptions(mode, field('network').value, field('gateway').value.trim(), field('workload').value.trim());
+    const env = [];
+    const mounts = [...mountList.querySelectorAll('select')].filter(s => s.value !== 'off')
+      .map(s => `${s.dataset.project}:${s.value}`);
+    let error = args ? '' : t('Both images require a sha256 digest.');
+    if (mode === 'container') {
+      const limits = ['cpus', 'memory', 'pids'].map(name => Number(field(name).value));
+      if (!limits.every((n, i) => Number.isInteger(n) && n >= [1, 1, 32][i] && n <= [64, 256, 4096][i])) {
+        error = t('Use 1–64 CPU cores, 1–256 GiB and 32–4096 processes.');
+      }
+      env.push(`NXA_CONTAINER_ALLOCATION=${shared ? 'shared' : 'dedicated'}`, `NXA_CONTAINER_LIMITS=${limits.join(':')}`);
+      if (shared) {
+        if (!mounts.length || !mounts.every(m => /^project-[0-9]{1,20}:(ro|rw)$/.test(m))) error = t('Select at least one project to share.');
+        env.push(`NXA_CONTAINER_MOUNTS=${mounts.join(',')}`);
+      }
+    } else if (args && field('policy').value === 'strict') {
+      args.push('--strict-tools');
+    }
+    status.textContent = error;
+    field('cli').hidden = document.querySelector('#execution-cli-label').hidden = state.embedded;
+    field('cli').value = error ? '' : [args.join(' '), ...(env.length ? [t('Environment variables'), ...env] : [])].join('\n');
+    apply.hidden = !state.embedded;
+    apply.setAttribute('aria-disabled', String(Boolean(error)));
+    if (apply.hidden || error) apply.removeAttribute('href');
+    else apply.href = `nxa://execution?${new URLSearchParams({ args: [...args, ...env].join(';') })}`;
+  };
+  document.querySelector('#execution-reset').onclick = () => {
+    delete form.dataset.generation;
+    hydrateExecutionForm();
+  };
+  form.onsubmit = event => event.preventDefault();
+  form.oninput = update;
+  form.onchange = update;
+  apply.onclick = event => {
+    if (!state.connected || state.active || state.inbox?.items?.length || state.inbox?.pending_child_results
+      || [...(state.parkedSessions?.values() || [])].some(view => view.activity !== 'completed' || view.inbox?.items?.length || view.inbox?.pending_child_results)) {
+      event.preventDefault();
+      status.textContent = t('Wait for running tasks to finish before restarting.');
+    }
+  };
+  update();
 }
 
 function renderProviderList() {
@@ -2120,6 +2292,7 @@ function renderConfigEditors({ hydrateThinking = false } = {}) {
     option.disabled = option.value !== 'inherit' && providers.length > 0 && !globallySupported;
   }
   renderProjectsList();
+  renderContainerSettings();
   renderSidebarTree();
   renderProviderList();
   renderModelList();
@@ -7666,7 +7839,7 @@ function updateModelTrigger() {
 
 function canChooseToolsMode() {
   const mode = state.projects?.mode;
-  return state.connected && (mode === 'development' || mode === 'windows-beta');
+  return state.connected && (mode === 'development' || mode === 'container' || mode === 'windows-beta');
 }
 
 function updateToolsModeChip() {
@@ -7679,9 +7852,10 @@ function updateToolsModeChip() {
       ? ['Auto in project · Windows Beta', `Project reads and new files run automatically. ${state.projects?.automatic_commands === true ? 'PowerShell commands run automatically through MXC.' : 'PowerShell commands require approval.'} Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.`]
       : ['Ask first · Windows Beta', 'New files and PowerShell commands require approval. Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.'],
     fakes: ['Demo tools', 'Scripted test tools; nothing touches your files.'],
-    container: ['Container', 'Tools run in the configured container.'],
+    container: ['Build', 'Container Build: project edits and commands run in the managed container. Plan uses a separate read-only workload, so it does not stop Build.'],
   };
   const entry = labels[mode];
+  const readOnlyLabel = mode === 'container' ? 'Plan' : 'Read only';
   dom.toolsMode.hidden = !entry;
   const canChoose = canChooseToolsMode();
   if (!canChoose) state.readOnlyNextTask = false;
@@ -7704,15 +7878,18 @@ function updateToolsModeChip() {
     hidePopoverIfOpen(dom.toolsModeMenu);
   }
   if (!entry) return;
-  const label = readOnly ? dom.toolsModeReadOnly.textContent : entry[0];
+  const label = readOnly ? readOnlyLabel : entry[0];
   dom.toolsMode.replaceChildren(icon(ICONS.shield, 13), document.createTextNode(label));
   if (canChoose) dom.toolsMode.append(node('span', 'chevron'));
   dom.toolsMode.title = readOnly
-    ? 'Read and search only. Edits and commands are blocked for the next task.'
+    ? mode === 'container'
+      ? 'Plan reads through a separate read-only workload. Edits and commands are blocked for the next task.'
+      : 'Read and search only. Edits and commands are blocked for the next task.'
     : entry[1];
   dom.toolsModeAuto.textContent = entry[0];
   dom.toolsModeAuto.title = entry[1];
   dom.toolsModeAuto.setAttribute('aria-pressed', String(!readOnly));
+  dom.toolsModeReadOnly.textContent = readOnlyLabel;
   dom.toolsModeReadOnly.setAttribute('aria-pressed', String(readOnly));
   if (canChoose && (helperVisibilityChanged || moveHelperFocus) && popoverIsOpen(dom.toolsModeMenu)) {
     if (helperVisibilityChanged) positionPopover(dom.toolsModeMenu, dom.toolsMode, 'start');
@@ -8202,6 +8379,7 @@ for (const button of dom.settingsButtons) {
   button.addEventListener('click', () => {
     const id = button.dataset.settingsSection;
     selectSettingsSection(id);
+    if (id === 'container-block' && dom.executionForm?.elements) renderContainerSettings();
     if (id === 'plugins-block' && pluginFile) void loadPlugins();
   });
 }

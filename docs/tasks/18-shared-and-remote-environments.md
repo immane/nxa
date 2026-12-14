@@ -17,6 +17,14 @@ workspace and grants are fixed at startup for all chats. Per-chat project
 selection, live grant changes and frontend controls remain follow-on work.
 The product rules below describe the target behavior.
 
+**0.4.2-beta.3:** Container-backed Web sessions choose Build or Plan for the
+next task; Plan uses the managed read-only workload. The project settings page
+reports the allocation, tool network and extra mount names from `/projects`.
+No host paths are reported in container mode. The macOS launcher no longer
+forces local execution once a project is open. The default authenticated
+container server uses the local project catalog and shares a Dedicated
+workload per canonical root, with concurrent session leases.
+
 ## Goal
 
 Give projects three choices: **Local**, **Shared Container**, and **Dedicated
@@ -29,9 +37,8 @@ stage.
 
 ## Product rules
 
-- **Local remains the default until container execution is selected.** Shared
-  is the default container allocation: projects on the same backend process
-  reuse one managed Build workload. Dedicated reserves a Build workload for
+- **Local remains the default until container execution is selected.** Dedicated
+  is the default server allocation. It reserves a Build workload for
   one project; its sessions still reuse it. Dedicated may override the image,
   network policy, and resource limits. Keep the existing disposable
   per-session path compatible during migration.
@@ -92,8 +99,17 @@ the only copy of unexported work.
   directory comparisons for large mount sets. Test more than eight grants,
   late duplicate and nested paths, read-only enforcement, and actionable
   failures when host or runtime limits are reached.
-- **0.4.2-beta.3:** Expose the existing allocation and mount settings in Web,
-  TUI, and the macOS launcher. Identify changes that require a restart.
+- **0.4.2-beta.3:** Container sessions resolve the same project catalog, and
+  sessions in one project share a Build container concurrently. Web sessions
+  choose Build or Plan for the next task. Settings → Execution exposes the
+  backend, local policy, network, allocation, per-project mounts, images and
+  Docker limits, then restarts the service from the embedded app; the macOS
+  launcher persists those options and refuses invalid ones. The launch
+  environment accepts `NXA_CONTAINER_MOUNTS` for catalog IDs and
+  `NXA_CONTAINER_LIMITS` for CPU, memory and process budgets. Keep release
+  blocked pending feature parity, including delegation, plugins and MCP,
+  native Linux isolation acceptance, clean shutdown, and end-to-end desktop
+  restart and session-resume checks.
 - **0.4.2-beta.4:** Allow operators to authorize workspace roots explicitly.
   Select projects beneath an already mounted root without recreating the
   workload. Shell can see the entire root, including unregistered siblings.
