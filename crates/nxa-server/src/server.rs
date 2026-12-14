@@ -3060,6 +3060,17 @@ impl Server {
                     .collect()
             });
             document["mounts"] = Value::Array(mounts);
+            if let ToolsMode::Container {
+                gateway_image,
+                workload_image,
+                ..
+            } = &self.tools_mode
+            {
+                document["images"] = serde_json::json!({
+                    "gateway": gateway_image,
+                    "workload": workload_image,
+                });
+            }
         }
         if mode == "windows-beta" {
             document["automatic_creation"] = Value::Bool(self.desktop_launcher);

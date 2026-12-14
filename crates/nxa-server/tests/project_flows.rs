@@ -488,6 +488,8 @@ fn container_mode_reports_allocation_without_host_paths() {
         "disposable sessions are unmanaged"
     );
     assert_eq!(body["mounts"], serde_json::json!([]));
+    assert_eq!(body["images"]["gateway"], "nxa-gateway:test");
+    assert_eq!(body["images"]["workload"], "nxa-workload:test");
 
     let (_, body) = get(
         server(Some(nxa_server::ContainerAllocation::Shared)),

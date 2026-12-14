@@ -53,6 +53,10 @@ const dom = {
   chooseProjectFolder: document.querySelector('#choose-project-folder'),
   addProject: document.querySelector('#add-project'),
   projectStatus: document.querySelector('#project-status'),
+  containerBlock: document.querySelector('#container-block'),
+  containerNav: document.querySelector('[data-settings-section="container-block"]'),
+  containerNote: document.querySelector('#container-note'),
+  containerSettings: document.querySelector('#container-settings'),
   providerList: document.querySelector('#provider-list'),
   providerForm: document.querySelector('#provider-form'),
   providerFields: document.querySelector('#provider-fields'),
@@ -1654,6 +1658,48 @@ function containerProjectsNote() {
   return `Container tools are active · ${allocation} · tool network ${network}. ${extra} Session project roots are configured at server startup.`;
 }
 
+function renderContainerSettings() {
+  const isContainer = state.projects?.mode === 'container';
+  if (dom.containerNav) dom.containerNav.hidden = !isContainer;
+  if (!dom.containerSettings) return;
+  if (!isContainer) {
+    dom.containerSettings.replaceChildren();
+    if (dom.containerBlock && dom.containerBlock.hidden === false) selectSettingsSection('appearance-panel');
+    return;
+  }
+  const network = state.projects.network_access === false ? 'Disabled'
+    : state.projects.network_access === true ? 'Enabled (experimental public egress)' : 'Not reported';
+  const allocation = state.projects.allocation === 'shared' ? 'Managed Shared · sessions share writable state and processes'
+    : state.projects.allocation === 'dedicated' ? 'Managed Dedicated · one workload per project'
+    : 'Disposable · the workload is recreated for each session';
+  const mounts = Array.isArray(state.projects.mounts) ? state.projects.mounts : [];
+  const images = state.projects.images || {};
+  const rows = [
+    ['Execution', 'Container · selected at server startup'],
+    ['Allocation', allocation],
+    ['Tool network', network],
+    ['Gateway image', typeof images.gateway === 'string' ? images.gateway : 'Not reported'],
+    ['Workload image', typeof images.workload === 'string' ? images.workload : 'Not reported'],
+    ['Project mounts', mounts.length === 0 ? 'Primary workspace only'
+      : mounts.map(project => `${project.name} (${project.writable === true ? 'rw' : 'ro'})`).join(', ')],
+    ['Workspace selection', 'Primary workspace is fixed at server startup'],
+  ];
+  dom.containerSettings.replaceChildren();
+  for (const [title, value] of rows) {
+    const item = node('div', 'config-item');
+    const text = node('div', 'config-item-text');
+    text.append(node('span', 'config-item-title', title));
+    text.append(node('span', 'config-item-meta', value));
+    item.append(text);
+    dom.containerSettings.append(item);
+  }
+  if (dom.containerNote) {
+    dom.containerNote.textContent = state.projects.allocation
+      ? 'Container execution is active. These values come from the server’s startup configuration.'
+      : 'Container execution is active with a disposable per-session workload.';
+  }
+}
+
 function renderProviderList() {
   dom.providerList.replaceChildren();
   const providers = Array.isArray(state.config?.providers) ? state.config.providers : [];
@@ -2132,6 +2178,7 @@ function renderConfigEditors({ hydrateThinking = false } = {}) {
     option.disabled = option.value !== 'inherit' && providers.length > 0 && !globallySupported;
   }
   renderProjectsList();
+  renderContainerSettings();
   renderSidebarTree();
   renderProviderList();
   renderModelList();

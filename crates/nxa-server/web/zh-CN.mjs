@@ -72,6 +72,8 @@ export default {
   "Connection": "连接",
   "Thinking": "思考",
   "Projects": "项目",
+  "Container": "容器",
+  "Execution mode, images, network access, and project mounts are startup settings. Restart the server with different options to change them.": "执行模式、镜像、网络访问和项目挂载都是启动设置。如需更改，请使用不同的选项重新启动服务器。",
   "Providers": "提供商",
   "Plugins": "插件",
   "About": "关于",

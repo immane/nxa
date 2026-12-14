@@ -70,6 +70,61 @@ test('project settings display reported tool networking without guessing old-ser
   ]);
 });
 
+test('container settings list the server startup configuration', () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  let rows = [];
+  const state = {
+    projects: {
+      mode: 'container', enabled: false, network_access: false, allocation: 'shared',
+      mounts: [{ name: 'api', writable: true }, { name: 'docs', writable: false }],
+      images: { gateway: 'sha256:g', workload: 'sha256:w' },
+    },
+  };
+  const dom = {
+    containerNav: { hidden: true },
+    containerBlock: { hidden: true },
+    containerNote: {},
+    containerSettings: {
+      replaceChildren() { rows = []; },
+      append(item) { rows.push(item); },
+    },
+  };
+  const node = (tag, cls, text) => ({
+    tag, cls, text, children: [],
+    append(child) { this.children.push(child); },
+  });
+  const context = vm.createContext({ state, dom, node, selectSettingsSection() {} });
+  vm.runInContext(source.slice(
+    source.indexOf('function renderContainerSettings('),
+    source.indexOf('function renderProviderList('),
+  ), context);
+  const render = () => vm.runInContext('renderContainerSettings()', context);
+  render();
+  assert.equal(dom.containerNav.hidden, false);
+  const values = Object.fromEntries(rows.map(row => {
+    const [title, meta] = row.children[0].children;
+    return [title.text, meta.text];
+  }));
+  assert.equal(values.Execution, 'Container · selected at server startup');
+  assert.match(values.Allocation, /Managed Shared/);
+  assert.equal(values['Tool network'], 'Disabled');
+  assert.equal(values['Gateway image'], 'sha256:g');
+  assert.equal(values['Workload image'], 'sha256:w');
+  assert.equal(values['Project mounts'], 'api (rw), docs (ro)');
+  assert.match(dom.containerNote.textContent, /startup configuration/);
+
+  state.projects.allocation = null;
+  state.projects.mounts = [];
+  vm.runInContext('renderContainerSettings()', context);
+  assert.match(rows[1].children[0].children[1].text, /Disposable/);
+  assert.equal(rows[5].children[0].children[1].text, 'Primary workspace only');
+
+  state.projects = { mode: 'development' };
+  vm.runInContext('renderContainerSettings()', context);
+  assert.equal(dom.containerNav.hidden, true);
+  assert.deepEqual(rows, []);
+});
+
 test('settings categories select one panel, retain form drafts and reset scrolling', () => {
   const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');

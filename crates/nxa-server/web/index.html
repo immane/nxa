@@ -210,6 +210,7 @@
       <button type="button" data-settings-section="connection-form" aria-controls="connection-form" data-i18n>Connection</button>
       <button type="button" data-settings-section="thinking-form" aria-controls="thinking-form" data-i18n>Thinking</button>
       <button type="button" data-settings-section="projects-block" aria-controls="projects-block" data-i18n>Projects</button>
+      <button type="button" data-settings-section="container-block" aria-controls="container-block" data-i18n hidden>Container</button>
       <button type="button" data-settings-section="providers-block" aria-controls="providers-block" data-i18n>Providers</button>
       <button type="button" data-settings-section="models-block" aria-controls="models-block" data-i18n>Models</button>
       <button type="button" data-settings-section="plugins-block" aria-controls="plugins-block" data-i18n>Plugins</button>
@@ -394,6 +395,14 @@
           <div class="dialog-actions"><button class="primary" id="add-project" type="submit">Add project</button></div>
           <p class="dialog-status status" id="project-status" role="status"></p>
         </form>
+      </div>
+    </section>
+    <section class="settings-panel" id="container-block" aria-labelledby="container-title" hidden>
+      <h3 id="container-title" data-i18n>Container</h3>
+      <div class="config-content">
+        <p class="muted" id="container-note">Container execution is configured when the server starts.</p>
+        <div class="config-list" id="container-settings"></div>
+        <p class="hint" id="container-hint" data-i18n>Execution mode, images, network access, and project mounts are startup settings. Restart the server with different options to change them.</p>
       </div>
     </section>
     <section class="settings-panel" id="providers-block" aria-labelledby="providers-title" hidden>
