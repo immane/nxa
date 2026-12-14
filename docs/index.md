@@ -152,8 +152,9 @@ The latter records the agreed direction, compatibility gates and packaging
 experiment; it does not describe a shipped interactive stdio backend.
 
 The follow-on [shared and remote container environments task](tasks/18-shared-and-remote-environments.md)
-covers project-level reuse, opt-in multi-project sharing, Web and desktop
-integration, and an SSH-based remote workspace pilot.
+covers Shared allocation with project-scoped file tools in one trust domain,
+Dedicated allocation with separate project mounts, Web/TUI/desktop options,
+and a later SSH-based remote workspace pilot.
 
 ## Reading Order
 

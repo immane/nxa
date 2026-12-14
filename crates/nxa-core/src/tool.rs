@@ -342,7 +342,13 @@ pub trait ToolPort {
     /// Returns the immutable registered descriptor for this revision.
     fn describe(&self) -> ToolSpec;
 
-    /// Prepares a session-owned backend for the next run's access mode.
+    /// A container's ports share one backend. The runtime retains the first
+    /// returned lease across preparation, approvals, and the entire run.
+    fn acquire_run_lease(&self) -> Result<Option<Box<dyn Send + Sync>>, &'static str> {
+        Ok(None)
+    }
+
+    /// Prepares the backend for the next run's access mode.
     fn prepare_run_mode(&self, _read_only: bool) -> Result<(), &'static str> {
         Ok(())
     }

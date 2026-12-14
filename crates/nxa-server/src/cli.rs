@@ -724,6 +724,23 @@ pub fn run(argv: &[String]) {
                         eprintln!("nxa-server: container workspace is unusable ({error})");
                         std::process::exit(1);
                     });
+                    #[cfg(unix)]
+                    if let Some(value) = std::env::var_os("NXA_CONTAINER_ALLOCATION") {
+                        let allocation = match value.to_str() {
+                            Some("shared") => nxa_container::ContainerAllocation::Shared,
+                            Some("dedicated") => nxa_container::ContainerAllocation::Dedicated,
+                            _ => {
+                                eprintln!(
+                                    "nxa-server: NXA_CONTAINER_ALLOCATION must be shared or dedicated"
+                                );
+                                std::process::exit(1);
+                            }
+                        };
+                        eprintln!(
+                            "nxa-server: {allocation:?} container; sessions share writable state and processes"
+                        );
+                        server.set_container_allocation(allocation);
+                    }
                     ToolsMode::Container {
                         root: canonical_root,
                         gateway_image: gateway_image

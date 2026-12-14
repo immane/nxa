@@ -2393,8 +2393,8 @@ impl Runtime {
             self.finish_run(&run, RunOutcome::Cancelled, None).await;
             return;
         }
-        // Container ports share one owner, so the first call recreates the
-        // environment and the rest observe the prepared mode.
+        // Reserve the allocation before any port can change its access mode.
+        let _container_lease;
         if self.shared.policy.is_container() {
             let ports: Vec<_> = self
                 .shared
@@ -2404,21 +2404,32 @@ impl Runtime {
                 .collect();
             // Retain the active run until preparation settles, even if cancelled.
             let prepared = tokio::task::spawn_blocking(move || {
+                let mut lease = None;
+                for port in &ports {
+                    lease = port.acquire_run_lease()?;
+                    if lease.is_some() {
+                        break;
+                    }
+                }
                 ports
                     .iter()
-                    .try_for_each(|port| port.prepare_run_mode(read_only))
+                    .try_for_each(|port| port.prepare_run_mode(read_only))?;
+                Ok(lease)
             })
             .await
             .unwrap_or(Err("container preparation worker failed"));
-            if let Err(message) = prepared {
-                self.finish_run(
-                    &run,
-                    RunOutcome::Failed,
-                    Some(runtime_error(ErrorCategory::ToolFailure, message)),
-                )
-                .await;
-                return;
-            }
+            _container_lease = match prepared {
+                Ok(lease) => lease,
+                Err(message) => {
+                    self.finish_run(
+                        &run,
+                        RunOutcome::Failed,
+                        Some(runtime_error(ErrorCategory::ToolFailure, message)),
+                    )
+                    .await;
+                    return;
+                }
+            };
             let cancelled = self
                 .shared
                 .state

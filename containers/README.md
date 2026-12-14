@@ -1,5 +1,28 @@
 # Container execution prototypes and gateway checks
 
+## Server allocation preview (0.4.2-beta.1)
+
+On Unix, set `NXA_CONTAINER_ALLOCATION=shared` or
+`NXA_CONTAINER_ALLOCATION=dedicated` before starting a container-enabled
+`nxa-server` with the usual `--execution container`, workspace and image
+options. Leave it unset for disposable per-session execution. Local, TUI
+and headless startup are unchanged.
+
+Shared reserves one slot per manager; Dedicated keys slots by canonical
+project directory. The server accepts one fixed workspace at startup, so
+both options currently let chats in that workspace reuse one workload and
+gateway. A conflicting root for Shared, image, network policy or tool budget
+is rejected rather than silently changing an active allocation. No extra
+projects are mounted. Sessions share writable state and may see processes
+left by earlier commands; only use reuse within a single trust domain.
+
+One run holds the allocation through preparation, approvals and tool calls.
+A competing run fails before provider dispatch; retry when the slot is free.
+Plan/Build switches still recreate the pair and clear disposable state.
+Closing one chat does not interrupt another. The last session or outstanding
+call releases the pair for cleanup. Uncertain cleanup still consumes capacity;
+see the recovery procedure below. There is no persistent idle pool.
+
 ## Tool network selection
 
 TUI/server tool networking defaults to enabled, using the existing experimental

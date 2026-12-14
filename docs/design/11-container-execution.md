@@ -1,6 +1,11 @@
 # Optional Container Execution
 
-Status: Partial, feature-gated and explicitly selectable through TUI/server startup options. Container tool registrations are composed with container-specific runtime authorization, and each TUI/server session owns its workload lifetime. This is **not a validated isolation boundary**. The pinned linux/arm64 prototype image passed a keeper and Bash smoke test on Docker Desktop. Native Linux host/LAN, metadata, IPv6/DNS, and public-egress validation remain outstanding security gates. Local execution remains the default and does not require container features.
+Status: Partial, feature-gated and explicitly selectable through TUI/server startup options. Container tool registrations use container-specific runtime authorization. Workloads are session-owned by default; the [server allocation preview](../../containers/README.md#server-allocation-preview-042-beta1) supports opt-in reuse. This is **not a validated isolation boundary**. The pinned linux/arm64 prototype image passed a keeper and Bash smoke test on Docker Desktop. Native Linux host/LAN, metadata, IPv6/DNS, and public-egress validation remain outstanding security gates. Local execution remains the default and does not require container features.
+
+The [Shared and Dedicated allocation plan](../tasks/18-shared-and-remote-environments.md)
+tracks the follow-on container lifecycle, project-scoped file tools in a
+Shared trust domain, Dedicated mount isolation, and the remote pilot. The
+preview currently accepts one workspace per server.
 
 ### Implementation snapshot
 
@@ -8,7 +13,7 @@ Status: Partial, feature-gated and explicitly selectable through TUI/server star
 | --- | --- | --- |
 | Build | `nxa-container` owns the `container-worker` and `container-keeper` targets; TUI/server `container` features enable the crate and forward its binary features; local default build remains unchanged | Supported release artifacts, amd64 image inputs |
 | Transport/tools | Bounded Docker worker protocol/transport, workspace file adapters, container `host_exec`, shared poison state | Native Linux isolation validation; tool cancellation stops local transport and quarantines uncertain remote work |
-| Lifecycle | Gateway/workload creation, keeper health gate, exact ID/label checks, two-slot process-local cap, TUI/server session ownership, cleanup/quarantine | Durable restart reconciliation or operator cleanup UX; cancellation/expiry behavior beyond normal runtime/session drop |
+| Lifecycle | Gateway/workload creation, keeper health gate, exact ID/label checks, two-slot process-local cap, disposable sessions or opt-in server reuse with exclusive run leases, cleanup/quarantine | Multi-project mounts, independent Plan workloads, durable restart reconciliation or operator cleanup UX |
 | Ownership | Owner-only records under XDG state path (fallback `~/.local/state`); process lock; stale state blocks admission; [manual recovery procedure](../../containers/README.md#recovering-after-an-interrupted-session) | Automated restart reconciliation |
 | Images | Digest-pinned indexes for linux/arm64 and linux/amd64, pinned Rust toolchain and Alpine packages, and a v2 worker startup probe | Release image approval and complete provenance/reproducibility review |
 | Isolation | Gateway policy/parser tests, Docker Desktop gateway checks, and separate keeper/Bash smoke test | Native Linux isolation checklist, public egress, host/LAN/metadata denial, IPv6 and DNS/rebinding validation |
