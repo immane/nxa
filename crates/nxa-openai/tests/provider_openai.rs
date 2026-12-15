@@ -1726,8 +1726,7 @@ fn https_unreachable_peers_retry_until_deadline_not_unsupported() {
         Instant::now() + Duration::from_millis(150),
     );
     let error = failed(provider.stream(&base_request(), &context));
-    // Missing openssl is a local terminal Protocol error; installed openssl
-    // retries a refused connection until the explicit short deadline.
+    // Connection refusal can surface directly or exhaust the short deadline.
     assert!(matches!(
         error.0,
         ErrorCategory::Timeout | ErrorCategory::Protocol
