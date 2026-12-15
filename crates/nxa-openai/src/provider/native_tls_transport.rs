@@ -1,5 +1,5 @@
-//! Native Windows HTTPS. Schannel verifies the peer against Windows trust
-//! and the configured hostname before any provider request is sent.
+//! Native HTTPS on macOS and Windows. The platform verifies the peer and
+//! configured hostname before any provider request is sent.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
@@ -141,11 +141,18 @@ mod tests {
 
     #[test]
     fn partial_writes_keep_the_request_bytes_exact() {
-        struct Partial(Vec<u8>);
+        struct Partial {
+            bytes: Vec<u8>,
+            blocked: bool,
+        }
         impl Write for Partial {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                let count = bytes.len().min(2);
-                self.0.extend_from_slice(&bytes[..count]);
+                if self.bytes.len() >= 16384 && !self.blocked {
+                    self.blocked = true;
+                    return Err(ErrorKind::WouldBlock.into());
+                }
+                let count = bytes.len().min(4093);
+                self.bytes.extend_from_slice(&bytes[..count]);
                 Ok(count)
             }
             fn flush(&mut self) -> std::io::Result<()> {
@@ -153,9 +160,14 @@ mod tests {
             }
         }
         let context = ProviderContext::new(Duration::ZERO, false, None);
-        let mut stream = Partial(Vec::new());
-        send_verified(&mut stream, b"head", b"body", &context, None).unwrap();
-        assert_eq!(stream.0, b"headbody");
+        let mut stream = Partial {
+            bytes: Vec::new(),
+            blocked: false,
+        };
+        let body = "工具结果\n".repeat(8192);
+        send_verified(&mut stream, b"head", body.as_bytes(), &context, None).unwrap();
+        assert!(stream.blocked);
+        assert_eq!(stream.bytes, [b"head".as_slice(), body.as_bytes()].concat());
     }
 
     #[test]

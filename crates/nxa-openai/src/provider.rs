@@ -4,7 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{IsTerminal, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+)))]
 use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -22,11 +25,14 @@ use nxa_core::{
 use serde_json::{Value, json};
 
 #[cfg(any(
-    all(test, target_os = "macos"),
+    target_os = "macos",
     all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
 ))]
 mod native_tls_transport;
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
 use native_tls_transport::spawn_tls;
 
 /// Maximum aggregated response content in bytes per turn, covering answer
@@ -50,9 +56,15 @@ const MAX_HEAD_BYTES: usize = 16_384;
 const READ_QUANTUM: Duration = Duration::from_secs(1);
 /// The TLS stdout pump retains at most this many fixed-size chunks while the
 /// parser is behind (128 KiB total). A closed consumer releases a blocked send.
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+)))]
 const TLS_PUMP_CHUNKS: usize = 16;
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+)))]
 const TLS_PUMP_CHUNK_BYTES: usize = 8_192;
 /// Bound distinct provider tool identities before creating accumulator state.
 const MAX_SSE_TOOL_IDENTITIES: usize = Limits::M0_TEST_TOOL_CALLS_PER_TURN as usize;
@@ -69,6 +81,7 @@ fn provider_error(category: ErrorCategory, message: &'static str) -> ProviderEve
 
 #[cfg(any(
     test,
+    target_os = "macos",
     all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
 ))]
 fn retryable_provider_error(category: ErrorCategory, message: &'static str) -> ProviderEvent {
@@ -174,8 +187,8 @@ fn status_error_with_head(status: u16, head: &str) -> ProviderEvent {
     )
 }
 
-/// Configured HTTP protocol provider, plus `https` through the system
-/// `openssl s_client` TLS bridge. The profile selects Chat Completions,
+/// Configured HTTP protocol provider with verified HTTPS support.
+/// The profile selects Chat Completions,
 /// Responses, or Anthropic Messages; see [`OpenAiProvider::from_profile`].
 #[derive(Clone)]
 pub struct OpenAiProvider {
@@ -230,11 +243,8 @@ impl OpenAiProvider {
     /// `http://localhost:11434/v1` or `https://api.example.com/v1`),
     /// credential reference, and vendor model name.
     ///
-    /// Plain `http` goes over direct TCP. `https` is bridged through the
-    /// system `openssl` binary (`s_client` with hostname/IP verification),
-    /// because no TLS crate is vendored; without `openssl` on `PATH` an
-    /// `https` call fails `Protocol` at exchange time. Anything that is not
-    /// `http` or `https` is refused here, before any secret resolves.
+    /// Plain `http` goes over direct TCP. `https` uses verified TLS.
+    /// Other schemes are refused here, before any secret resolves.
     pub fn new(
         endpoint: &str,
         credential: CredentialRef,
@@ -862,7 +872,7 @@ impl OpenAiProvider {
 
     /// Performs one blocking exchange, honouring cancellation and the run
     /// deadline between read quanta. Plain `http` goes over direct TCP;
-    /// `https` is bridged through `openssl s_client` (verified TLS); the
+    /// `https` uses the platform's verified TLS transport; the
     /// credential resolves before either path opens anything.
     ///
     /// SSE replies stream provisional text and usage through `sink` as chunks
@@ -1985,7 +1995,10 @@ fn parse_ollama_context_window(response: &[u8]) -> Option<u32> {
 /// pipe, and returns the stdout pump source. The bearer credential travels
 /// inside the pipe (argv carries only host and port, never the secret).
 /// Dropping the source terminates the helper.
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+)))]
 fn spawn_tls(
     host: &str,
     port: u16,
@@ -2114,7 +2127,10 @@ fn spawn_tls(
 
 #[cfg(any(
     test,
-    not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
+    not(any(
+        target_os = "macos",
+        all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+    ))
 ))]
 fn tls_terminal_diagnostic(mut reader: impl Read) -> bool {
     // Drain without retaining/logging diagnostics. Only a terminal-failure bit
@@ -2211,7 +2227,10 @@ impl ChunkSource for TcpSource<'_> {
 /// TLS-helper source: a pump thread forwards child-stdout bytes so the
 /// driver keeps its quantum discipline even though child pipes expose no
 /// read timeout. Dropping the source terminates the helper.
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+)))]
 struct TlsSource {
     receiver: mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
     child: Child,
@@ -2221,14 +2240,20 @@ struct TlsSource {
     security_receiver: mpsc::Receiver<bool>,
 }
 
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+)))]
 impl Drop for TlsSource {
     fn drop(&mut self) {
         kill_child(&mut self.child);
     }
 }
 
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+)))]
 impl ChunkSource for TlsSource {
     fn next_chunk(
         &mut self,
@@ -3516,7 +3541,10 @@ fn take_line(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
 }
 
 /// Terminates a TLS helper without blocking the worker.
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+)))]
 fn kill_child(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
@@ -3524,7 +3552,10 @@ fn kill_child(child: &mut Child) {
 
 /// True for IP literals, which need `-verify_ip` instead of
 /// `-verify_hostname` on the `s_client` command line.
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+)))]
 fn is_ip_literal(host: &str) -> bool {
     host.parse::<std::net::IpAddr>().is_ok()
 }

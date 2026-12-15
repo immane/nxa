@@ -10,11 +10,9 @@
 //! # Transport honesty
 //!
 //! - Blocking `std` I/O with timeouts derived from the live run deadline.
-//!   Plain `http` endpoints go over direct TCP; `https` endpoints go through
-//!   the system `openssl s_client` helper as a TLS bridge (no TLS crate is
-//!   vendored, so without an `openssl` binary on `PATH` an `https` call
-//!   fails `Protocol` before any secret is used). Certificate verification
-//!   is enforced (`verify_return_error` against the host name or IP); a
+//!   Plain `http` endpoints go over direct TCP. HTTPS uses native TLS on
+//!   macOS and Windows x64 MSVC, and `openssl s_client` elsewhere.
+//!   Certificate and hostname verification are required; a
 //!   verification failure is a `Protocol` error, never a silent downgrade.
 //! - Requests send `stream: true` and parse each protocol's SSE terminal
 //!   contract (Chat Completions `[DONE]`, Responses completion events, and

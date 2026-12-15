@@ -487,13 +487,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             process.arguments = arguments
             environment["NXA_DESKTOP_SERVER_TOKEN"] = token
             environment["NXA_DESKTOP_LAUNCHER"] = "1"
-            // Finder does not inherit the terminal's Homebrew PATH. Apple's
-            // LibreSSL s_client lacks the hostname verification option.
-            if environment["NXA_OPENSSL_EXECUTABLE"] == nil,
-               let openssl = ["/opt/homebrew/opt/openssl@3/bin/openssl", "/opt/homebrew/bin/openssl"]
-                   .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
-                environment["NXA_OPENSSL_EXECUTABLE"] = openssl
-            }
             process.environment = environment
             process.standardOutput = logHandle
             process.standardError = logHandle
