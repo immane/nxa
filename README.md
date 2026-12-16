@@ -267,6 +267,11 @@ support, and there is no browser-code plugin API; browser automation is
 available through a selected MCP service. See the
 [plugin guide](docs/design/04-tool-plugins.md).
 
+For application-level control, see the [extensibility design](docs/design/17-extensibility.md)
+and [optional Goal example](extensions/README.md). This experimental client
+coordinates read-only runs over a private Headless child and verifies a
+test-selection plan. It is separate from the standard download.
+
 ## Tests and evidence
 
 - **CI:** workspace tests on macOS and Ubuntu, plus formatting, Clippy, docs,

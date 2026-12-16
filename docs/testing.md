@@ -2,6 +2,14 @@
 
 ## Normal workflow
 
+The optional [Goal profile](../extensions/README.md) has separate Node
+tests. Build `cargo build -p nxa-cli --locked --offline`, then run
+`node --test extensions/*.test.mts`. The tests exercise v1 fixtures, a real
+private child with a loopback provider, verification, cancellation and
+interruption. Run the paired Rust suites and cross-transport parity with
+`cargo nextest run -p nxa-headless -p nxa-wire --locked --offline`.
+See [task 20](tasks/20-extensibility.md) for acceptance and measurement scope.
+
 Command-plugin regressions cover v1 positional arguments, v2 schema validation
 and complete approval previews, literal JSON stdin, concurrent input/output,
 deadline handling, and catalog import/revocation. Run the focused Rust tests
@@ -189,7 +197,9 @@ runtime. A manual live TUI run
 has exercised parent/child Chat Completions inference and explicit await;
 those tests do not run a live provider automatically, measure concurrency
 capacity, or verify restart recovery; unconsumed child results are in-memory
-only. `nxa-headless` remains fake/test-only and does not register delegation.
+only. The scripted one-shot Headless path is test-only. Interactive stdio
+can register read-only Helpers with explicit collection, covered in
+`nxa-headless/tests/stdio.rs`.
 
 Writable Helper regressions use `-E 'test(helper)'` in `nxa-tools`,
 `nxa-runtime`, and the server's `behavior` target.

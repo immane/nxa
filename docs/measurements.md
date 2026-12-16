@@ -550,3 +550,62 @@ different port, bundle identity and data directory and did not touch the
 existing App on port 8471. Launching the unmodified DMG copy from Finder,
 the default-browser menu action, upgrade and a real container run are not
 covered by these checks.
+
+## Task 20: external Goal pilot
+
+2026-12-16, local macOS 26.3.1 arm64, Rust 1.99.0, Node 22.23.1.
+Base `46e72a5` versus the same workspace plus the additive
+`submit-read-only` advertisement. No changes to features, lockfile or assets.
+Both ad-hoc signed builds used `CARGO_NET_OFFLINE=true sh scripts/package-macos-dmg.sh OUT`
+with separate empty outputs and the same temporary Swift duplicate-map
+overlay described above. Both passed the script's signature, byte and DMG
+verification checks. These are local comparisons, not release guarantees.
+
+| Integrated macOS, extensions disabled | Base | Pilot |
+| --- | ---: | ---: |
+| `Contents/Resources/nxa` (release-package, container, `z`, fat LTO), B | 4,315,776 | 4,315,776 |
+| Repacked DMG, B | 1,396,981 | 1,396,389 |
+| Nine `web.rs` embedded files, raw B | 596,744 | 596,744 |
+| Unique normal dependency tree entries, workspace + external | 18 + 57 | 18 + 57 |
+| Spawn → decoded ready, ms p50 / p95 | 2.276 / 4.332 | 2.359 / 2.691 |
+| Idle child RSS at ready, KiB p50 / p95 | 3,344 / 3,360 | 3,344 / 3,360 |
+| Active child RSS at pending approval, KiB p50 / p95 | 4,432 / 4,528 | 4,464 / 4,496 |
+| Scripted submit → terminal, ms p50 / p95 | 1.219 / 1.838 | 1.256 / 1.335 |
+| Submit + one reply + 17 events including LF, B | 4,595 | 4,595 |
+
+The new ready array entry adds 19 encoded bytes once per handshake. The
+small compressed-size difference is not a predicted saving. Count versions
+with `cargo tree -p nxa-cli --features container --locked --offline --edges normal --prefix none`,
+strip trailing ` (*)`, sort uniquely and split on `nxa-`. This includes
+the CLI itself and excludes dev/build edges.
+
+**Timing recipe:** one warm-up then 20 fresh integrated children per build,
+nearest-rank percentiles using `tools/perf/stdio_ready.py`'s `HELLO`,
+`isolated_environment` and `summarize_ms` helpers. Use `nxa headless --stdio
+--scripted-provider`, unbuffered binary pipes, compact JSON lines, monotonic
+clock and discarded stderr. After ready and a `ps -o rss= -p PID` sample,
+create one session; time `submit` (`id:"0"`, `request:"task0"`, `input:"hello"`,
+`profile:"default"`, `read_only:true`) through decoding `run-finished`.
+Then submit `approval` with read-only false, sample RSS on the pending notice,
+close stdin and reap. The first run includes a scripted provider and fake
+tools, encoding, pipe I/O and Python decoding, **not** isolated Rust dispatch
+time or TUI first input. RSS samples are neither peak nor tree-wide.
+
+**Optional host cost, measured separately:** the same sample count and
+percentiles with the candidate, Node and a local HTTP provider. Create a
+paused two-candidate Goal in advance. Time a fresh `node extensions/host.mts
+… /goal resume …` process until the server consumes its first full request,
+then sample the Node PID before replying with a valid one-test selection.
+Startup including Node, SDK, state I/O, child launch and first local request
+was **64.51 / 70.80 ms** p50/p95; Node alone was **81,168 / 81,696 KiB**
+RSS. This is a material opt-in cost. Do not start this host by default or
+assume a process per Goal scales.
+
+In a warm Node process, one warm-up and 20 batches of 1,000 in-memory
+exchanges measured **4.17 / 4.35 µs** per exchange (p50/p95 of batch means).
+Parse one accepted reply, six JSON events (start, task start, one text
+fragment, validated task finish, final usage, terminal) and a matching
+snapshot through `collect` and `confirm` with a no-op observer. This is SDK
+decoding and dispatch, excluding byte framing, I/O, storage, authentication
+and rendering. No standalone Rust event-cost, other OS, live model or
+interactive startup regression claim. [Gates and interpretation](tasks/20-extensibility.md).

@@ -548,6 +548,7 @@ async fn handshake(
                 "sessions".to_owned(),
                 "submit".to_owned(),
                 "submit-model".to_owned(),
+                "submit-read-only".to_owned(),
                 "helpers".to_owned(),
                 "skills".to_owned(),
                 "cancel".to_owned(),

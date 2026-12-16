@@ -110,7 +110,7 @@ through `diagnostics.status`.
 4. Before `ready`, the child accepts no other frame. Without `hello` within
    10 seconds it exits `3`.
 
-Revision-1 capabilities: `sessions`, `submit`, `submit-model`, `helpers`,
+Revision-1 capabilities: `sessions`, `submit`, `submit-model`, `submit-read-only`, `helpers`,
 `skills`, `skills-catalog`, `project-complete`, `cancel`, `approvals`,
 `snapshot`, `config`, `diagnostics`, and `history` (only with `--history`).
 The client must not send an
@@ -150,10 +150,10 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | --- | --- | --- |
 | `session.create` | `model?`, `project_root?`, `helpers?` | `session`, `model`, `writable`, `helpers` |
 | `session.close` | `session` | none. Rejected while a run is active |
-| `submit` | `session`, `request`, `input`, `profile`, `skill?`, `model?` | `run`, `model` |
-| `cancel` | `session`, `run` | none |
-| `approve` / `approve-session-directory` / `deny` | `session`, `run`, `call`, `approval` | none |
-| `snapshot` | `session`, `run` | the bounded snapshot |
+| `submit` | `session`, `request`, `input`, `profile`, `read_only?`, `images?`, `skill?`, `model?` | `run`, `model` |
+| `cancel` | `request`, `run` | none |
+| `approve` / `approve-session-directory` / `deny` | `request`, `run`, `call`, `approval` | none |
+| `snapshot` | `request`, `run` | the bounded snapshot |
 | `history.list` | `limit?`, `cursor?` | session metadata page |
 | `history.restore` | `target` (saved session id) | `session`, `restored` |
 | `history.status` | none | `legacy_present` |
@@ -166,6 +166,13 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `skills.preview` | `skill` (source-qualified ID) | `{title, text, truncated}` |
 | `diagnostics.status` | none | `{write_failed: bool}` |
 | `project.complete` | `prefix`, `limit` | `{paths, truncated}` |
+
+`submit-read-only` advertises enforcement of the existing `read_only` boolean
+(default false). True denies non-read and approval-required calls without
+prompting. The `profile` label alone is insufficient. New applications
+requiring this restriction must refuse peers without the capability; existing
+paired clients keep their behavior. See the experimental
+[application profile](07-extension-control.md). Support is not a grant.
 
 `submit.request` is the `RequestId` that `RunStarted` echoes. The `model` from
 `session.create` is the session default. `submit.model`, when present,
