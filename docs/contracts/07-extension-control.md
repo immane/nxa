@@ -135,7 +135,7 @@ text, tool output, a notification or an SDK callback as a runtime event.
    snapshot and receipts, then subscribe from the returned watermark. Reject
    stale epochs. No durable event retention by default.
 
-## 4. Proposed shared control profile (not shipped)
+## 4. Proposed shared control profile (not shipped, beyond the adapter in section 5)
 
 Add authenticated `GET /capabilities` only alongside a scoped principal model.
 Return `{protocol:{min,max},features,limits,epoch}`; features are the
@@ -174,3 +174,54 @@ failures, 409 conflicts and 503 storage/unavailability without guessing
 execution status from a dropped response. Do not expose raw transport errors,
 prompts or tool bodies. Only retry an idempotent read within its deadline or
 an explicitly reconciled operation, never an ambiguous submit or approval.
+
+## 5. Experimental scoped adapter (opt-in, memory-only)
+
+The internal prototype in `nxa-server::control` is enabled only by the
+trusted host API `Server::set_extension_control`; no CLI flag installs it.
+It implements a closed four-operation matrix:
+
+| Operation | Target | Additional checks | Not granted |
+| --- | --- | --- | --- |
+| `session.create` | grant project/model | binding, session quota | project override, arbitrary provider, helpers, delegation |
+| `run.submit` | owned session | runtime `read_only:true`, run quota | queue, steer, mode override, model switch, attachments, skill, approval |
+| `run.cancel` | owned session/run | runtime identity check | rollback, fabricated terminal |
+| `run.snapshot` | owned session/run | bounded runtime snapshot | event subscription, history, reasoning, other projects |
+
+The adapter paths are `GET /extensions/v1/capabilities`, `POST
+/extensions/v1/sessions`, `POST /extensions/v1/sessions/{s}/runs`, `POST
+/extensions/v1/sessions/{s}/runs/{r}/cancel` and `GET
+/extensions/v1/sessions/{s}/snapshot?run={r}`. Requests carry
+`X-NXA-Grant` (opaque token) and `X-NXA-Installation`; bearer credentials are
+rejected on this adapter. Mutations also require `X-NXA-Operation`, an
+idempotency key scoped to principal/installation/generation. The fingerprint
+is the exact method/path/body (in-memory comparison, not a cryptographic
+digest yet). A repeated key with the same request returns the retained
+response; changed input conflicts; pending conflicts; expired keys are denied
+and retained as bounded tombstones. Refusal cases include missing operation,
+wrong installation, absent operation, unknown session, wrong project, expired
+grant at `now >= expiry`, revoked token, over-quota and changed request.
+
+**Known limits:** capabilities are projected from an in-memory ledger and
+only cover the four operations above. There is no shared lifecycle stream,
+persistent receipt storage, crash reconciliation, or durable generation floor;
+the adapter must not be promoted as a stable shared API before those gates
+and independent review complete.
+
+## 6. Implementation inventory and conformance (E19)
+
+The two Rust encoders are not one canonical schema today:
+
+| Area | `nxa-wire` stdio v1 | `nxa-server` HTTP JSON |
+| --- | --- | --- |
+| Envelope | `{v,kind,session?,run?,seq?,id?,op?,payload?}` | Route-bound JSON; SSE `{seq,run,kind,terminal,detail}`; session comes from URL |
+| Lifecycle | `payload.type` kebab-case; `run-finished` includes persistence and error | `kind` kebab-case; `detail` fields; final detail in `json.rs` differs in optional fields |
+| Errors | `category` kebab-case, `code`, `retry`, optional static `message` | `category` is Rust `Debug` CamelCase in `json.rs`; HTTP statuses map reply states differently (`finalized` vs `already-finalized`; `stale` vs `stale-or-unknown-target`) |
+| Discovery | `hello` → `ready.capabilities`, limits, workspace | No versioned discovery route; `/health` is health only |
+| Session operations | create/close/restore/list via ops; optional fields omitted | create/restore/list/history/delete routes; close is client disconnect/idle reclamation |
+| Run operations | submit/cancel/approve/deny/snapshot/config/skills; no queue/steer | submit with delivery queue/steer/submission_id; inbox routes; side-question; approval decisions; snapshot; one SSE consumer |
+| Optional fields | `ready.workspace` optional for old peers; `skill`, `model`, `helpers` omissions preserve old behavior | history `before`/`view`, selection fields, body omissions; SSE source sequence may be contiguous after data drops |
+
+Conformance fixtures must pin optional/null distinctions, reply aliases and
+unsupported operations explicitly. Do not infer a schema from a single SDK
+sample; a canonical schema needs both encoders and old-peer fixtures.

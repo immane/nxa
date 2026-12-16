@@ -156,6 +156,24 @@ isolation, whole-workspace and ignored tests were not part of this slice.
    immutable evidence, independent reviews, interrupted operations,
    context rotation, accurate turn receipts and spend reservations. Block
    on missing evidence, grants, hard budget support or uncertain effects.
+### 5b execution checkpoint (2026-12-16)
+
+- E01/E02/E19 are recorded in Decision 02 and contract 07. The default
+  experimental adapter is installed only through a trusted `Server` API, never
+  a CLI flag or model tool. It validates project/model binding, installation,
+  exact expiry, revocation, session ownership, read-only mode, quotas and
+  bounded in-memory operation receipts. Foreign projects, approval/admin
+  paths and model/mode/queue elevation are denied before runtime dispatch.
+- Partial code exists for E03–E09, E11–E14, E20–E25 and E27. Unit and loopback
+  HTTP tests cover two grants, receipt replay/conflict, revocation and
+  credential-free errors; schema/type generation, a browser-compatible fetch/SSE
+  adapter, static closed manifest/command registration and deterministic
+  evidence criteria have offline tests. None of these claims is a promotion
+  verdict: E10/E18/E26 independent review, durable receipt/epoch storage,
+  shared event fan-out/crash reconciliation, full cross-peer fixtures and
+  runtime-admitted verification tools remain open. No Supervisor or UI work
+  starts from this checkpoint.
+
 6. **6 — demand gates:** demonstrate two independent goals with conflicting
    resources, deterministic dependency ordering and restart reconciliation
    before Supervisor work. Require evidence-quality evaluations before

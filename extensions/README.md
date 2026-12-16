@@ -13,6 +13,18 @@ another run with verified feedback. The answer must be a valid cover. This
 proves selection against the operator's matrix, **not** that the tests ran,
 that the matrix is accurate or that the answer is globally minimal.
 
+## Experimental interfaces and tests
+
+The new `protocol/v1.schema.json` is the revision-1 schema for the experimental
+scoped adapter; `scripts/generate-types.mjs` deterministically produces
+`sdk/protocol.generated.mts` (run it only after schema changes). The
+`extensions/sdk/validate.mts` validator is used by `sdk/http.mts`, a
+browser-compatible fetch/SSE adapter with no Node imports and no operator
+bearer access. `manifest.mts` validates a closed, statically reviewed
+manifest/command registry; `evidence.mts` binds deterministic goal evidence
+to project, revision, verifier, run and call. These are test-backed building
+blocks, not an activated extension loader or a shipped shared-control API.
+
 ## Run offline tests
 
 POSIX reference host, tested on macOS arm64 with Node 22.23.1. No npm

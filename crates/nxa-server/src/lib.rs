@@ -154,6 +154,7 @@
 mod attachments;
 mod auth;
 pub mod cli;
+pub mod control;
 pub mod http;
 pub mod json;
 #[cfg(unix)]

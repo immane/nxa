@@ -1,0 +1,64 @@
+{
+  "$id": "https://nxa.local/protocol/extensions/v1",
+  "version": 1,
+  "definitions": {
+    "Discovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "features", "models", "read_only", "limits", "epoch"],
+      "properties": {
+        "protocol": {"type": "object", "additionalProperties": false, "required": ["min", "max"], "properties": {"min": {"type": "integer"}, "max": {"type": "integer"}}},
+        "features": {"type": "array", "items": {"type": "string", "enum": ["session.create", "run.submit", "run.cancel", "run.snapshot"]}},
+        "models": {"type": "array", "items": {"type": "string"}},
+        "read_only": {"type": "boolean", "enum": [true]},
+        "limits": {"type": "object", "additionalProperties": false, "required": ["max_sessions", "max_runs", "accepted_runs"], "properties": {"max_sessions": {"type": "integer"}, "max_runs": {"type": "integer"}, "accepted_runs": {"type": "integer"}}},
+        "epoch": {"type": "integer"}
+      }
+    },
+    "GrantError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["error"],
+      "properties": {"error": {"type": "string"}}
+    },
+    "CreateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "model"],
+      "properties": {"provider": {"type": "string"}, "model": {"type": "string"}}
+    },
+    "CreateResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session"],
+      "properties": {"session": {"type": "string"}}
+    },
+    "SubmitRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input"],
+      "properties": {"input": {"type": "string"}, "profile": {"type": "string"}}
+    },
+    "SubmitResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reply", "run"],
+      "properties": {"reply": {"type": "string"}, "run": {"type": "string"}}
+    },
+    "Snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session", "run", "lifecycle", "content_truncated"],
+      "properties": {
+        "session": {"type": "string"},
+        "run": {"type": "string"},
+        "lifecycle": {"type": "string", "enum": ["active", "finalized"]},
+        "outcome": {"type": "string", "enum": ["completed", "failed", "refused", "cancelled", "limit-reached"]},
+        "last_sequence": {"type": ["integer", "null"]},
+        "content_truncated": {"type": "boolean"},
+        "pending_approvals": {"type": "array", "items": {"type": "string"}},
+        "known_outcomes": {"type": "array"}
+      }
+    }
+  }
+}

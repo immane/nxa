@@ -153,7 +153,7 @@ const MAX_COMPLETION_WATCHERS: usize = MAX_USAGE_ASSOCIATIONS;
 const WEB_PROFILE: &str = "web-test";
 
 #[cfg(unix)]
-fn session_entropy() -> std::io::Result<[u8; 16]> {
+pub(crate) fn session_entropy() -> std::io::Result<[u8; 16]> {
     use std::io::Read;
 
     let mut bytes = [0; 16];
@@ -163,6 +163,14 @@ fn session_entropy() -> std::io::Result<[u8; 16]> {
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 use nxa_windows::random::random_128 as session_entropy;
+
+fn new_session_identity() -> Result<(String, SessionId), SessionError> {
+    let bytes = session_entropy()
+        .map_err(|_| SessionError::new(500, "session identity could not be generated"))?;
+    let token = format!("sess-web-{:032x}", u128::from_be_bytes(bytes));
+    let session = SessionId::new(&token).expect("random session id is valid");
+    Ok((token, session))
+}
 
 /// Tool wiring for sessions. This is re-exported from the shared bootstrap
 /// session assembly so transports use one definition.
@@ -893,6 +901,7 @@ pub struct Server {
     /// Optional catalog file. `None` keeps project additions in memory.
     projects_path: Option<PathBuf>,
     auth_token: Option<AuthToken>,
+    extension_control: Option<Arc<crate::control::ExtensionControl>>,
     desktop_launcher: bool,
     desktop_login: Mutex<Vec<DesktopLogin>>,
 }
@@ -1072,6 +1081,7 @@ impl Server {
             projects: Mutex::new(ProjectCatalog::default()),
             projects_path: None,
             auth_token: None,
+            extension_control: None,
             desktop_launcher: false,
             desktop_login: Mutex::new(Vec::new()),
         }
@@ -1378,6 +1388,12 @@ impl Server {
         Ok(())
     }
 
+    /// Enables the experimental scoped extension adapter on this server.
+    /// Disabled by default; the binary has no flag that installs this state.
+    pub fn set_extension_control(&mut self, control: Arc<crate::control::ExtensionControl>) {
+        self.extension_control = Some(control);
+    }
+
     /// Marks the authenticated desktop composition. A demo server can
     /// advertise the native folder chooser; Windows Beta gets workspace
     /// file creation and MXC PowerShell without the standalone strict
@@ -1465,11 +1481,9 @@ impl Server {
         // Session identities outlive a server process when storage is enabled.
         // Use OS entropy rather than a process-local counter or wall clock;
         // failure must not silently fall back to a reusable identity.
-        let bytes = session_entropy()
-            .map_err(|_| SessionError::new(500, "session identity could not be generated"))?;
-        let token = format!("sess-web-{:032x}", u128::from_be_bytes(bytes));
-        let session = SessionId::new(&token).expect("random session id is valid");
-        self.build_session(session, provider, model, project, delegation, false)
+        let (token, session) = new_session_identity()?;
+        self.build_session(session, provider, model, project, delegation, false)?;
+        Ok(token)
     }
 
     /// Opens one saved session under its existing identity and loads its
@@ -2085,6 +2099,17 @@ impl Server {
             .unwrap_or(0);
         let response = match http::read_request(&mut stream) {
             Ok(request) => {
+                if request.route_path().starts_with("/extensions/v1/")
+                    && let Some(control) = self.extension_control.as_ref()
+                {
+                    let response = if auth::authorize(&request, port, None, false).is_ok() {
+                        self.extension_route(&request, control)
+                    } else {
+                        json_response(403, &json::error_body("host or origin is not allowed"))
+                    };
+                    let _ = http::write_response(&mut stream, &response);
+                    return;
+                }
                 let health = request.method == "GET" && request.route_path() == "/health";
                 let desktop_login =
                     request.method == "POST" && request.route_path() == "/desktop-login";
@@ -2615,6 +2640,268 @@ impl Server {
             }
             Route::RenameProject { project } => Some(self.rename_project(project, body)),
             Route::NotFound => Some(json_response(404, &json::error_body("unknown route"))),
+        }
+    }
+
+    /// Experimental scoped extension routes. Only reachable when a trusted
+    /// host installed an `ExtensionControl`; the binary never does so.
+    fn extension_route(
+        self: &Arc<Self>,
+        request: &Request,
+        control: &Arc<crate::control::ExtensionControl>,
+    ) -> Response {
+        if request.header("authorization").is_some() {
+            return extension_error(crate::control::ControlError::Forbidden);
+        }
+        let (Some(grant), Some(installation)) = (
+            request.header("x-nxa-grant"),
+            request.header("x-nxa-installation"),
+        ) else {
+            return extension_error(crate::control::ControlError::Unauthorized);
+        };
+        let now = control.now_ms();
+        let segments: Vec<&str> = request.route_path().split('/').collect();
+        match (request.method.as_str(), segments.as_slice()) {
+            ("GET", ["", "extensions", "v1", "capabilities"]) => {
+                match control.discover(grant, installation, now) {
+                    Ok(view) => json_response(
+                        200,
+                        &body_json(serde_json::json!({
+                            "protocol": { "min": 1, "max": 1 },
+                            "features": view.operations,
+                            "models": view.models,
+                            "read_only": view.read_only,
+                            "limits": {
+                                "max_sessions": view.max_sessions,
+                                "max_runs": view.max_runs,
+                                "accepted_runs": view.accepted_runs,
+                            },
+                            "epoch": view.generation,
+                        })),
+                    ),
+                    Err(error) => extension_error(error),
+                }
+            }
+            ("POST", ["", "extensions", "v1", "sessions"]) => {
+                let view = match control.authorize(
+                    grant,
+                    installation,
+                    crate::control::Operation::SessionCreate,
+                    now,
+                ) {
+                    Ok(view) => view,
+                    Err(error) => return extension_error(error),
+                };
+                let body = match serde_json::from_slice::<Value>(&request.body) {
+                    Ok(Value::Object(body))
+                        if body
+                            .keys()
+                            .all(|key| matches!(key.as_str(), "provider" | "model")) =>
+                    {
+                        body
+                    }
+                    _ => return json_response(400, &json::error_body("invalid extension request")),
+                };
+                let provider = body.get("provider").and_then(Value::as_str);
+                let model = body.get("model").and_then(Value::as_str);
+                let (Some(provider), Some(model)) = (provider, model) else {
+                    return json_response(400, &json::error_body("invalid extension request"));
+                };
+                if !view.models.iter().any(|allowed| allowed == model) {
+                    return extension_error(crate::control::ControlError::Forbidden);
+                }
+                let project = view.project.clone();
+                self.extension_with_receipt(control, &view, installation, request, now, || {
+                    let (token, session) = match new_session_identity() {
+                        Ok(identity) => identity,
+                        Err(_) => {
+                            return json_response(503, &json::error_body("session unavailable"));
+                        }
+                    };
+                    if control
+                        .bind_session(
+                            grant,
+                            installation,
+                            crate::control::Operation::SessionCreate,
+                            &token,
+                            now,
+                        )
+                        .is_err()
+                    {
+                        return extension_error(crate::control::ControlError::Limit);
+                    }
+                    match self.build_session(
+                        session,
+                        Some(provider),
+                        Some(model),
+                        Some(&project),
+                        false,
+                        false,
+                    ) {
+                        Ok(_) => {
+                            json_response(201, &body_json(serde_json::json!({ "session": token })))
+                        }
+                        Err(_) => {
+                            control.release_session(grant, &token);
+                            json_response(400, &json::error_body("session could not be created"))
+                        }
+                    }
+                })
+            }
+            ("POST", ["", "extensions", "v1", "sessions", session, "runs"])
+                if !session.is_empty() =>
+            {
+                let scoped = match control.authorize_session(
+                    grant,
+                    installation,
+                    crate::control::Operation::RunSubmit,
+                    session,
+                    now,
+                ) {
+                    Ok(scoped) => scoped,
+                    Err(error) => return extension_error(error),
+                };
+                let body = match serde_json::from_slice::<Value>(&request.body) {
+                    Ok(Value::Object(body))
+                        if body
+                            .keys()
+                            .all(|key| matches!(key.as_str(), "input" | "profile")) =>
+                    {
+                        body
+                    }
+                    _ => return json_response(400, &json::error_body("invalid extension request")),
+                };
+                let Some(input) = body.get("input").and_then(Value::as_str) else {
+                    return json_response(400, &json::error_body("invalid extension request"));
+                };
+                let profile = match body.get("profile") {
+                    None => "extension",
+                    Some(Value::String(profile)) => profile.as_str(),
+                    _ => return json_response(400, &json::error_body("invalid extension request")),
+                };
+                let view = match control.discover(grant, installation, now) {
+                    Ok(view) => view,
+                    Err(error) => return extension_error(error),
+                };
+                let mut reservation = match control.reserve_run(&scoped, now) {
+                    Ok(reservation) => reservation,
+                    Err(error) => return extension_error(error),
+                };
+                self.extension_with_receipt(control, &view, installation, request, now, || {
+                    if scoped.recheck(now).is_err() {
+                        return extension_error(crate::control::ControlError::Forbidden);
+                    }
+                    let Some(entry) = self.session(session) else {
+                        return extension_error(crate::control::ControlError::Forbidden);
+                    };
+                    let safe = serde_json::json!({
+                        "input": input,
+                        "profile": profile,
+                        "mode": "read_only",
+                    });
+                    let response = self.submit_run(&entry, &safe).unwrap_or_else(|| {
+                        json_response(400, &json::error_body("run was refused"))
+                    });
+                    if matches!(response.status, 201 | 202) {
+                        let _ = reservation.commit(now);
+                    } else {
+                        // No run was minted for any non-2xx response.
+                        // Drop releases the reservation when it was not committed.
+                    }
+                    response
+                })
+            }
+            (
+                "POST",
+                [
+                    "",
+                    "extensions",
+                    "v1",
+                    "sessions",
+                    session,
+                    "runs",
+                    run,
+                    "cancel",
+                ],
+            ) if !session.is_empty() && !run.is_empty() => {
+                let scoped = match control.authorize_session(
+                    grant,
+                    installation,
+                    crate::control::Operation::RunCancel,
+                    session,
+                    now,
+                ) {
+                    Ok(scoped) => scoped,
+                    Err(error) => return extension_error(error),
+                };
+                let view = match control.discover(grant, installation, now) {
+                    Ok(view) => view,
+                    Err(error) => return extension_error(error),
+                };
+                self.extension_with_receipt(control, &view, installation, request, now, || {
+                    if scoped.recheck(now).is_err() {
+                        return extension_error(crate::control::ControlError::Forbidden);
+                    }
+                    let Some(entry) = self.session(session) else {
+                        return extension_error(crate::control::ControlError::Forbidden);
+                    };
+                    self.cancel(&entry, run)
+                        .unwrap_or_else(|| json_response(400, &json::error_body("run was refused")))
+                })
+            }
+            ("GET", ["", "extensions", "v1", "sessions", session, "snapshot"])
+                if !session.is_empty() =>
+            {
+                match control.authorize_session(
+                    grant,
+                    installation,
+                    crate::control::Operation::RunSnapshot,
+                    session,
+                    now,
+                ) {
+                    Ok(scoped) => {
+                        let run = request.query("run").unwrap_or("");
+                        let Some(entry) = self.session(scoped.session()) else {
+                            return extension_error(crate::control::ControlError::Forbidden);
+                        };
+                        self.snapshot(&entry, run)
+                            .unwrap_or_else(|| json_response(404, &json::error_body("unknown run")))
+                    }
+                    Err(error) => extension_error(error),
+                }
+            }
+            _ => json_response(404, &json::error_body("unknown route")),
+        }
+    }
+
+    fn extension_with_receipt(
+        &self,
+        control: &Arc<crate::control::ExtensionControl>,
+        view: &crate::control::GrantView,
+        installation: &str,
+        request: &Request,
+        now: u64,
+        dispatch: impl FnOnce() -> Response,
+    ) -> Response {
+        let Some(operation_id) = request.header("x-nxa-operation") else {
+            return json_response(400, &json::error_body("operation identity is required"));
+        };
+        let mut signature = Vec::with_capacity(request.body.len() + request.path.len() + 16);
+        signature.extend_from_slice(request.method.as_bytes());
+        signature.push(0);
+        signature.extend_from_slice(request.path.as_bytes());
+        signature.push(0);
+        signature.extend_from_slice(&request.body);
+        match control.begin_operation(view, installation, operation_id, &signature, now) {
+            Ok(crate::control::OperationReceipt::Replay { status, body }) => {
+                Response::new(status, "application/json", body)
+            }
+            Ok(crate::control::OperationReceipt::Reserved(ticket)) => {
+                let response = dispatch();
+                ticket.finish(Some((response.status, response.body.clone())));
+                response
+            }
+            Err(error) => extension_error(error),
         }
     }
 
@@ -5820,6 +6107,20 @@ fn selection_mismatch() -> Response {
 }
 
 /// Builds a runtime reply body with its HTTP status.
+fn extension_error(error: crate::control::ControlError) -> Response {
+    use crate::control::ControlError;
+    let (status, message) = match error {
+        ControlError::Invalid => (400, "invalid extension request"),
+        ControlError::Unauthorized => (401, "extension grant is invalid"),
+        ControlError::Expired | ControlError::Forbidden => {
+            (403, "extension grant cannot perform operation")
+        }
+        ControlError::Limit => (429, "extension grant budget is exhausted"),
+        ControlError::Conflict => (409, "extension operation conflicts"),
+    };
+    json_response(status, &json::error_body(message))
+}
+
 fn command_reply(reply: nxa_core::CommandResponse) -> Response {
     let status = crate::json::reply_status(reply.reply());
     let mut body = match reply.run() {

@@ -104,8 +104,8 @@ Do not change legacy bearer semantics, add an admin endpoint or load code.
 
 | ID | Needs | Deliverable and observable exit condition | Checks |
 | --- | --- | --- | --- |
-| [ ] E01 | 5a | Trace create → submit → cancel and queue → dispatch. In Decision 02 compare issuer locations, trusted user input and subject/digest binding. Identify exactly who can mint, revoke and inspect. Record the decision owner and unresolved risks; no code. | D |
-| [ ] E02 | E01 | Specify the minimum closed operation and target matrix in contract 07. Give allow/deny examples for unsupported, absent, expired and foreign scopes. No new wire revision by assumption. | D |
+| [x] E01 | 5a | Trace create → submit → cancel and queue → dispatch. In Decision 02 compare issuer locations, trusted user input and subject/digest binding. Identify exactly who can mint, revoke and inspect. Record the decision owner and unresolved risks; no code. | D |
+| [x] E02 | E01 | Specify the minimum closed operation and target matrix in contract 07. Give allow/deny examples for unsupported, absent, expired and foreign scopes. No new wire revision by assumption. | D |
 | [ ] E03 | E02 + resolved issuer decision | Bind an internal test principal to installation, project and activation. Changed digest, copied ID or another activation cannot reuse authority. | R |
 | [ ] E04 | E03 | Implement explicit issuance and expiry with a controllable clock. No grant on discovery, restart or history restore; reject at the exact expiry boundary. | R |
 | [ ] E05 | E04 | Intersect target ownership, operation, mode, permitted model and quota. A denied request consumes no execution slot and makes zero provider/tool calls. | R |
@@ -143,7 +143,7 @@ expose operator approval to policies, or bundle optional code in `web/`.
 
 | ID | Needs | Deliverable and observable exit condition | Checks |
 | --- | --- | --- | --- |
-| [ ] E19 | 5a | Inventory the two encoders and fixtures against contract 07. Record optional/null fields, casing, error aliases, unsupported operations and missing examples. No SDK generation from samples. | D |
+| [x] E19 | 5a | Inventory the two encoders and fixtures against contract 07. Record optional/null fields, casing, error aliases, unsupported operations and missing examples. No SDK generation from samples. | D |
 | [ ] E20 | E19, E18 | Define revisioned schemas and conformance fixtures for discovery and one run. Test malformed, legacy and additive fields. Review compatibility before publishing any shape. | D P V |
 | [ ] E21 | E20 | Add authenticated scoped discovery. Missing features fail closed; no credentials, endpoint or foreign project metadata in results. | R P |
 | [ ] E22 | E20 | Derive shared types using approved development tooling; validate runtime input. Regeneration is deterministic and adds no release dependency. | S D |
@@ -220,19 +220,25 @@ in task 20; link rather than copy. Never record credentials, private prompts,
 raw provider traffic or user file contents.
 
 ```text
-State: ready
+State: in progress, checkpoint after scoped-control prototype
 Active: none
-Next eligible: E01 (principal trace); E19 (independent schema inventory)
-Base / existing work: inspect on activation; preserve the 5a pilot
-Allowed paths / exclusions: set from the selected card before editing
-Failure case / checks: set before editing
-Last confirmed step: 5a pilot; see task 20
-Pending review / blocker: issuer decision required before E03
+Next eligible: E03/E04 verification, E07 delayed revocation; E10 review before 5b.2 promotion
+Base / existing work: 0b70294 + uncommitted E01–E32 slice; preserve 5a pilot
+Allowed paths / exclusions: server control/adapter, server tests, optional extensions schema/SDK/tests, task docs
+Failure case / checks: foreign project/model/expiry/revoke and receipt conflict tests pass locally; see log
+Last confirmed step: E01, E02, E19 complete; E03–E09 partial prototype; E20–E25 partial SDK/schema; E27 pure criteria/evidence only
+Pending review / blocker: fresh-context E10 review, persistent receipts/event fan-out, runtime verifier integration
 ```
 
 | Date / ID | State / base | Changed paths and observed result | Checks, gaps, review and next action |
 | --- | --- | --- | --- |
 | 2026-12-16 / setup | ready / `46e72a5` + pilot | Execution checklist linked to task 20 | No 5b work claimed; begin with E01 when authorized |
+| 2026-12-16 / E01–E02 | verified / `0b70294` | Decision 02 trace/issuer choice; contract 07 closed matrix and examples | D: trace followed real call paths; no new wire revision |
+| 2026-12-16 / E03–E09 | partial prototype / `0b70294` | `nxa-server::control`, opt-in adapter, unit/HTTP tests: binding, expiry, revocation, quota, ownership, read-only sanitization, receipts, foreign-project denial | R/P partial; queue/steer intentionally denied, no gated-worker admission race test, no fresh review. Do not promote shared control |
+| 2026-12-16 / E11–E14 | partial / `0b70294` | In-memory reservations, replay/conflict, bounded tombstones, expiry and revocation tests | No persistent ledger/crash reopen, not E14 complete; V pending |
+| 2026-12-16 / E19 | verified / `0b70294` | Contract 07 encoder inventory | D: source/fixture comparison; E20 compatibility review still open |
+| 2026-12-16 / E20–E25 | partial / `0b70294` | `extensions/protocol/v1.schema.json`, deterministic generated types, runtime validator, browser HTTP/SSE adapter, closed manifest/command registry tests | Schema covers experimental adapter, not full legacy parity; no browser engine run, queue/steer/restore not added; keep activation disabled |
+| 2026-12-16 / E27 | code, gate open | `extensions/evidence.mts` and tests for bound host-observed evidence, stale/truncated/model-reported rejection, reviewer non-override | Depends on E26 review; E28 runtime tool-admission verifier not implemented |
 
 On restart compare this record to the current diff and available evidence.
 If a process or side effect may still be live, determine ownership and

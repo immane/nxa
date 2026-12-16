@@ -2,6 +2,7 @@
 
 mod api_flows;
 mod auth_flows;
+mod extension_control;
 mod http_parser;
 mod json_encoding;
 #[cfg(unix)]
