@@ -10,8 +10,9 @@ const outputPath = resolve(root, 'sdk/protocol.generated.mts');
 
 function type(schema, indent = '') {
   if (schema.$ref) return schema.$ref.replace('#/definitions/', '');
-  if (Array.isArray(schema.type)) return schema.type.map(t => type({...schema, type: t}, indent)).join(' | ');
   if (Array.isArray(schema.enum)) return schema.enum.map(v => JSON.stringify(v)).join(' | ');
+  if (Array.isArray(schema.oneOf)) return schema.oneOf.map(branch => type(branch, indent)).join(' | ');
+  if (Array.isArray(schema.type)) return schema.type.map(t => type({...schema, type: t}, indent)).join(' | ');
   switch (schema.type) {
     case 'integer':
     case 'number': return 'number';
@@ -23,7 +24,8 @@ function type(schema, indent = '') {
       const required = new Set(schema.required ?? []);
       const fields = Object.entries(schema.properties ?? {}).map(([key, value]) =>
         `${indent}  ${/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? key : JSON.stringify(key)}${required.has(key) ? '' : '?'}: ${type(value, indent + '  ')};`);
-      return fields.length ? `{\n${fields.join('\n')}\n${indent}}` : 'Record<string, unknown>';
+      if (fields.length) return `{\n${fields.join('\n')}\n${indent}}`;
+      return schema.additionalProperties === false ? 'Record<string, never>' : 'Record<string, unknown>';
     }
     default: throw new Error(`unsupported schema type: ${schema.type}`);
   }

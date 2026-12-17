@@ -86,3 +86,27 @@ test("stream framing handles split UTF-8, rejects oversize, invalid and partial 
     await assert.rejects(frames(chunks([bytes])).next(), /protocol|limit/);
   }
 });
+
+test("final usage is counted once per turn; provisional and unknown usage stay unknown", async () => {
+  async function collectWithUsage(payload: Record<string, unknown>) {
+    const queue = events.map(event => ({...event}));
+    queue[4] = {...queue[4], payload};
+    const seen: Observation[] = [];
+    return collect(async () => {
+      const next = queue.shift() ?? reply;
+      return next;
+    }, "sess-1", "m", "req-run", event => seen.push(event));
+  }
+  const final = await collectWithUsage({
+    type: "usage", finality: "Final", input: 10, output: 5, cache_read: 2, cache_write: null,
+  });
+  assert.equal(final.tokens, 15);
+  const unknown = await collectWithUsage({
+    type: "usage", finality: "Final", input: 10, output: null, cache_read: null, cache_write: null,
+  });
+  assert.equal(unknown.tokens, null);
+  const provisional = await collectWithUsage({
+    type: "usage", finality: "Provisional", input: 10, output: 5, cache_read: null, cache_write: null,
+  });
+  assert.equal(provisional.tokens, null);
+});
