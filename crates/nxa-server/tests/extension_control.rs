@@ -2428,6 +2428,152 @@ fn restored_session_with_the_same_id_cannot_inherit_extension_ownership() {
     assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn same_settings_legacy_restore_and_foreign_run_steer_drop_extension_access() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
+    let (release_tx, release_rx) = mpsc::sync_channel(0);
+    let (base, mock) = serve_mock_with_rejection(1_048_576, move |_| {
+        let _ = arrived_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        false
+    });
+    let store_dir = temp("same-settings-store");
+    std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("private permissions");
+    let store = nxa_session::FileSessionStore::open(&store_dir).expect("private store");
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let token = issue_grant(
+        &control,
+        "planner",
+        "project-1",
+        1,
+        all_operations(),
+        1,
+        3,
+        50_000,
+    );
+    let (port, _, _) = spawn_with_store(
+        Arc::clone(&control),
+        &base,
+        Some(nxa_runtime::SessionStoreHandle::new(Box::new(store))),
+    );
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &token,
+        INSTALLATION,
+        Some("create-same-settings"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session");
+    let scoped_runs = format!("/extensions/v1/sessions/{session}/runs");
+    let (status, submitted) = extension_request(
+        port,
+        "POST",
+        &scoped_runs,
+        &token,
+        INSTALLATION,
+        Some("submit-same-settings"),
+        Some(r#"{"input":"first extension run"}"#),
+    );
+    assert_eq!(status, 201, "{submitted}");
+    let extension_run = submitted["run"].as_str().expect("run").to_owned();
+    arrived_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first provider reached");
+    release_tx.send(()).expect("release first provider");
+    let snapshot = wait_extension_finalized(port, session, &extension_run, &token, INSTALLATION);
+    assert_eq!(snapshot["outcome"], "completed");
+
+    // The trusted operator can submit a writable run into the same session.
+    // Session ownership must not let the extension steer that foreign run.
+    let legacy_runs = format!("/sessions/{session}/runs");
+    let (status, operator) = bearer_request(
+        port,
+        "POST",
+        &legacy_runs,
+        Some(r#"{"input":"operator run","mode":"auto"}"#),
+    );
+    assert_eq!(status, 201, "{operator}");
+    let operator_run = operator["run"].as_str().expect("operator run");
+    arrived_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("operator provider reached");
+    let steer = format!(
+        r#"{{"input":"injected steering","delivery":"steer","submission_id":"foreign-steer","run":"{operator_run}"}}"#
+    );
+    let (status, refused) = extension_request(
+        port,
+        "POST",
+        &scoped_runs,
+        &token,
+        INSTALLATION,
+        Some("steer-foreign"),
+        Some(&steer),
+    );
+    assert_eq!(status, 403, "{refused}");
+    release_tx.send(()).expect("release operator provider");
+    let operator_snapshot = wait_bearer_finalized(port, session, operator_run);
+    assert_eq!(operator_snapshot["outcome"], "completed");
+
+    // Reclaiming the idle identical configuration must replace the live
+    // instance without preserving the previous extension ownership stamp.
+    let restore_path = format!("/sessions/{session}/restore");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let restored = loop {
+        let (status, restored) = bearer_request(
+            port,
+            "POST",
+            &restore_path,
+            Some(r#"{"provider":"mock","model":"m","delegation":false}"#),
+        );
+        if status == 200 {
+            break restored;
+        }
+        assert_eq!(status, 409, "{restored}");
+        assert!(
+            Instant::now() < deadline,
+            "completed extension session never became reclaimable: {restored}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(restored["session"], session);
+    let snapshot_path = format!("/extensions/v1/sessions/{session}/snapshot?run={extension_run}");
+    assert_eq!(
+        extension_request(
+            port,
+            "GET",
+            &snapshot_path,
+            &token,
+            INSTALLATION,
+            None,
+            None,
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        extension_request(
+            port,
+            "POST",
+            &scoped_runs,
+            &token,
+            INSTALLATION,
+            Some("submit-after-same-settings"),
+            Some(r#"{"input":"must be refused"}"#),
+        )
+        .0,
+        403
+    );
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 2);
+}
+
 #[test]
 fn gated_run_cancel_and_revocation_cut_off_later_snapshot_delivery() {
     let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);

@@ -560,11 +560,16 @@ impl Server {
                 if !Self::extension_owned(&entry, grant) {
                     return extension_error(nxa_extensions::control::ControlError::Forbidden);
                 }
-                let queue_scope = (mode == 1 || mode == 2).then(|| ExtensionQueueScope {
+                let queue_scope = Some(ExtensionQueueScope {
                     token: grant.to_owned(),
                     installation: installation.to_owned(),
                     session: (*session).to_owned(),
                 });
+                if let Some(run) = &steer_run
+                    && !Self::extension_run_owned(&entry, run, grant, installation, session)
+                {
+                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                }
                 self.extension_with_receipt(
                     control,
                     grant,
@@ -588,6 +593,19 @@ impl Server {
                             );
                         };
                         if !Arc::ptr_eq(&entry, &current) || !Self::extension_owned(&current, grant)
+                        {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
+                        }
+                        if let Some(run) = &steer_run
+                            && !Self::extension_run_owned(
+                                &current,
+                                run,
+                                grant,
+                                installation,
+                                session,
+                            )
                         {
                             return extension_error(
                                 nxa_extensions::control::ControlError::Forbidden,
@@ -892,6 +910,27 @@ impl Server {
             .expect("extension owner lockable")
             .as_deref()
             == Some(token)
+    }
+
+    /// Whether this exact run was minted for the extension grant and session.
+    pub(super) fn extension_run_owned(
+        entry: &Session,
+        run: &RunId,
+        token: &str,
+        installation: &str,
+        session: &str,
+    ) -> bool {
+        entry
+            .extension_runs
+            .lock()
+            .expect("extension runs lockable")
+            .iter()
+            .any(|(owned_run, scope)| {
+                owned_run == run
+                    && scope.token == token
+                    && scope.installation == installation
+                    && scope.session == session
+            })
     }
 
     #[allow(clippy::too_many_arguments)]

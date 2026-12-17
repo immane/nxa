@@ -283,9 +283,14 @@ pub struct Session {
     /// channel events cannot be replayed; a second scoped or legacy attach
     /// must fail explicitly instead of waiting forever.
     scoped_observed: Mutex<VecDeque<RunId>>,
+    /// Bounded mapping from runs minted for an extension scope to that scope.
+    /// Steering requires this proof rather than session ownership alone, so an
+    /// extension cannot steer a trusted operator's run in the same session.
+    extension_runs: Mutex<VecDeque<(RunId, ExtensionQueueScope)>>,
 }
 
 const MAX_WAITING_PROMPTS: usize = 16;
+const MAX_EXTENSION_RUNS: usize = 32;
 const MAX_WAITING_PROMPT_BYTES: usize = 128 * 1024;
 const MAX_PROMPT_RECEIPTS: usize = 32;
 const MAX_PROMPT_RECEIPT_BYTES: usize = 128 * 1024;
@@ -1566,14 +1571,22 @@ impl Server {
             if extension_owner.is_some() {
                 return Err(SessionError::new(409, "session is already open"));
             }
+            let extension_owned = existing
+                .extension_owner
+                .lock()
+                .expect("extension owner lockable")
+                .is_some();
             if existing.provider.as_deref() != provider
                 || existing.model.as_deref() != model
                 || existing.project.as_deref() != project
                 || existing.delegation != delegation
+                || extension_owned
             {
                 // A session is bound for its lifetime, but an idle runtime may
                 // be replaced under the same saved identity. Live work and SSE
-                // subscribers still refuse a silent rebinding.
+                // subscribers still refuse a silent rebinding. Rebuilding an
+                // extension-owned instance also drops its ownership stamp so a
+                // legacy restore with identical settings cannot inherit access.
                 if !self.session_is_reclaimable(&existing) {
                     return Err(SessionError::new(
                         409,
@@ -1831,6 +1844,7 @@ impl Server {
             attachments: Mutex::new(crate::attachments::DraftAttachments::default()),
             extension_owner: Mutex::new(extension_owner.map(str::to_owned)),
             scoped_observed: Mutex::new(VecDeque::new()),
+            extension_runs: Mutex::new(VecDeque::new()),
         });
         let mut sessions = self.sessions.lock().expect("sessions lockable");
         if sessions.contains_key(&token) {
@@ -4994,6 +5008,16 @@ impl Server {
             && let Some(run) = reply.run()
         {
             *session.last_run.lock().expect("last run lockable") = Some(run.clone());
+            if let Some(scope) = extension_scope.as_ref() {
+                let mut runs = session
+                    .extension_runs
+                    .lock()
+                    .expect("extension runs lockable");
+                runs.push_back((run.clone(), scope.clone()));
+                while runs.len() > MAX_EXTENSION_RUNS {
+                    runs.pop_front();
+                }
+            }
             if let (Some(id), Some(input)) = (queue_id, original) {
                 let steer_run = if queue_if_busy {
                     None
