@@ -5288,7 +5288,7 @@ impl Server {
             }
             *streaming = true;
         }
-        let _subscriber = SubscriberGuard(&session.streaming);
+        let _subscriber = SubscriberGuard::new(&session.streaming);
         if session
             .scoped_observed
             .lock()
@@ -5509,12 +5509,31 @@ impl Drop for WatcherGuard {
 }
 
 /// Releases the session's exclusive SSE attachment on every return and
-/// unwind path, including socket write failures.
-struct SubscriberGuard<'a>(&'a Mutex<bool>);
+/// unwind path, including socket write failures. A scoped stream may hand
+/// ownership to a background drain that must finish before releasing it.
+struct SubscriberGuard<'a> {
+    slot: &'a Mutex<bool>,
+    clear_on_drop: bool,
+}
+
+impl<'a> SubscriberGuard<'a> {
+    fn new(slot: &'a Mutex<bool>) -> Self {
+        Self {
+            slot,
+            clear_on_drop: true,
+        }
+    }
+
+    fn hand_off(&mut self) {
+        self.clear_on_drop = false;
+    }
+}
 
 impl Drop for SubscriberGuard<'_> {
     fn drop(&mut self) {
-        *self.0.lock().expect("stream flag lockable") = false;
+        if self.clear_on_drop {
+            *self.slot.lock().expect("stream flag lockable") = false;
+        }
     }
 }
 

@@ -210,6 +210,24 @@ fn spawn_with_store_and_bindings(
     store: Option<nxa_runtime::SessionStoreHandle>,
     bindings_dir: Option<PathBuf>,
 ) -> (u16, PathBuf, PathBuf) {
+    spawn_configured(control, endpoint, store, bindings_dir, None)
+}
+
+fn spawn_with_limits(
+    control: Arc<ExtensionControl>,
+    endpoint: &str,
+    limits: nxa_core::Limits,
+) -> (u16, PathBuf, PathBuf) {
+    spawn_configured(control, endpoint, None, None, Some(limits))
+}
+
+fn spawn_configured(
+    control: Arc<ExtensionControl>,
+    endpoint: &str,
+    store: Option<nxa_runtime::SessionStoreHandle>,
+    bindings_dir: Option<PathBuf>,
+    limits: Option<nxa_core::Limits>,
+) -> (u16, PathBuf, PathBuf) {
     let root = temp("workspace");
     let a = temp("project-a");
     let b = temp("project-b");
@@ -225,6 +243,9 @@ fn spawn_with_store_and_bindings(
         .expect("runtime");
     let mut server = Server::new(runtime.handle().clone());
     server.set_config(configured(endpoint), None);
+    if let Some(limits) = limits {
+        server.set_limits(limits).expect("limits");
+    }
     server
         .set_tools_mode(nxa_server::ToolsMode::RealFiles { root: root.clone() })
         .expect("tools");
@@ -2571,6 +2592,112 @@ fn same_settings_legacy_restore_and_foreign_run_steer_drop_extension_access() {
         .0,
         403
     );
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn revoked_scoped_observer_drains_runtime_and_unblocks_follow_up_work() {
+    let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
+    let (release_tx, release_rx) = mpsc::sync_channel(0);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let gate = Arc::clone(&calls);
+    let (base, mock) = serve_mock_with_rejection(1_048_576, move |_| {
+        if gate.fetch_add(1, Ordering::SeqCst) == 0 {
+            let _ = arrived_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        }
+        false
+    });
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let token = issue_grant(
+        &control,
+        "planner",
+        "project-1",
+        1,
+        all_operations(),
+        1,
+        2,
+        50_000,
+    );
+    let mut limits = nxa_config::SettingsProfile::Server.default_limits();
+    limits.event_control_capacity = 1;
+    let (port, _, _) = spawn_with_limits(Arc::clone(&control), &base, limits);
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &token,
+        INSTALLATION,
+        Some("create-drain"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session");
+    let scoped_runs = format!("/extensions/v1/sessions/{session}/runs");
+    let (status, submitted) = extension_request(
+        port,
+        "POST",
+        &scoped_runs,
+        &token,
+        INSTALLATION,
+        Some("submit-drain"),
+        Some(r#"{"input":"first task"}"#),
+    );
+    assert_eq!(status, 201, "{submitted}");
+    let run = submitted["run"].as_str().expect("run");
+    arrived_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("provider reached");
+
+    let events_path = format!("/extensions/v1/sessions/{session}/runs/{run}/events");
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connects");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    write!(
+        stream,
+        "GET {events_path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nx-nxa-grant: {token}\r\nx-nxa-installation: {INSTALLATION}\r\n\r\n"
+    )
+    .expect("writes stream request");
+    let mut received = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while !String::from_utf8_lossy(&received).contains("run.started") {
+        let count = stream.read(&mut chunk).expect("reads scoped stream");
+        assert!(count > 0, "scoped stream closed before run.started");
+        received.extend_from_slice(&chunk[..count]);
+    }
+    assert!(control.revoke(&token));
+    release_tx.send(()).expect("release provider");
+    let mut tail = Vec::new();
+    stream.read_to_end(&mut tail).expect("scoped stream closes");
+    let snapshot = wait_bearer_finalized(port, session, run);
+    assert_eq!(snapshot["outcome"], "completed");
+
+    // The disconnected observer no longer consumes the runtime channel. The
+    // trusted operator must still be able to start follow-up work once the
+    // background drain finishes, rather than finding the session stuck busy.
+    let legacy_runs = format!("/sessions/{session}/runs");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let next_run = loop {
+        let (status, next) = bearer_request(
+            port,
+            "POST",
+            &legacy_runs,
+            Some(r#"{"input":"follow-up task","mode":"read_only"}"#),
+        );
+        if status == 201 {
+            break next["run"].as_str().expect("run").to_owned();
+        }
+        assert_eq!(status, 409, "{next}");
+        assert!(
+            Instant::now() < deadline,
+            "session stayed busy after the scoped observer disconnected: {next}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let next_snapshot = wait_bearer_finalized(port, session, &next_run);
+    assert_eq!(next_snapshot["outcome"], "completed");
     assert_eq!(mock.hits.load(Ordering::SeqCst), 2);
 }
 

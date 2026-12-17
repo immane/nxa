@@ -102,7 +102,7 @@ impl Server {
             }
             *streaming = true;
         }
-        let _subscriber = SubscriberGuard(&entry.streaming);
+        let mut _subscriber = SubscriberGuard::new(&entry.streaming);
         drop(admission);
         if let Err(error) = scoped.recheck() {
             return Some(extension_error(error));
@@ -152,141 +152,214 @@ impl Server {
         let mut ordered = OrderedEventConsumer::new(8);
         ordered.adopt(&run);
         let mut projection = Projection::new(epoch, session, run.as_str());
-        let mut data = entry.data.lock().expect("data channel lockable");
-        let mut control = entry.control.lock().expect("control channel lockable");
-        loop {
-            if scoped.recheck().is_err()
-                || !Self::extension_owned(&entry, grant)
-                || !self
-                    .session(session)
-                    .is_some_and(|current| Arc::ptr_eq(&current, &entry))
-            {
-                let _ = write!(stream, ": access ended\n\n");
-                let _ = stream.flush();
-                break;
-            }
-            let pending_event = {
-                let mut pending = entry.pending.lock().expect("pending lockable");
-                pending.pop_run(&run)
-            };
-            let event = match pending_event {
-                Some(event) => event,
-                None => {
-                    let next = self.handle.block_on(async {
-                        tokio::time::timeout(SSE_IDLE, async {
-                            tokio::select! {
-                                event = data.recv() => event,
-                                event = control.recv() => event,
+        let mut terminal_consumed = false;
+        let mut delivered_terminal = false;
+        {
+            let mut data = entry.data.lock().expect("data channel lockable");
+            let mut control = entry.control.lock().expect("control channel lockable");
+            'stream: loop {
+                if scoped.recheck().is_err()
+                    || !Self::extension_owned(&entry, grant)
+                    || !self
+                        .session(session)
+                        .is_some_and(|current| Arc::ptr_eq(&current, &entry))
+                {
+                    let _ = write!(stream, ": access ended\n\n");
+                    let _ = stream.flush();
+                    break 'stream;
+                }
+                let pending_event = {
+                    let mut pending = entry.pending.lock().expect("pending lockable");
+                    pending.pop_run(&run)
+                };
+                let event = match pending_event {
+                    Some(event) => event,
+                    None => {
+                        let next = self.handle.block_on(async {
+                            tokio::time::timeout(SSE_IDLE, async {
+                                tokio::select! {
+                                    event = data.recv() => event,
+                                    event = control.recv() => event,
+                                }
+                            })
+                            .await
+                        });
+                        match next {
+                            Ok(Some(event)) => event,
+                            Ok(None) => {
+                                let _ = write!(stream, ": stream ended\n\n");
+                                let _ = stream.flush();
+                                break 'stream;
                             }
-                        })
-                        .await
-                    });
-                    match next {
-                        Ok(Some(event)) => event,
-                        Ok(None) => {
-                            let _ = write!(stream, ": stream ended\n\n");
-                            let _ = stream.flush();
-                            break;
+                            Err(_) => {
+                                if scoped.recheck().is_err() {
+                                    break 'stream;
+                                }
+                                if write!(stream, ": ping\n\n").is_err() || stream.flush().is_err()
+                                {
+                                    break 'stream;
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                };
+                if event.run() != &run {
+                    let mut pending = entry.pending.lock().expect("pending lockable");
+                    if !pending.push(event) {
+                        let _ = write!(
+                            stream,
+                            ": bounded event backlog; reconnect with snapshot\n\n"
+                        );
+                        let _ = stream.flush();
+                        break 'stream;
+                    }
+                    continue;
+                }
+                if event.is_terminal() {
+                    terminal_consumed = true;
+                }
+                let ready = match ordered.push(event) {
+                    Ok(ready) => ready,
+                    Err(_) => {
+                        let _ = write!(
+                            stream,
+                            ": bounded event reorder; reconnect with snapshot\n\n"
+                        );
+                        let _ = stream.flush();
+                        break 'stream;
+                    }
+                };
+                for event in ready {
+                    match projection.project(epoch, &event) {
+                        Ok(ProjectionOutcome::Filtered) | Ok(ProjectionOutcome::Duplicate) => {}
+                        Ok(ProjectionOutcome::Emitted(projected)) => {
+                            if scoped.recheck().is_err() || !Self::extension_owned(&entry, grant) {
+                                let _ = write!(stream, ": access ended\n\n");
+                                let _ = stream.flush();
+                                break 'stream;
+                            }
+                            if projected.terminal {
+                                self.record_model_use(run.as_str());
+                            }
+                            let Ok(encoded) = serde_json::to_string(&projected.to_json()) else {
+                                let _ = write!(stream, ": projection encoding failed\n\n");
+                                let _ = stream.flush();
+                                break 'stream;
+                            };
+                            if write!(stream, "data: {encoded}\n\n").is_err()
+                                || stream.flush().is_err()
+                            {
+                                break 'stream;
+                            }
+                            if projected.terminal {
+                                delivered_terminal = true;
+                                break 'stream;
+                            }
                         }
                         Err(_) => {
-                            if scoped.recheck().is_err() {
-                                break;
-                            }
-                            if write!(stream, ": ping\n\n").is_err() || stream.flush().is_err() {
-                                break;
-                            }
-                            continue;
+                            let _ = write!(stream, ": projection gap; reconnect with snapshot\n\n");
+                            let _ = stream.flush();
+                            break 'stream;
                         }
                     }
                 }
-            };
-            if event.run() != &run {
-                let mut pending = entry.pending.lock().expect("pending lockable");
-                if !pending.push(event) {
-                    let _ = write!(
-                        stream,
-                        ": bounded event backlog; reconnect with snapshot\n\n"
-                    );
-                    let _ = stream.flush();
+            }
+        }
+        if delivered_terminal {
+            let mut inbox = entry.inbox.lock().expect("inbox lockable");
+            for receipt in &mut inbox.receipts {
+                if let PromptReceiptState::Started {
+                    run: started,
+                    stream_done,
+                    ..
+                } = &mut receipt.state
+                    && started == &run
+                {
+                    *stream_done = true;
                     break;
                 }
-                continue;
             }
-            let ready = match ordered.push(event) {
-                Ok(ready) => ready,
-                Err(_) => {
-                    let _ = write!(
-                        stream,
-                        ": bounded event reorder; reconnect with snapshot\n\n"
-                    );
-                    let _ = stream.flush();
-                    break;
-                }
-            };
-            let mut terminal_written = false;
-            for event in ready {
-                match projection.project(epoch, &event) {
-                    Ok(ProjectionOutcome::Filtered) | Ok(ProjectionOutcome::Duplicate) => {}
-                    Ok(ProjectionOutcome::Emitted(projected)) => {
-                        if scoped.recheck().is_err() || !Self::extension_owned(&entry, grant) {
-                            let _ = write!(stream, ": access ended\n\n");
-                            let _ = stream.flush();
-                            drop(_subscriber);
-                            self.drain_ready_inbox(&entry);
-                            return None;
-                        }
-                        if projected.terminal {
-                            self.record_model_use(run.as_str());
-                        }
-                        let Ok(encoded) = serde_json::to_string(&projected.to_json()) else {
-                            let _ = write!(stream, ": projection encoding failed\n\n");
-                            let _ = stream.flush();
-                            drop(_subscriber);
-                            self.drain_ready_inbox(&entry);
-                            return None;
-                        };
-                        if write!(stream, "data: {encoded}\n\n").is_err() || stream.flush().is_err()
-                        {
-                            drop(_subscriber);
-                            self.drain_ready_inbox(&entry);
-                            return None;
-                        }
-                        if projected.terminal {
-                            terminal_written = true;
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        let _ = write!(stream, ": projection gap; reconnect with snapshot\n\n");
-                        let _ = stream.flush();
-                        drop(_subscriber);
-                        self.drain_ready_inbox(&entry);
-                        return None;
-                    }
-                }
+        }
+        if !delivered_terminal && !terminal_consumed {
+            if self.handoff_scoped_drain(&entry, run.clone(), &mut _subscriber) {
+                return None;
             }
-            if terminal_written {
-                let mut inbox = entry.inbox.lock().expect("inbox lockable");
-                for receipt in &mut inbox.receipts {
-                    if let PromptReceiptState::Started {
-                        run: started,
-                        stream_done,
-                        ..
-                    } = &mut receipt.state
-                        && started == &run
-                    {
-                        *stream_done = true;
-                        break;
-                    }
-                }
-                break;
-            }
+            // Thread creation failed: finish draining on this connection
+            // before releasing the exclusive subscriber slot.
+            self.drain_scoped_run(&entry, &run);
         }
         // Releasing the stream slot may allow a queued follow-up to start;
         // mirror the legacy event route's drain after any stream ends.
         drop(_subscriber);
         self.drain_ready_inbox(&entry);
         None
+    }
+
+    /// Transfer an interrupted scoped stream to a background drainer that
+    /// consumes the runtime's remaining events without exposing them. It
+    /// keeps the exclusive subscriber slot until the terminal is consumed so
+    /// the runtime's bounded control outbox cannot strand the session.
+    fn handoff_scoped_drain(
+        self: &Arc<Self>,
+        entry: &Arc<Session>,
+        run: RunId,
+        subscriber: &mut SubscriberGuard<'_>,
+    ) -> bool {
+        let server = Arc::clone(self);
+        let session = Arc::clone(entry);
+        let spawned = std::thread::Builder::new()
+            .name("nxa-scoped-drain".to_owned())
+            .spawn(move || {
+                let guard = ScopedDrainGuard {
+                    server: Arc::clone(&server),
+                    entry: Arc::clone(&session),
+                };
+                server.drain_scoped_run(&session, &run);
+                drop(guard);
+            });
+        if spawned.is_ok() {
+            subscriber.hand_off();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Discard remaining events for a disconnected scoped run until its
+    /// terminal leaves the runtime transport. Preserves unrelated events in
+    /// the session's bounded pending store when possible.
+    fn drain_scoped_run(&self, entry: &Arc<Session>, run: &RunId) {
+        let mut data = entry.data.lock().expect("data channel lockable");
+        let mut control = entry.control.lock().expect("control channel lockable");
+        loop {
+            let pending = {
+                let mut pending = entry.pending.lock().expect("pending lockable");
+                pending.pop_run(run)
+            };
+            let event = if let Some(event) = pending {
+                event
+            } else {
+                let next = self.handle.block_on(async {
+                    tokio::select! {
+                        event = data.recv() => event,
+                        event = control.recv() => event,
+                    }
+                });
+                let Some(event) = next else {
+                    break;
+                };
+                event
+            };
+            if event.run() != run {
+                let mut pending = entry.pending.lock().expect("pending lockable");
+                let _ = pending.push(event);
+                continue;
+            }
+            if event.is_terminal() {
+                break;
+            }
+        }
     }
 
     /// Experimental scoped extension routes. Only reachable when a trusted
@@ -986,6 +1059,18 @@ impl Server {
             }
             Err(error) => extension_error(error),
         }
+    }
+}
+
+struct ScopedDrainGuard {
+    server: Arc<Server>,
+    entry: Arc<Session>,
+}
+
+impl Drop for ScopedDrainGuard {
+    fn drop(&mut self) {
+        *self.entry.streaming.lock().expect("stream flag lockable") = false;
+        self.server.drain_ready_inbox(&self.entry);
     }
 }
 
