@@ -1,0 +1,20 @@
+[package]
+name = "nxa-extensions"
+version = "0.5.0-beta.0"
+edition = "2024"
+
+[features]
+# Deterministic durable-ledger write failure injection for integration tests.
+# Never enabled by normal builds or the packaged binary.
+test-hooks = []
+
+[dependencies]
+# Transport-neutral extension observations consume typed runtime events.
+nxa-core = { path = "../nxa-core" }
+# Strict duplicate-key JSON parser for the closed extension protocol bodies.
+nxa-validation = { path = "../nxa-validation" }
+# JSON encoding/decoding for protocol helpers and the optional durable ledger.
+serde_json = "1"
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+nxa-windows = { path = "../nxa-windows" }

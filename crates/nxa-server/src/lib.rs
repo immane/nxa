@@ -154,13 +154,11 @@
 mod attachments;
 mod auth;
 pub mod cli;
-pub mod control;
 pub mod http;
 pub mod json;
 #[cfg(unix)]
 mod project_picker;
 pub use nxa_config::projects;
-pub mod observation;
 pub mod server;
 mod web;
 

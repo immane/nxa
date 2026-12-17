@@ -13,10 +13,10 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use nxa_server::Server;
-use nxa_server::control::{
+use nxa_extensions::control::{
     ExtensionControl, GrantSpec, Operation, OperationScope, ReceiptInspection,
 };
+use nxa_server::Server;
 use nxa_server::projects::ProjectCatalog;
 use serde_json::{Value, json};
 

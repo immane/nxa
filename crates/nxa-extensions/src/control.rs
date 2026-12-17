@@ -378,7 +378,7 @@ impl Drop for LedgerStore {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum WriteFailure {
     Temp,
@@ -395,11 +395,11 @@ struct Inner {
     clock_high_water_ms: u64,
     store: Option<LedgerStore>,
     degraded: bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     fail_write: Option<WriteFailure>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     write_attempts: usize,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     fail_write_at: Option<(usize, WriteFailure)>,
 }
 
@@ -467,11 +467,11 @@ impl ExtensionControl {
                 clock_high_water_ms: 0,
                 store: None,
                 degraded: false,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-hooks"))]
                 fail_write: None,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-hooks"))]
                 write_attempts: 0,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-hooks"))]
                 fail_write_at: None,
             }),
         }
@@ -490,8 +490,9 @@ impl ExtensionControl {
     }
 
     /// Test-only durable failure injection used by server integration tests.
-    #[cfg(test)]
-    pub(crate) fn fail_write_after_commits(&self, additional: usize, stage: u8) {
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn fail_write_after_commits(&self, additional: usize, stage: u8) {
         let mut inner = self.inner.lock().expect("control lockable");
         let failure = match stage {
             0 => WriteFailure::Temp,
@@ -1476,10 +1477,22 @@ impl Drop for ReceiptHandle {
     }
 }
 
+#[cfg(unix)]
+fn token_entropy() -> std::io::Result<[u8; 16]> {
+    use std::io::Read;
+
+    let mut bytes = [0; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+use nxa_windows::random::random_128 as token_entropy;
+
 fn random_token() -> Result<String, ControlError> {
     let mut bytes = [0u8; TOKEN_BYTES];
     for chunk in bytes.chunks_mut(16) {
-        let part = crate::server::session_entropy().map_err(|_| ControlError::Unauthorized)?;
+        let part = token_entropy().map_err(|_| ControlError::Unauthorized)?;
         chunk.copy_from_slice(&part[..chunk.len()]);
     }
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
@@ -1604,7 +1617,7 @@ impl Inner {
                 return Err(ControlError::Storage);
             }
             let store = self.store.as_ref().ok_or(ControlError::Storage)?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-hooks"))]
             {
                 self.write_attempts = self.write_attempts.saturating_add(1);
                 let fail = if self
@@ -1617,7 +1630,7 @@ impl Inner {
                 };
                 store.write(&bytes, fail)
             }
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-hooks")))]
             {
                 store.write(&bytes)
             }
@@ -1710,11 +1723,11 @@ impl LedgerStore {
     fn write(
         &self,
         bytes: &[u8],
-        #[cfg(test)] fail: Option<WriteFailure>,
+        #[cfg(any(test, feature = "test-hooks"))] fail: Option<WriteFailure>,
     ) -> Result<(), ControlError> {
         use std::os::unix::fs::OpenOptionsExt;
 
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if matches!(fail, Some(WriteFailure::Temp)) {
             return Err(ControlError::Storage);
         }
@@ -1732,7 +1745,7 @@ impl LedgerStore {
             let _ = fs::remove_file(&temp);
             return Err(ControlError::Storage);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if matches!(fail, Some(WriteFailure::FileSync)) {
             let _ = fs::remove_file(&temp);
             return Err(ControlError::Storage);
@@ -1742,7 +1755,7 @@ impl LedgerStore {
             return Err(ControlError::Storage);
         }
         drop(file);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if matches!(fail, Some(WriteFailure::Rename)) {
             let _ = fs::remove_file(&temp);
             return Err(ControlError::Storage);
@@ -1751,7 +1764,7 @@ impl LedgerStore {
             let _ = fs::remove_file(&temp);
             return Err(ControlError::Storage);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if matches!(fail, Some(WriteFailure::DirSync)) {
             return Err(ControlError::Storage);
         }
@@ -1762,7 +1775,7 @@ impl LedgerStore {
     fn write(
         &self,
         _bytes: &[u8],
-        #[cfg(test)] _fail: Option<WriteFailure>,
+        #[cfg(any(test, feature = "test-hooks"))] _fail: Option<WriteFailure>,
     ) -> Result<(), ControlError> {
         Err(ControlError::Storage)
     }
@@ -1876,11 +1889,11 @@ fn open_ledger(directory: &Path) -> Result<(Inner, LedgerStore), ControlError> {
                 clock_high_water_ms: 0,
                 store: None,
                 degraded: false,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-hooks"))]
                 fail_write: None,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-hooks"))]
                 write_attempts: 0,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-hooks"))]
                 fail_write_at: None,
             },
             store,
@@ -2154,11 +2167,11 @@ fn parse_ledger(value: &Value, reopened: bool) -> Result<Inner, ControlError> {
         clock_high_water_ms: high_water,
         store: None,
         degraded: false,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         fail_write: None,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         write_attempts: 0,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         fail_write_at: None,
     })
 }
