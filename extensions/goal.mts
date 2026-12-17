@@ -121,22 +121,25 @@ export function decision({ attempts, spec }: Goal) {
     atTokenLimit = total === spec.maxTokens;
   }
   const last = attempts.at(-1);
-  if (last?.outcome && last.outcome !== "completed") return last.outcome;
+  if (last?.outcome && last.outcome !== "completed") {
+    return atTokenLimit ? "token-limit" : last.outcome;
+  }
   const chosen = last?.selection;
   if (chosen && chosen.length <= spec.maxTests && !missing(spec, chosen).length) return "verified";
   if (attempts.length >= spec.maxRuns) return "run-limit";
   if (atTokenLimit) return "token-limit";
-  if (chosen && attempts.slice(0, -1).some(a => a.selection?.join(",") === chosen.join(",")))
+  const answers = attempts.filter(a => a.outcome === "completed").map(a => a.selection ?? []);
+  if (chosen && answers.slice(0, -1).some(previous => previous.join(",") === chosen.join(",")))
     return "repeated-answer";
-  const scores = attempts.filter(a => a.selection).map(a =>
-    missing(spec, a.selection!).length + Math.max(0, a.selection!.length - spec.maxTests));
+  const scores = answers.map(previous =>
+    missing(spec, previous).length + Math.max(0, previous.length - spec.maxTests));
   if (scores.length >= 3 && Math.min(...scores.slice(-2)) >= Math.min(...scores.slice(0, -2)))
     return "no-progress";
   return "continue";
 }
 
 export function prompt({ spec, attempts }: Goal) {
-  const last = attempts.at(-1)?.selection;
+  const last = attempts.filter(a => a.outcome === "completed").at(-1)?.selection;
   // Include the constraints on every round so a fresh session does not need
   // to restore the conversation or infer the objective from a summary.
   return [

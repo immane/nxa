@@ -15,12 +15,20 @@ that the matrix is accurate or that the answer is globally minimal.
 
 ## Experimental interfaces and tests
 
-The new `protocol/v1.schema.json` is the revision-1 schema for the experimental
-scoped adapter; `scripts/generate-types.mjs` deterministically produces
+The new `protocol/v1.schema.json` is the revision-1 schema for stdio v1
+discovery/one-run envelopes and the experimental scoped HTTP adapter;
+`protocol/fixtures/v1-conformance.json` and `conformance.test.mts` pin
+malformed, legacy, additive and golden wire fixtures. Closed scoped requests
+reject unknown fields; descriptive response and wire fields are tolerated per
+contract 07 section 6. `scripts/generate-types.mjs` deterministically produces
 `sdk/protocol.generated.mts` (run it only after schema changes). The
 `extensions/sdk/validate.mts` validator is used by `sdk/http.mts`, a
 browser-compatible fetch/SSE adapter with no Node imports and no operator
-bearer access. `manifest.mts` validates a closed, statically reviewed
+bearer access; it requires validated discovery before operations and exposes
+create, submit, snapshot, cancel, queue, steer, explicit restore and scoped
+projected SSE observation/usage through the closed `run.observe` capability,
+rejecting any operation whose feature is not advertised. Trusted human
+decisions stay on the operator interface. `manifest.mts` validates a closed, statically reviewed
 manifest/command registry; `evidence.mts` binds deterministic goal evidence
 to project, revision, verifier, run and call. These are test-backed building
 blocks, not an activated extension loader or a shipped shared-control API.
@@ -45,8 +53,8 @@ If TypeScript and Node types are already available, check with
 
 ## Use a configured model
 
-Only `resume` and `recover` activate inference. They send the objective and
-matrix to the selected provider and may incur usage charges. Use a trusted
+Only `resume`, `recover` and `rotate` activate inference. They send the
+objective and matrix to the selected provider and may incur usage charges. Use a trusted
 host installation, executable and provider configuration. Use one private
 directory per objective under an operator-owned parent outside all projects.
 The host runs as your OS account; it is not a sandbox for third-party code.
@@ -92,6 +100,7 @@ An older child missing `submit-read-only` is refused.
 | Type `/goal cancel` or send SIGTERM to the foreground host | Revoke scheduling immediately, ask the owned run to cancel when identified, close the pipe, reap the child. A cancelled **Goal** need not have a confirmed cancelled **Run**. |
 | `/goal cancel` in a separate invocation | Retire a non-completed objective only when the writer lock is free. A competing writer is refused. |
 | `/goal recover --reviewed REQUEST --allow-run NXA CONFIG MODEL` | After manual reconciliation only. `REQUEST` is the latest charged request ID (Goal ID if none). A fresh session and request consume remaining budget. |
+| `/goal rotate --reviewed REQUEST --allow-run NXA CONFIG MODEL` | Explicit context rotation only when blocked by a `limit-reached` outcome and a remaining slot exists. `REQUEST` is the latest charged request ID. Uses a fresh session, request and child; bounded history is retained and no grant or approval is transferred. |
 
 Example output fields: `id`, `phase`, `deadline` (Unix milliseconds),
 `runs` (charged slots), last `request`, `run`, `outcome` when known, a
@@ -126,13 +135,16 @@ Inspect status after an interruption. No automatic background restart.
   Retry **only** a failed acceptance check within budget. No automatic retry
   of failed or ambiguous execution. A blocked decision does not prove
   infeasibility.
-- Optional `maxTokens` (integer 1–10,000,000) is an **observed** limit, not
-  a reservation. Use the final input + output sample for each single-turn
-  result. Never add provisional samples or count cache counters twice.
-  Missing counts, including unresolved attempts, block further work under
-  this limit. Above the limit, block even a valid selection. A valid result
-  at exactly the limit can finish. A request can overshoot. No price or
-  hard spend guarantee exists. Do not launch when hard accounting is needed.
+- Optional `maxTokens` (integer 1–10,000,000) is an **observed** per-turn
+  accounting limit, not a reservation or hard cap. Use the final input +
+  output sample for each single-turn result; provisional samples and cache
+  counters are never added and unknown counters stay unknown. Missing counts,
+  including unresolved attempts, block further work under this limit. Above
+  the limit, block even a valid selection. A valid result at exactly the limit
+  can finish. A request can overshoot. There is no price or hard spend
+  guarantee; hard-budget fields are rejected by the closed spec (never treated
+  as supported), and callers needing hard accounting must refuse to launch.
+  Estimated token counts are never presented as a spend guarantee.
 - `host.mts` is the trusted adapter; `state.mts` owns publication. `goal.json`
   v1 is `{version,id,spec,deadline,phase,attempts}`. Each attempt is
   `{request,session,run?,outcome?,tokens?,selection?}`. Store only the spec,
@@ -141,6 +153,40 @@ Inspect status after an interruption. No automatic background restart.
   Unknown versions and inconsistent verified answers are refused. A future
   migration must read old state explicitly, validate under the old rules,
   write a new version atomically and leave activation disarmed.
+
+### Versioned coding-goal acceptance evidence (version 1)
+
+The `/goal` selection example above remains the active bounded pilot and is
+unchanged. The separate evidence envelope in `evidence.mts` specifies how a
+future coding goal binds deterministic verification results without allowing a
+model or a reviewer to assert success:
+
+```json
+{"version": 1, "project": "nxa", "revision": "abc123",
+ "checks": [{"id": "tests", "verifier": "cargo-test"}]}
+```
+
+Each host-observed runtime tool outcome carries the closed binding
+`{project, revision, verifier, run, call, status, effect, evidence, truncated}`.
+A required check passes only when an observation matches the criteria's exact
+project and revision, names the check's verifier, has valid run and call IDs,
+and reports `status: "Succeeded"`, `effect: "KnownApplied"`,
+`evidence: "HostObserved"` and `truncated: false`. Missing, stale
+(project/revision/verifier mismatch), model-asserted (`ModelReported` or
+plugin/uncertain evidence), denied, unknown-effect and truncated results fail
+closed. Criteria version 1 is closed: unknown versions or fields, duplicate
+check IDs, empty/oversized lists, more than 64 observations or 32 reviews are
+rejected.
+
+Review records bind
+`{project, revision, run, checkId, verdict, authorization:{grant, reviewer}}`
+to a known check and accept only `pass` or `fail` with a live, separately
+issued review grant from the host's authorized grant list. A positive review
+never overrides a missing check, an interrupted verification, or a failed
+required deterministic check; unauthorized or stale reviewer grants fail
+closed. No reviewer opinion or model completion claim is accepted as execution
+evidence. The current selection example, recovery flow and `goal.mts` policy
+are not replaced by this envelope.
 
 ### Recovery protocol
 
@@ -176,7 +222,11 @@ distributed fencing. Do not place state on a shared filesystem.
    fresh model authorization. It submits the constraints anew, without
    replaying a tool, reinstating an approval or refunding the old attempt.
    The old record remains in the bounded history. Never execute saved
-   objective text as a command.
+   objective text as a command. A blocked objective whose last outcome is
+   `limit-reached` may instead use explicit `rotate --reviewed REQUEST` with
+   a remaining attempt slot: it starts a fresh session, request and child,
+   retains only the bounded attempt/selection history and transfers no grant,
+   approval or context. Exhausted slots and stale review IDs fail closed.
 
 ### Extension beyond the pilot (proposed)
 

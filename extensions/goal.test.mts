@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { decision, parseGoal, parseSpec, selection } from "./goal.mts";
+import { decision, parseGoal, parseSpec, prompt, selection } from "./goal.mts";
 import type { Goal } from "./goal.mts";
 import { exclusive, load, privateDirectory } from "./state.mts";
 
@@ -43,6 +43,52 @@ test("no-progress, cycles, run and observed-token budgets survive reload", () =>
   assert.equal(decision(parseGoal(g)), "token-limit");
   g.attempts[0].tokens = null;
   assert.equal(decision(parseGoal(g)), "usage-unknown");
+
+  // Per-attempt final accounting: exact limit can finish; any unknown attempt
+  // blocks and overshoot cannot pass; hard-spend fields are not accepted.
+  const exact = after('["both"]');
+  exact.spec = { ...spec, maxTokens: 10 };
+  exact.phase = "completed";
+  assert.equal(decision(parseGoal(exact)), "verified");
+  exact.spec = { ...spec, maxTokens: 9 };
+  assert.equal(decision(exact), "token-limit");
+  exact.attempts[0].tokens = null;
+  assert.equal(decision(exact), "usage-unknown");
+  for (const field of ["hardMaxTokens", "maxCostUsd", "reservation"]) {
+    assert.throws(() => parseSpec({ ...spec, [field]: 100 }));
+  }
+});
+
+test("non-completed context attempts do not poison repeat or no-progress decisions", () => {
+  const contextSpec = parseSpec({
+    objective: "Select tests after context rotation.",
+    tests: [{id: "unit", covers: ["cli"]}, {id: "all", covers: ["cli", "web"]}],
+    maxTests: 1, maxRuns: 3, seconds: 60,
+  });
+  const rotated = parseGoal({
+    version: 1, id: "goal", phase: "blocked", deadline: Date.now() + 60_000, spec: contextSpec,
+    attempts: [
+      {request: "context-1", session: "old", run: "old-run", outcome: "limit-reached",
+        tokens: 10, selection: []},
+      {request: "q2", session: "new", run: "r2", outcome: "completed",
+        tokens: 10, selection: []},
+    ],
+  });
+  assert.equal(decision(rotated), "continue");
+  assert.match(prompt(rotated), /Missing labels/);
+  const onlyContext = parseGoal({
+    version: 1, id: "goal", phase: "blocked", deadline: Date.now() + 60_000, spec: contextSpec,
+    attempts: [{request: "context-1", session: "old", run: "old-run", outcome: "limit-reached",
+      tokens: 10, selection: []}],
+  });
+  assert.doesNotMatch(prompt(onlyContext), /Revise the previous answer/);
+  const atCeiling = parseGoal({
+    version: 1, id: "goal", phase: "blocked", deadline: Date.now() + 60_000,
+    spec: {...contextSpec, maxTokens: 10},
+    attempts: [{request: "context-1", session: "old", run: "old-run", outcome: "limit-reached",
+      tokens: 10, selection: []}],
+  });
+  assert.equal(decision(atCeiling), "token-limit");
 });
 
 test("a charged but unsettled last intent cannot be restored as paused", () => {

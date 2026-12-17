@@ -157,3 +157,61 @@ test("a token ceiling fails closed on a provider without usage", async t => {
   assert.equal(report.reason, "usage-unknown");
   assert.equal(f.requests.length, 1);
 });
+
+test("explicit context rotation uses fresh session and request without transferring grants", async t => {
+  const f = await fixture(t, () => '["all"]');
+  const created = load(f.dir);
+  const rotated = {
+    ...created,
+    phase: "blocked",
+    attempts: [{
+      request: "context-1", session: "old-session", run: "old-run",
+      outcome: "limit-reached", tokens: 10, selection: [],
+    }],
+  };
+  writeFileSync(join(f.dir, "goal.json"), JSON.stringify(rotated));
+  await f.invoke(1, "rotate", ...f.grant);
+  await f.invoke(1, "rotate", "--reviewed", "stale", ...f.grant);
+  assert.equal(f.requests.length, 0);
+  const report = JSON.parse(await f.invoke(0, "rotate", "--reviewed", "context-1", ...f.grant));
+  assert.deepEqual(report.selection, ["all"]);
+  const state = load(f.dir);
+  assert.equal(state.phase, "completed");
+  assert.equal(state.attempts.length, 2);
+  assert.equal(state.attempts[0].outcome, "limit-reached");
+  assert.equal(state.attempts[0].request, "context-1");
+  assert.notEqual(state.attempts[1].session, "old-session");
+  assert.notEqual(state.attempts[1].request, "context-1");
+  assert.equal(f.requests.length, 1);
+  assert.ok(!readFileSync(join(f.dir, "goal.json"), "utf8").includes(credential));
+  await f.invoke(1, "rotate", "--reviewed", state.attempts[1].request, ...f.grant);
+
+  const exhausted = await fixture(t, () => '["all"]', {});
+  const exhaustedGoal = load(exhausted.dir);
+  const noSlots = {
+    ...exhaustedGoal,
+    phase: "blocked",
+    spec: {...exhaustedGoal.spec, maxRuns: 1},
+    attempts: [{
+      request: "context-only", session: "old-session", run: "old-run",
+      outcome: "limit-reached", tokens: 10, selection: [],
+    }],
+  };
+  writeFileSync(join(exhausted.dir, "goal.json"), JSON.stringify(noSlots));
+  assert.equal(load(exhausted.dir).phase, "blocked");
+  await exhausted.invoke(1, "rotate", "--reviewed", "context-only", ...exhausted.grant);
+  assert.equal(exhausted.requests.length, 0);
+
+  const atCeiling = await fixture(t, () => '["all"]', { maxTokens: 10 });
+  const ceilingGoal = load(atCeiling.dir);
+  writeFileSync(join(atCeiling.dir, "goal.json"), JSON.stringify({
+    ...ceilingGoal,
+    phase: "blocked",
+    attempts: [{
+      request: "context-ceiling", session: "old-session", run: "old-run",
+      outcome: "limit-reached", tokens: 10, selection: [],
+    }],
+  }));
+  await atCeiling.invoke(1, "rotate", "--reviewed", "context-ceiling", ...atCeiling.grant);
+  assert.equal(atCeiling.requests.length, 0);
+});

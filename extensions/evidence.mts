@@ -11,7 +11,11 @@ export type Criteria = {
   version: 1; project: string; revision: string;
   checks: {id: string; verifier: string}[];
 };
-export type Review = {project: string; revision: string; run: string; verdict: "pass" | "fail"; checkId: string};
+export type ReviewAuthorization = {grant: string; reviewer: string};
+export type Review = {
+  project: string; revision: string; run: string; verdict: "pass" | "fail";
+  checkId: string; authorization: ReviewAuthorization;
+};
 
 function valid(condition: unknown): asserts condition {
   if (!condition) throw new Error("invalid-criteria-or-evidence");
@@ -32,20 +36,46 @@ export function parseCriteria(value: unknown): Criteria {
   }
   return c;
 }
-export function verify(criteria: Criteria, observations: Observation[], reviews: Review[] = []) {
+const REVIEW_KEYS = ["project", "revision", "run", "verdict", "checkId", "authorization"];
+const AUTHORIZATION_KEYS = ["grant", "reviewer"];
+
+function closedKeys(value: object, allowed: readonly string[]): boolean {
+  return Object.keys(value).every(key => allowed.includes(key));
+}
+function validAuthorization(value: unknown): value is ReviewAuthorization {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    && closedKeys(value, AUTHORIZATION_KEYS)
+    && id((value as Record<string, unknown>).grant)
+    && id((value as Record<string, unknown>).reviewer);
+}
+
+export function verify(
+  criteria: Criteria,
+  observations: Observation[],
+  reviews: Review[] = [],
+  authorizedReviewGrants: readonly string[] = [],
+) {
   if (observations.length > 64 || reviews.length > 32) return {passed: false as const, reason: "evidence-limit"};
   const missing: string[] = [];
   for (const check of criteria.checks) {
     const evidence = observations.filter(o => o.verifier === check.verifier
       && o.project === criteria.project && o.revision === criteria.revision);
     if (!evidence.some(o => id(o.run) && id(o.call) && o.status === "Succeeded"
-      && o.effect === "KnownApplied" && o.evidence === "HostObserved" && !o.truncated)) {
+      && o.effect === "KnownApplied" && o.evidence === "HostObserved"
+      && o.truncated === false)) {
       missing.push(check.id);
     }
   }
-  const reviewsValid = reviews.every(r => r.project === criteria.project
-    && r.revision === criteria.revision && id(r.run) && id(r.checkId)
-    && criteria.checks.some(c => c.id === r.checkId));
+  const reviewsValid = authorizedReviewGrants.every(id) && reviews.every(r => {
+    if (r === null || typeof r !== "object" || Array.isArray(r)
+      || !closedKeys(r, REVIEW_KEYS)) return false;
+    return r.project === criteria.project
+      && r.revision === criteria.revision && id(r.run) && id(r.checkId)
+      && (r.verdict === "pass" || r.verdict === "fail")
+      && validAuthorization(r.authorization)
+      && authorizedReviewGrants.includes(r.authorization.grant)
+      && criteria.checks.some(c => c.id === r.checkId);
+  });
   if (!reviewsValid) return {passed: false as const, reason: "stale-or-unbound-review"};
   if (missing.length) return {passed: false as const, reason: "missing-check", missing};
   const failedReview = reviews.find(r => r.verdict === "fail");

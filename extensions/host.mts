@@ -26,9 +26,10 @@ function requireInput(condition: unknown): asserts condition {
   if (!condition) throw new Error("invalid-command");
 }
 
-async function activate(goal: Goal, launch: Launch, save: (goal: Goal) => void) {
+async function activate(goal: Goal, launch: Launch, save: (goal: Goal) => void, rotateOnce = false) {
   const stop = new AbortController();
   let paused = false;
+  let rotatePending = rotateOnce;
   const pause = () => {
     if (!paused) console.error("Pause requested; finishing the current run.");
     paused = true;
@@ -55,7 +56,9 @@ async function activate(goal: Goal, launch: Launch, save: (goal: Goal) => void) 
   });
   try {
     await withSession(launch, stop.signal, async session => {
-      while (!paused && !stop.signal.aborted && !expired() && decision(goal) === "continue") {
+      while (!paused && !stop.signal.aborted && !expired()
+        && (rotatePending || decision(goal) === "continue")) {
+        rotatePending = false;
         const input = prompt(goal);
         const attempt: Attempt = { session: session.id, request: randomUUID() };
         goal.attempts.push(attempt);
@@ -118,19 +121,26 @@ async function main([path, name, action, ...args]: string[]) {
       save(goal);
       return show(goal);
     }
+    let rotate = false;
     if (action === "recover") {
       requireInput(goal.phase === "running" || goal.phase === "interrupted");
       requireInput(args.shift() === "--reviewed" &&
         args.shift() === (goal.attempts.at(-1)?.request ?? goal.id));
+    } else if (action === "rotate") {
+      requireInput(goal.phase === "blocked" && decision(goal) === "limit-reached"
+        && goal.attempts.length < goal.spec.maxRuns);
+      requireInput(args.shift() === "--reviewed" &&
+        args.shift() === (goal.attempts.at(-1)?.request ?? goal.id));
+      rotate = true;
     } else {
       requireInput(action === "resume" && goal.phase === "paused");
     }
     const [grant, binary, config, model] = args;
     requireInput(args.length === 4 && grant === "--allow-run" && isAbsolute(binary)
-      && isAbsolute(config) && model && decision(goal) === "continue");
+      && isAbsolute(config) && model && (rotate || decision(goal) === "continue"));
     const root = mkdtempSync(join(dir, "workspace-"));
     try {
-      await activate(goal, { binary, config, model, root }, save);
+      await activate(goal, { binary, config, model, root }, save, rotate);
     } finally {
       rmdirSync(root);
     }
