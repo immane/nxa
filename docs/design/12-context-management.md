@@ -371,6 +371,20 @@ recent completed group is shortened only if older previews do not suffice.
 Original captures remain in the archive. This does not increase the archive
 quota or permit rewriting an opaque continuation.
 
+Large token windows must not postpone compaction past the fixed byte ceiling.
+Reaching the configured trigger percentage of `MAX_CONVERSATION_BYTES` also
+requests the normal summarize/truncate reduction path, and the reduction target
+is capped by a token-scale estimate of the byte ceiling so a window far larger
+than that ceiling still reduces below it. Archived runs that cannot fit the
+hard byte projection after a response or tool result may keep that bounded
+accepted batch transiently and prepare an archived summary on the next request;
+uncertain effects remain represented by deterministic retained evidence, not
+discarded. Ephemeral runs, unknown windows, and opaque continuations keep their
+existing explicit-limit behavior. Reduction candidates are estimated directly
+from request components, so planning can still select exchanges when the full
+candidate exceeds the request byte ceiling, while actual provider dispatch
+continues to use validated `ModelRequest` values.
+
 Task request preparation now applies deterministic output previews before
 testing the soft compaction threshold, including when the model window is
 unknown. When archive retrieval is available, command (`host_exec`) output uses a
