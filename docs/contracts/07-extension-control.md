@@ -177,8 +177,12 @@ an explicitly reconciled operation, never an ambiguous submit or approval.
 
 ## 5. Experimental scoped adapter (opt-in; memory default, optional durable receipts)
 
-The internal prototype in `nxa-server::control` is enabled only by the
-trusted host API `Server::set_extension_control`; no CLI flag installs it.
+The transport-neutral prototype lives in the `nxa-extensions` crate
+(`control`, `observation` and closed `protocol` helpers). The opt-in HTTP/SSE
+adapter is isolated in `nxa-server::server::extension` and is enabled only by
+the trusted host API `Server::set_extension_control`; no CLI flag installs it.
+`nxa-headless` keeps its separate v1 stdio profile and never installs this
+control plane.
 It implements a closed eight-operation matrix; each feature is advertised only
 when included in the grant:
 
@@ -590,7 +594,7 @@ invalid values fail open with `storage`.
 
 ## 8. Scoped observation engine (E15–E17, prototype)
 
-`nxa-server::observation` is the transport-neutral bounded projection and
+`nxa-extensions::observation` is the transport-neutral bounded projection and
 reconnect engine for the proposed shared fan-out. E23 publishes the
 `Projection` allowlist and contiguous cursor through the scoped `GET
 .../runs/{r}/events` SSE route over the existing session receiver; legacy

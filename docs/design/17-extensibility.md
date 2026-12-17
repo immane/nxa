@@ -63,6 +63,15 @@ the objective separately. Only a new handshake capability string is needed
 in the Rust executable. No user-session attachment, shared grant issuer,
 general manifest loader or third-party code execution is offered.
 
+**Rust ownership:** the experimental transport-neutral extension domain
+lives in the `nxa-extensions` workspace crate: scoped grants and receipt
+ledger (`control`), bounded event projection/reconnect (`observation`) and
+closed protocol helpers (`protocol`). `nxa-server` keeps only the opt-in
+HTTP/SSE adapter (`src/server/extension.rs`) that binds those helpers to its
+Session/runtime owners and remains disabled unless a trusted host installs
+`Server::set_extension_control`. `nxa-headless` does not depend on this
+adapter and keeps its v1 stdio profile.
+
 ## 3. Proposed capability model
 
 Use three primitives: **observe** a filtered fact, **request** a typed action,

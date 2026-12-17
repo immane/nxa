@@ -228,11 +228,16 @@ isolation, whole-workspace and ignored tests were not part of this slice.
   further work, hard-budget fields are rejected rather than presented as a
   guarantee, and no reservation/hard spend limit is claimed.
 - **Disabled-extension measurements.** Current integrated release-package
-  binary is 4,415,232 B (deps 18+57 unchanged); local disabled-extension
-  startup ready p50/p95 2.484/2.765 ms, idle RSS 3,264/3,280 KiB, active
-  approval RSS 4,144/4,208 KiB. DMG compression, browser-engine checks and
-  cross-platform measurements remain unmeasured. Full evidence and limits are
-  in [measurements](../measurements.md#task-20-e32-disabled-extension-measurement-local-check).
+  binary is 4,398,688 B after extracting the transport-neutral extension domain
+  into the `nxa-extensions` crate (-16,544 B vs the 4,415,232 B pre-extraction
+  build; workspace deps 19+57, external deps 57 unchanged); local
+  disabled-extension startup ready p50/p95 2.484/2.765 ms, idle RSS
+  3,264/3,280 KiB, active approval RSS 4,144/4,208 KiB. DMG compression,
+  browser-engine checks and cross-platform measurements remain unmeasured.
+  Full evidence and limits are in
+  [measurements](../measurements.md#task-20-e32-disabled-extension-measurement-local-check)
+  and the extraction record immediately below it. `nxa-headless` keeps its
+  separate v1 stdio profile and does not install the server scoped adapter.
 - **Remaining limits.** Grants/tokens remain memory-only; durable ledger is
   Unix-only and host-opt-in; observation is single-reader with no durable
   replay; third-party activation remains disabled pending separate isolation

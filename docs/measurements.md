@@ -686,3 +686,28 @@ not peak/tree-wide, cross-platform or release guarantees. DMG compression,
 interactive TUI first-input latency and browser-engine behavior were not
 remeasured. Extensions are absent from the packaged binary's default path; the
 compiled-in host-only adapter is not activated by CLI, environment or config.
+
+## Task 20 extension crate extraction (local check)
+
+2026-12-17, same macOS arm64 host and release-package flags. The
+transport-neutral extension domain was extracted from `nxa-server` into the
+new workspace crate `nxa-extensions` (`control`, `observation`, `protocol`);
+the scoped HTTP/SSE adapter moved to `crates/nxa-server/src/server/extension.rs`.
+Behavior and wire formats are unchanged.
+
+| Artifact / cost | Before extraction | After extraction | Delta |
+| --- | ---: | ---: | ---: |
+| Integrated `nxa` executable, B | 4,415,232 | 4,398,688 | -16,544 |
+| Versus 5a pilot, B | 4,315,776 | 4,398,688 | +82,912 |
+| Normal dependency tree entries (workspace + external) | 18 + 57 | 19 + 57 | +1 workspace crate |
+| External dependencies / embedded Web assets | unchanged | unchanged | 0 |
+| Scoped/extension tests | server 305 total | 45 `nxa-extensions` + 263 `nxa-server` | 3 new protocol tests |
+
+The workspace-entry increase is the explicitly added internal
+`nxa-extensions` crate (no external dependency, feature, asset or release
+script change). `cargo fmt --all --check`, Clippy `-D warnings` for both
+crates, and sequential nextest runs passed; the server durable fault-injection
+hook is enabled only through the crate's `test-hooks` feature in server
+dev-dependencies, never in normal/package builds. This remains a local
+executable comparison; DMG compression/RSS/cross-platform were not
+remeasured for this refactor.
