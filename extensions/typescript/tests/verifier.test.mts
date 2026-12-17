@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { parseCriteria } from "./evidence.mts";
-import { observationFromOutcome, verifyRuntimeOutcomes } from "./verifier.mts";
-import type { RuntimeToolOutcome } from "./verifier.mts";
+import { parseCriteria } from "../evidence.mts";
+import { observationFromOutcome, verifyRuntimeOutcomes } from "../verifier.mts";
+import type { RuntimeToolOutcome } from "../verifier.mts";
 
 const fixture = JSON.parse(readFileSync(
-  new URL("./protocol/fixtures/verifier-outcomes.json", import.meta.url), "utf8"));
+  new URL("../../protocol/fixtures/verifier-outcomes.json", import.meta.url), "utf8"));
 
 test("runtime coding-verifier outcomes map only host-observed success to evidence", () => {
   const criteria = parseCriteria(fixture.criteria);

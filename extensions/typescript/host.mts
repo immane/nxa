@@ -149,6 +149,6 @@ async function main([path, name, action, ...args]: string[]) {
 
 main(process.argv.slice(2)).catch(error => {
   const code = error instanceof ControlError ? error.code : "command, state or storage error";
-  console.error(`Goal stopped: ${code}. Check /goal status and extensions/README.md.`);
+  console.error(`Goal stopped: ${code}. Check /goal status and extensions/typescript/README.md.`);
   process.exitCode = 1;
 });

@@ -1,5 +1,5 @@
-// Generated from ../protocol/v1.schema.json by scripts/generate-types.mjs.
-// Do not edit; run `node extensions/scripts/generate-types.mjs` after schema changes.
+// Generated from ../../protocol/v1.schema.json by extensions/typescript/scripts/generate-types.mjs.
+// Do not edit; run `node extensions/typescript/scripts/generate-types.mjs` after schema changes.
 export const schemaVersion = 1 as const;
 export const definitions = {
   "Discovery": {

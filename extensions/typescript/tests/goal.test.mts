@@ -3,9 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { decision, parseGoal, parseSpec, prompt, selection } from "./goal.mts";
-import type { Goal } from "./goal.mts";
-import { exclusive, load, privateDirectory } from "./state.mts";
+import { decision, parseGoal, parseSpec, prompt, selection } from "../goal.mts";
+import type { Goal } from "../goal.mts";
+import { exclusive, load, privateDirectory } from "../state.mts";
 
 const spec = parseSpec({
   objective: "Cover the release checks with one suite.",

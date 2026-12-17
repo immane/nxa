@@ -1,0 +1,364 @@
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import threading
+import unittest
+from typing import Any, Callable
+
+from nxa_sdk import HttpClient, HttpControlError, sse
+
+INSTALLATION = "a" * 64
+GRANT = "b" * 64
+DISCOVERY = {
+    "protocol": {"min": 1, "max": 1},
+    "features": [
+        "session.create",
+        "run.submit",
+        "run.cancel",
+        "run.snapshot",
+        "run.observe",
+        "queue.add",
+        "run.steer",
+        "session.restore",
+    ],
+    "models": ["m"],
+    "read_only": True,
+    "limits": {"max_sessions": 1, "max_runs": 2, "accepted_runs": 0},
+    "epoch": 1,
+}
+
+
+class SseResponse:
+    def __init__(self, chunks: list[bytes], status: int = 200):
+        self.chunks = chunks
+        self.status = status
+
+
+class FakeServer:
+    def __init__(self, handler: Callable[[str, str, dict[str, str], bytes], Any]):
+        self.requests: list[dict[str, Any]] = []
+        self.handler = handler
+        app = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, _format: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                self._dispatch("GET")
+
+            def do_POST(self) -> None:
+                self._dispatch("POST")
+
+            def _dispatch(self, method: str) -> None:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                body = self.rfile.read(length) if length else b""
+                headers = {key.lower(): value for key, value in self.headers.items()}
+                app.requests.append(
+                    {"method": method, "path": self.path, "headers": headers, "body": body}
+                )
+                result = app.handler(method, self.path, headers, body)
+                if isinstance(result, SseResponse):
+                    self.send_response(result.status)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    for chunk in result.chunks:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    self.close_connection = True
+                    return
+                if isinstance(result, tuple) and len(result) == 2:
+                    status, payload = result
+                else:
+                    status, payload = 200, result
+                raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(raw)
+                self.close_connection = True
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.base_url = f"http://127.0.0.1:{self.httpd.server_address[1]}/"
+
+    def __enter__(self) -> FakeServer:
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=5)
+
+
+def projected(cursor: int, kind: str = "usage.updated", terminal: bool = False) -> dict[str, Any]:
+    return {
+        "epoch": 1,
+        "session": "session-one",
+        "run": "run-1",
+        "cursor": cursor,
+        "source_sequence": cursor,
+        "kind": kind,
+        "terminal": terminal,
+        "detail": {},
+    }
+
+
+class HttpClientTests(unittest.TestCase):
+    def test_constructor_validation_and_discovery_gate(self) -> None:
+        for base_url, grant, installation in [
+            ("https://127.0.0.1:8471/", GRANT, INSTALLATION),
+            ("http://example.com:8471/", GRANT, INSTALLATION),
+            ("http://127.0.0.1:8471/", "A" * 64, INSTALLATION),
+            ("http://127.0.0.1:8471/", GRANT, "a" * 63),
+        ]:
+            with self.assertRaises(HttpControlError) as caught:
+                HttpClient(base_url, grant, installation)
+            self.assertEqual(caught.exception.code, "invalid")
+        client = HttpClient("http://127.0.0.1:8471", GRANT, INSTALLATION)
+        with self.assertRaises(HttpControlError) as caught:
+            client.create_session({"provider": "mock", "model": "m"}, "create-1")
+        self.assertEqual(caught.exception.code, "unsupported")
+
+    def test_headers_operations_and_capability_gating(self) -> None:
+        seen: list[dict[str, Any]] = []
+
+        def handler(method: str, path: str, headers: dict[str, str], body: bytes) -> Any:
+            seen.append({"method": method, "path": path, "headers": headers, "body": body})
+            if method == "GET" and path == "/extensions/v1/capabilities":
+                return DISCOVERY
+            if method == "POST" and path == "/extensions/v1/sessions":
+                self.assertEqual(json.loads(body), {"provider": "mock", "model": "m"})
+                return 201, {"session": "session-one"}
+            if method == "POST" and path == "/extensions/v1/sessions/session-one/runs":
+                payload = json.loads(body)
+                if payload.get("delivery") == "queue":
+                    self.assertEqual(
+                        payload,
+                        {
+                            "input": "queued",
+                            "delivery": "queue",
+                            "submission_id": "queue-1",
+                        },
+                    )
+                    return 202, {"reply": "queued", "id": "queue-1"}
+                if payload.get("delivery") == "steer":
+                    self.assertEqual(
+                        payload,
+                        {
+                            "input": "adjust",
+                            "delivery": "steer",
+                            "submission_id": "steer-1",
+                            "run": "run-1",
+                        },
+                    )
+                    return 202, {"reply": "steering", "id": "steer-1"}
+                self.assertEqual(payload, {"input": "hello", "profile": "extension"})
+                return 201, {"reply": "accepted", "run": "run-1"}
+            if method == "GET" and path == "/extensions/v1/sessions/session-one/snapshot?run=run-1":
+                return {
+                    "run": "run-1",
+                    "lifecycle": "finalized",
+                    "outcome": "completed",
+                    "last_sequence": 4,
+                    "content_truncated": False,
+                    "pending_approvals": [],
+                    "known_outcomes": [],
+                }
+            if method == "POST" and path == "/extensions/v1/sessions/session-one/runs/run-1/cancel":
+                self.assertEqual(json.loads(body), {})
+                return {"reply": "accepted", "run": "run-1"}
+            if method == "POST" and path == "/extensions/v1/sessions/saved-one/restore":
+                self.assertEqual(json.loads(body), {"provider": "mock", "model": "m"})
+                return {"session": "saved-one", "restored": True}
+            return 404, {"error": "unknown"}
+
+        with FakeServer(handler) as server:
+            client = HttpClient(server.base_url, GRANT, INSTALLATION)
+            self.assertEqual(client.discover(), DISCOVERY)
+            self.assertEqual(
+                client.create_session({"provider": "mock", "model": "m"}, "create-1"),
+                {"session": "session-one"},
+            )
+            self.assertEqual(
+                client.submit(
+                    "session-one", {"input": "hello", "profile": "extension"}, "submit-1"
+                ),
+                {"reply": "accepted", "run": "run-1"},
+            )
+            snapshot = client.snapshot("session-one", "run-1")
+            self.assertEqual(snapshot["session"], "session-one")
+            self.assertEqual(snapshot["outcome"], "completed")
+            client.cancel("session-one", "run-1", "cancel-1")
+            self.assertEqual(
+                client.queue(
+                    "session-one", {"input": "queued"}, "queue-1", "queue-op-1"
+                ),
+                {"reply": "queued", "id": "queue-1"},
+            )
+            self.assertEqual(
+                client.steer(
+                    "session-one", "run-1", {"input": "adjust"}, "steer-1", "steer-op-1"
+                ),
+                {"reply": "steering", "id": "steer-1"},
+            )
+            self.assertEqual(
+                client.restore("saved-one", {"provider": "mock", "model": "m"}, "restore-1"),
+                {"session": "saved-one", "restored": True},
+            )
+        self.assertEqual(
+            [(request["method"], request["path"]) for request in server.requests],
+            [
+                ("GET", "/extensions/v1/capabilities"),
+                ("POST", "/extensions/v1/sessions"),
+                ("POST", "/extensions/v1/sessions/session-one/runs"),
+                ("GET", "/extensions/v1/sessions/session-one/snapshot?run=run-1"),
+                ("POST", "/extensions/v1/sessions/session-one/runs/run-1/cancel"),
+                ("POST", "/extensions/v1/sessions/session-one/runs"),
+                ("POST", "/extensions/v1/sessions/session-one/runs"),
+                ("POST", "/extensions/v1/sessions/saved-one/restore"),
+            ],
+        )
+        for request in server.requests:
+            self.assertEqual(request["headers"].get("x-nxa-grant"), GRANT)
+            self.assertEqual(request["headers"].get("x-nxa-installation"), INSTALLATION)
+            self.assertNotIn("authorization", request["headers"])
+        operations = [
+            request["headers"].get("x-nxa-operation")
+            for request in server.requests
+            if request["method"] == "POST"
+        ]
+        self.assertEqual(
+            operations,
+            [
+                "create-1",
+                "submit-1",
+                "cancel-1",
+                "queue-op-1",
+                "steer-op-1",
+                "restore-1",
+            ],
+        )
+
+    def test_status_mapping_never_leaks_response_body(self) -> None:
+        def handler(_method: str, _path: str, _headers: dict[str, str], _body: bytes) -> Any:
+            return 403, {"error": "secret-body"}
+
+        with FakeServer(handler) as server:
+            client = HttpClient(
+                server.base_url,
+                GRANT,
+                INSTALLATION,
+                capabilities=DISCOVERY,
+            )
+            with self.assertRaises(HttpControlError) as caught:
+                client.create_session({"provider": "mock", "model": "m"}, "create-1")
+            self.assertEqual(caught.exception.code, "forbidden")
+            self.assertEqual(caught.exception.status, 403)
+            self.assertNotIn("secret-body", str(caught.exception))
+            self.assertNotIn("secret-body", repr(caught.exception.args))
+            with self.assertRaises(HttpControlError) as caught:
+                client.submit("session-one", {"input": "hi", "mode": "auto"}, "submit-1")
+            self.assertEqual(caught.exception.code, "invalid")
+        self.assertEqual(len(server.requests), 1)
+
+        def redirect(_method: str, _path: str, _headers: dict[str, str], _body: bytes) -> Any:
+            return 302, {"location": "/elsewhere"}
+
+        with FakeServer(redirect) as server:
+            client = HttpClient(
+                server.base_url,
+                GRANT,
+                INSTALLATION,
+                capabilities=DISCOVERY,
+            )
+            with self.assertRaises(HttpControlError) as caught:
+                client.snapshot("session-one", "run-1")
+            self.assertEqual(caught.exception.code, "protocol")
+            self.assertEqual(caught.exception.status, 302)
+
+    def test_sse_parser_handles_split_coalesced_and_rejects_bad_input(self) -> None:
+        self.assertEqual(list(sse([b'data: {"a":1}\n\n'])), [{"a": 1}])
+        self.assertEqual(
+            list(sse([b'data: {"a":', b'1}\r\n\r\ndata: {"b":2}\n\n'])),
+            [{"a": 1}, {"b": 2}],
+        )
+        with self.assertRaises(HttpControlError) as caught:
+            list(sse([b"data: nope\n\n"]))
+        self.assertEqual(caught.exception.code, "protocol")
+        with self.assertRaises(HttpControlError) as caught:
+            list(sse([b"data: " + b"x" * 200 + b"\n\n"], 100))
+        self.assertEqual(caught.exception.code, "limit")
+        with self.assertRaises(HttpControlError) as caught:
+            list(sse([b'data: {"a":1}']))
+        self.assertEqual(caught.exception.code, "protocol")
+        with self.assertRaises(HttpControlError) as caught:
+            list(sse([b"data: \xff\n\n"]))
+        self.assertEqual(caught.exception.code, "protocol")
+
+    def test_observe_validates_cursors_frames_and_requires_terminal(self) -> None:
+        events = [
+            projected(0, "run.started"),
+            projected(1, "usage.updated"),
+            projected(2, "run.finished", terminal=True),
+        ]
+        chunks = [
+            ("data: " + json.dumps(event) + "\n\n").encode()
+            for event in events
+        ]
+
+        def handler(method: str, path: str, _headers: dict[str, str], _body: bytes) -> Any:
+            if method == "GET" and path == "/extensions/v1/sessions/session-one/runs/run-1/events":
+                return SseResponse([chunks[0][:20], chunks[0][20:], chunks[1] + chunks[2]])
+            return 404, {"error": "unknown"}
+
+        with FakeServer(handler) as server:
+            client = HttpClient(
+                server.base_url,
+                GRANT,
+                INSTALLATION,
+                capabilities=DISCOVERY,
+            )
+            seen: list[dict[str, Any]] = []
+            terminal = client.observe("session-one", "run-1", seen.append)
+            self.assertEqual(terminal["kind"], "run.finished")
+            self.assertEqual([event["cursor"] for event in seen], [0, 1, 2])
+
+        def broken(_method: str, _path: str, _headers: dict[str, str], _body: bytes) -> Any:
+            return SseResponse(
+                [("data: " + json.dumps(projected(0, "run.started")) + "\n\n").encode()]
+            )
+
+        with FakeServer(broken) as server:
+            client = HttpClient(
+                server.base_url,
+                GRANT,
+                INSTALLATION,
+                capabilities=DISCOVERY,
+            )
+            with self.assertRaises(HttpControlError) as caught:
+                client.observe("session-one", "run-1")
+            self.assertEqual(caught.exception.code, "protocol")
+
+        without_observe = {**DISCOVERY, "features": ["session.create"]}
+        with FakeServer(lambda *_: self.fail("request must not be sent")) as server:
+            client = HttpClient(
+                server.base_url,
+                GRANT,
+                INSTALLATION,
+                capabilities=without_observe,
+            )
+            with self.assertRaises(HttpControlError) as caught:
+                client.observe("session-one", "run-1")
+            self.assertEqual(caught.exception.code, "unsupported")
+
+
+if __name__ == "__main__":
+    unittest.main()

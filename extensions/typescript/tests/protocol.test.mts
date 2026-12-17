@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { collect, confirm, ready } from "./sdk/protocol.mts";
-import type { Frame, Observation } from "./sdk/protocol.mts";
-import { frames } from "./sdk/stdio.mts";
+import { collect, confirm, ready } from "../sdk/protocol.mts";
+import type { Frame, Observation } from "../sdk/protocol.mts";
+import { frames } from "../sdk/stdio.mts";
 
 function fixture(name: string): Frame {
-  const path = new URL(`../crates/nxa-wire/tests/fixtures/${name}.json`, import.meta.url);
+  const path = new URL(`../../../crates/nxa-wire/tests/fixtures/${name}.json`, import.meta.url);
   return JSON.parse(readFileSync(path, "utf8"));
 }
 

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
-import {HttpClient, HttpControlError, sse} from "./sdk/http.mts";
-import {SchemaError, validateCreateRequest, validateDiscovery, validateSnapshot, validateSubmitRequest} from "./sdk/validate.mts";
+import {HttpClient, HttpControlError, sse} from "../sdk/http.mts";
+import {SchemaError, validateCreateRequest, validateDiscovery, validateSnapshot, validateSubmitRequest} from "../sdk/validate.mts";
 
 const installation = "a".repeat(64);
 const grant = "b".repeat(64);
@@ -15,7 +15,7 @@ const discovery = {
 };
 
 test("generated protocol types are current and runtime validation is strict", () => {
-  execFileSync(process.execPath, ["extensions/scripts/generate-types.mjs", "--check"]);
+  execFileSync(process.execPath, ["extensions/typescript/scripts/generate-types.mjs", "--check"]);
   validateDiscovery(discovery);
   assert.equal(validateDiscovery({...discovery, extra: true}).features.length, 8);
   assert.throws(() => validateDiscovery({...discovery, protocol: {min: 2, max: 2}}), SchemaError);
@@ -28,7 +28,7 @@ test("generated protocol types are current and runtime validation is strict", ()
   validateSnapshot({...snapshot, extra: true});
   assert.throws(() => validateSnapshot({...snapshot, outcome: "completed"}), SchemaError);
   assert.throws(() => validateSnapshot({...snapshot, lifecycle: "finalized"}), SchemaError);
-  const source = readFileSync(new URL("./sdk/http.mts", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../sdk/http.mts", import.meta.url), "utf8");
   assert.doesNotMatch(source, /from ["']node:/, "browser adapter must not import Node modules");
 });
 
@@ -327,7 +327,7 @@ test("browser observe honors abort while stalled and fails browser import withou
     (error: unknown) => error instanceof HttpControlError && error.code === "interrupted",
   );
   for (const file of ["sdk/http.mts", "sdk/validate.mts", "sdk/protocol.generated.mts"]) {
-    const source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
     assert.doesNotMatch(source, /from ["']node:/, `${file} must not import Node modules`);
     assert.doesNotMatch(source, /\b(process\.|Buffer\b|require\(|__dirname|__filename)/,
       `${file} must not reference Node globals`);

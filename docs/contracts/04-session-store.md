@@ -1,6 +1,6 @@
 # Session Store Contract
 
-Status: Draft contract, revision `draft-1`. Automatic local saves and manual restoration are accepted in [Decision 01](../design/decisions/01-first-release-defaults.md). `nxa-session` has a bounded JSON snapshot, and the runtime's opt-in store mode persists accepted source items and operation records. The interactive TUI opens the private default local store, lists saved metadata, and exposes explicit restore by session ID. Server persistence is opt-in; [interactive Headless](06-stdio-protocol.md) supports configured history. [Goal state](../../extensions/README.md) is independent of this store. Read the [common contract](00-common.md) first.
+Status: Draft contract, revision `draft-1`. Automatic local saves and manual restoration are accepted in [Decision 01](../design/decisions/01-first-release-defaults.md). `nxa-session` has a bounded JSON snapshot, and the runtime's opt-in store mode persists accepted source items and operation records. The interactive TUI opens the private default local store, lists saved metadata, and exposes explicit restore by session ID. Server persistence is opt-in; [interactive Headless](06-stdio-protocol.md) supports configured history. [Goal state](../../extensions/typescript/README.md) is independent of this store. Read the [common contract](00-common.md) first.
 
 ## Scope and Operations
 

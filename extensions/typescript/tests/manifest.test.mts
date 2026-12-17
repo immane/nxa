@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {CommandRegistry, parseManifest, RIGHTS} from "./manifest.mts";
+import {CommandRegistry, parseManifest, RIGHTS} from "../manifest.mts";
 
 const manifest = {
   manifest: 1 as const, id: "example.planner", version: "1.0.0",
