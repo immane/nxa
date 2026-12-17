@@ -2026,10 +2026,7 @@ fn scoped_adapter_matrix_parity_and_credential_boundaries() {
         "/sessions",
         Some(r#"{"provider":"mock","model":"m","project":"project-1"}"#),
     );
-    assert_eq!(
-        status, 201,
-        "legacy bearer creation remains available: {trusted}"
-    );
+    assert_eq!(status, 201, "legacy bearer creation remains available");
     let trusted_session = trusted["session"].as_str().expect("trusted session");
     let trusted_runs = format!("/sessions/{trusted_session}/runs");
     let (status, trusted_submit) = bearer_request(
@@ -2038,10 +2035,7 @@ fn scoped_adapter_matrix_parity_and_credential_boundaries() {
         &trusted_runs,
         Some(r#"{"input":"hello","mode":"read_only"}"#),
     );
-    assert_eq!(
-        status, 201,
-        "legacy read-only submit remains available: {trusted_submit}"
-    );
+    assert_eq!(status, 201, "legacy read-only submit remains available");
     let trusted_run = trusted_submit["run"].as_str().expect("trusted run");
     let trusted_snapshot = wait_bearer_finalized(port, trusted_session, trusted_run);
     assert_eq!(
