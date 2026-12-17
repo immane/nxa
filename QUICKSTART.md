@@ -6,7 +6,7 @@
 - Implementation stage: **0.5.0-beta.0**, built on the M0 runtime:
   Chat Completions, OpenAI Responses, and Anthropic Messages adapters
   (`nxa-openai`, HTTP or
-  HTTPS through the system `openssl` TLS bridge) and development-mode file
+  HTTPS through verified TLS) and development-mode file
   tools (`host_read`/`host_list`/`host_search`/`host_write`/`host_patch`) plus
   sandboxed `argv` execution (`host_exec`: no implicit shell, configurable network,
   `sandbox-exec` on macOS, `bwrap` on Linux) via `nxa-tools`, with shared
@@ -38,7 +38,7 @@
   not an exact version; includes `rustfmt` + `clippy`)
 - `cargo-nextest` for the normal test workflow; `cargo test` is a fallback
 - Python 3 (stdlib only) for `tools/perf`
-- System `openssl` on `PATH` for HTTPS providers; OS sandbox support for
+- System `openssl` on `PATH` for HTTPS providers on Linux; OS sandbox support for
   `host_exec` (`sandbox-exec` on macOS, `bwrap` on Linux; no unsandboxed fallback)
 - Xcode Command Line Tools on macOS if you want coverage (`llvm-cov`/`llvm-profdata`)
 - `--locked --offline` checks need the toolchain and locked dependencies
@@ -124,8 +124,8 @@ from older installs are no longer used and are left untouched by upgrades;
 new one. Installation is
 not transactional: a filesystem error during copying can leave a partial
 installation. Python 3 is also needed by `nxa config`. Native runtime
-dependencies (system OpenSSL and OS sandbox support, and compatible Linux
-glibc) still apply. Checksums detect corruption, not authenticity. These local
+dependencies (OS sandbox support, plus system OpenSSL and compatible glibc
+on Linux) still apply. Checksums detect corruption, not authenticity. These local
 artifacts are not signed or security-certified releases; container support
 remains experimental and local execution remains the default. Extracted-install
 smoke checks have been run on macOS arm64 and Linux x86_64 reference hosts;
@@ -209,10 +209,9 @@ browser at the same loopback address and port, then choose **Settings →
 Projects → Preview saved session project import**. Verify the assignments
 before importing, then quit and reopen the desktop app. The import only adds
 matched assignments and does not copy chat history or credentials.
-HTTPS model providers currently require OpenSSL with `s_client` hostname and
-IP verification. The Apple Silicon app finds Homebrew's `openssl@3` without
-relying on the shell's `PATH`; install it with `brew install openssl@3` if
-needed. Certificate verification remains enabled.
+On macOS, the app and CLI use the system TLS trust store for HTTPS providers.
+Homebrew OpenSSL is no longer required and `NXA_OPENSSL_EXECUTABLE` has no
+effect on macOS. Certificate and hostname verification remain enabled.
 App data and saved sessions live outside the app
 bundle. This script currently produces an **unsigned, unnotarized** DMG for
 local testing; it is not ready for direct public distribution.
@@ -812,8 +811,8 @@ No live benchmark runs are started by this feature.
 
 The deterministic tests live in `cargo test -p nxa-openai --locked --offline` (loopback
 mock, no external API). To run a live model, use an OpenAI-compatible
-endpoint such as Ollama. HTTPS endpoints require the system `openssl`
-executable; certificate and hostname verification remain enabled.
+endpoint such as Ollama. HTTPS uses native TLS on macOS and Windows x64 MSVC
+and the system `openssl` executable elsewhere, with certificate and hostname verification.
 
 ```sh
 ollama pull llama3.1
@@ -1085,8 +1084,8 @@ the routine default-feature test workflow.
 
 ## What NOT to expect
 
-- Provider transport covers HTTP and HTTPS (HTTPS via the system `openssl`
-  bridge) with protocol-specific streaming SSE; Gemini, external plugins,
+- Provider transport covers HTTP and verified HTTPS
+  with protocol-specific streaming SSE; Gemini, external plugins,
   and durable history are not implemented (ephemeral store only).
 - Recorded performance numbers are historical characterization, not acceptance evidence; PTY/idle/streaming baselines are still pending.
 - No Linux security-readiness or complete descendant-cleanup claim: the
