@@ -65,6 +65,8 @@ use nxa_fakes::FakeProvider;
 use nxa_fakes::FakeTool;
 use nxa_runtime::transport::{OrderedEventConsumer, is_control_payload};
 use nxa_runtime::{EventStreams, Policy, Runtime, RuntimeConfig, SessionStoreHandle};
+
+use crate::observation::{Projection, ProjectionOutcome};
 #[cfg(any(
     unix,
     all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
@@ -273,6 +275,14 @@ pub struct Session {
     last_run: Mutex<Option<RunId>>,
     inbox: Mutex<PromptInbox>,
     attachments: Mutex<crate::attachments::DraftAttachments>,
+    /// Present only for a session created by the experimental extension
+    /// adapter. It binds access to the exact live session instance, so a
+    /// legacy save/restore or cleanup that reuses an ID cannot inherit it.
+    extension_owner: Mutex<Option<String>>,
+    /// Recent runs whose events were consumed by the scoped SSE route. Their
+    /// channel events cannot be replayed; a second scoped or legacy attach
+    /// must fail explicitly instead of waiting forever.
+    scoped_observed: Mutex<VecDeque<RunId>>,
 }
 
 const MAX_WAITING_PROMPTS: usize = 16;
@@ -292,12 +302,20 @@ struct PromptInbox {
     expired_children: usize,
 }
 
+#[derive(Clone)]
+struct ExtensionQueueScope {
+    token: String,
+    installation: String,
+    session: String,
+}
+
 struct PendingPrompt {
     id: RequestId,
     input: InboxInput,
     steer_run: Option<RunId>,
     steering: Option<nxa_runtime::runtime::SteeringReceipt>,
     expires: Option<Instant>,
+    extension_scope: Option<ExtensionQueueScope>,
 }
 
 #[derive(Clone)]
@@ -508,7 +526,12 @@ impl PromptInbox {
         self.waiting.len() < MAX_WAITING_PROMPTS && bytes + input_bytes <= MAX_WAITING_PROMPT_BYTES
     }
 
-    fn push(&mut self, id: RequestId, input: InboxInput) -> Response {
+    fn push(
+        &mut self,
+        id: RequestId,
+        input: InboxInput,
+        extension_scope: Option<ExtensionQueueScope>,
+    ) -> Response {
         let pending_images: usize = self
             .waiting
             .iter()
@@ -532,6 +555,7 @@ impl PromptInbox {
             steer_run: None,
             steering: None,
             expires: None,
+            extension_scope,
         });
         reply
     }
@@ -646,6 +670,13 @@ impl PromptInbox {
                 continue;
             }
             if terminal {
+                // An unconsumed scoped steer expires instead of becoming an
+                // unscoped or unquotaed follow-up run. Legacy steering retains
+                // its existing queue behavior; queued follow-ups are unaffected.
+                if entry.extension_scope.is_some() && entry.steer_run.is_some() {
+                    self.remember(entry.id, PromptReceiptState::Removed);
+                    continue;
+                }
                 entry.steering = None;
             }
             pending.push_back(entry);
@@ -902,6 +933,10 @@ pub struct Server {
     projects_path: Option<PathBuf>,
     auth_token: Option<AuthToken>,
     extension_control: Option<Arc<crate::control::ExtensionControl>>,
+    #[cfg(test)]
+    extension_before_dispatch: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    stream_before_attach: Option<Arc<dyn Fn() + Send + Sync>>,
     desktop_launcher: bool,
     desktop_login: Mutex<Vec<DesktopLogin>>,
 }
@@ -1082,6 +1117,10 @@ impl Server {
             projects_path: None,
             auth_token: None,
             extension_control: None,
+            #[cfg(test)]
+            extension_before_dispatch: None,
+            #[cfg(test)]
+            stream_before_attach: None,
             desktop_launcher: false,
             desktop_login: Mutex::new(Vec::new()),
         }
@@ -1482,7 +1521,7 @@ impl Server {
         // Use OS entropy rather than a process-local counter or wall clock;
         // failure must not silently fall back to a reusable identity.
         let (token, session) = new_session_identity()?;
-        self.build_session(session, provider, model, project, delegation, false)?;
+        self.build_session(session, provider, model, project, delegation, false, None)?;
         Ok(token)
     }
 
@@ -1497,6 +1536,18 @@ impl Server {
         project: Option<&str>,
         delegation: bool,
     ) -> Result<String, SessionError> {
+        self.restore_session_owned(id, provider, model, project, delegation, None)
+    }
+
+    fn restore_session_owned(
+        &self,
+        id: &str,
+        provider: Option<&str>,
+        model: Option<&str>,
+        project: Option<&str>,
+        delegation: bool,
+        extension_owner: Option<&str>,
+    ) -> Result<String, SessionError> {
         let Some(store) = self.session_store.clone() else {
             return Err(SessionError::new(409, "session persistence is not enabled"));
         };
@@ -1509,6 +1560,9 @@ impl Server {
             .get(id)
             .cloned();
         if let Some(existing) = existing {
+            if extension_owner.is_some() {
+                return Err(SessionError::new(409, "session is already open"));
+            }
             if existing.provider.as_deref() != provider
                 || existing.model.as_deref() != model
                 || existing.project.as_deref() != project
@@ -1549,9 +1603,18 @@ impl Server {
         if store.load_session(&session).is_err() {
             return Err(SessionError::new(404, "saved session was not found"));
         }
-        self.build_session(session, provider, model, project, delegation, true)
+        self.build_session(
+            session,
+            provider,
+            model,
+            project,
+            delegation,
+            true,
+            extension_owner,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_session(
         &self,
         session: SessionId,
@@ -1560,6 +1623,7 @@ impl Server {
         project: Option<&str>,
         delegation: bool,
         restore: bool,
+        extension_owner: Option<&str>,
     ) -> Result<String, SessionError> {
         // Reserve capacity under the map lock, then release it before any
         // provider/container construction so existing sessions remain
@@ -1762,6 +1826,8 @@ impl Server {
             last_run: Mutex::new(None),
             inbox: Mutex::new(PromptInbox::default()),
             attachments: Mutex::new(crate::attachments::DraftAttachments::default()),
+            extension_owner: Mutex::new(extension_owner.map(str::to_owned)),
+            scoped_observed: Mutex::new(VecDeque::new()),
         });
         let mut sessions = self.sessions.lock().expect("sessions lockable");
         if sessions.contains_key(&token) {
@@ -2103,11 +2169,22 @@ impl Server {
                     && let Some(control) = self.extension_control.as_ref()
                 {
                     let response = if auth::authorize(&request, port, None, false).is_ok() {
-                        self.extension_route(&request, control)
+                        if request.method == "GET"
+                            && extension_events_target(request.route_path()).is_some()
+                        {
+                            self.extension_events_route(&request, control, &mut stream)
+                        } else {
+                            Some(self.extension_route(&request, control))
+                        }
                     } else {
-                        json_response(403, &json::error_body("host or origin is not allowed"))
+                        Some(json_response(
+                            403,
+                            &json::error_body("host or origin is not allowed"),
+                        ))
                     };
-                    let _ = http::write_response(&mut stream, &response);
+                    if let Some(response) = response {
+                        let _ = http::write_response(&mut stream, &response);
+                    }
                     return;
                 }
                 let health = request.method == "GET" && request.route_path() == "/health";
@@ -2643,6 +2720,267 @@ impl Server {
         }
     }
 
+    /// Experimental scoped SSE event projection. Uses the same single
+    /// subscriber slot as legacy SSE so two readers can never consume each
+    /// other's runtime channel. Events are allowlisted through `Projection`
+    /// and delivered only while the grant and live session ownership hold.
+    fn extension_events_route(
+        self: &Arc<Self>,
+        request: &Request,
+        control: &Arc<crate::control::ExtensionControl>,
+        stream: &mut TcpStream,
+    ) -> Option<Response> {
+        if request.header("authorization").is_some() {
+            return Some(extension_error(crate::control::ControlError::Forbidden));
+        }
+        if request.path.contains('?') {
+            return Some(json_response(
+                400,
+                &json::error_body("invalid extension request"),
+            ));
+        }
+        let (Some(grant), Some(installation)) = (
+            request.header("x-nxa-grant"),
+            request.header("x-nxa-installation"),
+        ) else {
+            return Some(extension_error(crate::control::ControlError::Unauthorized));
+        };
+        let Some((session, run)) = extension_events_target(request.route_path()) else {
+            return Some(json_response(404, &json::error_body("unknown route")));
+        };
+        let scoped = match control.authorize_session(
+            grant,
+            installation,
+            crate::control::Operation::RunObserve,
+            session,
+        ) {
+            Ok(scoped) => scoped,
+            Err(error) => return Some(extension_error(error)),
+        };
+        let run = match RunId::new(run) {
+            Ok(run) => run,
+            Err(_) => return Some(json_response(400, &json::error_body("run id is invalid"))),
+        };
+        let Some(entry) = self.session(session) else {
+            return Some(extension_error(crate::control::ControlError::Forbidden));
+        };
+        if !Self::extension_owned(&entry, grant) {
+            return Some(extension_error(crate::control::ControlError::Forbidden));
+        }
+        let admission = entry.inbox.lock().expect("inbox lockable");
+        let admitted = admission.receipts.iter().any(|receipt| {
+            matches!(&receipt.state, PromptReceiptState::Started { run: started, stream_done: false, .. } if started == &run)
+        });
+        let request_id = entry.request_id();
+        let runtime = entry.runtime.lock().expect("runtime lockable");
+        let (reply, _) = self
+            .handle
+            .block_on(runtime.get_snapshot(GetSnapshotCommand {
+                request: request_id,
+                run: run.clone(),
+            }));
+        if reply.reply() != CommandReply::Accepted
+            && !admitted
+            && !Self::has_retained_event(&entry, &run)
+        {
+            return Some(json_response(404, &json::error_body("unknown run")));
+        }
+        drop(runtime);
+        {
+            let mut streaming = entry.streaming.lock().expect("stream flag lockable");
+            if *streaming {
+                return Some(json_response(
+                    409,
+                    &json::error_body("event stream already attached"),
+                ));
+            }
+            *streaming = true;
+        }
+        let _subscriber = SubscriberGuard(&entry.streaming);
+        drop(admission);
+        if let Err(error) = scoped.recheck() {
+            return Some(extension_error(error));
+        }
+        if !Self::extension_owned(&entry, grant) {
+            return Some(extension_error(crate::control::ControlError::Forbidden));
+        }
+        let legacy_retained = entry
+            .delivery
+            .lock()
+            .expect("delivery lockable")
+            .iter()
+            .any(|state| state.ordering.active_run() == Some(&run));
+        if legacy_retained {
+            return Some(json_response(
+                409,
+                &json::error_body("legacy event stream state is retained for this run"),
+            ));
+        }
+        if entry
+            .scoped_observed
+            .lock()
+            .expect("scoped observed lockable")
+            .contains(&run)
+        {
+            return Some(json_response(
+                409,
+                &json::error_body("events for this run were already consumed"),
+            ));
+        }
+        if http::write_sse_headers(stream).is_err() {
+            return None;
+        }
+        {
+            let mut observed = entry
+                .scoped_observed
+                .lock()
+                .expect("scoped observed lockable");
+            observed.push_back(run.clone());
+            while observed.len() > 8 {
+                observed.pop_front();
+            }
+        }
+        let epoch = scoped.generation();
+        let mut ordered = OrderedEventConsumer::new(8);
+        ordered.adopt(&run);
+        let mut projection = Projection::new(epoch, session, run.as_str());
+        let mut data = entry.data.lock().expect("data channel lockable");
+        let mut control = entry.control.lock().expect("control channel lockable");
+        loop {
+            if scoped.recheck().is_err()
+                || !Self::extension_owned(&entry, grant)
+                || !self
+                    .session(session)
+                    .is_some_and(|current| Arc::ptr_eq(&current, &entry))
+            {
+                let _ = write!(stream, ": access ended\n\n");
+                let _ = stream.flush();
+                break;
+            }
+            let pending_event = {
+                let mut pending = entry.pending.lock().expect("pending lockable");
+                pending.pop_run(&run)
+            };
+            let event = match pending_event {
+                Some(event) => event,
+                None => {
+                    let next = self.handle.block_on(async {
+                        tokio::time::timeout(SSE_IDLE, async {
+                            tokio::select! {
+                                event = data.recv() => event,
+                                event = control.recv() => event,
+                            }
+                        })
+                        .await
+                    });
+                    match next {
+                        Ok(Some(event)) => event,
+                        Ok(None) => {
+                            let _ = write!(stream, ": stream ended\n\n");
+                            let _ = stream.flush();
+                            break;
+                        }
+                        Err(_) => {
+                            if scoped.recheck().is_err() {
+                                break;
+                            }
+                            if write!(stream, ": ping\n\n").is_err() || stream.flush().is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                }
+            };
+            if event.run() != &run {
+                let mut pending = entry.pending.lock().expect("pending lockable");
+                if !pending.push(event) {
+                    let _ = write!(
+                        stream,
+                        ": bounded event backlog; reconnect with snapshot\n\n"
+                    );
+                    let _ = stream.flush();
+                    break;
+                }
+                continue;
+            }
+            let ready = match ordered.push(event) {
+                Ok(ready) => ready,
+                Err(_) => {
+                    let _ = write!(
+                        stream,
+                        ": bounded event reorder; reconnect with snapshot\n\n"
+                    );
+                    let _ = stream.flush();
+                    break;
+                }
+            };
+            let mut terminal_written = false;
+            for event in ready {
+                match projection.project(epoch, &event) {
+                    Ok(ProjectionOutcome::Filtered) | Ok(ProjectionOutcome::Duplicate) => {}
+                    Ok(ProjectionOutcome::Emitted(projected)) => {
+                        if scoped.recheck().is_err() || !Self::extension_owned(&entry, grant) {
+                            let _ = write!(stream, ": access ended\n\n");
+                            let _ = stream.flush();
+                            drop(_subscriber);
+                            self.drain_ready_inbox(&entry);
+                            return None;
+                        }
+                        if projected.terminal {
+                            self.record_model_use(run.as_str());
+                        }
+                        let Ok(encoded) = serde_json::to_string(&projected.to_json()) else {
+                            let _ = write!(stream, ": projection encoding failed\n\n");
+                            let _ = stream.flush();
+                            drop(_subscriber);
+                            self.drain_ready_inbox(&entry);
+                            return None;
+                        };
+                        if write!(stream, "data: {encoded}\n\n").is_err() || stream.flush().is_err()
+                        {
+                            drop(_subscriber);
+                            self.drain_ready_inbox(&entry);
+                            return None;
+                        }
+                        if projected.terminal {
+                            terminal_written = true;
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        let _ = write!(stream, ": projection gap; reconnect with snapshot\n\n");
+                        let _ = stream.flush();
+                        drop(_subscriber);
+                        self.drain_ready_inbox(&entry);
+                        return None;
+                    }
+                }
+            }
+            if terminal_written {
+                let mut inbox = entry.inbox.lock().expect("inbox lockable");
+                for receipt in &mut inbox.receipts {
+                    if let PromptReceiptState::Started {
+                        run: started,
+                        stream_done,
+                        ..
+                    } = &mut receipt.state
+                        && started == &run
+                    {
+                        *stream_done = true;
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        // Releasing the stream slot may allow a queued follow-up to start;
+        // mirror the legacy event route's drain after any stream ends.
+        drop(_subscriber);
+        self.drain_ready_inbox(&entry);
+        None
+    }
+
     /// Experimental scoped extension routes. Only reachable when a trusted
     /// host installed an `ExtensionControl`; the binary never does so.
     fn extension_route(
@@ -2653,17 +2991,22 @@ impl Server {
         if request.header("authorization").is_some() {
             return extension_error(crate::control::ControlError::Forbidden);
         }
+        if request.method == "POST" && request.path.contains('?') {
+            return json_response(400, &json::error_body("invalid extension request"));
+        }
         let (Some(grant), Some(installation)) = (
             request.header("x-nxa-grant"),
             request.header("x-nxa-installation"),
         ) else {
             return extension_error(crate::control::ControlError::Unauthorized);
         };
-        let now = control.now_ms();
         let segments: Vec<&str> = request.route_path().split('/').collect();
         match (request.method.as_str(), segments.as_slice()) {
             ("GET", ["", "extensions", "v1", "capabilities"]) => {
-                match control.discover(grant, installation, now) {
+                if request.path.contains('?') {
+                    return json_response(400, &json::error_body("invalid extension request"));
+                }
+                match control.discover(grant, installation) {
                     Ok(view) => json_response(
                         200,
                         &body_json(serde_json::json!({
@@ -2687,13 +3030,12 @@ impl Server {
                     grant,
                     installation,
                     crate::control::Operation::SessionCreate,
-                    now,
                 ) {
                     Ok(view) => view,
                     Err(error) => return extension_error(error),
                 };
-                let body = match serde_json::from_slice::<Value>(&request.body) {
-                    Ok(Value::Object(body))
+                let body = match extension_json_body(request) {
+                    Some(body)
                         if body
                             .keys()
                             .all(|key| matches!(key.as_str(), "provider" | "model")) =>
@@ -2710,67 +3052,93 @@ impl Server {
                 if !view.models.iter().any(|allowed| allowed == model) {
                     return extension_error(crate::control::ControlError::Forbidden);
                 }
+                let normalized = match crate::control::normalized_request(
+                    crate::control::Operation::SessionCreate,
+                    &[],
+                    &[("provider", provider), ("model", model)],
+                ) {
+                    Ok(normalized) => normalized,
+                    Err(error) => return extension_error(error),
+                };
                 let project = view.project.clone();
-                self.extension_with_receipt(control, &view, installation, request, now, || {
-                    let (token, session) = match new_session_identity() {
-                        Ok(identity) => identity,
-                        Err(_) => {
-                            return json_response(503, &json::error_body("session unavailable"));
-                        }
-                    };
-                    if control
-                        .bind_session(
+                // Reserve the new session identity before the durable pending
+                // record so a crash can correlate the target session ID.
+                let (token, session) = match new_session_identity() {
+                    Ok(identity) => identity,
+                    Err(_) => {
+                        return json_response(503, &json::error_body("session unavailable"));
+                    }
+                };
+                let correlation = crate::control::OperationCorrelation {
+                    session: Some(token.clone()),
+                    run: None,
+                };
+                self.extension_with_receipt(
+                    control,
+                    grant,
+                    installation,
+                    crate::control::Operation::SessionCreate,
+                    request,
+                    &normalized,
+                    correlation,
+                    || {
+                        if let Err(error) = control.bind_session(
                             grant,
                             installation,
                             crate::control::Operation::SessionCreate,
                             &token,
-                            now,
-                        )
-                        .is_err()
-                    {
-                        return extension_error(crate::control::ControlError::Limit);
-                    }
-                    match self.build_session(
-                        session,
-                        Some(provider),
-                        Some(model),
-                        Some(&project),
-                        false,
-                        false,
-                    ) {
-                        Ok(_) => {
-                            json_response(201, &body_json(serde_json::json!({ "session": token })))
+                        ) {
+                            return extension_error(error);
                         }
-                        Err(_) => {
-                            control.release_session(grant, &token);
-                            json_response(400, &json::error_body("session could not be created"))
+                        match self.build_session(
+                            session,
+                            Some(provider),
+                            Some(model),
+                            Some(&project),
+                            false,
+                            false,
+                            Some(grant),
+                        ) {
+                            Ok(_) => json_response(
+                                201,
+                                &body_json(serde_json::json!({ "session": token })),
+                            ),
+                            Err(_) => {
+                                control.release_session(grant, &token);
+                                json_response(
+                                    400,
+                                    &json::error_body("session could not be created"),
+                                )
+                            }
                         }
-                    }
-                })
+                    },
+                )
             }
             ("POST", ["", "extensions", "v1", "sessions", session, "runs"])
                 if !session.is_empty() =>
             {
-                let scoped = match control.authorize_session(
-                    grant,
-                    installation,
-                    crate::control::Operation::RunSubmit,
-                    session,
-                    now,
-                ) {
-                    Ok(scoped) => scoped,
-                    Err(error) => return extension_error(error),
-                };
-                let body = match serde_json::from_slice::<Value>(&request.body) {
-                    Ok(Value::Object(body))
-                        if body
-                            .keys()
-                            .all(|key| matches!(key.as_str(), "input" | "profile")) =>
-                    {
-                        body
+                let body = match extension_json_body(request) {
+                    Some(body) => body,
+                    None => {
+                        return json_response(400, &json::error_body("invalid extension request"));
                     }
-                    _ => return json_response(400, &json::error_body("invalid extension request")),
                 };
+                let mode = match body.get("delivery") {
+                    None => 0u8,
+                    Some(Value::String(delivery)) if delivery == "queue" => 1,
+                    Some(Value::String(delivery)) if delivery == "steer" => 2,
+                    Some(_) => {
+                        return json_response(400, &json::error_body("invalid extension request"));
+                    }
+                };
+                let allowed: &[&str] = match mode {
+                    0 => &["input", "profile"],
+                    1 => &["delivery", "input", "profile", "submission_id"],
+                    _ => &["delivery", "input", "profile", "run", "submission_id"],
+                };
+                if !body.keys().all(|key| allowed.contains(&key.as_str())) {
+                    return json_response(400, &json::error_body("invalid extension request"));
+                }
                 let Some(input) = body.get("input").and_then(Value::as_str) else {
                     return json_response(400, &json::error_body("invalid extension request"));
                 };
@@ -2779,37 +3147,297 @@ impl Server {
                     Some(Value::String(profile)) => profile.as_str(),
                     _ => return json_response(400, &json::error_body("invalid extension request")),
                 };
-                let view = match control.discover(grant, installation, now) {
+                let submission_id = match mode {
+                    0 => None,
+                    _ => {
+                        let Some(id) = body
+                            .get("submission_id")
+                            .and_then(Value::as_str)
+                            .and_then(|id| RequestId::new(id).ok())
+                        else {
+                            return json_response(
+                                400,
+                                &json::error_body("invalid extension request"),
+                            );
+                        };
+                        Some(id)
+                    }
+                };
+                let steer_run = match mode {
+                    2 => {
+                        let Some(run) = body
+                            .get("run")
+                            .and_then(Value::as_str)
+                            .and_then(|run| RunId::new(run).ok())
+                        else {
+                            return json_response(
+                                400,
+                                &json::error_body("invalid extension request"),
+                            );
+                        };
+                        Some(run)
+                    }
+                    _ => None,
+                };
+                let operation = match mode {
+                    0 => crate::control::Operation::RunSubmit,
+                    1 => crate::control::Operation::QueueAdd,
+                    _ => crate::control::Operation::RunSteer,
+                };
+                let scoped =
+                    match control.authorize_session(grant, installation, operation, session) {
+                        Ok(scoped) => scoped,
+                        Err(error) => return extension_error(error),
+                    };
+                // Submit and queue admission both consume run quota under the
+                // existing submit right; a grant with only `queue.add` fails
+                // closed and steering never spends a second run slot.
+                let submit_scoped = if mode == 0 || mode == 1 {
+                    match control.authorize_session(
+                        grant,
+                        installation,
+                        crate::control::Operation::RunSubmit,
+                        session,
+                    ) {
+                        Ok(scoped) => Some(scoped),
+                        Err(error) => return extension_error(error),
+                    }
+                } else {
+                    None
+                };
+                let normalized = match mode {
+                    0 => crate::control::normalized_request(
+                        crate::control::Operation::RunSubmit,
+                        &[session],
+                        &[("input", input), ("profile", profile)],
+                    ),
+                    1 => crate::control::normalized_request(
+                        crate::control::Operation::QueueAdd,
+                        &[session],
+                        &[
+                            ("input", input),
+                            ("profile", profile),
+                            (
+                                "submission_id",
+                                submission_id.as_ref().map_or("", RequestId::as_str),
+                            ),
+                        ],
+                    ),
+                    _ => crate::control::normalized_request(
+                        crate::control::Operation::RunSteer,
+                        &[session, steer_run.as_ref().map_or("", RunId::as_str)],
+                        &[
+                            ("input", input),
+                            ("profile", profile),
+                            (
+                                "submission_id",
+                                submission_id.as_ref().map_or("", RequestId::as_str),
+                            ),
+                        ],
+                    ),
+                };
+                let normalized = match normalized {
+                    Ok(normalized) => normalized,
+                    Err(error) => return extension_error(error),
+                };
+                let correlation = crate::control::OperationCorrelation {
+                    session: Some((*session).to_owned()),
+                    run: steer_run.as_ref().map(|run| run.as_str().to_owned()),
+                };
+                // Replay and new dispatch both require the live target session
+                // instance, not merely a grant entry naming a reclaimed ID.
+                let Some(entry) = self.session(session) else {
+                    return extension_error(crate::control::ControlError::Forbidden);
+                };
+                if !Self::extension_owned(&entry, grant) {
+                    return extension_error(crate::control::ControlError::Forbidden);
+                }
+                let queue_scope = (mode == 1 || mode == 2).then(|| ExtensionQueueScope {
+                    token: grant.to_owned(),
+                    installation: installation.to_owned(),
+                    session: (*session).to_owned(),
+                });
+                self.extension_with_receipt(
+                    control,
+                    grant,
+                    installation,
+                    operation,
+                    request,
+                    &normalized,
+                    correlation,
+                    || {
+                        if let Err(error) = scoped.recheck() {
+                            return extension_error(error);
+                        }
+                        if let Some(submit_scoped) = &submit_scoped
+                            && let Err(error) = submit_scoped.recheck()
+                        {
+                            return extension_error(error);
+                        }
+                        let Some(current) = self.session(session) else {
+                            return extension_error(crate::control::ControlError::Forbidden);
+                        };
+                        if !Arc::ptr_eq(&entry, &current) || !Self::extension_owned(&current, grant)
+                        {
+                            return extension_error(crate::control::ControlError::Forbidden);
+                        }
+                        let reservation = if let Some(submit_scoped) = &submit_scoped {
+                            let mut reservation = match control.reserve_run(submit_scoped) {
+                                Ok(reservation) => reservation,
+                                Err(error) => return extension_error(error),
+                            };
+                            // Admission is the linearization point against
+                            // revocation and expiry.
+                            if let Err(error) = reservation.admit() {
+                                return extension_error(error);
+                            }
+                            Some(reservation)
+                        } else {
+                            None
+                        };
+                        #[cfg(test)]
+                        if let Some(gate) = &self.extension_before_dispatch {
+                            gate();
+                        }
+                        let safe = match mode {
+                            0 => serde_json::json!({
+                                "input": input,
+                                "profile": profile,
+                                "mode": "read_only",
+                            }),
+                            1 => serde_json::json!({
+                                "input": input,
+                                "profile": profile,
+                                "mode": "read_only",
+                                "delivery": "queue",
+                                "submission_id": submission_id
+                                    .as_ref()
+                                    .map_or("", RequestId::as_str),
+                            }),
+                            _ => serde_json::json!({
+                                "input": input,
+                                "profile": profile,
+                                "delivery": "steer",
+                                "submission_id": submission_id
+                                    .as_ref()
+                                    .map_or("", RequestId::as_str),
+                                "run": steer_run.as_ref().map_or("", RunId::as_str),
+                            }),
+                        };
+                        let response = self
+                            .submit_run_scoped(&entry, &safe, queue_scope)
+                            .unwrap_or_else(|| {
+                                json_response(400, &json::error_body("run was refused"))
+                            });
+                        if let Some(reservation) = reservation
+                            && !matches!(response.status, 201 | 202)
+                        {
+                            // No run was minted for any non-2xx response.
+                            reservation.rollback();
+                        }
+                        response
+                    },
+                )
+            }
+            ("POST", ["", "extensions", "v1", "sessions", session, "restore"])
+                if !session.is_empty() =>
+            {
+                let view = match control.authorize(
+                    grant,
+                    installation,
+                    crate::control::Operation::SessionRestore,
+                ) {
                     Ok(view) => view,
                     Err(error) => return extension_error(error),
                 };
-                let mut reservation = match control.reserve_run(&scoped, now) {
-                    Ok(reservation) => reservation,
+                let body = match extension_json_body(request) {
+                    Some(body)
+                        if body
+                            .keys()
+                            .all(|key| matches!(key.as_str(), "provider" | "model")) =>
+                    {
+                        body
+                    }
+                    _ => return json_response(400, &json::error_body("invalid extension request")),
+                };
+                let provider = body.get("provider").and_then(Value::as_str);
+                let model = body.get("model").and_then(Value::as_str);
+                let (Some(provider), Some(model)) = (provider, model) else {
+                    return json_response(400, &json::error_body("invalid extension request"));
+                };
+                if !view.models.iter().any(|allowed| allowed == model) {
+                    return extension_error(crate::control::ControlError::Forbidden);
+                }
+                // Explicit restore is closed to a saved session already bound
+                // to the grant's project; missing bindings fail closed.
+                let bound = self
+                    .session_projects
+                    .lock()
+                    .expect("session projects lockable")
+                    .as_ref()
+                    .and_then(|bindings| bindings.entries.get(*session).cloned())
+                    .flatten();
+                if bound.as_deref() != Some(view.project.as_str()) {
+                    return extension_error(crate::control::ControlError::Forbidden);
+                }
+                let normalized = match crate::control::normalized_request(
+                    crate::control::Operation::SessionRestore,
+                    &[session],
+                    &[("provider", provider), ("model", model)],
+                ) {
+                    Ok(normalized) => normalized,
                     Err(error) => return extension_error(error),
                 };
-                self.extension_with_receipt(control, &view, installation, request, now, || {
-                    if scoped.recheck(now).is_err() {
-                        return extension_error(crate::control::ControlError::Forbidden);
-                    }
-                    let Some(entry) = self.session(session) else {
-                        return extension_error(crate::control::ControlError::Forbidden);
-                    };
-                    let safe = serde_json::json!({
-                        "input": input,
-                        "profile": profile,
-                        "mode": "read_only",
-                    });
-                    let response = self.submit_run(&entry, &safe).unwrap_or_else(|| {
-                        json_response(400, &json::error_body("run was refused"))
-                    });
-                    if matches!(response.status, 201 | 202) {
-                        let _ = reservation.commit(now);
-                    } else {
-                        // No run was minted for any non-2xx response.
-                        // Drop releases the reservation when it was not committed.
-                    }
-                    response
-                })
+                let correlation = crate::control::OperationCorrelation {
+                    session: Some((*session).to_owned()),
+                    run: None,
+                };
+                self.extension_with_receipt(
+                    control,
+                    grant,
+                    installation,
+                    crate::control::Operation::SessionRestore,
+                    request,
+                    &normalized,
+                    correlation,
+                    || {
+                        if let Err(error) = control.authorize(
+                            grant,
+                            installation,
+                            crate::control::Operation::SessionRestore,
+                        ) {
+                            return extension_error(error);
+                        }
+                        if let Err(error) = control.bind_session(
+                            grant,
+                            installation,
+                            crate::control::Operation::SessionRestore,
+                            session,
+                        ) {
+                            return extension_error(error);
+                        }
+                        match self.restore_session_owned(
+                            session,
+                            Some(provider),
+                            Some(model),
+                            Some(&view.project),
+                            false,
+                            Some(grant),
+                        ) {
+                            Ok(_) => json_response(
+                                200,
+                                &body_json(serde_json::json!({
+                                    "session": session,
+                                    "restored": true,
+                                })),
+                            ),
+                            Err(error) => {
+                                control.release_session(grant, session);
+                                json_response(error.status(), &json::error_body(error.message()))
+                            }
+                        }
+                    },
+                )
             }
             (
                 "POST",
@@ -2829,25 +3457,57 @@ impl Server {
                     installation,
                     crate::control::Operation::RunCancel,
                     session,
-                    now,
                 ) {
                     Ok(scoped) => scoped,
                     Err(error) => return extension_error(error),
                 };
-                let view = match control.discover(grant, installation, now) {
-                    Ok(view) => view,
+                let normalized = match crate::control::normalized_request(
+                    crate::control::Operation::RunCancel,
+                    &[session, run],
+                    &[],
+                ) {
+                    Ok(normalized) => normalized,
                     Err(error) => return extension_error(error),
                 };
-                self.extension_with_receipt(control, &view, installation, request, now, || {
-                    if scoped.recheck(now).is_err() {
-                        return extension_error(crate::control::ControlError::Forbidden);
-                    }
-                    let Some(entry) = self.session(session) else {
-                        return extension_error(crate::control::ControlError::Forbidden);
-                    };
-                    self.cancel(&entry, run)
-                        .unwrap_or_else(|| json_response(400, &json::error_body("run was refused")))
-                })
+                let valid_body =
+                    matches!(extension_json_body(request), Some(body) if body.is_empty());
+                if !valid_body {
+                    return json_response(400, &json::error_body("invalid extension request"));
+                }
+                let correlation = crate::control::OperationCorrelation {
+                    session: Some((*session).to_owned()),
+                    run: Some((*run).to_owned()),
+                };
+                let Some(entry) = self.session(session) else {
+                    return extension_error(crate::control::ControlError::Forbidden);
+                };
+                if !Self::extension_owned(&entry, grant) {
+                    return extension_error(crate::control::ControlError::Forbidden);
+                }
+                self.extension_with_receipt(
+                    control,
+                    grant,
+                    installation,
+                    crate::control::Operation::RunCancel,
+                    request,
+                    &normalized,
+                    correlation,
+                    || {
+                        if let Err(error) = scoped.recheck() {
+                            return extension_error(error);
+                        }
+                        let Some(current) = self.session(session) else {
+                            return extension_error(crate::control::ControlError::Forbidden);
+                        };
+                        if !Arc::ptr_eq(&entry, &current) || !Self::extension_owned(&current, grant)
+                        {
+                            return extension_error(crate::control::ControlError::Forbidden);
+                        }
+                        self.cancel(&current, run).unwrap_or_else(|| {
+                            json_response(400, &json::error_body("run was refused"))
+                        })
+                    },
+                )
             }
             ("GET", ["", "extensions", "v1", "sessions", session, "snapshot"])
                 if !session.is_empty() =>
@@ -2857,15 +3517,43 @@ impl Server {
                     installation,
                     crate::control::Operation::RunSnapshot,
                     session,
-                    now,
                 ) {
                     Ok(scoped) => {
-                        let run = request.query("run").unwrap_or("");
+                        if let Err(error) = scoped.recheck() {
+                            return extension_error(error);
+                        }
+                        let run = request
+                            .path
+                            .split_once('?')
+                            .and_then(|(_, query)| {
+                                let mut parts = query.split('&');
+                                let pair = parts.next()?;
+                                (parts.next().is_none())
+                                    .then(|| pair.strip_prefix("run="))
+                                    .flatten()
+                            })
+                            .unwrap_or("");
+                        if run.is_empty() {
+                            return json_response(
+                                400,
+                                &json::error_body("invalid extension request"),
+                            );
+                        }
                         let Some(entry) = self.session(scoped.session()) else {
                             return extension_error(crate::control::ControlError::Forbidden);
                         };
-                        self.snapshot(&entry, run)
-                            .unwrap_or_else(|| json_response(404, &json::error_body("unknown run")))
+                        if !Self::extension_owned(&entry, grant) {
+                            return extension_error(crate::control::ControlError::Forbidden);
+                        }
+                        let response = self.snapshot(&entry, run).unwrap_or_else(|| {
+                            json_response(404, &json::error_body("unknown run"))
+                        });
+                        // Do not deliver data if the scope was revoked or
+                        // expired while the snapshot was being collected.
+                        if let Err(error) = scoped.recheck() {
+                            return extension_error(error);
+                        }
+                        response
                     }
                     Err(error) => extension_error(error),
                 }
@@ -2874,32 +3562,66 @@ impl Server {
         }
     }
 
+    /// Whether the live session instance is still the one created by this
+    /// exact extension grant. Session IDs alone convey no ownership across
+    /// restore, replacement, or reclamation.
+    fn extension_owned(entry: &Session, token: &str) -> bool {
+        entry
+            .extension_owner
+            .lock()
+            .expect("extension owner lockable")
+            .as_deref()
+            == Some(token)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn extension_with_receipt(
         &self,
         control: &Arc<crate::control::ExtensionControl>,
-        view: &crate::control::GrantView,
+        token: &str,
         installation: &str,
+        operation: crate::control::Operation,
         request: &Request,
-        now: u64,
+        normalized: &[u8],
+        correlation: crate::control::OperationCorrelation,
         dispatch: impl FnOnce() -> Response,
     ) -> Response {
         let Some(operation_id) = request.header("x-nxa-operation") else {
             return json_response(400, &json::error_body("operation identity is required"));
         };
-        let mut signature = Vec::with_capacity(request.body.len() + request.path.len() + 16);
-        signature.extend_from_slice(request.method.as_bytes());
-        signature.push(0);
-        signature.extend_from_slice(request.path.as_bytes());
-        signature.push(0);
-        signature.extend_from_slice(&request.body);
-        match control.begin_operation(view, installation, operation_id, &signature, now) {
+        match control.begin_operation_correlated(
+            token,
+            installation,
+            operation,
+            operation_id,
+            normalized,
+            correlation,
+        ) {
             Ok(crate::control::OperationReceipt::Replay { status, body }) => {
                 Response::new(status, "application/json", body)
             }
-            Ok(crate::control::OperationReceipt::Reserved(ticket)) => {
+            Ok(crate::control::OperationReceipt::Reserved(mut ticket)) => {
                 let response = dispatch();
-                ticket.finish(Some((response.status, response.body.clone())));
-                response
+                if matches!(
+                    operation,
+                    crate::control::Operation::RunSubmit | crate::control::Operation::QueueAdd
+                ) && matches!(response.status, 201 | 202)
+                    && let Ok(body) = serde_json::from_slice::<Value>(&response.body)
+                    && let Some(run) = body.get("run").and_then(Value::as_str)
+                    && let Err(error) = ticket.correlate(crate::control::OperationCorrelation {
+                        session: None,
+                        run: Some(run.to_owned()),
+                    })
+                {
+                    return extension_error(error);
+                }
+                match ticket.finish(Some((response.status, response.body.clone()))) {
+                    Ok(()) => response,
+                    Err(_) => json_response(
+                        503,
+                        &json::error_body("extension operation outcome is uncertain"),
+                    ),
+                }
             }
             Err(error) => extension_error(error),
         }
@@ -4420,6 +5142,15 @@ impl Server {
     /// a model that did not run. An accepted run with a bound model is
     /// remembered for terminal-time recording.
     fn submit_run(self: &Arc<Self>, session: &Arc<Session>, body: &Value) -> Option<Response> {
+        self.submit_run_scoped(session, body, None)
+    }
+
+    fn submit_run_scoped(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        body: &Value,
+        extension_scope: Option<ExtensionQueueScope>,
+    ) -> Option<Response> {
         let model =
             match resolve_selection(session.provider.as_deref(), session.model.as_deref(), body) {
                 Ok(model) => model,
@@ -4601,6 +5332,7 @@ impl Server {
                 steer_run: Some(run),
                 steering: Some(receipt),
                 expires: None,
+                extension_scope: extension_scope.clone(),
             });
             self.watch_inbox_run(session, &mut inbox);
             return Some(response);
@@ -4610,8 +5342,11 @@ impl Server {
         {
             return Some(match queue_id {
                 Some(id) => {
-                    let response =
-                        inbox.push(id, InboxInput::User(command, skill, allow_helper_edits));
+                    let response = inbox.push(
+                        id,
+                        InboxInput::User(command, skill, allow_helper_edits),
+                        extension_scope.clone(),
+                    );
                     if response.status == 202 {
                         self.watch_inbox_run(session, &mut inbox);
                     }
@@ -4632,6 +5367,7 @@ impl Server {
             &mut inbox,
             queue_id,
             true,
+            extension_scope,
         ))
     }
 
@@ -4658,6 +5394,14 @@ impl Server {
                 &json::error_body("only the current inbox head can start"),
             );
         };
+        if let Some(scope) = entry.extension_scope.clone()
+            && !self.extension_queue_live(session, &scope)
+        {
+            return json_response(
+                409,
+                &json::error_body("extension grant no longer authorizes queued work"),
+            );
+        }
         if *session.streaming.lock().expect("stream flag lockable") {
             return json_response(
                 409,
@@ -4673,6 +5417,7 @@ impl Server {
             &mut inbox,
             Some(id),
             false,
+            None,
         );
         if response.status == 201 {
             inbox.waiting.pop_front();
@@ -4734,6 +5479,22 @@ impl Server {
     fn drain_ready_inbox(self: &Arc<Self>, session: &Arc<Session>) {
         let mut inbox = session.inbox.lock().expect("inbox lockable");
         self.drain_inbox_locked(session, &mut inbox);
+    }
+
+    fn extension_queue_live(&self, session: &Arc<Session>, scope: &ExtensionQueueScope) -> bool {
+        self.session(&scope.session)
+            .is_some_and(|current| Arc::ptr_eq(&current, session))
+            && Self::extension_owned(session, &scope.token)
+            && self.extension_control.as_ref().is_some_and(|control| {
+                control
+                    .authorize_session(
+                        &scope.token,
+                        &scope.installation,
+                        crate::control::Operation::RunSubmit,
+                        &scope.session,
+                    )
+                    .is_ok()
+            })
     }
 
     #[cfg(unix)]
@@ -4847,6 +5608,7 @@ impl Server {
                 steer_run: None,
                 steering: None,
                 expires: Some(expires),
+                extension_scope: None,
             });
             true
         });
@@ -4866,6 +5628,15 @@ impl Server {
         let Some(entry) = inbox.waiting.front() else {
             return;
         };
+        if let Some(scope) = entry.extension_scope.clone()
+            && !self.extension_queue_live(session, &scope)
+        {
+            if let Some(removed) = inbox.waiting.pop_front() {
+                inbox.remember(removed.id, PromptReceiptState::Removed);
+            }
+            inbox.paused = Some("Extension grant no longer authorizes queued work.");
+            return;
+        }
         let response = self.launch_run(
             session,
             session.model.clone(),
@@ -4873,6 +5644,7 @@ impl Server {
             inbox,
             Some(entry.id.clone()),
             false,
+            entry.extension_scope.clone(),
         );
         if response.status == 201 {
             inbox.waiting.pop_front();
@@ -4885,6 +5657,7 @@ impl Server {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch_run(
         self: &Arc<Self>,
         session: &Arc<Session>,
@@ -4893,6 +5666,7 @@ impl Server {
         inbox: &mut PromptInbox,
         queue_id: Option<RequestId>,
         queue_if_busy: bool,
+        extension_scope: Option<ExtensionQueueScope>,
     ) -> Response {
         if matches!(&input, InboxInput::User(_, _, true)) && !self.helper_edits_eligible(session) {
             if !queue_if_busy {
@@ -4938,7 +5712,7 @@ impl Server {
             {
                 if snapshot.lifecycle() == nxa_core::RunLifecycle::Active {
                     if queue_if_busy && let Some(id) = queue_id {
-                        let response = inbox.push(id, input);
+                        let response = inbox.push(id, input, extension_scope.clone());
                         drop(runtime);
                         if response.status == 202 {
                             self.watch_inbox_run(session, inbox);
@@ -5092,7 +5866,7 @@ impl Server {
             && reply.reply() == CommandReply::Busy
             && let (Some(id), Some(input @ InboxInput::User(..))) = (&queue_id, &original)
         {
-            let response = inbox.push(id.clone(), input.clone());
+            let response = inbox.push(id.clone(), input.clone(), extension_scope);
             drop(run_models);
             drop(runtime);
             if response.status == 202 {
@@ -5348,6 +6122,17 @@ impl Server {
             Ok(run) => run,
             Err(_) => return Some(json_response(400, &json::error_body("run id is invalid"))),
         };
+        if session
+            .scoped_observed
+            .lock()
+            .expect("scoped observed lockable")
+            .contains(&run)
+        {
+            return Some(json_response(
+                409,
+                &json::error_body("events for this run were consumed by a scoped observer"),
+            ));
+        }
         let admission = session.inbox.lock().expect("inbox lockable");
         let admitted_with_inbox = admission.receipts.iter().any(|entry| {
             matches!(&entry.state, PromptReceiptState::Started { run: started, stream_done: false, .. } if started == &run)
@@ -5368,6 +6153,10 @@ impl Server {
             return Some(json_response(404, &json::error_body("unknown run")));
         }
         drop(runtime);
+        #[cfg(test)]
+        if let Some(barrier) = &self.stream_before_attach {
+            barrier();
+        }
         {
             let mut streaming = session.streaming.lock().expect("stream flag lockable");
             if *streaming {
@@ -5379,6 +6168,17 @@ impl Server {
             *streaming = true;
         }
         let _subscriber = SubscriberGuard(&session.streaming);
+        if session
+            .scoped_observed
+            .lock()
+            .expect("scoped observed lockable")
+            .contains(&run)
+        {
+            return Some(json_response(
+                409,
+                &json::error_body("events for this run were consumed by a scoped observer"),
+            ));
+        }
         drop(admission);
         let mut deliveries = session.delivery.lock().expect("delivery lockable");
         let index = match deliveries
@@ -5753,6 +6553,24 @@ enum Route<'a> {
     NotFound,
 }
 
+/// Returns `(session, run)` for the scoped extension event stream path.
+fn extension_events_target(path: &str) -> Option<(&str, &str)> {
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.as_slice() {
+        [
+            "",
+            "extensions",
+            "v1",
+            "sessions",
+            session,
+            "runs",
+            run,
+            "events",
+        ] if !session.is_empty() && !run.is_empty() => Some((*session, *run)),
+        _ => None,
+    }
+}
+
 /// Matches a method plus route path to a [`Route`]. Any `?query` suffix
 /// is stripped before matching; handlers read it separately.
 fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
@@ -6107,6 +6925,14 @@ fn selection_mismatch() -> Response {
 }
 
 /// Builds a runtime reply body with its HTTP status.
+/// Strictly parses one closed extension JSON object, rejecting duplicate keys,
+/// trailing content and non-object roots.
+fn extension_json_body(request: &Request) -> Option<serde_json::Map<String, Value>> {
+    let text = std::str::from_utf8(&request.body).ok()?;
+    let value = nxa_validation::parse_document_object(text, crate::http::MAX_BODY_BYTES).ok()?;
+    value.as_object().cloned()
+}
+
 fn extension_error(error: crate::control::ControlError) -> Response {
     use crate::control::ControlError;
     let (status, message) = match error {
@@ -6117,6 +6943,7 @@ fn extension_error(error: crate::control::ControlError) -> Response {
         }
         ControlError::Limit => (429, "extension grant budget is exhausted"),
         ControlError::Conflict => (409, "extension operation conflicts"),
+        ControlError::Storage => (503, "extension control storage is unavailable"),
     };
     json_response(status, &json::error_body(message))
 }
@@ -7330,6 +8157,51 @@ mod tests {
     }
 
     #[test]
+    fn legacy_stream_rechecks_scoped_consumption_after_claiming_the_slot() {
+        let (mut server, _executor) = server_with_gated_config();
+        let token = server.create_session().expect("session");
+        let session = server.session(&token).expect("registered session");
+        let runtime = session.runtime.lock().expect("runtime");
+        let reply = server.handle.block_on(
+            runtime.submit(
+                SubmitCommand::new(
+                    session.request_id(),
+                    session.session.clone(),
+                    "scoped race",
+                    WEB_PROFILE,
+                )
+                .expect("valid submit"),
+            ),
+        );
+        let run = reply.run().expect("accepted run").clone();
+        drop(runtime);
+        let observed_session = Arc::clone(&session);
+        let observed_run = run.clone();
+        server.stream_before_attach = Some(Arc::new(move || {
+            observed_session
+                .scoped_observed
+                .lock()
+                .expect("scoped observed lockable")
+                .push_back(observed_run.clone());
+        }));
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("listener");
+        let _client = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (mut socket, _) = listener.accept().expect("accept");
+        let response = server
+            .stream_events(&session, run.as_str(), &mut socket)
+            .expect("race refusal");
+        assert_eq!(response.status, 409);
+        assert!(String::from_utf8_lossy(&response.body).contains("consumed by a scoped observer"));
+        let runtime = session.runtime.lock().expect("runtime");
+        server
+            .handle
+            .block_on(runtime.cancel(nxa_core::CancelCommand {
+                request: session.request_id(),
+                run,
+            }));
+    }
+
+    #[test]
     fn stream_admission_never_evicts_suspended_delivery_states() {
         let (server, _executor) = server_with_gated_config();
         let token = server.create_session().expect("session");
@@ -8152,7 +9024,8 @@ mod tests {
                 inbox
                     .push(
                         RequestId::new(format!("req-{id}")).unwrap(),
-                        InboxInput::User(command("a".into()), None, false)
+                        InboxInput::User(command("a".into()), None, false),
+                        None
                     )
                     .status,
                 202
@@ -8162,7 +9035,8 @@ mod tests {
             inbox
                 .push(
                     RequestId::new("overflow").unwrap(),
-                    InboxInput::User(command("a".into()), None, false)
+                    InboxInput::User(command("a".into()), None, false),
+                    None
                 )
                 .status,
             409
@@ -8177,7 +9051,8 @@ mod tests {
                             command("a".repeat(MAX_WAITING_PROMPT_BYTES / 2)),
                             None,
                             false
-                        )
+                        ),
+                        None
                     )
                     .status,
                 202
@@ -8187,7 +9062,8 @@ mod tests {
             inbox
                 .push(
                     RequestId::new("overflow").unwrap(),
-                    InboxInput::User(command("a".into()), None, false)
+                    InboxInput::User(command("a".into()), None, false),
+                    None
                 )
                 .status,
             409
@@ -8214,6 +9090,7 @@ mod tests {
             steer_run: None,
             steering: None,
             expires: Some(now + Duration::from_secs(60)),
+            extension_scope: None,
         });
         inbox.expire_children(now);
         assert_eq!(inbox.expired_children, 0);
@@ -8903,5 +9780,503 @@ mod tests {
             provider.continuation_scope("other-profile"),
             probe.continuation_scope("other-profile")
         );
+    }
+
+    fn extension_test_request(
+        method: &str,
+        path: &str,
+        token: &str,
+        operation: Option<&str>,
+        body: &str,
+    ) -> Request {
+        let mut headers = HashMap::new();
+        headers.insert("x-nxa-grant".to_owned(), token.to_owned());
+        headers.insert("x-nxa-installation".to_owned(), "a".repeat(64));
+        if let Some(operation) = operation {
+            headers.insert("x-nxa-operation".to_owned(), operation.to_owned());
+        }
+        Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            headers,
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    fn extension_test_control() -> (Arc<crate::control::ExtensionControl>, String) {
+        let control = Arc::new(crate::control::ExtensionControl::new());
+        control.set_now(0).unwrap();
+        let token = control
+            .issue(crate::control::GrantSpec {
+                principal: "planner".into(),
+                installation: "a".repeat(64),
+                generation: 1,
+                project: "default".into(),
+                models: vec!["m".into()],
+                operations: std::collections::BTreeSet::from([
+                    crate::control::Operation::SessionCreate,
+                    crate::control::Operation::RunSubmit,
+                    crate::control::Operation::RunCancel,
+                    crate::control::Operation::RunSnapshot,
+                    crate::control::Operation::RunObserve,
+                ]),
+                max_sessions: 1,
+                max_runs: 1,
+                expires_ms: 1_000,
+            })
+            .expect("grant issues");
+        (control, token)
+    }
+
+    #[test]
+    fn extension_replay_refuses_a_reclaimed_session_target() {
+        let (control, token) = extension_test_control();
+        control
+            .bind_session(
+                &token,
+                &"a".repeat(64),
+                crate::control::Operation::SessionCreate,
+                "sess-reclaimed",
+            )
+            .expect("session bound");
+        let path = "/extensions/v1/sessions/sess-reclaimed/runs";
+        let body = r#"{"input":"hello"}"#;
+        let mut signature = format!("POST\0{path}\0").into_bytes();
+        signature.extend_from_slice(body.as_bytes());
+        let crate::control::OperationReceipt::Reserved(ticket) = control
+            .begin_operation(
+                &token,
+                &"a".repeat(64),
+                crate::control::Operation::RunSubmit,
+                "replay-1",
+                &signature,
+            )
+            .expect("fresh receipt")
+        else {
+            panic!("fresh receipt reserves");
+        };
+        ticket
+            .finish(Some((201, br#"{"reply":"accepted","run":"r1"}"#.to_vec())))
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut server = Server::new(runtime.handle().clone());
+        server.set_extension_control(Arc::clone(&control));
+        let server = Arc::new(server);
+        let request = extension_test_request("POST", path, &token, Some("replay-1"), body);
+        let response = server.extension_route(&request, &control);
+        assert_eq!(
+            response.status, 403,
+            "a retained response cannot bypass a reclaimed live target"
+        );
+    }
+
+    fn quick_chat_provider() -> u16 {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    match stream.read_exact(&mut byte) {
+                        Ok(()) => head.push(byte[0]),
+                        Err(_) => break,
+                    }
+                    if head.len() > 65_536 {
+                        break;
+                    }
+                }
+                let length: usize = String::from_utf8_lossy(&head)
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse().ok())
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length.min(1_048_576)];
+                let _ = stream.read_exact(&mut body);
+                let payload = r#"{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn revocation_during_admitted_dispatch_keeps_a_host_inspectable_record() {
+        let (control, token) = extension_test_control();
+        let mock_port = quick_chat_provider();
+        let (entered, entered_wait) = std::sync::mpsc::sync_channel(0);
+        let (release, release_wait) = std::sync::mpsc::sync_channel(0);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_time()
+            .build()
+            .unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "nxa-extension-gate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = UserConfig::default_config();
+        config
+            .add_provider(
+                ProviderProfile::new_with_protocol(
+                    "mock",
+                    "Mock",
+                    AdapterKind::Direct,
+                    nxa_config::ProtocolKind::ChatCompletions,
+                    Some(format!("http://127.0.0.1:{mock_port}/v1")),
+                    CredentialRef::env_var("HOME").expect("credential ref"),
+                    "mock-model",
+                )
+                .expect("provider"),
+            )
+            .expect("provider admits");
+        config
+            .add_model(ModelEntry::new("m", "mock", "mock-model").expect("model"))
+            .expect("model admits");
+        let mut server = Server::new(runtime.handle().clone());
+        server.set_config(config, None);
+        server
+            .set_tools_mode(ToolsMode::RealFiles { root: root.clone() })
+            .expect("tools");
+        server.set_auth_token(&"c".repeat(64)).expect("bearer");
+        server.set_extension_control(Arc::clone(&control));
+        let release_wait = Mutex::new(release_wait);
+        server.extension_before_dispatch = Some(Arc::new(move || {
+            let _ = entered.send(());
+            let _ = release_wait
+                .lock()
+                .expect("gate wait lockable")
+                .recv_timeout(Duration::from_secs(5));
+        }));
+        let server = Arc::new(server);
+
+        let created = server.extension_route(
+            &extension_test_request(
+                "POST",
+                "/extensions/v1/sessions",
+                &token,
+                Some("create-1"),
+                r#"{"provider":"mock","model":"m"}"#,
+            ),
+            &control,
+        );
+        assert_eq!(created.status, 201);
+        let session: Value = serde_json::from_slice(&created.body).unwrap();
+        let session = session["session"].as_str().expect("session").to_owned();
+        let path = format!("/extensions/v1/sessions/{session}/runs");
+        let dispatch = {
+            let server = Arc::clone(&server);
+            let control = Arc::clone(&control);
+            let token = token.clone();
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let request = extension_test_request(
+                    "POST",
+                    &path,
+                    &token,
+                    Some("submit-gate"),
+                    r#"{"input":"held"}"#,
+                );
+                server.extension_route(&request, &control)
+            })
+        };
+        entered_wait
+            .recv_timeout(Duration::from_secs(5))
+            .expect("dispatch gate reached after admission");
+        let admitted = control.inspect(&token).expect("host inspect");
+        assert!(!admitted.revoked);
+        assert_eq!(admitted.accepted_runs, 1);
+        assert!(admitted.accepted_operations.contains(&(
+            "submit-gate".to_owned(),
+            crate::control::ReceiptInspection::Pending
+        )));
+        let duplicate = server.extension_route(
+            &extension_test_request(
+                "POST",
+                &path,
+                &token,
+                Some("submit-gate"),
+                r#"{"input":"held"}"#,
+            ),
+            &control,
+        );
+        assert_eq!(duplicate.status, 409, "a pending operation admits once");
+        assert_eq!(control.inspect(&token).unwrap().accepted_runs, 1);
+        assert!(control.revoke(&token));
+        let revoked = control.inspect(&token).expect("revoked host inspect");
+        assert!(revoked.revoked);
+        assert_eq!(revoked.accepted_runs, 1);
+        assert!(revoked.accepted_operations.contains(&(
+            "submit-gate".to_owned(),
+            crate::control::ReceiptInspection::Pending
+        )));
+        release.send(()).unwrap();
+        let response = dispatch.join().expect("dispatch thread");
+        assert_eq!(response.status, 201);
+        let finished = control.inspect(&token).expect("finished host inspect");
+        assert!(finished.accepted_operations.contains(&(
+            "submit-gate".to_owned(),
+            crate::control::ReceiptInspection::Finished { status: 201 }
+        )));
+        drop(server);
+        drop(runtime);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn durable_extension_finish_failure_returns_uncertain_and_recovers_without_retry() {
+        use crate::control::ExtensionControl;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::os::unix::fs::PermissionsExt;
+
+        let primary = std::env::temp_dir().join(format!(
+            "nxa-durable-finish-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&primary).unwrap();
+        std::fs::set_permissions(&primary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let primary = std::fs::canonicalize(primary).unwrap();
+        let ledger_dir = primary.join("ledger");
+        std::fs::create_dir(&ledger_dir).unwrap();
+        std::fs::set_permissions(&ledger_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mock_port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let captured_hits = Arc::clone(&hits);
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    match stream.read_exact(&mut byte) {
+                        Ok(()) => head.push(byte[0]),
+                        Err(_) => break,
+                    }
+                    if head.len() > 65_536 {
+                        break;
+                    }
+                }
+                let length: usize = String::from_utf8_lossy(&head)
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse().ok())
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length.min(1_048_576)];
+                let _ = stream.read_exact(&mut body);
+                captured_hits.fetch_add(1, Ordering::SeqCst);
+                let payload = r#"{"choices":[{"message":{"role":"assistant","content":"mock says hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":2}}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+
+        let control = Arc::new(ExtensionControl::open(&ledger_dir).unwrap());
+        control.set_now(1_000).unwrap();
+        let token = control
+            .issue(crate::control::GrantSpec {
+                principal: "planner".into(),
+                installation: "a".repeat(64),
+                generation: 1,
+                project: "default".into(),
+                models: vec!["m".into()],
+                operations: std::collections::BTreeSet::from([
+                    crate::control::Operation::SessionCreate,
+                    crate::control::Operation::RunSubmit,
+                    crate::control::Operation::RunCancel,
+                    crate::control::Operation::RunSnapshot,
+                    crate::control::Operation::RunObserve,
+                ]),
+                max_sessions: 1,
+                max_runs: 2,
+                expires_ms: 100_000,
+            })
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_time()
+            .build()
+            .unwrap();
+        let root = primary.join("workspace");
+        std::fs::create_dir(&root).unwrap();
+        let mut config = UserConfig::default_config();
+        config
+            .add_provider(
+                ProviderProfile::new_with_protocol(
+                    "mock",
+                    "Mock",
+                    AdapterKind::Direct,
+                    nxa_config::ProtocolKind::ChatCompletions,
+                    Some(format!("http://127.0.0.1:{mock_port}/v1")),
+                    CredentialRef::env_var("HOME").expect("credential ref"),
+                    "mock-model",
+                )
+                .expect("provider"),
+            )
+            .expect("provider admits");
+        config
+            .add_model(ModelEntry::new("m", "mock", "mock-model").expect("model"))
+            .expect("model admits");
+        let mut server = Server::new(runtime.handle().clone());
+        server.set_config(config, None);
+        server
+            .set_tools_mode(ToolsMode::RealFiles { root })
+            .expect("tools");
+        server.set_auth_token(&"c".repeat(64)).expect("bearer");
+        server.set_extension_control(Arc::clone(&control));
+        let server = Arc::new(server);
+
+        let created = server.extension_route(
+            &extension_test_request(
+                "POST",
+                "/extensions/v1/sessions",
+                &token,
+                Some("create-1"),
+                r#"{"provider":"mock","model":"m"}"#,
+            ),
+            &control,
+        );
+        assert_eq!(created.status, 201);
+        let body: Value = serde_json::from_slice(&created.body).unwrap();
+        let session = body["session"].as_str().unwrap().to_owned();
+        // The submit path commits pending, then the run correlation checkpoint,
+        // then the finished response. Fail only the third commit at rename.
+        control.fail_write_after_commits(3, 2);
+        let path = format!("/extensions/v1/sessions/{session}/runs");
+        let submitted = server.extension_route(
+            &extension_test_request(
+                "POST",
+                &path,
+                &token,
+                Some("submit-fail"),
+                r#"{"input":"canary prompt must stay private"}"#,
+            ),
+            &control,
+        );
+        assert_eq!(submitted.status, 503);
+        let error_text = String::from_utf8_lossy(&submitted.body);
+        let endpoint = format!("http://127.0.0.1:{mock_port}");
+        let home = std::env::var("HOME").unwrap_or_default();
+        let ledger_text = ledger_dir.to_string_lossy().into_owned();
+        let scan = |label: &str, text: &str| {
+            for canary in [
+                token.as_str(),
+                "canary prompt must stay private",
+                "mock says hi",
+                endpoint.as_str(),
+                home.as_str(),
+                ledger_text.as_str(),
+                "credential",
+                "endpoint",
+            ] {
+                assert!(
+                    canary.is_empty() || !text.contains(canary),
+                    "{label} leaked a canary"
+                );
+            }
+        };
+        scan("error body", &error_text);
+        scan(
+            "lock file",
+            &std::fs::read_to_string(ledger_dir.join("control.lock")).unwrap_or_default(),
+        );
+        let names: Vec<_> = std::fs::read_dir(&ledger_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(
+            names
+                .iter()
+                .all(|name| !name.to_string_lossy().starts_with(".receipts-"))
+        );
+        let scope = crate::control::OperationScope {
+            principal: "planner".into(),
+            installation: "a".repeat(64),
+            generation: 1,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while hits.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let pending = control.inspect_operation(&scope, "submit-fail").unwrap();
+        assert_eq!(
+            pending.state,
+            crate::control::ReceiptInspection::Interrupted
+        );
+        let inspected = format!("{pending:?}");
+        scan("inspection", &inspected);
+        let run = pending
+            .correlation
+            .run
+            .clone()
+            .expect("run correlation checkpoint survived");
+        let weak = Arc::downgrade(&server);
+        drop(server);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while weak.strong_count() > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(weak.strong_count(), 0, "usage watcher released the server");
+        drop(runtime);
+        drop(control);
+        let entries: Vec<_> = std::fs::read_dir(&ledger_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("receipts.v1.json")]);
+
+        let reopened = ExtensionControl::open(&ledger_dir).unwrap();
+        assert_eq!(reopened.now_ms(), 1_000);
+        let recovered = reopened.inspect_operation(&scope, "submit-fail").unwrap();
+        assert_eq!(
+            recovered.state,
+            crate::control::ReceiptInspection::Interrupted
+        );
+        assert_eq!(recovered.correlation.run.as_deref(), Some(run.as_str()));
+        let ledger = std::fs::read_to_string(ledger_dir.join("receipts.v1.json")).unwrap();
+        scan("ledger", &ledger);
+        reopened
+            .reconcile_operation(
+                &scope,
+                "submit-fail",
+                crate::control::ReconcileOutcome::ObservedEffect,
+                crate::control::OperationCorrelation::default(),
+            )
+            .unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        drop(reopened);
+        std::fs::remove_dir_all(primary).unwrap();
     }
 }

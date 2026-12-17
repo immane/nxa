@@ -160,6 +160,7 @@ pub mod json;
 #[cfg(unix)]
 mod project_picker;
 pub use nxa_config::projects;
+pub mod observation;
 pub mod server;
 mod web;
 
