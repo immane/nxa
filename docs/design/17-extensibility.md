@@ -188,12 +188,13 @@ local artifact outside workspaces. Validate a closed manifest before loading:
   "protocol": {"min": 1, "max": 1},
   "requests": ["observe.lifecycle", "run.submit", "state.own"],
   "commands": [{"id": "example.planner:plan", "title": "Plan",
-                "arguments": {"type": "object", "additionalProperties": false},
                 "requires": ["run.submit"]}]
 }
 ```
 
-Reject unsupported revisions, unknown rights, duplicate keys/IDs, path
+The closed command shape currently carries `id`, `title` and `requires`;
+per-command argument schemas are a later addition and are rejected as unknown
+fields today. Reject unsupported revisions, unknown rights, duplicate keys/IDs, path
 escapes and oversized declarations (initial ceiling 16 KiB, 16 commands).
 Resolve a separately verified digest and locked dependencies, no postinstall,
 startup downloads or project auto-discovery. Display the publisher, digest,

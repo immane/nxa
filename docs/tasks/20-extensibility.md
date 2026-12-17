@@ -26,7 +26,7 @@ within the named scope, not approval of all future work.
 | [x] 3 Reference host | 2b | Static command, operator-only activation, one owned child and state writer, bounded shutdown. No third-party code loading. |
 | [x] 4 Goal | 3 | Independently verify a constrained test-selection plan. Demonstrate corrective follow-up, stop, budget, cancellation and fresh authorized recovery with a loopback model. |
 | [x] 5a Validate | 4 | Compare package and host costs; review negative tests and future Supervisor/client fit. Publish exact scope and gaps below. |
-| [ ] 5b Wider API | 5a, separate security review | Resolve shared principal, grants, receipts and event multiplexing before shared control; prove cross-transport fixtures and old peers. |
+| [x] 5b Wider API | 5a, separate security review | Resolve shared principal, grants, receipts and event multiplexing before shared control; prove cross-transport fixtures and old peers. |
 | [ ] 6 Expansion | 5b and actual demand | Trial Supervisor traces, context contributions and declarative views independently. A full workbench, dynamic host and other SDK languages each need their own budget and trust review. |
 
 ## Execution record
@@ -161,18 +161,85 @@ isolation, whole-workspace and ignored tests were not part of this slice.
 - E01/E02/E19 are recorded in Decision 02 and contract 07. The default
   experimental adapter is installed only through a trusted `Server` API, never
   a CLI flag or model tool. It validates project/model binding, installation,
-  exact expiry, revocation, session ownership, read-only mode, quotas and
-  bounded in-memory operation receipts. Foreign projects, approval/admin
-  paths and model/mode/queue elevation are denied before runtime dispatch.
-- Partial code exists for E03–E09, E11–E14, E20–E25 and E27. Unit and loopback
-  HTTP tests cover two grants, receipt replay/conflict, revocation and
-  credential-free errors; schema/type generation, a browser-compatible fetch/SSE
-  adapter, static closed manifest/command registration and deterministic
-  evidence criteria have offline tests. None of these claims is a promotion
-  verdict: E10/E18/E26 independent review, durable receipt/epoch storage,
-  shared event fan-out/crash reconciliation, full cross-peer fixtures and
-  runtime-admitted verification tools remain open. No Supervisor or UI work
-  starts from this checkpoint.
+  exact expiry, revocation, session-instance ownership, read-only mode, quotas
+  and bounded receipts. Foreign projects, approval/admin paths and
+  model/mode/queue/steer elevation outside explicit operation grants are denied
+  before runtime dispatch.
+- E03–E09 are verified; independent E10 review passed after fixing
+  cross-principal receipt starvation, interrupted-receipt handling, revocation
+  reconciliation visibility, reclaimed-target replay, and exact live
+  session-instance ownership against legacy restore.
+- E11–E18 are verified with independent E18 review PASS after fixing
+  cross-scope expiry, full-event duplicate hashing, sequence/cursor
+  reconciliation, exact path/lock/0700 checks, closed cancel body,
+  busy-submit correlation and atomic receipt bounds. Normalized digest/typed
+  canonical requests, per-scope bounded receipts with persistent floors and
+  tombstones, optional host-selected durable ledger, failure/degraded
+  reconciliation and bounded observation fan-out/reconnect are in place.
+  Release-package integrated executable measured 4,382,080 B vs prior
+  4,315,776 B (+66,304 B; dependency tree/assets unchanged, above the 4 KiB
+  review trigger and investigated in measurements). E20 revision-1 schemas,
+  conformance fixtures and independent compatibility review (E20), scoped
+  discovery fail-closed checks (E21), deterministic types/runtime validation
+  (E22), browser HTTP/SSE observation and adapters (E23), queue/steer/usage and
+  explicit bound restore (E24), the closed manifest/unload boundary (E25), and
+  the independent SDK/host review (E26) are verified; E27–E31 Goal work is
+  verified and E32 independent end-to-end review recorded PASS in task 21.
+  No Supervisor or UI work starts from this checkpoint; phase 6 needs a new
+  concrete consumer and separate budget/trust review.
+
+### E27–E32 Goal trace and remaining limits (2026-12-17)
+
+- **Two-project conflict trace.** Two scoped grants for `project-1` and
+  `project-2` coexist on one server with a legacy bearer peer
+  (`two_scoped_clients_and_a_legacy_peer_coexist_without_cross_access`); each
+  owns an independent session/run, cross snapshot/observe/cancel is refused and
+  discovery leaks no foreign project. The shared saved-session conflict is
+  closed by project binding: `project-2` cannot restore a session bound to
+  `project-1`, while the bound owner restores once, refuses live takeover and
+  digest-conflicting replay, and owns the restored runtime
+  (`scoped_explicit_restore_requires_binding_and_restores_owned_session`).
+- **Cancellation and revocation.** Gated cancellation/revocation in
+  `gated_run_cancel_and_revocation_cut_off_later_snapshot_delivery` refuses
+  duplicate busy submits without borrowing run correlation, cuts off later
+  snapshot/observation delivery after revocation without fabricating a
+  terminal, and never refunds or invents effects. Queued scoped follow-ups are
+  withdrawn before dispatch on revocation; unconsumed scoped steering expires
+  instead of creating an unscoped writable follow-up.
+- **Restart and recovery.** `durable_extension_finish_failure_returns_uncertain_and_recovers_without_retry`
+  reopens the single-writer private ledger after a post-dispatch finish failure
+  (HTTP 503 uncertain outcome), recovers run correlation, reconciles explicitly
+  and proves one actual dispatch with no privacy canary in the ledger/error.
+  Goal tests cover pause/restart without grant transfer, lost-evidence
+  recovery in a fresh session/request, and explicit reviewed context rotation
+  with unchanged bounded history and no remaining-slot bypass
+  (`extensions/integration.test.mts`).
+- **Evidence and verification.** Versioned criteria/evidence bind exact
+  project, revision, verifier, run and call; stale, model-asserted, truncated,
+  missing and interrupted results fail closed. A separately authorized reviewer
+  grant cannot override a failed required check. A deterministic coding
+  verifier is exercised through real runtime tool admission
+  (`crates/nxa-integration/tests/coding_verifier.rs`): approval grants yield
+  host-observed complete success; denial/read-only admission execute nothing;
+  uncertain effects and truncated output are recorded honestly and cannot pass;
+  cancellation/no-tool leaves no passing evidence.
+- **Accounting.** `maxTokens` remains observed per-run final input+output
+  accounting, never provisional/cache double counting; unknown usage blocks
+  further work, hard-budget fields are rejected rather than presented as a
+  guarantee, and no reservation/hard spend limit is claimed.
+- **Disabled-extension measurements.** Current integrated release-package
+  binary is 4,415,232 B (deps 18+57 unchanged); local disabled-extension
+  startup ready p50/p95 2.484/2.765 ms, idle RSS 3,264/3,280 KiB, active
+  approval RSS 4,144/4,208 KiB. DMG compression, browser-engine checks and
+  cross-platform measurements remain unmeasured. Full evidence and limits are
+  in [measurements](../measurements.md#task-20-e32-disabled-extension-measurement-local-check).
+- **Remaining limits.** Grants/tokens remain memory-only; durable ledger is
+  Unix-only and host-opt-in; observation is single-reader with no durable
+  replay; third-party activation remains disabled pending separate isolation
+  validation; live paid inference and Windows/Linux durable behavior were not
+  exercised. E32 independent end-to-end review PASS is recorded in task 21
+  (no confirmed defects); phase 6 requires a new concrete consumer and separate
+  budget/trust review, and no Supervisor or UI work starts automatically.
 
 6. **6 — demand gates:** demonstrate two independent goals with conflicting
    resources, deterministic dependency ordering and restart reconciliation

@@ -609,3 +609,80 @@ snapshot through `collect` and `confirm` with a no-op observer. This is SDK
 decoding and dispatch, excluding byte framing, I/O, storage, authentication
 and rendering. No standalone Rust event-cost, other OS, live model or
 interactive startup regression claim. [Gates and interpretation](tasks/20-extensibility.md).
+
+## Task 20 scoped control E10–E17 (local check)
+
+2026-12-16, macOS 26.3.1 arm64, Rust 1.99.0. The prior release-package
+multicall executable (`target/stage4-implementation/.../nxa`, 4,315,776 B,
+built before the committed `471411c` scoped-control prototype, i.e. the 5a
+pilot package) was compared with a fresh build of the current uncommitted
+E10–E17 tree using the same target, features and link flags:
+`CARGO_NET_OFFLINE=true CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z cargo rustc
+--profile release-package --locked --target aarch64-apple-darwin -p nxa-cli
+--features container --bin nxa -- -C llvm-args=--enable-machine-outliner=never`.
+
+| Artifact / cost | Prior | E10–E17 tree |
+| --- | ---: | ---: |
+| Integrated `nxa` executable, B | 4,315,776 | 4,382,080 |
+| Delta, B | — | +66,304 |
+| Normal dependency tree entries (workspace + external) | 18 + 57 | 18 + 57 |
+
+Investigation of the 4 KiB review trigger: no dependency, feature, Cargo.lock
+or embedded-asset change; the growth is the in-process Rust extension control,
+bounded ledger and observation module now compiled into the server binary even
+though activation remains host-only and disabled by default. DMG compression,
+warm startup latency and RSS were not remeasured for this delta; this is a
+local executable comparison, not a release-size or cross-platform guarantee.
+
+## Task 20 scoped protocol, SDK and host E20–E26 (local check)
+
+2026-12-17, same macOS arm64 host, Rust 1.99.0, same release-package target,
+features and link flags as the E10–E17 check. This compares the E10–E17
+artifact with the current tree after scoped discovery, SSE observation,
+queue/steer withdrawal and explicit restore were added:
+
+| Artifact / cost | E10–E17 tree | E20–E26 tree | Delta |
+| --- | ---: | ---: | ---: |
+| Integrated `nxa` executable, B | 4,382,080 | 4,415,232 | +33,152 |
+| Versus 5a pilot, B | 4,315,776 | 4,415,232 | +99,456 |
+| Normal dependency tree entries | 18 + 57 | 18 + 57 | 0 |
+| Embedded Web assets | unchanged | unchanged | 0 |
+
+Investigation of the 4 KiB review trigger: no `Cargo.toml`, `Cargo.lock`,
+feature, embedded asset or release-manifest change; the growth is the
+host-only scoped adapter and observation projection routes in the server
+binary (still disabled unless a trusted host calls `set_extension_control`).
+The optional Node host/SDK remain outside the Rust distribution and were not
+bundled. DMG compression, warm startup latency and process RSS were not
+remeasured for this delta; this is a local executable comparison, not a
+release-size or cross-platform guarantee.
+
+## Task 20 E32 disabled-extension measurement (local check)
+
+2026-12-17, same macOS arm64 host, Rust 1.99.0, integrated release-package
+multicall binary `target/measurement-e26/aarch64-apple-darwin/release-package/nxa`
+(4,415,232 B), extensions disabled by default (no extension control installed
+and no host running). One warm-up then 20 fresh `nxa headless --stdio
+--scripted-provider` children with isolated HOME, unbuffered binary pipes,
+compact JSON lines, nearest-rank percentiles using `tools/perf/stdio_ready.py`
+helpers; each sample measured spawn→decoded ready, idle RSS at ready, one
+scripted `read_only` submit→decoded `run-finished`, and active RSS at the
+pending approval notice before closing stdin and reaping.
+
+| Integrated child, extensions disabled | 5a pilot | E32 tree |
+| --- | ---: | ---: |
+| Spawn → decoded ready, ms p50 / p95 | 2.359 / 2.691 | 2.484 / 2.765 |
+| Idle child RSS at ready, KiB p50 / p95 | 3,344 / 3,360 | 3,264 / 3,280 |
+| Scripted submit → terminal, ms p50 / p95 | 1.256 / 1.335 | 0.206 / 0.258 |
+| Active child RSS at pending approval, KiB p50 / p95 | 4,464 / 4,496 | 4,144 / 4,208 |
+| Integrated executable, B | 4,315,776 | 4,415,232 |
+| Normal dependency tree entries (workspace + external) | 18 + 57 | 18 + 57 |
+| Embedded Web assets | unchanged | unchanged |
+
+The submit timing differs in method from the earlier pilot run (same scripted
+provider and frame endpoint but a fresh unbuffered reader/warm-up batch), so
+it is not used as a performance-regression claim; ready/RSS are local samples,
+not peak/tree-wide, cross-platform or release guarantees. DMG compression,
+interactive TUI first-input latency and browser-engine behavior were not
+remeasured. Extensions are absent from the packaged binary's default path; the
+compiled-in host-only adapter is not activated by CLI, environment or config.
