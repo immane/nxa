@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 
 use nxa_core::{
-    AgentError, EffectState, Evidence, ExecutionStatus, FinishReason, ModelContextItem,
+    AgentError, CallId, EffectState, Evidence, ExecutionStatus, FinishReason, ModelContextItem,
     ModelRequest, ProviderEvent,
 };
 pub use nxa_core::{
@@ -534,6 +534,257 @@ pub fn project_archived_outputs(
     project_tool_outputs_with(items, PREVIEW_BYTES, true, |_, latest| {
         (!preserve_latest || !latest).then_some(PREVIEW_BYTES)
     })
+}
+
+/// Old tool results larger than this are deterministically shortened before
+/// paying for an LLM summary.
+pub const PRECOMPACTION_RESULT_THRESHOLD_BYTES: usize = 8 * 1024;
+/// Retained head bytes for an oversized old result.
+pub const PRECOMPACTION_RESULT_HEAD_BYTES: usize = 4 * 1024;
+/// Retained tail bytes for an oversized old result.
+pub const PRECOMPACTION_RESULT_TAIL_BYTES: usize = 1024;
+/// Tool-call arguments larger than this may be replaced by a bounded
+/// reference once the call has an observed, certain outcome.
+pub const PRECOMPACTION_ARGUMENT_THRESHOLD_BYTES: usize = 4 * 1024;
+/// Projection key for a bounded pruned-argument reference.
+pub const PRUNED_ARGUMENTS_KEY: &str = "nxa_pruned_tool_arguments";
+
+/// Deterministic, model-free pre-compaction projection:
+/// - old oversized tool results keep UTF-8-safe head/tail excerpts and an
+///   explicit omission marker preserving outcome metadata;
+/// - large tool-call arguments with an observed, certain outcome are replaced
+///   by a bounded JSON reference with tool, path, size, digest, and outcome;
+/// - the newest complete tool group, open/pending records, uncertain-effect
+///   arguments, ambiguous histories, and the original source records are
+///   preserved unchanged.
+///
+/// Complete originals remain available in source history/`host_archive`.
+pub fn prune_context_payloads(
+    items: &[ModelContextItem],
+    archive_available: bool,
+) -> Result<Vec<ModelContextItem>, AgentError> {
+    if items.is_empty() || !valid_context_calls(items, false) {
+        return Ok(items.to_vec());
+    }
+    let mut pending = HashSet::new();
+    let mut latest_start = 0usize;
+    let mut group_start = 0usize;
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            ModelContextItem::AssistantCall { call, .. } => {
+                if pending.is_empty() {
+                    group_start = index;
+                }
+                pending.insert(call.call());
+            }
+            ModelContextItem::AssistantDeniedCall { call, .. } => {
+                if pending.is_empty() {
+                    group_start = index;
+                }
+                pending.insert(call);
+            }
+            ModelContextItem::ToolResult { call, .. } => {
+                pending.remove(call);
+                if pending.is_empty() {
+                    latest_start = group_start;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut outcomes: HashMap<CallId, (ExecutionStatus, EffectState, Evidence)> = HashMap::new();
+    for item in items {
+        if let ModelContextItem::ToolResult { call, outcome, .. } = item {
+            outcomes.insert(
+                call.clone(),
+                (outcome.status(), outcome.effect(), outcome.evidence()),
+            );
+        }
+    }
+    let mut projected = items.to_vec();
+    for (index, item) in projected.iter_mut().enumerate() {
+        match item {
+            ModelContextItem::ToolResult { call, outcome, .. } if index < latest_start => {
+                let content = outcome.content();
+                if content.len() <= PRECOMPACTION_RESULT_THRESHOLD_BYTES
+                    || content.starts_with("\n[nxa model-context projection:")
+                {
+                    continue;
+                }
+                let mut head_end = PRECOMPACTION_RESULT_HEAD_BYTES.min(content.len());
+                while !content.is_char_boundary(head_end) {
+                    head_end = head_end.saturating_sub(1);
+                }
+                let mut tail_start = content
+                    .len()
+                    .saturating_sub(PRECOMPACTION_RESULT_TAIL_BYTES)
+                    .max(head_end);
+                while tail_start < content.len() && !content.is_char_boundary(tail_start) {
+                    tail_start += 1;
+                }
+                let archive_hint = if archive_available {
+                    "Use host_archive with this output_ref to read or search the original captured output."
+                } else {
+                    "Archive retrieval is unavailable in this run; the full original remains in source history."
+                };
+                let projected_content = format!(
+                    "{}\n[nxa model-context projection: middle of tool output omitted; not a complete result. output_ref={} status={:?} effect={:?} evidence={:?} original_output_truncated={}. {archive_hint} Unknown effects remain unresolved; do not blindly retry.]\n{}",
+                    &content[..head_end],
+                    call.as_str(),
+                    outcome.status(),
+                    outcome.effect(),
+                    outcome.evidence(),
+                    outcome.is_truncated(),
+                    &content[tail_start..],
+                );
+                if projected_content.len() >= content.len() {
+                    continue;
+                }
+                *outcome = nxa_core::ToolOutcome::from_bounded_content(
+                    outcome.status(),
+                    outcome.effect(),
+                    outcome.evidence(),
+                    projected_content,
+                    true,
+                )?;
+            }
+            ModelContextItem::AssistantCall { call, .. } => {
+                let Some(&(status, effect, evidence)) = outcomes.get(call.call()) else {
+                    continue;
+                };
+                if !prunable_outcome(status, effect, evidence) {
+                    continue;
+                }
+                let replacement = pruned_tool_call(call, status, effect, evidence)?;
+                if let Some(replacement) = replacement {
+                    *call = replacement;
+                }
+            }
+            ModelContextItem::AssistantDeniedCall {
+                call, candidate, ..
+            } => {
+                let Some(&(status, effect, evidence)) = outcomes.get(call) else {
+                    continue;
+                };
+                if !prunable_outcome(status, effect, evidence) {
+                    continue;
+                }
+                let arguments = candidate.arguments_json();
+                let Some(reference) = pruned_arguments_json(
+                    candidate.tool_name(),
+                    arguments,
+                    status,
+                    effect,
+                    evidence,
+                ) else {
+                    continue;
+                };
+                *candidate = nxa_core::CallCandidate::new(
+                    candidate.item_key(),
+                    candidate.provider_ref(),
+                    candidate.tool_name(),
+                    reference,
+                )?;
+            }
+            _ => {}
+        }
+    }
+    Ok(projected)
+}
+
+fn prunable_outcome(status: ExecutionStatus, effect: EffectState, evidence: Evidence) -> bool {
+    effect != EffectState::Unknown
+        && evidence != Evidence::Uncertain
+        && !matches!(
+            status,
+            ExecutionStatus::Cancelled | ExecutionStatus::TimedOut | ExecutionStatus::Interrupted
+        )
+}
+
+fn pruned_tool_call(
+    call: &nxa_core::ToolCall,
+    status: ExecutionStatus,
+    effect: EffectState,
+    evidence: Evidence,
+) -> Result<Option<nxa_core::ToolCall>, AgentError> {
+    let Some(reference) = pruned_arguments_json(
+        call.tool().name(),
+        call.args().as_str(),
+        status,
+        effect,
+        evidence,
+    ) else {
+        return Ok(None);
+    };
+    let arguments = nxa_core::NormalizedArgs::new(reference)?;
+    Ok(Some(nxa_core::ToolCall::new(
+        call.run().clone(),
+        call.turn().clone(),
+        call.call().clone(),
+        call.tool().clone(),
+        arguments,
+    )))
+}
+
+fn pruned_arguments_json(
+    tool: &str,
+    arguments: &str,
+    status: ExecutionStatus,
+    effect: EffectState,
+    evidence: Evidence,
+) -> Option<String> {
+    if arguments.len() <= PRECOMPACTION_ARGUMENT_THRESHOLD_BYTES {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    let object = parsed.as_object()?;
+    let path = object
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .map(|path| bounded_text(path, 512));
+    let content = object.get("content").and_then(serde_json::Value::as_str);
+    let mut reference = serde_json::json!({
+        PRUNED_ARGUMENTS_KEY: {
+            "tool": tool,
+            "path": path,
+            "original_arguments_bytes": arguments.len(),
+            "arguments_digest": format!("fnv1a64:{}", fnv1a64_hex(arguments.as_bytes())),
+            "outcome": {
+                "status": format!("{status:?}"),
+                "effect": format!("{effect:?}"),
+                "evidence": format!("{evidence:?}"),
+            },
+            "note": "Full arguments were pruned from this active model view after an observed outcome. The original source record remains archived; this reference is not an executable tool call.",
+        }
+    });
+    if let Some(content) = content {
+        reference[PRUNED_ARGUMENTS_KEY]["content_bytes"] = serde_json::Value::from(content.len());
+        reference[PRUNED_ARGUMENTS_KEY]["content_digest"] =
+            serde_json::Value::String(format!("fnv1a64:{}", fnv1a64_hex(content.as_bytes())));
+    }
+    let rendered = serde_json::to_string(&reference).ok()?;
+    (rendered.len() < arguments.len()).then_some(rendered)
+}
+
+fn bounded_text(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...[path truncated]", &text[..end])
+}
+
+/// Non-cryptographic stable fingerprint for local argument references.
+fn fnv1a64_hex(bytes: &[u8]) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 fn project_tool_outputs_with(
@@ -2071,6 +2322,165 @@ mod tests {
             original,
             "non-command captures must not change when a newer group arrives"
         );
+        assert_eq!(items, original);
+    }
+
+    #[test]
+    fn precompaction_pruning_bounds_old_results_and_large_certain_arguments() {
+        let mut items = vec![ModelContextItem::user_text("task").unwrap()];
+        let large_args = format!(
+            r#"{{"path":"src/lib.rs","content":"{}"}}"#,
+            "a".repeat(20_000)
+        );
+        let mut write = exchange_with(
+            "host_write",
+            &large_args,
+            "write-one",
+            EffectState::KnownApplied,
+        );
+        if let ModelContextItem::ToolResult { outcome, .. } = &mut write[1] {
+            *outcome = ToolOutcome::new(
+                ExecutionStatus::Succeeded,
+                EffectState::KnownApplied,
+                Evidence::HostObserved,
+                "wrote src/lib.rs",
+                false,
+            )
+            .unwrap();
+        }
+        items.extend(write);
+        let mut old = exchange_with(
+            "host_exec",
+            r#"{"argv":["test"]}"#,
+            "cmd",
+            EffectState::Unknown,
+        );
+        if let ModelContextItem::ToolResult { outcome, .. } = &mut old[1] {
+            *outcome = ToolOutcome::new(
+                ExecutionStatus::Failed,
+                EffectState::Unknown,
+                Evidence::Uncertain,
+                format!("HEAD{}TAIL", "m".repeat(20_000)),
+                false,
+            )
+            .unwrap();
+        }
+        items.extend(old);
+        items.extend(exchange("latest", EffectState::KnownNotApplied));
+        let original = items.clone();
+
+        let mut archived = prune_context_payloads(&items, true).unwrap();
+        assert_eq!(items, original, "source conversation is untouched");
+        assert_eq!(archived.len(), original.len());
+        assert!(context_calls_are_paired(&archived));
+        let ModelContextItem::AssistantCall { call, .. } = &archived[1] else {
+            panic!("expected pruned call");
+        };
+        assert_eq!(call.call().as_str(), "write-one");
+        assert_eq!(call.tool().name(), "host_write");
+        let args: serde_json::Value = serde_json::from_str(call.args().as_str()).unwrap();
+        let record = &args[PRUNED_ARGUMENTS_KEY];
+        assert_eq!(record["path"], "src/lib.rs");
+        assert_eq!(record["original_arguments_bytes"], large_args.len());
+        assert_eq!(record["content_bytes"], 20_000);
+        assert!(
+            record["content_digest"]
+                .as_str()
+                .unwrap()
+                .starts_with("fnv1a64:")
+        );
+        assert!(
+            record["arguments_digest"]
+                .as_str()
+                .unwrap()
+                .starts_with("fnv1a64:")
+        );
+        assert_eq!(record["outcome"]["status"], "Succeeded");
+        assert_eq!(record["outcome"]["effect"], "KnownApplied");
+        assert!(call.args().as_str().len() < 2048);
+        let ModelContextItem::ToolResult { outcome, .. } = &archived[4] else {
+            panic!("expected pruned result");
+        };
+        assert_eq!(outcome.status(), ExecutionStatus::Failed);
+        assert_eq!(outcome.effect(), EffectState::Unknown);
+        assert_eq!(outcome.evidence(), Evidence::Uncertain);
+        assert!(outcome.is_truncated());
+        let content = outcome.content();
+        assert!(content.starts_with("HEAD"));
+        assert!(content.ends_with("TAIL"));
+        assert!(content.contains("middle of tool output omitted"));
+        assert!(content.contains("output_ref=cmd"));
+        assert!(content.contains("status=Failed effect=Unknown evidence=Uncertain"));
+        assert!(content.contains("original_output_truncated=false"));
+        assert!(content.contains("host_archive"));
+        assert!(content.len() < 6_500);
+        assert_eq!(
+            &archived[5..],
+            &original[5..],
+            "newest group stays verbatim"
+        );
+
+        // Without archive retrieval the old result is still bounded, while the
+        // marker tells the model why retrieval is unavailable.
+        archived = prune_context_payloads(&items, false).unwrap();
+        let ModelContextItem::ToolResult { outcome, .. } = &archived[4] else {
+            panic!("expected pruned result");
+        };
+        assert!(
+            outcome
+                .content()
+                .contains("Archive retrieval is unavailable")
+        );
+    }
+
+    #[test]
+    fn precompaction_pruning_preserves_uncertain_arguments_and_latest_group() {
+        let mut items = vec![ModelContextItem::user_text("task").unwrap()];
+        let large_args = format!(r#"{{"path":"src/a","content":"{}"}}"#, "z".repeat(12_000));
+        let mut uncertain =
+            exchange_with("host_write", &large_args, "uncertain", EffectState::Unknown);
+        if let ModelContextItem::ToolResult { outcome, .. } = &mut uncertain[1] {
+            *outcome = ToolOutcome::new(
+                ExecutionStatus::Succeeded,
+                EffectState::Unknown,
+                Evidence::HostObserved,
+                "unknown effect",
+                false,
+            )
+            .unwrap();
+        }
+        items.extend(uncertain);
+        let large_args_latest = format!(r#"{{"path":"src/b","content":"{}"}}"#, "q".repeat(12_000));
+        let mut latest = exchange_with(
+            "host_write",
+            &large_args_latest,
+            "latest",
+            EffectState::KnownApplied,
+        );
+        if let ModelContextItem::ToolResult { outcome, .. } = &mut latest[1] {
+            *outcome = ToolOutcome::new(
+                ExecutionStatus::Succeeded,
+                EffectState::KnownApplied,
+                Evidence::HostObserved,
+                format!("{}", "r".repeat(10_000)),
+                false,
+            )
+            .unwrap();
+        }
+        items.extend(latest);
+        let original = items.clone();
+        let projected = prune_context_payloads(&items, true).unwrap();
+        assert_eq!(projected[1], original[1], "uncertain arguments stay exact");
+        assert!(matches!(
+            &projected[3],
+            ModelContextItem::AssistantCall { call, .. }
+                if call.args().as_str().contains(PRUNED_ARGUMENTS_KEY)
+        ));
+        assert!(matches!(
+            &projected[4],
+            ModelContextItem::ToolResult { outcome, .. }
+                if outcome.content().len() == 10_000 && !outcome.is_truncated()
+        ));
         assert_eq!(items, original);
     }
 

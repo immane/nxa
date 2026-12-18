@@ -469,6 +469,7 @@ name = "nxa-context"
 version = "0.5.1-beta.0"
 dependencies = [
  "nxa-core",
+ "serde_json",
 ]
 
 [[package]]

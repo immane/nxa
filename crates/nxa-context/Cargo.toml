@@ -7,3 +7,5 @@ edition = "2024"
 # Shared conversation/evidence types only. Execution and provider I/O stay in
 # nxa-runtime and adapters; context processing must not depend on either.
 nxa-core = { path = "../nxa-core" }
+# Pure argument/path inspection for bounded tool-argument references.
+serde_json = "1"

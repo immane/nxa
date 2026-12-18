@@ -5,7 +5,7 @@ use nxa_context::{
     SUMMARY_PROMPT, TRUNCATE_NOTE, conversation_with_memory, estimated_input_tokens, memory_bytes,
     needs_compaction, plan_reduction, plan_summary_reduction_with_retention,
     project_old_tool_outputs, project_tool_outputs, project_tool_outputs_for_request,
-    recent_retention_tokens, render_context_note, summary_text,
+    prune_context_payloads, recent_retention_tokens, render_context_note, summary_text,
 };
 use nxa_core::{ContextCompactionStrategy, ReasoningEffort};
 
@@ -492,7 +492,14 @@ fn estimate_projected_items(
     memory: Option<&str>,
     archive_available: bool,
 ) -> Result<u64, Terminal> {
-    let conversation = conversation_with_memory(items, memory).map_err(Terminal::failed)?;
+    let pruned = if active.continuation.is_some()
+        || active.context_management.policy.strategy() != ContextCompactionStrategy::Summarize
+    {
+        items.to_vec()
+    } else {
+        prune_context_payloads(items, archive_available).map_err(Terminal::failed)?
+    };
+    let conversation = conversation_with_memory(&pruned, memory).map_err(Terminal::failed)?;
     let conversation = if active.continuation.is_some() {
         conversation
     } else {
@@ -709,6 +716,68 @@ fn preview_old_outputs(
         .map_err(Terminal::failed)
 }
 
+fn pruned_request_projection(
+    shared: &Shared,
+    active: &ActiveRun,
+    turn: &TurnId,
+    archive_available: bool,
+) -> Result<ModelRequest, Terminal> {
+    let pruned = prune_context_payloads(&active.conversation, archive_available)
+        .map_err(Terminal::failed)?;
+    let request = normal_request_with_memory(
+        shared,
+        active,
+        turn,
+        &pruned,
+        active.derived_memory.as_deref(),
+    )?;
+    preview_old_outputs(active, request, archive_available)
+}
+
+fn retained_bytes_for_items(active: &ActiveRun, items: &[ModelContextItem]) -> usize {
+    let note = task_context_note(active, &active.context_note);
+    conversation_bytes(items)
+        .saturating_add(active.instruction_bytes)
+        .saturating_add(runtime_note_bytes(&note, active.instruction_bytes > 0))
+        .saturating_add(memory_bytes(active.derived_memory.as_deref()))
+}
+
+fn finalize_task_request(
+    shared: &Arc<Shared>,
+    active: &mut ActiveRun,
+    projected: ModelRequest,
+    window: u64,
+    input: u64,
+    output: u64,
+) -> Result<ModelRequest, Terminal> {
+    if input.saturating_add(output) > window {
+        diagnose_budget(
+            shared,
+            active,
+            &projected,
+            "rejected_task",
+            nxa_core::ModelRequestPurpose::Task,
+        );
+        shared.diagnostic(format_args!(
+            "nxa-runtime: context cannot fit after reduction estimated_input_tokens={input} window_tokens={window} output_reserve_tokens={output} retained_items={}; protected context was not discarded",
+            projected.conversation().len(),
+        ));
+        return Err(Terminal::limit(
+            "estimated context occupancy cannot preserve the configured output reserve",
+        ));
+    }
+    active.input_estimate = estimated_input_tokens(&projected);
+    projected
+        .with_max_output_tokens(
+            active
+                .context_management
+                .max_output_tokens
+                .map_or(output, u64::from)
+                .min(window - input) as u32,
+        )
+        .map_err(Terminal::failed)
+}
+
 enum PlannedReduction {
     Summary(Box<ModelRequest>),
     TruncateCommitted,
@@ -737,14 +806,21 @@ fn stage_planned_reduction(
     ));
     if policy.strategy() == ContextCompactionStrategy::Summarize && !plan.removed.is_empty() {
         let over_budget = over_byte_budget(active);
-        let original_minimum = normal_request_with_memory(shared, active, turn, &plan.items, None)
-            .map_err(|terminal| {
-                if over_budget {
-                    context_limit(active, shared.context_items_bound)
-                } else {
-                    terminal
-                }
-            })?;
+        let minimum_items = if active.continuation.is_some() {
+            plan.items.clone()
+        } else {
+            prune_context_payloads(&plan.items, archive_available).map_err(Terminal::failed)?
+        };
+        let original_minimum =
+            normal_request_with_memory(shared, active, turn, &minimum_items, None).map_err(
+                |terminal| {
+                    if over_budget {
+                        context_limit(active, shared.context_items_bound)
+                    } else {
+                        terminal
+                    }
+                },
+            )?;
         let minimum = preview_old_outputs(active, original_minimum.clone(), archive_available)?;
         let minimum = if estimate(active, &minimum).saturating_add(output) > window {
             preview_request_for_headroom(active, original_minimum, window, output)?
@@ -857,8 +933,41 @@ pub(super) fn prepare_context_request(
         if !archived_summary_available(shared, active) {
             return Err(context_limit(active, shared.context_items_bound));
         }
-        let target = compaction_target(active, window, policy.target_percent());
         let output = active.context_management.output_reserve_tokens(window);
+        let safety_headroom = active
+            .context_management
+            .compaction_safety_headroom_tokens(window);
+        if active.continuation.is_none() {
+            let pruned = prune_context_payloads(&active.conversation, archive_available)
+                .map_err(Terminal::failed)?;
+            if retained_bytes_for_items(active, &pruned)
+                <= active.context_management.max_conversation_bytes()
+                && let Ok(request) = normal_request_with_memory(
+                    shared,
+                    active,
+                    turn,
+                    &pruned,
+                    active.derived_memory.as_deref(),
+                )
+                && let Ok(projected) = preview_old_outputs(active, request, archive_available)
+            {
+                let input = estimate(active, &projected);
+                if !needs_compaction(
+                    input,
+                    window,
+                    policy.trigger_percent(),
+                    output,
+                    safety_headroom,
+                ) && input.saturating_add(output) <= window
+                {
+                    shared.diagnostic(format_args!(
+                        "nxa-runtime: pre-compaction pruning cleared hard byte pressure estimated_input_tokens={input}; summary call skipped"
+                    ));
+                    return finalize_task_request(shared, active, projected, window, input, output);
+                }
+            }
+        }
+        let target = compaction_target(active, window, policy.target_percent());
         let recent_retention = summary_recent_retention(active, window, output);
         let input = estimate_projected_items(
             shared,
@@ -941,56 +1050,84 @@ pub(super) fn prepare_context_request(
             "before_reduction",
             nxa_core::ModelRequestPurpose::Task,
         );
-        let target = compaction_target(active, window, policy.target_percent());
-        let recent_retention = summary_recent_retention(active, window, output);
-        let plan = if policy.strategy() == ContextCompactionStrategy::Summarize && archived {
-            // Budget the largest accepted replacement memory, not just the old
-            // summary. Otherwise an apparently fitting plan can overflow on commit.
-            let memory_allowance = "x".repeat(nxa_context::MAX_MEMORY_BYTES);
-            plan_summary_reduction_with_retention(
-                &active.conversation,
-                active.history_len,
-                target,
-                recent_retention,
-                |items| {
+        // Deterministic pruning is cheaper than any LLM summary. Re-estimate
+        // the actual pruned request; if pressure clears, dispatch it directly.
+        // Truncate mode retains its explicit source-removal strategy.
+        let pruned = (policy.strategy() == ContextCompactionStrategy::Summarize)
+            .then(|| pruned_request_projection(shared, active, turn, archive_available))
+            .transpose()?;
+        let pruned_input = pruned
+            .as_ref()
+            .map_or(input, |candidate| estimate(active, candidate));
+        if pruned.as_ref().is_some_and(|_| {
+            !needs_compaction(
+                pruned_input,
+                window,
+                policy.trigger_percent(),
+                output,
+                safety_headroom,
+            ) && pruned_input.saturating_add(output) <= window
+        }) {
+            shared.diagnostic(format_args!(
+                "nxa-runtime: pre-compaction pruning cleared pressure previous_estimated_input_tokens={input} estimated_input_tokens={pruned_input}; summary call skipped"
+            ));
+            projected = pruned.expect("cleared pruning candidate exists");
+        } else {
+            let target = compaction_target(active, window, policy.target_percent());
+            let recent_retention = summary_recent_retention(active, window, output);
+            let plan = if policy.strategy() == ContextCompactionStrategy::Summarize && archived {
+                // Budget the largest accepted replacement memory, not just the old
+                // summary. Otherwise an apparently fitting plan can overflow on commit.
+                let memory_allowance = "x".repeat(nxa_context::MAX_MEMORY_BYTES);
+                plan_summary_reduction_with_retention(
+                    &active.conversation,
+                    active.history_len,
+                    target,
+                    recent_retention,
+                    |items| {
+                        estimate_projected_items(
+                            shared,
+                            active,
+                            items,
+                            Some(&memory_allowance),
+                            archive_available,
+                        )
+                    },
+                )?
+            } else {
+                plan_reduction(&active.conversation, active.history_len, target, |items| {
                     estimate_projected_items(
                         shared,
                         active,
                         items,
-                        Some(&memory_allowance),
+                        active.derived_memory.as_deref(),
                         archive_available,
                     )
-                },
-            )?
-        } else {
-            plan_reduction(&active.conversation, active.history_len, target, |items| {
-                estimate_projected_items(
-                    shared,
-                    active,
-                    items,
-                    active.derived_memory.as_deref(),
-                    archive_available,
-                )
-            })?
-        };
-        match stage_planned_reduction(
-            shared,
-            active,
-            turn,
-            plan,
-            input,
-            target,
-            window,
-            output,
-            archived,
-            archive_available,
-        )? {
-            PlannedReduction::Summary(request) => return Ok(*request),
-            PlannedReduction::TruncateCommitted => {
-                request = normal_request(shared, active, turn, &active.conversation)?;
-                projected = preview_old_outputs(active, request.clone(), archive_available)?;
+                })?
+            };
+            match stage_planned_reduction(
+                shared,
+                active,
+                turn,
+                plan,
+                pruned_input,
+                target,
+                window,
+                output,
+                archived,
+                archive_available,
+            )? {
+                PlannedReduction::Summary(request) => return Ok(*request),
+                PlannedReduction::TruncateCommitted => {
+                    request = normal_request(shared, active, turn, &active.conversation)?;
+                    projected = preview_old_outputs(active, request.clone(), archive_available)?;
+                }
+                PlannedReduction::NoChange => {
+                    if let Some(pruned) = pruned {
+                        projected = pruned;
+                    }
+                }
             }
-            PlannedReduction::NoChange => {}
         }
     }
     let mut input = estimate(active, &projected);
@@ -1011,32 +1148,7 @@ pub(super) fn prepare_context_request(
         projected = preview_request_for_headroom(active, request, window, output)?;
         input = estimate(active, &projected);
     }
-    if input.saturating_add(output) > window {
-        diagnose_budget(
-            shared,
-            active,
-            &projected,
-            "rejected_task",
-            nxa_core::ModelRequestPurpose::Task,
-        );
-        shared.diagnostic(format_args!(
-            "nxa-runtime: context cannot fit after reduction estimated_input_tokens={input} window_tokens={window} output_reserve_tokens={output} retained_items={}; protected context was not discarded",
-            projected.conversation().len(),
-        ));
-        return Err(Terminal::limit(
-            "estimated context occupancy cannot preserve the configured output reserve",
-        ));
-    }
-    active.input_estimate = estimated_input_tokens(&projected);
-    projected
-        .with_max_output_tokens(
-            active
-                .context_management
-                .max_output_tokens
-                .map_or(output, u64::from)
-                .min(window - input) as u32,
-        )
-        .map_err(Terminal::failed)
+    finalize_task_request(shared, active, projected, window, input, output)
 }
 
 fn commit(
@@ -1329,13 +1441,21 @@ pub(super) fn ingest_summary(
         }
         let turn = TurnId::new("context-projection")
             .map_err(|_| Terminal::failed_internal("projection turn identity is invalid"))?;
-        match normal_request_with_memory(shared, active, &turn, &stage.items, Some(&summary)) {
+        let archive_available = shared.session_store.is_some()
+            && shared
+                .tools
+                .contains_key(crate::runtime::archive::HOST_ARCHIVE_TOOL);
+        let candidate = (|| -> Result<ModelRequest, Terminal> {
+            let items = if active.continuation.is_some() {
+                stage.items.clone()
+            } else {
+                prune_context_payloads(&stage.items, archive_available).map_err(Terminal::failed)?
+            };
+            normal_request_with_memory(shared, active, &turn, &items, Some(&summary))
+        })();
+        match candidate {
             Err(_) => rejection_reason = "projected_request_build_failed",
             Ok(original_request) => {
-                let archive_available = shared.session_store.is_some()
-                    && shared
-                        .tools
-                        .contains_key(crate::runtime::archive::HOST_ARCHIVE_TOOL);
                 let request =
                     preview_old_outputs(active, original_request.clone(), archive_available)?;
                 let request = if let Some(window) = active.context_management.window {
@@ -1556,6 +1676,40 @@ mod tests {
         )
         .expect("bounded unknown-effect outcome");
         exchange
+    }
+
+    fn large_write_exchange(run: &RunId, n: usize, content_bytes: usize) -> Vec<ModelContextItem> {
+        let call = ToolCall::new(
+            run.clone(),
+            TurnId::new(format!("turn-write-{n}")).expect("turn"),
+            CallId::new(format!("call-write-{n}")).expect("call"),
+            ToolId::new("host_write", nxa_core::M0_REVISION).expect("tool"),
+            nxa_core::NormalizedArgs::new(format!(
+                r#"{{"path":"src/file-{n}.rs","content":"{}"}}"#,
+                "x".repeat(content_bytes)
+            ))
+            .expect("args"),
+        );
+        let item = format!("write-item-{n}");
+        let reference = format!("write-reference-{n}");
+        vec![
+            ModelContextItem::assistant_call(&item, &reference, call.clone()).expect("call item"),
+            ModelContextItem::tool_result(
+                call.call().clone(),
+                item,
+                reference,
+                call.tool().clone(),
+                ToolOutcome::new(
+                    ExecutionStatus::Succeeded,
+                    EffectState::KnownApplied,
+                    Evidence::HostObserved,
+                    format!("wrote src/file-{n}.rs"),
+                    false,
+                )
+                .expect("outcome"),
+            )
+            .expect("result"),
+        ]
     }
 
     fn reasoning_heavy_unknown_exchange(
@@ -2154,6 +2308,76 @@ mod tests {
         assert_eq!(compaction_target(&active, 131_072, 10), 11_468);
         let retention = summary_recent_retention(&active, 131_072, 16_384);
         assert!((12_000..=19_200).contains(&retention));
+    }
+
+    #[test]
+    fn pre_compaction_pruning_skips_summary_when_pressure_clears() {
+        let (shared, _data) = shared_with_data();
+        let mut active = context_run();
+        active.context_management.window =
+            Some(ContextWindow::new(131_072, ContextWindowSource::Configured).unwrap());
+        active.context_management.policy =
+            ContextManagementPolicy::new(80, 10, ContextCompactionStrategy::Summarize).unwrap();
+        for n in 0..5 {
+            active
+                .conversation
+                .extend(large_write_exchange(&active.run, n, 60_000));
+        }
+        let original = active.conversation.clone();
+        let output_reserve = active.context_management.output_reserve_tokens(131_072);
+        let before = normal_request(&shared, &active, &turn(), &original)
+            .unwrap_or_else(|terminal| panic!("request failed: {:?}", terminal.error));
+        assert!(estimate(&active, &before) >= 104_857);
+
+        let request = prepare(&shared, &mut active);
+
+        assert_eq!(active.conversation, original, "source records stay exact");
+        assert!(active.pending_compaction.is_none());
+        assert_eq!(active.turns_used, 0, "no LLM summary call was spent");
+        assert_eq!(request.instructions().agent(), shared.instructions.agent());
+        assert!(request.conversation().iter().any(
+            |item| matches!(item, ModelContextItem::AssistantCall { call, .. }
+                    if call.args().as_str().contains(nxa_context::PRUNED_ARGUMENTS_KEY))
+        ));
+        assert!(!request.conversation().iter().any(
+            |item| matches!(item, ModelContextItem::AssistantCall { call, .. }
+                    if call.args().as_str().contains(&"x".repeat(1_000)))
+        ));
+        let input = estimate(&active, &request);
+        assert!(input + output_reserve <= 131_072);
+        assert!(input < active.context_management.compaction_trigger_tokens(131_072));
+    }
+
+    #[test]
+    fn pre_compaction_pruning_clears_hard_byte_guard_without_summary() {
+        let (mut shared, _data) = shared_with_data();
+        let directory = attach_archive(&mut shared, "prune-hard-byte-guard");
+        let mut active = context_run();
+        active.context_management.window =
+            Some(ContextWindow::new(1_000_000, ContextWindowSource::Configured).unwrap());
+        active.context_management.policy =
+            ContextManagementPolicy::new(80, 10, ContextCompactionStrategy::Summarize).unwrap();
+        for n in 0..70 {
+            active
+                .conversation
+                .extend(large_write_exchange(&active.run, n, 60_000));
+        }
+        active.source_cursor = active.conversation.len();
+        assert!(over_byte_budget(&active));
+        let original = active.conversation.clone();
+
+        let request = prepare(&shared, &mut active);
+
+        assert_eq!(active.conversation, original);
+        assert!(active.pending_compaction.is_none());
+        assert_eq!(active.turns_used, 0);
+        assert_eq!(request.instructions().agent(), shared.instructions.agent());
+        assert!(request.conversation().iter().any(
+            |item| matches!(item, ModelContextItem::AssistantCall { call, .. }
+                    if call.args().as_str().contains(nxa_context::PRUNED_ARGUMENTS_KEY))
+        ));
+        drop(shared);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
