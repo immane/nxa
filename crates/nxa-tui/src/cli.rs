@@ -11232,14 +11232,14 @@ mod cov_live_wiring {
         {
             let mut current = wrapper.current.lock().unwrap();
             current.run = Some(request.run().clone());
-            current.provider = ActiveProvider::Live(
+            current.provider = ActiveProvider::Live(Box::new(
                 OpenAiProvider::new(
                     &endpoint,
                     nxa_config::CredentialRef::env_var("PATH").unwrap(),
                     "test-model",
                 )
                 .unwrap(),
-            );
+            ));
         }
         let events = wrapper.stream_with_sink(
             &request,
@@ -11259,6 +11259,193 @@ mod cov_live_wiring {
             Some(ProviderEvent::TurnFinished(_))
         ));
         server.join().expect("mock finishes");
+    }
+
+    #[test]
+    fn live_wrapper_allows_concurrent_model_requests_for_one_run() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("mock binds");
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        fn read_request(stream: &mut std::net::TcpStream) {
+            stream
+                .set_nonblocking(false)
+                .expect("accepted stream blocks for reads");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            let length: usize = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            stream.read_exact(&mut vec![0; length]).unwrap();
+        }
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut streams = Vec::new();
+            while streams.len() < 2 {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        read_request(&mut stream);
+                        streams.push(stream);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            Instant::now() < deadline,
+                            "second provider call was serialized behind the first"
+                        );
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("mock accept failed: {error}"),
+                }
+            }
+            for stream in &mut streams {
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                    )
+                    .unwrap();
+                stream.flush().unwrap();
+            }
+        });
+        let request = ModelRequest::new(
+            RunId::new("run-concurrent").unwrap(),
+            nxa_core::TurnId::new("turn-concurrent").unwrap(),
+            "test-profile",
+            Vec::new(),
+            None,
+            4096,
+        )
+        .unwrap();
+        let wrapper = Arc::new(PerRunProvider::new());
+        {
+            let mut current = wrapper.current.lock().unwrap();
+            current.run = Some(request.run().clone());
+            current.provider = ActiveProvider::Live(Box::new(
+                OpenAiProvider::new(
+                    &endpoint,
+                    nxa_config::CredentialRef::env_var("PATH").unwrap(),
+                    "test-model",
+                )
+                .unwrap(),
+            ));
+        }
+        let first = {
+            let wrapper = Arc::clone(&wrapper);
+            let request = request.clone();
+            std::thread::spawn(move || {
+                wrapper.stream(
+                    &request,
+                    &ProviderContext::new(Duration::from_secs(10), false, None),
+                )
+            })
+        };
+        let second = {
+            let wrapper = Arc::clone(&wrapper);
+            std::thread::spawn(move || {
+                wrapper.stream_summary(
+                    &request,
+                    &ProviderContext::new(Duration::from_secs(10), false, None),
+                )
+            })
+        };
+        let first = first.join().expect("first request joined");
+        let second = second.join().expect("second request joined");
+        assert!(matches!(first.last(), Some(ProviderEvent::TurnFinished(_))));
+        assert!(matches!(
+            second.last(),
+            Some(ProviderEvent::TurnFinished(_))
+        ));
+        server.join().expect("mock finishes after both requests");
+    }
+
+    #[test]
+    fn wrapper_forwards_reasoning_policy_and_summary_context_settings() {
+        let mut config = UserConfig::from_json(
+            r#"{
+            "revision": 2,
+            "providers": [{
+                "id": "p", "display_name": "P", "adapter": "direct",
+                "protocol": "chat_completions", "endpoint": "https://example.invalid/v1",
+                "credential": {"env": "PATH"}, "default_model": "deepseek-chat"
+            }],
+            "models": [
+                {"id": "task", "provider": "p", "name": "deepseek-chat"},
+                {"id": "sum", "provider": "p", "name": "plain-model", "context_window_tokens": 32768}
+            ],
+            "context_management": {"summary_model": "sum", "summary_max_output_tokens": 1024},
+            "favourites": [], "recent": []
+        }"#,
+        )
+        .unwrap();
+        let selection = LiveSelection {
+            config: config.clone(),
+            config_path: None,
+            provider_settings: Default::default(),
+            active_model: Some("task".into()),
+            demo: false,
+            pending_run: None,
+            pending_run_id: None,
+        };
+        let provider = PerRunProvider::live(Arc::new(Mutex::new(selection)));
+        assert_eq!(
+            provider.reasoning_replay_policy(),
+            nxa_core::ReasoningReplayPolicy::Required,
+            "DeepSeek chat requires echoed reasoning"
+        );
+        let settings = provider
+            .summary_context_management_for_run(&RunId::new("route-policy").unwrap())
+            .expect("separate summary settings are forwarded");
+        assert_eq!(settings.window.map(|window| window.tokens()), Some(32768));
+        assert_eq!(
+            provider.summary_max_output_tokens_for_run(&RunId::new("route-policy").unwrap()),
+            Some(1024)
+        );
+        config.set_summary_model(None).unwrap();
+        config.set_summary_max_output_tokens(None).unwrap();
+        for (protocol, model, expected) in [
+            (
+                "chat_completions",
+                "plain-model",
+                nxa_core::ReasoningReplayPolicy::RecentTurns { turns: 2 },
+            ),
+            (
+                "openai_responses",
+                "plain-model",
+                nxa_core::ReasoningReplayPolicy::Omit,
+            ),
+            (
+                "anthropic_messages",
+                "plain-model",
+                nxa_core::ReasoningReplayPolicy::Omit,
+            ),
+        ] {
+            let mut document: serde_json::Value = serde_json::from_str(&config.to_json()).unwrap();
+            document["providers"][0]["protocol"] = serde_json::json!(protocol);
+            document["providers"][0]["default_model"] = serde_json::json!(model);
+            document["models"][0]["name"] = serde_json::json!(model);
+            let config = UserConfig::from_json(&document.to_string()).unwrap();
+            let selection = LiveSelection {
+                config,
+                config_path: None,
+                provider_settings: Default::default(),
+                active_model: Some("task".into()),
+                demo: false,
+                pending_run: None,
+                pending_run_id: None,
+            };
+            let provider = PerRunProvider::live(Arc::new(Mutex::new(selection)));
+            assert_eq!(provider.reasoning_replay_policy(), expected, "{protocol}");
+        }
     }
 
     #[test]

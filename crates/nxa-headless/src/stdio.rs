@@ -2012,8 +2012,29 @@ impl ProviderPort for LiveRunProvider {
         state
             .pending
             .as_ref()
-            .filter(|_| state.pending_run.as_ref() == Some(run))
             .and_then(|prepared| prepared.adapter.summary_max_output_tokens())
+    }
+
+    fn summary_context_management_for_run(&self, run: &RunId) -> Option<ContextManagementSettings> {
+        let state = self.state.lock().expect("live provider lockable");
+        if let Some(adapter) = state.active.get(run) {
+            return adapter.summary_context_management();
+        }
+        state
+            .pending
+            .as_ref()
+            .and_then(|prepared| prepared.adapter.summary_context_management())
+    }
+
+    fn reasoning_replay_policy(&self) -> nxa_core::ReasoningReplayPolicy {
+        let state = self.state.lock().expect("live provider lockable");
+        if let Some(prepared) = state.pending.as_ref() {
+            return prepared.adapter.reasoning_replay_policy();
+        }
+        if let Some(adapter) = state.active.values().next() {
+            return adapter.reasoning_replay_policy();
+        }
+        nxa_core::ReasoningReplayPolicy::Required
     }
 }
 
@@ -2563,12 +2584,12 @@ async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> 
         shared.next_request.fetch_add(1, Ordering::SeqCst)
     ))
     .expect("counter request id is valid");
-    let (response, _) = assembled
+    let response = assembled
         .runtime
-        .handle(Command::RestoreSession(RestoreSessionCommand {
+        .restore_before_model_selection(RestoreSessionCommand {
             request,
             session: target.clone(),
-        }))
+        })
         .await;
     if response.reply() != CommandReply::Accepted {
         *shared.pending_creates.lock().expect("sessions lockable") -= 1;
@@ -2602,8 +2623,30 @@ async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> 
         shared.data_clone_for_forwarder(),
         assembled.live,
     );
-    let restored = nxa_wire::encode_command_response(&response);
-    reply(
+    history_restore_reply(id, target, &response)
+}
+
+fn history_restore_reply(
+    id: &str,
+    target: &SessionId,
+    response: &nxa_core::CommandResponse,
+) -> Value {
+    let mut restored = nxa_wire::encode_command_response(response);
+    // Size the envelope with the largest possible omission count. Only the
+    // display suffix is frame-limited; the runtime keeps its own projection.
+    let history = response.restored_history();
+    let omitted = response.restored_omitted_items();
+    let mut items = if history.is_empty() {
+        Vec::new()
+    } else {
+        restored["restored_omitted_items"] = json!(omitted + history.len());
+        std::mem::take(
+            restored["restored_history"]
+                .as_array_mut()
+                .expect("encoded history"),
+        )
+    };
+    let mut frame = reply(
         id,
         CommandReply::Accepted,
         None,
@@ -2611,7 +2654,26 @@ async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> 
             "session": target.as_str(),
             "restored": restored,
         })),
-    )
+    );
+    if items.is_empty() {
+        return frame;
+    }
+    let mut bytes = frame.to_string().len() + 1; // terminating newline
+    let mut start = items.len();
+    for (index, item) in items.iter().enumerate().rev() {
+        bytes += item.to_string().len() + usize::from(index + 1 < items.len());
+        if bytes > nxa_wire::MAX_FRAME_BYTES {
+            break;
+        }
+        if history[index].starts_exchange() {
+            start = index;
+        }
+    }
+    items.drain(..start);
+    let restored = &mut frame["result"]["restored"];
+    restored["restored_history"] = Value::Array(items);
+    restored["restored_omitted_items"] = json!(omitted + start);
+    frame
 }
 
 fn history_status(shared: &Arc<Shared>, id: &str) -> Value {
