@@ -35,7 +35,8 @@ projects, and pick up saved conversations without a separate frontend build.
 
 > Optional standalone command tools for Git review, project checks, documentation
 fetch, multi-language code navigation, and an MCP bridge live in
-[`plugins/`](plugins/README.md).
+[`plugins/`](plugins/README.md). The experimental application-level extension
+host, Goal example, and SDK live in [`extensions/`](extensions/README.md).
 
 ## See it in action
 
@@ -56,7 +57,7 @@ fetch, multi-language code navigation, and an MCP bridge live in
 | What we measured | Result |
 | --- | --- |
 | Warm TUI launch to composer input response, median | **32.3 ms** on macOS arm64 · **12.4 ms** on Linux x86_64 |
-| Local integrated macOS arm64 preview | **1,396,401 bytes** (~1.33 MiB) DMG, including the APP / WEB / SERVER / CLI / TUI |
+| Local integrated macOS arm64 build | **1,426,561 bytes** (~1.36 MiB) DMG, including the APP / WEB / SERVER / CLI / TUI |
 
 Startup figures come from 30 runs per reference host and exclude model latency.
 The macOS first-execution security scan is reported separately. The DMG size is
@@ -86,6 +87,11 @@ a local measurement, not a guarantee for every release build.
   project checks, documentation fetch, multi-language LSP navigation, and a
   bridge for selected stdio MCP tools, one-shot or session-based. They are not
   bundled or loaded automatically.
+- **Embed nxa in a trusted application.** A host-installed, opt-in extension
+  control plane (`nxa-extensions` plus the Server HTTP/SSE adapter) provides
+  opaque project/model-bound grants, bounded receipts, snapshots, queue/steer/
+  cancel, explicit restore, and projected event observation. It is disabled by
+  default, is not a model-facing tool, and exposes no approval surface.
 - **Use containers when needed.** Container execution is opt-in and experimental.
   Local execution is the default.
 
@@ -122,6 +128,11 @@ builds keep the in-process backend for development.
 
 The core defines types and contracts. The runtime owns execution and policy;
 transports, providers, tools, and storage connect through narrow interfaces.
+The optional `nxa-extensions` crate owns the transport-neutral extension
+domain: host-issued scoped grants and receipts, bounded event projection,
+reconciliation, and closed protocol helpers. Its HTTP/SSE adapter is isolated
+in the Server and enabled only through an explicit host API; `nxa-headless`
+keeps its separate v1 stdio profile and never installs that control plane.
 Current multicall releases expose a live, tool-free
 [`nxa run`](QUICKSTART.md#run-one-prompt-from-the-command-line); older
 packages do not. The older `nxa headless TASK` entry remains a scripted test
@@ -149,6 +160,8 @@ flowchart TB
     Builtin["Built-in Rust coding tools"]
     Bridge["Command plugin adapter<br/>Manifest + sandboxed runtime"]
     Plugins["User-installed local commands<br/>checks, LSP, MCP bridge"]
+    App["Optional application host / SDK<br/>Goal policy, private child or scoped HTTP"]
+    Extension["nxa-extensions<br/>Scoped grants, receipts, observation, protocol"]
 
     TUI <-->|Commands / events| Headless
     TUI -. "in-process development backend" .-> Bootstrap
@@ -168,6 +181,10 @@ flowchart TB
     Tools -->|Direct calls| Builtin
     Tools --> Bridge
     Bridge -->|"Bounded argv or stdin"| Plugins
+    App -. "private stdio child + SDK" .-> Headless
+    App -. "scoped HTTP/SSE" .-> Server
+    Server -. "host-installed adapter<br/>disabled by default" .-> Extension
+    Extension -.-> Core
 ```
 
 <details>
@@ -267,18 +284,39 @@ support, and there is no browser-code plugin API; browser automation is
 available through a selected MCP service. See the
 [plugin guide](docs/design/04-tool-plugins.md).
 
-For application-level control, see the [extensibility design](docs/design/17-extensibility.md)
-and [optional Goal example](extensions/README.md). This experimental client
-coordinates read-only runs over a private Headless child and verifies a
-test-selection plan. It is separate from the standard download.
+For application-level control, the experimental `nxa-extensions` crate is a
+transport-neutral domain for host-issued, project/model-bound grants, bounded
+receipts and optional private durable ledger, event projection and
+reconciliation, and closed protocol helpers. The Server owns only the opt-in
+HTTP/SSE adapter, enabled through an explicit host API; it is disabled by
+default, has no CLI, configuration, or model-tool activation path, and exposes
+no approval surface. `nxa-headless` keeps its separate v1 stdio profile. Grants
+and tokens remain memory-only; a trusted host may optionally open a private
+durable ledger for bounded receipts and generation floors. Tested operations
+cover session create/restore, read-only submit, queue/steer/cancel, snapshots,
+and projected observation.
+
+The optional Node.js/TypeScript [`extensions/`](extensions/README.md) directory
+contains a reference Goal host and policy, dependency-free stdio and
+browser-compatible HTTP/SSE SDK adapters, revisioned protocol schemas and
+fixtures with generated types, and closed manifest and deterministic
+coding-evidence/verifier helpers. The Goal example runs as trusted local
+foreground code over a private read-only Headless child with explicit reviewed
+recovery and context rotation. It is not a sandbox or bundled component, and
+the manifest/evidence helpers are test-backed building blocks rather than an
+automatic third-party loader. See the
+[extensibility design](docs/design/17-extensibility.md),
+[control contract](docs/contracts/07-extension-control.md), and
+[task record](docs/tasks/20-extensibility.md).
 
 ## Tests and evidence
 
 - **CI:** workspace tests on macOS and Ubuntu, plus formatting, Clippy, docs,
   and offline benchmark-tool checks.
-- **Separate checks:** Web regressions, Node command-plugin tests, offline
-  release-packaging tests, and macOS launcher smoke tests. Docker checks that
-  need a provisioned environment are opt-in. See the [testing guide](docs/testing.md).
+- **Separate checks:** Web regressions, Node command-plugin and extension
+  host/SDK/Goal tests, offline release-packaging tests, and macOS launcher smoke
+  tests. Docker checks that need a provisioned environment are opt-in. See the
+  [testing guide](docs/testing.md).
 - **Measured workloads:** [M0 reference evidence](docs/tasks/04-m0-gates.md),
   [SWE-bench run history](docs/research/agent-benchmarks.md), and the
   [16K context experiment](docs/tasks/10-small-context-optimization.md#2-evidence-and-limits-of-the-existing-experiments).
@@ -291,6 +329,11 @@ authentication; local command execution requires an OS sandbox. Development
 mode allows project/temp operations and asks before external access;
 `--strict-tools` also confirms mutations and commands. Plugin task and session
 approvals are in-memory, scoped to one tool, and never restored from history.
+Application-level extension control is host-installed and opt-in: grants are
+opaque, project/model-bound, expiring, and rechecked before dispatch and
+delivery; events, model text, and observations cannot install or elevate an
+extension, and there is no extension approval surface. The Goal host is trusted
+operator-side code, not a hostile-code sandbox.
 Tool networking is on by default and can be disabled independently of provider
 access. Cancellation is not rollback, and experimental container execution is
 not an approved isolation boundary. See [Security](SECURITY.md) and the
@@ -299,7 +342,11 @@ not an approved isolation boundary. See [Security](SECURITY.md) and the
 ## Project Status
 
 **0.5.0-beta.0.** The scoped M0–M4 gates are complete for their recorded reference
-environments. Production and security readiness are not claimed.
+environments. The demand-driven M5 extensibility slice is experimental and
+opt-in: host-installed scoped extension control, protocol/SDK fixtures, and the
+Goal pilot are implemented and locally verified, not a third-party extension
+marketplace or isolation guarantee. Production and security readiness are not
+claimed.
 [Migration status](docs/tasks/08-architecture-migration.md) · [Contributing](CONTRIBUTING.md)
 
 ### Vision
