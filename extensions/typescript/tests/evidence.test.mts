@@ -84,6 +84,10 @@ test("criteria and evidence limits fail closed under unknown versions or shapes"
   assert.throws(() => parseCriteria({...criteria, version: 2}));
   assert.throws(() => parseCriteria({...criteria, extra: true}));
   assert.throws(() => parseCriteria({...criteria, checks: []}));
+  assert.deepEqual(verify({...criteria, checks: []}, [evidence]),
+    {passed: false, reason: "invalid-criteria"});
+  assert.deepEqual(verify({} as unknown as typeof criteria, [evidence]),
+    {passed: false, reason: "invalid-criteria"});
   assert.throws(() => parseCriteria({...criteria,
     checks: [criteria.checks[0], criteria.checks[0]]}));
   assert.throws(() => parseCriteria({...criteria,

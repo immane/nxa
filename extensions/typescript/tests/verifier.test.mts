@@ -32,4 +32,8 @@ test("runtime coding-verifier outcomes map only host-observed success to evidenc
     verdict: "pass" as const, authorization: {grant: "review-grant", reviewer: "reviewer-one"}};
   assert.equal(verifyRuntimeOutcomes(criteria, [base], [review], ["review-grant"]).passed, true);
   assert.equal(verifyRuntimeOutcomes(criteria, [base], [review], ["other-grant"]).passed, false);
+  assert.deepEqual(
+    verifyRuntimeOutcomes({...criteria, checks: []}, [base]),
+    {passed: false, reason: "invalid-criteria"},
+  );
 });
