@@ -571,14 +571,17 @@ impl UserConfig {
 
     /// Sets or clears the summary model id, validating the reference and cap.
     pub fn set_summary_model(&mut self, id: Option<String>) -> Result<(), ConfigError> {
+        let mut candidate = self.clone();
         if let Some(id) = &id {
             check_id("model id", id)?;
-            if self.model(id).is_none() {
+            if candidate.model(id).is_none() {
                 return Err(invalid("summary model is unknown"));
             }
         }
-        self.summary_model = id;
-        self.validate_summary_settings()
+        candidate.summary_model = id;
+        candidate.validate_summary_settings()?;
+        *self = candidate;
+        Ok(())
     }
 
     /// Sets or clears the summary output token cap.
@@ -586,8 +589,11 @@ impl UserConfig {
         if cap == Some(0) {
             return Err(invalid("summary max output tokens is invalid"));
         }
-        self.summary_max_output_tokens = cap;
-        self.validate_summary_settings()
+        let mut candidate = self.clone();
+        candidate.summary_max_output_tokens = cap;
+        candidate.validate_summary_settings()?;
+        *self = candidate;
+        Ok(())
     }
 
     fn validate_summary_settings(&self) -> Result<(), ConfigError> {
@@ -927,12 +933,13 @@ impl UserConfig {
     /// changed default cannot leave previously valid limits inconsistent.
     pub fn upsert_provider(&mut self, profile: ProviderProfile) -> Result<(), ConfigError> {
         profile.validate()?;
-        if let Some(existing) = self
+        let mut candidate = self.clone();
+        if let Some(existing) = candidate
             .providers
             .iter()
             .position(|existing| existing.id == profile.id)
         {
-            for entry in self
+            for entry in candidate
                 .models
                 .iter()
                 .filter(|entry| entry.provider == profile.id)
@@ -944,18 +951,22 @@ impl UserConfig {
                         .flatten()
                 });
                 context_settings(
-                    entry.context_management.unwrap_or(self.context_management),
+                    entry
+                        .context_management
+                        .unwrap_or(candidate.context_management),
                     tokens,
                     entry.max_output_tokens,
                 )?;
             }
-            self.providers[existing] = profile;
-            return Ok(());
+            candidate.providers[existing] = profile;
+        } else {
+            if candidate.providers.len() >= MAX_PROVIDERS {
+                return Err(invalid("provider list is full"));
+            }
+            candidate.providers.push(profile);
         }
-        if self.providers.len() >= MAX_PROVIDERS {
-            return Err(invalid("provider list is full"));
-        }
-        self.providers.push(profile);
+        candidate.validate_summary_settings()?;
+        *self = candidate;
         Ok(())
     }
 
@@ -987,15 +998,19 @@ impl UserConfig {
     /// same model id, whose provider or vendor name may change.
     pub fn upsert_model(&mut self, entry: ModelEntry) -> Result<(), ConfigError> {
         self.validate_model(&entry)?;
-        if let Some(existing) = self
+        let mut candidate = self.clone();
+        if let Some(existing) = candidate
             .models
             .iter_mut()
             .find(|existing| existing.id == entry.id)
         {
             *existing = entry;
-            return Ok(());
+        } else {
+            candidate.push_model(entry)?;
         }
-        self.push_model(entry)
+        candidate.validate_summary_settings()?;
+        *self = candidate;
+        Ok(())
     }
 
     fn push_model(&mut self, entry: ModelEntry) -> Result<(), ConfigError> {
@@ -1028,26 +1043,29 @@ impl UserConfig {
     /// Updates an existing model, migrating its favourite and recent IDs
     /// without reordering the model or changing historical run records.
     pub fn edit_model(&mut self, original: &str, entry: ModelEntry) -> Result<(), ConfigError> {
-        let index = self
+        let mut candidate = self.clone();
+        let index = candidate
             .models
             .iter()
             .position(|existing| existing.id == original)
             .ok_or(invalid("model is unknown"))?;
-        if original != entry.id && self.model(&entry.id).is_some() {
+        if original != entry.id && candidate.model(&entry.id).is_some() {
             return Err(invalid("model id is already registered"));
         }
-        self.validate_model(&entry)?;
+        candidate.validate_model(&entry)?;
         if original != entry.id {
-            for id in self.favourites.iter_mut().chain(&mut self.recent) {
+            for id in candidate.favourites.iter_mut().chain(&mut candidate.recent) {
                 if id == original {
                     id.clone_from(&entry.id);
                 }
             }
-            if self.summary_model.as_deref() == Some(original) {
-                self.summary_model = Some(entry.id.clone());
+            if candidate.summary_model.as_deref() == Some(original) {
+                candidate.summary_model = Some(entry.id.clone());
             }
         }
-        self.models[index] = entry;
+        candidate.models[index] = entry;
+        candidate.validate_summary_settings()?;
+        *self = candidate;
         Ok(())
     }
 

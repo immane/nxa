@@ -491,6 +491,44 @@ fn summary_model_and_cap_are_optional_validated_and_round_trip() {
         ConfigErrorKind::Invalid
     );
 
+    // Mutators validate a candidate before replacing live state so a rejected
+    // edit cannot leave a document that serializes but no longer loads.
+    let mut config_doc = document();
+    config_doc["context_management"] =
+        json!({"summary_model": "other", "summary_max_output_tokens": 4096});
+    config_doc["models"][1]["context_window_tokens"] = json!(65_536);
+    let mut config = parse(&config_doc);
+    let before = config.clone();
+    let mut entry = config.model("other").unwrap().clone();
+    entry.context_window_tokens = Some(4096);
+    assert!(config.edit_model("other", entry.clone()).is_err());
+    assert_eq!(config, before);
+    assert!(UserConfig::from_json(&config.to_json()).is_ok());
+    assert!(config.upsert_model(entry).is_err());
+    assert_eq!(config, before);
+    let mut inherited_doc = document();
+    inherited_doc["providers"][0]["context_window_tokens"] = json!(65_536);
+    inherited_doc["context_management"] =
+        json!({"summary_model": "default", "summary_max_output_tokens": 4096});
+    let mut inherited = parse(&inherited_doc);
+    let inherited_before = inherited.clone();
+    let mut profile = inherited.provider("acme").unwrap().clone();
+    profile.context_window_tokens = Some(4096);
+    assert!(inherited.upsert_provider(profile).is_err());
+    assert_eq!(inherited, inherited_before);
+    assert!(UserConfig::from_json(&inherited.to_json()).is_ok());
+    assert!(config.set_summary_max_output_tokens(Some(0)).is_err());
+    assert_eq!(config, before);
+    assert!(config.set_summary_model(None).is_ok());
+    assert!(config.set_summary_max_output_tokens(Some(65_536)).is_ok());
+    assert_eq!(config.summary_model(), None);
+    assert_eq!(config.summary_max_output_tokens(), Some(65_536));
+    assert!(UserConfig::from_json(&config.to_json()).is_ok());
+    let before_cap = config.clone();
+    assert!(config.set_summary_model(Some("other".into())).is_err());
+    assert_eq!(config, before_cap);
+    assert!(UserConfig::from_json(&config.to_json()).is_ok());
+
     for field in ["summary_model", "summary_max_output_tokens"] {
         for value in [
             json!(null),
