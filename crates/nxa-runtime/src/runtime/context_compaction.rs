@@ -379,6 +379,13 @@ fn summary_request(
         .map_err(Terminal::failed)
 }
 
+fn summary_turn_budget_allows(active: &ActiveRun, max_turns: u32, chunks: usize) -> bool {
+    let Ok(chunks) = u32::try_from(chunks) else {
+        return false;
+    };
+    active.turns_used.saturating_add(chunks) < max_turns
+}
+
 fn next_summary_request(
     shared: &Shared,
     active: &mut ActiveRun,
@@ -430,6 +437,21 @@ fn next_summary_request(
         stage.summary_chunks[index] = head.to_owned();
         stage.summary_chunks.insert(index + 1, tail.to_owned());
     };
+    let remaining_chunks = active.pending_compaction.as_ref().map_or(0, |stage| {
+        stage
+            .summary_chunks
+            .len()
+            .saturating_sub(stage.summary_index)
+    });
+    if !summary_turn_budget_allows(
+        active,
+        shared.limits.max_model_turns_per_run,
+        remaining_chunks,
+    ) {
+        return Err(Terminal::limit(
+            "model turn budget cannot finish staged context summary",
+        ));
+    }
     active.input_estimate = estimated_input_tokens(&request);
     active
         .pending_compaction
@@ -771,30 +793,32 @@ fn stage_planned_reduction(
     let removed = plan.removed;
     if stage.removed > 0 {
         if policy.strategy() == ContextCompactionStrategy::Summarize {
-            if active.turns_used.saturating_add(1) >= shared.limits.max_model_turns_per_run {
+            stage.summary_chunks = summary_source_chunks(&removed);
+            if stage.summary_chunks.is_empty() {
+                return Err(Terminal::limit(
+                    "context summary unavailable; original conversation preserved",
+                ));
+            }
+            if !summary_turn_budget_allows(
+                active,
+                shared.limits.max_model_turns_per_run,
+                stage.summary_chunks.len(),
+            ) {
                 return Err(Terminal::limit(
                     "model turn budget cannot finish staged context summary",
                 ));
             }
-            stage.summary_chunks = summary_source_chunks(&removed);
-            if !stage.summary_chunks.is_empty() {
-                shared.diagnostic(format_args!(
-                    "nxa-runtime: context summary split into {} bounded chunks source_bytes={}",
-                    stage.summary_chunks.len(),
-                    removed
-                        .iter()
-                        .fold(0usize, |sum, item| sum.saturating_add(item.payload_bytes())),
-                ));
-                active.pending_compaction = Some(stage);
-                return Ok(PlannedReduction::Summary(Box::new(next_summary_request(
-                    shared, active, turn,
-                )?)));
-            }
-        }
-        if policy.strategy() == ContextCompactionStrategy::Summarize {
-            return Err(Terminal::limit(
-                "context summary unavailable; original conversation preserved",
+            shared.diagnostic(format_args!(
+                "nxa-runtime: context summary split into {} bounded chunks source_bytes={}",
+                stage.summary_chunks.len(),
+                removed
+                    .iter()
+                    .fold(0usize, |sum, item| sum.saturating_add(item.payload_bytes())),
             ));
+            active.pending_compaction = Some(stage);
+            return Ok(PlannedReduction::Summary(Box::new(next_summary_request(
+                shared, active, turn,
+            )?)));
         }
         commit(shared, active, stage, None, "truncate")?;
         return Ok(PlannedReduction::TruncateCommitted);
@@ -2212,8 +2236,47 @@ mod tests {
     }
 
     #[test]
+    fn insufficient_turn_budget_rejects_multichunk_summary_before_dispatch() {
+        let (mut shared, _data) = shared_with_data();
+        Arc::get_mut(&mut shared)
+            .expect("fixture has unique shared owner")
+            .limits
+            .max_model_turns_per_run = 3;
+        let directory = attach_archive(&mut shared, "insufficient-summary-budget");
+        let mut active = context_run();
+        active.context_management.window =
+            Some(ContextWindow::new(1_000_000, ContextWindowSource::Configured).expect("window"));
+        active.context_management.policy =
+            ContextManagementPolicy::new(65, 10, ContextCompactionStrategy::Summarize)
+                .expect("policy");
+        for n in 0..6 {
+            active
+                .conversation
+                .extend(reasoning_heavy_unknown_exchange(&active.run, n, 120_000));
+        }
+        active.source_cursor = active.conversation.len();
+        assert!(summary_source_chunks(&active.conversation).len() > 3);
+        let original = active.conversation.clone();
+
+        let result = prepare_context_request(&shared, &mut active, &turn());
+        assert!(
+            result.is_err(),
+            "summary must not start without chunk budget"
+        );
+        assert_eq!(active.turns_used, 0, "no summary call was dispatched");
+        assert!(active.pending_compaction.is_none());
+        assert_eq!(active.conversation, original);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn oversized_archived_window_plans_summary_instead_of_hard_limit() {
         let (mut shared, _data) = shared_with_data();
+        Arc::get_mut(&mut shared)
+            .expect("fixture has unique shared owner")
+            .limits
+            .max_model_turns_per_run = 100;
         let directory = attach_archive(&mut shared, "oversized-window-summary");
         let mut active = context_run();
         active.context_management.window =
@@ -2427,7 +2490,11 @@ mod tests {
 
     #[test]
     fn task_output_override_does_not_increase_summary_output_or_inherit_recovery_note() {
-        let (shared, _data) = shared_with_data();
+        let (mut shared, _data) = shared_with_data();
+        Arc::get_mut(&mut shared)
+            .expect("fixture has unique shared owner")
+            .limits
+            .max_model_turns_per_run = 100;
         let mut active = loaded_history(ContextCompactionStrategy::Summarize);
         active.context_management.window =
             Some(ContextWindow::new(94_208, ContextWindowSource::Configured).unwrap());
@@ -2780,7 +2847,11 @@ mod tests {
 
     #[test]
     fn roomy_summary_request_gets_more_than_the_old_2048_token_ceiling() {
-        let (shared, _data) = shared_with_data();
+        let (mut shared, _data) = shared_with_data();
+        Arc::get_mut(&mut shared)
+            .expect("fixture has unique shared owner")
+            .limits
+            .max_model_turns_per_run = 100;
         let mut active = loaded_history(ContextCompactionStrategy::Summarize);
         active.context_management.window =
             Some(ContextWindow::new(94_208, ContextWindowSource::Configured).expect("window"));
@@ -3356,7 +3427,11 @@ mod tests {
 
     #[test]
     fn accepted_summary_chunk_resets_the_output_limit_split_allowance() {
-        let (shared, _data) = shared_with_data();
+        let (mut shared, _data) = shared_with_data();
+        Arc::get_mut(&mut shared)
+            .expect("fixture has unique shared owner")
+            .limits
+            .max_model_turns_per_run = 100;
         let mut active = loaded_history(ContextCompactionStrategy::Summarize);
         active.context_management.window =
             Some(ContextWindow::new(32_768, ContextWindowSource::Configured).unwrap());
