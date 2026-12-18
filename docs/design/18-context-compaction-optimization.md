@@ -2,11 +2,14 @@
 
 Date: 2026-12-18.
 
-Status: Draft proposal for review; not implemented. This document records an
+Status: Implemented on 2026-12-18 (P0.1 through P2.11). This document records an
 observed large-history compaction problem, a comparison with four reference
-agents, and a phased optimization plan. It does not change the accepted
-security, source-history, or fail-closed compaction constraints in the
-[context management design](12-context-management.md).
+agents, and the phased plan that was implemented behind the existing
+security, source-history, and fail-closed compaction constraints in the
+[context management design](12-context-management.md). Provider-reported usage
+and compaction telemetry remain observations; heuristic token estimates are
+explicitly labeled as estimates, and no live-model repair-quality improvement is
+claimed by offline validation.
 
 ## 1. Observed Problem
 

@@ -15841,12 +15841,10 @@ mod cov_runtime_topup_private {
         // Intentionally omit uncertainty from the model's summary: retained
         // execution evidence must be host-derived, not dependent on this text.
         let summary = "Earlier operations were attempted.";
-        let provider = Arc::new(ScriptedProvider::new(
-            (0..4)
-                .map(|_| stop_turn(summary))
-                .chain(std::iter::once(stop_turn("new answer")))
-                .collect(),
-        ));
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            stop_turn(summary),
+            stop_turn("new answer"),
+        ]));
         let (runtime, _streams) = Runtime::try_new_with_session_store(
             RuntimeConfig {
                 limits: Limits::m0_test(),
@@ -15884,7 +15882,10 @@ mod cov_runtime_topup_private {
                     "summary is bounded by turn budget"
                 );
             }
-            assert!(provider.call_count() > 1);
+            assert!(
+                provider.call_count() >= 1,
+                "one summary request suffices for this eligible history"
+            );
             {
                 let mut state = runtime.shared.state.lock().await;
                 let active = state.active.as_mut().unwrap();
@@ -15899,7 +15900,6 @@ mod cov_runtime_topup_private {
                     item,
                     ModelContextItem::AssistantCall { call, .. }
                         if call.call() == &call_id("stored-exec-0")
-                            || call.call() == &call_id("stored-exec-1")
                 )));
                 let evidence = active
                     .conversation
@@ -15914,18 +15914,25 @@ mod cov_runtime_topup_private {
                     })
                     .cloned()
                     .collect::<Vec<_>>();
-                assert_eq!(evidence.len(), 2);
-                for n in 0..2 {
-                    assert!(evidence.iter().any(|item| matches!(
-                        item,
-                        ModelContextItem::AssistantText { text, .. }
-                            if text.as_str().contains(&format!("stored-exec-{n}"))
-                                && text.as_str().contains("host_exec")
-                                && text.as_str().contains(&format!("perform-operation-{n}"))
-                                && text.as_str().contains("TimedOut")
-                                && text.as_str().contains("Uncertain")
-                    )));
-                }
+                assert_eq!(
+                    evidence.len(),
+                    1,
+                    "older uncertain group keeps compact evidence; recent-tail group remains verbatim"
+                );
+                assert!(evidence.iter().any(|item| matches!(
+                    item,
+                    ModelContextItem::AssistantText { text, .. }
+                        if text.as_str().contains("stored-exec-0")
+                            && text.as_str().contains("host_exec")
+                            && text.as_str().contains("perform-operation-0")
+                            && text.as_str().contains("TimedOut")
+                            && text.as_str().contains("Uncertain")
+                )));
+                assert!(active.conversation.iter().any(|item| matches!(
+                    item,
+                    ModelContextItem::AssistantCall { call, .. }
+                        if call.call() == &call_id("stored-exec-1")
+                )));
                 let request = prepare_context_request(
                     &runtime.shared,
                     active,
@@ -15950,7 +15957,7 @@ mod cov_runtime_topup_private {
                     ..
                 })
             ));
-            assert!(provider.call_count() > 2);
+            assert!(provider.call_count() >= 2);
             assert!(
                 runtime
                     .shared

@@ -48,6 +48,9 @@ def derive_metrics(events, manifest, result, evaluation=None, collection=None):
     runtime_windows = set()
     runtime_policies = set()
     compactions = {}
+    summary_started_at = {}
+    summary_latencies = []
+    summary_latency_unknown = 0
     projected_outputs = 0
     recoveries = []
     active_recoveries = []
@@ -84,6 +87,12 @@ def derive_metrics(events, manifest, result, evaluation=None, collection=None):
                 "turn": detail.get("turn"),
                 "purpose": detail.get("purpose", "unknown"),
             }
+            if current_request["purpose"] == "summary":
+                elapsed = event.get("elapsed_seconds")
+                if isinstance(elapsed, (int, float)) and elapsed >= 0:
+                    summary_started_at[current_request["turn"]] = elapsed
+                else:
+                    summary_latency_unknown += 1
             requests_by_purpose.setdefault(current_request["purpose"], 0)
             requests_by_purpose[current_request["purpose"]] += 1
             turn = current_request["turn"]
@@ -110,6 +119,18 @@ def derive_metrics(events, manifest, result, evaluation=None, collection=None):
         elif kind == "model-request-finished":
             turn = detail.get("turn")
             response_validated = detail.get("response_validated")
+            if turn in summary_started_at:
+                started = summary_started_at.pop(turn)
+                elapsed = event.get("elapsed_seconds")
+                if (
+                    isinstance(elapsed, (int, float))
+                    and elapsed >= started
+                ):
+                    summary_latencies.append(elapsed - started)
+                else:
+                    summary_latency_unknown += 1
+            elif current_request is not None and current_request.get("purpose") == "summary" and current_request.get("turn") == turn:
+                summary_latency_unknown += 1
             if current_request is not None and current_request["turn"] == turn:
                 if response_validated is True:
                     validated_by_purpose.setdefault(current_request["purpose"], 0)
@@ -129,6 +150,8 @@ def derive_metrics(events, manifest, result, evaluation=None, collection=None):
                 "purpose": purpose,
                 "input": detail.get("input"),
                 "output": detail.get("output"),
+                "cache_read": detail.get("cache_read"),
+                "cache_write": detail.get("cache_write"),
             }
         elif kind == "run-finished":
             terminal_seen = True
@@ -136,15 +159,34 @@ def derive_metrics(events, manifest, result, evaluation=None, collection=None):
             if isinstance(error, dict) and error.get("category") == "ResourceLimit":
                 control_delivery_uncertain = True
 
+    summary_latency_unknown += len(summary_started_at)
+    summary_latency_complete = (
+        requests_by_purpose.get("summary", 0) == 0
+        or (
+            summary_latency_unknown == 0
+            and len(summary_latencies) == requests_by_purpose.get("summary", 0)
+        )
+    )
     invocation_count = sum(requests_by_purpose.values())
     usage_by_purpose = {"task": [], "summary": [], "unknown": []}
     input_sum = output_sum = input_known = output_known = 0
     input_peak = output_peak = None
     missing_input = missing_output = False
+    cache_read_sum = cache_write_sum = 0
+    cache_read_known = cache_write_known = 0
     for record in final_usage_records.values():
         usage_by_purpose.setdefault(record["purpose"], []).append(
-            {key: record[key] for key in ("turn", "input", "output")}
+            {key: record[key] for key in ("turn", "input", "output", "cache_read", "cache_write")}
         )
+        for field, target in (("cache_read", "read"), ("cache_write", "write")):
+            value = record.get(field)
+            if isinstance(value, int) and value >= 0:
+                if target == "read":
+                    cache_read_sum += value
+                    cache_read_known += 1
+                else:
+                    cache_write_sum += value
+                    cache_write_known += 1
         for field, value in (("input", record["input"]), ("output", record["output"])):
             if not isinstance(value, int) or value < 0:
                 if field == "input":
@@ -236,6 +278,17 @@ def derive_metrics(events, manifest, result, evaluation=None, collection=None):
             "summary_requests_started": requests_by_purpose.get("summary", 0),
             "summary_responses_validated": validated_by_purpose.get("summary", 0),
             "summary_commits": compactions.get("summarize", 0),
+            "summary_latency_seconds_observed": len(summary_latencies),
+            "summary_latency_seconds_total": (
+                sum(summary_latencies) if summary_latency_complete else None
+            ),
+            "summary_latency_seconds_peak": (
+                max(summary_latencies) if summary_latencies else None
+            ),
+            "summary_latency_seconds_complete": summary_latency_complete,
+            "summary_latency_note": (
+                "Summary latency is derived from request lifecycle event elapsed_seconds; unknown timing stays explicit."
+            ),
             "projected_tool_result_occurrences": projected_outputs,
             "post_compaction_recovery": recoveries,
             "recovery_validated_response_count": sum(r["response_validated"] is True for r in recoveries),
@@ -267,6 +320,10 @@ def derive_metrics(events, manifest, result, evaluation=None, collection=None):
             "output_reported_sum": output_sum,
             "output_observations": output_known,
             "usage_by_purpose": usage_by_purpose,
+            "cache_read_input_reported_sum": cache_read_sum,
+            "cache_read_input_observations": cache_read_known,
+            "cache_write_input_reported_sum": cache_write_sum,
+            "cache_write_input_observations": cache_write_known,
         },
         "normal_completion": normal_completion,
         "tool_calls": result.get("tool_calls"),

@@ -2072,7 +2072,13 @@ pub(super) async fn execute_summary_map_phase(
             let request = prepared.request.clone();
             let context = prepared.context.clone();
             let provider = provider.clone();
-            let handle = tokio::task::spawn_blocking(move || provider.stream(&request, &context));
+            let handle = tokio::task::spawn_blocking(move || {
+                if let Some(events) = provider.native_compaction(&request, &context) {
+                    events
+                } else {
+                    provider.stream_summary(&request, &context)
+                }
+            });
             handles.push_back((prepared, handle));
         }
         let (token, wake, deadline) = {
@@ -6773,6 +6779,40 @@ mod tests {
         }
     }
 
+    struct BlockedMapProvider {
+        started: Arc<Notify>,
+        release: Arc<(StdMutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl ProviderPort for BlockedMapProvider {
+        fn capabilities(&self) -> nxa_core::ProviderCapabilities {
+            nxa_core::ProviderCapabilities {
+                text: true,
+                streaming: false,
+                tool_calls: false,
+                structured_output: false,
+                usage_reporting: true,
+                max_context_items: None,
+                max_output_bytes: None,
+            }
+        }
+        fn stream(&self, _: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+            stop("Task answer.")
+        }
+        fn stream_summary(&self, _: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+            self.started.notify_one();
+            let (lock, condvar) = &*self.release;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                let (guard, _) = condvar
+                    .wait_timeout(released, Duration::from_secs(2))
+                    .unwrap();
+                released = guard;
+            }
+            stop("Late map summary should not commit.")
+        }
+    }
+
     struct FailingMapProvider;
 
     impl ProviderPort for FailingMapProvider {
@@ -7143,6 +7183,70 @@ mod tests {
             ModelContextItem::AssistantText { text, .. }
                 if text.as_str().contains("old source history")
         )));
+    }
+
+    #[tokio::test]
+    async fn cancelled_parallel_map_quarantines_workers_without_committing() {
+        let started = Arc::new(Notify::new());
+        let release = Arc::new((StdMutex::new(false), std::sync::Condvar::new()));
+        let mut limits = Limits::m0_test();
+        limits.max_model_turns_per_run = 5;
+        let (runtime, _streams) = Runtime::new(
+            RuntimeConfig {
+                limits,
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(BlockedMapProvider {
+                started: started.clone(),
+                release: release.clone(),
+            }),
+            Vec::new(),
+        );
+        let mut active = loaded_history(ContextCompactionStrategy::Summarize);
+        active.conversation[1] =
+            ModelContextItem::assistant_text("old-answer", "old source history ".repeat(410))
+                .expect("answer");
+        let original = active.conversation.clone();
+        let run = active.run.clone();
+        let token = active.token.clone();
+        let wake = active.wake.clone();
+        runtime.shared.state.lock().await.active = Some(active);
+        let driver_runtime = runtime.clone();
+        let driver_run = run.clone();
+        let driver =
+            tokio::spawn(async move { driver_runtime.on_calling_model(&driver_run).await });
+        tokio::time::timeout(Duration::from_secs(2), started.notified())
+            .await
+            .expect("map worker started");
+        token.cancel();
+        wake.notify_one();
+        let terminal = tokio::time::timeout(Duration::from_secs(2), driver)
+            .await
+            .expect("prompt cancellation")
+            .expect("driver joined")
+            .expect_err("cancelled summary");
+        assert_eq!(terminal.outcome, RunOutcome::Cancelled);
+        {
+            let state = runtime.shared.state.lock().await;
+            let active = state.active.as_ref().expect("active run");
+            assert_eq!(active.conversation, original);
+            assert!(active.derived_memory.is_none());
+            assert!(active.pending_compaction.is_none());
+            assert_eq!(state.quarantine.len(), 1, "late map worker is still owned");
+        }
+        {
+            let (lock, condvar) = &*release;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !runtime.shared.state.lock().await.quarantine.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("quarantine clears after late workers exit");
     }
 
     #[tokio::test]

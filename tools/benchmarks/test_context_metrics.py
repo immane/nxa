@@ -451,6 +451,42 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(metrics["tokens"]["output_total"], 50)
         self.assertTrue(metrics["completeness"]["input_usage_complete"])
 
+    def test_summary_latency_cache_tokens_and_per_purpose_tokens_are_separate(self):
+        events = [
+            {**event(0, "run-started", {}), "elapsed_seconds": 0.0},
+            {**event(1, "model-request-started", {"turn": "s1", "purpose": "summary"}), "elapsed_seconds": 1.0},
+            {**event(2, "model-request-finished", {"turn": "s1", "response_validated": True}), "elapsed_seconds": 2.5},
+            event(3, "usage", {"finality": "Final", "input": 100, "output": 20, "cache_read": 40, "cache_write": 5}),
+            {**event(4, "model-request-started", {"turn": "t1", "purpose": "task"}), "elapsed_seconds": 3.0},
+            {**event(5, "model-request-finished", {"turn": "t1", "response_validated": True}), "elapsed_seconds": 4.0},
+            event(6, "usage", {"finality": "Final", "input": 200, "output": 30, "cache_read": None, "cache_write": 7}),
+            event(7, "context-reduced", {"method": "summarize"}),
+            {**event(8, "run-finished", {"outcome": "completed"}), "elapsed_seconds": 4.0},
+        ]
+        metrics = derive_metrics(events, self.manifest, self.result)
+        self.assertEqual(metrics["compaction"]["summary_requests_started"], 1)
+        self.assertEqual(metrics["compaction"]["summary_latency_seconds_observed"], 1)
+        self.assertAlmostEqual(metrics["compaction"]["summary_latency_seconds_total"], 1.5)
+        self.assertAlmostEqual(metrics["compaction"]["summary_latency_seconds_peak"], 1.5)
+        self.assertTrue(metrics["compaction"]["summary_latency_seconds_complete"])
+        self.assertEqual(metrics["tokens"]["usage_by_purpose"]["summary"][0]["input"], 100)
+        self.assertEqual(metrics["tokens"]["usage_by_purpose"]["task"][0]["input"], 200)
+        self.assertEqual(metrics["tokens"]["cache_read_input_reported_sum"], 40)
+        self.assertEqual(metrics["tokens"]["cache_read_input_observations"], 1)
+        self.assertEqual(metrics["tokens"]["cache_write_input_reported_sum"], 12)
+        self.assertEqual(metrics["tokens"]["cache_write_input_observations"], 2)
+
+        missing = derive_metrics(
+            [
+                event(0, "model-request-started", {"turn": "s1", "purpose": "summary"}),
+                event(1, "model-request-finished", {"turn": "s1", "response_validated": True}),
+            ],
+            self.manifest,
+            self.result,
+        )
+        self.assertFalse(missing["compaction"]["summary_latency_seconds_complete"])
+        self.assertIsNone(missing["compaction"]["summary_latency_seconds_total"])
+
     def test_missing_usage_and_sequence_gaps_remain_explicit(self):
         events = [
             event(1, "model-request-started", {"turn": "t1", "purpose": "task", "estimated_input_tokens": 123}),
