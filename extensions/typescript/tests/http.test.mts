@@ -331,6 +331,25 @@ test("browser observe streams projected events across split frames and requires 
   }
 });
 
+test("observe callback mutation cannot change lifecycle or returned event", async () => {
+  const client = observingClient((async () =>
+    sseResponse([projectedStarted, projectedUsage, projectedFinished]
+      .map(event => `data: ${JSON.stringify(event)}\n\n`))) as typeof fetch);
+  const received: any[] = [];
+  const terminal = await client.observe("session-one", "run-1", event => {
+    received.push(event);
+    event.kind = "run.finished";
+    event.terminal = true;
+    event.detail.outcome = "unknown";
+  });
+  assert.equal(received.length, 3, "callback tampering stopped observation early");
+  assert.notEqual(terminal, received[2]);
+  assert.notEqual(terminal.detail, received[2].detail);
+  assert.equal(terminal.kind, "run.finished");
+  assert.equal(terminal.terminal, true);
+  assert.equal(terminal.detail.outcome, "completed");
+});
+
 test("maxFrameBytes bounds JSON responses and projected SSE frames", async () => {
   const snapshot = {run: "run-1", lifecycle: "finalized", outcome: "completed",
     last_sequence: 4, content_truncated: false, pending_approvals: [], known_outcomes: []};

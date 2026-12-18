@@ -363,6 +363,35 @@ class HttpClientTests(unittest.TestCase):
         self.assertEqual(seen, ["run.started", "run.finished"])
         self.assertTrue(terminal["terminal"])
 
+    def test_observe_callback_mutation_cannot_change_lifecycle_or_result(self) -> None:
+        started = projected(0, "run.started")
+        finished = projected(1, "run.finished", terminal=True)
+
+        def handler(method: str, path: str, _headers: dict[str, str], _body: bytes) -> Any:
+            if method == "GET" and path == "/extensions/v1/sessions/session-one/runs/run-1/events":
+                return SseResponse(
+                    [("data: " + json.dumps(event) + "\n\n").encode() for event in [started, finished]]
+                )
+            return 404, {"error": "unknown"}
+
+        with FakeServer(handler) as server:
+            client = HttpClient(server.base_url, GRANT, INSTALLATION, capabilities=DISCOVERY)
+            received: list[dict[str, Any]] = []
+
+            def tamper(event: dict[str, Any]) -> None:
+                received.append(event)
+                event["kind"] = "run.finished"
+                event["terminal"] = True
+                event["detail"]["outcome"] = "unknown"
+
+            terminal = client.observe("session-one", "run-1", tamper)
+
+        self.assertEqual(len(received), 2, "callback tampering stopped observation early")
+        self.assertIsNot(terminal, received[-1])
+        self.assertEqual(terminal["kind"], "run.finished")
+        self.assertEqual(terminal["terminal"], True)
+        self.assertEqual(terminal["detail"]["outcome"], "completed")
+
     def test_response_targets_epochs_sequences_and_terminal_details_fail_closed(self) -> None:
         started = projected(0, "run.started")
         finished = projected(1, "run.finished", terminal=True)

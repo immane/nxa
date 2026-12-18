@@ -271,7 +271,10 @@ export class HttpClient {
         }
         previousSource = event.source_sequence;
         expectedCursor++;
-        onEvent?.(event);
+        // Callbacks receive an isolated copy; mutating it must not change
+        // lifecycle checks or the returned terminal event.
+        const delivered = JSON.parse(JSON.stringify(event)) as ProjectedEvent;
+        onEvent?.(delivered);
         if (event.terminal) {
           terminal = event;
           break;

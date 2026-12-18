@@ -7,6 +7,7 @@ every operation before any request is made.
 from __future__ import annotations
 
 import codecs
+import copy
 import http.client
 import json
 import re
@@ -447,8 +448,10 @@ class HttpClient:
                         raise HttpControlError("protocol")
                     previous_source = source
                     expected_cursor += 1
+                    # Callbacks receive an isolated copy; mutating it must not
+                    # change lifecycle checks or the returned terminal event.
                     if on_event is not None:
-                        on_event(event)
+                        on_event(copy.deepcopy(event))
                     if event.get("terminal") is True:
                         terminal = event
                         break
