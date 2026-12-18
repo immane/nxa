@@ -105,6 +105,13 @@ impl Server {
                     &json::error_body("event stream already attached"),
                 ));
             }
+            let pending = entry.pending.lock().expect("pending lockable");
+            if pending.runnable_drain().is_some()
+                || pending.deferred_drains.len() >= MAX_EXTENSION_RUNS
+                || (!pending.can_receive_more() && !pending.has_run(&run))
+            {
+                return Some(json_response(409, &json::error_body("event drain pending")));
+            }
             *streaming = true;
         }
         let mut _subscriber = SubscriberGuard::new(&entry.streaming);
@@ -150,10 +157,15 @@ impl Server {
                 .scoped_observed
                 .lock()
                 .expect("scoped observed lockable");
-            observed.push_back(run.clone());
-            while observed.len() > 8 {
-                observed.pop_front();
+            let pending = entry.pending.lock().expect("pending lockable");
+            while observed.len() >= MAX_EXTENSION_RUNS {
+                let index = observed
+                    .iter()
+                    .position(|id| !pending.deferred_drains.contains(id))
+                    .expect("admission reserved a scoped observation slot");
+                observed.remove(index);
             }
+            observed.push_back(run.clone());
         }
         let epoch = scoped.generation();
         let mut ordered = OrderedEventConsumer::new(8);
@@ -316,8 +328,8 @@ impl Server {
 
     /// Transfer an interrupted scoped stream to a background drainer that
     /// consumes the runtime's remaining events without exposing them. It
-    /// keeps the exclusive subscriber slot until the terminal is consumed so
-    /// the runtime's bounded control outbox cannot strand the session.
+    /// keeps the exclusive subscriber slot until the terminal is consumed
+    /// or backpressure requires another reader to free retained space.
     fn handoff_scoped_drain(
         self: &Arc<Self>,
         entry: &Arc<Session>,
@@ -344,6 +356,34 @@ impl Server {
         }
     }
 
+    /// Claim the single reader slot before taking a deferred run. A full
+    /// backlog must leave the slot free for the reader that can relieve it.
+    /// Returns true while a reader or deferred drain takes priority over the inbox.
+    pub(super) fn resume_scoped_drain(self: &Arc<Self>, entry: &Arc<Session>) -> bool {
+        loop {
+            let run = {
+                let mut streaming = entry.streaming.lock().expect("stream flag lockable");
+                if *streaming {
+                    return true;
+                }
+                let mut pending = entry.pending.lock().expect("pending lockable");
+                let Some(index) = pending.runnable_drain() else {
+                    return !pending.deferred_drains.is_empty();
+                };
+                *streaming = true;
+                pending
+                    .deferred_drains
+                    .remove(index)
+                    .expect("runnable drain")
+            };
+            let mut subscriber = SubscriberGuard::new(&entry.streaming);
+            if self.handoff_scoped_drain(entry, run.clone(), &mut subscriber) {
+                return true;
+            }
+            self.drain_scoped_run(entry, &run);
+        }
+    }
+
     /// Discard remaining events for a disconnected scoped run until its
     /// terminal leaves the runtime transport. Preserves unrelated events in
     /// the session's bounded pending store; a full store stops the drain
@@ -362,6 +402,7 @@ impl Server {
                 continue;
             }
             if !pending.can_receive_more() {
+                pending.deferred_drains.push_back(run.clone());
                 break;
             }
             drop(pending);
@@ -377,6 +418,7 @@ impl Server {
             if event.run() != run {
                 let mut pending = entry.pending.lock().expect("pending lockable");
                 if !pending.push(event) {
+                    pending.deferred_drains.push_back(run.clone());
                     break;
                 }
                 continue;
@@ -1215,7 +1257,7 @@ mod tests {
     }
 
     #[test]
-    fn drain_scoped_run_stops_at_backpressure_and_marks_terminal_consumed() {
+    fn drain_scoped_run_resumes_when_legacy_sse_relieves_backpressure() {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_time()
@@ -1236,11 +1278,10 @@ mod tests {
             Err(error) => panic!("session builds: {} {}", error.status(), error.message()),
         };
         let entry = server.session(&token).expect("session registered");
-        let (data_tx, data_rx) = mpsc::channel(8);
-        let (control_tx, control_rx) = mpsc::channel(8);
+        let (_data_tx, data_rx) = mpsc::channel(8);
+        let (control_tx, control_rx) = mpsc::channel(2);
         *entry.data.lock().expect("data lockable") = data_rx;
         *entry.control.lock().expect("control lockable") = control_rx;
-        let _control_tx = control_tx;
 
         let target = RunId::new("drain-target").expect("target run");
         let foreign_stashed = RunId::new("drain-foreign-stashed").expect("foreign run");
@@ -1267,15 +1308,28 @@ mod tests {
                 },
             });
 
-        let stashed = drain_event(&session_id, &foreign_stashed, 0, false);
+        let stashed = drain_event(&session_id, &foreign_stashed, 1, true);
         let waiting = drain_event(&session_id, &foreign_waiting, 0, false);
-        let terminal = drain_event(&session_id, &target, 0, true);
-        entry.pending.lock().expect("pending lockable").overflow =
-            Some((stashed.clone(), pending_event_bytes(&stashed)));
-        data_tx.try_send(waiting.clone()).expect("waiting event");
-        data_tx.try_send(terminal.clone()).expect("terminal event");
-
+        let terminal = drain_event(&session_id, &target, 1, true);
+        {
+            let mut pending = entry.pending.lock().unwrap();
+            assert!(pending.push(drain_event(&session_id, &foreign_stashed, 0, false)));
+            pending.overflow = Some((stashed.clone(), pending_event_bytes(&stashed)));
+        }
+        control_tx.try_send(waiting.clone()).expect("waiting event");
+        control_tx.try_send(terminal).expect("terminal event");
+        entry
+            .scoped_observed
+            .lock()
+            .unwrap()
+            .push_back(target.clone());
+        *entry.streaming.lock().unwrap() = true;
+        let guard = ScopedDrainGuard {
+            server: Arc::clone(&server),
+            entry: Arc::clone(&entry),
+        };
         server.drain_scoped_run(&entry, &target);
+        drop(guard);
         {
             let pending = entry.pending.lock().expect("pending lockable");
             assert_eq!(
@@ -1288,11 +1342,11 @@ mod tests {
             );
             assert!(!pending.can_receive_more());
         }
-        {
-            let mut data = entry.data.lock().expect("data lockable");
-            assert_eq!(data.try_recv().expect("foreign event preserved"), waiting);
-            assert_eq!(data.try_recv().expect("terminal preserved"), terminal);
-        }
+        assert!(!*entry.streaming.lock().unwrap());
+        assert_eq!(
+            entry.pending.lock().unwrap().deferred_drains.front(),
+            Some(&target)
+        );
         let done = entry
             .inbox
             .lock()
@@ -1310,10 +1364,23 @@ mod tests {
             });
         assert!(!done, "interrupted drain must not mark a terminal consumed");
 
-        entry.pending.lock().expect("pending lockable").overflow = None;
-        data_tx.try_send(waiting.clone()).expect("waiting event");
-        data_tx.try_send(terminal.clone()).expect("terminal event");
-        server.drain_scoped_run(&entry, &target);
+        let wire = super::super::tests::loopback_exchange(
+            &server,
+            &format!(
+                "GET /sessions/{token}/runs/{}/events",
+                foreign_stashed.as_str()
+            ),
+        );
+        assert!(wire.contains("run-finished"), "{wire}");
+        assert!(!wire.contains(target.as_str()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while *entry.streaming.lock().unwrap() {
+            assert!(
+                Instant::now() < deadline,
+                "drainer did not release the slot"
+            );
+            std::thread::yield_now();
+        }
         let done = entry
             .inbox
             .lock()
@@ -1334,14 +1401,9 @@ mod tests {
             "background terminal consumption completes the receipt"
         );
         let pending = entry.pending.lock().expect("pending lockable");
+        assert!(pending.deferred_drains.is_empty());
         assert_eq!(pending.events, vec![waiting]);
-        assert!(
-            entry
-                .data
-                .lock()
-                .expect("data lockable")
-                .try_recv()
-                .is_err()
-        );
+        drop(pending);
+        assert!(entry.control.lock().unwrap().try_recv().is_err());
     }
 }

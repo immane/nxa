@@ -782,9 +782,33 @@ struct PendingEvents {
     events: Vec<nxa_core::RunEvent>,
     bytes: usize,
     overflow: Option<(nxa_core::RunEvent, usize)>,
+    // Interrupted scoped readers yield the slot to owners of retained events.
+    // Their IDs stay pinned in scoped_observed until the drain resumes.
+    deferred_drains: VecDeque<RunId>,
 }
 
 impl PendingEvents {
+    fn runnable_drain(&self) -> Option<usize> {
+        if self.deferred_drains.is_empty() {
+            return None;
+        }
+        if self.can_receive_more() {
+            return Some(0);
+        }
+        // Another reader may have stashed the missing terminal, even in
+        // the overflow slot. Consuming retained events needs no free space.
+        self.deferred_drains
+            .iter()
+            .position(|run| self.has_run(run))
+    }
+
+    fn has_run(&self, run: &RunId) -> bool {
+        self.overflow
+            .as_ref()
+            .is_some_and(|(event, _)| event.run() == run)
+            || self.events.iter().any(|event| event.run() == run)
+    }
+
     fn can_receive_more(&self) -> bool {
         self.events.len() < MAX_PENDING_EVENTS
             && self.bytes < MAX_PENDING_BYTES
@@ -4603,6 +4627,11 @@ impl Server {
     }
 
     fn drain_ready_inbox(self: &Arc<Self>, session: &Arc<Session>) {
+        // Both legacy and scoped readers reach here after releasing the slot.
+        // Finish interrupted streams before trying to dispatch queued work.
+        if self.resume_scoped_drain(session) {
+            return;
+        }
         let mut inbox = session.inbox.lock().expect("inbox lockable");
         self.drain_inbox_locked(session, &mut inbox);
     }
@@ -5461,14 +5490,11 @@ impl Server {
             delivery
                 .iter()
                 .any(|state| state.ordering.active_run() == Some(run))
-        }) || {
-            let pending = session.pending.lock().expect("pending lockable");
-            pending.events.iter().any(|event| event.run() == run)
-                || pending
-                    .overflow
-                    .as_ref()
-                    .is_some_and(|(event, _)| event.run() == run)
-        }
+        }) || session
+            .pending
+            .lock()
+            .expect("pending lockable")
+            .has_run(run)
     }
 
     /// the document. A run submitted without a model has no entry and is
@@ -8467,7 +8493,7 @@ mod tests {
     }
 
     /// Serves one request on a loopback socket and returns the raw response.
-    fn loopback_exchange(server: &Arc<Server>, request: &str) -> String {
+    pub(super) fn loopback_exchange(server: &Arc<Server>, request: &str) -> String {
         use std::io::Read;
         use std::net::TcpListener;
 
