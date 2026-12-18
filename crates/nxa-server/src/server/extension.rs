@@ -92,6 +92,11 @@ impl Server {
             return Some(json_response(404, &json::error_body("unknown run")));
         }
         drop(runtime);
+        if !Self::extension_run_owned(&entry, &run, grant, installation, session) {
+            return Some(extension_error(
+                nxa_extensions::control::ControlError::Forbidden,
+            ));
+        }
         {
             let mut streaming = entry.streaming.lock().expect("stream flag lockable");
             if *streaming {
@@ -107,7 +112,9 @@ impl Server {
         if let Err(error) = scoped.recheck() {
             return Some(extension_error(error));
         }
-        if !Self::extension_owned(&entry, grant) {
+        if !Self::extension_owned(&entry, grant)
+            || !Self::extension_run_owned(&entry, &run, grant, installation, session)
+        {
             return Some(extension_error(
                 nxa_extensions::control::ControlError::Forbidden,
             ));
@@ -160,6 +167,7 @@ impl Server {
             'stream: loop {
                 if scoped.recheck().is_err()
                     || !Self::extension_owned(&entry, grant)
+                    || !Self::extension_run_owned(&entry, &run, grant, installation, session)
                     || !self
                         .session(session)
                         .is_some_and(|current| Arc::ptr_eq(&current, &entry))
@@ -234,7 +242,16 @@ impl Server {
                     match projection.project(epoch, &event) {
                         Ok(ProjectionOutcome::Filtered) | Ok(ProjectionOutcome::Duplicate) => {}
                         Ok(ProjectionOutcome::Emitted(projected)) => {
-                            if scoped.recheck().is_err() || !Self::extension_owned(&entry, grant) {
+                            if scoped.recheck().is_err()
+                                || !Self::extension_owned(&entry, grant)
+                                || !Self::extension_run_owned(
+                                    &entry,
+                                    &run,
+                                    grant,
+                                    installation,
+                                    session,
+                                )
+                            {
                                 let _ = write!(stream, ": access ended\n\n");
                                 let _ = stream.flush();
                                 break 'stream;
@@ -883,10 +900,19 @@ impl Server {
                     session: Some((*session).to_owned()),
                     run: Some((*run).to_owned()),
                 };
+                let run = match RunId::new(*run) {
+                    Ok(run) => run,
+                    Err(_) => {
+                        return json_response(400, &json::error_body("run id is invalid"));
+                    }
+                };
                 let Some(entry) = self.session(session) else {
                     return extension_error(nxa_extensions::control::ControlError::Forbidden);
                 };
                 if !Self::extension_owned(&entry, grant) {
+                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                }
+                if !Self::extension_run_owned(&entry, &run, grant, installation, session) {
                     return extension_error(nxa_extensions::control::ControlError::Forbidden);
                 }
                 self.extension_with_receipt(
@@ -906,13 +932,21 @@ impl Server {
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
                         };
-                        if !Arc::ptr_eq(&entry, &current) || !Self::extension_owned(&current, grant)
+                        if !Arc::ptr_eq(&entry, &current)
+                            || !Self::extension_owned(&current, grant)
+                            || !Self::extension_run_owned(
+                                &current,
+                                &run,
+                                grant,
+                                installation,
+                                session,
+                            )
                         {
                             return extension_error(
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
                         }
-                        self.cancel(&current, run).unwrap_or_else(|| {
+                        self.cancel(&current, run.as_str()).unwrap_or_else(|| {
                             json_response(400, &json::error_body("run was refused"))
                         })
                     },
@@ -948,6 +982,12 @@ impl Server {
                                 &json::error_body("invalid extension request"),
                             );
                         }
+                        let run = match RunId::new(run) {
+                            Ok(run) => run,
+                            Err(_) => {
+                                return json_response(400, &json::error_body("run id is invalid"));
+                            }
+                        };
                         let Some(entry) = self.session(scoped.session()) else {
                             return extension_error(
                                 nxa_extensions::control::ControlError::Forbidden,
@@ -958,13 +998,51 @@ impl Server {
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
                         }
-                        let response = self.snapshot(&entry, run).unwrap_or_else(|| {
+                        if !Self::extension_run_owned(
+                            &entry,
+                            &run,
+                            grant,
+                            installation,
+                            scoped.session(),
+                        ) {
+                            let response =
+                                self.snapshot(&entry, run.as_str()).unwrap_or_else(|| {
+                                    json_response(404, &json::error_body("unknown run"))
+                                });
+                            if response.status == 404 {
+                                return response;
+                            }
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
+                        }
+                        let response = self.snapshot(&entry, run.as_str()).unwrap_or_else(|| {
                             json_response(404, &json::error_body("unknown run"))
                         });
                         // Do not deliver data if the scope was revoked or
-                        // expired while the snapshot was being collected.
+                        // expired or the run/session ownership changed while
+                        // the snapshot was being collected.
                         if let Err(error) = scoped.recheck() {
                             return extension_error(error);
+                        }
+                        let Some(current) = self.session(scoped.session()) else {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
+                        };
+                        if !Arc::ptr_eq(&entry, &current)
+                            || !Self::extension_owned(&current, grant)
+                            || !Self::extension_run_owned(
+                                &current,
+                                &run,
+                                grant,
+                                installation,
+                                scoped.session(),
+                            )
+                        {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
                         }
                         response
                     }

@@ -284,8 +284,9 @@ pub struct Session {
     /// must fail explicitly instead of waiting forever.
     scoped_observed: Mutex<VecDeque<RunId>>,
     /// Bounded mapping from runs minted for an extension scope to that scope.
-    /// Steering requires this proof rather than session ownership alone, so an
-    /// extension cannot steer a trusted operator's run in the same session.
+    /// Run-scoped operations require this proof rather than session ownership
+    /// alone, so an extension cannot inspect, observe, cancel or steer a
+    /// trusted operator's run in the same session.
     extension_runs: Mutex<VecDeque<(RunId, ExtensionQueueScope)>>,
 }
 

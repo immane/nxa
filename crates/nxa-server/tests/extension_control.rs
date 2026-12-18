@@ -2526,6 +2526,37 @@ fn same_settings_legacy_restore_and_foreign_run_steer_drop_extension_access() {
     arrived_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("operator provider reached");
+    let foreign_snapshot = format!("/extensions/v1/sessions/{session}/snapshot?run={operator_run}");
+    let (status, refused) = extension_request(
+        port,
+        "GET",
+        &foreign_snapshot,
+        &token,
+        INSTALLATION,
+        None,
+        None,
+    );
+    assert_eq!(status, 403, "{refused}");
+    let (status, refused) = extension_request(
+        port,
+        "GET",
+        &format!("/extensions/v1/sessions/{session}/runs/{operator_run}/events"),
+        &token,
+        INSTALLATION,
+        None,
+        None,
+    );
+    assert_eq!(status, 403, "{refused}");
+    let (status, refused) = extension_request(
+        port,
+        "POST",
+        &format!("/extensions/v1/sessions/{session}/runs/{operator_run}/cancel"),
+        &token,
+        INSTALLATION,
+        Some("cancel-foreign"),
+        Some("{}"),
+    );
+    assert_eq!(status, 403, "{refused}");
     let steer = format!(
         r#"{{"input":"injected steering","delivery":"steer","submission_id":"foreign-steer","run":"{operator_run}"}}"#
     );
