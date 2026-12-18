@@ -315,6 +315,10 @@ test("browser observe streams projected events across split frames and requires 
   for (const events of [
     [{...projectedStarted, epoch: 2}, {...projectedFinished, epoch: 2}],
     [{...projectedStarted, source_sequence: 1}, projectedFinished],
+    [projectedFinished],
+    [{...projectedUsage, cursor: 0, source_sequence: 0}, {...projectedFinished, cursor: 1, source_sequence: 1}],
+    [projectedStarted, {...projectedStarted, cursor: 1, source_sequence: 1},
+      {...projectedFinished, cursor: 2, source_sequence: 2}],
     [projectedStarted, {...projectedUsage, source_sequence: 0}, projectedFinished],
     [{...projectedStarted, detail: {}}, projectedUsage, projectedFinished],
     [projectedStarted, projectedUsage,

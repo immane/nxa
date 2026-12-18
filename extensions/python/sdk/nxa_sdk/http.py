@@ -435,11 +435,11 @@ class HttpClient:
                         or event.get("cursor") != expected_cursor
                         or (
                             previous_source is None
-                            and source != 0
+                            and (source != 0 or event.get("kind") != "run.started")
                         )
                         or (
                             previous_source is not None
-                            and source <= previous_source
+                            and (source <= previous_source or event.get("kind") == "run.started")
                         )
                     ):
                         raise HttpControlError("protocol")

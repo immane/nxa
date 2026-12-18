@@ -396,6 +396,9 @@ class HttpClientTests(unittest.TestCase):
             for events in [
                 [{**started, "epoch": 2}, {**finished, "epoch": 2}],
                 [{**started, "source_sequence": 1}, finished],
+                [finished],
+                [projected(0, "usage.updated"), finished],
+                [started, projected(1, "run.started"), projected(2, "run.finished", terminal=True)],
                 [started, {**finished, "source_sequence": 0}],
                 [{**started, "detail": {}}, finished],
                 [

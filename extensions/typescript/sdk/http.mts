@@ -262,8 +262,8 @@ export class HttpClient {
         if (event.epoch !== expectedEpoch || event.session !== session || event.run !== run
           || event.cursor !== expectedCursor
           || (previousSource === undefined
-            ? event.source_sequence !== 0
-            : event.source_sequence <= previousSource)) {
+            ? event.source_sequence !== 0 || event.kind !== "run.started"
+            : event.source_sequence <= previousSource || event.kind === "run.started")) {
           throw new HttpControlError("protocol");
         }
         if (event.terminal !== (event.kind === "run.finished")) {
