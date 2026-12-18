@@ -2549,6 +2549,24 @@ impl Runtime {
     }
 
     async fn on_calling_model(&self, run: &RunId) -> Result<RunState, Terminal> {
+        let map_phase = {
+            let state = self.shared.state.lock().await;
+            state
+                .active
+                .as_ref()
+                .filter(|active| &active.run == run)
+                .and_then(|active| active.pending_compaction.as_ref())
+                .is_some_and(|stage| stage.summary_map)
+        };
+        if map_phase {
+            if let Err(terminal) = context_compaction::execute_summary_map_phase(self, run).await {
+                let mut state = self.shared.state.lock().await;
+                if let Some(active) = state.active.as_mut().filter(|active| &active.run == run) {
+                    active.pending_compaction = None;
+                }
+                return Err(terminal);
+            }
+        }
         self.deliver_steering(run).await?;
         let (mut request, context, mut turn, deadline, mut started_payload) = {
             let mut state = self.shared.state.lock().await;
@@ -2615,7 +2633,28 @@ impl Runtime {
                 self.shared.incarnation, active.run_n
             ))
             .map_err(|_| Terminal::failed_internal("turn identity is invalid"))?;
-            let request = prepare_context_request(&self.shared, active, &turn)?;
+            let request = match context_compaction::prepare_context_request_inner(
+                &self.shared,
+                active,
+                &turn,
+            )? {
+                context_compaction::PreparedContextRequest::Request(request) => request,
+                context_compaction::PreparedContextRequest::SummaryMapPending => {
+                    drop(state);
+                    if let Err(terminal) =
+                        context_compaction::execute_summary_map_phase(self, run).await
+                    {
+                        let mut state = self.shared.state.lock().await;
+                        if let Some(active) =
+                            state.active.as_mut().filter(|active| &active.run == run)
+                        {
+                            active.pending_compaction = None;
+                        }
+                        return Err(terminal);
+                    }
+                    return Box::pin(self.on_calling_model(run)).await;
+                }
+            };
             let purpose = if active.pending_compaction.is_some() {
                 nxa_core::ModelRequestPurpose::Summary
             } else {
@@ -5780,6 +5819,17 @@ impl Runtime {
     }
 
     async fn quarantine_provider(&self, run: &RunId, handle: JoinHandle<Vec<ProviderEvent>>) {
+        self.quarantine_provider_handles(run, vec![handle]).await;
+    }
+
+    async fn quarantine_provider_handles(
+        &self,
+        run: &RunId,
+        handles: Vec<JoinHandle<Vec<ProviderEvent>>>,
+    ) {
+        if handles.is_empty() {
+            return;
+        }
         {
             let mut state = self.shared.state.lock().await;
             state.quarantine.push(QuarantineMeta {
@@ -5790,7 +5840,9 @@ impl Runtime {
         let shared = self.shared.clone();
         let run = run.clone();
         tokio::spawn(async move {
-            let _ = handle.await;
+            for handle in handles {
+                let _ = handle.await;
+            }
             let mut state = shared.state.lock().await;
             state
                 .quarantine

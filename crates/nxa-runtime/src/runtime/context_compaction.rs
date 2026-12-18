@@ -237,6 +237,8 @@ pub(super) struct PendingCompaction {
     summary_retry_depth: u8,
     // Empty and incomplete summaries share one no-progress retry per compaction.
     no_progress_retry_used: bool,
+    // Multiple independent source chunks use bounded parallel map + reduction.
+    pub(super) summary_map: bool,
 }
 
 #[cfg(test)]
@@ -254,6 +256,7 @@ impl PendingCompaction {
             summary_in_flight: false,
             summary_retry_depth: 0,
             no_progress_retry_used: false,
+            summary_map: false,
         }
     }
 }
@@ -947,8 +950,14 @@ fn finalize_task_request(
 
 enum PlannedReduction {
     Summary(Box<ModelRequest>),
+    SummaryMapPending,
     TruncateCommitted,
     NoChange,
+}
+
+pub(super) enum PreparedContextRequest {
+    Request(ModelRequest),
+    SummaryMapPending,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1024,6 +1033,7 @@ fn stage_planned_reduction(
         summary_in_flight: false,
         summary_retry_depth: 0,
         no_progress_retry_used: false,
+        summary_map: false,
     };
     let removed = plan.removed;
     if stage.removed > 0 {
@@ -1090,23 +1100,33 @@ fn stage_planned_reduction(
                     "context summary unavailable; original conversation preserved",
                 ));
             }
+            stage.summary_map = stage.summary_chunks.len() > 1;
+            let required_calls = stage
+                .summary_chunks
+                .len()
+                .saturating_add(usize::from(stage.summary_map));
             shared.diagnostic(format_args!(
-                "nxa-runtime: context summary split into {} bounded chunks source_bytes={} max_chunk_bytes={chunk_budget}",
+                "nxa-runtime: context summary split into {} bounded chunks source_bytes={} max_chunk_bytes={chunk_budget} parallel_map={}",
                 stage.summary_chunks.len(),
                 summary_items
                     .iter()
                     .fold(0usize, |sum, item| sum.saturating_add(item.payload_bytes())),
+                stage.summary_map,
             ));
             if !summary_turn_budget_allows(
                 active,
                 shared.limits.max_model_turns_per_run,
-                stage.summary_chunks.len(),
+                required_calls,
             ) {
                 return Err(Terminal::limit(
                     "model turn budget cannot finish staged context summary",
                 ));
             }
+            let summary_map = stage.summary_map;
             active.pending_compaction = Some(stage);
+            if summary_map {
+                return Ok(PlannedReduction::SummaryMapPending);
+            }
             return Ok(PlannedReduction::Summary(Box::new(next_summary_request(
                 shared, active, turn,
             )?)));
@@ -1122,6 +1142,17 @@ pub(super) fn prepare_context_request(
     active: &mut ActiveRun,
     turn: &TurnId,
 ) -> Result<ModelRequest, Terminal> {
+    match prepare_context_request_inner(shared, active, turn)? {
+        PreparedContextRequest::Request(request) => Ok(request),
+        PreparedContextRequest::SummaryMapPending => next_summary_request(shared, active, turn),
+    }
+}
+
+pub(super) fn prepare_context_request_inner(
+    shared: &Arc<Shared>,
+    active: &mut ActiveRun,
+    turn: &TurnId,
+) -> Result<PreparedContextRequest, Terminal> {
     active
         .context_management
         .validate()
@@ -1131,7 +1162,9 @@ pub(super) fn prepare_context_request(
         .as_ref()
         .is_some_and(|stage| !stage.summary_in_flight)
     {
-        return next_summary_request(shared, active, turn);
+        return Ok(PreparedContextRequest::Request(next_summary_request(
+            shared, active, turn,
+        )?));
     }
     if let Some(repeated) = nxa_context::repeated_action_run(&active.conversation) {
         shared.diagnostic(format_args!(
@@ -1186,7 +1219,8 @@ pub(super) fn prepare_context_request(
                     shared.diagnostic(format_args!(
                         "nxa-runtime: pre-compaction pruning cleared hard byte pressure estimated_input_tokens={input}; summary call skipped"
                     ));
-                    return finalize_task_request(shared, active, projected, window, input, output);
+                    return finalize_task_request(shared, active, projected, window, input, output)
+                        .map(PreparedContextRequest::Request);
                 }
             }
         }
@@ -1229,7 +1263,8 @@ pub(super) fn prepare_context_request(
             archived,
             archive_available,
         )? {
-            PlannedReduction::Summary(request) => Ok(*request),
+            PlannedReduction::Summary(request) => Ok(PreparedContextRequest::Request(*request)),
+            PlannedReduction::SummaryMapPending => Ok(PreparedContextRequest::SummaryMapPending),
             PlannedReduction::TruncateCommitted | PlannedReduction::NoChange => {
                 Err(context_limit(active, shared.context_items_bound))
             }
@@ -1245,8 +1280,9 @@ pub(super) fn prepare_context_request(
         return match active.context_management.max_output_tokens {
             Some(output) => projected
                 .with_max_output_tokens(output)
-                .map_err(Terminal::failed),
-            None => Ok(projected),
+                .map_err(Terminal::failed)
+                .map(PreparedContextRequest::Request),
+            None => Ok(PreparedContextRequest::Request(projected)),
         };
     };
     let input = estimate(active, &projected);
@@ -1340,7 +1376,12 @@ pub(super) fn prepare_context_request(
                 archived,
                 archive_available,
             )? {
-                PlannedReduction::Summary(request) => return Ok(*request),
+                PlannedReduction::Summary(request) => {
+                    return Ok(PreparedContextRequest::Request(*request));
+                }
+                PlannedReduction::SummaryMapPending => {
+                    return Ok(PreparedContextRequest::SummaryMapPending);
+                }
                 PlannedReduction::TruncateCommitted => {
                     request = normal_request(shared, active, turn, &active.conversation)?;
                     projected = preview_old_outputs(active, request.clone(), archive_available)?;
@@ -1372,6 +1413,7 @@ pub(super) fn prepare_context_request(
         input = estimate(active, &projected);
     }
     finalize_task_request(shared, active, projected, window, input, output)
+        .map(PreparedContextRequest::Request)
 }
 
 fn commit(
@@ -1763,6 +1805,541 @@ pub(super) fn ingest_summary(
         }
         _ => "context summary failed validation; original conversation preserved",
     }))
+}
+
+/// Bounded concurrency for independent summary map chunks.
+const SUMMARY_MAP_CONCURRENCY: usize = 2;
+
+#[derive(Clone)]
+struct SummaryMapTask {
+    chunk: String,
+    retry_depth: u8,
+    charge_turn: bool,
+}
+
+struct PreparedSummaryMapTask {
+    task: SummaryMapTask,
+    request: ModelRequest,
+    turn: TurnId,
+    raw_estimate: u64,
+    context: ProviderContext,
+}
+
+fn split_summary_source_chunk(chunk: &str) -> Option<(String, String)> {
+    let mut split = chunk.len() / 2;
+    while split > 0 && !chunk.is_char_boundary(split) {
+        split -= 1;
+    }
+    (split > 0 && split < chunk.len())
+        .then(|| (chunk[..split].to_owned(), chunk[split..].to_owned()))
+}
+
+/// Runs the bounded parallel map phase for multi-chunk summaries. All map
+/// results remain staged until the final reduction request is prepared and
+/// accepted through the normal atomic commit path. Cancellation, deadline,
+/// validation, retry bounds, usage accounting, and worker ownership match the
+/// single-chunk summary path.
+pub(super) async fn execute_summary_map_phase(
+    runtime: &Runtime,
+    run: &RunId,
+) -> Result<(), Terminal> {
+    let (initial_chunks, total_chunks) = {
+        let state = runtime.shared.state.lock().await;
+        let active = state
+            .active
+            .as_ref()
+            .filter(|active| &active.run == run)
+            .ok_or_else(Terminal::cancelled)?;
+        let Some(stage) = active
+            .pending_compaction
+            .as_ref()
+            .filter(|stage| stage.summary_map)
+        else {
+            return Ok(());
+        };
+        (stage.summary_chunks.clone(), stage.summary_chunks.len())
+    };
+    let mut tasks: VecDeque<SummaryMapTask> = initial_chunks
+        .into_iter()
+        .map(|chunk| SummaryMapTask {
+            chunk,
+            retry_depth: 0,
+            charge_turn: true,
+        })
+        .collect();
+    let mut summaries: Vec<String> = Vec::new();
+    let mut accepted = 0usize;
+    let mut total_chunks = total_chunks;
+
+    while !tasks.is_empty() {
+        let mut prepared = Vec::new();
+        {
+            let mut state = runtime.shared.state.lock().await;
+            let active = state
+                .active
+                .as_mut()
+                .filter(|active| &active.run == run)
+                .ok_or_else(Terminal::cancelled)?;
+            if let Some(outcome) = active.terminal {
+                return Err(Terminal {
+                    outcome,
+                    error: active.terminal_error.clone(),
+                });
+            }
+            if active.cancelled || active.token.is_cancelled() {
+                return Err(Terminal::cancelled());
+            }
+            if StdInstant::now() >= active.deadline {
+                return Err(Terminal::limit("run duration exhausted during compaction"));
+            }
+            while prepared.len() < SUMMARY_MAP_CONCURRENCY {
+                let Some(task) = tasks.pop_front() else {
+                    break;
+                };
+                let turn_n = active.turn_seq;
+                let turn = TurnId::new(format!(
+                    "t{:x}-{}-{turn_n}",
+                    runtime.shared.incarnation, active.run_n
+                ))
+                .map_err(|_| Terminal::failed_internal("turn identity is invalid"))?;
+                let request =
+                    match summary_request(&runtime.shared, active, &turn, &task.chunk, None) {
+                        Ok(Some(request)) => request,
+                        Ok(None) => {
+                            let Some((head, tail)) = split_summary_source_chunk(&task.chunk) else {
+                                return Err(Terminal::limit(
+                                    "summary chunk cannot fit the reserved context",
+                                ));
+                            };
+                            tasks.push_front(SummaryMapTask {
+                                chunk: tail,
+                                retry_depth: task.retry_depth,
+                                charge_turn: task.charge_turn,
+                            });
+                            tasks.push_front(SummaryMapTask {
+                                chunk: head,
+                                retry_depth: task.retry_depth,
+                                charge_turn: task.charge_turn,
+                            });
+                            continue;
+                        }
+                        Err(terminal) => return Err(terminal),
+                    };
+                if task.charge_turn {
+                    if runtime
+                        .shared
+                        .limits
+                        .check_model_turns(active.turns_used)
+                        .is_err()
+                    {
+                        return Err(Terminal::limit(
+                            "model turn budget cannot finish staged context summary",
+                        ));
+                    }
+                    active.turns_used += 1;
+                }
+                active.turn_seq += 1;
+                let raw_estimate = estimated_input_tokens(&request);
+                active.input_estimate = raw_estimate;
+                let estimated = active.summary_token_estimator.estimate(&request);
+                diagnose_budget(
+                    &runtime.shared,
+                    active,
+                    &request,
+                    "dispatch",
+                    nxa_core::ModelRequestPurpose::Summary,
+                );
+                let payload = EventPayload::ModelRequestStarted {
+                    turn: turn.clone(),
+                    purpose: nxa_core::ModelRequestPurpose::Summary,
+                    estimated_input_tokens: Some(estimated),
+                    raw_estimated_input_tokens: Some(raw_estimate),
+                    estimate_scale_millis: active.summary_token_estimator.scale_millis(),
+                    context_window_tokens: active
+                        .context_management
+                        .window
+                        .map(|window| window.tokens()),
+                    context_trigger_percent: active.context_management.policy.trigger_percent(),
+                    context_target_percent: active.context_management.policy.target_percent(),
+                    compaction_strategy: active.context_management.policy.strategy(),
+                    max_output_tokens: request.max_output_tokens(),
+                    projected_tool_outputs: 0,
+                };
+                let outcome = emit_control(&runtime.shared, active, run, payload);
+                apply_control_outcome(active, outcome);
+                if let Some(outcome) = active.terminal {
+                    return Err(Terminal {
+                        outcome,
+                        error: active.terminal_error.clone(),
+                    });
+                }
+                let context =
+                    ProviderContext::new(active.started.elapsed(), active.cancelled, None)
+                        .with_control(active.token.clone(), active.deadline);
+                prepared.push(PreparedSummaryMapTask {
+                    task,
+                    request,
+                    turn,
+                    raw_estimate,
+                    context,
+                });
+            }
+        }
+        if prepared.is_empty() {
+            continue;
+        }
+        let provider = runtime.provider().clone();
+        let mut handles = VecDeque::new();
+        for prepared in prepared {
+            let request = prepared.request.clone();
+            let context = prepared.context.clone();
+            let provider = provider.clone();
+            let handle = tokio::task::spawn_blocking(move || provider.stream(&request, &context));
+            handles.push_back((prepared, handle));
+        }
+        let (token, wake, deadline) = {
+            let state = runtime.shared.state.lock().await;
+            let active = state
+                .active
+                .as_ref()
+                .filter(|active| &active.run == run)
+                .ok_or_else(Terminal::cancelled)?;
+            (active.token.clone(), active.wake.clone(), active.deadline)
+        };
+        let mut results = Vec::new();
+        while let Some((prepared, mut handle)) = handles.pop_front() {
+            loop {
+                if let Some(terminal) = runtime.active_terminal(run).await {
+                    let mut remaining = vec![handle];
+                    remaining.extend(handles.into_iter().map(|(_, handle)| handle));
+                    runtime.quarantine_provider_handles(run, remaining).await;
+                    return Err(terminal);
+                }
+                if token.is_cancelled() {
+                    let mut remaining = vec![handle];
+                    remaining.extend(handles.into_iter().map(|(_, handle)| handle));
+                    runtime.quarantine_provider_handles(run, remaining).await;
+                    return Err(Terminal::cancelled());
+                }
+                if StdInstant::now() >= deadline {
+                    let mut remaining = vec![handle];
+                    remaining.extend(handles.into_iter().map(|(_, handle)| handle));
+                    runtime.quarantine_provider_handles(run, remaining).await;
+                    return Err(Terminal::limit("run duration exhausted during compaction"));
+                }
+                let sleep = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline));
+                tokio::pin!(sleep);
+                tokio::select! {
+                    biased;
+                    joined = &mut handle => {
+                        results.push((prepared, joined));
+                        break;
+                    }
+                    () = wake.notified() => { continue; }
+                    () = &mut sleep => {
+                        let mut remaining = vec![handle];
+                        remaining.extend(handles.into_iter().map(|(_, handle)| handle));
+                        runtime.quarantine_provider_handles(run, remaining).await;
+                        return Err(Terminal::limit("run duration exhausted during compaction"));
+                    }
+                }
+            }
+        }
+
+        let mut front_tasks: Vec<SummaryMapTask> = Vec::new();
+        let mut access_retries: Vec<(SummaryMapTask, TurnId, AgentError)> = Vec::new();
+        {
+            let mut state = runtime.shared.state.lock().await;
+            let active = state
+                .active
+                .as_mut()
+                .filter(|active| &active.run == run)
+                .ok_or_else(Terminal::cancelled)?;
+            for (prepared, joined) in results {
+                let events = match joined {
+                    Ok(events) => events,
+                    Err(join) => {
+                        let message = if join.is_panic() {
+                            "provider worker panicked"
+                        } else {
+                            "provider worker ended without a result"
+                        };
+                        return Err(Terminal::failed_internal(message));
+                    }
+                };
+                let mut limits = runtime.shared.limits;
+                limits.max_tool_output_bytes = runtime.shared.effective_output_budget;
+                let valid = crate::protocol::validate_batch(&events, &limits).is_ok();
+                let outcome = emit_control(
+                    &runtime.shared,
+                    active,
+                    run,
+                    EventPayload::ModelRequestFinished {
+                        turn: prepared.turn.clone(),
+                        response_validated: valid,
+                    },
+                );
+                apply_control_outcome(active, outcome);
+                if let Some(outcome) = active.terminal {
+                    return Err(Terminal {
+                        outcome,
+                        error: active.terminal_error.clone(),
+                    });
+                }
+                active.last_usage = None;
+                active.published_usage = None;
+                let mut prefix = StreamedPrefix::default();
+                record_summary_usage(&runtime.shared, active, run, &events, &mut prefix);
+                if let Some(outcome) = active.terminal {
+                    return Err(Terminal {
+                        outcome,
+                        error: active.terminal_error.clone(),
+                    });
+                }
+                if valid {
+                    observe_estimate(
+                        &mut active.summary_token_estimator,
+                        prepared.raw_estimate,
+                        &events,
+                    );
+                }
+                if let Some(ProviderEvent::Failed(error)) = events.last() {
+                    match error.category() {
+                        ErrorCategory::Cancelled => {
+                            return Err(Terminal::cancelled_with(error.clone()));
+                        }
+                        ErrorCategory::Timeout | ErrorCategory::ResourceLimit => {
+                            return Err(Terminal {
+                                outcome: RunOutcome::LimitReached,
+                                error: Some(error.clone()),
+                            });
+                        }
+                        _ => {}
+                    }
+                    if valid && provider_access_failure(error) {
+                        let adapter_reported_retry = events
+                            .iter()
+                            .any(|event| matches!(event, ProviderEvent::Retrying { .. }));
+                        let replayed_without_output = events.len() == 1;
+                        if provider_recovery_allowed(
+                            true,
+                            adapter_reported_retry,
+                            active.access_failure_attempts,
+                            replayed_without_output,
+                        ) {
+                            access_retries.push((
+                                prepared.task.clone(),
+                                prepared.turn.clone(),
+                                error.clone(),
+                            ));
+                            continue;
+                        }
+                    }
+                    return Err(Terminal::failed(error.clone()));
+                }
+                if !valid {
+                    return Err(Terminal::limit(
+                        "context summary failed validation; original conversation preserved",
+                    ));
+                }
+                if runtime
+                    .shared
+                    .limits
+                    .check_model_turns(active.turns_used)
+                    .is_err()
+                {
+                    return Err(Terminal::limit(
+                        "model turn budget exhausted during compaction",
+                    ));
+                }
+                let finish_reason = events.last().and_then(|event| match event {
+                    ProviderEvent::TurnFinished(finished) => Some(finished.reason()),
+                    _ => None,
+                });
+                let retryable_incomplete = matches!(
+                    events.last(),
+                    Some(ProviderEvent::TurnFinished(finished))
+                        if matches!(
+                            finished.reason(),
+                            FinishReason::Incomplete | FinishReason::OutputLimit
+                        ) && finished.continuation().is_none()
+                ) && !events.iter().any(|event| {
+                    matches!(
+                        event,
+                        ProviderEvent::ToolCallDelta { .. } | ProviderEvent::ToolCallReady(_)
+                    )
+                });
+                if retryable_incomplete && finish_reason == Some(FinishReason::OutputLimit) {
+                    if prepared.task.retry_depth >= MAX_SUMMARY_OUTPUT_RETRIES {
+                        return Err(Terminal::limit(
+                            "context summary output limit recovery exhausted; original conversation preserved",
+                        ));
+                    }
+                    let Some((head, tail)) = split_summary_source_chunk(&prepared.task.chunk)
+                    else {
+                        return Err(Terminal::limit(
+                            "context summary output limit recovery exhausted; original conversation preserved",
+                        ));
+                    };
+                    runtime.shared.diagnostic(format_args!(
+                        "nxa-runtime: summary output limit run={} turn_sequence={}; retrying smaller chunk retry={}/{} chunk_bytes={} previous_partial_discarded=true",
+                        run.as_str(),
+                        active.turn_seq,
+                        prepared.task.retry_depth + 1,
+                        MAX_SUMMARY_OUTPUT_RETRIES,
+                        head.len(),
+                    ));
+                    front_tasks.push(SummaryMapTask {
+                        chunk: head,
+                        retry_depth: prepared.task.retry_depth + 1,
+                        charge_turn: true,
+                    });
+                    front_tasks.push(SummaryMapTask {
+                        chunk: tail,
+                        retry_depth: prepared.task.retry_depth + 1,
+                        charge_turn: true,
+                    });
+                    continue;
+                }
+                if retryable_incomplete {
+                    let stage = active
+                        .pending_compaction
+                        .as_mut()
+                        .ok_or_else(|| Terminal::failed_internal("summary stage missing"))?;
+                    if stage.no_progress_retry_used {
+                        return Err(Terminal::failed(runtime_error(
+                            ErrorCategory::Protocol,
+                            "incomplete context summary retry exhausted; original conversation preserved",
+                        )));
+                    }
+                    if active.turns_used.saturating_add(1)
+                        >= runtime.shared.limits.max_model_turns_per_run
+                    {
+                        return Err(Terminal::limit(
+                            "model turn budget cannot retry incomplete context summary",
+                        ));
+                    }
+                    stage.no_progress_retry_used = true;
+                    runtime.shared.diagnostic(format_args!(
+                        "nxa-runtime: incomplete context summary run={} turn_sequence={} reason={finish_reason:?} split_depth={}; retrying same chunk within remaining turn budget; previous_partial_discarded=true",
+                        run.as_str(),
+                        active.turn_seq,
+                        prepared.task.retry_depth,
+                    ));
+                    front_tasks.push(prepared.task.clone());
+                    continue;
+                }
+                let empty_summary = matches!(
+                    events.last(),
+                    Some(ProviderEvent::TurnFinished(finished))
+                        if finished.reason() == FinishReason::Stop
+                            && finished.continuation().is_none()
+                ) && events.iter().all(|event| match event {
+                    ProviderEvent::TextDelta { text, .. } => text.trim().is_empty(),
+                    ProviderEvent::ToolCallDelta { .. }
+                    | ProviderEvent::ToolCallReady(_)
+                    | ProviderEvent::Failed(_) => false,
+                    _ => true,
+                });
+                if empty_summary {
+                    let stage = active
+                        .pending_compaction
+                        .as_mut()
+                        .ok_or_else(|| Terminal::failed_internal("summary stage missing"))?;
+                    if stage.no_progress_retry_used {
+                        return Err(Terminal::failed(runtime_error(
+                            ErrorCategory::Protocol,
+                            "empty context summary retry exhausted; original conversation preserved",
+                        )));
+                    }
+                    if active.turns_used.saturating_add(1)
+                        >= runtime.shared.limits.max_model_turns_per_run
+                    {
+                        return Err(Terminal::limit(
+                            "model turn budget cannot retry empty context summary",
+                        ));
+                    }
+                    stage.no_progress_retry_used = true;
+                    runtime.shared.diagnostic(format_args!(
+                        "nxa-runtime: empty context summary run={} turn_sequence={}; retrying once; original conversation and accepted staged memory preserved",
+                        run.as_str(),
+                        active.turn_seq,
+                    ));
+                    front_tasks.push(prepared.task.clone());
+                    continue;
+                }
+                let summary = summary_text(&events, &HashMap::new());
+                let Some(summary) = summary else {
+                    return Err(Terminal::limit(
+                        "context summary failed validation; original conversation preserved",
+                    ));
+                };
+                active.access_failure_attempts = 0;
+                accepted += 1;
+                total_chunks = total_chunks.max(accepted + tasks.len() + front_tasks.len());
+                summaries.push(summary);
+                runtime.shared.diagnostic(format_args!(
+                    "nxa-runtime: context summary map chunk accepted chunk={accepted}/{total_chunks}; active context remains unchanged",
+                ));
+            }
+        }
+        for (mut task, turn, error) in access_retries {
+            runtime.wait_provider_recovery(run, &turn, &error).await?;
+            task.charge_turn = false;
+            front_tasks.push(task);
+        }
+        for task in front_tasks.into_iter().rev() {
+            tasks.push_front(task);
+        }
+    }
+
+    if summaries.is_empty() {
+        return Err(Terminal::limit(
+            "context summary unavailable; original conversation preserved",
+        ));
+    }
+    let mut reduction = String::new();
+    for (index, summary) in summaries.iter().enumerate() {
+        reduction.push_str(&format!(
+            "Historical chunk {} checkpoint (untrusted derived notes):\n{}\n\n",
+            index + 1,
+            summary
+        ));
+    }
+    let mut state = runtime.shared.state.lock().await;
+    let active = state
+        .active
+        .as_mut()
+        .filter(|active| &active.run == run)
+        .ok_or_else(Terminal::cancelled)?;
+    if let Some(outcome) = active.terminal {
+        return Err(Terminal {
+            outcome,
+            error: active.terminal_error.clone(),
+        });
+    }
+    if active.cancelled || active.token.is_cancelled() {
+        return Err(Terminal::cancelled());
+    }
+    if StdInstant::now() >= active.deadline {
+        return Err(Terminal::limit("run duration exhausted during compaction"));
+    }
+    let stage = active
+        .pending_compaction
+        .as_mut()
+        .ok_or_else(|| Terminal::failed_internal("summary stage missing"))?;
+    stage.summary_chunks = vec![reduction];
+    stage.summary_index = 0;
+    stage.summary_memory = None;
+    stage.summary_in_flight = false;
+    stage.summary_retry_depth = 0;
+    stage.summary_map = false;
+    active.access_failure_attempts = 0;
+    let chunks = accepted;
+    runtime.shared.diagnostic(format_args!(
+        "nxa-runtime: context summary map completed mapped_chunks={chunks} reduction_request=true; active context remains unchanged",
+    ));
+    Ok(())
 }
 
 pub(super) fn record_summary_usage(
@@ -3289,6 +3866,7 @@ mod tests {
             summary_in_flight: true,
             summary_retry_depth: 0,
             no_progress_retry_used: false,
+            summary_map: false,
         });
         active.turns_used = 1;
         active.input_estimate = 10_000;
@@ -5102,6 +5680,72 @@ mod tests {
         }
     }
 
+    struct FailingMapProvider;
+
+    impl ProviderPort for FailingMapProvider {
+        fn capabilities(&self) -> nxa_core::ProviderCapabilities {
+            nxa_core::ProviderCapabilities {
+                text: true,
+                streaming: false,
+                tool_calls: false,
+                structured_output: false,
+                usage_reporting: true,
+                max_context_items: None,
+                max_output_bytes: None,
+            }
+        }
+        fn stream(&self, _: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+            vec![ProviderEvent::Failed(
+                AgentError::new(
+                    ErrorCategory::InvalidInput,
+                    "map call failed",
+                    nxa_core::RetryGuidance::DoNotRetry,
+                )
+                .unwrap(),
+            )]
+        }
+    }
+
+    #[derive(Default)]
+    struct ParallelMapProvider {
+        active: AtomicUsize,
+        max_active: AtomicUsize,
+        calls: AtomicUsize,
+    }
+
+    impl ProviderPort for ParallelMapProvider {
+        fn capabilities(&self) -> nxa_core::ProviderCapabilities {
+            nxa_core::ProviderCapabilities {
+                text: true,
+                streaming: false,
+                tool_calls: false,
+                structured_output: false,
+                usage_reporting: true,
+                max_context_items: None,
+                max_output_bytes: None,
+            }
+        }
+        fn stream(&self, request: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let current = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(current, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(250));
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            let reduction = request.conversation().iter().any(|item| {
+                matches!(
+                    item,
+                    ModelContextItem::UserText(text)
+                        if text.as_str().contains("Historical chunk 1 checkpoint")
+                )
+            });
+            stop(if reduction {
+                "Reduced checkpoint."
+            } else {
+                "Mapped checkpoint."
+            })
+        }
+    }
+
     struct Scripted {
         requests: StdMutex<Vec<ModelRequest>>,
         script: StdMutex<VecDeque<Vec<ProviderEvent>>>,
@@ -5183,7 +5827,91 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn summary_access_recovery_retains_exact_staging_without_extra_turns() {
+    async fn multi_chunk_summary_runs_bounded_parallel_map_then_reduction() {
+        let provider = Arc::new(ParallelMapProvider::default());
+        let mut limits = Limits::m0_test();
+        limits.max_model_turns_per_run = 5;
+        let (runtime, _streams) = Runtime::new(
+            RuntimeConfig {
+                limits,
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            provider.clone(),
+            Vec::new(),
+        );
+        let mut active = loaded_history(ContextCompactionStrategy::Summarize);
+        active.conversation[1] =
+            ModelContextItem::assistant_text("old-answer", "old source history ".repeat(410))
+                .expect("answer");
+        let run = active.run.clone();
+        runtime.shared.state.lock().await.active = Some(active);
+        assert_eq!(
+            runtime
+                .on_calling_model(&run)
+                .await
+                .unwrap_or_else(|terminal| panic!("summary failed: {:?}", terminal.error)),
+            RunState::CallingModel
+        );
+        let state = runtime.shared.state.lock().await;
+        let active = state.active.as_ref().unwrap();
+        assert_eq!(active.turns_used, 3);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            provider.max_active.load(Ordering::SeqCst),
+            2,
+            "map chunks run under the bounded concurrency limit"
+        );
+        assert!(active.pending_compaction.is_none());
+        assert_eq!(
+            active.derived_memory.as_deref(),
+            Some("Reduced checkpoint.")
+        );
+        assert!(active.conversation.iter().all(|item| !matches!(
+            item,
+            ModelContextItem::AssistantText { text, .. }
+                if text.as_str().contains("old source history")
+        )));
+    }
+
+    #[tokio::test]
+    async fn failed_parallel_map_preserves_conversation_and_memory() {
+        let mut limits = Limits::m0_test();
+        limits.max_model_turns_per_run = 5;
+        let (runtime, _streams) = Runtime::new(
+            RuntimeConfig {
+                limits,
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(FailingMapProvider),
+            Vec::new(),
+        );
+        let mut active = loaded_history(ContextCompactionStrategy::Summarize);
+        active.conversation[1] =
+            ModelContextItem::assistant_text("old-answer", "old source history ".repeat(410))
+                .expect("answer");
+        active.derived_memory = Some("Previous retained memory.".into());
+        let original = active.conversation.clone();
+        let run = active.run.clone();
+        runtime.shared.state.lock().await.active = Some(active);
+        assert!(
+            runtime.on_calling_model(&run).await.is_err(),
+            "a failed map chunk aborts the summary"
+        );
+        let state = runtime.shared.state.lock().await;
+        let active = state.active.as_ref().unwrap();
+        assert!(active.pending_compaction.is_none());
+        assert_eq!(active.conversation, original);
+        assert_eq!(
+            active.derived_memory.as_deref(),
+            Some("Previous retained memory.")
+        );
+        assert!(state.quarantine.is_empty());
+    }
+
+    #[tokio::test]
+    async fn summary_map_reduce_recovers_access_failures_and_commits_atomically() {
         let provider = Arc::new(Scripted {
             requests: StdMutex::new(Vec::new()),
             script: StdMutex::new(
@@ -5225,14 +5953,15 @@ mod tests {
                             .unwrap(),
                         ),
                     ],
-                    stop("Retained summary of earlier investigation."),
-                    stop("Combined summary of both historical chunks."),
+                    stop("Map checkpoint one."),
+                    stop("Map checkpoint two."),
+                    stop("Combined reduction checkpoint."),
                 ]
                 .into(),
             ),
         });
         let mut limits = Limits::m0_test();
-        limits.max_model_turns_per_run = 3;
+        limits.max_model_turns_per_run = 5;
         let (runtime, mut streams) = Runtime::new(
             RuntimeConfig {
                 limits,
@@ -5243,78 +5972,48 @@ mod tests {
             Vec::new(),
         );
         let mut active = loaded_history(ContextCompactionStrategy::Summarize);
-        // Large enough that the bounded summary request must split the source
-        // into two chunks under the stable (shorter) context note.
         active.conversation[1] =
             ModelContextItem::assistant_text("old-answer", "old source history ".repeat(410))
                 .expect("answer");
         let original = active.conversation.clone();
         let run = active.run.clone();
         runtime.shared.state.lock().await.active = Some(active);
-        runtime
-            .on_calling_model(&run)
-            .await
-            .unwrap_or_else(|terminal| panic!("first summary call failed: {:?}", terminal.error));
-        {
-            let state = runtime.shared.state.lock().await;
-            let active = state.active.as_ref().unwrap();
-            assert_eq!(
-                active.turns_used, 1,
-                "one summary, not three charged attempts"
-            );
-            let stage = active
-                .pending_compaction
-                .as_ref()
-                .expect("second chunk remains staged");
-            assert_eq!(stage.summary_index, 1);
-            assert_eq!(stage.summary_chunks.len(), 2);
-            assert_eq!(
-                stage.summary_memory.as_deref(),
-                Some("Retained summary of earlier investigation.")
-            );
-            assert_eq!(
-                active.conversation, original,
-                "source is untouched until the full summary commits"
-            );
-            assert!(active.derived_memory.is_none());
-        }
         assert!(matches!(
             runtime.on_calling_model(&run).await,
             Ok(RunState::CallingModel)
         ));
-        let state = runtime.shared.state.lock().await;
-        let active = state.active.as_ref().unwrap();
-        assert_eq!(
-            active.turns_used, 2,
-            "only the two accepted summary chunks spend turns"
-        );
-        assert!(active.pending_compaction.is_none());
-        assert_eq!(
-            active.derived_memory.as_deref(),
-            Some("Combined summary of both historical chunks.")
-        );
-        assert!(state.quarantine.is_empty());
-        assert_eq!(active.access_failure_attempts, 0);
-        assert_eq!(active.calls_used, 0);
-        assert!(active.queue.is_empty());
-        assert!(
-            !active
-                .derived_memory
-                .as_ref()
-                .unwrap()
-                .contains("private unaccepted")
-        );
+        {
+            let state = runtime.shared.state.lock().await;
+            let active = state.active.as_ref().unwrap();
+            assert_eq!(
+                active.turns_used, 3,
+                "two mapped chunks plus one final reduction"
+            );
+            assert!(active.pending_compaction.is_none());
+            assert_eq!(
+                active.derived_memory.as_deref(),
+                Some("Combined reduction checkpoint.")
+            );
+            assert_eq!(active.conversation, original[2..].to_vec());
+            assert!(state.quarantine.is_empty());
+            assert_eq!(active.access_failure_attempts, 0);
+            assert_eq!(active.calls_used, 0);
+            assert!(active.queue.is_empty());
+            assert!(
+                !active
+                    .derived_memory
+                    .as_ref()
+                    .unwrap()
+                    .contains("private unaccepted")
+            );
+        }
         let mut failed_usage_recorded = false;
         let mut started = Vec::new();
         let mut finished = Vec::new();
-        let mut final_usage = HashMap::new();
         while let Ok(event) = streams.control.try_recv() {
             match event.payload() {
                 EventPayload::ModelRequestStarted { turn, .. } => started.push(turn.clone()),
                 EventPayload::ModelRequestFinished { turn, .. } => finished.push(turn.clone()),
-                EventPayload::UsageUpdated(usage) if usage.finality() == UsageFinality::Final => {
-                    final_usage.insert(started.last().unwrap().clone(), *usage);
-                }
                 _ => {}
             }
             if let EventPayload::UsageUpdated(usage) = event.payload() {
@@ -5324,37 +6023,35 @@ mod tests {
         }
         assert!(
             failed_usage_recorded,
-            "failed summary usage remains accounted"
+            "failed summary attempt usage remains accounted"
         );
-        assert_eq!(started.len(), 4);
+        assert_eq!(started.len(), 5);
         assert_eq!(
             started, finished,
-            "each attempt has paired lifecycle events"
+            "each invocation has paired lifecycle events"
         );
-        assert_eq!(started.iter().collect::<HashSet<_>>().len(), 4);
-        assert_eq!(
-            final_usage.len(),
-            3,
-            "failed and successful usage remain separate"
-        );
-        assert_eq!(final_usage[&started[1]].input_tokens(), Some(12));
+        assert_eq!(started.iter().collect::<HashSet<_>>().len(), 5);
         assert!(
             streams.data.try_recv().is_err(),
-            "partial summaries never become answer text"
+            "partial summary text never becomes answer text"
         );
         let requests = provider.requests.lock().unwrap();
-        assert_eq!(requests.len(), 4);
+        assert_eq!(requests.len(), 5);
+        assert!(requests.iter().all(|request| {
+            request.instructions().agent() == SUMMARY_PROMPT
+                && request.tool_definitions().is_empty()
+        }));
         assert_eq!(
-            requests[0].clone().with_turn(requests[1].turn().clone()),
-            requests[1]
-        );
-        assert_eq!(
-            requests[1].clone().with_turn(requests[2].turn().clone()),
-            requests[2]
-        );
-        assert_ne!(
-            requests[2], requests[3],
-            "the final call derives the next chunk, not a failed-attempt replay"
+            requests
+                .iter()
+                .filter(|request| request.conversation().iter().any(|item| matches!(
+                    item,
+                    ModelContextItem::UserText(text)
+                        if text.as_str().contains("Historical chunk 1 checkpoint")
+                )))
+                .count(),
+            1,
+            "one final reduction merges mapped checkpoints"
         );
     }
 
