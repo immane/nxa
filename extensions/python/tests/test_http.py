@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
 import unittest
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from nxa_sdk import HttpClient, HttpControlError, sse
 
@@ -30,7 +30,7 @@ DISCOVERY = {
 
 
 class SseResponse:
-    def __init__(self, chunks: list[bytes], status: int = 200):
+    def __init__(self, chunks: Iterable[bytes], status: int = 200):
         self.chunks = chunks
         self.status = status
 
@@ -302,6 +302,42 @@ class HttpClientTests(unittest.TestCase):
         with self.assertRaises(HttpControlError) as caught:
             list(sse([b"data: \xff\n\n"]))
         self.assertEqual(caught.exception.code, "protocol")
+
+    def test_observe_delivers_small_events_before_the_stream_closes(self) -> None:
+        started = projected(0, "run.started")
+        finished = projected(1, "run.finished", terminal=True)
+        notified = threading.Event()
+        stalled: list[bool] = []
+
+        def handler(method: str, path: str, _headers: dict[str, str], _body: bytes) -> Any:
+            if method == "GET" and path == "/extensions/v1/sessions/session-one/runs/run-1/events":
+                def chunks() -> Iterable[bytes]:
+                    yield ("data: " + json.dumps(started) + "\n\n").encode()
+                    if not notified.wait(timeout=2):
+                        stalled.append(True)
+                    yield ("data: " + json.dumps(finished) + "\n\n").encode()
+
+                return SseResponse(chunks())
+            return 404, {"error": "unknown"}
+
+        with FakeServer(handler) as server:
+            client = HttpClient(
+                server.base_url,
+                GRANT,
+                INSTALLATION,
+                capabilities=DISCOVERY,
+            )
+            seen: list[str] = []
+
+            def observe(event: dict[str, Any]) -> None:
+                seen.append(event["kind"])
+                if event["kind"] == "run.started":
+                    notified.set()
+
+            terminal = client.observe("session-one", "run-1", observe)
+        self.assertEqual(stalled, [])
+        self.assertEqual(seen, ["run.started", "run.finished"])
+        self.assertTrue(terminal["terminal"])
 
     def test_observe_validates_cursors_frames_and_requires_terminal(self) -> None:
         events = [

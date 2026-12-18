@@ -399,9 +399,11 @@ class HttpClient:
 
             def chunks() -> Iterator[bytes]:
                 assert response is not None
+                read1 = getattr(response, "read1", None)
+                reader = read1 if callable(read1) else response.read
                 while True:
                     try:
-                        chunk = response.read(4096)
+                        chunk = reader(4096)
                     except (TimeoutError, socket.timeout):
                         raise HttpControlError("interrupted") from None
                     except (OSError, http.client.HTTPException):
