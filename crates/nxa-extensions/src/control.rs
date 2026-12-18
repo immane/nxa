@@ -802,9 +802,20 @@ impl ExtensionControl {
         }) {
             return Err(ControlError::Conflict);
         }
+        let grant_tokens: Vec<String> = inner
+            .grants
+            .iter()
+            .filter(|(_, grant)| grant.scope() == *scope)
+            .map(|(token, _)| token.clone())
+            .collect();
         let removed = inner.scopes.remove(scope).ok_or(ControlError::Conflict)?;
+        let removed_grants: Vec<(String, Grant)> = grant_tokens
+            .into_iter()
+            .filter_map(|token| inner.grants.remove(&token).map(|grant| (token, grant)))
+            .collect();
         if let Err(error) = inner.commit() {
             inner.scopes.insert(scope.clone(), removed);
+            inner.grants.extend(removed_grants);
             return Err(error);
         }
         Ok(())
@@ -4720,6 +4731,39 @@ mod tests {
             Err(ControlError::Unauthorized)
         ));
         assert!(control.inspect_scope(&scope).unwrap().retired);
+    }
+
+    #[test]
+    fn retiring_scope_drops_revoked_grant_records_and_keeps_floor() {
+        let control = Arc::new(ExtensionControl::new());
+        control.set_now(0).unwrap();
+        let token = control
+            .issue(GrantSpec {
+                generation: 1,
+                expires_ms: 100,
+                ..spec(0)
+            })
+            .unwrap();
+        let scope = OperationScope {
+            principal: "planner".into(),
+            installation: installation(),
+            generation: 1,
+        };
+        assert!(control.revoke(&token));
+        control.retire_scope(&scope).unwrap();
+        assert!(matches!(
+            control.inspect(&token),
+            Err(ControlError::Unauthorized)
+        ));
+        assert!(control.inspect_scope(&scope).unwrap().retired);
+        assert!(matches!(
+            control.issue(GrantSpec {
+                generation: 1,
+                expires_ms: 200,
+                ..spec(0)
+            }),
+            Err(ControlError::Conflict)
+        ));
     }
 
     #[test]
