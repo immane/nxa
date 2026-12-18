@@ -397,6 +397,7 @@ struct ActiveRun {
     run_instructions: Option<ModelInstructions>,
     context_management: nxa_core::ContextManagementSettings,
     reasoning_replay_policy: nxa_core::ReasoningReplayPolicy,
+    background_summary: Option<context_compaction::HeldSummary>,
     derived_memory: Option<String>,
     pending_compaction: Option<PendingCompaction>,
     input_estimate: u64,
@@ -1306,6 +1307,7 @@ impl Runtime {
             run_instructions,
             context_management,
             reasoning_replay_policy,
+            background_summary: None,
             derived_memory,
             pending_compaction: None,
             input_estimate: 0,
@@ -2551,6 +2553,7 @@ impl Runtime {
     }
 
     async fn on_calling_model(&self, run: &RunId) -> Result<RunState, Terminal> {
+        context_compaction::drive_background_summary(self, run).await?;
         let map_phase = {
             let state = self.shared.state.lock().await;
             state
@@ -5475,6 +5478,33 @@ impl Runtime {
         if active.run != *run || active.finished_sent {
             state.active = Some(active);
             return;
+        }
+        if let Some((turn, handle)) = context_compaction::finish_background_summary(&mut active) {
+            let outcome = emit_control(
+                &self.shared,
+                &mut active,
+                run,
+                EventPayload::ModelRequestFinished {
+                    turn,
+                    response_validated: false,
+                },
+            );
+            apply_control_outcome(&mut active, outcome);
+            if let Some(handle) = handle {
+                state.quarantine.push(QuarantineMeta {
+                    run: run.clone(),
+                    call: None,
+                });
+                let shared = self.shared.clone();
+                let run = run.clone();
+                tokio::spawn(async move {
+                    let _ = handle.await;
+                    let mut state = shared.state.lock().await;
+                    state
+                        .quarantine
+                        .retain(|meta| !(meta.run == run && meta.call.is_none()));
+                });
+            }
         }
         // Only explicit user cancellation dominates terminal arbitration.
         // Internal token cancellation (e.g. stream overflow) retains its cause.
@@ -10507,6 +10537,7 @@ mod cov_runtime_private {
             run_instructions: None,
             context_management: nxa_core::ContextManagementSettings::default(),
             reasoning_replay_policy: nxa_core::ReasoningReplayPolicy::Required,
+            background_summary: None,
             derived_memory: None,
             pending_compaction: None,
             input_estimate: 0,
@@ -12421,6 +12452,7 @@ mod cov_runtime_topup_private {
             run_instructions: None,
             context_management: nxa_core::ContextManagementSettings::default(),
             reasoning_replay_policy: nxa_core::ReasoningReplayPolicy::Required,
+            background_summary: None,
             derived_memory: None,
             pending_compaction: None,
             input_estimate: 0,

@@ -2418,6 +2418,589 @@ pub(super) async fn execute_summary_map_phase(
     Ok(())
 }
 
+/// An opt-in summary computed from a pre-threshold snapshot and held until
+/// the conversation reaches its compaction trigger. Held work still consumes
+/// provider tokens when unused and may affect prompt-cache behavior.
+pub(super) struct HeldSummary {
+    snapshot_len: usize,
+    snapshot_conversation: Vec<ModelContextItem>,
+    snapshot_derived_memory: Option<String>,
+    snapshot_profile: String,
+    snapshot_instructions: Option<ModelInstructions>,
+    snapshot_settings: nxa_core::ContextManagementSettings,
+    snapshot_note: String,
+    stage_items: Vec<ModelContextItem>,
+    history_len: usize,
+    removed: usize,
+    turn: TurnId,
+    raw_estimate: u64,
+    cancel: CancellationToken,
+    handle: Option<JoinHandle<Vec<ProviderEvent>>>,
+    completed_summary: Option<String>,
+}
+
+pub(super) fn finish_background_summary(
+    active: &mut ActiveRun,
+) -> Option<(TurnId, Option<JoinHandle<Vec<ProviderEvent>>>)> {
+    let held = active.background_summary.take()?;
+    held.cancel.cancel();
+    Some((held.turn, held.handle))
+}
+
+fn held_summary_matches(active: &ActiveRun, held: &HeldSummary) -> bool {
+    active.conversation.len() >= held.snapshot_len
+        && active.conversation[..held.snapshot_len] == held.snapshot_conversation
+        && active.derived_memory == held.snapshot_derived_memory
+        && active.profile == held.snapshot_profile
+        && active.run_instructions == held.snapshot_instructions
+        && active.context_management == held.snapshot_settings
+        && active.context_note == held.snapshot_note
+}
+
+fn background_pressure_reached(shared: &Shared, active: &ActiveRun) -> bool {
+    let Some(window) = active.context_management.window else {
+        return false;
+    };
+    let window_tokens = u64::from(window.tokens());
+    let policy = active.context_management.policy;
+    let output = active
+        .context_management
+        .output_reserve_tokens(window_tokens);
+    let safety = active
+        .context_management
+        .compaction_safety_headroom_tokens(window_tokens);
+    let archive_available = shared.session_store.is_some()
+        && shared
+            .tools
+            .contains_key(crate::runtime::archive::HOST_ARCHIVE_TOOL);
+    let input = match estimate_projected_items(
+        shared,
+        active,
+        &active.conversation,
+        active.derived_memory.as_deref(),
+        archive_available,
+    ) {
+        Ok(input) => input,
+        Err(_) => return false,
+    };
+    needs_compaction(
+        input,
+        window_tokens,
+        policy.trigger_percent(),
+        output,
+        safety,
+    ) || input.saturating_add(output) > window_tokens
+        || over_byte_budget(active)
+}
+
+fn accept_held_summary(
+    shared: &Arc<Shared>,
+    active: &mut ActiveRun,
+    items: Vec<ModelContextItem>,
+    history_len: usize,
+    removed: usize,
+    summary: &str,
+) -> Result<bool, Terminal> {
+    let turn = TurnId::new("context-projection")
+        .map_err(|_| Terminal::failed_internal("projection turn identity is invalid"))?;
+    let archive_available = shared.session_store.is_some()
+        && shared
+            .tools
+            .contains_key(crate::runtime::archive::HOST_ARCHIVE_TOOL);
+    let candidate_items = if active.continuation.is_some() {
+        items.clone()
+    } else {
+        prune_context_payloads(&items, archive_available).map_err(Terminal::failed)?
+    };
+    let Ok(original_request) =
+        normal_request_with_memory(shared, active, &turn, &candidate_items, Some(summary))
+    else {
+        return Ok(false);
+    };
+    let Ok(previewed) = preview_old_outputs(active, original_request.clone(), archive_available)
+    else {
+        return Ok(false);
+    };
+    let Some(request) = (if let Some(window) = active.context_management.window {
+        let window = u64::from(window.tokens());
+        let output = active.context_management.output_reserve_tokens(window);
+        if estimate(active, &previewed).saturating_add(output) > window {
+            preview_request_for_headroom(active, original_request, window, output).ok()
+        } else {
+            Some(previewed)
+        }
+    } else {
+        Some(previewed)
+    }) else {
+        return Ok(false);
+    };
+    diagnose_budget(
+        shared,
+        active,
+        &request,
+        "summary_candidate",
+        nxa_core::ModelRequestPurpose::Task,
+    );
+    let input = estimate(active, &request);
+    let output = active.context_management.window.map_or(0, |window| {
+        active
+            .context_management
+            .output_reserve_tokens(u64::from(window.tokens()))
+    });
+    let items_fit = request.conversation().len() <= shared.context_items_bound;
+    let budget_fits = active
+        .context_management
+        .window
+        .is_none_or(|window| input.saturating_add(output) <= u64::from(window.tokens()));
+    if !items_fit || !budget_fits {
+        return Ok(false);
+    }
+    let stage = PendingCompaction {
+        items,
+        history_len,
+        removed,
+        summary_chunks: Vec::new(),
+        summary_index: 0,
+        summary_memory: None,
+        summary_in_flight: false,
+        summary_retry_depth: 0,
+        no_progress_retry_used: false,
+        overflow_retry_used: false,
+        summary_map: false,
+    };
+    commit(shared, active, stage, Some(summary.to_owned()), "summarize")?;
+    active.access_failure_attempts = 0;
+    Ok(true)
+}
+
+fn start_background_summary_locked(
+    runtime: &Runtime,
+    active: &mut ActiveRun,
+    run: &RunId,
+) -> Result<(), Terminal> {
+    if !active.context_management.background_summary
+        || active.pending_compaction.is_some()
+        || active.continuation.is_some()
+        || active.background_summary.is_some()
+    {
+        return Ok(());
+    }
+    let policy = active.context_management.policy;
+    if policy.strategy() != ContextCompactionStrategy::Summarize {
+        return Ok(());
+    }
+    let Some(window) = active.context_management.window else {
+        return Ok(());
+    };
+    if !source_is_archived(&runtime.shared, active) {
+        return Ok(());
+    }
+    if active.turns_used.saturating_add(1) >= runtime.shared.limits.max_model_turns_per_run {
+        return Ok(());
+    }
+    let window_tokens = u64::from(window.tokens());
+    let trigger = policy.trigger_percent();
+    if trigger <= 1 {
+        return Ok(());
+    }
+    let pre_percent = trigger
+        .saturating_sub(10)
+        .max(policy.target_percent().saturating_add(1))
+        .min(trigger.saturating_sub(1));
+    if pre_percent == 0 {
+        return Ok(());
+    }
+    let output = active
+        .context_management
+        .output_reserve_tokens(window_tokens);
+    let safety = active
+        .context_management
+        .compaction_safety_headroom_tokens(window_tokens);
+    let trigger_tokens =
+        nxa_context::compaction_trigger_tokens(window_tokens, trigger, output, safety);
+    let pre_tokens =
+        nxa_context::compaction_trigger_tokens(window_tokens, pre_percent, output, safety);
+    if pre_tokens >= trigger_tokens {
+        return Ok(());
+    }
+    let archive_available = runtime.shared.session_store.is_some()
+        && runtime
+            .shared
+            .tools
+            .contains_key(crate::runtime::archive::HOST_ARCHIVE_TOOL);
+    let input = match estimate_projected_items(
+        &runtime.shared,
+        active,
+        &active.conversation,
+        active.derived_memory.as_deref(),
+        archive_available,
+    ) {
+        Ok(input) => input,
+        Err(_) => return Ok(()),
+    };
+    if input < pre_tokens
+        || input >= trigger_tokens
+        || input.saturating_add(output) > window_tokens
+        || over_byte_budget(active)
+    {
+        return Ok(());
+    }
+    let target = compaction_target(active, window_tokens, policy.target_percent());
+    let recent = summary_recent_retention(active, window_tokens, output);
+    let memory_allowance = "x".repeat(nxa_context::MAX_MEMORY_BYTES);
+    let plan = match plan_summary_reduction_with_retention(
+        &active.conversation,
+        active.history_len,
+        target,
+        recent,
+        |items| {
+            estimate_projected_items(
+                &runtime.shared,
+                active,
+                items,
+                Some(&memory_allowance),
+                archive_available,
+            )
+        },
+    ) {
+        Ok(plan) => plan,
+        Err(_) => return Ok(()),
+    };
+    if plan.removed.is_empty() {
+        return Ok(());
+    }
+    let turn_n = active.turn_seq;
+    let turn = TurnId::new(format!(
+        "t{:x}-{}-{turn_n}",
+        runtime.shared.incarnation, active.run_n
+    ))
+    .map_err(|_| Terminal::failed_internal("turn identity is invalid"))?;
+    let summary_items = project_reasoning_replay(&plan.removed, active.reasoning_replay_policy);
+    let full_budget = active
+        .context_management
+        .max_conversation_bytes()
+        .saturating_sub(256)
+        .max(1);
+    let full_chunks = summary_source_chunks(&summary_items, full_budget);
+    if full_chunks.len() != 1 {
+        return Ok(());
+    }
+    let desired_output = active
+        .context_management
+        .output_reserve_tokens(window_tokens)
+        .min(configured_summary_output_cap(&runtime.shared, active));
+    let Some(request) = summary_request(
+        &runtime.shared,
+        active,
+        &turn,
+        &full_chunks[0],
+        active.derived_memory.as_deref(),
+    )?
+    else {
+        return Ok(());
+    };
+    if window_tokens >= 16_384
+        && active
+            .summary_token_estimator
+            .estimate(&request)
+            .saturating_add(desired_output)
+            > window_tokens
+    {
+        return Ok(());
+    }
+    active.turn_seq += 1;
+    active.turns_used += 1;
+    let raw_estimate = estimated_input_tokens(&request);
+    active.input_estimate = raw_estimate;
+    let estimated = active.summary_token_estimator.estimate(&request);
+    diagnose_budget(
+        &runtime.shared,
+        active,
+        &request,
+        "dispatch",
+        nxa_core::ModelRequestPurpose::Summary,
+    );
+    let payload = EventPayload::ModelRequestStarted {
+        turn: turn.clone(),
+        purpose: nxa_core::ModelRequestPurpose::Summary,
+        estimated_input_tokens: Some(estimated),
+        raw_estimated_input_tokens: Some(raw_estimate),
+        estimate_scale_millis: active.summary_token_estimator.scale_millis(),
+        context_window_tokens: Some(window.tokens()),
+        context_trigger_percent: active.context_management.policy.trigger_percent(),
+        context_target_percent: active.context_management.policy.target_percent(),
+        compaction_strategy: active.context_management.policy.strategy(),
+        max_output_tokens: request.max_output_tokens(),
+        projected_tool_outputs: 0,
+    };
+    let outcome = emit_control(&runtime.shared, active, run, payload);
+    apply_control_outcome(active, outcome);
+    if let Some(outcome) = active.terminal {
+        return Err(Terminal {
+            outcome,
+            error: active.terminal_error.clone(),
+        });
+    }
+    let cancel = CancellationToken::new();
+    let context = ProviderContext::new(active.started.elapsed(), active.cancelled, None)
+        .with_control(cancel.clone(), active.deadline);
+    let snapshot_conversation = active.conversation.clone();
+    let snapshot_len = snapshot_conversation.len();
+    let held = HeldSummary {
+        snapshot_len,
+        snapshot_conversation,
+        snapshot_derived_memory: active.derived_memory.clone(),
+        snapshot_profile: active.profile.clone(),
+        snapshot_instructions: active.run_instructions.clone(),
+        snapshot_settings: active.context_management,
+        snapshot_note: active.context_note.clone(),
+        stage_items: plan.items,
+        history_len: plan.history_len,
+        removed: plan.removed.len(),
+        turn: turn.clone(),
+        raw_estimate,
+        cancel,
+        handle: None,
+        completed_summary: None,
+    };
+    let provider = runtime.provider().clone();
+    let worker_request = request;
+    let worker_context = context;
+    let handle = tokio::task::spawn_blocking(move || {
+        if let Some(events) = provider.native_compaction(&worker_request, &worker_context) {
+            events
+        } else {
+            provider.stream_summary(&worker_request, &worker_context)
+        }
+    });
+    let mut held = held;
+    held.handle = Some(handle);
+    active.background_summary = Some(held);
+    runtime.shared.diagnostic(format_args!(
+        "nxa-runtime: background summary started run={} turn={} estimated_input_tokens={estimated}",
+        run.as_str(),
+        turn.as_str(),
+    ));
+    Ok(())
+}
+
+/// Polls/completes an opt-in held summary, swaps it in at the trigger when its
+/// prefix/model snapshot still matches, or discards it on invalidation.
+pub(super) async fn drive_background_summary(
+    runtime: &Runtime,
+    run: &RunId,
+) -> Result<(), Terminal> {
+    // 1. Join a finished background worker if one is ready.
+    let finished = {
+        let mut state = runtime.shared.state.lock().await;
+        let Some(active) = state.active.as_mut().filter(|active| &active.run == run) else {
+            return Err(Terminal::cancelled());
+        };
+        if active.terminal.is_some()
+            || active.cancelled
+            || active.token.is_cancelled()
+            || StdInstant::now() >= active.deadline
+        {
+            return Ok(());
+        }
+        if active
+            .background_summary
+            .as_ref()
+            .and_then(|held| held.handle.as_ref())
+            .is_some_and(|handle| handle.is_finished())
+        {
+            active.background_summary.take()
+        } else {
+            None
+        }
+    };
+    if let Some(mut held) = finished {
+        let handle = held.handle.take().expect("finished held summary handle");
+        let (joined_ok, events) = match handle.await {
+            Ok(events) => (true, events),
+            Err(_) => (false, Vec::new()),
+        };
+        let mut state = runtime.shared.state.lock().await;
+        let Some(active) = state.active.as_mut().filter(|active| &active.run == run) else {
+            return Err(Terminal::cancelled());
+        };
+        if active.terminal.is_some()
+            || active.cancelled
+            || active.token.is_cancelled()
+            || StdInstant::now() >= active.deadline
+        {
+            return Ok(());
+        }
+        let mut limits = runtime.shared.limits;
+        limits.max_tool_output_bytes = runtime.shared.effective_output_budget;
+        let valid = joined_ok && crate::protocol::validate_batch(&events, &limits).is_ok();
+        let outcome = emit_control(
+            &runtime.shared,
+            active,
+            run,
+            EventPayload::ModelRequestFinished {
+                turn: held.turn.clone(),
+                response_validated: valid,
+            },
+        );
+        apply_control_outcome(active, outcome);
+        if let Some(outcome) = active.terminal {
+            return Err(Terminal {
+                outcome,
+                error: active.terminal_error.clone(),
+            });
+        }
+        active.last_usage = None;
+        active.published_usage = None;
+        let mut prefix = StreamedPrefix::default();
+        record_summary_usage(&runtime.shared, active, run, &events, &mut prefix);
+        if let Some(outcome) = active.terminal {
+            return Err(Terminal {
+                outcome,
+                error: active.terminal_error.clone(),
+            });
+        }
+        if valid {
+            observe_estimate(
+                &mut active.summary_token_estimator,
+                held.raw_estimate,
+                &events,
+            );
+        }
+        let summary =
+            if joined_ok && valid && !matches!(events.last(), Some(ProviderEvent::Failed(_))) {
+                summary_text(&events, &HashMap::new())
+            } else {
+                None
+            };
+        if let Some(summary) = summary {
+            held.completed_summary = Some(summary);
+            if held_summary_matches(active, &held)
+                && background_pressure_reached(&runtime.shared, active)
+            {
+                let summary = held.completed_summary.take().unwrap_or_default();
+                let suffix = active.conversation[held.snapshot_len..].to_vec();
+                let mut items = held.stage_items.clone();
+                items.extend(suffix);
+                if accept_held_summary(
+                    &runtime.shared,
+                    active,
+                    items,
+                    held.history_len,
+                    held.removed,
+                    &summary,
+                )? {
+                    runtime.shared.diagnostic(format_args!(
+                        "nxa-runtime: held background summary committed run={} turn={}",
+                        run.as_str(),
+                        held.turn.as_str(),
+                    ));
+                    return Ok(());
+                }
+            } else if held_summary_matches(active, &held)
+                && active.context_management.background_summary
+                && active.pending_compaction.is_none()
+                && active.continuation.is_none()
+                && held.completed_summary.is_some()
+            {
+                active.background_summary = Some(held);
+            }
+        }
+    }
+
+    // 2. Swap an already-completed held summary at the trigger, or discard
+    //    a running/held summary whose prefix or model scope became invalid.
+    let mut discard_handle = None;
+    {
+        let mut state = runtime.shared.state.lock().await;
+        let Some(active) = state.active.as_mut().filter(|active| &active.run == run) else {
+            return Err(Terminal::cancelled());
+        };
+        if active.terminal.is_some()
+            || active.cancelled
+            || active.token.is_cancelled()
+            || StdInstant::now() >= active.deadline
+        {
+            return Ok(());
+        }
+        if let Some(held) = active.background_summary.as_ref() {
+            let matches = held_summary_matches(active, held);
+            let pressure = background_pressure_reached(&runtime.shared, active);
+            if held.handle.is_none() && held.completed_summary.is_some() {
+                if matches && pressure {
+                    let mut held = active
+                        .background_summary
+                        .take()
+                        .expect("held summary exists");
+                    let summary = held.completed_summary.take().unwrap_or_default();
+                    let suffix = active.conversation[held.snapshot_len..].to_vec();
+                    let mut items = held.stage_items.clone();
+                    items.extend(suffix);
+                    if accept_held_summary(
+                        &runtime.shared,
+                        active,
+                        items,
+                        held.history_len,
+                        held.removed,
+                        &summary,
+                    )? {
+                        return Ok(());
+                    }
+                } else if !matches
+                    || !active.context_management.background_summary
+                    || active.pending_compaction.is_some()
+                {
+                    active.background_summary = None;
+                }
+            } else if !matches
+                || !active.context_management.background_summary
+                || active.pending_compaction.is_some()
+                || active.continuation.is_some()
+                || pressure
+            {
+                let mut held = active
+                    .background_summary
+                    .take()
+                    .expect("held summary exists");
+                held.cancel.cancel();
+                discard_handle = held.handle.take();
+                let outcome = emit_control(
+                    &runtime.shared,
+                    active,
+                    run,
+                    EventPayload::ModelRequestFinished {
+                        turn: held.turn,
+                        response_validated: false,
+                    },
+                );
+                apply_control_outcome(active, outcome);
+            }
+        }
+    }
+    if let Some(mut handle) = discard_handle {
+        if tokio::time::timeout(Duration::from_millis(100), &mut handle)
+            .await
+            .is_err()
+        {
+            runtime.quarantine_provider(run, handle).await;
+        }
+    }
+
+    // 3. Start a new held summary before the trigger when opted in.
+    let mut state = runtime.shared.state.lock().await;
+    let Some(active) = state.active.as_mut().filter(|active| &active.run == run) else {
+        return Err(Terminal::cancelled());
+    };
+    if active.terminal.is_some()
+        || active.cancelled
+        || active.token.is_cancelled()
+        || StdInstant::now() >= active.deadline
+    {
+        return Ok(());
+    }
+    start_background_summary_locked(runtime, active, run)
+}
+
 pub(super) fn record_summary_usage(
     shared: &Arc<Shared>,
     active: &mut ActiveRun,
@@ -5902,6 +6485,71 @@ mod tests {
     }
 
     #[derive(Default)]
+    struct ImmediateHeldSummaryProvider {
+        summary_calls: AtomicUsize,
+        task_calls: AtomicUsize,
+    }
+
+    impl ProviderPort for ImmediateHeldSummaryProvider {
+        fn capabilities(&self) -> nxa_core::ProviderCapabilities {
+            nxa_core::ProviderCapabilities {
+                text: true,
+                streaming: false,
+                tool_calls: false,
+                structured_output: false,
+                usage_reporting: true,
+                max_context_items: None,
+                max_output_bytes: None,
+            }
+        }
+        fn stream_summary(&self, _: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+            self.summary_calls.fetch_add(1, Ordering::SeqCst);
+            stop("Background held summary.")
+        }
+        fn stream(&self, _: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+            self.task_calls.fetch_add(1, Ordering::SeqCst);
+            stop("Task answer.")
+        }
+    }
+
+    fn background_test_active() -> ActiveRun {
+        let mut active = loaded_history(ContextCompactionStrategy::Summarize);
+        active.context_management.window =
+            Some(ContextWindow::new(65_536, ContextWindowSource::Configured).unwrap());
+        active.context_management.policy =
+            ContextManagementPolicy::new(20, 10, ContextCompactionStrategy::Summarize).unwrap();
+        active.context_management.background_summary = true;
+        active.conversation[1] =
+            ModelContextItem::assistant_text("old-answer", "historical fact ".repeat(1_300))
+                .unwrap();
+        active.source_cursor = active.conversation.len();
+        active
+    }
+
+    async fn wait_for_completed_held(runtime: &Runtime, run: &RunId) {
+        for _ in 0..200 {
+            drive_background_summary(runtime, run)
+                .await
+                .unwrap_or_else(|terminal| {
+                    panic!("background summary failed: {:?}", terminal.error)
+                });
+            let ready = {
+                let state = runtime.shared.state.lock().await;
+                state
+                    .active
+                    .as_ref()
+                    .and_then(|active| active.background_summary.as_ref())
+                    .is_some_and(|held| held.handle.is_none() && held.completed_summary.is_some())
+            };
+            if ready {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("background held summary did not complete");
+    }
+
+    #[derive(Default)]
     struct SummaryRouteProvider {
         task_requests: StdMutex<Vec<ModelRequest>>,
         summary_requests: StdMutex<Vec<ModelRequest>>,
@@ -6080,6 +6728,140 @@ mod tests {
             while let Ok(event) = streams.data.try_recv() { events.push(event); }
             events
         }).await.expect("bounded run")
+    }
+
+    #[tokio::test]
+    async fn background_pre_summary_is_opt_in_held_and_swapped_at_trigger() {
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-runtime-background-summary-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+        ));
+        let provider = Arc::new(ImmediateHeldSummaryProvider::default());
+        let store =
+            nxa_session::FileSessionStore::open(&directory).expect("persistent session store");
+        let (runtime, _streams) = Runtime::try_new_with_session_store(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            provider.clone(),
+            Vec::new(),
+            ModelInstructions::default(),
+            Box::new(store),
+        )
+        .expect("runtime with store");
+        let active = background_test_active();
+        let original = active.conversation.clone();
+        let run = active.run.clone();
+        runtime.shared.state.lock().await.active = Some(active);
+        wait_for_completed_held(&runtime, &run).await;
+        {
+            let state = runtime.shared.state.lock().await;
+            let active = state.active.as_ref().unwrap();
+            assert_eq!(active.conversation, original);
+            assert!(active.derived_memory.is_none());
+            assert_eq!(active.turns_used, 1);
+            assert!(active.pending_compaction.is_none());
+        }
+        // Appending a suffix keeps the held prefix valid and crosses threshold.
+        {
+            let mut state = runtime.shared.state.lock().await;
+            let active = state.active.as_mut().unwrap();
+            active
+                .conversation
+                .push(ModelContextItem::assistant_text("extra", "x".repeat(24_000)).unwrap());
+        }
+        drive_background_summary(&runtime, &run)
+            .await
+            .unwrap_or_else(|terminal| panic!("background summary failed: {:?}", terminal.error));
+        let state = runtime.shared.state.lock().await;
+        let active = state.active.as_ref().unwrap();
+        assert_eq!(provider.summary_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.task_calls.load(Ordering::SeqCst), 0);
+        assert!(active.background_summary.is_none());
+        assert_eq!(
+            active.derived_memory.as_deref(),
+            Some("Background held summary.")
+        );
+        assert_eq!(
+            active.conversation.len(),
+            2,
+            "old exchanges replaced + suffix kept"
+        );
+        assert_eq!(
+            active.conversation[0],
+            ModelContextItem::user_text("current task").unwrap()
+        );
+        drop(state);
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn held_background_summary_is_discarded_on_prefix_or_model_change() {
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-runtime-background-summary-discard-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+        ));
+        let provider = Arc::new(ImmediateHeldSummaryProvider::default());
+        let store =
+            nxa_session::FileSessionStore::open(&directory).expect("persistent session store");
+        let (runtime, _streams) = Runtime::try_new_with_session_store(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            provider.clone(),
+            Vec::new(),
+            ModelInstructions::default(),
+            Box::new(store),
+        )
+        .expect("runtime with store");
+        let active = background_test_active();
+        let mut original = active.conversation.clone();
+        let run = active.run.clone();
+        runtime.shared.state.lock().await.active = Some(active);
+        wait_for_completed_held(&runtime, &run).await;
+        {
+            let mut state = runtime.shared.state.lock().await;
+            let active = state.active.as_mut().unwrap();
+            active.conversation[0] = ModelContextItem::user_text("changed prefix").unwrap();
+            active.profile = "switched-model".into();
+            original[0] = ModelContextItem::user_text("changed prefix").unwrap();
+        }
+        drive_background_summary(&runtime, &run)
+            .await
+            .unwrap_or_else(|terminal| panic!("background summary failed: {:?}", terminal.error));
+        wait_for_completed_held(&runtime, &run).await;
+        let state = runtime.shared.state.lock().await;
+        let active = state.active.as_ref().unwrap();
+        assert_eq!(
+            provider.summary_calls.load(Ordering::SeqCst),
+            2,
+            "stale held summary was discarded and a fresh pre-summary started"
+        );
+        assert!(
+            active
+                .background_summary
+                .as_ref()
+                .is_some_and(|held| held.handle.is_none() && held.completed_summary.is_some()),
+            "a fresh held summary exists, not the discarded one swapped in"
+        );
+        assert!(active.derived_memory.is_none());
+        assert_eq!(active.conversation, original);
+        drop(state);
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[tokio::test]

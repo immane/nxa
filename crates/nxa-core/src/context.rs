@@ -126,6 +126,9 @@ pub struct ContextManagementSettings {
     pub window: Option<ContextWindow>,
     /// Optional task-generation cap; omission preserves provider defaults.
     pub max_output_tokens: Option<u32>,
+    /// Opt-in background pre-summary. Unused held summaries still consume
+    /// provider tokens and may affect prompt-cache behavior.
+    pub background_summary: bool,
 }
 
 impl ContextManagementSettings {

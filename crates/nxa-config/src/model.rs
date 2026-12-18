@@ -492,6 +492,7 @@ pub struct UserConfig {
     context_management: ContextManagementPolicy,
     summary_model: Option<String>,
     summary_max_output_tokens: Option<u32>,
+    background_summary: bool,
     task_reasoning_effort: Option<ReasoningEffort>,
     show_reasoning: bool,
     gateway_image: Option<String>,
@@ -513,6 +514,7 @@ impl UserConfig {
             context_management: ContextManagementPolicy::default(),
             summary_model: None,
             summary_max_output_tokens: None,
+            background_summary: false,
             task_reasoning_effort: None,
             show_reasoning: false,
             gateway_image: None,
@@ -554,6 +556,17 @@ impl UserConfig {
     #[must_use]
     pub fn summary_max_output_tokens(&self) -> Option<u32> {
         self.summary_max_output_tokens
+    }
+
+    /// Whether opt-in background pre-summary is enabled.
+    #[must_use]
+    pub fn background_summary(&self) -> bool {
+        self.background_summary
+    }
+
+    /// Sets the opt-in background pre-summary preference.
+    pub fn set_background_summary(&mut self, enabled: bool) {
+        self.background_summary = enabled;
     }
 
     /// Sets or clears the summary model id, validating the reference and cap.
@@ -791,7 +804,9 @@ impl UserConfig {
         } else {
             (self.context_management, profile.context_window_tokens, None)
         };
-        context_settings(policy, tokens, max_output_tokens)
+        let mut settings = context_settings(policy, tokens, max_output_tokens)?;
+        settings.background_summary = self.background_summary;
+        Ok(settings)
     }
 
     /// Returns favourite model ids in admission order.
@@ -1153,6 +1168,7 @@ impl UserConfig {
         if self.context_management != ContextManagementPolicy::default()
             || self.summary_model.is_some()
             || self.summary_max_output_tokens.is_some()
+            || self.background_summary
         {
             let mut context = policy_json(self.context_management);
             if let Some(model) = &self.summary_model {
@@ -1160,6 +1176,9 @@ impl UserConfig {
             }
             if let Some(cap) = self.summary_max_output_tokens {
                 context["summary_max_output_tokens"] = Value::from(cap);
+            }
+            if self.background_summary {
+                context["background_summary"] = Value::Bool(true);
             }
             document.insert("context_management".to_owned(), context);
         }
@@ -1230,11 +1249,13 @@ impl UserConfig {
                     "strategy",
                     "summary_model",
                     "summary_max_output_tokens",
+                    "background_summary",
                 ],
             )?;
             let mut policy_only = object.clone();
             policy_only.remove("summary_model");
             policy_only.remove("summary_max_output_tokens");
+            policy_only.remove("background_summary");
             config.set_context_management(parse_policy(&Value::Object(policy_only))?);
             if let Some(value) = object.get("summary_model") {
                 summary_model = Some(
@@ -1252,6 +1273,13 @@ impl UserConfig {
                     .filter(|tokens| *tokens > 0)
                     .ok_or(invalid("summary max output tokens is invalid"))?;
                 config.set_summary_max_output_tokens(Some(cap))?;
+            }
+            if let Some(value) = object.get("background_summary") {
+                config.set_background_summary(
+                    value
+                        .as_bool()
+                        .ok_or(invalid("background summary setting is invalid"))?,
+                );
             }
         }
         if let Some(show) = document.get("show_reasoning") {
@@ -1613,6 +1641,7 @@ fn context_settings(
         policy,
         window: configured_window(tokens)?,
         max_output_tokens,
+        background_summary: false,
     };
     settings
         .validate()

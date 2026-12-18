@@ -51,7 +51,9 @@
 //! `target_percent` (10), `strategy` (`"summarize"` or `"truncate"`), and the
 //! optional `summary_model` / `summary_max_output_tokens` overrides. When the
 //! selected summary model or provider is unavailable at run time the session
-//! model is used as the documented fallback.
+//! model is used as the documented fallback. `background_summary: true` opts
+//! into a pre-threshold held summary; unused held summaries still consume
+//! provider tokens and can affect prompt-cache reuse.
 //! Omitted policy fields use those defaults; percentages must satisfy
 //! `0 < target_percent < trigger_percent < 100`. Model entries may override
 //! the policy with their own `context_management` object. Providers and models

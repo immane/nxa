@@ -461,6 +461,36 @@ fn summary_model_and_cap_are_optional_validated_and_round_trip() {
     assert_eq!(parse(&encoded), config);
     assert!(config.clone().remove_model("other").is_err());
 
+    let mut background = document();
+    background["context_management"] = json!({"background_summary": true});
+    let config = parse(&background);
+    assert!(config.background_summary());
+    assert!(
+        config
+            .context_management_for("acme", Some("default"))
+            .unwrap()
+            .background_summary
+    );
+    let encoded: Value = serde_json::from_str(&config.to_json()).unwrap();
+    assert_eq!(encoded["context_management"]["background_summary"], true);
+    assert_eq!(parse(&encoded), config);
+    let mut invalid = document();
+    invalid["context_management"] = json!({"background_summary": "yes"});
+    assert_eq!(
+        UserConfig::from_json(&invalid.to_string())
+            .unwrap_err()
+            .kind(),
+        ConfigErrorKind::Invalid
+    );
+    let mut model_only = document();
+    model_only["models"][0]["context_management"] = json!({"background_summary": true});
+    assert_eq!(
+        UserConfig::from_json(&model_only.to_string())
+            .unwrap_err()
+            .kind(),
+        ConfigErrorKind::Invalid
+    );
+
     for field in ["summary_model", "summary_max_output_tokens"] {
         for value in [
             json!(null),
