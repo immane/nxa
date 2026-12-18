@@ -137,18 +137,6 @@ pub fn is_context_notice(item: &ModelContextItem) -> bool {
 /// publish this estimate as provider-reported usage.
 #[must_use]
 pub fn estimated_input_tokens(request: &ModelRequest) -> u64 {
-    // Providers tokenize decoded images, not their base64 transport. Use a
-    // provisional allowance per image until provider usage can calibrate it.
-    const IMAGE_TOKENS: u64 = 4_096;
-    let mut image_tokens = 0u64;
-    let conversation_bytes = request.conversation().iter().fold(0usize, |total, item| {
-        if let ModelContextItem::UserImage { text, images } = item {
-            image_tokens = image_tokens.saturating_add(IMAGE_TOKENS * images.len() as u64);
-            total.saturating_add(text.as_ref().map_or(0, |text| text.as_str().len()))
-        } else {
-            total.saturating_add(item.payload_bytes())
-        }
-    });
     let tool_bytes = request
         .tool_definitions()
         .iter()
@@ -158,18 +146,48 @@ pub fn estimated_input_tokens(request: &ModelRequest) -> u64 {
                 .saturating_add(tool.description().len())
                 .saturating_add(tool.input_schema_json().len())
         });
-    let bytes = request
-        .instructions()
-        .payload_bytes()
-        .saturating_add(request.context_note_bytes())
+    estimated_input_tokens_for(
+        request.instructions().payload_bytes(),
+        request.context_note_bytes(),
+        request.conversation(),
+        tool_bytes,
+        request.tool_definitions().len(),
+    )
+}
+
+/// Applies the same tokenizer-independent heuristic to explicit request
+/// components without constructing a provider-validated request. This lets
+/// callers estimate oversized reduction candidates before they fit the hard
+/// request byte ceiling.
+#[must_use]
+pub fn estimated_input_tokens_for(
+    instruction_bytes: usize,
+    context_note_bytes: usize,
+    conversation: &[ModelContextItem],
+    tool_definition_bytes: usize,
+    tool_definition_count: usize,
+) -> u64 {
+    // Providers tokenize decoded images, not their base64 transport. Use a
+    // provisional allowance per image until provider usage can calibrate it.
+    const IMAGE_TOKENS: u64 = 4_096;
+    let mut image_tokens = 0u64;
+    let conversation_bytes = conversation.iter().fold(0usize, |total, item| {
+        if let ModelContextItem::UserImage { text, images } = item {
+            image_tokens = image_tokens.saturating_add(IMAGE_TOKENS * images.len() as u64);
+            total.saturating_add(text.as_ref().map_or(0, |text| text.as_str().len()))
+        } else {
+            total.saturating_add(item.payload_bytes())
+        }
+    });
+    let bytes = instruction_bytes
+        .saturating_add(context_note_bytes)
         .saturating_add(conversation_bytes)
-        .saturating_add(tool_bytes);
-    let framing = request
-        .conversation()
+        .saturating_add(tool_definition_bytes);
+    let framing = conversation
         .len()
         .saturating_add(2)
         .saturating_mul(32)
-        .saturating_add(request.tool_definitions().len().saturating_mul(64));
+        .saturating_add(tool_definition_count.saturating_mul(64));
     (bytes.div_ceil(3) as u64)
         .saturating_add(framing as u64)
         .saturating_add(image_tokens)
@@ -200,7 +218,13 @@ impl TokenEstimator {
     /// Estimate with a safety margin. Output reservations are accounted separately.
     #[must_use]
     pub fn estimate(&self, request: &ModelRequest) -> u64 {
-        estimated_input_tokens(request)
+        self.estimate_from_raw(estimated_input_tokens(request))
+    }
+
+    /// Applies the current calibration to an already-computed raw estimate.
+    #[must_use]
+    pub fn estimate_from_raw(&self, raw_estimate: u64) -> u64 {
+        raw_estimate
             .saturating_mul(self.scale_millis)
             .div_ceil(1000)
     }
@@ -1346,6 +1370,36 @@ mod tests {
         assert_eq!(
             estimated_input_tokens(&tools.clone().with_max_output_tokens(100).unwrap()),
             estimated_input_tokens(&tools)
+        );
+        let tool_bytes = tools
+            .tool_definitions()
+            .iter()
+            .map(|tool| {
+                tool.id().name().len() + tool.description().len() + tool.input_schema_json().len()
+            })
+            .sum::<usize>();
+        assert_eq!(
+            estimated_input_tokens(&tools),
+            estimated_input_tokens_for(
+                tools.instructions().payload_bytes(),
+                tools.context_note_bytes(),
+                tools.conversation(),
+                tool_bytes,
+                tools.tool_definitions().len(),
+            )
+        );
+        let mut estimator = TokenEstimator::default();
+        assert_eq!(
+            estimator.estimate(&tools),
+            estimator.estimate_from_raw(estimated_input_tokens(&tools))
+        );
+        estimator.observe(
+            estimated_input_tokens(&tools),
+            Some(estimated_input_tokens(&tools) * 2),
+        );
+        assert_eq!(
+            estimator.estimate(&tools),
+            estimator.estimate_from_raw(estimated_input_tokens(&tools))
         );
     }
 
