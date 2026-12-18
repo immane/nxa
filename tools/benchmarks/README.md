@@ -80,10 +80,17 @@ unset. The same optional field can now be placed on a selected model entry for a
 narrower experiment, or at the configuration root as a global fallback. Omitted
 fields preserve the original behavior. Keep the 16K window, 4,096 output cap, read-page guidance, and all
 other settings fixed when comparing against the prior read-paging run. Summary
-requests keep their explicit low-effort hint, and historical reasoning is not
-deleted. This is a provider request, not proof that a model obeys it or that
+requests keep their explicit low-effort hint. Historical reasoning remains
+archived, while the active request projection omits old traces when the selected
+provider/protocol does not require replay and retains required or recent-turn
+traces. This is a provider request, not proof that a model obeys it or that
 repair quality is preserved; inspect actual reasoning output and evaluate the
-captured patch separately. See the [configuration contract](../../docs/contracts/05-configuration.md#provider-task-reasoning-effort).
+captured patch separately. Runtime diagnostics persist per-invocation provider
+usage separately by task/summary purpose and compaction latency/chunk/retry
+telemetry; derived context metrics keep heuristic estimates distinct from
+provider-reported tokens and task completion/evaluation outcomes separate from
+token or latency changes. See the
+[configuration contract](../../docs/contracts/05-configuration.md#provider-task-reasoning-effort).
 
 The cached list currently covers SymPy 20590, Astropy 12907/13398, Django 11099,
 Sphinx 9461 and pytest 10051. A task is available only when both its dataset row

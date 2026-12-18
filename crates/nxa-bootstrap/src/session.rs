@@ -396,10 +396,10 @@ pub fn select_provider<F>(
     model: Option<&str>,
     provider_settings: &ProviderSettings,
     limits: &Limits,
-    resolve_credential: F,
+    mut resolve_credential: F,
 ) -> Result<SelectedProvider, SessionBuildError>
 where
-    F: FnOnce(&UserConfig, &CredentialRef) -> Result<String, ConfigError>,
+    F: FnMut(&UserConfig, &CredentialRef) -> Result<String, ConfigError>,
 {
     let profile = config
         .provider(id)
@@ -450,19 +450,53 @@ where
         })?
         .with_operational_settings(provider_settings)
         .map_err(|_| invalid("selected provider is invalid"))?;
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    if matches!(&profile.credential, CredentialRef::Stored { .. }) && !adapter.allows_saved_key() {
+    if !saved_credential_transport_allowed(&profile.credential, &adapter) {
         return Err(invalid(
             "saved API keys require HTTPS or a literal loopback address",
         ));
     }
     admit_capabilities(&adapter.capabilities(), limits)?;
+    let mut adapter = adapter
+        .with_resolved_credential(credential_value)
+        .with_summary_max_output_tokens(config.summary_max_output_tokens());
+    if let Ok(Some(summary)) = config.summary_model_for()
+        && summary.provider.enabled
+        && let Ok(summary_credential) = resolve_credential(config, &summary.provider.credential)
+        && let Ok(summary_adapter) =
+            OpenAiProvider::from_profile(&summary.provider, &summary.model.name)
+                .and_then(|adapter| adapter.with_operational_settings(provider_settings))
+        && saved_credential_transport_allowed(&summary.provider.credential, &summary_adapter)
+    {
+        let summary_settings = config
+            .context_management_for(&summary.model.provider, Some(&summary.model.id))
+            .unwrap_or_default();
+        let summary_adapter = summary_adapter
+            .with_resolved_credential(summary_credential)
+            .with_context_management(summary_settings);
+        adapter =
+            adapter.with_summary_adapter(Box::new(summary_adapter), summary.max_output_tokens);
+    }
     Ok(SelectedProvider {
         profile,
         entry,
         context_management,
-        adapter: adapter.with_resolved_credential(credential_value),
+        adapter,
     })
+}
+
+fn saved_credential_transport_allowed(
+    credential: &CredentialRef,
+    adapter: &OpenAiProvider,
+) -> bool {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        !matches!(credential, CredentialRef::Stored { .. }) || adapter.allows_saved_key()
+    }
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    {
+        let _ = (credential, adapter);
+        true
+    }
 }
 
 fn resolve_context_management(
@@ -636,6 +670,78 @@ mod tests {
         ));
         assert_eq!(error.kind(), SessionBuildErrorKind::CredentialUnavailable);
         assert_eq!(error.message(), "provider credential is unavailable");
+    }
+
+    #[test]
+    fn summary_model_routes_when_available_and_falls_back_when_unavailable() {
+        let mut config = config();
+        config
+            .add_provider(
+                ProviderProfile::new(
+                    "summarizer",
+                    "Summarizer",
+                    AdapterKind::Direct,
+                    Some("http://127.0.0.1:2/v1".to_owned()),
+                    CredentialRef::env_var("SUMMARY_ONLY_KEY").expect("valid"),
+                    "summary-default",
+                )
+                .expect("valid provider builds"),
+            )
+            .expect("provider admits");
+        config
+            .add_model(
+                ModelEntry::new("summary-model", "summarizer", "summary-model-name")
+                    .expect("valid"),
+            )
+            .expect("model admits");
+        config
+            .set_summary_model(Some("summary-model".to_owned()))
+            .expect("summary model reference valid");
+        config
+            .set_summary_max_output_tokens(Some(2048))
+            .expect("summary cap valid");
+
+        let configured = select_provider(
+            &config,
+            "gated",
+            Some("gated-fast"),
+            &ProviderSettings::default(),
+            &server_limits(),
+            |_, credential| {
+                if credential.var_name() == "SUMMARY_ONLY_KEY" {
+                    Ok("summary-token".to_owned())
+                } else {
+                    Ok("primary-token".to_owned())
+                }
+            },
+        )
+        .expect("primary admission succeeds");
+        let (adapter, _) = configured.into_parts();
+        assert_eq!(adapter.summary_model(), Some("summary-model-name"));
+        assert_eq!(adapter.summary_max_output_tokens(), Some(2048));
+
+        let fallback = select_provider(
+            &config,
+            "gated",
+            Some("gated-fast"),
+            &ProviderSettings::default(),
+            &server_limits(),
+            |_, credential| {
+                if credential.var_name() == "SUMMARY_ONLY_KEY" {
+                    Err(nxa_config::ConfigError::unsupported())
+                } else {
+                    Ok("primary-token".to_owned())
+                }
+            },
+        )
+        .expect("primary admission still succeeds when summary is unavailable");
+        let (adapter, _) = fallback.into_parts();
+        assert_eq!(adapter.summary_model(), None, "falls back to session model");
+        assert_eq!(
+            adapter.summary_max_output_tokens(),
+            Some(2048),
+            "configured summary output cap remains effective on fallback"
+        );
     }
 
     #[test]

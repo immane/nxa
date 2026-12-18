@@ -58,6 +58,24 @@ impl ReasoningEffort {
     }
 }
 
+/// How much accepted historical reasoning the selected provider/protocol
+/// needs echoed on later requests. Textual traces are never authorization or
+/// answer content; providers that require them still receive all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReasoningReplayPolicy {
+    /// Preserve every accepted reasoning trace (default compatibility for
+    /// adapters/mocks whose contract is not otherwise specified).
+    #[default]
+    Required,
+    /// Preserve reasoning only in the newest `turns` assistant groups.
+    RecentTurns {
+        /// Number of trailing assistant groups kept verbatim.
+        turns: usize,
+    },
+    /// Never replay textual reasoning traces.
+    Omit,
+}
+
 /// Named credential reference resolved only for the selected integration
 /// when needed. Never a secret value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -905,7 +923,7 @@ impl ModelRequest {
             .payload_bytes()
             .saturating_add(self.context_note_cost(&self.context_note, &instructions))
             .saturating_add(conversation_payload_bytes(&self.conversation));
-        if total > MAX_CONVERSATION_BYTES {
+        if total > self.context_management.max_conversation_bytes() {
             return Err(port_limit_error(
                 "model request context exceeds aggregate byte budget",
             ));
@@ -932,7 +950,7 @@ impl ModelRequest {
             .payload_bytes()
             .saturating_add(self.context_note_cost(&note, &self.instructions))
             .saturating_add(conversation_payload_bytes(&self.conversation));
-        if total > MAX_CONVERSATION_BYTES {
+        if total > self.context_management.max_conversation_bytes() {
             return Err(port_limit_error(
                 "model request context exceeds aggregate byte budget",
             ));
@@ -1000,7 +1018,7 @@ impl ModelRequest {
                 image_bytes += images.iter().map(ImageInput::byte_len).sum::<usize>();
             }
         }
-        if image_bytes > MAX_PROMPT_IMAGE_BYTES + MAX_CONVERSATION_BYTES {
+        if image_bytes > MAX_PROMPT_IMAGE_BYTES + self.context_management.max_conversation_bytes() {
             return Err(port_limit_error(
                 "model request exceeds combined image budget",
             ));
@@ -1010,7 +1028,7 @@ impl ModelRequest {
             .payload_bytes()
             .saturating_add(self.context_note_bytes())
             .saturating_add(conversation_payload_bytes(&conversation));
-        if total > MAX_CONVERSATION_BYTES {
+        if total > self.context_management.max_conversation_bytes() {
             return Err(port_limit_error(
                 "model conversation exceeds aggregate byte budget",
             ));
@@ -1257,6 +1275,79 @@ pub trait ProviderPort {
         Option<ContextWindowDiscovery>,
     ) {
         (self.context_management(), None)
+    }
+
+    /// Historical reasoning replay requirement for this provider/protocol.
+    /// Defaults to preserving all traces for compatibility; adapters that can
+    /// omit non-required old traces override this per protocol/model.
+    fn reasoning_replay_policy(&self) -> ReasoningReplayPolicy {
+        ReasoningReplayPolicy::Required
+    }
+
+    /// Performs one summary invocation. Defaults to the session provider/model;
+    /// configured adapters may route summary work to a separate model/profile.
+    fn stream_summary(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+    ) -> Vec<ProviderEvent> {
+        self.stream(request, context)
+    }
+
+    /// Streaming summary variant matching [`Self::stream_with_sink`].
+    fn stream_summary_with_sink(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+        sink: &(dyn Fn(ProviderEvent) + Send + Sync),
+    ) -> Vec<ProviderEvent> {
+        self.stream_with_sink(request, context, sink)
+    }
+
+    /// Whether the summary path supports genuinely incremental streaming.
+    fn supports_incremental_summary_streaming(&self) -> bool {
+        self.supports_incremental_streaming()
+    }
+
+    /// Optional explicit summary output token cap configured for this provider.
+    fn summary_max_output_tokens(&self) -> Option<u32> {
+        None
+    }
+
+    /// Run-aware summary output cap for per-run wrapper providers.
+    fn summary_max_output_tokens_for_run(&self, _run: &RunId) -> Option<u32> {
+        self.summary_max_output_tokens()
+    }
+
+    /// Context settings of a separately routed summary model, when one is
+    /// active. `None` means summaries follow the session model's snapshot.
+    fn summary_context_management(&self) -> Option<crate::ContextManagementSettings> {
+        None
+    }
+
+    /// Run-aware variant for per-run wrapper providers.
+    fn summary_context_management_for_run(
+        &self,
+        _run: &RunId,
+    ) -> Option<crate::ContextManagementSettings> {
+        self.summary_context_management()
+    }
+
+    /// Whether this provider implements an optional native compaction API.
+    fn supports_native_compaction(&self) -> bool {
+        false
+    }
+
+    /// Optional provider-native compaction hook. Returning `Some` replaces
+    /// the generic summary request for the same bounded request/validation
+    /// path; returning `None` falls back to [`Self::stream_summary`]. The
+    /// default advertises no native support.
+    fn native_compaction(
+        &self,
+        _request: &ModelRequest,
+        _context: &ProviderContext,
+    ) -> Option<Vec<ProviderEvent>> {
+        None
     }
 
     /// Performs one model turn and returns normalized events ending in

@@ -1,10 +1,10 @@
 """Offline/private-child stdio v1 adapter for the Python SDK."""
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import json
 import os
-import queue
 import subprocess
 import threading
 import time
@@ -77,6 +77,8 @@ def frames(stream: BinaryIO) -> Iterator[Frame]:
 
 
 _EOF = object()
+MAX_PENDING_FRAMES = 64
+MAX_PENDING_BYTES = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -84,50 +86,78 @@ class _Failure:
     error: ControlError
 
 
+def _frame_size(frame: Frame) -> int:
+    return len(json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
 class _FrameStream:
     """Read frames on a daemon thread so waits can observe stop events/timeouts."""
 
     def __init__(self, stream: BinaryIO, stopped: Callable[[], bool]):
-        self._queue: queue.Queue[Any] = queue.Queue()
+        self._condition = threading.Condition()
+        self._items: deque[tuple[Any, int]] = deque()
+        self._bytes = 0
         self._stopped = stopped
         self._thread = threading.Thread(target=self._run, args=(stream,), daemon=True)
         self._thread.start()
+
+    def _put(self, item: Any, size: int = 0) -> bool:
+        with self._condition:
+            while (
+                len(self._items) >= MAX_PENDING_FRAMES
+                or self._bytes + size > MAX_PENDING_BYTES
+            ):
+                if self._stopped():
+                    return False
+                self._condition.wait(timeout=0.05)
+            if self._stopped():
+                return False
+            self._items.append((item, size))
+            self._bytes += size
+            self._condition.notify_all()
+            return True
 
     def _run(self, stream: BinaryIO) -> None:
         try:
             for frame in frames(stream):
                 if self._stopped():
                     return
-                self._queue.put(frame)
-            self._queue.put(_EOF)
+                if not self._put(frame, _frame_size(frame)):
+                    return
+            self._put(_EOF)
         except ControlError as error:
-            self._queue.put(_Failure(error))
+            self._put(_Failure(error))
         except BaseException:
-            self._queue.put(_Failure(ControlError("interrupted")))
+            self._put(_Failure(ControlError("interrupted")))
 
     def next_frame(self, timeout: float | None = None) -> Frame:
         deadline = None if timeout is None else time.monotonic() + max(timeout, 0.0)
-        while True:
+        with self._condition:
+            while not self._items:
+                if self._stopped():
+                    raise ControlError("interrupted")
+                if deadline is None:
+                    wait = 0.05
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise ControlError("interrupted")
+                    wait = min(0.05, remaining)
+                self._condition.wait(timeout=wait)
             if self._stopped():
                 raise ControlError("interrupted")
-            if deadline is None:
-                wait = 0.05
-            else:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise ControlError("interrupted")
-                wait = min(0.05, remaining)
-            try:
-                item = self._queue.get(timeout=wait)
-            except queue.Empty:
-                continue
-            if item is _EOF:
-                raise ControlError("interrupted")
-            if isinstance(item, _Failure):
-                raise item.error
-            return item
+            item, size = self._items.popleft()
+            self._bytes -= size
+            self._condition.notify_all()
+        if item is _EOF:
+            raise ControlError("interrupted")
+        if isinstance(item, _Failure):
+            raise item.error
+        return item
 
     def close(self) -> None:
+        with self._condition:
+            self._condition.notify_all()
         self._thread.join(timeout=1.0)
 
 

@@ -214,6 +214,33 @@ test("SSE parser handles split frames, coalesced events and rejects malformed or
   assert.equal(returned, 1);
 });
 
+test("SSE byte limit is independent of network chunk boundaries", async () => {
+  async function collect(parts: string[], limit: number) {
+    const values: unknown[] = [];
+    async function* chunks() {
+      for (const part of parts) yield new TextEncoder().encode(part);
+    }
+    for await (const value of sse(chunks(), limit)) values.push(value);
+    return values;
+  }
+  for (const block of ['data: {"a":1}', 'data: {"a":\r\ndata: 1}']) {
+    const limit = new TextEncoder().encode(block).length;
+    for (const ending of ["\n\n", "\n\r\n", "\r\n\n", "\r\n\r\n"]) {
+      const frame = block + ending;
+      for (let split = 1; split < frame.length; split++) {
+        assert.deepEqual(await collect([frame.slice(0, split), frame.slice(split)], limit), [{a: 1}]);
+        await assert.rejects(
+          () => collect([frame.slice(0, split), frame.slice(split)], limit - 1), /limit/);
+      }
+    }
+  }
+  const oversized = 'data: {"a":10}\n\n';
+  for (let split = 1; split < oversized.length; split++) {
+    await assert.rejects(() => collect([oversized.slice(0, split), oversized.slice(split)],
+      new TextEncoder().encode(oversized).length - 3), /limit/);
+  }
+});
+
 const projectedStarted = {
   epoch: 1, session: "session-one", run: "run-1", cursor: 0, source_sequence: 0,
   kind: "run.started", terminal: false, detail: {request: "request-one"},
@@ -244,6 +271,13 @@ function observingClient(fetchImpl: typeof fetch) {
   return new HttpClient({
     baseUrl: "http://127.0.0.1:8471/", grant, installation, capabilities: discovery,
     fetch: fetchImpl,
+  });
+}
+
+function observingClientWithMax(fetchImpl: typeof fetch, maxFrameBytes: number) {
+  return new HttpClient({
+    baseUrl: "http://127.0.0.1:8471/", grant, installation, capabilities: discovery,
+    fetch: fetchImpl, maxFrameBytes,
   });
 }
 
@@ -305,6 +339,87 @@ test("browser observe streams projected events across split frames and requires 
     sseResponse([`data: ${JSON.stringify({...projectedStarted, run: "other"})}\n\n`])) as typeof fetch);
   await assert.rejects(() => wrongRun.observe("session-one", "run-1"),
     (error: unknown) => error instanceof HttpControlError && error.code === "protocol");
+  for (const events of [
+    [{...projectedStarted, epoch: 2}, {...projectedFinished, epoch: 2}],
+    [{...projectedStarted, source_sequence: 1}, projectedFinished],
+    [projectedFinished],
+    [{...projectedUsage, cursor: 0, source_sequence: 0}, {...projectedFinished, cursor: 1, source_sequence: 1}],
+    [projectedStarted, {...projectedStarted, cursor: 1, source_sequence: 1},
+      {...projectedFinished, cursor: 2, source_sequence: 2}],
+    [projectedStarted, {...projectedUsage, source_sequence: 0}, projectedFinished],
+    [{...projectedStarted, detail: {}}, projectedUsage, projectedFinished],
+    [projectedStarted, projectedUsage,
+      {...projectedFinished, detail: {outcome: "unknown", persistence: "ephemeral", error: null}}],
+  ]) {
+    const invalid = observingClient((async () =>
+      sseResponse(events.map(event => `data: ${JSON.stringify(event)}\n\n`))) as typeof fetch);
+    await assert.rejects(() => invalid.observe("session-one", "run-1"),
+      (error: unknown) => error instanceof HttpControlError && error.code === "protocol");
+  }
+});
+
+test("observe callback mutation cannot change lifecycle or returned event", async () => {
+  const client = observingClient((async () =>
+    sseResponse([projectedStarted, projectedUsage, projectedFinished]
+      .map(event => `data: ${JSON.stringify(event)}\n\n`))) as typeof fetch);
+  const received: any[] = [];
+  const terminal = await client.observe("session-one", "run-1", event => {
+    received.push(event);
+    event.kind = "run.finished";
+    event.terminal = true;
+    event.detail.outcome = "unknown";
+  });
+  assert.equal(received.length, 3, "callback tampering stopped observation early");
+  assert.notEqual(terminal, received[2]);
+  assert.notEqual(terminal.detail, received[2].detail);
+  assert.equal(terminal.kind, "run.finished");
+  assert.equal(terminal.terminal, true);
+  assert.equal(terminal.detail.outcome, "completed");
+});
+
+test("maxFrameBytes bounds JSON responses and projected SSE frames", async () => {
+  const snapshot = {run: "run-1", lifecycle: "finalized", outcome: "completed",
+    last_sequence: 4, content_truncated: false, pending_approvals: [], known_outcomes: []};
+  const limitedJson = new HttpClient({
+    baseUrl: "http://127.0.0.1:8471/", grant, installation, capabilities: discovery,
+    maxFrameBytes: 64,
+    fetch: (async () => Response.json(snapshot)) as typeof fetch,
+  });
+  await assert.rejects(() => limitedJson.snapshot("session-one", "run-1"),
+    (error: unknown) => error instanceof HttpControlError && error.code === "limit");
+  const limitedSse = observingClientWithMax((async () =>
+    sseResponse([`data: ${JSON.stringify(projectedStarted)}\n\n`])) as typeof fetch, 64);
+  await assert.rejects(() => limitedSse.observe("session-one", "run-1"),
+    (error: unknown) => error instanceof HttpControlError && error.code === "limit");
+  const projected = [projectedStarted, projectedUsage, projectedFinished];
+  const blocks = projected.map(event => `data: ${JSON.stringify(event)}`);
+  const exactMax = Math.max(...blocks.map(block => new TextEncoder().encode(block).length));
+  const splitFrames = blocks.flatMap(block => [`${block}\n`, "\n"]);
+  const exactSse = observingClientWithMax((async () =>
+    sseResponse(splitFrames)) as typeof fetch, exactMax);
+  assert.equal((await exactSse.observe("session-one", "run-1")).kind, "run.finished");
+  for (const maxFrameBytes of [0, -1, 1.5, 1048577]) {
+    assert.throws(() => new HttpClient({
+      baseUrl: "http://127.0.0.1:8471/", grant, installation, maxFrameBytes,
+    }), (error: unknown) => error instanceof HttpControlError && error.code === "invalid");
+  }
+});
+
+test("snapshot responses must bind the requested run and session", async () => {
+  const snapshot = {session: "session-one", run: "run-1", lifecycle: "finalized",
+    outcome: "completed", last_sequence: 4, content_truncated: false,
+    pending_approvals: [], known_outcomes: []};
+  for (const value of [
+    {...snapshot, run: "run-2"},
+    {...snapshot, session: "session-two"},
+  ]) {
+    const client = new HttpClient({
+      baseUrl: "http://127.0.0.1:8471/", grant, installation, capabilities: discovery,
+      fetch: (async () => Response.json(value)) as typeof fetch,
+    });
+    await assert.rejects(() => client.snapshot("session-one", "run-1"),
+      (error: unknown) => error instanceof HttpControlError && error.code === "protocol");
+  }
 });
 
 test("browser observe honors abort while stalled and fails browser import without Node globals", async () => {

@@ -2361,6 +2361,89 @@ fn restored_workspace_session_accepts_an_explicit_live_model() {
 }
 
 #[test]
+fn model_less_restore_limits_the_frame_but_keeps_history_for_large_window_submit() {
+    use nxa_core::{
+        ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore,
+    };
+
+    let mock = MockChat::spawn();
+    let workspace = TempDir::new("large-restore-workspace");
+    let history = TempDir::new("large-restore-history");
+    let config_dir = TempDir::new("large-restore-config");
+    let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let mut document: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    document["models"][1]["context_window_tokens"] = json!(2_000_000);
+    std::fs::write(&config, document.to_string()).unwrap();
+
+    let session = SessionId::new("sess-large-restore").unwrap();
+    let mut store = nxa_session::DirectorySessionStore::open(&history.path).unwrap();
+    let checkpoint = SessionCheckpoint::new(
+        session.clone(),
+        STORE_FORMAT_REVISION,
+        0,
+        Vec::new(),
+        "stdio-test",
+    )
+    .unwrap();
+    store.initialize_session(&checkpoint).unwrap();
+    // Each exchange is 60 KB in memory but over 70 KB on the wire after
+    // escaping. Only 14 of 20 fit, even though 17 would fit by raw text size.
+    let mut items = Vec::new();
+    for index in 0..20 {
+        items.push(ModelContextItem::user_text(format!("exchange-{index}")).unwrap());
+        items.push(
+            ModelContextItem::assistant_text(format!("answer-{index}"), "abcde\"".repeat(10_000))
+                .unwrap(),
+        );
+    }
+    store
+        .append_source_items(&session, &RunId::new("run-saved").unwrap(), &items)
+        .unwrap();
+    drop(store);
+
+    let mut child = StdioChild::spawn(
+        "large-restore",
+        &[
+            "--config",
+            config.to_str().unwrap(),
+            "--tools-root",
+            workspace.path.to_str().unwrap(),
+            "--history",
+            history.path.to_str().unwrap(),
+        ],
+        &[("NXA_STDIO_TEST_KEY", "test-key")],
+    );
+    child.handshake();
+    let restored = send_reply(
+        &mut child,
+        "restore",
+        "history.restore",
+        json!({ "target": session.as_str() }),
+    );
+    assert_eq!(restored["reply"], "accepted");
+    assert!(child.last_raw_frame().len() <= nxa_wire::MAX_FRAME_BYTES);
+    let display = nxa_wire::decode_command_response(&restored["result"]["restored"]).unwrap();
+    assert_eq!(display.restored_omitted_items(), 12);
+    assert_eq!(display.restored_history(), &items[12..]);
+    assert!(mock.models().is_empty());
+
+    let follow_up = submit_with_model(&mut child, "follow-up", session.as_str(), Some("model-b"));
+    assert_eq!(follow_up["reply"], "accepted", "{follow_up:?}");
+    finish_run(&mut child, follow_up["result"]["run"].as_str().unwrap());
+    assert_eq!(mock.models(), ["b-model"]);
+    let captured = mock.requests.lock().unwrap();
+    let messages = captured[0]["messages"].as_array().unwrap();
+    assert!(
+        messages
+            .iter()
+            .any(|message| message["content"] == "exchange-0")
+    );
+    drop(captured);
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
 fn helpers_run_read_only_over_stdio_with_explicit_collection() {
     let mock = MockChat::spawn_scripted(helper_script);
     let workspace = TempDir::new("helpers-workspace");

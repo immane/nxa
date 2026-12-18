@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
 from nxa_sdk import (
+    stdio as stdio_sdk,
     ControlError,
     Launch,
     Observation,
@@ -52,6 +56,46 @@ class StdioProtocolTests(unittest.TestCase):
         with self.assertRaises(ControlError) as caught:
             list(frames(io.BytesIO(b'{"v":1,"x":1,"x":2}\n')))
         self.assertEqual(caught.exception.code, "protocol")
+
+    def test_frame_stream_bounds_pending_bytes_and_stops_when_blocked(self) -> None:
+        line = (
+            json.dumps(
+                {"v": 1, "kind": "event", "payload": {"text": "x" * 200_000}},
+                separators=(",", ":"),
+            )
+            + "\n"
+        ).encode()
+
+        class Endless:
+            def read1(self, _size: int) -> bytes:
+                return line
+
+        stopped = threading.Event()
+        stream = stdio_sdk._FrameStream(Endless(), stopped.is_set)
+        try:
+            deadline = time.monotonic() + 2.0
+            frame_size = len(line) - 1
+            while time.monotonic() < deadline:
+                with stream._condition:
+                    if stream._bytes > stdio_sdk.MAX_PENDING_BYTES - frame_size:
+                        break
+                time.sleep(0.005)
+            with stream._condition:
+                self.assertGreater(stream._bytes, 0)
+                self.assertLessEqual(stream._bytes, stdio_sdk.MAX_PENDING_BYTES)
+                self.assertLess(
+                    len(stream._items),
+                    stdio_sdk.MAX_PENDING_FRAMES,
+                    "byte bound must stop the reader before the frame count bound",
+                )
+            frame = stream.next_frame(timeout=1.0)
+            self.assertEqual(frame["payload"]["text"], "x" * 200_000)
+            stopped.set()
+            stream.close()
+            self.assertFalse(stream._thread.is_alive())
+        finally:
+            stopped.set()
+            stream.close()
 
     def test_ready_and_confirm_fail_closed(self) -> None:
         frame = {

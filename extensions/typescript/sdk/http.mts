@@ -39,16 +39,23 @@ export class HttpClient {
   readonly installation: string;
   readonly fetchImpl: typeof fetch;
   private knownCapabilities?: Discovery;
+  private readonly maxEventBytes: number;
+  private readonly maxResponseBytes: number;
   constructor(options: Options) {
     const baseUrl = options.baseUrl.endsWith("/") ? options.baseUrl : options.baseUrl + "/";
     if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(baseUrl)
       || !/^[a-f0-9]{64}$/.test(options.grant)
-      || !/^[a-fA-F0-9]{64}$/.test(options.installation)) {
+      || !/^[a-fA-F0-9]{64}$/.test(options.installation)
+      || (options.maxFrameBytes !== undefined
+        && (!Number.isSafeInteger(options.maxFrameBytes)
+          || options.maxFrameBytes < 1 || options.maxFrameBytes > 1048576))) {
       throw new HttpControlError("invalid");
     }
     this.baseUrl = baseUrl;
     this.grant = options.grant;
     this.installation = options.installation;
+    this.maxEventBytes = options.maxFrameBytes ?? 131072;
+    this.maxResponseBytes = options.maxFrameBytes ?? 1048576;
     this.knownCapabilities = options.capabilities ? validateDiscovery(options.capabilities) : undefined;
     this.fetchImpl = options.fetch ?? globalThis.fetch;
   }
@@ -80,7 +87,44 @@ export class HttpClient {
     }
     if (!response.ok) throw mapStatus(response.status);
     try {
-      return await response.json();
+      return await this.readJson(response, init.signal);
+    } catch (error) {
+      if (error instanceof HttpControlError) throw error;
+      if (init.signal?.aborted) throw new HttpControlError("interrupted");
+      throw new HttpControlError("protocol", response.status);
+    }
+  }
+  private async readJson(response: Response, signal?: AbortSignal | null): Promise<unknown> {
+    if (!response.body) throw new HttpControlError("protocol", response.status);
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        if (signal?.aborted) {
+          await reader.cancel().catch(() => {});
+          throw new HttpControlError("interrupted");
+        }
+        const {done, value} = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > this.maxResponseBytes) {
+          await reader.cancel().catch(() => {});
+          throw new HttpControlError("limit", response.status);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+    try {
+      const bytes = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
     } catch {
       throw new HttpControlError("protocol", response.status);
     }
@@ -123,8 +167,15 @@ export class HttpClient {
       {method: "GET", headers: this.headers(), signal, credentials: "omit", redirect: "error"},
     );
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new HttpControlError("protocol");
-    const candidate = {...(value as Record<string, unknown>), session};
-    try { return validateSnapshot(candidate); } catch { throw new HttpControlError("protocol"); }
+    const object = value as Record<string, unknown>;
+    if (Object.hasOwn(object, "session") && object.session !== session) {
+      throw new HttpControlError("protocol");
+    }
+    const candidate = {...object, session};
+    let snapshot: Snapshot;
+    try { snapshot = validateSnapshot(candidate); } catch { throw new HttpControlError("protocol"); }
+    if (snapshot.run !== run) throw new HttpControlError("protocol");
+    return snapshot;
   }
   async cancel(session: string, run: string, operationId: string, signal?: AbortSignal): Promise<void> {
     this.requireFeature("run.cancel");
@@ -197,21 +248,33 @@ export class HttpClient {
     }
     if (!response.ok) throw mapStatus(response.status);
     if (!response.body) throw new HttpControlError("protocol");
+    const capabilities = this.knownCapabilities;
+    if (!capabilities) throw new HttpControlError("unsupported");
+    const expectedEpoch = capabilities.epoch;
     let expectedCursor = 0;
+    let previousSource: number | undefined;
     let terminal: ProjectedEvent | undefined;
     try {
-      for await (const value of sse(response.body, 131072, signal)) {
+      for await (const value of sse(response.body, this.maxEventBytes, signal)) {
         if (signal?.aborted) throw new HttpControlError("interrupted");
         let event: ProjectedEvent;
         try { event = validateProjectedEvent(value); } catch { throw new HttpControlError("protocol"); }
-        if (event.session !== session || event.run !== run || event.cursor !== expectedCursor) {
+        if (event.epoch !== expectedEpoch || event.session !== session || event.run !== run
+          || event.cursor !== expectedCursor
+          || (previousSource === undefined
+            ? event.source_sequence !== 0 || event.kind !== "run.started"
+            : event.source_sequence <= previousSource || event.kind === "run.started")) {
           throw new HttpControlError("protocol");
         }
         if (event.terminal !== (event.kind === "run.finished")) {
           throw new HttpControlError("protocol");
         }
+        previousSource = event.source_sequence;
         expectedCursor++;
-        onEvent?.(event);
+        // Callbacks receive an isolated copy; mutating it must not change
+        // lifecycle checks or the returned terminal event.
+        const delivered = JSON.parse(JSON.stringify(event)) as ProjectedEvent;
+        onEvent?.(delivered);
         if (event.terminal) {
           terminal = event;
           break;
@@ -226,6 +289,18 @@ export class HttpClient {
     if (!terminal) throw new HttpControlError("protocol");
     return terminal;
   }
+}
+
+const SSE_DELIMITER_PREFIXES = ["\n", "\n\r", "\r", "\r\n", "\r\n\r"];
+
+// A trailing prefix of the next blank-line delimiter belongs to framing, not
+// to the current event block. Excluding it keeps the byte limit independent
+// of network chunk boundaries; complete blocks are still checked exactly.
+function pendingDelimiterBytes(buffer: string): number {
+  for (let length = Math.min(3, buffer.length); length > 0; length--) {
+    if (SSE_DELIMITER_PREFIXES.includes(buffer.slice(-length))) return length;
+  }
+  return 0;
 }
 
 // Shared browser/Node SSE parser. Bounds one event and rejects malformed JSON.
@@ -275,7 +350,9 @@ export async function* sse(
         }
         match = buffer.match(/\r?\n\r?\n/);
       }
-      if (encoder.encode(buffer).length > limit) throw new HttpControlError("limit");
+      if (encoder.encode(buffer).length - pendingDelimiterBytes(buffer) > limit) {
+        throw new HttpControlError("limit");
+      }
     }
     if (signal?.aborted) throw new HttpControlError("interrupted");
     try { decoder.decode(); } catch { throw new HttpControlError("protocol"); }

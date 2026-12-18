@@ -92,6 +92,11 @@ impl Server {
             return Some(json_response(404, &json::error_body("unknown run")));
         }
         drop(runtime);
+        if !Self::extension_run_owned(&entry, &run, grant, installation, session) {
+            return Some(extension_error(
+                nxa_extensions::control::ControlError::Forbidden,
+            ));
+        }
         {
             let mut streaming = entry.streaming.lock().expect("stream flag lockable");
             if *streaming {
@@ -100,14 +105,23 @@ impl Server {
                     &json::error_body("event stream already attached"),
                 ));
             }
+            let pending = entry.pending.lock().expect("pending lockable");
+            if pending.runnable_drain().is_some()
+                || pending.deferred_drains.len() >= MAX_EXTENSION_RUNS
+                || (!pending.can_receive_more() && !pending.has_run(&run))
+            {
+                return Some(json_response(409, &json::error_body("event drain pending")));
+            }
             *streaming = true;
         }
-        let _subscriber = SubscriberGuard(&entry.streaming);
+        let mut _subscriber = SubscriberGuard::new(&entry.streaming);
         drop(admission);
         if let Err(error) = scoped.recheck() {
             return Some(extension_error(error));
         }
-        if !Self::extension_owned(&entry, grant) {
+        if !Self::extension_owned(&entry, grant)
+            || !Self::extension_run_owned(&entry, &run, grant, installation, session)
+        {
             return Some(extension_error(
                 nxa_extensions::control::ControlError::Forbidden,
             ));
@@ -143,150 +157,300 @@ impl Server {
                 .scoped_observed
                 .lock()
                 .expect("scoped observed lockable");
-            observed.push_back(run.clone());
-            while observed.len() > 8 {
-                observed.pop_front();
+            let pending = entry.pending.lock().expect("pending lockable");
+            while observed.len() >= MAX_EXTENSION_RUNS {
+                let index = observed
+                    .iter()
+                    .position(|id| !pending.deferred_drains.contains(id))
+                    .expect("admission reserved a scoped observation slot");
+                observed.remove(index);
             }
+            observed.push_back(run.clone());
         }
         let epoch = scoped.generation();
         let mut ordered = OrderedEventConsumer::new(8);
         ordered.adopt(&run);
         let mut projection = Projection::new(epoch, session, run.as_str());
-        let mut data = entry.data.lock().expect("data channel lockable");
-        let mut control = entry.control.lock().expect("control channel lockable");
-        loop {
-            if scoped.recheck().is_err()
-                || !Self::extension_owned(&entry, grant)
-                || !self
-                    .session(session)
-                    .is_some_and(|current| Arc::ptr_eq(&current, &entry))
-            {
-                let _ = write!(stream, ": access ended\n\n");
-                let _ = stream.flush();
-                break;
-            }
-            let pending_event = {
-                let mut pending = entry.pending.lock().expect("pending lockable");
-                pending.pop_run(&run)
-            };
-            let event = match pending_event {
-                Some(event) => event,
-                None => {
-                    let next = self.handle.block_on(async {
-                        tokio::time::timeout(SSE_IDLE, async {
-                            tokio::select! {
-                                event = data.recv() => event,
-                                event = control.recv() => event,
-                            }
-                        })
-                        .await
-                    });
-                    match next {
-                        Ok(Some(event)) => event,
-                        Ok(None) => {
-                            let _ = write!(stream, ": stream ended\n\n");
+        let mut terminal_consumed = false;
+        let mut delivered_terminal = false;
+        {
+            let mut data = entry.data.lock().expect("data channel lockable");
+            let mut control = entry.control.lock().expect("control channel lockable");
+            'stream: loop {
+                if scoped.recheck().is_err()
+                    || !Self::extension_owned(&entry, grant)
+                    || !Self::extension_run_owned(&entry, &run, grant, installation, session)
+                    || !self
+                        .session(session)
+                        .is_some_and(|current| Arc::ptr_eq(&current, &entry))
+                {
+                    let _ = write!(stream, ": access ended\n\n");
+                    let _ = stream.flush();
+                    break 'stream;
+                }
+                let pending_event = {
+                    let mut pending = entry.pending.lock().expect("pending lockable");
+                    pending.pop_run(&run)
+                };
+                let event = match pending_event {
+                    Some(event) => event,
+                    None => {
+                        if !entry
+                            .pending
+                            .lock()
+                            .expect("pending lockable")
+                            .can_receive_more()
+                        {
+                            let _ = write!(
+                                stream,
+                                ": bounded event backlog; reconnect with snapshot\n\n"
+                            );
                             let _ = stream.flush();
-                            break;
+                            break 'stream;
+                        }
+                        let next = self.handle.block_on(async {
+                            tokio::time::timeout(SSE_IDLE, async {
+                                tokio::select! {
+                                    event = data.recv() => event,
+                                    event = control.recv() => event,
+                                }
+                            })
+                            .await
+                        });
+                        match next {
+                            Ok(Some(event)) => event,
+                            Ok(None) => {
+                                let _ = write!(stream, ": stream ended\n\n");
+                                let _ = stream.flush();
+                                break 'stream;
+                            }
+                            Err(_) => {
+                                if scoped.recheck().is_err() {
+                                    break 'stream;
+                                }
+                                if write!(stream, ": ping\n\n").is_err() || stream.flush().is_err()
+                                {
+                                    break 'stream;
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                };
+                if event.run() != &run {
+                    let mut pending = entry.pending.lock().expect("pending lockable");
+                    if !pending.push(event) {
+                        let _ = write!(
+                            stream,
+                            ": bounded event backlog; reconnect with snapshot\n\n"
+                        );
+                        let _ = stream.flush();
+                        break 'stream;
+                    }
+                    continue;
+                }
+                if event.is_terminal() {
+                    terminal_consumed = true;
+                    #[cfg(test)]
+                    if let Some(gate) = &self.extension_after_terminal_consumed {
+                        gate();
+                    }
+                }
+                let ready = match ordered.push(event) {
+                    Ok(ready) => ready,
+                    Err(_) => {
+                        let _ = write!(
+                            stream,
+                            ": bounded event reorder; reconnect with snapshot\n\n"
+                        );
+                        let _ = stream.flush();
+                        break 'stream;
+                    }
+                };
+                for event in ready {
+                    match projection.project(epoch, &event) {
+                        Ok(ProjectionOutcome::Filtered) | Ok(ProjectionOutcome::Duplicate) => {}
+                        Ok(ProjectionOutcome::Emitted(projected)) => {
+                            if scoped.recheck().is_err()
+                                || !Self::extension_owned(&entry, grant)
+                                || !Self::extension_run_owned(
+                                    &entry,
+                                    &run,
+                                    grant,
+                                    installation,
+                                    session,
+                                )
+                            {
+                                let _ = write!(stream, ": access ended\n\n");
+                                let _ = stream.flush();
+                                break 'stream;
+                            }
+                            if projected.terminal {
+                                self.record_model_use(run.as_str());
+                            }
+                            let Ok(encoded) = serde_json::to_string(&projected.to_json()) else {
+                                let _ = write!(stream, ": projection encoding failed\n\n");
+                                let _ = stream.flush();
+                                break 'stream;
+                            };
+                            if write!(stream, "data: {encoded}\n\n").is_err()
+                                || stream.flush().is_err()
+                            {
+                                break 'stream;
+                            }
+                            if projected.terminal {
+                                delivered_terminal = true;
+                                break 'stream;
+                            }
                         }
                         Err(_) => {
-                            if scoped.recheck().is_err() {
-                                break;
-                            }
-                            if write!(stream, ": ping\n\n").is_err() || stream.flush().is_err() {
-                                break;
-                            }
-                            continue;
-                        }
-                    }
-                }
-            };
-            if event.run() != &run {
-                let mut pending = entry.pending.lock().expect("pending lockable");
-                if !pending.push(event) {
-                    let _ = write!(
-                        stream,
-                        ": bounded event backlog; reconnect with snapshot\n\n"
-                    );
-                    let _ = stream.flush();
-                    break;
-                }
-                continue;
-            }
-            let ready = match ordered.push(event) {
-                Ok(ready) => ready,
-                Err(_) => {
-                    let _ = write!(
-                        stream,
-                        ": bounded event reorder; reconnect with snapshot\n\n"
-                    );
-                    let _ = stream.flush();
-                    break;
-                }
-            };
-            let mut terminal_written = false;
-            for event in ready {
-                match projection.project(epoch, &event) {
-                    Ok(ProjectionOutcome::Filtered) | Ok(ProjectionOutcome::Duplicate) => {}
-                    Ok(ProjectionOutcome::Emitted(projected)) => {
-                        if scoped.recheck().is_err() || !Self::extension_owned(&entry, grant) {
-                            let _ = write!(stream, ": access ended\n\n");
+                            let _ = write!(stream, ": projection gap; reconnect with snapshot\n\n");
                             let _ = stream.flush();
-                            drop(_subscriber);
-                            self.drain_ready_inbox(&entry);
-                            return None;
+                            break 'stream;
                         }
-                        if projected.terminal {
-                            self.record_model_use(run.as_str());
-                        }
-                        let Ok(encoded) = serde_json::to_string(&projected.to_json()) else {
-                            let _ = write!(stream, ": projection encoding failed\n\n");
-                            let _ = stream.flush();
-                            drop(_subscriber);
-                            self.drain_ready_inbox(&entry);
-                            return None;
-                        };
-                        if write!(stream, "data: {encoded}\n\n").is_err() || stream.flush().is_err()
-                        {
-                            drop(_subscriber);
-                            self.drain_ready_inbox(&entry);
-                            return None;
-                        }
-                        if projected.terminal {
-                            terminal_written = true;
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        let _ = write!(stream, ": projection gap; reconnect with snapshot\n\n");
-                        let _ = stream.flush();
-                        drop(_subscriber);
-                        self.drain_ready_inbox(&entry);
-                        return None;
                     }
                 }
             }
-            if terminal_written {
-                let mut inbox = entry.inbox.lock().expect("inbox lockable");
-                for receipt in &mut inbox.receipts {
-                    if let PromptReceiptState::Started {
-                        run: started,
-                        stream_done,
-                        ..
-                    } = &mut receipt.state
-                        && started == &run
-                    {
-                        *stream_done = true;
-                        break;
-                    }
-                }
-                break;
+        }
+        // Once the runtime terminal leaves the channel it cannot be replayed,
+        // even if stream failover, revocation or write failure interrupts its
+        // delivery. Mark the receipt done in both cases.
+        if terminal_consumed || delivered_terminal {
+            Self::mark_scoped_stream_done(&entry, &run);
+        }
+        if !terminal_consumed {
+            if self.handoff_scoped_drain(&entry, run.clone(), &mut _subscriber) {
+                return None;
             }
+            // Thread creation failed: finish draining on this connection
+            // before releasing the exclusive subscriber slot.
+            self.drain_scoped_run(&entry, &run);
         }
         // Releasing the stream slot may allow a queued follow-up to start;
         // mirror the legacy event route's drain after any stream ends.
         drop(_subscriber);
         self.drain_ready_inbox(&entry);
         None
+    }
+
+    /// Transfer an interrupted scoped stream to a background drainer that
+    /// consumes the runtime's remaining events without exposing them. It
+    /// keeps the exclusive subscriber slot until the terminal is consumed
+    /// or backpressure requires another reader to free retained space.
+    fn handoff_scoped_drain(
+        self: &Arc<Self>,
+        entry: &Arc<Session>,
+        run: RunId,
+        subscriber: &mut SubscriberGuard<'_>,
+    ) -> bool {
+        let server = Arc::clone(self);
+        let session = Arc::clone(entry);
+        let spawned = std::thread::Builder::new()
+            .name("nxa-scoped-drain".to_owned())
+            .spawn(move || {
+                let guard = ScopedDrainGuard {
+                    server: Arc::clone(&server),
+                    entry: Arc::clone(&session),
+                };
+                server.drain_scoped_run(&session, &run);
+                drop(guard);
+            });
+        if spawned.is_ok() {
+            subscriber.hand_off();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Claim the single reader slot before taking a deferred run. A full
+    /// backlog must leave the slot free for the reader that can relieve it.
+    /// Returns true while a reader or deferred drain takes priority over the inbox.
+    pub(super) fn resume_scoped_drain(self: &Arc<Self>, entry: &Arc<Session>) -> bool {
+        loop {
+            let run = {
+                let mut streaming = entry.streaming.lock().expect("stream flag lockable");
+                if *streaming {
+                    return true;
+                }
+                let mut pending = entry.pending.lock().expect("pending lockable");
+                let Some(index) = pending.runnable_drain() else {
+                    return !pending.deferred_drains.is_empty();
+                };
+                *streaming = true;
+                pending
+                    .deferred_drains
+                    .remove(index)
+                    .expect("runnable drain")
+            };
+            let mut subscriber = SubscriberGuard::new(&entry.streaming);
+            if self.handoff_scoped_drain(entry, run.clone(), &mut subscriber) {
+                return true;
+            }
+            self.drain_scoped_run(entry, &run);
+        }
+    }
+
+    /// Discard remaining events for a disconnected scoped run until its
+    /// terminal leaves the runtime transport. Preserves unrelated events in
+    /// the session's bounded pending store; a full store stops the drain
+    /// before another channel event could be consumed and dropped.
+    fn drain_scoped_run(&self, entry: &Arc<Session>, run: &RunId) {
+        let mut data = entry.data.lock().expect("data channel lockable");
+        let mut control = entry.control.lock().expect("control channel lockable");
+        loop {
+            let mut pending = entry.pending.lock().expect("pending lockable");
+            if let Some(event) = pending.pop_run(run) {
+                if event.is_terminal() {
+                    drop(pending);
+                    Self::mark_scoped_stream_done(entry, run);
+                    break;
+                }
+                continue;
+            }
+            if !pending.can_receive_more() {
+                pending.deferred_drains.push_back(run.clone());
+                break;
+            }
+            drop(pending);
+            let next = self.handle.block_on(async {
+                tokio::select! {
+                    event = data.recv() => event,
+                    event = control.recv() => event,
+                }
+            });
+            let Some(event) = next else {
+                break;
+            };
+            if event.run() != run {
+                let mut pending = entry.pending.lock().expect("pending lockable");
+                if !pending.push(event) {
+                    pending.deferred_drains.push_back(run.clone());
+                    break;
+                }
+                continue;
+            }
+            if event.is_terminal() {
+                Self::mark_scoped_stream_done(entry, run);
+                break;
+            }
+        }
+    }
+
+    fn mark_scoped_stream_done(entry: &Session, run: &RunId) {
+        let mut inbox = entry.inbox.lock().expect("inbox lockable");
+        for receipt in &mut inbox.receipts {
+            if let PromptReceiptState::Started {
+                run: started,
+                stream_done,
+                ..
+            } = &mut receipt.state
+                && started == run
+            {
+                *stream_done = true;
+                break;
+            }
+        }
     }
 
     /// Experimental scoped extension routes. Only reachable when a trusted
@@ -560,11 +724,16 @@ impl Server {
                 if !Self::extension_owned(&entry, grant) {
                     return extension_error(nxa_extensions::control::ControlError::Forbidden);
                 }
-                let queue_scope = (mode == 1 || mode == 2).then(|| ExtensionQueueScope {
+                let queue_scope = Some(ExtensionQueueScope {
                     token: grant.to_owned(),
                     installation: installation.to_owned(),
                     session: (*session).to_owned(),
                 });
+                if let Some(run) = &steer_run
+                    && !Self::extension_run_owned(&entry, run, grant, installation, session)
+                {
+                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                }
                 self.extension_with_receipt(
                     control,
                     grant,
@@ -593,23 +762,18 @@ impl Server {
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
                         }
-                        let reservation = if let Some(submit_scoped) = &submit_scoped {
-                            let mut reservation = match control.reserve_run(submit_scoped) {
-                                Ok(reservation) => reservation,
-                                Err(error) => return extension_error(error),
-                            };
-                            // Admission is the linearization point against
-                            // revocation and expiry.
-                            if let Err(error) = reservation.admit() {
-                                return extension_error(error);
-                            }
-                            Some(reservation)
-                        } else {
-                            None
-                        };
-                        #[cfg(test)]
-                        if let Some(gate) = &self.extension_before_dispatch {
-                            gate();
+                        if let Some(run) = &steer_run
+                            && !Self::extension_run_owned(
+                                &current,
+                                run,
+                                grant,
+                                installation,
+                                session,
+                            )
+                        {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
                         }
                         let safe = match mode {
                             0 => serde_json::json!({
@@ -636,15 +800,39 @@ impl Server {
                                 "run": steer_run.as_ref().map_or("", RunId::as_str),
                             }),
                         };
+                        let mut reservation = None;
+                        let mut accepted_new = false;
                         let response = self
-                            .submit_run_scoped(&entry, &safe, queue_scope)
+                            .submit_run_scoped(
+                                &entry,
+                                &safe,
+                                queue_scope,
+                                || {
+                                    if let Some(submit_scoped) = &submit_scoped {
+                                        let mut admitted = control
+                                            .reserve_run(submit_scoped)
+                                            .map_err(extension_error)?;
+                                        // Admission is the linearization point
+                                        // against revocation and expiry.
+                                        admitted.admit().map_err(extension_error)?;
+                                        reservation = Some(admitted);
+                                    }
+                                    #[cfg(test)]
+                                    if let Some(gate) = &self.extension_before_dispatch {
+                                        gate();
+                                    }
+                                    Ok(())
+                                },
+                                &mut accepted_new,
+                            )
                             .unwrap_or_else(|| {
                                 json_response(400, &json::error_body("run was refused"))
                             });
                         if let Some(reservation) = reservation
-                            && !matches!(response.status, 201 | 202)
+                            && !accepted_new
                         {
-                            // No run was minted for any non-2xx response.
+                            // Retained Replay responses and refused requests
+                            // did not mint a run or queue slot; refund them.
                             reservation.rollback();
                         }
                         response
@@ -790,10 +978,19 @@ impl Server {
                     session: Some((*session).to_owned()),
                     run: Some((*run).to_owned()),
                 };
+                let run = match RunId::new(*run) {
+                    Ok(run) => run,
+                    Err(_) => {
+                        return json_response(400, &json::error_body("run id is invalid"));
+                    }
+                };
                 let Some(entry) = self.session(session) else {
                     return extension_error(nxa_extensions::control::ControlError::Forbidden);
                 };
                 if !Self::extension_owned(&entry, grant) {
+                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                }
+                if !Self::extension_run_owned(&entry, &run, grant, installation, session) {
                     return extension_error(nxa_extensions::control::ControlError::Forbidden);
                 }
                 self.extension_with_receipt(
@@ -813,13 +1010,21 @@ impl Server {
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
                         };
-                        if !Arc::ptr_eq(&entry, &current) || !Self::extension_owned(&current, grant)
+                        if !Arc::ptr_eq(&entry, &current)
+                            || !Self::extension_owned(&current, grant)
+                            || !Self::extension_run_owned(
+                                &current,
+                                &run,
+                                grant,
+                                installation,
+                                session,
+                            )
                         {
                             return extension_error(
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
                         }
-                        self.cancel(&current, run).unwrap_or_else(|| {
+                        self.cancel(&current, run.as_str()).unwrap_or_else(|| {
                             json_response(400, &json::error_body("run was refused"))
                         })
                     },
@@ -855,6 +1060,12 @@ impl Server {
                                 &json::error_body("invalid extension request"),
                             );
                         }
+                        let run = match RunId::new(run) {
+                            Ok(run) => run,
+                            Err(_) => {
+                                return json_response(400, &json::error_body("run id is invalid"));
+                            }
+                        };
                         let Some(entry) = self.session(scoped.session()) else {
                             return extension_error(
                                 nxa_extensions::control::ControlError::Forbidden,
@@ -865,13 +1076,51 @@ impl Server {
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
                         }
-                        let response = self.snapshot(&entry, run).unwrap_or_else(|| {
+                        if !Self::extension_run_owned(
+                            &entry,
+                            &run,
+                            grant,
+                            installation,
+                            scoped.session(),
+                        ) {
+                            let response =
+                                self.snapshot(&entry, run.as_str()).unwrap_or_else(|| {
+                                    json_response(404, &json::error_body("unknown run"))
+                                });
+                            if response.status == 404 {
+                                return response;
+                            }
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
+                        }
+                        let response = self.snapshot(&entry, run.as_str()).unwrap_or_else(|| {
                             json_response(404, &json::error_body("unknown run"))
                         });
                         // Do not deliver data if the scope was revoked or
-                        // expired while the snapshot was being collected.
+                        // expired or the run/session ownership changed while
+                        // the snapshot was being collected.
                         if let Err(error) = scoped.recheck() {
                             return extension_error(error);
+                        }
+                        let Some(current) = self.session(scoped.session()) else {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
+                        };
+                        if !Arc::ptr_eq(&entry, &current)
+                            || !Self::extension_owned(&current, grant)
+                            || !Self::extension_run_owned(
+                                &current,
+                                &run,
+                                grant,
+                                installation,
+                                scoped.session(),
+                            )
+                        {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
                         }
                         response
                     }
@@ -892,6 +1141,27 @@ impl Server {
             .expect("extension owner lockable")
             .as_deref()
             == Some(token)
+    }
+
+    /// Whether this exact run was minted for the extension grant and session.
+    pub(super) fn extension_run_owned(
+        entry: &Session,
+        run: &RunId,
+        token: &str,
+        installation: &str,
+        session: &str,
+    ) -> bool {
+        entry
+            .extension_runs
+            .lock()
+            .expect("extension runs lockable")
+            .iter()
+            .any(|(owned_run, scope)| {
+                owned_run == run
+                    && scope.token == token
+                    && scope.installation == installation
+                    && scope.session == session
+            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -950,6 +1220,18 @@ impl Server {
     }
 }
 
+struct ScopedDrainGuard {
+    server: Arc<Server>,
+    entry: Arc<Session>,
+}
+
+impl Drop for ScopedDrainGuard {
+    fn drop(&mut self) {
+        *self.entry.streaming.lock().expect("stream flag lockable") = false;
+        self.server.drain_ready_inbox(&self.entry);
+    }
+}
+
 /// Builds a runtime reply body with its HTTP status.
 /// Strictly parses one closed extension JSON object, rejecting duplicate keys,
 /// trailing content and non-object roots.
@@ -960,4 +1242,326 @@ fn extension_json_body(request: &Request) -> Option<serde_json::Map<String, Valu
 fn extension_error(error: nxa_extensions::control::ControlError) -> Response {
     let (status, message) = nxa_extensions::protocol::error_reply(error);
     json_response(status, &json::error_body(message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nxa_core::{EventPayload, PersistenceState, RunEvent, RunFinished, RunOutcome};
+
+    fn drain_event(session: &SessionId, run: &RunId, seq: u64, terminal: bool) -> RunEvent {
+        let payload = if terminal {
+            EventPayload::RunFinished(
+                RunFinished::new(RunOutcome::Completed, PersistenceState::Ephemeral, None)
+                    .expect("terminal fixture"),
+            )
+        } else {
+            EventPayload::RunStarted {
+                request: RequestId::new("drain-request").expect("request fixture"),
+            }
+        };
+        RunEvent::new(session.clone(), run.clone(), seq, payload)
+    }
+
+    #[test]
+    fn drain_scoped_run_resumes_when_legacy_sse_relieves_backpressure() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .expect("unit executor builds");
+        let server = Arc::new(Server::new(runtime.handle().clone()));
+        let session_id = SessionId::new("drain-session").expect("session id");
+        let token = match server.build_session(
+            session_id.clone(),
+            None,
+            None,
+            None,
+            false,
+            false,
+            Some("grant"),
+        ) {
+            Ok(token) => token,
+            Err(error) => panic!("session builds: {} {}", error.status(), error.message()),
+        };
+        let entry = server.session(&token).expect("session registered");
+        let (_data_tx, data_rx) = mpsc::channel(8);
+        let (control_tx, control_rx) = mpsc::channel(2);
+        *entry.data.lock().expect("data lockable") = data_rx;
+        *entry.control.lock().expect("control lockable") = control_rx;
+
+        let target = RunId::new("drain-target").expect("target run");
+        let foreign_stashed = RunId::new("drain-foreign-stashed").expect("foreign run");
+        let foreign_waiting = RunId::new("drain-foreign-waiting").expect("foreign run");
+        let command = SubmitCommand::new(
+            RequestId::new("submit-drain").expect("request"),
+            session_id.clone(),
+            "queued",
+            "extension",
+        )
+        .expect("command fixture");
+        entry
+            .inbox
+            .lock()
+            .expect("inbox lockable")
+            .receipts
+            .push_back(PromptReceipt {
+                id: RequestId::new("submission-drain").expect("submission"),
+                state: PromptReceiptState::Started {
+                    input: InboxInput::User(command, None, false),
+                    run: target.clone(),
+                    stream_done: false,
+                    steer_run: None,
+                },
+            });
+
+        let stashed = drain_event(&session_id, &foreign_stashed, 1, true);
+        let waiting = drain_event(&session_id, &foreign_waiting, 0, false);
+        let terminal = drain_event(&session_id, &target, 1, true);
+        {
+            let mut pending = entry.pending.lock().unwrap();
+            assert!(pending.push(drain_event(&session_id, &foreign_stashed, 0, false)));
+            pending.overflow = Some((stashed.clone(), pending_event_bytes(&stashed)));
+        }
+        control_tx.try_send(waiting.clone()).expect("waiting event");
+        control_tx.try_send(terminal).expect("terminal event");
+        entry
+            .scoped_observed
+            .lock()
+            .unwrap()
+            .push_back(target.clone());
+        *entry.streaming.lock().unwrap() = true;
+        let guard = ScopedDrainGuard {
+            server: Arc::clone(&server),
+            entry: Arc::clone(&entry),
+        };
+        server.drain_scoped_run(&entry, &target);
+        drop(guard);
+        {
+            let pending = entry.pending.lock().expect("pending lockable");
+            assert_eq!(
+                pending
+                    .overflow
+                    .as_ref()
+                    .map(|(event, _)| event)
+                    .expect("existing overflow remains"),
+                &stashed
+            );
+            assert!(!pending.can_receive_more());
+        }
+        assert!(!*entry.streaming.lock().unwrap());
+        assert_eq!(
+            entry.pending.lock().unwrap().deferred_drains.front(),
+            Some(&target)
+        );
+        let done = entry
+            .inbox
+            .lock()
+            .expect("inbox lockable")
+            .receipts
+            .front()
+            .is_some_and(|receipt| {
+                matches!(
+                    receipt.state,
+                    PromptReceiptState::Started {
+                        stream_done: true,
+                        ..
+                    }
+                )
+            });
+        assert!(!done, "interrupted drain must not mark a terminal consumed");
+
+        let wire = super::super::tests::loopback_exchange(
+            &server,
+            &format!(
+                "GET /sessions/{token}/runs/{}/events",
+                foreign_stashed.as_str()
+            ),
+        );
+        assert!(wire.contains("run-finished"), "{wire}");
+        assert!(!wire.contains(target.as_str()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while *entry.streaming.lock().unwrap() {
+            assert!(
+                Instant::now() < deadline,
+                "drainer did not release the slot"
+            );
+            std::thread::yield_now();
+        }
+        let done = entry
+            .inbox
+            .lock()
+            .expect("inbox lockable")
+            .receipts
+            .front()
+            .is_some_and(|receipt| {
+                matches!(
+                    receipt.state,
+                    PromptReceiptState::Started {
+                        stream_done: true,
+                        ..
+                    }
+                )
+            });
+        assert!(
+            done,
+            "background terminal consumption completes the receipt"
+        );
+        let pending = entry.pending.lock().expect("pending lockable");
+        assert!(pending.deferred_drains.is_empty());
+        assert_eq!(pending.events, vec![waiting]);
+        drop(pending);
+        assert!(entry.control.lock().unwrap().try_recv().is_err());
+    }
+
+    #[test]
+    fn consumed_terminal_marks_receipt_done_even_when_revocation_prevents_delivery() {
+        use std::collections::BTreeSet;
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .expect("unit executor builds");
+        let control = Arc::new(nxa_extensions::control::ExtensionControl::new());
+        control.set_now(0).unwrap();
+        let installation = "a".repeat(64);
+        let token = control
+            .issue(nxa_extensions::control::GrantSpec {
+                principal: "planner".into(),
+                installation: installation.clone(),
+                generation: 1,
+                project: "project-1".into(),
+                models: vec!["m".into()],
+                operations: BTreeSet::from([
+                    nxa_extensions::control::Operation::SessionCreate,
+                    nxa_extensions::control::Operation::RunObserve,
+                ]),
+                max_sessions: 1,
+                max_runs: 1,
+                expires_ms: 10_000,
+            })
+            .unwrap();
+        let mut server = Server::new(runtime.handle().clone());
+        server.set_extension_control(Arc::clone(&control));
+        let session_id = SessionId::new("receipt-session").expect("session id");
+        control
+            .bind_session(
+                &token,
+                &installation,
+                nxa_extensions::control::Operation::SessionCreate,
+                session_id.as_str(),
+            )
+            .unwrap();
+        let session = match server.build_session(
+            session_id.clone(),
+            None,
+            None,
+            None,
+            false,
+            false,
+            Some(&token),
+        ) {
+            Ok(session) => session,
+            Err(error) => panic!("session builds: {} {}", error.status(), error.message()),
+        };
+        let entry = server.session(&session).expect("session registered");
+        let run = RunId::new("receipt-run").expect("run id");
+        entry.extension_runs.lock().unwrap().push_back((
+            run.clone(),
+            ExtensionQueueScope {
+                token: token.clone(),
+                installation: installation.clone(),
+                session: session.clone(),
+            },
+        ));
+        let command = SubmitCommand::new(
+            RequestId::new("submit-receipt").unwrap(),
+            session_id.clone(),
+            "queued",
+            "extension",
+        )
+        .unwrap();
+        entry
+            .inbox
+            .lock()
+            .unwrap()
+            .receipts
+            .push_back(PromptReceipt {
+                id: RequestId::new("submission-receipt").unwrap(),
+                state: PromptReceiptState::Started {
+                    input: InboxInput::User(command, None, false),
+                    run: run.clone(),
+                    stream_done: false,
+                    steer_run: None,
+                },
+            });
+        let (data_tx, data_rx) = mpsc::channel(4);
+        let (_control_tx, control_rx) = mpsc::channel(4);
+        *entry.data.lock().unwrap() = data_rx;
+        *entry.control.lock().unwrap() = control_rx;
+        data_tx
+            .try_send(drain_event(&session_id, &run, 0, false))
+            .unwrap();
+        data_tx
+            .try_send(drain_event(&session_id, &run, 1, true))
+            .unwrap();
+        let hook_control = Arc::clone(&control);
+        let hook_token = token.clone();
+        server.extension_after_terminal_consumed = Some(Arc::new(move || {
+            assert!(hook_control.revoke(&hook_token));
+        }));
+        let server = Arc::new(server);
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut headers = HashMap::new();
+        headers.insert("x-nxa-grant".into(), token);
+        headers.insert("x-nxa-installation".into(), installation);
+        let request = Request {
+            method: "GET".into(),
+            path: format!(
+                "/extensions/v1/sessions/{session}/runs/{}/events",
+                run.as_str()
+            ),
+            headers,
+            body: Vec::new(),
+        };
+        assert!(
+            server
+                .extension_events_route(&request, &control, &mut stream)
+                .is_none()
+        );
+        drop(stream);
+        let mut wire = String::new();
+        client.read_to_string(&mut wire).unwrap();
+        assert!(wire.contains("run.started"), "{wire}");
+        assert!(!wire.contains("run.finished"), "{wire}");
+        let done = entry
+            .inbox
+            .lock()
+            .unwrap()
+            .receipts
+            .front()
+            .is_some_and(|receipt| {
+                matches!(
+                    receipt.state,
+                    PromptReceiptState::Started {
+                        stream_done: true,
+                        ..
+                    }
+                )
+            });
+        assert!(
+            done,
+            "a consumed terminal completes the receipt even without delivery"
+        );
+        assert!(!*entry.streaming.lock().unwrap());
+    }
 }

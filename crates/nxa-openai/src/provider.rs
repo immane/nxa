@@ -204,6 +204,10 @@ pub struct OpenAiProvider {
     model: String,
     use_tls: bool,
     protocol: ProtocolKind,
+    /// Optional separate adapter/model for summarization requests.
+    summary_provider: Option<Box<OpenAiProvider>>,
+    /// Optional configured summary output token cap.
+    summary_max_output_tokens: Option<u32>,
 }
 
 /// One automatic metadata lookup. Only a definitive metadata answer may be
@@ -375,6 +379,8 @@ impl OpenAiProvider {
             model,
             use_tls,
             protocol,
+            summary_provider: None,
+            summary_max_output_tokens: None,
         })
     }
 
@@ -499,6 +505,35 @@ impl OpenAiProvider {
     ) -> Self {
         self.context_management = settings;
         self
+    }
+
+    /// Routes summary requests to a separately resolved adapter/model. The
+    /// primary adapter remains the fallback when this setting is rejected or
+    /// unavailable at configuration resolution time.
+    #[must_use]
+    pub fn with_summary_adapter(
+        mut self,
+        summary: Box<OpenAiProvider>,
+        max_output_tokens: Option<u32>,
+    ) -> Self {
+        self.summary_provider = Some(summary);
+        self.summary_max_output_tokens = max_output_tokens;
+        self
+    }
+
+    /// Sets only a summary output token cap while keeping the session model.
+    #[must_use]
+    pub fn with_summary_max_output_tokens(mut self, max_output_tokens: Option<u32>) -> Self {
+        self.summary_max_output_tokens = max_output_tokens;
+        self
+    }
+
+    /// Configured summary model name when a separate summary adapter is active.
+    #[must_use]
+    pub fn summary_model(&self) -> Option<&str> {
+        self.summary_provider
+            .as_ref()
+            .map(|provider| provider.model.as_str())
     }
 
     /// Best-effort model metadata discovery. Explicit configuration wins;
@@ -4540,6 +4575,65 @@ impl ProviderPort for OpenAiProvider {
         }
     }
 
+    fn reasoning_replay_policy(&self) -> nxa_core::ReasoningReplayPolicy {
+        match self.protocol {
+            ProtocolKind::ChatCompletions => {
+                if self.model.to_ascii_lowercase().contains("deepseek") {
+                    // DeepSeek thinking-style Chat Completions deployments
+                    // require echoed reasoning_content across tool turns.
+                    nxa_core::ReasoningReplayPolicy::Required
+                } else {
+                    nxa_core::ReasoningReplayPolicy::RecentTurns { turns: 2 }
+                }
+            }
+            ProtocolKind::OpenAiResponses | ProtocolKind::AnthropicMessages => {
+                // These adapters cannot replay textual reasoning items; retain
+                // no old traces rather than failing on unsupported context.
+                nxa_core::ReasoningReplayPolicy::Omit
+            }
+        }
+    }
+
+    fn summary_max_output_tokens(&self) -> Option<u32> {
+        self.summary_max_output_tokens
+    }
+
+    fn summary_context_management(&self) -> Option<nxa_core::ContextManagementSettings> {
+        self.summary_provider
+            .as_ref()
+            .map(|summary| summary.context_management)
+    }
+
+    fn stream_summary(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+    ) -> Vec<ProviderEvent> {
+        match &self.summary_provider {
+            Some(summary) => summary.stream(request, context),
+            None => self.stream(request, context),
+        }
+    }
+
+    fn stream_summary_with_sink(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+        sink: &(dyn Fn(ProviderEvent) + Send + Sync),
+    ) -> Vec<ProviderEvent> {
+        match &self.summary_provider {
+            Some(summary) => summary.stream_with_sink(request, context, sink),
+            None => self.stream_with_sink(request, context, sink),
+        }
+    }
+
+    fn supports_incremental_summary_streaming(&self) -> bool {
+        match &self.summary_provider {
+            Some(summary) => summary.supports_incremental_streaming(),
+            None => self.supports_incremental_streaming(),
+        }
+    }
+
     fn stream(&self, request: &ModelRequest, context: &ProviderContext) -> Vec<ProviderEvent> {
         self.stream_with_sink(request, context, &|_| {})
     }
@@ -5779,6 +5873,50 @@ mod prompt_cache_tests {
             prefix.as_slice(),
             "the already-sent input prefix changed"
         );
+    }
+
+    #[test]
+    fn reasoning_replay_policy_is_protocol_and_model_aware() {
+        use nxa_core::{ProviderPort, ReasoningReplayPolicy};
+        let deepseek = OpenAiProvider::new_for_protocol(
+            "https://opencode.ai/inference/go/openai/v1",
+            CredentialRef::env_var("TEST_OPENCODE_KEY").unwrap(),
+            "deepseek-v4.1-flash",
+            ProtocolKind::ChatCompletions,
+        )
+        .unwrap();
+        assert_eq!(
+            deepseek.reasoning_replay_policy(),
+            ReasoningReplayPolicy::Required,
+            "DeepSeek thinking-compatible models need echoed uncertain traces"
+        );
+        let ollama = OpenAiProvider::new_for_protocol(
+            "http://localhost:11434/v1",
+            CredentialRef::env_var("TEST_TOKEN").unwrap(),
+            "qwen3.8-27b",
+            ProtocolKind::ChatCompletions,
+        )
+        .unwrap();
+        assert_eq!(
+            ollama.reasoning_replay_policy(),
+            ReasoningReplayPolicy::RecentTurns { turns: 2 }
+        );
+        for protocol in [
+            ProtocolKind::OpenAiResponses,
+            ProtocolKind::AnthropicMessages,
+        ] {
+            let adapter = OpenAiProvider::new_for_protocol(
+                "https://api.example.com/v1",
+                CredentialRef::env_var("TEST_TOKEN").unwrap(),
+                "model",
+                protocol,
+            )
+            .unwrap();
+            assert_eq!(
+                adapter.reasoning_replay_policy(),
+                ReasoningReplayPolicy::Omit
+            );
+        }
     }
 
     #[test]

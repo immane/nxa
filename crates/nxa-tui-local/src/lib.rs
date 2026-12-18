@@ -250,7 +250,7 @@ pub fn tui_mutation_ownership() -> &'static nxa_tools::MutationOwnership {
 pub enum LiveResolve {
     #[cfg(any(test, feature = "demo", feature = "testing"))]
     Demo,
-    Live(OpenAiProvider),
+    Live(Box<OpenAiProvider>),
     Failed(ErrorCategory, &'static str),
 }
 
@@ -328,7 +328,7 @@ pub fn resolve_tui_credential(
 /// touching the process environment. Values never enter the diagnostic.
 pub fn resolve_live_adapter(
     selection: &LiveSelection,
-    lookup: impl FnOnce(
+    lookup: impl FnMut(
         &UserConfig,
         &nxa_config::CredentialRef,
     ) -> Result<String, nxa_config::ConfigError>,
@@ -363,7 +363,7 @@ pub fn resolve_live_adapter(
         Err(error) => return live_resolve_for_session_error(error.kind(), error.message()),
     };
     let (adapter, _binding) = selected.into_parts();
-    LiveResolve::Live(adapter)
+    LiveResolve::Live(Box::new(adapter))
 }
 
 /// Production resolution: the credential comes from the file beside the
@@ -411,10 +411,11 @@ pub struct PerRunProvider {
     pub current: Mutex<PerRunState>,
 }
 
+#[derive(Clone)]
 pub enum ActiveProvider {
     #[cfg(any(test, feature = "demo", feature = "testing"))]
-    Fake(FakeProvider),
-    Live(OpenAiProvider),
+    Fake(Arc<FakeProvider>),
+    Live(Box<OpenAiProvider>),
     Unavailable(ErrorCategory, &'static str),
 }
 
@@ -574,7 +575,7 @@ impl ProviderPort for PerRunProvider {
     }
 
     fn stream(&self, request: &ModelRequest, context: &ProviderContext) -> Vec<ProviderEvent> {
-        self.run_turn(request, context, None)
+        self.run_turn(request, context, None, false)
     }
 
     fn supports_incremental_streaming(&self) -> bool {
@@ -589,47 +590,108 @@ impl ProviderPort for PerRunProvider {
         context: &ProviderContext,
         sink: &(dyn Fn(ProviderEvent) + Send + Sync),
     ) -> Vec<ProviderEvent> {
-        self.run_turn(request, context, Some(sink))
+        self.run_turn(request, context, Some(sink), false)
+    }
+
+    fn stream_summary(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+    ) -> Vec<ProviderEvent> {
+        self.run_turn(request, context, None, true)
+    }
+
+    fn stream_summary_with_sink(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+        sink: &(dyn Fn(ProviderEvent) + Send + Sync),
+    ) -> Vec<ProviderEvent> {
+        self.run_turn(request, context, Some(sink), true)
+    }
+
+    fn supports_incremental_summary_streaming(&self) -> bool {
+        true
+    }
+
+    fn summary_max_output_tokens_for_run(&self, _run: &RunId) -> Option<u32> {
+        let binding = self.binding.lock().expect("live selection lockable");
+        let selection = binding.pending_run.as_deref().unwrap_or(&binding);
+        selection.config.summary_max_output_tokens()
+    }
+
+    fn reasoning_replay_policy(&self) -> nxa_core::ReasoningReplayPolicy {
+        let selection = self.current_selection();
+        match resolve_live_adapter_with_config(&selection) {
+            LiveResolve::Live(adapter) => adapter.reasoning_replay_policy(),
+            _ => nxa_core::ReasoningReplayPolicy::Required,
+        }
+    }
+
+    fn summary_context_management_for_run(
+        &self,
+        _run: &RunId,
+    ) -> Option<nxa_core::ContextManagementSettings> {
+        let selection = self.current_selection();
+        match resolve_live_adapter_with_config(&selection) {
+            LiveResolve::Live(adapter) => adapter.summary_context_management(),
+            _ => None,
+        }
     }
 }
 
 impl PerRunProvider {
+    fn current_selection(&self) -> LiveSelection {
+        let binding = self.binding.lock().expect("live selection lockable");
+        binding.pending_run.as_deref().unwrap_or(&binding).clone()
+    }
+
     fn run_turn(
         &self,
         request: &ModelRequest,
         context: &ProviderContext,
         sink: Option<&(dyn Fn(ProviderEvent) + Send + Sync)>,
+        summary: bool,
     ) -> Vec<ProviderEvent> {
-        let mut current = self.current.lock().expect("demo provider lockable");
-        if current.run.as_ref() != Some(request.run()) {
-            current.run = Some(request.run().clone());
-            let selection = take_selection_for_run(&self.binding, request.run());
-            if !selection.demo && selection.active_model.is_some() {
-                let mut bindings = self.run_bindings.lock().expect("run bindings lockable");
-                bindings.clear();
-                bindings.insert(request.run().clone(), selection.clone());
-            }
-            current.provider = match resolve_live_adapter_with_config(&selection) {
-                #[cfg(any(test, feature = "demo", feature = "testing"))]
-                LiveResolve::Demo => ActiveProvider::Fake(FakeProvider::demo_two_turn()),
-                LiveResolve::Live(adapter) => ActiveProvider::Live(adapter),
-                LiveResolve::Failed(category, message) => {
-                    ActiveProvider::Unavailable(category, message)
+        let provider = {
+            let mut current = self.current.lock().expect("demo provider lockable");
+            if current.run.as_ref() != Some(request.run()) {
+                current.run = Some(request.run().clone());
+                let selection = take_selection_for_run(&self.binding, request.run());
+                if !selection.demo && selection.active_model.is_some() {
+                    let mut bindings = self.run_bindings.lock().expect("run bindings lockable");
+                    bindings.clear();
+                    bindings.insert(request.run().clone(), selection.clone());
                 }
-            };
-        }
-        match &current.provider {
+                current.provider = match resolve_live_adapter_with_config(&selection) {
+                    #[cfg(any(test, feature = "demo", feature = "testing"))]
+                    LiveResolve::Demo => {
+                        ActiveProvider::Fake(Arc::new(FakeProvider::demo_two_turn()))
+                    }
+                    LiveResolve::Live(adapter) => ActiveProvider::Live(adapter),
+                    LiveResolve::Failed(category, message) => {
+                        ActiveProvider::Unavailable(category, message)
+                    }
+                };
+            }
+            current.provider.clone()
+        };
+        match provider {
             #[cfg(any(test, feature = "demo", feature = "testing"))]
-            ActiveProvider::Fake(provider) => match sink {
-                Some(sink) => provider.stream_with_sink(request, context, sink),
-                None => provider.stream(request, context),
+            ActiveProvider::Fake(provider) => match (summary, sink) {
+                (true, Some(sink)) => provider.stream_summary_with_sink(request, context, sink),
+                (true, None) => provider.stream_summary(request, context),
+                (false, Some(sink)) => provider.stream_with_sink(request, context, sink),
+                (false, None) => provider.stream(request, context),
             },
-            ActiveProvider::Live(adapter) => match sink {
-                Some(sink) => adapter.stream_with_sink(request, context, sink),
-                None => adapter.stream(request, context),
+            ActiveProvider::Live(adapter) => match (summary, sink) {
+                (true, Some(sink)) => adapter.stream_summary_with_sink(request, context, sink),
+                (true, None) => adapter.stream_summary(request, context),
+                (false, Some(sink)) => adapter.stream_with_sink(request, context, sink),
+                (false, None) => adapter.stream(request, context),
             },
             ActiveProvider::Unavailable(category, message) => {
-                vec![live_failure(*category, message)]
+                vec![live_failure(category, message)]
             }
         }
     }

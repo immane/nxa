@@ -283,9 +283,15 @@ pub struct Session {
     /// channel events cannot be replayed; a second scoped or legacy attach
     /// must fail explicitly instead of waiting forever.
     scoped_observed: Mutex<VecDeque<RunId>>,
+    /// Bounded mapping from runs minted for an extension scope to that scope.
+    /// Run-scoped operations require this proof rather than session ownership
+    /// alone, so an extension cannot inspect, observe, cancel or steer a
+    /// trusted operator's run in the same session.
+    extension_runs: Mutex<VecDeque<(RunId, ExtensionQueueScope)>>,
 }
 
 const MAX_WAITING_PROMPTS: usize = 16;
+const MAX_EXTENSION_RUNS: usize = 32;
 const MAX_WAITING_PROMPT_BYTES: usize = 128 * 1024;
 const MAX_PROMPT_RECEIPTS: usize = 32;
 const MAX_PROMPT_RECEIPT_BYTES: usize = 128 * 1024;
@@ -776,9 +782,33 @@ struct PendingEvents {
     events: Vec<nxa_core::RunEvent>,
     bytes: usize,
     overflow: Option<(nxa_core::RunEvent, usize)>,
+    // Interrupted scoped readers yield the slot to owners of retained events.
+    // Their IDs stay pinned in scoped_observed until the drain resumes.
+    deferred_drains: VecDeque<RunId>,
 }
 
 impl PendingEvents {
+    fn runnable_drain(&self) -> Option<usize> {
+        if self.deferred_drains.is_empty() {
+            return None;
+        }
+        if self.can_receive_more() {
+            return Some(0);
+        }
+        // Another reader may have stashed the missing terminal, even in
+        // the overflow slot. Consuming retained events needs no free space.
+        self.deferred_drains
+            .iter()
+            .position(|run| self.has_run(run))
+    }
+
+    fn has_run(&self, run: &RunId) -> bool {
+        self.overflow
+            .as_ref()
+            .is_some_and(|(event, _)| event.run() == run)
+            || self.events.iter().any(|event| event.run() == run)
+    }
+
     fn can_receive_more(&self) -> bool {
         self.events.len() < MAX_PENDING_EVENTS
             && self.bytes < MAX_PENDING_BYTES
@@ -935,6 +965,8 @@ pub struct Server {
     extension_control: Option<Arc<nxa_extensions::control::ExtensionControl>>,
     #[cfg(test)]
     extension_before_dispatch: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    extension_after_terminal_consumed: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     stream_before_attach: Option<Arc<dyn Fn() + Send + Sync>>,
     desktop_launcher: bool,
@@ -1119,6 +1151,8 @@ impl Server {
             extension_control: None,
             #[cfg(test)]
             extension_before_dispatch: None,
+            #[cfg(test)]
+            extension_after_terminal_consumed: None,
             #[cfg(test)]
             stream_before_attach: None,
             desktop_launcher: false,
@@ -1566,14 +1600,22 @@ impl Server {
             if extension_owner.is_some() {
                 return Err(SessionError::new(409, "session is already open"));
             }
+            let extension_owned = existing
+                .extension_owner
+                .lock()
+                .expect("extension owner lockable")
+                .is_some();
             if existing.provider.as_deref() != provider
                 || existing.model.as_deref() != model
                 || existing.project.as_deref() != project
                 || existing.delegation != delegation
+                || extension_owned
             {
                 // A session is bound for its lifetime, but an idle runtime may
                 // be replaced under the same saved identity. Live work and SSE
-                // subscribers still refuse a silent rebinding.
+                // subscribers still refuse a silent rebinding. Rebuilding an
+                // extension-owned instance also drops its ownership stamp so a
+                // legacy restore with identical settings cannot inherit access.
                 if !self.session_is_reclaimable(&existing) {
                     return Err(SessionError::new(
                         409,
@@ -1831,6 +1873,7 @@ impl Server {
             attachments: Mutex::new(crate::attachments::DraftAttachments::default()),
             extension_owner: Mutex::new(extension_owner.map(str::to_owned)),
             scoped_observed: Mutex::new(VecDeque::new()),
+            extension_runs: Mutex::new(VecDeque::new()),
         });
         let mut sessions = self.sessions.lock().expect("sessions lockable");
         if sessions.contains_key(&token) {
@@ -4239,7 +4282,8 @@ impl Server {
     /// a model that did not run. An accepted run with a bound model is
     /// remembered for terminal-time recording.
     fn submit_run(self: &Arc<Self>, session: &Arc<Session>, body: &Value) -> Option<Response> {
-        self.submit_run_scoped(session, body, None)
+        let mut new_work = false;
+        self.submit_run_scoped(session, body, None, || Ok(()), &mut new_work)
     }
 
     fn submit_run_scoped(
@@ -4247,6 +4291,8 @@ impl Server {
         session: &Arc<Session>,
         body: &Value,
         extension_scope: Option<ExtensionQueueScope>,
+        prepare_new_work: impl FnOnce() -> Result<(), Response>,
+        new_work: &mut bool,
     ) -> Option<Response> {
         let model =
             match resolve_selection(session.provider.as_deref(), session.model.as_deref(), body) {
@@ -4403,6 +4449,9 @@ impl Server {
         {
             return Some(reply);
         }
+        if let Err(response) = prepare_new_work() {
+            return Some(response);
+        }
         if let Some(run) = steer_run {
             let id = queue_id.expect("steering requires an input id");
             if !inbox.has_room(command.input.len()) {
@@ -4437,7 +4486,7 @@ impl Server {
         if !inbox.waiting.is_empty()
             || (queue_id.is_some() && *session.streaming.lock().expect("stream flag lockable"))
         {
-            return Some(match queue_id {
+            let response = match queue_id {
                 Some(id) => {
                     let response = inbox.push(
                         id,
@@ -4455,9 +4504,13 @@ impl Server {
                         serde_json::json!({ "reply": "busy", "error": "session has queued prompts" }),
                     ),
                 ),
-            });
+            };
+            if response.status == 202 {
+                *new_work = true;
+            }
+            return Some(response);
         }
-        Some(self.launch_run(
+        let response = self.launch_run(
             session,
             model,
             InboxInput::User(command, skill, allow_helper_edits),
@@ -4465,7 +4518,11 @@ impl Server {
             queue_id,
             true,
             extension_scope,
-        ))
+        );
+        if matches!(response.status, 201 | 202) {
+            *new_work = true;
+        }
+        Some(response)
     }
 
     fn start_inbox_head(self: &Arc<Self>, session: &Arc<Session>, id: &str) -> Response {
@@ -4491,8 +4548,9 @@ impl Server {
                 &json::error_body("only the current inbox head can start"),
             );
         };
-        if let Some(scope) = entry.extension_scope.clone()
-            && !self.extension_queue_live(session, &scope)
+        let extension_scope = entry.extension_scope.clone();
+        if let Some(scope) = &extension_scope
+            && !self.extension_queue_live(session, scope)
         {
             return json_response(
                 409,
@@ -4514,7 +4572,7 @@ impl Server {
             &mut inbox,
             Some(id),
             false,
-            None,
+            extension_scope,
         );
         if response.status == 201 {
             inbox.waiting.pop_front();
@@ -4574,6 +4632,11 @@ impl Server {
     }
 
     fn drain_ready_inbox(self: &Arc<Self>, session: &Arc<Session>) {
+        // Both legacy and scoped readers reach here after releasing the slot.
+        // Finish interrupted streams before trying to dispatch queued work.
+        if self.resume_scoped_drain(session) {
+            return;
+        }
         let mut inbox = session.inbox.lock().expect("inbox lockable");
         self.drain_inbox_locked(session, &mut inbox);
     }
@@ -4994,6 +5057,16 @@ impl Server {
             && let Some(run) = reply.run()
         {
             *session.last_run.lock().expect("last run lockable") = Some(run.clone());
+            if let Some(scope) = extension_scope.as_ref() {
+                let mut runs = session
+                    .extension_runs
+                    .lock()
+                    .expect("extension runs lockable");
+                runs.push_back((run.clone(), scope.clone()));
+                while runs.len() > MAX_EXTENSION_RUNS {
+                    runs.pop_front();
+                }
+            }
             if let (Some(id), Some(input)) = (queue_id, original) {
                 let steer_run = if queue_if_busy {
                     None
@@ -5264,7 +5337,7 @@ impl Server {
             }
             *streaming = true;
         }
-        let _subscriber = SubscriberGuard(&session.streaming);
+        let _subscriber = SubscriberGuard::new(&session.streaming);
         if session
             .scoped_observed
             .lock()
@@ -5422,14 +5495,11 @@ impl Server {
             delivery
                 .iter()
                 .any(|state| state.ordering.active_run() == Some(run))
-        }) || {
-            let pending = session.pending.lock().expect("pending lockable");
-            pending.events.iter().any(|event| event.run() == run)
-                || pending
-                    .overflow
-                    .as_ref()
-                    .is_some_and(|(event, _)| event.run() == run)
-        }
+        }) || session
+            .pending
+            .lock()
+            .expect("pending lockable")
+            .has_run(run)
     }
 
     /// the document. A run submitted without a model has no entry and is
@@ -5485,12 +5555,31 @@ impl Drop for WatcherGuard {
 }
 
 /// Releases the session's exclusive SSE attachment on every return and
-/// unwind path, including socket write failures.
-struct SubscriberGuard<'a>(&'a Mutex<bool>);
+/// unwind path, including socket write failures. A scoped stream may hand
+/// ownership to a background drain that must finish before releasing it.
+struct SubscriberGuard<'a> {
+    slot: &'a Mutex<bool>,
+    clear_on_drop: bool,
+}
+
+impl<'a> SubscriberGuard<'a> {
+    fn new(slot: &'a Mutex<bool>) -> Self {
+        Self {
+            slot,
+            clear_on_drop: true,
+        }
+    }
+
+    fn hand_off(&mut self) {
+        self.clear_on_drop = false;
+    }
+}
 
 impl Drop for SubscriberGuard<'_> {
     fn drop(&mut self) {
-        *self.0.lock().expect("stream flag lockable") = false;
+        if self.clear_on_drop {
+            *self.slot.lock().expect("stream flag lockable") = false;
+        }
     }
 }
 
@@ -8409,7 +8498,7 @@ mod tests {
     }
 
     /// Serves one request on a loopback socket and returns the raw response.
-    fn loopback_exchange(server: &Arc<Server>, request: &str) -> String {
+    pub(super) fn loopback_exchange(server: &Arc<Server>, request: &str) -> String {
         use std::io::Read;
         use std::net::TcpListener;
 

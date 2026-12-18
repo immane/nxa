@@ -121,7 +121,44 @@ export function validateCancelResponse(value: unknown): CancelResponse {
 }
 export function validateProjectedEvent(value: unknown): ProjectedEvent {
   validateSchema({$ref: "#/definitions/ProjectedEvent"}, value);
-  return value as ProjectedEvent;
+  const event = value as ProjectedEvent;
+  const detail = event.detail;
+  valid(event.terminal === (event.kind === "run.finished"));
+  const has = (key: string) => Object.hasOwn(detail, key);
+  const nonnegative = (item: unknown) =>
+    typeof item === "number" && Number.isSafeInteger(item) && item >= 0;
+  const nullableCounter = (key: string) =>
+    has(key) && (detail[key] === null || nonnegative(detail[key]));
+  switch (event.kind) {
+    case "run.started":
+      valid(typeof detail.request === "string" && detail.request.length > 0);
+      break;
+    case "usage.updated":
+      valid(nullableCounter("input") && nullableCounter("output")
+        && nullableCounter("cache_read") && nullableCounter("cache_write"));
+      valid(detail.finality === "provisional" || detail.finality === "final");
+      break;
+    case "context.reduced":
+      valid(["bounded-history", "combined", "initial-history-omission",
+        "summarize", "truncate", "summary-failed"].includes(detail.method as string));
+      for (const key of ["removed_items", "retained_items", "item_limit",
+        "retained_bytes", "byte_limit"]) {
+        valid(has(key) && nonnegative(detail[key]));
+      }
+      break;
+    case "approval.required":
+      valid(detail.pending === true);
+      break;
+    case "run.finished":
+      valid(["completed", "failed", "refused", "cancelled", "limit-reached"]
+        .includes(detail.outcome as string));
+      valid(["ephemeral", "saved", "save-failed"].includes(detail.persistence as string));
+      valid(has("error") && (detail.error === null || typeof detail.error === "string"));
+      break;
+    default:
+      valid(false);
+  }
+  return event;
 }
 export function validateQueueRequest(value: unknown): QueueRequest {
   validateSchema({$ref: "#/definitions/QueueRequest"}, value);
