@@ -63,7 +63,9 @@ mod archive;
 mod context_compaction;
 #[cfg(test)]
 use crate::transport::{CONTROL_CAPACITY, DATA_CAPACITY};
-use context_compaction::{PendingCompaction, prepare_context_request};
+use context_compaction::PendingCompaction;
+#[cfg(test)]
+use context_compaction::prepare_context_request;
 
 // Observation time for cooperative cleanup, not additional execution authority.
 const TOOL_CLEANUP_GRACE: Duration = Duration::from_secs(2);
@@ -304,9 +306,26 @@ struct State {
     /// Sessions initialized or explicitly loaded through this runtime's store.
     durable_sessions: HashSet<SessionId>,
     /// Workers whose termination is not yet established. A non-empty list
-    /// blocks new runs and further dispatch; at most one entry exists in the
-    /// sequential M0 baseline.
+    /// blocks new runs and further dispatch; each opaque entry is removed only
+    /// when its own owner finishes.
     quarantine: Vec<QuarantineMeta>,
+    next_quarantine_id: u64,
+}
+
+impl State {
+    fn quarantine(&mut self, run: &RunId) -> u64 {
+        let id = self.next_quarantine_id;
+        self.next_quarantine_id = self.next_quarantine_id.wrapping_add(1);
+        self.quarantine.push(QuarantineMeta {
+            id,
+            run: run.clone(),
+        });
+        id
+    }
+
+    fn release_quarantine(&mut self, id: u64) {
+        self.quarantine.retain(|meta| meta.id != id);
+    }
 }
 
 struct RetainedExchange {
@@ -321,8 +340,8 @@ struct HistoryOmission {
 }
 
 struct QuarantineMeta {
+    id: u64,
     run: RunId,
-    call: Option<CallId>,
 }
 
 struct PendingApproval {
@@ -394,6 +413,12 @@ const MAX_HISTORY_OMISSION_SESSIONS: usize = 128;
 struct ActiveRun {
     run_instructions: Option<ModelInstructions>,
     context_management: nxa_core::ContextManagementSettings,
+    /// Frozen settings for a separately routed summary model. `None` follows
+    /// the session model's `context_management` snapshot.
+    summary_context_management: Option<nxa_core::ContextManagementSettings>,
+    summary_max_output_tokens: Option<u32>,
+    reasoning_replay_policy: nxa_core::ReasoningReplayPolicy,
+    background_summary: Option<context_compaction::HeldSummary>,
     derived_memory: Option<String>,
     pending_compaction: Option<PendingCompaction>,
     input_estimate: u64,
@@ -465,6 +490,13 @@ struct ActiveRun {
     persistence_error: Option<AgentError>,
     delivery_closed: bool,
     finished_sent: bool,
+}
+
+impl ActiveRun {
+    fn summary_context_management(&self) -> nxa_core::ContextManagementSettings {
+        self.summary_context_management
+            .unwrap_or(self.context_management)
+    }
 }
 
 struct FinishedRun {
@@ -909,6 +941,7 @@ impl Runtime {
                 history_safety_exhausted: false,
                 durable_sessions: HashSet::new(),
                 quarantine: Vec::new(),
+                next_quarantine_id: 0,
             }),
             data_tx,
             control_tx,
@@ -967,7 +1000,7 @@ impl Runtime {
             Command::Deny(command) => (self.deny(command).await, None),
             Command::GetSnapshot(command) => self.get_snapshot(command).await,
             Command::ListSessions(command) => (self.list_sessions(command).await, None),
-            Command::RestoreSession(command) => (self.restore_session(command).await, None),
+            Command::RestoreSession(command) => (self.restore_session(command, None).await, None),
         }
     }
 
@@ -998,15 +1031,38 @@ impl Runtime {
         }
     }
 
-    async fn restore_session(&self, command: RestoreSessionCommand) -> CommandResponse {
-        let runtime = self.clone();
-        let request = command.request.clone();
-        tokio::spawn(async move { runtime.restore_session_inner(command).await })
+    /// Restores before a host has selected a model. Keep up to the store's
+    /// byte bound and the runtime's item limit; submit projects this cache
+    /// against the selected model's actual request budget.
+    pub async fn restore_before_model_selection(
+        &self,
+        command: RestoreSessionCommand,
+    ) -> CommandResponse {
+        self.restore_session(command, Some(nxa_session::MAX_STORE_BYTES))
             .await
-            .unwrap_or_else(|_| CommandResponse::new(request, CommandReply::Rejected, None))
     }
 
-    async fn restore_session_inner(&self, command: RestoreSessionCommand) -> CommandResponse {
+    async fn restore_session(
+        &self,
+        command: RestoreSessionCommand,
+        retention_override: Option<usize>,
+    ) -> CommandResponse {
+        let runtime = self.clone();
+        let request = command.request.clone();
+        tokio::spawn(async move {
+            runtime
+                .restore_session_inner(command, retention_override)
+                .await
+        })
+        .await
+        .unwrap_or_else(|_| CommandResponse::new(request, CommandReply::Rejected, None))
+    }
+
+    async fn restore_session_inner(
+        &self,
+        command: RestoreSessionCommand,
+        retention_override: Option<usize>,
+    ) -> CommandResponse {
         let Some(store) = self.shared.session_store.clone() else {
             return CommandResponse::new(command.request, CommandReply::Rejected, None);
         };
@@ -1050,8 +1106,14 @@ impl Runtime {
                 return CommandResponse::new(command.request, CommandReply::Rejected, None);
             }
         };
+        let max_history_bytes = retention_override.unwrap_or_else(|| {
+            self.provider()
+                .context_management_for_run()
+                .0
+                .max_conversation_bytes()
+        });
         let Some((items, omitted_items)) =
-            bounded_restored_history(items, self.shared.context_items_bound)
+            bounded_restored_history(items, self.shared.context_items_bound, max_history_bytes)
         else {
             self.shared.state.lock().await.restore_busy = false;
             return CommandResponse::new(command.request, CommandReply::Rejected, None);
@@ -1298,9 +1360,16 @@ impl Runtime {
             .filter(|exchange| exchange.session == session)
             .find_map(|exchange| exchange.derived_memory.clone());
         let (context_management, discovery) = self.provider().context_management_for_run();
+        let summary_context_management = self.provider().summary_context_management_for_run(&run);
+        let summary_max_output_tokens = self.provider().summary_max_output_tokens_for_run(&run);
+        let reasoning_replay_policy = self.provider().reasoning_replay_policy();
         state.active = Some(ActiveRun {
             run_instructions,
             context_management,
+            summary_context_management,
+            summary_max_output_tokens,
+            reasoning_replay_policy,
+            background_summary: None,
             derived_memory,
             pending_compaction: None,
             input_estimate: 0,
@@ -2546,8 +2615,37 @@ impl Runtime {
     }
 
     async fn on_calling_model(&self, run: &RunId) -> Result<RunState, Terminal> {
-        self.deliver_steering(run).await?;
-        let (mut request, context, mut turn, deadline, mut started_payload) = {
+        context_compaction::drive_background_summary(self, run).await?;
+        let map_phase = {
+            let state = self.shared.state.lock().await;
+            state
+                .active
+                .as_ref()
+                .filter(|active| &active.run == run)
+                .and_then(|active| active.pending_compaction.as_ref())
+                .is_some_and(|stage| stage.summary_map)
+        };
+        if map_phase
+            && let Err(terminal) = context_compaction::execute_summary_map_phase(self, run).await
+        {
+            let mut state = self.shared.state.lock().await;
+            if let Some(active) = state.active.as_mut().filter(|active| &active.run == run) {
+                active.pending_compaction = None;
+            }
+            return Err(terminal);
+        }
+        let pending_summary = {
+            let state = self.shared.state.lock().await;
+            state
+                .active
+                .as_ref()
+                .filter(|active| &active.run == run)
+                .is_some_and(|active| active.pending_compaction.is_some())
+        };
+        if !pending_summary {
+            self.deliver_steering(run).await?;
+        }
+        let (mut request, context, mut turn, deadline, mut started_payload, summary_call) = {
             let mut state = self.shared.state.lock().await;
             let Some(active) = state.active.as_mut() else {
                 return Err(Terminal::cancelled());
@@ -2569,12 +2667,20 @@ impl Runtime {
             {
                 return Err(Terminal::limit("model turn budget exhausted"));
             }
-            let compacted = match compact_live_context(&self.shared, active) {
-                Ok(reduction) => reduction,
-                Err(_) if context_compaction::byte_projection_deferred(&self.shared, active) => {
-                    None
+            let compacted = if active.pending_compaction.is_some() {
+                // The staged summary owns the transaction; a second reduction
+                // would invalidate its snapshot before the atomic commit.
+                None
+            } else {
+                match compact_live_context(&self.shared, active) {
+                    Ok(reduction) => reduction,
+                    Err(_)
+                        if context_compaction::byte_projection_deferred(&self.shared, active) =>
+                    {
+                        None
+                    }
+                    Err(terminal) => return Err(terminal),
                 }
-                Err(terminal) => return Err(terminal),
             };
             let initial = active.initial_context_reduction.take();
             let combined_reduction = compacted.is_some() && initial.is_some();
@@ -2612,11 +2718,38 @@ impl Runtime {
                 self.shared.incarnation, active.run_n
             ))
             .map_err(|_| Terminal::failed_internal("turn identity is invalid"))?;
-            let request = prepare_context_request(&self.shared, active, &turn)?;
+            let request = match context_compaction::prepare_context_request_inner(
+                &self.shared,
+                active,
+                &turn,
+            )? {
+                context_compaction::PreparedContextRequest::Request(request) => *request,
+                context_compaction::PreparedContextRequest::SummaryMapPending => {
+                    drop(state);
+                    if let Err(terminal) =
+                        context_compaction::execute_summary_map_phase(self, run).await
+                    {
+                        let mut state = self.shared.state.lock().await;
+                        if let Some(active) =
+                            state.active.as_mut().filter(|active| &active.run == run)
+                        {
+                            active.pending_compaction = None;
+                        }
+                        return Err(terminal);
+                    }
+                    return Box::pin(self.on_calling_model(run)).await;
+                }
+            };
             let purpose = if active.pending_compaction.is_some() {
                 nxa_core::ModelRequestPurpose::Summary
             } else {
                 nxa_core::ModelRequestPurpose::Task
+            };
+            let summary_call = matches!(purpose, nxa_core::ModelRequestPurpose::Summary);
+            let context_settings = if summary_call {
+                active.summary_context_management()
+            } else {
+                active.context_management
             };
             let source_results: HashMap<CallId, &str> = active
                 .conversation
@@ -2641,10 +2774,7 @@ impl Runtime {
                     _ => false,
                 })
                 .count();
-            let window = active
-                .context_management
-                .window
-                .map(|window| window.tokens());
+            let window = context_settings.window.map(|window| window.tokens());
             let max_output_tokens = request.max_output_tokens();
             let estimator = if active.pending_compaction.is_some() {
                 &active.summary_token_estimator
@@ -2670,9 +2800,9 @@ impl Runtime {
                 raw_estimated_input_tokens,
                 estimate_scale_millis,
                 context_window_tokens: window,
-                context_trigger_percent: active.context_management.policy.trigger_percent(),
-                context_target_percent: active.context_management.policy.target_percent(),
-                compaction_strategy: active.context_management.policy.strategy(),
+                context_trigger_percent: context_settings.policy.trigger_percent(),
+                context_target_percent: context_settings.policy.target_percent(),
+                compaction_strategy: context_settings.policy.strategy(),
                 max_output_tokens,
                 projected_tool_outputs,
             };
@@ -2686,7 +2816,14 @@ impl Runtime {
             }
             let context = ProviderContext::new(active.started.elapsed(), active.cancelled, None)
                 .with_control(active.token.clone(), active.deadline);
-            (request, context, turn, active.deadline, started_payload)
+            (
+                request,
+                context,
+                turn,
+                active.deadline,
+                started_payload,
+                summary_call,
+            )
         };
         let (wake, token) = {
             let state = self.shared.state.lock().await;
@@ -2708,7 +2845,12 @@ impl Runtime {
                 ));
             }
             let provider = self.provider().clone();
-            let incremental = provider.supports_incremental_streaming();
+            let incremental = if summary_call {
+                !provider.supports_native_compaction()
+                    && provider.supports_incremental_summary_streaming()
+            } else {
+                provider.supports_incremental_streaming()
+            };
             let (stream_tx, mut stream_rx) =
                 mpsc::channel::<(ProviderEvent, OwnedSemaphorePermit)>(PROVISIONAL_STREAM_CAPACITY);
             let stream_overflow = Arc::new(AtomicBool::new(false));
@@ -2755,7 +2897,19 @@ impl Runtime {
                             let _ = stream_tx.send((event, permit)).await;
                         });
                     };
-                    provider.stream_with_sink(&worker_request, &worker_context, &sink)
+                    if summary_call {
+                        provider.stream_summary_with_sink(&worker_request, &worker_context, &sink)
+                    } else {
+                        provider.stream_with_sink(&worker_request, &worker_context, &sink)
+                    }
+                } else if summary_call {
+                    if let Some(events) =
+                        provider.native_compaction(&worker_request, &worker_context)
+                    {
+                        events
+                    } else {
+                        provider.stream_summary(&worker_request, &worker_context)
+                    }
                 } else {
                     provider.stream(&worker_request, &worker_context)
                 }
@@ -2800,6 +2954,24 @@ impl Runtime {
                     effective_limits.max_tool_output_bytes = self.shared.effective_output_budget;
                     let response_validated =
                         crate::protocol::validate_batch(&events, &effective_limits).is_ok();
+                    if let EventPayload::ModelRequestStarted {
+                        turn: started_turn,
+                        purpose,
+                        raw_estimated_input_tokens,
+                        estimate_scale_millis,
+                        ..
+                    } = &started_payload
+                    {
+                        context_compaction::record_provider_usage_telemetry(
+                            &self.shared,
+                            run,
+                            started_turn,
+                            *purpose,
+                            *raw_estimated_input_tokens,
+                            *estimate_scale_millis,
+                            &events,
+                        );
+                    }
                     self.publish_model_request_finished(run, &turn, response_validated)
                         .await;
                     if stream_overflow.load(Ordering::SeqCst) || prefix.exceeded.is_some() {
@@ -2917,6 +3089,10 @@ impl Runtime {
                                 return Err(Terminal::limit(
                                     "run duration exhausted while recovering provider access",
                                 ));
+                            }
+                            if let Some(stage) = active.pending_compaction.as_mut() {
+                                stage.summary_retry_count =
+                                    stage.summary_retry_count.saturating_add(1);
                             }
                             let turn_n = active.turn_seq;
                             active.turn_seq += 1;
@@ -3107,7 +3283,7 @@ impl Runtime {
                 let item = ModelContextItem::ChildCompletion(result.clone());
                 let next = bytes.saturating_add(item.payload_bytes());
                 if conversation.len() >= self.shared.context_items_bound
-                    || next > nxa_core::provider::MAX_CONVERSATION_BYTES
+                    || next > active.context_management.max_conversation_bytes()
                 {
                     return false;
                 }
@@ -5308,29 +5484,21 @@ impl Runtime {
             "session store write interrupted; reopen required",
         );
         self.shared.store_uncertain.store(true, Ordering::SeqCst);
-        {
+        let quarantine_id = {
             let mut state = self.shared.state.lock().await;
-            state.quarantine.push(QuarantineMeta {
-                run: run.clone(),
-                call: None,
-            });
+            let quarantine_id = state.quarantine(run);
             if let Some(active) = state.active.as_mut().filter(|active| &active.run == run) {
                 active.persistence_error = Some(error.clone());
                 if active.terminal.is_none() {
                     active.terminal = Some(interrupted);
                 }
             }
-        }
+            quarantine_id
+        };
         let shared = self.shared.clone();
-        let run = run.clone();
         tokio::spawn(async move {
             let _ = worker.await;
-            shared
-                .state
-                .lock()
-                .await
-                .quarantine
-                .retain(|meta| !(meta.run == run && meta.call.is_none()));
+            shared.state.lock().await.release_quarantine(quarantine_id);
             shared.terminal_changed.notify_waiters();
         });
         Err(error)
@@ -5406,6 +5574,26 @@ impl Runtime {
         if active.run != *run || active.finished_sent {
             state.active = Some(active);
             return;
+        }
+        if let Some((turn, handle)) = context_compaction::finish_background_summary(&mut active) {
+            let outcome = emit_control(
+                &self.shared,
+                &mut active,
+                run,
+                EventPayload::ModelRequestFinished {
+                    turn,
+                    response_validated: false,
+                },
+            );
+            apply_control_outcome(&mut active, outcome);
+            if let Some(handle) = handle {
+                let quarantine_id = state.quarantine(run);
+                let shared = self.shared.clone();
+                tokio::spawn(async move {
+                    let _ = handle.await;
+                    shared.state.lock().await.release_quarantine(quarantine_id);
+                });
+            }
         }
         // Only explicit user cancellation dominates terminal arbitration.
         // Internal token cancellation (e.g. stream overflow) retains its cause.
@@ -5620,13 +5808,12 @@ impl Runtime {
             // another nonterminal event during finalization; source records
             // and outcome uncertainty stay unchanged.
             let memory = memory_bytes(active.derived_memory.as_deref());
+            let max_context_bytes = active.context_management.max_conversation_bytes();
             if outcome == RunOutcome::Completed
                 && source_is_archived(&self.shared, &active)
-                && conversation_bytes(&items).saturating_add(memory)
-                    > nxa_core::provider::MAX_CONVERSATION_BYTES
+                && conversation_bytes(&items).saturating_add(memory) > max_context_bytes
                 && let Ok(previews) = project_archived_outputs(&items, false)
-                && conversation_bytes(&previews).saturating_add(memory)
-                    <= nxa_core::provider::MAX_CONVERSATION_BYTES
+                && conversation_bytes(&previews).saturating_add(memory) <= max_context_bytes
             {
                 items = previews;
             }
@@ -5645,7 +5832,7 @@ impl Runtime {
                 // defensive terminal paths that bypass normal recording.
                 state.history_safety_exhausted = true;
             } else if current_items.len() <= self.shared.context_items_bound
-                && conversation_bytes(current_items) <= nxa_core::provider::MAX_CONVERSATION_BYTES
+                && conversation_bytes(current_items) <= max_context_bytes
             {
                 if outcome == RunOutcome::Completed && active.pending_omission_items > 0 {
                     state
@@ -5694,7 +5881,7 @@ impl Runtime {
                                 .saturating_add(memory_bytes(exchange.derived_memory.as_deref()))
                         })
                         .sum::<usize>()
-                        > nxa_core::provider::MAX_CONVERSATION_BYTES
+                        > max_context_bytes
                 {
                     if let Some(index) = state
                         .history
@@ -5778,21 +5965,28 @@ impl Runtime {
     }
 
     async fn quarantine_provider(&self, run: &RunId, handle: JoinHandle<Vec<ProviderEvent>>) {
-        {
-            let mut state = self.shared.state.lock().await;
-            state.quarantine.push(QuarantineMeta {
-                run: run.clone(),
-                call: None,
-            });
+        self.quarantine_provider_handles(run, vec![handle]).await;
+    }
+
+    async fn quarantine_provider_handles(
+        &self,
+        run: &RunId,
+        handles: Vec<JoinHandle<Vec<ProviderEvent>>>,
+    ) {
+        if handles.is_empty() {
+            return;
         }
+        let quarantine_id = {
+            let mut state = self.shared.state.lock().await;
+            state.quarantine(run)
+        };
         let shared = self.shared.clone();
-        let run = run.clone();
         tokio::spawn(async move {
-            let _ = handle.await;
+            for handle in handles {
+                let _ = handle.await;
+            }
             let mut state = shared.state.lock().await;
-            state
-                .quarantine
-                .retain(|meta| !(meta.run == run && meta.call.is_none()));
+            state.release_quarantine(quarantine_id);
         });
     }
 
@@ -5802,21 +5996,16 @@ impl Runtime {
         call: CallId,
         handle: JoinHandle<(ToolOutcome, BackendState)>,
     ) {
-        {
+        let quarantine_id = {
             let mut state = self.shared.state.lock().await;
-            state.quarantine.push(QuarantineMeta {
-                run: run.clone(),
-                call: Some(call.clone()),
-            });
-        }
+            state.quarantine(run)
+        };
         let shared = self.shared.clone();
         let run = run.clone();
         tokio::spawn(async move {
             let joined = handle.await;
             let mut state = shared.state.lock().await;
-            state
-                .quarantine
-                .retain(|meta| !(meta.run == run && meta.call.as_ref() == Some(&call)));
+            state.release_quarantine(quarantine_id);
             shared.terminal_changed.notify_waiters();
             // A worker can return after the runtime stopped waiting. If its
             // shared backend is now unusable, stop an active run before it
@@ -6000,11 +6189,9 @@ fn compact_context_with_archive(
             active,
             &active.context_note,
         ));
+    let max_context_bytes = active.context_management.max_conversation_bytes();
     let notice_count = items.iter().filter(|item| is_context_notice(item)).count();
-    if items.len() <= item_bound
-        && bytes <= nxa_core::provider::MAX_CONVERSATION_BYTES
-        && notice_count <= 1
-    {
+    if items.len() <= item_bound && bytes <= max_context_bytes && notice_count <= 1 {
         return Ok(None);
     }
     // No adapter contract currently establishes that opaque continuation
@@ -6028,7 +6215,7 @@ fn compact_context_with_archive(
         active.history_len,
         ContextBounds {
             max_items: bound,
-            max_bytes: nxa_core::provider::MAX_CONVERSATION_BYTES,
+            max_bytes: max_context_bytes,
             reserved_items: memory_items,
             reserved_bytes,
         },
@@ -6167,6 +6354,7 @@ fn restore_items(source: Vec<ModelContextItem>) -> Result<Vec<ModelContextItem>,
 fn bounded_restored_history(
     mut items: Vec<ModelContextItem>,
     max_items: usize,
+    max_bytes: usize,
 ) -> Option<(Vec<ModelContextItem>, usize)> {
     if items.is_empty() {
         return Some((items, 0));
@@ -6181,7 +6369,7 @@ fn bounded_restored_history(
         original_len,
         ContextBounds {
             max_items,
-            max_bytes: nxa_core::provider::MAX_CONVERSATION_BYTES,
+            max_bytes,
             reserved_items: 0,
             reserved_bytes: 0,
         },
@@ -6229,7 +6417,7 @@ fn publish_context_reduction(
         reduction.retained_items,
         shared.context_items_bound,
         reduction.retained_bytes,
-        nxa_core::provider::MAX_CONVERSATION_BYTES,
+        active.context_management.max_conversation_bytes(),
     ));
     let outcome = emit_control(
         shared,
@@ -6241,7 +6429,7 @@ fn publish_context_reduction(
             retained_items: reduction.retained_items,
             item_limit: shared.context_items_bound,
             retained_bytes: reduction.retained_bytes,
-            byte_limit: nxa_core::provider::MAX_CONVERSATION_BYTES,
+            byte_limit: active.context_management.max_conversation_bytes(),
         },
     );
     apply_control_outcome(active, outcome);
@@ -6260,7 +6448,7 @@ fn context_limit(active: &ActiveRun, bound: usize) -> Terminal {
                 conversation_bytes(&active.conversation)
                     .saturating_add(active.instruction_bytes)
                     .saturating_add(active.context_note_bytes),
-                nxa_core::provider::MAX_CONVERSATION_BYTES,
+                active.context_management.max_conversation_bytes(),
                 u8::from(active.continuation.is_some()),
             ),
             RetryGuidance::DoNotRetry,
@@ -10427,6 +10615,10 @@ mod cov_runtime_private {
         ActiveRun {
             run_instructions: None,
             context_management: nxa_core::ContextManagementSettings::default(),
+            summary_context_management: None,
+            summary_max_output_tokens: None,
+            reasoning_replay_policy: nxa_core::ReasoningReplayPolicy::Required,
+            background_summary: None,
             derived_memory: None,
             pending_compaction: None,
             input_estimate: 0,
@@ -10694,6 +10886,32 @@ mod cov_runtime_private {
     }
 
     #[test]
+    fn restored_history_uses_configured_dynamic_byte_budget() {
+        let mut active = context_run();
+        active.context_management.window = Some(
+            nxa_core::ContextWindow::new(1_000_000, nxa_core::ContextWindowSource::Configured)
+                .unwrap(),
+        );
+        let max_bytes = active.context_management.max_conversation_bytes();
+        assert!(max_bytes > nxa_core::MAX_CONVERSATION_BYTES);
+        let mut items = vec![ModelContextItem::user_text("start").unwrap()];
+        for n in 0..20 {
+            items.push(
+                ModelContextItem::assistant_text(format!("id{n}"), "a".repeat(60_000)).unwrap(),
+            );
+        }
+        let (restored, omitted) = bounded_restored_history(items.clone(), 8192, max_bytes)
+            .expect("dynamic restore projection");
+        assert_eq!(omitted, 0);
+        assert_eq!(restored, items);
+        let (legacy, legacy_omitted) =
+            bounded_restored_history(items, 8192, nxa_core::MAX_CONVERSATION_BYTES)
+                .expect("legacy restore projection");
+        assert!(legacy_omitted > 0);
+        assert!(legacy.len() < restored.len());
+    }
+
+    #[test]
     fn archived_context_bounds_two_hundred_exchanges_and_restores_original_history() {
         let mut active = context_run();
         active.conversation.clear();
@@ -10717,7 +10935,8 @@ mod cov_runtime_private {
         assert_eq!(active.conversation.len(), 600);
         assert!(conversation_bytes(&archive) > 3 * nxa_core::MAX_CONVERSATION_BYTES);
         let (restored, removed) =
-            bounded_restored_history(archive.clone(), 8192).expect("same history restores");
+            bounded_restored_history(archive.clone(), 8192, nxa_core::MAX_CONVERSATION_BYTES)
+                .expect("same history restores");
         assert_eq!(removed, 0);
         assert_eq!(restored.len(), archive.len());
         assert!(context_calls_are_paired(&restored));
@@ -11064,6 +11283,7 @@ mod cov_runtime_private {
             history_safety_exhausted: false,
             durable_sessions: HashSet::new(),
             quarantine: Vec::new(),
+            next_quarantine_id: 0,
         };
         for index in 0..=MAX_HISTORY_OMISSION_SESSIONS {
             mark_history_omitted(
@@ -12340,6 +12560,10 @@ mod cov_runtime_topup_private {
         ActiveRun {
             run_instructions: None,
             context_management: nxa_core::ContextManagementSettings::default(),
+            summary_context_management: None,
+            summary_max_output_tokens: None,
+            reasoning_replay_policy: nxa_core::ReasoningReplayPolicy::Required,
+            background_summary: None,
             derived_memory: None,
             pending_compaction: None,
             input_estimate: 0,
@@ -14936,15 +15160,7 @@ mod cov_runtime_topup_private {
                 terminal.error.as_ref().map(AgentError::category),
                 Some(ErrorCategory::ToolFailure)
             );
-            assert!(
-                bed.shared
-                    .state
-                    .lock()
-                    .await
-                    .quarantine
-                    .iter()
-                    .any(|meta| meta.call.is_none())
-            );
+            assert!(!bed.shared.state.lock().await.quarantine.is_empty());
             provider_gate.release.send(()).unwrap();
         });
     }
@@ -15706,12 +15922,10 @@ mod cov_runtime_topup_private {
         // Intentionally omit uncertainty from the model's summary: retained
         // execution evidence must be host-derived, not dependent on this text.
         let summary = "Earlier operations were attempted.";
-        let provider = Arc::new(ScriptedProvider::new(
-            (0..4)
-                .map(|_| stop_turn(summary))
-                .chain(std::iter::once(stop_turn("new answer")))
-                .collect(),
-        ));
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            stop_turn(summary),
+            stop_turn("new answer"),
+        ]));
         let (runtime, _streams) = Runtime::try_new_with_session_store(
             RuntimeConfig {
                 limits: Limits::m0_test(),
@@ -15749,7 +15963,10 @@ mod cov_runtime_topup_private {
                     "summary is bounded by turn budget"
                 );
             }
-            assert!(provider.call_count() > 1);
+            assert!(
+                provider.call_count() >= 1,
+                "one summary request suffices for this eligible history"
+            );
             {
                 let mut state = runtime.shared.state.lock().await;
                 let active = state.active.as_mut().unwrap();
@@ -15764,7 +15981,6 @@ mod cov_runtime_topup_private {
                     item,
                     ModelContextItem::AssistantCall { call, .. }
                         if call.call() == &call_id("stored-exec-0")
-                            || call.call() == &call_id("stored-exec-1")
                 )));
                 let evidence = active
                     .conversation
@@ -15779,18 +15995,25 @@ mod cov_runtime_topup_private {
                     })
                     .cloned()
                     .collect::<Vec<_>>();
-                assert_eq!(evidence.len(), 2);
-                for n in 0..2 {
-                    assert!(evidence.iter().any(|item| matches!(
-                        item,
-                        ModelContextItem::AssistantText { text, .. }
-                            if text.as_str().contains(&format!("stored-exec-{n}"))
-                                && text.as_str().contains("host_exec")
-                                && text.as_str().contains(&format!("perform-operation-{n}"))
-                                && text.as_str().contains("TimedOut")
-                                && text.as_str().contains("Uncertain")
-                    )));
-                }
+                assert_eq!(
+                    evidence.len(),
+                    1,
+                    "older uncertain group keeps compact evidence; recent-tail group remains verbatim"
+                );
+                assert!(evidence.iter().any(|item| matches!(
+                    item,
+                    ModelContextItem::AssistantText { text, .. }
+                        if text.as_str().contains("stored-exec-0")
+                            && text.as_str().contains("host_exec")
+                            && text.as_str().contains("perform-operation-0")
+                            && text.as_str().contains("TimedOut")
+                            && text.as_str().contains("Uncertain")
+                )));
+                assert!(active.conversation.iter().any(|item| matches!(
+                    item,
+                    ModelContextItem::AssistantCall { call, .. }
+                        if call.call() == &call_id("stored-exec-1")
+                )));
                 let request = prepare_context_request(
                     &runtime.shared,
                     active,
@@ -15815,7 +16038,7 @@ mod cov_runtime_topup_private {
                     ..
                 })
             ));
-            assert!(provider.call_count() > 2);
+            assert!(provider.call_count() >= 2);
             assert!(
                 runtime
                     .shared

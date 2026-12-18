@@ -47,8 +47,13 @@
 //! A missing file is NOT an error: [`load`] returns `None` and the caller
 //! falls back to [`UserConfig::default_config`].
 //!
-//! Optional global `context_management` configures `trigger_percent` (65),
-//! `target_percent` (10), and `strategy` (`"summarize"` or `"truncate"`).
+//! Optional global `context_management` configures `trigger_percent` (80),
+//! `target_percent` (10), `strategy` (`"summarize"` or `"truncate"`), and the
+//! optional `summary_model` / `summary_max_output_tokens` overrides. When the
+//! selected summary model or provider is unavailable at run time the session
+//! model is used as the documented fallback. `background_summary: true` opts
+//! into a pre-threshold held summary; unused held summaries still consume
+//! provider tokens and can affect prompt-cache reuse.
 //! Omitted policy fields use those defaults; percentages must satisfy
 //! `0 < target_percent < trigger_percent < 100`. Model entries may override
 //! the policy with their own `context_management` object. Providers and models
@@ -83,7 +88,7 @@ pub mod tui_settings;
 pub use diagnostics::{DiagnosticLog, default_data_dir};
 pub use model::{
     AdapterKind, AgentMode, CredentialRef, ExplorationModel, ExplorationThinking, MODE_BUILD,
-    MODE_PLAN, ModelEntry, ProtocolKind, ProviderProfile, UserConfig,
+    MODE_PLAN, ModelEntry, ProtocolKind, ProviderProfile, SummaryModelSelection, UserConfig,
 };
 pub use settings::{
     EffectiveSettings, ExecutionMode, LaunchSettings, ProviderSettings, ServerSettings,

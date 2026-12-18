@@ -612,7 +612,7 @@ Track three independent constraints: model input/generation capacity, request
 byte/item ceilings, and archive/materialization capacity. A small model request
 does not imply bounded archive memory.
 
-Retain 65% trigger and 10% target defaults; targets including 5% remain valid
+Retain 80% trigger and 10% target defaults; targets including 5% remain valid
 configuration, not promises that protected evidence always fits. Reserve model
 output, include all request categories, and account for provider usage on the
 matching invocation. Cumulative tokens are not current occupancy. Estimates
@@ -936,7 +936,7 @@ Distinguish two experiments:
    window control is a limitation, not a passed tier.
 
 Hold task content, base checkout, execution budgets, tool/image configuration,
-and generation settings constant across tiers. Keep 65%/10% policy initially;
+and generation settings constant across tiers. Keep 80%/10% policy initially;
 tune policy in separate experiments. Record output reserve/cap changes that
 follow window size so they are not mistaken for an unchanged configuration.
 Use fresh runs and do not carry derived summaries between tiers. Fix seeds where

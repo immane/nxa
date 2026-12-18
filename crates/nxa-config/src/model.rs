@@ -467,6 +467,17 @@ impl AgentMode {
     }
 }
 
+/// Resolved optional summarization model selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryModelSelection {
+    /// Provider profile owning the summary model.
+    pub provider: ProviderProfile,
+    /// Configured summary model entry.
+    pub model: ModelEntry,
+    /// Optional summary request output token cap.
+    pub max_output_tokens: Option<u32>,
+}
+
 /// Whole user configuration document: providers, models, favourites, and
 /// most-recent-first usage. Cross-references must resolve; removals that
 /// would dangle a reference fail instead of cascading.
@@ -479,6 +490,9 @@ pub struct UserConfig {
     modes: Vec<AgentMode>,
     default_mode: Option<String>,
     context_management: ContextManagementPolicy,
+    summary_model: Option<String>,
+    summary_max_output_tokens: Option<u32>,
+    background_summary: bool,
     task_reasoning_effort: Option<ReasoningEffort>,
     show_reasoning: bool,
     gateway_image: Option<String>,
@@ -498,6 +512,9 @@ impl UserConfig {
             modes: Vec::new(),
             default_mode: None,
             context_management: ContextManagementPolicy::default(),
+            summary_model: None,
+            summary_max_output_tokens: None,
+            background_summary: false,
             task_reasoning_effort: None,
             show_reasoning: false,
             gateway_image: None,
@@ -527,6 +544,96 @@ impl UserConfig {
     /// Replaces the global policy with a validated core policy.
     pub fn set_context_management(&mut self, policy: ContextManagementPolicy) {
         self.context_management = policy;
+    }
+
+    /// Optional configured model id used for summaries instead of the session model.
+    #[must_use]
+    pub fn summary_model(&self) -> Option<&str> {
+        self.summary_model.as_deref()
+    }
+
+    /// Optional summary output token cap. `None` uses the runtime default.
+    #[must_use]
+    pub fn summary_max_output_tokens(&self) -> Option<u32> {
+        self.summary_max_output_tokens
+    }
+
+    /// Whether opt-in background pre-summary is enabled.
+    #[must_use]
+    pub fn background_summary(&self) -> bool {
+        self.background_summary
+    }
+
+    /// Sets the opt-in background pre-summary preference.
+    pub fn set_background_summary(&mut self, enabled: bool) {
+        self.background_summary = enabled;
+    }
+
+    /// Sets or clears the summary model id, validating the reference and cap.
+    pub fn set_summary_model(&mut self, id: Option<String>) -> Result<(), ConfigError> {
+        let mut candidate = self.clone();
+        if let Some(id) = &id {
+            check_id("model id", id)?;
+            if candidate.model(id).is_none() {
+                return Err(invalid("summary model is unknown"));
+            }
+        }
+        candidate.summary_model = id;
+        candidate.validate_summary_settings()?;
+        *self = candidate;
+        Ok(())
+    }
+
+    /// Sets or clears the summary output token cap.
+    pub fn set_summary_max_output_tokens(&mut self, cap: Option<u32>) -> Result<(), ConfigError> {
+        if cap == Some(0) {
+            return Err(invalid("summary max output tokens is invalid"));
+        }
+        let mut candidate = self.clone();
+        candidate.summary_max_output_tokens = cap;
+        candidate.validate_summary_settings()?;
+        *self = candidate;
+        Ok(())
+    }
+
+    fn validate_summary_settings(&self) -> Result<(), ConfigError> {
+        let Some(id) = self.summary_model.as_deref() else {
+            return Ok(());
+        };
+        let model = self.model(id).ok_or(invalid("summary model is unknown"))?;
+        let settings = self
+            .context_management_for(&model.provider, Some(id))
+            .map_err(|_| invalid("summary model context configuration is invalid"))?;
+        if let Some(cap) = self.summary_max_output_tokens
+            && settings.window.is_some_and(|window| cap >= window.tokens())
+        {
+            return Err(invalid(
+                "summary max output tokens is invalid for context window",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Resolves the optional summary model, if configured. Callers fall back
+    /// to the session model when this returns `None` or the selected summary
+    /// provider/model/credential is unavailable.
+    pub fn summary_model_for(&self) -> Result<Option<SummaryModelSelection>, ConfigError> {
+        let Some(id) = self.summary_model.as_deref() else {
+            return Ok(None);
+        };
+        let entry = self
+            .model(id)
+            .ok_or(invalid("summary model is unknown"))?
+            .clone();
+        let provider = self
+            .provider(&entry.provider)
+            .ok_or(invalid("summary provider is unknown"))?
+            .clone();
+        Ok(Some(SummaryModelSelection {
+            provider,
+            model: entry,
+            max_output_tokens: self.summary_max_output_tokens,
+        }))
     }
 
     /// Returns the global task-request fallback; `None` inherits adapter defaults.
@@ -703,7 +810,9 @@ impl UserConfig {
         } else {
             (self.context_management, profile.context_window_tokens, None)
         };
-        context_settings(policy, tokens, max_output_tokens)
+        let mut settings = context_settings(policy, tokens, max_output_tokens)?;
+        settings.background_summary = self.background_summary;
+        Ok(settings)
     }
 
     /// Returns favourite model ids in admission order.
@@ -824,12 +933,13 @@ impl UserConfig {
     /// changed default cannot leave previously valid limits inconsistent.
     pub fn upsert_provider(&mut self, profile: ProviderProfile) -> Result<(), ConfigError> {
         profile.validate()?;
-        if let Some(existing) = self
+        let mut candidate = self.clone();
+        if let Some(existing) = candidate
             .providers
             .iter()
             .position(|existing| existing.id == profile.id)
         {
-            for entry in self
+            for entry in candidate
                 .models
                 .iter()
                 .filter(|entry| entry.provider == profile.id)
@@ -841,18 +951,22 @@ impl UserConfig {
                         .flatten()
                 });
                 context_settings(
-                    entry.context_management.unwrap_or(self.context_management),
+                    entry
+                        .context_management
+                        .unwrap_or(candidate.context_management),
                     tokens,
                     entry.max_output_tokens,
                 )?;
             }
-            self.providers[existing] = profile;
-            return Ok(());
+            candidate.providers[existing] = profile;
+        } else {
+            if candidate.providers.len() >= MAX_PROVIDERS {
+                return Err(invalid("provider list is full"));
+            }
+            candidate.providers.push(profile);
         }
-        if self.providers.len() >= MAX_PROVIDERS {
-            return Err(invalid("provider list is full"));
-        }
-        self.providers.push(profile);
+        candidate.validate_summary_settings()?;
+        *self = candidate;
         Ok(())
     }
 
@@ -884,15 +998,19 @@ impl UserConfig {
     /// same model id, whose provider or vendor name may change.
     pub fn upsert_model(&mut self, entry: ModelEntry) -> Result<(), ConfigError> {
         self.validate_model(&entry)?;
-        if let Some(existing) = self
+        let mut candidate = self.clone();
+        if let Some(existing) = candidate
             .models
             .iter_mut()
             .find(|existing| existing.id == entry.id)
         {
             *existing = entry;
-            return Ok(());
+        } else {
+            candidate.push_model(entry)?;
         }
-        self.push_model(entry)
+        candidate.validate_summary_settings()?;
+        *self = candidate;
+        Ok(())
     }
 
     fn push_model(&mut self, entry: ModelEntry) -> Result<(), ConfigError> {
@@ -925,23 +1043,29 @@ impl UserConfig {
     /// Updates an existing model, migrating its favourite and recent IDs
     /// without reordering the model or changing historical run records.
     pub fn edit_model(&mut self, original: &str, entry: ModelEntry) -> Result<(), ConfigError> {
-        let index = self
+        let mut candidate = self.clone();
+        let index = candidate
             .models
             .iter()
             .position(|existing| existing.id == original)
             .ok_or(invalid("model is unknown"))?;
-        if original != entry.id && self.model(&entry.id).is_some() {
+        if original != entry.id && candidate.model(&entry.id).is_some() {
             return Err(invalid("model id is already registered"));
         }
-        self.validate_model(&entry)?;
+        candidate.validate_model(&entry)?;
         if original != entry.id {
-            for id in self.favourites.iter_mut().chain(&mut self.recent) {
+            for id in candidate.favourites.iter_mut().chain(&mut candidate.recent) {
                 if id == original {
                     id.clone_from(&entry.id);
                 }
             }
+            if candidate.summary_model.as_deref() == Some(original) {
+                candidate.summary_model = Some(entry.id.clone());
+            }
         }
-        self.models[index] = entry;
+        candidate.models[index] = entry;
+        candidate.validate_summary_settings()?;
+        *self = candidate;
         Ok(())
     }
 
@@ -963,6 +1087,9 @@ impl UserConfig {
         }
         if self.recent.iter().any(|entry| entry == id) {
             return Err(invalid("model is still recently used"));
+        }
+        if self.summary_model.as_deref() == Some(id) {
+            return Err(invalid("model is still the summary model"));
         }
         let before = self.models.len();
         self.models.retain(|entry| entry.id != id);
@@ -1054,12 +1181,24 @@ impl UserConfig {
                 Value::String(default_mode.clone()),
             );
         }
-        // Preserve existing canonical documents when the policy is unchanged.
-        if self.context_management != ContextManagementPolicy::default() {
-            document.insert(
-                "context_management".to_owned(),
-                policy_json(self.context_management),
-            );
+        // Preserve existing canonical documents when policy and summary
+        // settings are unchanged.
+        if self.context_management != ContextManagementPolicy::default()
+            || self.summary_model.is_some()
+            || self.summary_max_output_tokens.is_some()
+            || self.background_summary
+        {
+            let mut context = policy_json(self.context_management);
+            if let Some(model) = &self.summary_model {
+                context["summary_model"] = Value::String(model.clone());
+            }
+            if let Some(cap) = self.summary_max_output_tokens {
+                context["summary_max_output_tokens"] = Value::from(cap);
+            }
+            if self.background_summary {
+                context["background_summary"] = Value::Bool(true);
+            }
+            document.insert("context_management".to_owned(), context);
         }
         if let Some(effort) = self.task_reasoning_effort {
             document.insert(
@@ -1115,8 +1254,51 @@ impl UserConfig {
         }
         let mut config = Self::default_config();
         config.set_task_reasoning_effort(parse_task_reasoning_effort(document)?);
+        let mut summary_model = None;
         if let Some(policy) = document.get("context_management") {
-            config.set_context_management(parse_policy(policy)?);
+            let object = policy
+                .as_object()
+                .ok_or(invalid("context policy is invalid"))?;
+            reject_unknown(
+                object,
+                &[
+                    "trigger_percent",
+                    "target_percent",
+                    "strategy",
+                    "summary_model",
+                    "summary_max_output_tokens",
+                    "background_summary",
+                ],
+            )?;
+            let mut policy_only = object.clone();
+            policy_only.remove("summary_model");
+            policy_only.remove("summary_max_output_tokens");
+            policy_only.remove("background_summary");
+            config.set_context_management(parse_policy(&Value::Object(policy_only))?);
+            if let Some(value) = object.get("summary_model") {
+                summary_model = Some(
+                    value
+                        .as_str()
+                        .filter(|id| is_id_text(id))
+                        .map(str::to_owned)
+                        .ok_or(invalid("summary model is invalid"))?,
+                );
+            }
+            if let Some(value) = object.get("summary_max_output_tokens") {
+                let cap = value
+                    .as_u64()
+                    .and_then(|tokens| u32::try_from(tokens).ok())
+                    .filter(|tokens| *tokens > 0)
+                    .ok_or(invalid("summary max output tokens is invalid"))?;
+                config.set_summary_max_output_tokens(Some(cap))?;
+            }
+            if let Some(value) = object.get("background_summary") {
+                config.set_background_summary(
+                    value
+                        .as_bool()
+                        .ok_or(invalid("background summary setting is invalid"))?,
+                );
+            }
         }
         if let Some(show) = document.get("show_reasoning") {
             config.set_show_reasoning(
@@ -1141,6 +1323,11 @@ impl UserConfig {
         }
         for model in object_array(document, "models")? {
             config.add_model(parse_model(model)?)?;
+        }
+        if summary_model.is_some() {
+            config.set_summary_model(summary_model)?;
+        } else {
+            config.validate_summary_settings()?;
         }
         for favourite in string_array(document, "favourites", MAX_FAVOURITES, "favourite")? {
             config.add_favourite(&favourite)?;
@@ -1472,6 +1659,7 @@ fn context_settings(
         policy,
         window: configured_window(tokens)?,
         max_output_tokens,
+        background_summary: false,
     };
     settings
         .validate()

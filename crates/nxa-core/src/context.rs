@@ -20,10 +20,19 @@ pub struct ContextManagementPolicy {
     strategy: ContextCompactionStrategy,
 }
 
+/// Safety margin subtracted from the model window when the percentage trigger
+/// would otherwise approach the generation-reserve boundary. Small windows
+/// scale this down so they are not immediately over budget.
+pub const COMPACTION_SAFETY_HEADROOM_TOKENS: u64 = 8_192;
+/// Generous bytes-per-token allowance for the hard request-size memory guard.
+/// Known large windows scale the guard above the fixed 1 MiB floor so a large
+/// token window is not compacted prematurely by a byte count alone.
+pub const REQUEST_BYTES_PER_TOKEN: usize = 4;
+
 impl Default for ContextManagementPolicy {
     fn default() -> Self {
         Self {
-            trigger_percent: 65,
+            trigger_percent: 80,
             target_percent: 10,
             strategy: ContextCompactionStrategy::Summarize,
         }
@@ -117,6 +126,9 @@ pub struct ContextManagementSettings {
     pub window: Option<ContextWindow>,
     /// Optional task-generation cap; omission preserves provider defaults.
     pub max_output_tokens: Option<u32>,
+    /// Opt-in background pre-summary. Unused held summaries still consume
+    /// provider tokens and may affect prompt-cache behavior.
+    pub background_summary: bool,
 }
 
 impl ContextManagementSettings {
@@ -142,6 +154,36 @@ impl ContextManagementSettings {
             .clamp(1, 16_384)
             .max(u64::from(self.max_output_tokens.unwrap_or(0)))
     }
+
+    /// Effective request-size memory guard. The fixed 1 MiB ceiling remains
+    /// the floor for unknown or small windows; known large windows scale it
+    /// proportionally so a high token trigger can actually be reached.
+    #[must_use]
+    pub fn max_conversation_bytes(&self) -> usize {
+        let scaled = self.window.map_or(0, |window| {
+            usize::try_from(window.tokens())
+                .unwrap_or(usize::MAX)
+                .saturating_mul(REQUEST_BYTES_PER_TOKEN)
+        });
+        crate::provider::MAX_CONVERSATION_BYTES.max(scaled)
+    }
+
+    /// Small-window-scaled tokenization safety margin.
+    #[must_use]
+    pub fn compaction_safety_headroom_tokens(&self, window: u64) -> u64 {
+        COMPACTION_SAFETY_HEADROOM_TOKENS.min(window / 16)
+    }
+
+    /// Effective token trigger for a known model window:
+    /// `min(floor(window * trigger_percent / 100), window - reserve - headroom)`.
+    #[must_use]
+    pub fn compaction_trigger_tokens(&self, window: u64) -> u64 {
+        let percent = window.saturating_mul(u64::from(self.policy.trigger_percent())) / 100;
+        let bounded = window
+            .saturating_sub(self.output_reserve_tokens(window))
+            .saturating_sub(self.compaction_safety_headroom_tokens(window));
+        percent.min(bounded)
+    }
 }
 
 fn invalid(message: &'static str) -> AgentError {
@@ -162,11 +204,34 @@ mod tests {
         let settings = ContextManagementSettings::default();
         assert_eq!(settings.window, None);
         assert_eq!(settings.max_output_tokens, None);
-        assert_eq!(settings.policy.trigger_percent(), 65);
+        assert_eq!(settings.policy.trigger_percent(), 80);
         assert_eq!(settings.policy.target_percent(), 10);
         assert_eq!(
             settings.policy.strategy(),
             ContextCompactionStrategy::Summarize
+        );
+    }
+
+    #[test]
+    fn known_window_trigger_uses_tokens_and_headroom_not_a_fixed_byte_ceiling() {
+        let mut settings = ContextManagementSettings::default();
+        assert_eq!(settings.compaction_trigger_tokens(131_072), 104_857);
+        assert_eq!(settings.compaction_trigger_tokens(1_000_000), 800_000);
+        assert_eq!(
+            settings.max_conversation_bytes(),
+            crate::provider::MAX_CONVERSATION_BYTES
+        );
+        settings.window =
+            Some(ContextWindow::new(1_000_000, ContextWindowSource::Configured).unwrap());
+        assert_eq!(settings.max_conversation_bytes(), 4_000_000);
+        settings.max_output_tokens = Some(32_768);
+        assert_eq!(settings.compaction_trigger_tokens(131_072), 90_112);
+        settings.window =
+            Some(ContextWindow::new(65_536, ContextWindowSource::Configured).unwrap());
+        assert_eq!(
+            settings.compaction_safety_headroom_tokens(65_536),
+            4_096,
+            "safety headroom scales down for smaller windows"
         );
     }
 

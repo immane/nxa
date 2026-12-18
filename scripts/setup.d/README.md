@@ -14,5 +14,9 @@ Rules for modules:
   that integration.
 - Keep machine-local output under user directories such as `~/.local/bin` and
   `~/.local/share`; never store credentials in this repository.
+- Never copy credential stores, authentication configuration, or paths excluded
+  by `HOME_CREDENTIAL_PATHS` into sandbox-readable locations, and do not replace
+  authenticated host tools such as `gh` or `git` with wrappers that reopen
+  access to host credentials.
 - Do not require `--force` for normal reruns. Use marker comments or strict
   validation before replacing files owned by another tool.

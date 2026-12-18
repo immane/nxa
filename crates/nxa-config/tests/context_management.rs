@@ -49,7 +49,7 @@ fn legacy_documents_and_constructors_keep_default_settings() {
             ContextManagementPolicy::default()
         );
         let settings = config.context_management_for("acme", None).unwrap();
-        assert_eq!(settings.policy.trigger_percent(), 65);
+        assert_eq!(settings.policy.trigger_percent(), 80);
         assert_eq!(settings.policy.target_percent(), 10);
         assert_eq!(
             settings.policy.strategy(),
@@ -208,11 +208,11 @@ fn partial_policies_use_core_defaults_and_round_trip() {
         ),
         (
             json!({"target_percent": 20}),
-            policy(65, 20, ContextCompactionStrategy::Summarize),
+            policy(80, 20, ContextCompactionStrategy::Summarize),
         ),
         (
             json!({"strategy": "truncate"}),
-            policy(65, 10, ContextCompactionStrategy::Truncate),
+            policy(80, 10, ContextCompactionStrategy::Truncate),
         ),
         (
             json!({"trigger_percent": 99, "target_percent": 1}),
@@ -255,7 +255,7 @@ fn resolution_preserves_window_ownership_and_policy_precedence() {
     );
     assert_eq!(
         other.policy,
-        policy(65, 10, ContextCompactionStrategy::Truncate)
+        policy(80, 10, ContextCompactionStrategy::Truncate)
     );
 
     doc["models"][0]["context_window_tokens"] = json!(40_000);
@@ -329,8 +329,8 @@ fn policy_parsing_is_strict_at_both_scopes() {
         json!({"trigger_percent": true}),
         json!({"trigger_percent": null}),
         json!({"target_percent": 0}),
-        json!({"target_percent": 65}),
-        json!({"target_percent": 66}),
+        json!({"target_percent": 80}),
+        json!({"target_percent": 81}),
         json!({"target_percent": 256}),
         json!({"target_percent": -1}),
         json!({"target_percent": 10.0}),
@@ -432,4 +432,156 @@ fn duplicate_context_fields_are_rejected() {
         "\"name\":\"default-model\",\"max_output_tokens\":1,\"max_output_tokens\":2",
     );
     assert!(UserConfig::from_json(&text).is_err());
+}
+
+#[test]
+fn summary_model_and_cap_are_optional_validated_and_round_trip() {
+    let mut doc = document();
+    doc["context_management"] = json!({
+        "summary_model": "other",
+        "summary_max_output_tokens": 2048
+    });
+    let config = parse(&doc);
+    assert_eq!(config.summary_model(), Some("other"));
+    assert_eq!(config.summary_max_output_tokens(), Some(2048));
+    let selection = config
+        .summary_model_for()
+        .unwrap()
+        .expect("summary model resolves");
+    assert_eq!(selection.provider.id, "acme");
+    assert_eq!(selection.model.id, "other");
+    assert_eq!(selection.model.name, "other-model");
+    assert_eq!(selection.max_output_tokens, Some(2048));
+    let encoded: Value = serde_json::from_str(&config.to_json()).unwrap();
+    assert_eq!(encoded["context_management"]["summary_model"], "other");
+    assert_eq!(
+        encoded["context_management"]["summary_max_output_tokens"],
+        2048
+    );
+    assert_eq!(parse(&encoded), config);
+    assert!(config.clone().remove_model("other").is_err());
+
+    let mut background = document();
+    background["context_management"] = json!({"background_summary": true});
+    let config = parse(&background);
+    assert!(config.background_summary());
+    assert!(
+        config
+            .context_management_for("acme", Some("default"))
+            .unwrap()
+            .background_summary
+    );
+    let encoded: Value = serde_json::from_str(&config.to_json()).unwrap();
+    assert_eq!(encoded["context_management"]["background_summary"], true);
+    assert_eq!(parse(&encoded), config);
+    let mut invalid = document();
+    invalid["context_management"] = json!({"background_summary": "yes"});
+    assert_eq!(
+        UserConfig::from_json(&invalid.to_string())
+            .unwrap_err()
+            .kind(),
+        ConfigErrorKind::Invalid
+    );
+    let mut model_only = document();
+    model_only["models"][0]["context_management"] = json!({"background_summary": true});
+    assert_eq!(
+        UserConfig::from_json(&model_only.to_string())
+            .unwrap_err()
+            .kind(),
+        ConfigErrorKind::Invalid
+    );
+
+    // Mutators validate a candidate before replacing live state so a rejected
+    // edit cannot leave a document that serializes but no longer loads.
+    let mut config_doc = document();
+    config_doc["context_management"] =
+        json!({"summary_model": "other", "summary_max_output_tokens": 4096});
+    config_doc["models"][1]["context_window_tokens"] = json!(65_536);
+    let mut config = parse(&config_doc);
+    let before = config.clone();
+    let mut entry = config.model("other").unwrap().clone();
+    entry.context_window_tokens = Some(4096);
+    assert!(config.edit_model("other", entry.clone()).is_err());
+    assert_eq!(config, before);
+    assert!(UserConfig::from_json(&config.to_json()).is_ok());
+    assert!(config.upsert_model(entry).is_err());
+    assert_eq!(config, before);
+    let mut inherited_doc = document();
+    inherited_doc["providers"][0]["context_window_tokens"] = json!(65_536);
+    inherited_doc["context_management"] =
+        json!({"summary_model": "default", "summary_max_output_tokens": 4096});
+    let mut inherited = parse(&inherited_doc);
+    let inherited_before = inherited.clone();
+    let mut profile = inherited.provider("acme").unwrap().clone();
+    profile.context_window_tokens = Some(4096);
+    assert!(inherited.upsert_provider(profile).is_err());
+    assert_eq!(inherited, inherited_before);
+    assert!(UserConfig::from_json(&inherited.to_json()).is_ok());
+    assert!(config.set_summary_max_output_tokens(Some(0)).is_err());
+    assert_eq!(config, before);
+    assert!(config.set_summary_model(None).is_ok());
+    assert!(config.set_summary_max_output_tokens(Some(65_536)).is_ok());
+    assert_eq!(config.summary_model(), None);
+    assert_eq!(config.summary_max_output_tokens(), Some(65_536));
+    assert!(UserConfig::from_json(&config.to_json()).is_ok());
+    let before_cap = config.clone();
+    assert!(config.set_summary_model(Some("other".into())).is_err());
+    assert_eq!(config, before_cap);
+    assert!(UserConfig::from_json(&config.to_json()).is_ok());
+
+    for field in ["summary_model", "summary_max_output_tokens"] {
+        for value in [
+            json!(null),
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!(true),
+            json!("x"),
+            json!({}),
+        ] {
+            let mut invalid = document();
+            let mut management = serde_json::Map::new();
+            if field == "summary_model" {
+                management.insert("summary_model".into(), value.clone());
+            } else {
+                management.insert("summary_max_output_tokens".into(), value.clone());
+            }
+            invalid["context_management"] = Value::Object(management);
+            assert_eq!(
+                UserConfig::from_json(&invalid.to_string())
+                    .unwrap_err()
+                    .kind(),
+                ConfigErrorKind::Invalid,
+                "{field}={value}"
+            );
+        }
+    }
+    let mut unknown = document();
+    unknown["context_management"] = json!({"summary_model": "missing"});
+    assert_eq!(
+        UserConfig::from_json(&unknown.to_string())
+            .unwrap_err()
+            .kind(),
+        ConfigErrorKind::Invalid
+    );
+    let mut model_only = document();
+    model_only["models"][0]["context_management"] = json!({"summary_model": "other"});
+    assert_eq!(
+        UserConfig::from_json(&model_only.to_string())
+            .unwrap_err()
+            .kind(),
+        ConfigErrorKind::Invalid
+    );
+    let mut too_large = document();
+    too_large["models"][1]["context_window_tokens"] = json!(2048);
+    too_large["context_management"] = json!({
+        "summary_model": "other",
+        "summary_max_output_tokens": 2048
+    });
+    assert_eq!(
+        UserConfig::from_json(&too_large.to_string())
+            .unwrap_err()
+            .kind(),
+        ConfigErrorKind::Invalid
+    );
 }

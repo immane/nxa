@@ -220,7 +220,7 @@ fn translate_then_overwrite_followup_uses_history_and_real_approved_writes() {
     ]);
     test_rt().block_on(async {
         let provider = OpenAiProvider::new(&mock.endpoint,
-            CredentialRef::env_var("PATH").unwrap(), "thinking-model").unwrap();
+            CredentialRef::env_var("PATH").unwrap(), "deepseek-thinking-model").unwrap();
         let tools = vec![
             ToolRegistration::read(Arc::new(
                 nxa_tools::ScopedReader::with_root(&root.0).unwrap(),
@@ -320,7 +320,7 @@ fn runtime(
     let provider = OpenAiProvider::new(
         &mock.endpoint,
         CredentialRef::env_var("PATH").unwrap(),
-        "thinking-model",
+        "deepseek-thinking-model",
     )
     .unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -456,7 +456,7 @@ fn runtime_keeps_wire_prefix_stable_as_occupancy_and_calibration_change() {
         let provider = OpenAiProvider::new(
             &mock.endpoint,
             CredentialRef::env_var("PATH").unwrap(),
-            "thinking-model",
+            "deepseek-thinking-model",
         )
         .unwrap()
         .with_context_management(ContextManagementSettings {
