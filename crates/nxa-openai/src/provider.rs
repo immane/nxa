@@ -4598,6 +4598,12 @@ impl ProviderPort for OpenAiProvider {
         self.summary_max_output_tokens
     }
 
+    fn summary_context_management(&self) -> Option<nxa_core::ContextManagementSettings> {
+        self.summary_provider
+            .as_ref()
+            .map(|summary| summary.context_management)
+    }
+
     fn stream_summary(
         &self,
         request: &ModelRequest,

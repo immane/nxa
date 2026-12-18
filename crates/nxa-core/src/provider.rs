@@ -1319,6 +1319,20 @@ pub trait ProviderPort {
         self.summary_max_output_tokens()
     }
 
+    /// Context settings of a separately routed summary model, when one is
+    /// active. `None` means summaries follow the session model's snapshot.
+    fn summary_context_management(&self) -> Option<crate::ContextManagementSettings> {
+        None
+    }
+
+    /// Run-aware variant for per-run wrapper providers.
+    fn summary_context_management_for_run(
+        &self,
+        _run: &RunId,
+    ) -> Option<crate::ContextManagementSettings> {
+        self.summary_context_management()
+    }
+
     /// Whether this provider implements an optional native compaction API.
     fn supports_native_compaction(&self) -> bool {
         false

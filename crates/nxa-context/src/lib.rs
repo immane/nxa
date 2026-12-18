@@ -626,10 +626,11 @@ pub const PRUNED_ARGUMENTS_KEY: &str = "nxa_pruned_tool_arguments";
 /// - old oversized tool results keep UTF-8-safe head/tail excerpts and an
 ///   explicit omission marker preserving outcome metadata;
 /// - large tool-call arguments with an observed, certain outcome are replaced
-///   by a bounded JSON reference with tool, path, size, digest, and outcome;
-/// - the newest complete tool group, open/pending records, uncertain-effect
-///   arguments, ambiguous histories, and the original source records are
-///   preserved unchanged.
+///   by a bounded JSON reference with tool, path, size, digest, and outcome,
+///   including the newest completed group after its outcome is known;
+/// - the newest complete group's tool results, open/pending records,
+///   uncertain-effect arguments, ambiguous histories, and the original source
+///   records are preserved unchanged.
 ///
 /// Complete originals remain available in source history/`host_archive`.
 pub fn prune_context_payloads(
@@ -2507,7 +2508,7 @@ mod tests {
     }
 
     #[test]
-    fn precompaction_pruning_preserves_uncertain_arguments_and_latest_group() {
+    fn precompaction_pruning_preserves_uncertain_arguments_and_latest_results() {
         let mut items = vec![ModelContextItem::user_text("task").unwrap()];
         let large_args = format!(r#"{{"path":"src/a","content":"{}"}}"#, "z".repeat(12_000));
         let mut uncertain =
@@ -2535,7 +2536,7 @@ mod tests {
                 ExecutionStatus::Succeeded,
                 EffectState::KnownApplied,
                 Evidence::HostObserved,
-                format!("{}", "r".repeat(10_000)),
+                "r".repeat(10_000),
                 false,
             )
             .unwrap();
@@ -2875,7 +2876,7 @@ mod tests {
         let headroom = compaction_safety_headroom_tokens(1_000_000);
         assert!(!needs_compaction(799_999, 1_000_000, 80, 16_384, headroom));
         assert!(needs_compaction(800_000, 1_000_000, 80, 16_384, headroom));
-        assert!(needs_compaction(950_000, 1_000_000, 99, 16_384, headroom) == false);
+        assert!(!needs_compaction(950_000, 1_000_000, 99, 16_384, headroom));
         assert!(needs_compaction(975_425, 1_000_000, 99, 16_384, headroom));
         assert_eq!(
             compaction_trigger_tokens(1_000_000, 80, 16_384, 8_192),

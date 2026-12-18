@@ -450,8 +450,7 @@ where
         })?
         .with_operational_settings(provider_settings)
         .map_err(|_| invalid("selected provider is invalid"))?;
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    if matches!(&profile.credential, CredentialRef::Stored { .. }) && !adapter.allows_saved_key() {
+    if !saved_credential_transport_allowed(&profile.credential, &adapter) {
         return Err(invalid(
             "saved API keys require HTTPS or a literal loopback address",
         ));
@@ -466,6 +465,7 @@ where
         && let Ok(summary_adapter) =
             OpenAiProvider::from_profile(&summary.provider, &summary.model.name)
                 .and_then(|adapter| adapter.with_operational_settings(provider_settings))
+        && saved_credential_transport_allowed(&summary.provider.credential, &summary_adapter)
     {
         let summary_settings = config
             .context_management_for(&summary.model.provider, Some(&summary.model.id))
@@ -482,6 +482,21 @@ where
         context_management,
         adapter,
     })
+}
+
+fn saved_credential_transport_allowed(
+    credential: &CredentialRef,
+    adapter: &OpenAiProvider,
+) -> bool {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        !matches!(credential, CredentialRef::Stored { .. }) || adapter.allows_saved_key()
+    }
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    {
+        let _ = (credential, adapter);
+        true
+    }
 }
 
 fn resolve_context_management(
