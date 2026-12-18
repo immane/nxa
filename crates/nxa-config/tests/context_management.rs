@@ -49,7 +49,7 @@ fn legacy_documents_and_constructors_keep_default_settings() {
             ContextManagementPolicy::default()
         );
         let settings = config.context_management_for("acme", None).unwrap();
-        assert_eq!(settings.policy.trigger_percent(), 65);
+        assert_eq!(settings.policy.trigger_percent(), 80);
         assert_eq!(settings.policy.target_percent(), 10);
         assert_eq!(
             settings.policy.strategy(),
@@ -208,11 +208,11 @@ fn partial_policies_use_core_defaults_and_round_trip() {
         ),
         (
             json!({"target_percent": 20}),
-            policy(65, 20, ContextCompactionStrategy::Summarize),
+            policy(80, 20, ContextCompactionStrategy::Summarize),
         ),
         (
             json!({"strategy": "truncate"}),
-            policy(65, 10, ContextCompactionStrategy::Truncate),
+            policy(80, 10, ContextCompactionStrategy::Truncate),
         ),
         (
             json!({"trigger_percent": 99, "target_percent": 1}),
@@ -255,7 +255,7 @@ fn resolution_preserves_window_ownership_and_policy_precedence() {
     );
     assert_eq!(
         other.policy,
-        policy(65, 10, ContextCompactionStrategy::Truncate)
+        policy(80, 10, ContextCompactionStrategy::Truncate)
     );
 
     doc["models"][0]["context_window_tokens"] = json!(40_000);

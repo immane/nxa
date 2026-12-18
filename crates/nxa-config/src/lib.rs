@@ -47,7 +47,7 @@
 //! A missing file is NOT an error: [`load`] returns `None` and the caller
 //! falls back to [`UserConfig::default_config`].
 //!
-//! Optional global `context_management` configures `trigger_percent` (65),
+//! Optional global `context_management` configures `trigger_percent` (80),
 //! `target_percent` (10), and `strategy` (`"summarize"` or `"truncate"`).
 //! Omitted policy fields use those defaults; percentages must satisfy
 //! `0 < target_percent < trigger_percent < 100`. Model entries may override

@@ -3107,7 +3107,7 @@ impl Runtime {
                 let item = ModelContextItem::ChildCompletion(result.clone());
                 let next = bytes.saturating_add(item.payload_bytes());
                 if conversation.len() >= self.shared.context_items_bound
-                    || next > nxa_core::provider::MAX_CONVERSATION_BYTES
+                    || next > active.context_management.max_conversation_bytes()
                 {
                     return false;
                 }
@@ -5620,13 +5620,12 @@ impl Runtime {
             // another nonterminal event during finalization; source records
             // and outcome uncertainty stay unchanged.
             let memory = memory_bytes(active.derived_memory.as_deref());
+            let max_context_bytes = active.context_management.max_conversation_bytes();
             if outcome == RunOutcome::Completed
                 && source_is_archived(&self.shared, &active)
-                && conversation_bytes(&items).saturating_add(memory)
-                    > nxa_core::provider::MAX_CONVERSATION_BYTES
+                && conversation_bytes(&items).saturating_add(memory) > max_context_bytes
                 && let Ok(previews) = project_archived_outputs(&items, false)
-                && conversation_bytes(&previews).saturating_add(memory)
-                    <= nxa_core::provider::MAX_CONVERSATION_BYTES
+                && conversation_bytes(&previews).saturating_add(memory) <= max_context_bytes
             {
                 items = previews;
             }
@@ -5645,7 +5644,7 @@ impl Runtime {
                 // defensive terminal paths that bypass normal recording.
                 state.history_safety_exhausted = true;
             } else if current_items.len() <= self.shared.context_items_bound
-                && conversation_bytes(current_items) <= nxa_core::provider::MAX_CONVERSATION_BYTES
+                && conversation_bytes(current_items) <= max_context_bytes
             {
                 if outcome == RunOutcome::Completed && active.pending_omission_items > 0 {
                     state
@@ -5694,7 +5693,7 @@ impl Runtime {
                                 .saturating_add(memory_bytes(exchange.derived_memory.as_deref()))
                         })
                         .sum::<usize>()
-                        > nxa_core::provider::MAX_CONVERSATION_BYTES
+                        > max_context_bytes
                 {
                     if let Some(index) = state
                         .history
@@ -6000,11 +5999,9 @@ fn compact_context_with_archive(
             active,
             &active.context_note,
         ));
+    let max_context_bytes = active.context_management.max_conversation_bytes();
     let notice_count = items.iter().filter(|item| is_context_notice(item)).count();
-    if items.len() <= item_bound
-        && bytes <= nxa_core::provider::MAX_CONVERSATION_BYTES
-        && notice_count <= 1
-    {
+    if items.len() <= item_bound && bytes <= max_context_bytes && notice_count <= 1 {
         return Ok(None);
     }
     // No adapter contract currently establishes that opaque continuation
@@ -6028,7 +6025,7 @@ fn compact_context_with_archive(
         active.history_len,
         ContextBounds {
             max_items: bound,
-            max_bytes: nxa_core::provider::MAX_CONVERSATION_BYTES,
+            max_bytes: max_context_bytes,
             reserved_items: memory_items,
             reserved_bytes,
         },
@@ -6229,7 +6226,7 @@ fn publish_context_reduction(
         reduction.retained_items,
         shared.context_items_bound,
         reduction.retained_bytes,
-        nxa_core::provider::MAX_CONVERSATION_BYTES,
+        active.context_management.max_conversation_bytes(),
     ));
     let outcome = emit_control(
         shared,
@@ -6241,7 +6238,7 @@ fn publish_context_reduction(
             retained_items: reduction.retained_items,
             item_limit: shared.context_items_bound,
             retained_bytes: reduction.retained_bytes,
-            byte_limit: nxa_core::provider::MAX_CONVERSATION_BYTES,
+            byte_limit: active.context_management.max_conversation_bytes(),
         },
     );
     apply_control_outcome(active, outcome);
@@ -6260,7 +6257,7 @@ fn context_limit(active: &ActiveRun, bound: usize) -> Terminal {
                 conversation_bytes(&active.conversation)
                     .saturating_add(active.instruction_bytes)
                     .saturating_add(active.context_note_bytes),
-                nxa_core::provider::MAX_CONVERSATION_BYTES,
+                active.context_management.max_conversation_bytes(),
                 u8::from(active.continuation.is_some()),
             ),
             RetryGuidance::DoNotRetry,

@@ -34,8 +34,8 @@ pub use content::{
     ToolResult, TurnCompleteness,
 };
 pub use context::{
-    ContextCompactionStrategy, ContextManagementPolicy, ContextManagementSettings, ContextWindow,
-    ContextWindowSource,
+    COMPACTION_SAFETY_HEADROOM_TOKENS, ContextCompactionStrategy, ContextManagementPolicy,
+    ContextManagementSettings, ContextWindow, ContextWindowSource,
 };
 pub use error::{AgentError, CorrelationData, ErrorBuildError, ErrorCategory, RetryGuidance};
 pub use execution::{CancellationToken, Deadline};

@@ -905,7 +905,7 @@ impl ModelRequest {
             .payload_bytes()
             .saturating_add(self.context_note_cost(&self.context_note, &instructions))
             .saturating_add(conversation_payload_bytes(&self.conversation));
-        if total > MAX_CONVERSATION_BYTES {
+        if total > self.context_management.max_conversation_bytes() {
             return Err(port_limit_error(
                 "model request context exceeds aggregate byte budget",
             ));
@@ -932,7 +932,7 @@ impl ModelRequest {
             .payload_bytes()
             .saturating_add(self.context_note_cost(&note, &self.instructions))
             .saturating_add(conversation_payload_bytes(&self.conversation));
-        if total > MAX_CONVERSATION_BYTES {
+        if total > self.context_management.max_conversation_bytes() {
             return Err(port_limit_error(
                 "model request context exceeds aggregate byte budget",
             ));
@@ -1000,7 +1000,7 @@ impl ModelRequest {
                 image_bytes += images.iter().map(ImageInput::byte_len).sum::<usize>();
             }
         }
-        if image_bytes > MAX_PROMPT_IMAGE_BYTES + MAX_CONVERSATION_BYTES {
+        if image_bytes > MAX_PROMPT_IMAGE_BYTES + self.context_management.max_conversation_bytes() {
             return Err(port_limit_error(
                 "model request exceeds combined image budget",
             ));
@@ -1010,7 +1010,7 @@ impl ModelRequest {
             .payload_bytes()
             .saturating_add(self.context_note_bytes())
             .saturating_add(conversation_payload_bytes(&conversation));
-        if total > MAX_CONVERSATION_BYTES {
+        if total > self.context_management.max_conversation_bytes() {
             return Err(port_limit_error(
                 "model conversation exceeds aggregate byte budget",
             ));

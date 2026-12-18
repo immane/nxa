@@ -278,14 +278,39 @@ pub fn output_reserve_tokens(window: u64) -> u64 {
     (window / 4).clamp(1, 16_384)
 }
 
-/// A soft occupancy threshold plus a separate check for generation headroom.
+/// Small-window-scaled tokenization safety margin for known-window triggers.
 #[must_use]
-pub fn needs_compaction(input: u64, window: u64, trigger_percent: u8) -> bool {
-    input
-        >= window
-            .saturating_mul(u64::from(trigger_percent))
-            .div_ceil(100)
-        || input.saturating_add(output_reserve_tokens(window)) > window
+pub fn compaction_safety_headroom_tokens(window: u64) -> u64 {
+    nxa_core::COMPACTION_SAFETY_HEADROOM_TOKENS.min(window / 16)
+}
+
+/// Effective token trigger for a known model window. The hard request byte
+/// ceiling is separate: it is a memory/request guard, not this soft threshold.
+#[must_use]
+pub fn compaction_trigger_tokens(
+    window: u64,
+    trigger_percent: u8,
+    output_reserve: u64,
+    safety_headroom: u64,
+) -> u64 {
+    let percent = window.saturating_mul(u64::from(trigger_percent)) / 100;
+    let bounded = window
+        .saturating_sub(output_reserve)
+        .saturating_sub(safety_headroom);
+    percent.min(bounded)
+}
+
+/// A soft token-occupancy threshold plus a separate generation-headroom check.
+#[must_use]
+pub fn needs_compaction(
+    input: u64,
+    window: u64,
+    trigger_percent: u8,
+    output_reserve: u64,
+    safety_headroom: u64,
+) -> bool {
+    input >= compaction_trigger_tokens(window, trigger_percent, output_reserve, safety_headroom)
+        || input.saturating_add(output_reserve) > window
 }
 
 /// Renders stable model-visible host metadata, not source-derived memory. The
@@ -2216,9 +2241,19 @@ mod tests {
     fn trigger_and_model_notice_are_explicit_but_unknown_windows_stay_unknown() {
         assert_eq!(output_reserve_tokens(94_208), 16_384);
         assert_eq!(output_reserve_tokens(4_096), 1_024);
-        assert!(!needs_compaction(6_499, 10_000, 65));
-        assert!(needs_compaction(6_500, 10_000, 65));
-        assert!(needs_compaction(9_500, 10_000, 99));
+        let headroom = compaction_safety_headroom_tokens(1_000_000);
+        assert!(!needs_compaction(799_999, 1_000_000, 80, 16_384, headroom));
+        assert!(needs_compaction(800_000, 1_000_000, 80, 16_384, headroom));
+        assert!(needs_compaction(950_000, 1_000_000, 99, 16_384, headroom) == false);
+        assert!(needs_compaction(975_425, 1_000_000, 99, 16_384, headroom));
+        assert_eq!(
+            compaction_trigger_tokens(1_000_000, 80, 16_384, 8_192),
+            800_000
+        );
+        assert_eq!(
+            compaction_trigger_tokens(131_072, 80, 16_384, 8_192),
+            104_857
+        );
         let mut settings = ContextManagementSettings::default();
         assert_eq!(
             render_context_note(settings, "existing note"),
@@ -2231,7 +2266,7 @@ mod tests {
         assert_eq!(first, second, "the note must not change between turns");
         assert!(!first.contains("occupancy"));
         assert!(first.contains("94208 tokens"));
-        assert!(first.contains("trigger 65%, target 10%"));
+        assert!(first.contains("trigger 80%, target 10%"));
         assert!(first.contains("heuristic"));
     }
 }

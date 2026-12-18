@@ -189,14 +189,7 @@ pub(super) fn retained_context_bytes(active: &ActiveRun) -> usize {
 }
 
 pub(super) fn over_byte_budget(active: &ActiveRun) -> bool {
-    retained_context_bytes(active) > nxa_core::provider::MAX_CONVERSATION_BYTES
-}
-
-fn byte_pressure_reached(active: &ActiveRun, trigger_percent: u8) -> bool {
-    let trigger = nxa_core::provider::MAX_CONVERSATION_BYTES
-        .saturating_mul(usize::from(trigger_percent))
-        / 100;
-    retained_context_bytes(active) >= trigger
+    retained_context_bytes(active) > active.context_management.max_conversation_bytes()
 }
 
 /// Token-scale estimate of a payload filling the hard retained byte ceiling.
@@ -921,11 +914,19 @@ pub(super) fn prepare_context_request(
     };
     let input = estimate(active, &projected);
     let output = active.context_management.output_reserve_tokens(window);
+    let safety_headroom = active
+        .context_management
+        .compaction_safety_headroom_tokens(window);
     // Only archived sources may be replaced with compact execution facts.
-    // Ephemeral runs retain the existing uncertainty-pinning behavior.
-    if (needs_compaction(input, window, policy.trigger_percent())
-        || input.saturating_add(output) > window
-        || byte_pressure_reached(active, policy.trigger_percent()))
+    // Ephemeral runs retain the existing uncertainty-pinning behavior. The
+    // fixed byte ceiling is a hard guard checked above, not a soft trigger.
+    if (needs_compaction(
+        input,
+        window,
+        policy.trigger_percent(),
+        output,
+        safety_headroom,
+    ) || input.saturating_add(output) > window)
         && active.continuation.is_none()
     {
         diagnose_budget(
@@ -982,8 +983,13 @@ pub(super) fn prepare_context_request(
     }
     let mut input = estimate(active, &projected);
     if active.continuation.is_none()
-        && (needs_compaction(input, window, policy.trigger_percent())
-            || input.saturating_add(output) > window)
+        && (needs_compaction(
+            input,
+            window,
+            policy.trigger_percent(),
+            output,
+            safety_headroom,
+        ) || input.saturating_add(output) > window)
         // Archived summaries already selected all eligible older groups. Do
         // not immediately shorten the protected recent groups just for crossing
         // the soft trigger; emergency headroom previews remain available.
@@ -2157,7 +2163,7 @@ mod tests {
     }
 
     #[test]
-    fn large_window_byte_pressure_summarizes_pinned_exec_history() {
+    fn large_window_byte_pressure_alone_does_not_trigger_compaction() {
         let (mut shared, _data) = shared_with_data();
         Arc::get_mut(&mut shared)
             .expect("fixture has unique shared owner")
@@ -2168,7 +2174,7 @@ mod tests {
         active.context_management.window =
             Some(ContextWindow::new(1_000_000, ContextWindowSource::Configured).expect("window"));
         active.context_management.policy =
-            ContextManagementPolicy::new(65, 10, ContextCompactionStrategy::Summarize)
+            ContextManagementPolicy::new(80, 10, ContextCompactionStrategy::Summarize)
                 .expect("policy");
         for n in 0..6 {
             active
@@ -2176,63 +2182,55 @@ mod tests {
                 .extend(reasoning_heavy_unknown_exchange(&active.run, n, 120_000));
         }
         active.source_cursor = active.conversation.len();
-        let pressure_threshold =
+        let old_pressure_threshold =
             nxa_core::provider::MAX_CONVERSATION_BYTES.saturating_mul(65) / 100;
-        assert!(retained_context_bytes(&active) >= pressure_threshold);
+        assert!(retained_context_bytes(&active) >= old_pressure_threshold);
         assert!(retained_context_bytes(&active) <= nxa_core::provider::MAX_CONVERSATION_BYTES);
         let original = active.conversation.clone();
 
-        let first = prepare(&shared, &mut active);
-        assert!(first.enabled_tools().is_empty());
-        assert_eq!(first.instructions().agent(), SUMMARY_PROMPT);
-        assert_eq!(active.conversation, original);
-        assert!(active.pending_compaction.is_some());
-        assert_eq!(active.turns_used, 1);
-
-        let run = active.run.clone();
-        while active.pending_compaction.is_some() {
-            assert_eq!(
-                ingest_summary(
-                    &shared,
-                    &mut active,
-                    &run,
-                    stop("Earlier execution facts summarized."),
-                    &mut StreamedPrefix::default(),
-                )
-                .unwrap_or_else(|terminal| panic!("summary failed: {:?}", terminal.error)),
-                RunState::CallingModel
-            );
-            if active.pending_compaction.is_some() {
-                let next = prepare(&shared, &mut active);
-                assert_eq!(next.instructions().agent(), SUMMARY_PROMPT);
-            }
-        }
+        let request = prepare(&shared, &mut active);
+        assert_eq!(request.instructions().agent(), shared.instructions.agent());
         assert_eq!(
-            active.derived_memory.as_deref(),
-            Some("Earlier execution facts summarized.")
+            active.conversation, original,
+            "the hard byte guard is not a soft token trigger"
         );
-        assert_eq!(
-            active
-                .conversation
-                .iter()
-                .filter(|item| nxa_context::is_retained_evidence(item))
-                .count(),
-            3,
-            "removed unknown-effect exec results keep compact evidence"
-        );
-        for removed in 0..3 {
-            let call = CallId::new(format!("call-{removed}")).expect("call id");
-            assert!(!active.conversation.iter().any(|item| matches!(
-                item,
-                ModelContextItem::AssistantCall { call: current, .. }
-                    if current.call() == &call
-            )));
-        }
-        assert!(retained_context_bytes(&active) < pressure_threshold);
-        assert_eq!(active.source_cursor, active.conversation.len());
-        assert!(context_calls_are_paired(&active.conversation));
+        assert!(active.pending_compaction.is_none());
+        assert_eq!(active.turns_used, 0);
         drop(shared);
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn known_window_token_occupancy_triggers_on_128k_and_1m_windows() {
+        for (window, exchanges, output_bytes) in [
+            (131_072_u32, 3_usize, 110_000_usize),
+            (1_000_000, 12, 180_000),
+        ] {
+            let (shared, _data) = shared_with_data();
+            let mut active = context_run();
+            active.context_management.window =
+                Some(ContextWindow::new(window, ContextWindowSource::Configured).unwrap());
+            active.context_management.policy =
+                ContextManagementPolicy::new(80, 10, ContextCompactionStrategy::Truncate).unwrap();
+            for n in 0..exchanges {
+                active
+                    .conversation
+                    .extend(context_exchange(&active.run, n, output_bytes));
+            }
+            let original = active.conversation.clone();
+            let before = normal_request(&shared, &active, &turn(), &active.conversation)
+                .unwrap_or_else(|_| panic!("request"));
+            assert!(
+                estimate(&active, &before)
+                    >= active
+                        .context_management
+                        .compaction_trigger_tokens(u64::from(window)),
+                "{window}"
+            );
+            let _request = prepare(&shared, &mut active);
+            assert_ne!(active.conversation, original, "{window}");
+            assert!(active.pending_compaction.is_none());
+        }
     }
 
     #[test]
@@ -2247,7 +2245,7 @@ mod tests {
         active.context_management.window =
             Some(ContextWindow::new(1_000_000, ContextWindowSource::Configured).expect("window"));
         active.context_management.policy =
-            ContextManagementPolicy::new(65, 10, ContextCompactionStrategy::Summarize)
+            ContextManagementPolicy::new(20, 10, ContextCompactionStrategy::Summarize)
                 .expect("policy");
         for n in 0..6 {
             active
@@ -2280,7 +2278,7 @@ mod tests {
         let directory = attach_archive(&mut shared, "oversized-window-summary");
         let mut active = context_run();
         active.context_management.window =
-            Some(ContextWindow::new(1_000_000, ContextWindowSource::Configured).expect("window"));
+            Some(ContextWindow::new(262_144, ContextWindowSource::Configured).expect("window"));
         active.context_management.policy =
             ContextManagementPolicy::new(65, 10, ContextCompactionStrategy::Summarize)
                 .expect("policy");
@@ -2338,7 +2336,7 @@ mod tests {
         .expect("runtime with archive");
         let mut active = context_run();
         active.context_management.window =
-            Some(ContextWindow::new(1_000_000, ContextWindowSource::Configured).expect("window"));
+            Some(ContextWindow::new(262_144, ContextWindowSource::Configured).expect("window"));
         active.context_management.policy =
             ContextManagementPolicy::new(65, 10, ContextCompactionStrategy::Summarize)
                 .expect("policy");
@@ -2389,7 +2387,7 @@ mod tests {
         let active = state.active.as_ref().expect("active run");
         assert_ne!(active.conversation, original);
         assert!(active.pending_compaction.is_none());
-        assert!(retained_context_bytes(active) < byte_pressure_threshold(active));
+        assert!(retained_context_bytes(active) < conversation_bytes(&original));
         assert_eq!(
             active
                 .conversation
@@ -2409,12 +2407,6 @@ mod tests {
         drop(state);
         drop(runtime);
         let _ = std::fs::remove_dir_all(directory);
-    }
-
-    fn byte_pressure_threshold(active: &ActiveRun) -> usize {
-        nxa_core::provider::MAX_CONVERSATION_BYTES.saturating_mul(usize::from(
-            active.context_management.policy.trigger_percent(),
-        )) / 100
     }
 
     #[test]
@@ -2815,10 +2807,32 @@ mod tests {
 
     #[test]
     fn trigger_is_inclusive_and_output_headroom_is_independent() {
-        assert!(!needs_compaction(6499, 10_000, 65));
-        assert!(needs_compaction(6500, 10_000, 65));
-        assert!(needs_compaction(9500, 10_000, 99));
+        let headroom = nxa_context::compaction_safety_headroom_tokens(1_000_000);
+        let output_reserve = reserve(1_000_000);
+        assert!(!needs_compaction(
+            799_999,
+            1_000_000,
+            80,
+            output_reserve,
+            headroom
+        ));
+        assert!(needs_compaction(
+            800_000,
+            1_000_000,
+            80,
+            output_reserve,
+            headroom
+        ));
+        assert!(needs_compaction(950_000, 1_000_000, 99, output_reserve, headroom) == false);
+        assert!(needs_compaction(
+            975_425,
+            1_000_000,
+            99,
+            output_reserve,
+            headroom
+        ));
         assert_eq!(reserve(100_000), 16384);
+        assert_eq!(reserve(128_000), 16_384);
     }
 
     #[test]
@@ -4500,6 +4514,8 @@ mod tests {
                 window: Some(
                     ContextWindow::new(4096, ContextWindowSource::Configured).expect("window"),
                 ),
+                policy: ContextManagementPolicy::new(65, 10, ContextCompactionStrategy::Summarize)
+                    .expect("policy"),
                 ..Default::default()
             }
         }
