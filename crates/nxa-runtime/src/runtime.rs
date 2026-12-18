@@ -394,6 +394,7 @@ const MAX_HISTORY_OMISSION_SESSIONS: usize = 128;
 struct ActiveRun {
     run_instructions: Option<ModelInstructions>,
     context_management: nxa_core::ContextManagementSettings,
+    reasoning_replay_policy: nxa_core::ReasoningReplayPolicy,
     derived_memory: Option<String>,
     pending_compaction: Option<PendingCompaction>,
     input_estimate: u64,
@@ -1298,9 +1299,11 @@ impl Runtime {
             .filter(|exchange| exchange.session == session)
             .find_map(|exchange| exchange.derived_memory.clone());
         let (context_management, discovery) = self.provider().context_management_for_run();
+        let reasoning_replay_policy = self.provider().reasoning_replay_policy();
         state.active = Some(ActiveRun {
             run_instructions,
             context_management,
+            reasoning_replay_policy,
             derived_memory,
             pending_compaction: None,
             input_estimate: 0,
@@ -10424,6 +10427,7 @@ mod cov_runtime_private {
         ActiveRun {
             run_instructions: None,
             context_management: nxa_core::ContextManagementSettings::default(),
+            reasoning_replay_policy: nxa_core::ReasoningReplayPolicy::Required,
             derived_memory: None,
             pending_compaction: None,
             input_estimate: 0,
@@ -12337,6 +12341,7 @@ mod cov_runtime_topup_private {
         ActiveRun {
             run_instructions: None,
             context_management: nxa_core::ContextManagementSettings::default(),
+            reasoning_replay_policy: nxa_core::ReasoningReplayPolicy::Required,
             derived_memory: None,
             pending_compaction: None,
             input_estimate: 0,

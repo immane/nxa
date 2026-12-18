@@ -4540,6 +4540,25 @@ impl ProviderPort for OpenAiProvider {
         }
     }
 
+    fn reasoning_replay_policy(&self) -> nxa_core::ReasoningReplayPolicy {
+        match self.protocol {
+            ProtocolKind::ChatCompletions => {
+                if self.model.to_ascii_lowercase().contains("deepseek") {
+                    // DeepSeek thinking-style Chat Completions deployments
+                    // require echoed reasoning_content across tool turns.
+                    nxa_core::ReasoningReplayPolicy::Required
+                } else {
+                    nxa_core::ReasoningReplayPolicy::RecentTurns { turns: 2 }
+                }
+            }
+            ProtocolKind::OpenAiResponses | ProtocolKind::AnthropicMessages => {
+                // These adapters cannot replay textual reasoning items; retain
+                // no old traces rather than failing on unsupported context.
+                nxa_core::ReasoningReplayPolicy::Omit
+            }
+        }
+    }
+
     fn stream(&self, request: &ModelRequest, context: &ProviderContext) -> Vec<ProviderEvent> {
         self.stream_with_sink(request, context, &|_| {})
     }
@@ -5779,6 +5798,50 @@ mod prompt_cache_tests {
             prefix.as_slice(),
             "the already-sent input prefix changed"
         );
+    }
+
+    #[test]
+    fn reasoning_replay_policy_is_protocol_and_model_aware() {
+        use nxa_core::{ProviderPort, ReasoningReplayPolicy};
+        let deepseek = OpenAiProvider::new_for_protocol(
+            "https://opencode.ai/inference/go/openai/v1",
+            CredentialRef::env_var("TEST_OPENCODE_KEY").unwrap(),
+            "deepseek-v4.1-flash",
+            ProtocolKind::ChatCompletions,
+        )
+        .unwrap();
+        assert_eq!(
+            deepseek.reasoning_replay_policy(),
+            ReasoningReplayPolicy::Required,
+            "DeepSeek thinking-compatible models need echoed uncertain traces"
+        );
+        let ollama = OpenAiProvider::new_for_protocol(
+            "http://localhost:11434/v1",
+            CredentialRef::env_var("TEST_TOKEN").unwrap(),
+            "qwen3.8-27b",
+            ProtocolKind::ChatCompletions,
+        )
+        .unwrap();
+        assert_eq!(
+            ollama.reasoning_replay_policy(),
+            ReasoningReplayPolicy::RecentTurns { turns: 2 }
+        );
+        for protocol in [
+            ProtocolKind::OpenAiResponses,
+            ProtocolKind::AnthropicMessages,
+        ] {
+            let adapter = OpenAiProvider::new_for_protocol(
+                "https://api.example.com/v1",
+                CredentialRef::env_var("TEST_TOKEN").unwrap(),
+                "model",
+                protocol,
+            )
+            .unwrap();
+            assert_eq!(
+                adapter.reasoning_replay_policy(),
+                ReasoningReplayPolicy::Omit
+            );
+        }
     }
 
     #[test]

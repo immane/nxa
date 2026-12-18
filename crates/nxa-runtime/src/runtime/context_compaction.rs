@@ -4,8 +4,9 @@ use super::*;
 use nxa_context::{
     SUMMARY_PROMPT, TRUNCATE_NOTE, conversation_with_memory, estimated_input_tokens, memory_bytes,
     needs_compaction, plan_reduction, plan_summary_reduction_with_retention,
-    project_old_tool_outputs, project_tool_outputs, project_tool_outputs_for_request,
-    prune_context_payloads, recent_retention_tokens, render_context_note, summary_text,
+    project_old_tool_outputs, project_reasoning_replay, project_tool_outputs,
+    project_tool_outputs_for_request, prune_context_payloads, recent_retention_tokens,
+    render_context_note, summary_text,
 };
 use nxa_core::{ContextCompactionStrategy, ReasoningEffort};
 
@@ -183,7 +184,8 @@ pub(super) fn projection_overhead(active: &ActiveRun, note: &str) -> usize {
 /// definitions are outside the aggregate retained-context byte ceiling.
 pub(super) fn retained_context_bytes(active: &ActiveRun) -> usize {
     let note = task_context_note(active, &active.context_note);
-    conversation_bytes(&active.conversation)
+    let projected = project_reasoning_replay(&active.conversation, active.reasoning_replay_policy);
+    conversation_bytes(&projected)
         .saturating_add(active.instruction_bytes)
         .saturating_add(runtime_note_bytes(&note, active.instruction_bytes > 0))
         .saturating_add(memory_bytes(active.derived_memory.as_deref()))
@@ -499,7 +501,13 @@ fn estimate_projected_items(
     } else {
         prune_context_payloads(items, archive_available).map_err(Terminal::failed)?
     };
-    let conversation = conversation_with_memory(&pruned, memory).map_err(Terminal::failed)?;
+    let reasoning_projected = if active.continuation.is_some() {
+        pruned
+    } else {
+        project_reasoning_replay(&pruned, active.reasoning_replay_policy)
+    };
+    let conversation =
+        conversation_with_memory(&reasoning_projected, memory).map_err(Terminal::failed)?;
     let conversation = if active.continuation.is_some() {
         conversation
     } else {
@@ -647,7 +655,12 @@ fn normal_projection(
     // occupancy stays out of the request so the provider can reuse the cached
     // prefix even when the transcript grows.
     let note = task_context_note(active, context_note);
-    request_for(shared, active, turn, items, note, memory, false)
+    let projected = if active.continuation.is_some() {
+        items.to_vec()
+    } else {
+        project_reasoning_replay(items, active.reasoning_replay_policy)
+    };
+    request_for(shared, active, turn, &projected, note, memory, false)
 }
 
 fn task_context_note(active: &ActiveRun, context_note: &str) -> String {
@@ -861,7 +874,12 @@ fn stage_planned_reduction(
     let removed = plan.removed;
     if stage.removed > 0 {
         if policy.strategy() == ContextCompactionStrategy::Summarize {
-            stage.summary_chunks = summary_source_chunks(&removed);
+            let summary_items = if active.continuation.is_some() {
+                removed.clone()
+            } else {
+                project_reasoning_replay(&removed, active.reasoning_replay_policy)
+            };
+            stage.summary_chunks = summary_source_chunks(&summary_items);
             if stage.summary_chunks.is_empty() {
                 return Err(Terminal::limit(
                     "context summary unavailable; original conversation preserved",
@@ -879,7 +897,7 @@ fn stage_planned_reduction(
             shared.diagnostic(format_args!(
                 "nxa-runtime: context summary split into {} bounded chunks source_bytes={}",
                 stage.summary_chunks.len(),
-                removed
+                summary_items
                     .iter()
                     .fold(0usize, |sum, item| sum.saturating_add(item.payload_bytes())),
             ));
@@ -2308,6 +2326,70 @@ mod tests {
         assert_eq!(compaction_target(&active, 131_072, 10), 11_468);
         let retention = summary_recent_retention(&active, 131_072, 16_384);
         assert!((12_000..=19_200).contains(&retention));
+    }
+
+    #[test]
+    fn historical_reasoning_replay_policy_controls_counting_and_request_projection() {
+        let (shared, _data) = shared_with_data();
+        let mut active = context_run();
+        active.context_management.window =
+            Some(ContextWindow::new(131_072, ContextWindowSource::Configured).unwrap());
+        active.context_management.policy =
+            ContextManagementPolicy::new(80, 10, ContextCompactionStrategy::Summarize).unwrap();
+        for n in 0..4 {
+            let mut group = context_exchange(&active.run, n, 32);
+            if let ModelContextItem::AssistantCall { reasoning, .. } = &mut group[0] {
+                *reasoning = Some(format!("reasoning trace {n} ").repeat(4_000));
+            }
+            active.conversation.extend(group);
+        }
+        let original = active.conversation.clone();
+        active.reasoning_replay_policy = nxa_core::ReasoningReplayPolicy::Required;
+        let required_request = normal_request(&shared, &active, &turn(), &original)
+            .unwrap_or_else(|terminal| panic!("request failed: {:?}", terminal.error));
+        let required_estimate = estimate(&active, &required_request);
+        assert!(
+            required_request
+                .conversation()
+                .iter()
+                .all(|item| item.reasoning().is_none() || item.reasoning().is_some()),
+            "required reasoning remains in request"
+        );
+        assert_eq!(
+            required_request
+                .conversation()
+                .iter()
+                .filter(|item| item.reasoning().is_some())
+                .count(),
+            4
+        );
+        active.reasoning_replay_policy = nxa_core::ReasoningReplayPolicy::RecentTurns { turns: 1 };
+
+        let request = prepare(&shared, &mut active);
+
+        assert_eq!(
+            active.conversation, original,
+            "source reasoning is not mutated"
+        );
+        assert!(active.pending_compaction.is_none());
+        assert_eq!(active.turns_used, 0);
+        assert!(
+            required_estimate > estimate(&active, &request),
+            "old reasoning was counted/replayed when required and omitted otherwise"
+        );
+        assert_eq!(
+            request
+                .conversation()
+                .iter()
+                .filter(|item| item.reasoning().is_some())
+                .count(),
+            1,
+            "only the recent assistant group keeps reasoning"
+        );
+        assert!(request.conversation().iter().any(|item| {
+            item.reasoning()
+                .is_some_and(|trace| trace.starts_with("reasoning trace 3"))
+        }));
     }
 
     #[test]

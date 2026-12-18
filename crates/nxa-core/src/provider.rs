@@ -58,6 +58,24 @@ impl ReasoningEffort {
     }
 }
 
+/// How much accepted historical reasoning the selected provider/protocol
+/// needs echoed on later requests. Textual traces are never authorization or
+/// answer content; providers that require them still receive all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReasoningReplayPolicy {
+    /// Preserve every accepted reasoning trace (default compatibility for
+    /// adapters/mocks whose contract is not otherwise specified).
+    #[default]
+    Required,
+    /// Preserve reasoning only in the newest `turns` assistant groups.
+    RecentTurns {
+        /// Number of trailing assistant groups kept verbatim.
+        turns: usize,
+    },
+    /// Never replay textual reasoning traces.
+    Omit,
+}
+
 /// Named credential reference resolved only for the selected integration
 /// when needed. Never a secret value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1257,6 +1275,13 @@ pub trait ProviderPort {
         Option<ContextWindowDiscovery>,
     ) {
         (self.context_management(), None)
+    }
+
+    /// Historical reasoning replay requirement for this provider/protocol.
+    /// Defaults to preserving all traces for compatibility; adapters that can
+    /// omit non-required old traces override this per protocol/model.
+    fn reasoning_replay_policy(&self) -> ReasoningReplayPolicy {
+        ReasoningReplayPolicy::Required
     }
 
     /// Performs one model turn and returns normalized events ending in

@@ -52,7 +52,7 @@ pub use provider::{
     MAX_CONTEXT_NOTE_BYTES, MAX_CONVERSATION_BYTES, MAX_CONVERSATION_ITEMS, MAX_INSTRUCTIONS_BYTES,
     MAX_TOOL_DEFINITION_BYTES, MAX_TOOL_DEFINITIONS, ModelContextItem, ModelInstructions,
     ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort, ProviderRef,
-    ReasoningEffort,
+    ReasoningEffort, ReasoningReplayPolicy,
 };
 pub use skill::{SkillId, valid_name};
 pub use store::{

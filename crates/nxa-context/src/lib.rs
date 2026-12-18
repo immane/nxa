@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use nxa_core::{
     AgentError, CallId, EffectState, Evidence, ExecutionStatus, FinishReason, ModelContextItem,
-    ModelRequest, ProviderEvent,
+    ModelRequest, ProviderEvent, ReasoningReplayPolicy,
 };
 pub use nxa_core::{
     ContextCompactionStrategy, ContextManagementPolicy, ContextManagementSettings, ContextWindow,
@@ -534,6 +534,79 @@ pub fn project_archived_outputs(
     project_tool_outputs_with(items, PREVIEW_BYTES, true, |_, latest| {
         (!preserve_latest || !latest).then_some(PREVIEW_BYTES)
     })
+}
+
+/// Projects historical reasoning according to the selected provider's contract.
+/// `Required` keeps every trace; `Omit` removes textual traces and
+/// reasoning-only items; `RecentTurns { turns }` keeps traces only in the
+/// newest `turns` assistant groups (contiguous assistant items count as one
+/// group). Source items are never modified.
+#[must_use]
+pub fn project_reasoning_replay(
+    items: &[ModelContextItem],
+    policy: ReasoningReplayPolicy,
+) -> Vec<ModelContextItem> {
+    let mut keep = vec![false; items.len()];
+    match policy {
+        ReasoningReplayPolicy::Required => {
+            keep.fill(true);
+            return items.to_vec();
+        }
+        ReasoningReplayPolicy::Omit => {}
+        ReasoningReplayPolicy::RecentTurns { turns } => {
+            let mut group = 0usize;
+            for index in (0..items.len()).rev() {
+                if !is_assistant_context_item(&items[index]) {
+                    continue;
+                }
+                let starts_group =
+                    index + 1 == items.len() || !is_assistant_context_item(&items[index + 1]);
+                if starts_group {
+                    group += 1;
+                }
+                keep[index] = group <= turns;
+            }
+        }
+    }
+    let mut projected = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let keep_reasoning = keep[index];
+        match item {
+            ModelContextItem::AssistantReasoning { .. } => {
+                if keep_reasoning {
+                    projected.push(item.clone());
+                }
+            }
+            ModelContextItem::AssistantText { .. }
+            | ModelContextItem::AssistantCall { .. }
+            | ModelContextItem::AssistantDeniedCall { .. } => {
+                let mut item = item.clone();
+                match &mut item {
+                    ModelContextItem::AssistantText { reasoning, .. }
+                    | ModelContextItem::AssistantCall { reasoning, .. }
+                    | ModelContextItem::AssistantDeniedCall { reasoning, .. } => {
+                        if !keep_reasoning {
+                            *reasoning = None;
+                        }
+                    }
+                    _ => unreachable!("matched assistant context variants"),
+                }
+                projected.push(item);
+            }
+            _ => projected.push(item.clone()),
+        }
+    }
+    projected
+}
+
+fn is_assistant_context_item(item: &ModelContextItem) -> bool {
+    matches!(
+        item,
+        ModelContextItem::AssistantText { .. }
+            | ModelContextItem::AssistantCall { .. }
+            | ModelContextItem::AssistantDeniedCall { .. }
+            | ModelContextItem::AssistantReasoning { .. }
+    )
 }
 
 /// Old tool results larger than this are deterministically shortened before
@@ -2482,6 +2555,64 @@ mod tests {
                 if outcome.content().len() == 10_000 && !outcome.is_truncated()
         ));
         assert_eq!(items, original);
+    }
+
+    #[test]
+    fn reasoning_replay_projection_is_provider_aware_and_preserves_pairs() {
+        let mut items = vec![ModelContextItem::user_text("task").unwrap()];
+        for (id, reasoning) in [("one", "old trace one"), ("two", "old trace two")] {
+            let mut group = exchange(id, EffectState::KnownNotApplied);
+            if let ModelContextItem::AssistantCall {
+                reasoning: trace, ..
+            } = &mut group[0]
+            {
+                *trace = Some(reasoning.to_owned());
+            }
+            items.extend(group);
+        }
+        items.push(ModelContextItem::assistant_reasoning("old reasoning-only".into()).unwrap());
+        items.push(ModelContextItem::user_text("continue task").unwrap());
+        let mut latest = exchange("three", EffectState::KnownNotApplied);
+        if let ModelContextItem::AssistantCall {
+            reasoning: trace, ..
+        } = &mut latest[0]
+        {
+            *trace = Some("recent trace".into());
+        }
+        items.extend(latest);
+        let original = items.clone();
+
+        assert_eq!(
+            project_reasoning_replay(&items, ReasoningReplayPolicy::Required),
+            original
+        );
+        let omitted = project_reasoning_replay(&items, ReasoningReplayPolicy::Omit);
+        assert_eq!(items, original);
+        assert_eq!(omitted.len(), original.len() - 1);
+        assert!(omitted.iter().all(|item| item.reasoning().is_none()));
+        assert!(context_calls_are_paired(&omitted));
+
+        let recent =
+            project_reasoning_replay(&items, ReasoningReplayPolicy::RecentTurns { turns: 1 });
+        assert_eq!(recent.len(), original.len() - 1);
+        assert!(matches!(
+            recent.last(),
+            Some(ModelContextItem::ToolResult { .. })
+        ));
+        assert!(
+            recent
+                .iter()
+                .any(|item| item.reasoning() == Some("recent trace")),
+            "newest assistant group keeps its trace"
+        );
+        assert!(
+            recent
+                .iter()
+                .all(|item| item.reasoning() != Some("old trace one")
+                    && item.reasoning() != Some("old trace two")),
+            "older traces are omitted"
+        );
+        assert!(context_calls_are_paired(&recent));
     }
 
     #[test]
