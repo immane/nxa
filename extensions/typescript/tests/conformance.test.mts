@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { SchemaError, validateDefinition, validateDiscovery, validateSchema, validateSnapshot } from "./sdk/validate.mts";
+import { SchemaError, validateDefinition, validateDiscovery, validateSchema, validateSnapshot } from "../sdk/validate.mts";
 
-const schema = JSON.parse(readFileSync(new URL("./protocol/v1.schema.json", import.meta.url), "utf8"));
-const conformance = JSON.parse(readFileSync(new URL("./protocol/fixtures/v1-conformance.json", import.meta.url), "utf8"));
+const schema = JSON.parse(readFileSync(new URL("../../protocol/v1.schema.json", import.meta.url), "utf8"));
+const conformance = JSON.parse(readFileSync(new URL("../../protocol/fixtures/v1-conformance.json", import.meta.url), "utf8"));
 
 type FixtureCase = { name: string; definition: string; value: unknown };
 type WireFixtureCase = FixtureCase & { fixture: string };
@@ -27,7 +27,7 @@ test("conformance fixtures pin the golden frames emitted by the Rust wire encode
   assert.ok(conformance.wireFixtures.length >= 15);
   for (const entry of conformance.wireFixtures as WireFixtureCase[]) {
     const value = JSON.parse(readFileSync(
-      new URL(`../crates/nxa-wire/tests/fixtures/${entry.fixture}.json`, import.meta.url), "utf8"));
+      new URL(`../../../crates/nxa-wire/tests/fixtures/${entry.fixture}.json`, import.meta.url), "utf8"));
     assert.doesNotThrow(() => validateDefinition(entry.definition, value), entry.name);
   }
 });

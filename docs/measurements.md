@@ -593,7 +593,7 @@ time or TUI first input. RSS samples are neither peak nor tree-wide.
 
 **Optional host cost, measured separately:** the same sample count and
 percentiles with the candidate, Node and a local HTTP provider. Create a
-paused two-candidate Goal in advance. Time a fresh `node extensions/host.mts
+paused two-candidate Goal in advance. Time a fresh `node extensions/typescript/host.mts
 … /goal resume …` process until the server consumes its first full request,
 then sample the Node PID before replying with a valid one-test selection.
 Startup including Node, SDK, state I/O, child launch and first local request

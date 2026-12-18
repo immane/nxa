@@ -1,0 +1,100 @@
+"""NXA experimental extension SDK for Python.
+
+The SDK uses only the Python standard library and speaks the revisioned JSON
+protocol under extensions/protocol/. It never uses the operator bearer or an
+approval interface.
+"""
+from __future__ import annotations
+
+from .http import HttpClient, HttpControlError, sse
+from .protocol import (
+    ControlError,
+    Frame,
+    Observation,
+    Outcome,
+    RunResult,
+    accepted,
+    check,
+    collect,
+    confirm,
+    identifier,
+    object_value,
+    ready,
+)
+from .stdio import Launch, Session, frames, with_session
+from .validate import (
+    MAX_EVENT_BYTES,
+    MAX_PROTOCOL_FRAME_BYTES,
+    SCHEMA_VERSION,
+    SchemaError,
+    parse_json_strict,
+    valid,
+    validate_cancel_request,
+    validate_cancel_response,
+    validate_create_request,
+    validate_create_response,
+    validate_definition,
+    validate_discovery,
+    validate_grant_error,
+    validate_projected_event,
+    validate_queue_request,
+    validate_queue_response,
+    validate_restore_request,
+    validate_restore_response,
+    validate_schema,
+    validate_snapshot,
+    validate_snapshot_semantics,
+    validate_steer_request,
+    validate_steer_response,
+    validate_submit_request,
+    validate_submit_response,
+)
+
+__version__ = "0.5.0b0"
+
+__all__ = [
+    "ControlError",
+    "Frame",
+    "HttpClient",
+    "HttpControlError",
+    "Launch",
+    "MAX_EVENT_BYTES",
+    "MAX_PROTOCOL_FRAME_BYTES",
+    "Observation",
+    "Outcome",
+    "RunResult",
+    "SCHEMA_VERSION",
+    "SchemaError",
+    "Session",
+    "accepted",
+    "check",
+    "collect",
+    "confirm",
+    "frames",
+    "identifier",
+    "object_value",
+    "parse_json_strict",
+    "ready",
+    "sse",
+    "valid",
+    "validate_cancel_request",
+    "validate_cancel_response",
+    "validate_create_request",
+    "validate_create_response",
+    "validate_definition",
+    "validate_discovery",
+    "validate_grant_error",
+    "validate_projected_event",
+    "validate_queue_request",
+    "validate_queue_response",
+    "validate_restore_request",
+    "validate_restore_response",
+    "validate_schema",
+    "validate_snapshot",
+    "validate_snapshot_semantics",
+    "validate_steer_request",
+    "validate_steer_response",
+    "validate_submit_request",
+    "validate_submit_response",
+    "with_session",
+]

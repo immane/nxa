@@ -3,7 +3,7 @@
 **Status: design proposal with a narrow working pilot.** The
 [decision log](decisions/02-extension-boundary.md) separates established
 constraints from experiments. [Contract 07](../contracts/07-extension-control.md)
-owns transport semantics. [Goal](../../extensions/README.md) owns the example,
+owns transport semantics. [Goal](../../extensions/typescript/README.md) owns the example,
 state and recovery procedures. [Task 20](../tasks/20-extensibility.md) tracks
 dependencies, verification, budgets and outstanding gates.
 
@@ -55,7 +55,7 @@ Neither an SDK nor a separately installed host becomes part of the runtime's
 trusted computing base for policy enforcement. An operator trusting an
 application with OS access is a **separate** trust decision.
 
-**Pilot:** a small optional TypeScript application in `extensions/` with
+**Pilot:** a small optional TypeScript application in `extensions/typescript/` with
 one reviewed, statically registered command and a pure Goal policy. It owns
 an exclusive child, checks support and session identity, submits read-only
 tasks, observes bounded metadata, checks the terminal snapshot and persists
@@ -156,27 +156,33 @@ or access to a shared transport.
 
 ## 4. SDK and optional host
 
-**SDK.** The protocol defines behavior across languages. `sdk/protocol.mts`
-is dependency-free, transport-neutral in its application types, with a
-v1 frame decoder. `sdk/stdio.mts` owns Node process I/O. The pilot exposes
-`withSession(launch, signal, use)` and a scoped `Session.run` with typed
-observations and result. No automatic write retry. [Contract 07](../contracts/07-extension-control.md)
-lists unsupported operations and transport differences. A Go, Rust or Python
-application can exchange the same JSON without linking the SDK.
+**SDK.** The protocol defines behavior across languages. The dependency-free
+TypeScript SDK in `extensions/typescript/sdk/` provides transport-neutral
+application types, a v1 frame decoder (`protocol.mts`), Node process I/O
+(`stdio.mts`), and a browser-compatible scoped HTTP/SSE client (`http.mts`).
+The pilot exposes `withSession(launch, signal, use)` and a scoped
+`Session.run` with typed observations and result. No automatic write retry.
+The dependency-free Python SDK in `extensions/python/sdk/nxa_sdk/` speaks the same
+protocol over private stdio children and scoped HTTP/SSE; it uses only the
+standard library and is also outside the Rust release packages.
+[Contract 07](../contracts/07-extension-control.md) lists unsupported
+operations and transport differences. A Go or Rust application can exchange
+the same JSON without linking either SDK.
 
-**Next SDK step (proposed):** publish canonical, revisioned JSON schemas for
-the common domain and distinct adapter envelopes next to the wire fixtures.
-No canonical machine-readable public schema exists today; do not generate
-types from one example with nullable fields. Generate discriminated TS types
-at development time, validate incoming values at runtime, check golden
-frames from both Rust encoders and reject a dirty regeneration diff. Keep
-generation tools out of releases. A browser entry point should depend only
-on HTTP byte streams, abort signals and injected auth, never `node:*`,
-filesystem globals or process modules. Add a browser import test and
-malformed-stream fixtures. Keep trusted approval APIs, history, queue/steer
-and scoped control as distinct interfaces. Cancellation of a local wait
-does not assert server cancellation. Expose reconnect, gap and reconciliation
-explicitly. No fake equivalents for unsupported actions.
+**Protocol schema and validation (implemented).** Revision 1 of the canonical
+schema lives at `extensions/protocol/v1.schema.json` with conformance and wire
+fixtures in `extensions/protocol/fixtures/`. Development-only generators
+produce committed TypeScript types and the Python schema snapshot; runtime
+validators reject closed-response violations, duplicate keys, unknown fields,
+bad capability claims and dirty regeneration. Generation tooling stays outside
+releases. The browser entry point depends only on HTTP byte streams, fetch,
+abort signals and injected credentials, never `node:*`, filesystem globals or
+process modules. Keep trusted approval APIs, history, queue/steer and scoped
+control as distinct interfaces. Cancellation of a local wait does not assert
+server cancellation. Expose reconnect, gap and reconciliation explicitly. No
+fake equivalents for unsupported actions. Publishing installable language
+packages remains demand-driven rather than part of the default Rust
+distribution.
 
 **Host alternatives.** A direct client is sufficient for one trusted
 application. The reference Node/TypeScript host matches the optional local

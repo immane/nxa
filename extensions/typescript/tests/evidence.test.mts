@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {parseCriteria, verify} from "./evidence.mts";
+import {parseCriteria, verify} from "../evidence.mts";
 
 const criteria = parseCriteria({version: 1, project: "nxa", revision: "abc123", checks: [{id: "tests", verifier: "cargo-test"}]});
 const evidence = {

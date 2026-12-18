@@ -97,7 +97,7 @@ tests or a disabled prototype only; never expose experimental shared control.
 
 ### 5b.1 — Principal and capability boundary
 
-Start with `extensions/host.mts`, `crates/nxa-server/src/{auth,server}.rs`,
+Start with `extensions/typescript/host.mts`, `crates/nxa-server/src/{auth,server}.rs`,
 `crates/nxa-headless/src/stdio.rs` and `crates/nxa-runtime/src/policy.rs`.
 Reuse operator authentication, project resolution and runtime admission.
 Do not change legacy bearer semantics, add an admin endpoint or load code.
@@ -119,7 +119,7 @@ Do not change legacy bearer semantics, add an admin endpoint or load code.
 
 Inspect `crates/nxa-server/src/server.rs` (`PromptInbox`, stream delivery),
 `crates/nxa-runtime/src/runtime.rs`, `crates/nxa-wire/src/event.rs` and
-`extensions/state.mts`. Reuse ordering and snapshot semantics. Keep
+`extensions/typescript/state.mts`. Reuse ordering and snapshot semantics. Keep
 application state out of the conversation format. Do not promise exactly-once
 effects or rely on one SSE listener per extension.
 
@@ -137,7 +137,7 @@ effects or rely on one SSE listener per extension.
 ### 5b.3 — Public protocol, SDK and host
 
 Start with `crates/nxa-wire/tests/fixtures/`, both Rust encoders,
-`crates/nxa-headless/tests/parity.rs` and `extensions/sdk/`. Keep browser
+`crates/nxa-headless/tests/parity.rs` and `extensions/typescript/sdk/`. Keep browser
 imports independent of process modules. Do not invent HTTP/stdio parity,
 expose operator approval to policies, or bundle optional code in `web/`.
 
@@ -154,8 +154,8 @@ expose operator approval to policies, or bundle optional code in `web/`.
 
 ### 5b.4 — General Goal
 
-Start with [the reference policy and recovery rules](../../extensions/README.md),
-`extensions/{goal,host,state}.mts` and their tests. Use only documented
+Start with [the reference policy and recovery rules](../../extensions/typescript/README.md),
+`extensions/typescript/{goal,host,state}.mts` and their tests. Use only documented
 scoped operations. No shell verifier in the host, implicit consent, new
 agent loop, Supervisor or UI rewrite.
 
@@ -183,7 +183,7 @@ the existing `tests/behavior.rs` targets per [testing](../testing.md).
 | D | Compare each changed assertion with its implementation or label it proposed. Resolve local links/anchors and parse changed JSON examples. Documentation-only changes need no Cargo build. |
 | R | `cargo fmt --all --check`, `cargo nextest run -p PACKAGE --locked --offline`, then `cargo clippy -p PACKAGE --all-targets --locked --offline -- -D warnings`. Include the named failure case and its side-effect count. |
 | P | `cargo nextest run -p nxa-headless -p nxa-wire --locked --offline` for v1/parity. Include `-p nxa-server` when Server behavior changes. Add actual cross-adapter coverage if parity fixtures do not exercise the new path. |
-| S | `cargo build -p nxa-cli --locked --offline` before process fixtures, then `node --test extensions/*.test.mts` and the [strict type check](../../extensions/README.md#run-offline-tests). For browser work add a browser-only import and stream test. Do not silently install missing tools. |
+| S | `cargo build -p nxa-cli --locked --offline` before process fixtures, then `node --test extensions/typescript/tests/*.test.mts`, the Python SDK tests, and the [strict type check](../../extensions/typescript/README.md#run-offline-tests). For browser work add a browser-only import and stream test. Do not silently install missing tools. |
 | C | `cargo nextest run -p nxa-cli --locked --offline`; for affected Web surfaces `node --test crates/nxa-server/tests/web_*.mjs`. Use the relevant installed-client and native smoke procedures in the testing guide. |
 | M | Follow the [measurement recipe](../measurements.md#task-20-external-goal-pilot) and parent cost gates. Compare the same target, profile, features, workload and sample method. Report optional process costs separately. |
 | V | Independent review below. Record the reviewed revision or exact diff scope, commands, findings and disposition. Pending review is not a pass. |

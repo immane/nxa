@@ -4,9 +4,10 @@ import {readFileSync, writeFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {resolve} from 'node:path';
 
-const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
-const schemaPath = resolve(root, 'protocol/v1.schema.json');
-const outputPath = resolve(root, 'sdk/protocol.generated.mts');
+const typescriptRoot = resolve(fileURLToPath(new URL('../', import.meta.url)));
+const extensionsRoot = resolve(typescriptRoot, '..');
+const schemaPath = resolve(extensionsRoot, 'protocol/v1.schema.json');
+const outputPath = resolve(typescriptRoot, 'sdk/protocol.generated.mts');
 
 function type(schema, indent = '') {
   if (schema.$ref) return schema.$ref.replace('#/definitions/', '');
@@ -36,8 +37,8 @@ export function generate() {
   if (schema.version !== 1 || !schema.definitions) throw new Error('unsupported schema');
   const definitions = schema.definitions;
   const lines = [
-    '// Generated from ../protocol/v1.schema.json by scripts/generate-types.mjs.',
-    '// Do not edit; run `node extensions/scripts/generate-types.mjs` after schema changes.',
+    '// Generated from ../../protocol/v1.schema.json by extensions/typescript/scripts/generate-types.mjs.',
+    '// Do not edit; run `node extensions/typescript/scripts/generate-types.mjs` after schema changes.',
     `export const schemaVersion = ${schema.version} as const;`,
     `export const definitions = ${JSON.stringify(definitions, null, 2)} as const;`,
     '',

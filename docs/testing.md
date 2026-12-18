@@ -2,11 +2,14 @@
 
 ## Normal workflow
 
-The optional [Goal profile](../extensions/README.md) has separate Node
-tests. Build `cargo build -p nxa-cli --locked --offline`, then run
-`node --test extensions/*.test.mts`. The tests exercise v1 fixtures, a real
-private child with a loopback provider, verification, cancellation and
-interruption. Run the paired Rust suites and cross-transport parity with
+The optional [TypeScript Goal profile](../extensions/typescript/README.md) has
+separate Node tests. Build `cargo build -p nxa-cli --locked --offline`, then
+run `node --test extensions/typescript/tests/*.test.mts`. The tests exercise
+v1 fixtures, a real private child with a loopback provider, verification,
+cancellation and interruption. The dependency-free Python SDK has separate
+standard-library tests:
+`PYTHONPATH=extensions/python/sdk python3 -B -m unittest discover -s extensions/python/tests -p 'test_*.py'`.
+Run the paired Rust suites and cross-transport parity with
 `cargo nextest run -p nxa-headless -p nxa-wire --locked --offline`.
 See [task 20](tasks/20-extensibility.md) for acceptance and measurement scope.
 

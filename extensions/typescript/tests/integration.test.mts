@@ -9,10 +9,10 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { load } from "./state.mts";
+import { load } from "../state.mts";
 
 const binary = resolve(process.env.NXA_TEST_BINARY ?? "target/debug/nxa");
-const host = fileURLToPath(new URL("host.mts", import.meta.url));
+const host = fileURLToPath(new URL("../host.mts", import.meta.url));
 const credential = "synthetic-fixture-key";
 
 async function fixture(t: TestContext, respond: (n: number) =>

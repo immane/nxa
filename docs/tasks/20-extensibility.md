@@ -77,21 +77,22 @@ cargo nextest run -p nxa-headless -p nxa-wire --locked --offline --status-level 
 cargo clippy -p nxa-headless -p nxa-wire --all-targets --locked --offline -- -D warnings
 cargo nextest run -p nxa-cli --locked --offline --status-level fail
 cargo build -p nxa-cli --locked --offline
-node --test extensions/*.test.mts
+node --test extensions/typescript/tests/*.test.mts
+PYTHONPATH=extensions/python/sdk python3 -B -m unittest discover -s extensions/python/tests -p 'test_*.py'
 git diff --check
 ```
 
 For the package path, build into a new empty directory using
 `CARGO_NET_OFFLINE=true sh scripts/package-macos-dmg.sh OUT`, then run
-`NXA_TEST_BINARY="$PWD/OUT/nxa.app/Contents/Resources/nxa" node --test extensions/integration.test.mts`.
+`NXA_TEST_BINARY="$PWD/OUT/nxa.app/Contents/Resources/nxa" node --test extensions/typescript/tests/integration.test.mts`.
 Use the same profile, platform, warm-up policy and workload on both revisions.
-Do not point tests at a real provider. See the [Goal guide](../../extensions/README.md)
+Do not point tests at a real provider. See the [TypeScript/Goal guide](../../extensions/typescript/README.md)
 for the operator flow and TypeScript check.
 
 | Acceptance question | Local evidence / scope |
 | --- | --- |
 | Can NXA and existing clients run independently? | 210 Headless/wire and 10 CLI tests passed. Includes HTTP/stdio parity, current and legacy frames, scripted and live-loopback one-shot, Server validation and packaged-style TUI PTY fixtures. No new Rust dependency or Web asset. |
-| Can an application use the contract without private Rust APIs? | `extensions/sdk` uses JSON lines only. Four protocol tests cover negotiation, reordered acceptance, malformed frames, foreign identity, loss, truncation and sensitive events. Strict TypeScript check passed with local TS 7.0.2 and Node 22 types. |
+| Can an application use the contract without private Rust APIs? | `extensions/typescript/sdk` uses JSON lines only. Four protocol tests cover negotiation, reordered acceptance, malformed frames, foreign identity, loss, truncation and sensitive events. Strict TypeScript check passed with local TS 7.0.2 and Node 22 types. |
 | Do goals require independent evidence and bounded termination? | Four policy/state tests and six process tests. Real child, loopback model, two distinct run IDs in one session, feedback on missing coverage, repeat/stagnation, slot limits, unknown usage and a deadline during a held request. |
 | Are recovery, disable and revocation honest? | No activation by creation/status or missing grant. Pause then reauthorize, cancel held work without reporting a terminal, reject stale recovery, retain unknown attempt, refuse competing writer, wrong state version and symlinked state. No extension installed in the core. |
 | Are security invariants tested? | Pilot enforces read-only capability, strict empty workspace, no tool network, no approve path, no full event forwarding. Tests include runtime mutation denial, no leaked fixture credential and rejection of spoofed/privileged input. No hostile-code containment or shared-server authorization claim. |
@@ -213,7 +214,7 @@ isolation, whole-workspace and ignored tests were not part of this slice.
   Goal tests cover pause/restart without grant transfer, lost-evidence
   recovery in a fresh session/request, and explicit reviewed context rotation
   with unchanged bounded history and no remaining-slot bypass
-  (`extensions/integration.test.mts`).
+  (`extensions/typescript/tests/integration.test.mts`).
 - **Evidence and verification.** Versioned criteria/evidence bind exact
   project, revision, verifier, run and call; stale, model-asserted, truncated,
   missing and interrupted results fail closed. A separately authorized reviewer
