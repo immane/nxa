@@ -667,11 +667,11 @@ credentials; restart it after changing credentials.
 Completed exchanges are retained in memory for follow-up tasks within the
 same session. `:session new` starts isolated context; `:session list` and
 `:session switch <target>` manage up to 16 in-memory sessions. Retention is bounded
-by context-item limits and 1 MiB per runtime; oldest complete exchanges are
+by context-item limits and the model's byte budget; oldest complete exchanges are
 evicted when necessary, never individual tool-call/result pairs. Failed,
 cancelled, and limited runs are not retained—even if a tool already changed
 a file. Cancellation is not rollback; reread affected files before relying
-on their state. Restarting loses this history; disk restore is not implemented.
+on their state. Restarting loses in-memory history unless you restore a saved session.
 
 Use `:model` (or `:model set <id>`) to select a configured model. Startup prefers
 the first recent, then favourite, then configured model. `Tab` in the composer
@@ -726,7 +726,7 @@ At the document root, `context_management` defaults to:
 
 ```json
 {
-  "trigger_percent": 65,
+  "trigger_percent": 80,
   "target_percent": 10,
   "strategy": "summarize"
 }
@@ -737,6 +737,28 @@ Percentages are integers and must satisfy
 The other strategy value is `"truncate"`. A model entry may supply its own
 `context_management` object, replacing the global policy. Omitted fields in
 that object use the built-in defaults, not individual global fields.
+
+The same `context_management` object accepts optional summary settings:
+
+- `summary_model`: a configured model ID used for summary requests instead of
+  the session model. Its provider/model must remain configured and enabled;
+  when it is unavailable at run time, summaries fall back to the session model.
+- `summary_max_output_tokens`: a positive output-token cap for summary
+  requests. It must be smaller than the configured summary-model context window,
+  and it also applies when the session model is used as fallback.
+- `background_summary`: boolean opt-in for a pre-threshold summary computed in
+  the background and held until compaction. Unused held summaries still consume
+  provider tokens and may affect prompt-cache reuse; held work is discarded when
+  the prefix, model, configuration, or opaque continuation changes.
+
+When a separate summary model is selected, its own `context_window_tokens` and
+`context_management` govern summary chunking and output reserve; it does not
+inherit the session model's window. Context-window restoration also uses the
+configured window's scaled byte bound instead of only the fixed 1 MiB guard.
+Before model selection, headless `history.restore` retains up to the session
+store's 16 MiB bound and the runtime item limit. Its 1 MiB reply shows only
+the newest complete exchanges that fit. The next submit applies the selected
+model's budget to the retained history.
 
 A model entry may set `context_window_tokens`, for example `94208` for a
 92 × 1024-token window. A provider may set the same field for its
@@ -768,10 +790,14 @@ Uncertain execution records remain intact, but do not block removal of later
 safe, paired exchanges or separate completed tasks. If safe history reduction
 still leaves window pressure, the model-only request view shortens older tool
 output bodies to a UTF-8-safe head/tail preview (up to 2 KiB plus an explicit
-omission notice). Call identities/arguments, status, effects, evidence, and
-provider-required reasoning remain unchanged; the latest complete tool group
-is normally not shortened. If that still leaves less than the normal generation
-reserve, the request view also shortens the latest complete tool group's output
+omission notice). Within this model-only preview, call identities/arguments,
+status, effects, evidence, and provider-required reasoning remain unchanged;
+the latest complete tool group is normally not shortened. Deterministic
+pre-compaction pruning is separate: it may replace large arguments of calls
+with an observed, certain outcome by a bounded reference (including in the
+newest completed group), while keeping that group's result bodies and all
+uncertain-effect arguments intact; original source records remain available.
+If projection still leaves less than the normal generation reserve, the request view also shortens the latest complete tool group's output
 bodies as an emergency fallback, with the same metadata and omission markers.
 Emergency previews shrink from 2 KiB down to 128 bytes of head/tail text per
 result as needed; the omission notice is additional to that budget.
@@ -786,9 +812,9 @@ run usage. It includes instructions, runtime notes, conversation/reasoning, and
 tool schemas. Output tokens have a separate ceiling from response/tool bytes;
 runtime reserves generation headroom rather than always requesting the legacy
 byte-derived token limit. Normal turns reserve up to one quarter of the window,
-capped at 16,384 output tokens; internal summaries are capped at 2,048 output
-tokens and 8 KiB of retained text. A single generation can still reach its
-output limit.
+capped at 16,384 output tokens; internal summaries default to at most 4,096
+output tokens (configurable with `summary_max_output_tokens`) and 8 KiB of
+retained derived memory. A single generation can still reach its output limit.
 
 The initial input estimate has a 25% safety margin, increased when final
 per-request provider input usage shows underestimation. Summary calls consume

@@ -2,14 +2,23 @@
 
 Date: 2026-12-18.
 
-Status: Implemented on 2026-12-18 (P0.1 through P2.11). This document records an
-observed large-history compaction problem, a comparison with four reference
-agents, and the phased plan that was implemented behind the existing
-security, source-history, and fail-closed compaction constraints in the
-[context management design](12-context-management.md). Provider-reported usage
-and compaction telemetry remain observations; heuristic token estimates are
-explicitly labeled as estimates, and no live-model repair-quality improvement is
-claimed by offline validation.
+Status: Implemented on 2026-12-18 and hardened after full review on 2026-12-19
+(P0.1 through P2.11). This document records an observed large-history
+compaction problem, a comparison with four reference agents, and the phased plan
+that was implemented behind the existing security, source-history, and
+fail-closed compaction constraints in the
+[context management design](12-context-management.md). Offline validation now
+includes bounded chunk failure, byte-limit fallback, pruned commit views,
+parallel summary ordering and turn reservations, independent summary budgets,
+steering preservation, opaque-continuation invalidation, quarantine lifetimes,
+dynamic restore bounds, and concurrent telemetry attribution. Provider-reported
+usage and compaction telemetry remain observations; heuristic token estimates
+are explicitly labeled as estimates. Live-model latency, cost, and
+repair-quality improvement still require a paired benchmark run; they are not
+claimed from offline validation alone. The 1 MiB byte ceiling remains a floor
+for unknown or small windows, while configured large windows scale it for both
+active runs and session restoration. Independent summary routes use their own
+frozen context window and output cap.
 
 ## 1. Observed Problem
 
