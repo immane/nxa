@@ -183,6 +183,19 @@ impl Server {
                 let event = match pending_event {
                     Some(event) => event,
                     None => {
+                        if !entry
+                            .pending
+                            .lock()
+                            .expect("pending lockable")
+                            .can_receive_more()
+                        {
+                            let _ = write!(
+                                stream,
+                                ": bounded event backlog; reconnect with snapshot\n\n"
+                            );
+                            let _ = stream.flush();
+                            break 'stream;
+                        }
                         let next = self.handle.block_on(async {
                             tokio::time::timeout(SSE_IDLE, async {
                                 tokio::select! {
@@ -284,19 +297,7 @@ impl Server {
             }
         }
         if delivered_terminal {
-            let mut inbox = entry.inbox.lock().expect("inbox lockable");
-            for receipt in &mut inbox.receipts {
-                if let PromptReceiptState::Started {
-                    run: started,
-                    stream_done,
-                    ..
-                } = &mut receipt.state
-                    && started == &run
-                {
-                    *stream_done = true;
-                    break;
-                }
-            }
+            Self::mark_scoped_stream_done(&entry, &run);
         }
         if !delivered_terminal && !terminal_consumed {
             if self.handoff_scoped_drain(&entry, run.clone(), &mut _subscriber) {
@@ -345,35 +346,59 @@ impl Server {
 
     /// Discard remaining events for a disconnected scoped run until its
     /// terminal leaves the runtime transport. Preserves unrelated events in
-    /// the session's bounded pending store when possible.
+    /// the session's bounded pending store; a full store stops the drain
+    /// before another channel event could be consumed and dropped.
     fn drain_scoped_run(&self, entry: &Arc<Session>, run: &RunId) {
         let mut data = entry.data.lock().expect("data channel lockable");
         let mut control = entry.control.lock().expect("control channel lockable");
         loop {
-            let pending = {
-                let mut pending = entry.pending.lock().expect("pending lockable");
-                pending.pop_run(run)
-            };
-            let event = if let Some(event) = pending {
-                event
-            } else {
-                let next = self.handle.block_on(async {
-                    tokio::select! {
-                        event = data.recv() => event,
-                        event = control.recv() => event,
-                    }
-                });
-                let Some(event) = next else {
+            let mut pending = entry.pending.lock().expect("pending lockable");
+            if let Some(event) = pending.pop_run(run) {
+                if event.is_terminal() {
+                    drop(pending);
+                    Self::mark_scoped_stream_done(entry, run);
                     break;
-                };
-                event
+                }
+                continue;
+            }
+            if !pending.can_receive_more() {
+                break;
+            }
+            drop(pending);
+            let next = self.handle.block_on(async {
+                tokio::select! {
+                    event = data.recv() => event,
+                    event = control.recv() => event,
+                }
+            });
+            let Some(event) = next else {
+                break;
             };
             if event.run() != run {
                 let mut pending = entry.pending.lock().expect("pending lockable");
-                let _ = pending.push(event);
+                if !pending.push(event) {
+                    break;
+                }
                 continue;
             }
             if event.is_terminal() {
+                Self::mark_scoped_stream_done(entry, run);
+                break;
+            }
+        }
+    }
+
+    fn mark_scoped_stream_done(entry: &Session, run: &RunId) {
+        let mut inbox = entry.inbox.lock().expect("inbox lockable");
+        for receipt in &mut inbox.receipts {
+            if let PromptReceiptState::Started {
+                run: started,
+                stream_done,
+                ..
+            } = &mut receipt.state
+                && started == run
+            {
+                *stream_done = true;
                 break;
             }
         }
@@ -1164,4 +1189,155 @@ fn extension_json_body(request: &Request) -> Option<serde_json::Map<String, Valu
 fn extension_error(error: nxa_extensions::control::ControlError) -> Response {
     let (status, message) = nxa_extensions::protocol::error_reply(error);
     json_response(status, &json::error_body(message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nxa_core::{EventPayload, PersistenceState, RunEvent, RunFinished, RunOutcome};
+
+    fn drain_event(session: &SessionId, run: &RunId, seq: u64, terminal: bool) -> RunEvent {
+        let payload = if terminal {
+            EventPayload::RunFinished(
+                RunFinished::new(RunOutcome::Completed, PersistenceState::Ephemeral, None)
+                    .expect("terminal fixture"),
+            )
+        } else {
+            EventPayload::RunStarted {
+                request: RequestId::new("drain-request").expect("request fixture"),
+            }
+        };
+        RunEvent::new(session.clone(), run.clone(), seq, payload)
+    }
+
+    #[test]
+    fn drain_scoped_run_stops_at_backpressure_and_marks_terminal_consumed() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .expect("unit executor builds");
+        let server = Arc::new(Server::new(runtime.handle().clone()));
+        let session_id = SessionId::new("drain-session").expect("session id");
+        let token = match server.build_session(
+            session_id.clone(),
+            None,
+            None,
+            None,
+            false,
+            false,
+            Some("grant"),
+        ) {
+            Ok(token) => token,
+            Err(error) => panic!("session builds: {} {}", error.status(), error.message()),
+        };
+        let entry = server.session(&token).expect("session registered");
+        let (data_tx, data_rx) = mpsc::channel(8);
+        let (control_tx, control_rx) = mpsc::channel(8);
+        *entry.data.lock().expect("data lockable") = data_rx;
+        *entry.control.lock().expect("control lockable") = control_rx;
+        let _control_tx = control_tx;
+
+        let target = RunId::new("drain-target").expect("target run");
+        let foreign_stashed = RunId::new("drain-foreign-stashed").expect("foreign run");
+        let foreign_waiting = RunId::new("drain-foreign-waiting").expect("foreign run");
+        let command = SubmitCommand::new(
+            RequestId::new("submit-drain").expect("request"),
+            session_id.clone(),
+            "queued",
+            "extension",
+        )
+        .expect("command fixture");
+        entry
+            .inbox
+            .lock()
+            .expect("inbox lockable")
+            .receipts
+            .push_back(PromptReceipt {
+                id: RequestId::new("submission-drain").expect("submission"),
+                state: PromptReceiptState::Started {
+                    input: InboxInput::User(command, None, false),
+                    run: target.clone(),
+                    stream_done: false,
+                    steer_run: None,
+                },
+            });
+
+        let stashed = drain_event(&session_id, &foreign_stashed, 0, false);
+        let waiting = drain_event(&session_id, &foreign_waiting, 0, false);
+        let terminal = drain_event(&session_id, &target, 0, true);
+        entry.pending.lock().expect("pending lockable").overflow =
+            Some((stashed.clone(), pending_event_bytes(&stashed)));
+        data_tx.try_send(waiting.clone()).expect("waiting event");
+        data_tx.try_send(terminal.clone()).expect("terminal event");
+
+        server.drain_scoped_run(&entry, &target);
+        {
+            let pending = entry.pending.lock().expect("pending lockable");
+            assert_eq!(
+                pending
+                    .overflow
+                    .as_ref()
+                    .map(|(event, _)| event)
+                    .expect("existing overflow remains"),
+                &stashed
+            );
+            assert!(!pending.can_receive_more());
+        }
+        {
+            let mut data = entry.data.lock().expect("data lockable");
+            assert_eq!(data.try_recv().expect("foreign event preserved"), waiting);
+            assert_eq!(data.try_recv().expect("terminal preserved"), terminal);
+        }
+        let done = entry
+            .inbox
+            .lock()
+            .expect("inbox lockable")
+            .receipts
+            .front()
+            .is_some_and(|receipt| {
+                matches!(
+                    receipt.state,
+                    PromptReceiptState::Started {
+                        stream_done: true,
+                        ..
+                    }
+                )
+            });
+        assert!(!done, "interrupted drain must not mark a terminal consumed");
+
+        entry.pending.lock().expect("pending lockable").overflow = None;
+        data_tx.try_send(waiting.clone()).expect("waiting event");
+        data_tx.try_send(terminal.clone()).expect("terminal event");
+        server.drain_scoped_run(&entry, &target);
+        let done = entry
+            .inbox
+            .lock()
+            .expect("inbox lockable")
+            .receipts
+            .front()
+            .is_some_and(|receipt| {
+                matches!(
+                    receipt.state,
+                    PromptReceiptState::Started {
+                        stream_done: true,
+                        ..
+                    }
+                )
+            });
+        assert!(
+            done,
+            "background terminal consumption completes the receipt"
+        );
+        let pending = entry.pending.lock().expect("pending lockable");
+        assert_eq!(pending.events, vec![waiting]);
+        assert!(
+            entry
+                .data
+                .lock()
+                .expect("data lockable")
+                .try_recv()
+                .is_err()
+        );
+    }
 }
