@@ -2,7 +2,7 @@
 //! that a provider request fits. Exact execution evidence stays in the transcript.
 use super::*;
 use nxa_context::{
-    SUMMARY_PROMPT, TRUNCATE_NOTE, conversation_with_memory, estimated_input_tokens,
+    SUMMARY_PROMPT, TRUNCATE_NOTE, conversation_with_memory, estimated_input_tokens, memory_bytes,
     needs_compaction, plan_reduction, plan_summary_reduction, project_old_tool_outputs,
     project_tool_outputs, project_tool_outputs_for_request, render_context_note, summary_text,
 };
@@ -175,6 +175,64 @@ pub(super) fn projection_overhead(active: &ActiveRun, note: &str) -> usize {
         )
         .saturating_sub(runtime_note_bytes(note, active.instruction_bytes > 0)),
     )
+}
+
+/// Exact retained request-context bytes for the active conversation, including
+/// projected memory, recovery notes, and runtime context metadata. Tool
+/// definitions are outside the aggregate retained-context byte ceiling.
+pub(super) fn retained_context_bytes(active: &ActiveRun) -> usize {
+    let note = task_context_note(active, &active.context_note);
+    conversation_bytes(&active.conversation)
+        .saturating_add(active.instruction_bytes)
+        .saturating_add(runtime_note_bytes(&note, active.instruction_bytes > 0))
+        .saturating_add(memory_bytes(active.derived_memory.as_deref()))
+}
+
+pub(super) fn over_byte_budget(active: &ActiveRun) -> bool {
+    retained_context_bytes(active) > nxa_core::provider::MAX_CONVERSATION_BYTES
+}
+
+fn byte_pressure_reached(active: &ActiveRun, trigger_percent: u8) -> bool {
+    let trigger = nxa_core::provider::MAX_CONVERSATION_BYTES
+        .saturating_mul(usize::from(trigger_percent))
+        / 100;
+    retained_context_bytes(active) >= trigger
+}
+
+/// Token-scale estimate of a payload filling the hard retained byte ceiling.
+/// Used to keep reduction targets meaningful when a model window is much larger
+/// than the bytes the runtime can actually retain. Framing is omitted, so this
+/// is a conservative upper bound on payload tokens at the byte ceiling.
+fn byte_ceiling_tokens(active: &ActiveRun) -> u64 {
+    let raw = nxa_context::estimated_input_tokens_for(
+        nxa_core::provider::MAX_CONVERSATION_BYTES,
+        0,
+        &[],
+        0,
+        0,
+    );
+    active.token_estimator.estimate_from_raw(raw)
+}
+
+fn compaction_target(active: &ActiveRun, window: u64, target_percent: u8) -> u64 {
+    window
+        .min(byte_ceiling_tokens(active))
+        .saturating_mul(u64::from(target_percent))
+        / 100
+}
+
+/// Whether archived summarization can replace uncertainty-pinned history with
+/// compact execution evidence, making a hard byte-projection failure deferrable
+/// to request preparation instead of terminating the run.
+pub(super) fn archived_summary_available(shared: &Shared, active: &ActiveRun) -> bool {
+    source_is_archived(shared, active)
+        && active.continuation.is_none()
+        && active.context_management.window.is_some()
+        && active.context_management.policy.strategy() == ContextCompactionStrategy::Summarize
+}
+
+pub(super) fn byte_projection_deferred(shared: &Shared, active: &ActiveRun) -> bool {
+    over_byte_budget(active) && archived_summary_available(shared, active)
 }
 
 pub(super) struct PendingCompaction {
@@ -386,6 +444,70 @@ fn estimate(active: &ActiveRun, request: &ModelRequest) -> u64 {
     active.token_estimator.estimate(request)
 }
 
+fn task_tool_definition_metrics(shared: &Shared, active: &ActiveRun) -> (usize, usize) {
+    if active.child_follow_up {
+        return (0, 0);
+    }
+    let mut bytes = 0usize;
+    let mut count = 0usize;
+    for spec in &shared.tool_definitions {
+        let chosen = if active.allow_helper_edits
+            && let Some((helper, _)) = &shared.helper_edit_schema
+            && spec.id() == helper.id()
+        {
+            helper
+        } else {
+            spec
+        };
+        bytes = bytes
+            .saturating_add(chosen.id().name().len())
+            .saturating_add(chosen.description().len())
+            .saturating_add(chosen.input_schema_json().len());
+        count += 1;
+    }
+    (bytes, count)
+}
+
+/// Estimates a projected task request directly from its components. Unlike
+/// constructing `ModelRequest`, this stays available for candidates above the
+/// hard request byte ceiling so reduction planning can still select exchanges
+/// to summarize.
+fn estimate_projected_items(
+    shared: &Shared,
+    active: &ActiveRun,
+    items: &[ModelContextItem],
+    memory: Option<&str>,
+    archive_available: bool,
+) -> Result<u64, Terminal> {
+    let conversation = conversation_with_memory(items, memory).map_err(Terminal::failed)?;
+    let conversation = if active.continuation.is_some() {
+        conversation
+    } else {
+        project_tool_outputs_for_request(
+            &conversation,
+            OLD_TOOL_OUTPUT_PREVIEW_BYTES,
+            COMMAND_OUTPUT_PREVIEW_BYTES,
+            archive_available,
+        )
+        .map_err(Terminal::failed)?
+    };
+    let instructions = active
+        .run_instructions
+        .as_ref()
+        .unwrap_or(&shared.instructions);
+    let note = task_context_note(active, &active.context_note);
+    let note_bytes = runtime_note_bytes(&note, instructions.payload_bytes() > 0);
+    let (tool_bytes, tool_count) = task_tool_definition_metrics(shared, active);
+    let raw = nxa_context::estimated_input_tokens_for(
+        instructions.payload_bytes(),
+        note_bytes,
+        &conversation,
+        tool_bytes,
+        tool_count,
+    );
+    Ok(active.token_estimator.estimate_from_raw(raw))
+}
+
 pub(super) fn calibrate_estimate(active: &mut ActiveRun, events: &[ProviderEvent]) {
     observe_estimate(&mut active.token_estimator, active.input_estimate, events);
 }
@@ -574,6 +696,112 @@ fn preview_old_outputs(
         .map_err(Terminal::failed)
 }
 
+enum PlannedReduction {
+    Summary(Box<ModelRequest>),
+    TruncateCommitted,
+    NoChange,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_planned_reduction(
+    shared: &Arc<Shared>,
+    active: &mut ActiveRun,
+    turn: &TurnId,
+    plan: nxa_context::ReductionPlan,
+    estimated_input: u64,
+    target: u64,
+    window: u64,
+    output: u64,
+    archived: bool,
+    archive_available: bool,
+) -> Result<PlannedReduction, Terminal> {
+    let policy = active.context_management.policy;
+    shared.diagnostic(format_args!(
+        "nxa-runtime: context compaction planned estimated_input_tokens={estimated_input} target_tokens={target} window_tokens={window} output_reserve_tokens={output} archived={archived} removed_items={} retained_items={}",
+        plan.removed.len(),
+        plan.items.len(),
+    ));
+    if policy.strategy() == ContextCompactionStrategy::Summarize && !plan.removed.is_empty() {
+        let over_budget = over_byte_budget(active);
+        let original_minimum = normal_request_with_memory(shared, active, turn, &plan.items, None)
+            .map_err(|terminal| {
+                if over_budget {
+                    context_limit(active, shared.context_items_bound)
+                } else {
+                    terminal
+                }
+            })?;
+        let minimum = preview_old_outputs(active, original_minimum.clone(), archive_available)?;
+        let minimum = if estimate(active, &minimum).saturating_add(output) > window {
+            preview_request_for_headroom(active, original_minimum, window, output)?
+        } else {
+            minimum
+        };
+        let minimum_input = estimate(active, &minimum);
+        diagnose_budget(
+            shared,
+            active,
+            &minimum,
+            "protected_floor",
+            nxa_core::ModelRequestPurpose::Task,
+        );
+        if minimum.conversation().len() > shared.context_items_bound
+            || minimum_input.saturating_add(output) > window
+        {
+            shared.diagnostic(format_args!(
+                "nxa-runtime: protected context floor exceeds budget estimated_input_tokens={minimum_input} output_reserve_tokens={output} window_tokens={window} retained_items={}; summary call skipped",
+                minimum.conversation().len(),
+            ));
+            return Err(Terminal::limit(
+                "protected context cannot fit the configured input and output budget; summary call skipped",
+            ));
+        }
+    }
+    let mut stage = PendingCompaction {
+        items: plan.items,
+        history_len: plan.history_len,
+        removed: plan.removed.len(),
+        summary_chunks: Vec::new(),
+        summary_index: 0,
+        summary_memory: None,
+        summary_in_flight: false,
+        summary_retry_depth: 0,
+        no_progress_retry_used: false,
+    };
+    let removed = plan.removed;
+    if stage.removed > 0 {
+        if policy.strategy() == ContextCompactionStrategy::Summarize {
+            if active.turns_used.saturating_add(1) >= shared.limits.max_model_turns_per_run {
+                return Err(Terminal::limit(
+                    "model turn budget cannot finish staged context summary",
+                ));
+            }
+            stage.summary_chunks = summary_source_chunks(&removed);
+            if !stage.summary_chunks.is_empty() {
+                shared.diagnostic(format_args!(
+                    "nxa-runtime: context summary split into {} bounded chunks source_bytes={}",
+                    stage.summary_chunks.len(),
+                    removed
+                        .iter()
+                        .fold(0usize, |sum, item| sum.saturating_add(item.payload_bytes())),
+                ));
+                active.pending_compaction = Some(stage);
+                return Ok(PlannedReduction::Summary(Box::new(next_summary_request(
+                    shared, active, turn,
+                )?)));
+            }
+        }
+        if policy.strategy() == ContextCompactionStrategy::Summarize {
+            return Err(Terminal::limit(
+                "context summary unavailable; original conversation preserved",
+            ));
+        }
+        commit(shared, active, stage, None, "truncate")?;
+        return Ok(PlannedReduction::TruncateCommitted);
+    }
+    Ok(PlannedReduction::NoChange)
+}
+
 pub(super) fn prepare_context_request(
     shared: &Arc<Shared>,
     active: &mut ActiveRun,
@@ -596,16 +824,69 @@ pub(super) fn prepare_context_request(
             nxa_context::STAGNATION_WINDOW_CALLS,
         ));
     }
-    let mut request = normal_request(shared, active, turn, &active.conversation)?;
     let archive_available = shared.session_store.is_some()
         && shared
             .tools
             .contains_key(crate::runtime::archive::HOST_ARCHIVE_TOOL);
+    let policy = active.context_management.policy;
+    let archived = source_is_archived(shared, active);
+    let window = active
+        .context_management
+        .window
+        .map(|window| u64::from(window.tokens()));
+    if over_byte_budget(active) {
+        let Some(window) = window else {
+            return Err(context_limit(active, shared.context_items_bound));
+        };
+        if !archived_summary_available(shared, active) {
+            return Err(context_limit(active, shared.context_items_bound));
+        }
+        let target = compaction_target(active, window, policy.target_percent());
+        let output = active.context_management.output_reserve_tokens(window);
+        let input = estimate_projected_items(
+            shared,
+            active,
+            &active.conversation,
+            active.derived_memory.as_deref(),
+            archive_available,
+        )?;
+        let memory_allowance = "x".repeat(nxa_context::MAX_MEMORY_BYTES);
+        let plan =
+            plan_summary_reduction(&active.conversation, active.history_len, target, |items| {
+                // Budget the largest accepted replacement memory, not just the old
+                // summary. Otherwise an apparently fitting plan can overflow on commit.
+                estimate_projected_items(
+                    shared,
+                    active,
+                    items,
+                    Some(&memory_allowance),
+                    archive_available,
+                )
+            })?;
+        return match stage_planned_reduction(
+            shared,
+            active,
+            turn,
+            plan,
+            input,
+            target,
+            window,
+            output,
+            archived,
+            archive_available,
+        )? {
+            PlannedReduction::Summary(request) => Ok(*request),
+            PlannedReduction::TruncateCommitted | PlannedReduction::NoChange => {
+                Err(context_limit(active, shared.context_items_bound))
+            }
+        };
+    }
+    let mut request = normal_request(shared, active, turn, &active.conversation)?;
     // Bound repeated old log bodies even before a large/unknown window reaches
     // its soft trigger. Keep the original request for emergency previews so
     // projection markers never replace original truncation provenance.
     let mut projected = preview_old_outputs(active, request.clone(), archive_available)?;
-    let Some(window) = active.context_management.window else {
+    let Some(window) = window else {
         active.input_estimate = estimated_input_tokens(&projected);
         return match active.context_management.max_output_tokens {
             Some(output) => projected
@@ -614,15 +895,13 @@ pub(super) fn prepare_context_request(
             None => Ok(projected),
         };
     };
-    let window = u64::from(window.tokens());
     let input = estimate(active, &projected);
-    let policy = active.context_management.policy;
     let output = active.context_management.output_reserve_tokens(window);
     // Only archived sources may be replaced with compact execution facts.
     // Ephemeral runs retain the existing uncertainty-pinning behavior.
-    let archived = source_is_archived(shared, active);
     if (needs_compaction(input, window, policy.trigger_percent())
-        || input.saturating_add(output) > window)
+        || input.saturating_add(output) > window
+        || byte_pressure_reached(active, policy.trigger_percent()))
         && active.continuation.is_none()
     {
         diagnose_budget(
@@ -632,97 +911,49 @@ pub(super) fn prepare_context_request(
             "before_reduction",
             nxa_core::ModelRequestPurpose::Task,
         );
-        let target = window.saturating_mul(u64::from(policy.target_percent())) / 100;
+        let target = compaction_target(active, window, policy.target_percent());
         let plan = if policy.strategy() == ContextCompactionStrategy::Summarize && archived {
             // Budget the largest accepted replacement memory, not just the old
             // summary. Otherwise an apparently fitting plan can overflow on commit.
             let memory_allowance = "x".repeat(nxa_context::MAX_MEMORY_BYTES);
             plan_summary_reduction(&active.conversation, active.history_len, target, |items| {
-                normal_request_with_memory(shared, active, turn, items, Some(&memory_allowance))
-                    .and_then(|request| preview_old_outputs(active, request, archive_available))
-                    .map(|request| estimate(active, &request))
+                estimate_projected_items(
+                    shared,
+                    active,
+                    items,
+                    Some(&memory_allowance),
+                    archive_available,
+                )
             })?
         } else {
             plan_reduction(&active.conversation, active.history_len, target, |items| {
-                normal_request(shared, active, turn, items)
-                    .and_then(|request| preview_old_outputs(active, request, archive_available))
-                    .map(|request| estimate(active, &request))
+                estimate_projected_items(
+                    shared,
+                    active,
+                    items,
+                    active.derived_memory.as_deref(),
+                    archive_available,
+                )
             })?
         };
-        shared.diagnostic(format_args!(
-            "nxa-runtime: context compaction planned estimated_input_tokens={input} target_tokens={target} window_tokens={window} output_reserve_tokens={output} archived={archived} removed_items={} retained_items={}",
-            plan.removed.len(),
-            plan.items.len(),
-        ));
-        if policy.strategy() == ContextCompactionStrategy::Summarize && !plan.removed.is_empty() {
-            let original_minimum =
-                normal_request_with_memory(shared, active, turn, &plan.items, None)?;
-            let minimum = preview_old_outputs(active, original_minimum.clone(), archive_available)?;
-            let minimum = if estimate(active, &minimum).saturating_add(output) > window {
-                preview_request_for_headroom(active, original_minimum, window, output)?
-            } else {
-                minimum
-            };
-            let minimum_input = estimate(active, &minimum);
-            diagnose_budget(
-                shared,
-                active,
-                &minimum,
-                "protected_floor",
-                nxa_core::ModelRequestPurpose::Task,
-            );
-            if minimum.conversation().len() > shared.context_items_bound
-                || minimum_input.saturating_add(output) > window
-            {
-                shared.diagnostic(format_args!(
-                    "nxa-runtime: protected context floor exceeds budget estimated_input_tokens={minimum_input} output_reserve_tokens={output} window_tokens={window} retained_items={}; summary call skipped",
-                    minimum.conversation().len(),
-                ));
-                return Err(Terminal::limit(
-                    "protected context cannot fit the configured input and output budget; summary call skipped",
-                ));
+        match stage_planned_reduction(
+            shared,
+            active,
+            turn,
+            plan,
+            input,
+            target,
+            window,
+            output,
+            archived,
+            archive_available,
+        )? {
+            PlannedReduction::Summary(request) => return Ok(*request),
+            PlannedReduction::TruncateCommitted => {
+                request = normal_request(shared, active, turn, &active.conversation)?;
+                projected = preview_old_outputs(active, request.clone(), archive_available)?;
             }
-        }
-        let mut stage = PendingCompaction {
-            items: plan.items,
-            history_len: plan.history_len,
-            removed: plan.removed.len(),
-            summary_chunks: Vec::new(),
-            summary_index: 0,
-            summary_memory: None,
-            summary_in_flight: false,
-            summary_retry_depth: 0,
-            no_progress_retry_used: false,
-        };
-        let removed = plan.removed;
-        if stage.removed > 0 {
-            if policy.strategy() == ContextCompactionStrategy::Summarize {
-                if active.turns_used.saturating_add(1) >= shared.limits.max_model_turns_per_run {
-                    return Err(Terminal::limit(
-                        "model turn budget cannot finish staged context summary",
-                    ));
-                }
-                stage.summary_chunks = summary_source_chunks(&removed);
-                if !stage.summary_chunks.is_empty() {
-                    shared.diagnostic(format_args!(
-                        "nxa-runtime: context summary split into {} bounded chunks source_bytes={}",
-                        stage.summary_chunks.len(),
-                        removed
-                            .iter()
-                            .fold(0usize, |sum, item| sum.saturating_add(item.payload_bytes())),
-                    ));
-                    active.pending_compaction = Some(stage);
-                    return next_summary_request(shared, active, turn);
-                }
-            }
-            if policy.strategy() == ContextCompactionStrategy::Summarize {
-                return Err(Terminal::limit(
-                    "context summary unavailable; original conversation preserved",
-                ));
-            }
-            commit(shared, active, stage, None, "truncate")?;
-            request = normal_request(shared, active, turn, &active.conversation)?;
-            projected = preview_old_outputs(active, request.clone(), archive_available)?;
+            PlannedReduction::NoChange => {}
         }
     }
     let mut input = estimate(active, &projected);
@@ -797,14 +1028,13 @@ fn commit(
     if projected.conversation().len() > shared.context_items_bound {
         return Err(context_limit(active, shared.context_items_bound));
     }
-    let before = normal_request_with_memory(
+    let before_estimated = estimate_projected_items(
         shared,
         active,
-        &turn,
         &active.conversation,
         active.derived_memory.as_deref(),
+        false,
     )?;
-    let before_estimated = estimate(active, &before);
     let estimated = estimate(active, &projected);
     diagnose_budget(
         shared,
@@ -1250,6 +1480,53 @@ mod tests {
         active.history_len = 2;
         active.inherited_history = true;
         active
+    }
+
+    fn attach_archive(shared: &mut Arc<Shared>, label: &str) -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-runtime-{label}-{}-{}",
+            std::process::id(),
+            shared.incarnation,
+        ));
+        let store =
+            nxa_session::FileSessionStore::open(&directory).expect("persistent session store");
+        Arc::get_mut(shared)
+            .expect("fixture has unique shared owner")
+            .session_store = Some(Arc::new(StdMutex::new(Box::new(store))));
+        directory
+    }
+
+    fn uncertain_exec_exchange(
+        run: &RunId,
+        n: usize,
+        output_bytes: usize,
+    ) -> Vec<ModelContextItem> {
+        let mut exchange = context_exchange(run, n, output_bytes);
+        let ModelContextItem::ToolResult { outcome, .. } = &mut exchange[1] else {
+            unreachable!();
+        };
+        *outcome = ToolOutcome::new(
+            ExecutionStatus::Succeeded,
+            EffectState::Unknown,
+            Evidence::HostObserved,
+            "x".repeat(output_bytes),
+            false,
+        )
+        .expect("bounded unknown-effect outcome");
+        exchange
+    }
+
+    fn reasoning_heavy_unknown_exchange(
+        run: &RunId,
+        n: usize,
+        reasoning_bytes: usize,
+    ) -> Vec<ModelContextItem> {
+        let mut exchange = uncertain_exec_exchange(run, n, 16);
+        let ModelContextItem::AssistantCall { reasoning, .. } = &mut exchange[0] else {
+            unreachable!();
+        };
+        *reasoning = Some("r".repeat(reasoning_bytes));
+        exchange
     }
 
     fn stop(text: &str) -> Vec<ProviderEvent> {
@@ -1820,6 +2097,261 @@ mod tests {
         let _task_request = prepare(&shared, &mut active);
         assert_eq!(active.turns_used, 1, "no immediate second summary call");
         assert!(active.pending_compaction.is_none());
+    }
+
+    #[test]
+    fn direct_projected_estimator_matches_bounded_request_estimate() {
+        let (shared, _data) = shared_with_data();
+        let mut active = context_run();
+        known(&mut active, ContextCompactionStrategy::Summarize);
+        active.run_instructions = Some(
+            ModelInstructions::new("agent guidance ".repeat(100), "environment".to_owned())
+                .expect("instructions"),
+        );
+        active.instruction_bytes = active
+            .run_instructions
+            .as_ref()
+            .expect("run instructions")
+            .payload_bytes();
+        active.derived_memory = Some("Earlier derived memory.".to_owned());
+        active
+            .conversation
+            .extend(context_exchange(&active.run, 0, 512));
+        let request = normal_request(&shared, &active, &turn(), &active.conversation)
+            .unwrap_or_else(|terminal| panic!("request failed: {:?}", terminal.error));
+        let request = preview_old_outputs(&active, request, true)
+            .unwrap_or_else(|terminal| panic!("preview failed: {:?}", terminal.error));
+        let direct = estimate_projected_items(
+            &shared,
+            &active,
+            &active.conversation,
+            active.derived_memory.as_deref(),
+            true,
+        )
+        .unwrap_or_else(|terminal| panic!("direct estimate failed: {:?}", terminal.error));
+        assert_eq!(direct, estimate(&active, &request));
+    }
+
+    #[test]
+    fn large_window_byte_pressure_summarizes_pinned_exec_history() {
+        let (mut shared, _data) = shared_with_data();
+        Arc::get_mut(&mut shared)
+            .expect("fixture has unique shared owner")
+            .limits
+            .max_model_turns_per_run = 100;
+        let directory = attach_archive(&mut shared, "large-window-byte-pressure");
+        let mut active = context_run();
+        active.context_management.window =
+            Some(ContextWindow::new(1_000_000, ContextWindowSource::Configured).expect("window"));
+        active.context_management.policy =
+            ContextManagementPolicy::new(65, 10, ContextCompactionStrategy::Summarize)
+                .expect("policy");
+        for n in 0..6 {
+            active
+                .conversation
+                .extend(reasoning_heavy_unknown_exchange(&active.run, n, 120_000));
+        }
+        active.source_cursor = active.conversation.len();
+        let pressure_threshold =
+            nxa_core::provider::MAX_CONVERSATION_BYTES.saturating_mul(65) / 100;
+        assert!(retained_context_bytes(&active) >= pressure_threshold);
+        assert!(retained_context_bytes(&active) <= nxa_core::provider::MAX_CONVERSATION_BYTES);
+        let original = active.conversation.clone();
+
+        let first = prepare(&shared, &mut active);
+        assert!(first.enabled_tools().is_empty());
+        assert_eq!(first.instructions().agent(), SUMMARY_PROMPT);
+        assert_eq!(active.conversation, original);
+        assert!(active.pending_compaction.is_some());
+        assert_eq!(active.turns_used, 1);
+
+        let run = active.run.clone();
+        while active.pending_compaction.is_some() {
+            assert_eq!(
+                ingest_summary(
+                    &shared,
+                    &mut active,
+                    &run,
+                    stop("Earlier execution facts summarized."),
+                    &mut StreamedPrefix::default(),
+                )
+                .unwrap_or_else(|terminal| panic!("summary failed: {:?}", terminal.error)),
+                RunState::CallingModel
+            );
+            if active.pending_compaction.is_some() {
+                let next = prepare(&shared, &mut active);
+                assert_eq!(next.instructions().agent(), SUMMARY_PROMPT);
+            }
+        }
+        assert_eq!(
+            active.derived_memory.as_deref(),
+            Some("Earlier execution facts summarized.")
+        );
+        assert_eq!(
+            active
+                .conversation
+                .iter()
+                .filter(|item| nxa_context::is_retained_evidence(item))
+                .count(),
+            3,
+            "removed unknown-effect exec results keep compact evidence"
+        );
+        for removed in 0..3 {
+            let call = CallId::new(format!("call-{removed}")).expect("call id");
+            assert!(!active.conversation.iter().any(|item| matches!(
+                item,
+                ModelContextItem::AssistantCall { call: current, .. }
+                    if current.call() == &call
+            )));
+        }
+        assert!(retained_context_bytes(&active) < pressure_threshold);
+        assert_eq!(active.source_cursor, active.conversation.len());
+        assert!(context_calls_are_paired(&active.conversation));
+        drop(shared);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn oversized_archived_window_plans_summary_instead_of_hard_limit() {
+        let (mut shared, _data) = shared_with_data();
+        let directory = attach_archive(&mut shared, "oversized-window-summary");
+        let mut active = context_run();
+        active.context_management.window =
+            Some(ContextWindow::new(1_000_000, ContextWindowSource::Configured).expect("window"));
+        active.context_management.policy =
+            ContextManagementPolicy::new(65, 10, ContextCompactionStrategy::Summarize)
+                .expect("policy");
+        for n in 0..8 {
+            active
+                .conversation
+                .extend(reasoning_heavy_unknown_exchange(&active.run, n, 140_000));
+        }
+        active.source_cursor = active.conversation.len();
+        assert!(over_byte_budget(&active));
+        assert!(byte_projection_deferred(&shared, &active));
+        let original = active.conversation.clone();
+
+        let request = prepare(&shared, &mut active);
+        assert!(request.enabled_tools().is_empty());
+        assert_eq!(request.instructions().agent(), SUMMARY_PROMPT);
+        assert_eq!(active.conversation, original);
+        assert!(active.pending_compaction.is_some());
+        assert_eq!(active.turns_used, 1);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn hard_byte_projection_failure_defers_to_archived_summary() {
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-runtime-deferred-byte-projection-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+        ));
+        let mut limits = Limits::m0_test();
+        limits.max_model_turns_per_run = 100;
+        limits.event_control_capacity = 4_096;
+        limits.event_data_capacity = 4_096;
+        let provider = Arc::new(Scripted {
+            requests: StdMutex::new(Vec::new()),
+            script: StdMutex::new((0..128).map(|_| stop("partial summary")).collect()),
+        });
+        let store =
+            nxa_session::FileSessionStore::open(&directory).expect("persistent session store");
+        let (runtime, _streams) = Runtime::try_new_with_session_store(
+            RuntimeConfig {
+                limits,
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            provider.clone(),
+            Vec::new(),
+            ModelInstructions::default(),
+            Box::new(store),
+        )
+        .expect("runtime with archive");
+        let mut active = context_run();
+        active.context_management.window =
+            Some(ContextWindow::new(1_000_000, ContextWindowSource::Configured).expect("window"));
+        active.context_management.policy =
+            ContextManagementPolicy::new(65, 10, ContextCompactionStrategy::Summarize)
+                .expect("policy");
+        for n in 0..8 {
+            active
+                .conversation
+                .extend(reasoning_heavy_unknown_exchange(&active.run, n, 140_000));
+        }
+        active.source_cursor = active.conversation.len();
+        assert!(over_byte_budget(&active));
+        assert!(compact_live_context(&runtime.shared, &mut active).is_err());
+        assert!(byte_projection_deferred(&runtime.shared, &active));
+        let original = active.conversation.clone();
+        let run = active.run.clone();
+        runtime.shared.state.lock().await.active = Some(active);
+
+        assert_eq!(
+            runtime
+                .on_calling_model(&run)
+                .await
+                .unwrap_or_else(|terminal| panic!(
+                    "deferred byte projection failed: {:?}",
+                    terminal.error
+                )),
+            RunState::CallingModel
+        );
+        while runtime
+            .shared
+            .state
+            .lock()
+            .await
+            .active
+            .as_ref()
+            .is_some_and(|active| active.pending_compaction.is_some())
+        {
+            assert_eq!(
+                runtime
+                    .on_calling_model(&run)
+                    .await
+                    .unwrap_or_else(|terminal| panic!(
+                        "summary continuation failed: {:?}",
+                        terminal.error
+                    )),
+                RunState::CallingModel
+            );
+        }
+        let state = runtime.shared.state.lock().await;
+        let active = state.active.as_ref().expect("active run");
+        assert_ne!(active.conversation, original);
+        assert!(active.pending_compaction.is_none());
+        assert!(retained_context_bytes(active) < byte_pressure_threshold(active));
+        assert_eq!(
+            active
+                .conversation
+                .iter()
+                .filter(|item| nxa_context::is_retained_evidence(item))
+                .count(),
+            5,
+            "removed unknown-effect groups keep compact evidence"
+        );
+        assert_eq!(active.derived_memory.as_deref(), Some("partial summary"));
+        assert!(context_calls_are_paired(&active.conversation));
+        let requests = provider.requests.lock().expect("requests");
+        assert!(requests.len() > 1);
+        assert!(requests.iter().all(|request| {
+            request.instructions().agent() == SUMMARY_PROMPT && request.enabled_tools().is_empty()
+        }));
+        drop(state);
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    fn byte_pressure_threshold(active: &ActiveRun) -> usize {
+        nxa_core::provider::MAX_CONVERSATION_BYTES.saturating_mul(usize::from(
+            active.context_management.policy.trigger_percent(),
+        )) / 100
     }
 
     #[test]

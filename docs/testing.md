@@ -97,7 +97,11 @@ pre-reduction, protected-floor, summary-candidate, retained-view, and final
 request stages. `cargo nextest run -p nxa-runtime budget_ --locked --offline`
 covers disjoint payload-byte accounting, previewed versus original results,
 task/summary generation caps, unknown windows, and exclusion of private payload
-text from diagnostics. These are heuristic estimates, not exact provider token
+text from diagnostics. Byte-pressure regressions cover large token windows whose
+fixed retained byte ceiling triggers archived summarization of pinned
+unknown-effect reasoning, oversized candidates that exceed the request byte
+ceiling before planning, and deferred hard byte projection through a complete
+staged summary. These are heuristic estimates, not exact provider token
 counts. `planning_output_reserve_tokens` is the task policy's headroom, including
 on summary diagnostic lines; `request_max_output_tokens` is the separate cap on
 that particular request. The retained view may be larger than the final
