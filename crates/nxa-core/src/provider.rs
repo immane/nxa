@@ -1319,6 +1319,23 @@ pub trait ProviderPort {
         self.summary_max_output_tokens()
     }
 
+    /// Whether this provider implements an optional native compaction API.
+    fn supports_native_compaction(&self) -> bool {
+        false
+    }
+
+    /// Optional provider-native compaction hook. Returning `Some` replaces
+    /// the generic summary request for the same bounded request/validation
+    /// path; returning `None` falls back to [`Self::stream_summary`]. The
+    /// default advertises no native support.
+    fn native_compaction(
+        &self,
+        _request: &ModelRequest,
+        _context: &ProviderContext,
+    ) -> Option<Vec<ProviderEvent>> {
+        None
+    }
+
     /// Performs one model turn and returns normalized events ending in
     /// exactly one terminal event.
     fn stream(&self, request: &ModelRequest, context: &ProviderContext) -> Vec<ProviderEvent>;

@@ -2761,7 +2761,8 @@ impl Runtime {
             }
             let provider = self.provider().clone();
             let incremental = if summary_call {
-                provider.supports_incremental_summary_streaming()
+                !provider.supports_native_compaction()
+                    && provider.supports_incremental_summary_streaming()
             } else {
                 provider.supports_incremental_streaming()
             };
@@ -2817,7 +2818,13 @@ impl Runtime {
                         provider.stream_with_sink(&worker_request, &worker_context, &sink)
                     }
                 } else if summary_call {
-                    provider.stream_summary(&worker_request, &worker_context)
+                    if let Some(events) =
+                        provider.native_compaction(&worker_request, &worker_context)
+                    {
+                        events
+                    } else {
+                        provider.stream_summary(&worker_request, &worker_context)
+                    }
                 } else {
                     provider.stream(&worker_request, &worker_context)
                 }

@@ -245,6 +245,8 @@ pub(super) struct PendingCompaction {
     summary_retry_depth: u8,
     // Empty and incomplete summaries share one no-progress retry per compaction.
     no_progress_retry_used: bool,
+    // One bounded chunk-split retry after a provider reports request overflow.
+    overflow_retry_used: bool,
     // Multiple independent source chunks use bounded parallel map + reduction.
     pub(super) summary_map: bool,
 }
@@ -264,6 +266,7 @@ impl PendingCompaction {
             summary_in_flight: false,
             summary_retry_depth: 0,
             no_progress_retry_used: false,
+            overflow_retry_used: false,
             summary_map: false,
         }
     }
@@ -1036,6 +1039,7 @@ fn stage_planned_reduction(
         summary_in_flight: false,
         summary_retry_depth: 0,
         no_progress_retry_used: false,
+        overflow_retry_used: false,
         summary_map: false,
     };
     let removed = plan.removed;
@@ -1551,6 +1555,24 @@ pub(super) fn ingest_summary(
         if error.category() == ErrorCategory::Cancelled {
             return Err(Terminal::cancelled_with(error.clone()));
         }
+        if summary_request_overflow_error(error) && !stage.overflow_retry_used {
+            let Some(chunk) = stage.summary_chunks.get(stage.summary_index) else {
+                return Err(Terminal::failed_internal("summary retry chunk missing"));
+            };
+            if let Some((head, tail)) = split_summary_source_chunk(chunk) {
+                stage.overflow_retry_used = true;
+                stage.summary_chunks[stage.summary_index] = head;
+                stage.summary_chunks.insert(stage.summary_index + 1, tail);
+                stage.summary_in_flight = false;
+                shared.diagnostic(format_args!(
+                    "nxa-runtime: summary request overflow run={} turn_sequence={}; retrying once with split chunks; original conversation and accepted staged memory preserved",
+                    run.as_str(),
+                    active.turn_seq,
+                ));
+                active.pending_compaction = Some(stage);
+                return Ok(RunState::CallingModel);
+            }
+        }
         if matches!(
             error.category(),
             ErrorCategory::Timeout | ErrorCategory::ResourceLimit
@@ -1838,6 +1860,25 @@ fn split_summary_source_chunk(chunk: &str) -> Option<(String, String)> {
         .then(|| (chunk[..split].to_owned(), chunk[split..].to_owned()))
 }
 
+fn summary_request_overflow_error(error: &AgentError) -> bool {
+    let message = error.message().to_ascii_lowercase();
+    if error.category() == ErrorCategory::InvalidInput {
+        return true;
+    }
+    let text_marker = [
+        "too large",
+        "too long",
+        "context length",
+        "context_length",
+        "maximum context",
+        "context window",
+        "token limit",
+    ]
+    .iter()
+    .any(|marker| message.contains(marker));
+    text_marker
+}
+
 /// Runs the bounded parallel map phase for multi-chunk summaries. All map
 /// results remain staged until the final reduction request is prepared and
 /// accepted through the normal atomic commit path. Cancellation, deadline,
@@ -2112,13 +2153,44 @@ pub(super) async fn execute_summary_map_phase(
                         ErrorCategory::Cancelled => {
                             return Err(Terminal::cancelled_with(error.clone()));
                         }
-                        ErrorCategory::Timeout | ErrorCategory::ResourceLimit => {
-                            return Err(Terminal {
-                                outcome: RunOutcome::LimitReached,
-                                error: Some(error.clone()),
-                            });
-                        }
                         _ => {}
+                    }
+                    if summary_request_overflow_error(error) {
+                        let stage = active
+                            .pending_compaction
+                            .as_mut()
+                            .ok_or_else(|| Terminal::failed_internal("summary stage missing"))?;
+                        if !stage.overflow_retry_used
+                            && let Some((head, tail)) =
+                                split_summary_source_chunk(&prepared.task.chunk)
+                        {
+                            stage.overflow_retry_used = true;
+                            runtime.shared.diagnostic(format_args!(
+                                "nxa-runtime: summary request overflow run={} turn_sequence={}; retrying once with split chunks; original conversation and accepted staged memory preserved",
+                                run.as_str(),
+                                active.turn_seq,
+                            ));
+                            front_tasks.push(SummaryMapTask {
+                                chunk: head,
+                                retry_depth: prepared.task.retry_depth,
+                                charge_turn: true,
+                            });
+                            front_tasks.push(SummaryMapTask {
+                                chunk: tail,
+                                retry_depth: prepared.task.retry_depth,
+                                charge_turn: true,
+                            });
+                            continue;
+                        }
+                    }
+                    if matches!(
+                        error.category(),
+                        ErrorCategory::Timeout | ErrorCategory::ResourceLimit
+                    ) {
+                        return Err(Terminal {
+                            outcome: RunOutcome::LimitReached,
+                            error: Some(error.clone()),
+                        });
                     }
                     if valid && provider_access_failure(error) {
                         let adapter_reported_retry = events
@@ -3870,6 +3942,7 @@ mod tests {
             summary_in_flight: true,
             summary_retry_depth: 0,
             no_progress_retry_used: false,
+            overflow_retry_used: false,
             summary_map: false,
         });
         active.turns_used = 1;
@@ -4261,6 +4334,150 @@ mod tests {
                 Some("Prior accepted memory.")
             );
         }
+    }
+
+    #[test]
+    fn summary_overflow_splits_once_and_fails_closed_on_repeated_overflow() {
+        let (shared, _data) = shared_with_data();
+        let mut active = loaded_history(ContextCompactionStrategy::Summarize);
+        active.derived_memory = Some("Previous accepted memory.".into());
+        let original = active.conversation.clone();
+        prepare(&shared, &mut active);
+        let initial_chunks = active
+            .pending_compaction
+            .as_ref()
+            .expect("summary staged")
+            .summary_chunks
+            .len();
+        let run = active.run.clone();
+        let overflow = vec![ProviderEvent::Failed(
+            AgentError::new(
+                ErrorCategory::InvalidInput,
+                "provider request was too long",
+                nxa_core::RetryGuidance::DoNotRetry,
+            )
+            .unwrap(),
+        )];
+        assert_eq!(
+            ingest_summary(
+                &shared,
+                &mut active,
+                &run,
+                overflow.clone(),
+                &mut StreamedPrefix::default(),
+            )
+            .unwrap_or_else(|terminal| panic!("overflow retry failed: {:?}", terminal.error)),
+            RunState::CallingModel
+        );
+        assert_eq!(active.conversation, original);
+        assert_eq!(
+            active.derived_memory.as_deref(),
+            Some("Previous accepted memory.")
+        );
+        let stage = active.pending_compaction.as_ref().unwrap();
+        assert!(stage.overflow_retry_used);
+        assert_eq!(stage.summary_chunks.len(), initial_chunks + 1);
+        assert_eq!(stage.summary_index, 0);
+        let _request = prepare(&shared, &mut active);
+        let terminal = ingest_summary(
+            &shared,
+            &mut active,
+            &run,
+            overflow,
+            &mut StreamedPrefix::default(),
+        )
+        .expect_err("second overflow must not retry again");
+        assert_eq!(terminal.outcome, RunOutcome::Failed);
+        assert_eq!(
+            terminal.error.as_ref().map(AgentError::message),
+            Some("provider request was too long")
+        );
+        assert!(active.pending_compaction.is_none());
+        assert_eq!(active.conversation, original);
+        assert_eq!(
+            active.derived_memory.as_deref(),
+            Some("Previous accepted memory.")
+        );
+    }
+
+    #[tokio::test]
+    async fn optional_native_compaction_hook_replaces_generic_summary_call() {
+        #[derive(Default)]
+        struct NativeProvider {
+            native_calls: AtomicUsize,
+            summary_calls: AtomicUsize,
+            task_calls: AtomicUsize,
+        }
+        impl ProviderPort for NativeProvider {
+            fn capabilities(&self) -> nxa_core::ProviderCapabilities {
+                nxa_core::ProviderCapabilities {
+                    text: true,
+                    streaming: false,
+                    tool_calls: false,
+                    structured_output: false,
+                    usage_reporting: true,
+                    max_context_items: None,
+                    max_output_bytes: None,
+                }
+            }
+            fn supports_native_compaction(&self) -> bool {
+                true
+            }
+            fn native_compaction(
+                &self,
+                _: &ModelRequest,
+                _: &ProviderContext,
+            ) -> Option<Vec<ProviderEvent>> {
+                self.native_calls.fetch_add(1, Ordering::SeqCst);
+                Some(stop("Native compacted checkpoint."))
+            }
+            fn stream_summary(&self, _: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+                self.summary_calls.fetch_add(1, Ordering::SeqCst);
+                stop("Generic summary should not be used.")
+            }
+            fn stream(&self, request: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+                self.task_calls.fetch_add(1, Ordering::SeqCst);
+                stop(if request.instructions().agent() == SUMMARY_PROMPT {
+                    "Generic summary should not be used."
+                } else {
+                    "Task answer."
+                })
+            }
+        }
+        let provider = Arc::new(NativeProvider::default());
+        let (runtime, _streams) = Runtime::new(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            provider.clone(),
+            Vec::new(),
+        );
+        let mut active = loaded_history(ContextCompactionStrategy::Summarize);
+        active.context_management.window =
+            Some(ContextWindow::new(65_536, ContextWindowSource::Configured).unwrap());
+        active.context_management.policy =
+            ContextManagementPolicy::new(20, 10, ContextCompactionStrategy::Summarize).unwrap();
+        active.conversation[1] =
+            ModelContextItem::assistant_text("old-answer", "historical fact ".repeat(2_200))
+                .unwrap();
+        let run = active.run.clone();
+        runtime.shared.state.lock().await.active = Some(active);
+        let state = runtime
+            .on_calling_model(&run)
+            .await
+            .unwrap_or_else(|terminal| panic!("native summary failed: {:?}", terminal.error));
+        assert_eq!(state, RunState::CallingModel);
+        assert_eq!(provider.native_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.summary_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(provider.task_calls.load(Ordering::SeqCst), 0);
+        let state = runtime.shared.state.lock().await;
+        let active = state.active.as_ref().unwrap();
+        assert_eq!(
+            active.derived_memory.as_deref(),
+            Some("Native compacted checkpoint.")
+        );
     }
 
     #[test]
