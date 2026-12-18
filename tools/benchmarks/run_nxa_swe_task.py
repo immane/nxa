@@ -561,6 +561,7 @@ def main():
     request_turns = set()
     request_count = 0
     current_turn = None
+    last_finished_turn = None
     tool_calls = 0
     tool_started_at = {}
     tool_last_output_at = {}
@@ -653,6 +654,7 @@ def main():
             if kind == "model-request-started":
                 request_count += 1
                 current_turn = detail.get("turn")
+                last_finished_turn = None
                 if current_turn is not None:
                     request_turns.add(current_turn)
             if kind == "assistant-text":
@@ -699,8 +701,13 @@ def main():
                 final_usage_events += 1
                 input_tokens = detail.get("input")
                 output_tokens = detail.get("output")
-                if current_turn is not None:
-                    final_usage_by_turn[current_turn] = {
+                usage_turn = (
+                    last_finished_turn
+                    if last_finished_turn is not None
+                    else current_turn
+                )
+                if usage_turn is not None:
+                    final_usage_by_turn[usage_turn] = {
                         "input": input_tokens,
                         "output": output_tokens,
                     }
@@ -729,6 +736,7 @@ def main():
                     flush=True,
                 )
             elif kind == "model-request-finished":
+                last_finished_turn = detail.get("turn")
                 print(
                     f"\n[model] response turn={detail.get('turn')} "
                     f"protocol_validated={detail.get('response_validated')}",

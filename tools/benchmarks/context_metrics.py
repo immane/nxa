@@ -40,6 +40,8 @@ def derive_metrics(events, manifest, result, evaluation=None, collection=None):
     requests_by_purpose = {"task": 0, "summary": 0, "unknown": 0}
     validated_by_purpose = {"task": 0, "summary": 0, "unknown": 0}
     current_request = None
+    requests_by_turn = {}
+    last_finished_request = None
     request_turns = set()
     final_usage_records = {}
     final_usage_events = 0
@@ -83,10 +85,12 @@ def derive_metrics(events, manifest, result, evaluation=None, collection=None):
             recoveries.append(recovery)
             active_recoveries.append(recovery)
         elif kind == "model-request-started":
+            purpose = detail.get("purpose", "unknown")
             current_request = {
                 "turn": detail.get("turn"),
-                "purpose": detail.get("purpose", "unknown"),
+                "purpose": purpose,
             }
+            last_finished_request = None
             if current_request["purpose"] == "summary":
                 elapsed = event.get("elapsed_seconds")
                 if isinstance(elapsed, (int, float)) and elapsed >= 0:
@@ -98,6 +102,7 @@ def derive_metrics(events, manifest, result, evaluation=None, collection=None):
             turn = current_request["turn"]
             if turn is not None:
                 request_turns.add(turn)
+                requests_by_turn[turn] = current_request
             estimate = detail.get("estimated_input_tokens")
             if isinstance(estimate, int):
                 estimate_peak = estimate if estimate_peak is None else max(estimate_peak, estimate)
@@ -119,6 +124,8 @@ def derive_metrics(events, manifest, result, evaluation=None, collection=None):
         elif kind == "model-request-finished":
             turn = detail.get("turn")
             response_validated = detail.get("response_validated")
+            request = requests_by_turn.get(turn) if turn is not None else None
+            purpose = request["purpose"] if request is not None else "unknown"
             if turn in summary_started_at:
                 started = summary_started_at.pop(turn)
                 elapsed = event.get("elapsed_seconds")
@@ -131,10 +138,12 @@ def derive_metrics(events, manifest, result, evaluation=None, collection=None):
                     summary_latency_unknown += 1
             elif current_request is not None and current_request.get("purpose") == "summary" and current_request.get("turn") == turn:
                 summary_latency_unknown += 1
-            if current_request is not None and current_request["turn"] == turn:
-                if response_validated is True:
-                    validated_by_purpose.setdefault(current_request["purpose"], 0)
-                    validated_by_purpose[current_request["purpose"]] += 1
+            if request is not None and response_validated is True:
+                validated_by_purpose.setdefault(purpose, 0)
+                validated_by_purpose[purpose] += 1
+            last_finished_request = (
+                {"turn": turn, "purpose": purpose} if turn is not None else None
+            )
             for recovery in active_recoveries[:]:
                 if recovery["next_request_turn"] == turn:
                     if response_validated is True or response_validated is False:
@@ -142,8 +151,12 @@ def derive_metrics(events, manifest, result, evaluation=None, collection=None):
                     active_recoveries.remove(recovery)
         elif kind == "usage" and detail.get("finality") == "Final":
             final_usage_events += 1
-            turn = current_request.get("turn") if current_request else None
-            purpose = current_request.get("purpose", "unknown") if current_request else "unknown"
+            if last_finished_request is not None:
+                turn = last_finished_request["turn"]
+                purpose = last_finished_request["purpose"]
+            else:
+                turn = current_request.get("turn") if current_request else None
+                purpose = current_request.get("purpose", "unknown") if current_request else "unknown"
             key = turn if turn is not None else f"unknown-seq-{seq}"
             final_usage_records[key] = {
                 "turn": turn,

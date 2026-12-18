@@ -107,6 +107,21 @@ class HeartbeatTests(unittest.TestCase):
         self.assertEqual(len(events), 3)
         self.assertIn("requesting run cancellation", log)
 
+    def test_parallel_summary_usage_is_attributed_to_finished_request_turns(self):
+        log, _events, result, _requests = self.run_stream([
+            (0, event(0, "run-started", {})),
+            (1, event(1, "model-request-started", {"turn": "sA", "purpose": "summary"})),
+            (2, event(2, "model-request-started", {"turn": "sB", "purpose": "summary"})),
+            (3, event(3, "model-request-finished", {"turn": "sA", "response_validated": True})),
+            (4, event(4, "usage", {"finality": "Final", "input": 100, "output": 10})),
+            (5, event(5, "model-request-finished", {"turn": "sB", "response_validated": True})),
+            (6, event(6, "usage", {"finality": "Final", "input": 200, "output": 20})),
+            (7, {**event(7, "run-finished", {"outcome": "completed"}), "terminal": True}),
+        ])
+        self.assertEqual(result["usage"], {"input": 300, "output": 30})
+        self.assertEqual(result["final_usage_events"], 2)
+        self.assertIn("usage turn=", log)
+
     def test_wait_report_tracks_each_call_independently(self):
         reports = tool_wait_report({"c1": 0, "c2": 100}, {"c1": 110}, 130)
         self.assertEqual([r["no_output_seconds"] for r in reports], [20, 30])
@@ -431,6 +446,33 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(metrics["compaction"]["projected_tool_result_occurrences"], 2)
         self.assertTrue(metrics["normal_completion"])
         self.assertTrue(metrics["evaluation"]["resolved"])
+
+    def test_parallel_request_usage_and_validation_are_attributed_by_turn(self):
+        events = [
+            event(0, "run-started", {}),
+            event(1, "model-request-started", {"turn": "sA", "purpose": "summary"}),
+            event(2, "model-request-started", {"turn": "sB", "purpose": "summary"}),
+            event(3, "model-request-finished", {"turn": "sA", "response_validated": True}),
+            event(4, "usage", {"finality": "Final", "input": 100, "output": 10, "cache_read": 30, "cache_write": 5}),
+            event(5, "model-request-finished", {"turn": "sB", "response_validated": True}),
+            event(6, "usage", {"finality": "Final", "input": 200, "output": 20, "cache_read": 60, "cache_write": 7}),
+            event(7, "run-finished", {"outcome": "completed"}),
+        ]
+        metrics = derive_metrics(events, self.manifest, self.result)
+        self.assertEqual(metrics["completeness"]["provider_invocations_observed"], 2)
+        self.assertEqual(metrics["completeness"]["final_usage_turns_observed"], 2)
+        self.assertEqual(metrics["tokens"]["input_total"], 300)
+        self.assertEqual(metrics["tokens"]["output_total"], 30)
+        self.assertEqual(metrics["tokens"]["cache_read_input_reported_sum"], 90)
+        self.assertEqual(metrics["tokens"]["cache_write_input_reported_sum"], 12)
+        self.assertEqual(metrics["compaction"]["summary_responses_validated"], 2)
+        self.assertTrue(metrics["completeness"]["input_usage_complete"])
+        by_turn = {
+            record["turn"]: record
+            for record in metrics["tokens"]["usage_by_purpose"]["summary"]
+        }
+        self.assertEqual(by_turn["sA"]["input"], 100)
+        self.assertEqual(by_turn["sB"]["input"], 200)
 
     def test_summary_access_retry_preserves_each_invocation_usage(self):
         events = [
