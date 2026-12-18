@@ -1,0 +1,36 @@
+{
+  "criteria": {
+    "version": 1,
+    "project": "nxa",
+    "revision": "abc123",
+    "checks": [{"id": "tests", "verifier": "coding_verify"}]
+  },
+  "outcome": {
+    "project": "nxa",
+    "revision": "abc123",
+    "verifier": "coding_verify",
+    "run": "run-one",
+    "call": "call-one",
+    "status": "Succeeded",
+    "effect": "KnownApplied",
+    "evidence": "HostObserved",
+    "truncated": false
+  },
+  "cases": {
+    "passed": ["allowed"],
+    "denied": ["denied"],
+    "unknown-effect": ["uncertain"],
+    "truncated": ["truncated"],
+    "model-asserted": ["model-asserted"],
+    "stale-revision": ["stale"],
+    "missing-evidence": []
+  },
+  "variants": {
+    "allowed": {},
+    "denied": {"status": "Denied", "effect": "NotStarted"},
+    "uncertain": {"status": "Failed", "effect": "Unknown", "evidence": "Uncertain"},
+    "truncated": {"truncated": true},
+    "model-asserted": {"evidence": "ModelReported"},
+    "stale": {"revision": "old-revision"}
+  }
+}

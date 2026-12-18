@@ -2,6 +2,17 @@
 
 ## Normal workflow
 
+The optional [TypeScript Goal profile](../extensions/typescript/README.md) has
+separate Node tests. Build `cargo build -p nxa-cli --locked --offline`, then
+run `node --test extensions/typescript/tests/*.test.mts`. The tests exercise
+v1 fixtures, a real private child with a loopback provider, verification,
+cancellation and interruption. The dependency-free Python SDK has separate
+standard-library tests:
+`PYTHONPATH=extensions/python/sdk python3 -B -m unittest discover -s extensions/python/tests -p 'test_*.py'`.
+Run the paired Rust suites and cross-transport parity with
+`cargo nextest run -p nxa-headless -p nxa-wire --locked --offline`.
+See [task 20](tasks/20-extensibility.md) for acceptance and measurement scope.
+
 Command-plugin regressions cover v1 positional arguments, v2 schema validation
 and complete approval previews, literal JSON stdin, concurrent input/output,
 deadline handling, and catalog import/revocation. Run the focused Rust tests
@@ -86,7 +97,11 @@ pre-reduction, protected-floor, summary-candidate, retained-view, and final
 request stages. `cargo nextest run -p nxa-runtime budget_ --locked --offline`
 covers disjoint payload-byte accounting, previewed versus original results,
 task/summary generation caps, unknown windows, and exclusion of private payload
-text from diagnostics. These are heuristic estimates, not exact provider token
+text from diagnostics. Byte-pressure regressions cover large token windows whose
+fixed retained byte ceiling triggers archived summarization of pinned
+unknown-effect reasoning, oversized candidates that exceed the request byte
+ceiling before planning, and deferred hard byte projection through a complete
+staged summary. These are heuristic estimates, not exact provider token
 counts. `planning_output_reserve_tokens` is the task policy's headroom, including
 on summary diagnostic lines; `request_max_output_tokens` is the separate cap on
 that particular request. The retained view may be larger than the final
@@ -189,7 +204,9 @@ runtime. A manual live TUI run
 has exercised parent/child Chat Completions inference and explicit await;
 those tests do not run a live provider automatically, measure concurrency
 capacity, or verify restart recovery; unconsumed child results are in-memory
-only. `nxa-headless` remains fake/test-only and does not register delegation.
+only. The scripted one-shot Headless path is test-only. Interactive stdio
+can register read-only Helpers with explicit collection, covered in
+`nxa-headless/tests/stdio.rs`.
 
 Writable Helper regressions use `-E 'test(helper)'` in `nxa-tools`,
 `nxa-runtime`, and the server's `behavior` target.

@@ -92,7 +92,7 @@ interfaces remain proposed; this link is not a claim of completed implementation
 | [01 - Components](design/01-components.md) | Responsibilities, dependency direction, and extension boundaries | Draft design |
 | [02 - Execution](design/02-execution.md) | Startup, agent loop, state ownership, and shutdown | Draft design |
 | [03 - Model integration](design/03-model-integration.md) | Broad provider coverage without vendor SDK proliferation | Draft design |
-| [04 - Tool plugins](design/04-tool-plugins.md) | Built-in Rust tools and Web-managed local command plugins | Command v1 implemented; external protocol design deferred |
+| [04 - Tool plugins](design/04-tool-plugins.md) | Built-in Rust tools and Web-managed local command plugins | Command v1 and v2, including optional session processes |
 | [05 - Performance](design/05-performance.md) | Startup acceptance, resource measurement, and optimization | Draft design; startup goal confirmed |
 | [06 - Security](design/06-security.md) | Trust, authorization, side effects, and separate isolation work | Draft design |
 | [07 - TUI and headless frontends](design/07-tui.md) | Grok Build-style layout, approvals, history, and script entry point | Draft design; product defaults accepted |
@@ -102,9 +102,10 @@ interfaces remain proposed; this link is not a claim of completed implementation
 | [11 - Optional container execution](design/11-container-execution.md) | Internal prototype status, target backend architecture, isolation gates, lifecycle, and acceptance | Feature-gated TUI/server integration; native Linux isolation unvalidated |
 | [12 - Context management](design/12-context-management.md) | Source history, transactional compaction, evidence-system evolution, benchmark metrics, and shrinking-window validation | Owner-confirmed priority/direction; detailed design proposed; partial existing implementation |
 | [13 - Tool execution reliability](design/13-tool-execution-reliability.md) | Global worker admission, process exit observations, bounded progress, long-call presentation, cleanup reconciliation, and compatibility boundaries | Draft design proposal; benchmark-only mitigations distinguished from proposed global behavior |
-| [14 - Built-in web client](design/14-web-client.md) | Embedded HTML/CSS/JS session client, project selection, provider/model editing, authentication, streaming, recovery, and known limits | Partial implementation; live sessions only |
+| [14 - Built-in web client](design/14-web-client.md) | Embedded HTML/CSS/JS session client, project selection, provider/model editing, authentication, streaming, recovery, and known limits | Live sessions and opt-in saved history |
 | [15 - Prompt cache stability](design/15-prompt-cache.md) | Append-only request-prefix invariant, diagnosed cache-prefix drift, staged repair, accounting, and validation | Owner-confirmed direction; implementation in progress |
 | [16 - Default tool network access](design/16-tool-network-access.md) | Default local/container networking, independent filesystem and approval boundaries, offline configuration, migration, and platform validation | Implemented; macOS local and Docker Desktop offline checks; native Linux validation outstanding |
+| [17 - Extensibility](design/17-extensibility.md) | Implementation audit, trust boundaries, capability model, optional SDK/host and future applications | Proposal with an experimental [Goal pilot](../extensions/typescript/README.md) |
 
 The context-management design also records the exposed Sphinx endurance-run
 findings and a staged follow-up proposal for bounded context and stagnation
@@ -121,7 +122,8 @@ behavior.
 | [03 - Commands and events](contracts/03-command-events.md) | Frontend/runtime interaction, ordering, and backpressure | Draft contract |
 | [04 - Session store](contracts/04-session-store.md) | Persistence, durability, interrupted operations, and recovery | Draft contract |
 | [05 - Configuration](contracts/05-configuration.md) | Configuration snapshots, credentials, permissions, and bounded defaults | Draft contract |
-| [06 - Interactive stdio protocol](contracts/06-stdio-protocol.md) | Private TUI ↔ `nxa-headless --stdio` pipe mapping of commands and events | Draft contract, not implemented |
+| [06 - Interactive stdio protocol](contracts/06-stdio-protocol.md) | Private TUI ↔ `nxa-headless --stdio` pipe mapping of commands and events | Revision 1 implemented; contract draft |
+| [07 - Extension control](contracts/07-extension-control.md) | Existing transport map, application profile, observations, safe reconciliation and proposed scoped control | Experimental private-child profile; shared control proposed |
 
 ## Research
 
@@ -131,6 +133,7 @@ behavior.
 
 - [00 - Project foundation](design/decisions/00-project-foundation.md): accepted project direction.
 - [01 - First-release defaults](design/decisions/01-first-release-defaults.md): accepted permissions, UI, sessions, entry points, authentication, relay scope, and code-simplicity requirements.
+- [02 - Extension boundary](design/decisions/02-extension-boundary.md): pilot choices, alternatives, proposed and deferred decisions.
 
 ## Phase 1 Tasks
 
@@ -146,10 +149,9 @@ behavior.
 
 ## Follow-on migration
 
-Finish the current [native Windows milestone](tasks/16-windows-native-port.md)
-before the [shared Engine Bootstrap and thin-client migration](tasks/17-shared-engine-bootstrap.md).
-The latter records the agreed direction, compatibility gates and packaging
-experiment; it does not describe a shipped interactive stdio backend.
+The [native Windows milestone](tasks/16-windows-native-port.md) and
+[shared Engine Bootstrap and thin-client migration](tasks/17-shared-engine-bootstrap.md)
+record platform and packaging gates. Packaged TUI builds use interactive stdio.
 
 The follow-on [shared and remote container environments task](tasks/18-shared-and-remote-environments.md)
 covers Shared allocation with project-scoped file tools in one trust domain,
@@ -159,6 +161,11 @@ and a later SSH-based remote workspace pilot.
 The [container MCP proposal](tasks/19-container-mcp.md) explores exposing
 NXA's container tools to external agents over stdio, then running third-party
 MCP services in separate containers.
+
+The [extensibility execution plan](tasks/20-extensibility.md) records the
+contract-first roadmap, Goal pilot, measured cost and remaining security gates.
+Use the [Coding Agent runbook](tasks/21-extension-agent.md) for individual
+work items, verification, independent review and restart instructions.
 
 ## Reading Order
 

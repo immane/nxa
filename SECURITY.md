@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-nxa is in the `0.4.0` beta series and has no stable release. Security fixes
+nxa is in the `0.5.0` beta series and has no stable release. Security fixes
 target `main`; older releases and experimental builds do not receive separate
 security maintenance. Scoped milestone acceptance, CI, and benchmark results
 are not evidence of production or cross-platform security readiness.

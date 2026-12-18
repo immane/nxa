@@ -521,6 +521,7 @@ fn handshake_reports_ready_fields_and_history_capability() {
         "sessions",
         "submit",
         "submit-model",
+        "submit-read-only",
         "skills",
         "skills-catalog",
         "project-complete",
@@ -546,6 +547,51 @@ fn handshake_reports_ready_fields_and_history_capability() {
         ready["workspace"]["execution"], "local",
         "ready reports the execution mode"
     );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn read_only_submit_denies_mutation_without_an_approval_prompt() {
+    let mut child = StdioChild::spawn("read-only", &["--scripted-provider"], &[]);
+    child.handshake();
+    let session = create_session(&mut child, "create");
+    child.send_value(&request(
+        "plan",
+        "submit",
+        json!({
+            "session": session,
+            "request": "plan-request",
+            "input": "approval",
+            "profile": "default",
+            "read_only": true,
+        }),
+    ));
+    let mut accepted = false;
+    let mut terminal = false;
+    let mut denied = false;
+    while !accepted || !terminal {
+        let frame = child.next_frame(WAIT);
+        if frame["kind"] == "reply" {
+            assert_eq!(frame["id"], "plan");
+            assert_eq!(frame["reply"], "accepted");
+            accepted = true;
+            continue;
+        }
+        assert_eq!(frame["session"], session);
+        let payload = &frame["payload"];
+        match payload["type"].as_str().expect("event type") {
+            "approval-required" => panic!("read-only runs cannot prompt for approval"),
+            "tool-started" => assert_ne!(payload["tool"], "host_write"),
+            "tool-finished" if payload["outcome"]["status"] == "Denied" => {
+                assert_eq!(payload["outcome"]["effect"], "NotStarted");
+                denied = true;
+            }
+            "run-finished" => terminal = true,
+            _ => {}
+        }
+    }
+    assert!(denied);
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }

@@ -1,0 +1,963 @@
+//! Experimental scoped extension HTTP/SSE adapter.
+//!
+//! Transport-neutral control, receipts, observation projection and protocol
+//! helpers live in the `nxa-extensions` crate. This child module only binds
+//! them to Server/Session ownership, runtime admission and the shared
+//! single-reader SSE slot.
+
+use std::io::Write;
+use std::net::TcpStream;
+use std::sync::Arc;
+
+use nxa_core::{CommandReply, GetSnapshotCommand, RequestId, RunId};
+use nxa_extensions::observation::{Projection, ProjectionOutcome};
+use nxa_runtime::transport::OrderedEventConsumer;
+use serde_json::Value;
+
+use super::*;
+
+impl Server {
+    /// Experimental scoped SSE event projection. Uses the same single
+    /// subscriber slot as legacy SSE so two readers can never consume each
+    /// other's runtime channel. Events are allowlisted through `Projection`
+    /// and delivered only while the grant and live session ownership hold.
+    pub(super) fn extension_events_route(
+        self: &Arc<Self>,
+        request: &Request,
+        control: &Arc<nxa_extensions::control::ExtensionControl>,
+        stream: &mut TcpStream,
+    ) -> Option<Response> {
+        if request.header("authorization").is_some() {
+            return Some(extension_error(
+                nxa_extensions::control::ControlError::Forbidden,
+            ));
+        }
+        if request.path.contains('?') {
+            return Some(json_response(
+                400,
+                &json::error_body("invalid extension request"),
+            ));
+        }
+        let (Some(grant), Some(installation)) = (
+            request.header("x-nxa-grant"),
+            request.header("x-nxa-installation"),
+        ) else {
+            return Some(extension_error(
+                nxa_extensions::control::ControlError::Unauthorized,
+            ));
+        };
+        let Some((session, run)) = nxa_extensions::protocol::events_target(request.route_path())
+        else {
+            return Some(json_response(404, &json::error_body("unknown route")));
+        };
+        let scoped = match control.authorize_session(
+            grant,
+            installation,
+            nxa_extensions::control::Operation::RunObserve,
+            session,
+        ) {
+            Ok(scoped) => scoped,
+            Err(error) => return Some(extension_error(error)),
+        };
+        let run = match RunId::new(run) {
+            Ok(run) => run,
+            Err(_) => return Some(json_response(400, &json::error_body("run id is invalid"))),
+        };
+        let Some(entry) = self.session(session) else {
+            return Some(extension_error(
+                nxa_extensions::control::ControlError::Forbidden,
+            ));
+        };
+        if !Self::extension_owned(&entry, grant) {
+            return Some(extension_error(
+                nxa_extensions::control::ControlError::Forbidden,
+            ));
+        }
+        let admission = entry.inbox.lock().expect("inbox lockable");
+        let admitted = admission.receipts.iter().any(|receipt| {
+            matches!(&receipt.state, PromptReceiptState::Started { run: started, stream_done: false, .. } if started == &run)
+        });
+        let request_id = entry.request_id();
+        let runtime = entry.runtime.lock().expect("runtime lockable");
+        let (reply, _) = self
+            .handle
+            .block_on(runtime.get_snapshot(GetSnapshotCommand {
+                request: request_id,
+                run: run.clone(),
+            }));
+        if reply.reply() != CommandReply::Accepted
+            && !admitted
+            && !Self::has_retained_event(&entry, &run)
+        {
+            return Some(json_response(404, &json::error_body("unknown run")));
+        }
+        drop(runtime);
+        {
+            let mut streaming = entry.streaming.lock().expect("stream flag lockable");
+            if *streaming {
+                return Some(json_response(
+                    409,
+                    &json::error_body("event stream already attached"),
+                ));
+            }
+            *streaming = true;
+        }
+        let _subscriber = SubscriberGuard(&entry.streaming);
+        drop(admission);
+        if let Err(error) = scoped.recheck() {
+            return Some(extension_error(error));
+        }
+        if !Self::extension_owned(&entry, grant) {
+            return Some(extension_error(
+                nxa_extensions::control::ControlError::Forbidden,
+            ));
+        }
+        let legacy_retained = entry
+            .delivery
+            .lock()
+            .expect("delivery lockable")
+            .iter()
+            .any(|state| state.ordering.active_run() == Some(&run));
+        if legacy_retained {
+            return Some(json_response(
+                409,
+                &json::error_body("legacy event stream state is retained for this run"),
+            ));
+        }
+        if entry
+            .scoped_observed
+            .lock()
+            .expect("scoped observed lockable")
+            .contains(&run)
+        {
+            return Some(json_response(
+                409,
+                &json::error_body("events for this run were already consumed"),
+            ));
+        }
+        if http::write_sse_headers(stream).is_err() {
+            return None;
+        }
+        {
+            let mut observed = entry
+                .scoped_observed
+                .lock()
+                .expect("scoped observed lockable");
+            observed.push_back(run.clone());
+            while observed.len() > 8 {
+                observed.pop_front();
+            }
+        }
+        let epoch = scoped.generation();
+        let mut ordered = OrderedEventConsumer::new(8);
+        ordered.adopt(&run);
+        let mut projection = Projection::new(epoch, session, run.as_str());
+        let mut data = entry.data.lock().expect("data channel lockable");
+        let mut control = entry.control.lock().expect("control channel lockable");
+        loop {
+            if scoped.recheck().is_err()
+                || !Self::extension_owned(&entry, grant)
+                || !self
+                    .session(session)
+                    .is_some_and(|current| Arc::ptr_eq(&current, &entry))
+            {
+                let _ = write!(stream, ": access ended\n\n");
+                let _ = stream.flush();
+                break;
+            }
+            let pending_event = {
+                let mut pending = entry.pending.lock().expect("pending lockable");
+                pending.pop_run(&run)
+            };
+            let event = match pending_event {
+                Some(event) => event,
+                None => {
+                    let next = self.handle.block_on(async {
+                        tokio::time::timeout(SSE_IDLE, async {
+                            tokio::select! {
+                                event = data.recv() => event,
+                                event = control.recv() => event,
+                            }
+                        })
+                        .await
+                    });
+                    match next {
+                        Ok(Some(event)) => event,
+                        Ok(None) => {
+                            let _ = write!(stream, ": stream ended\n\n");
+                            let _ = stream.flush();
+                            break;
+                        }
+                        Err(_) => {
+                            if scoped.recheck().is_err() {
+                                break;
+                            }
+                            if write!(stream, ": ping\n\n").is_err() || stream.flush().is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                }
+            };
+            if event.run() != &run {
+                let mut pending = entry.pending.lock().expect("pending lockable");
+                if !pending.push(event) {
+                    let _ = write!(
+                        stream,
+                        ": bounded event backlog; reconnect with snapshot\n\n"
+                    );
+                    let _ = stream.flush();
+                    break;
+                }
+                continue;
+            }
+            let ready = match ordered.push(event) {
+                Ok(ready) => ready,
+                Err(_) => {
+                    let _ = write!(
+                        stream,
+                        ": bounded event reorder; reconnect with snapshot\n\n"
+                    );
+                    let _ = stream.flush();
+                    break;
+                }
+            };
+            let mut terminal_written = false;
+            for event in ready {
+                match projection.project(epoch, &event) {
+                    Ok(ProjectionOutcome::Filtered) | Ok(ProjectionOutcome::Duplicate) => {}
+                    Ok(ProjectionOutcome::Emitted(projected)) => {
+                        if scoped.recheck().is_err() || !Self::extension_owned(&entry, grant) {
+                            let _ = write!(stream, ": access ended\n\n");
+                            let _ = stream.flush();
+                            drop(_subscriber);
+                            self.drain_ready_inbox(&entry);
+                            return None;
+                        }
+                        if projected.terminal {
+                            self.record_model_use(run.as_str());
+                        }
+                        let Ok(encoded) = serde_json::to_string(&projected.to_json()) else {
+                            let _ = write!(stream, ": projection encoding failed\n\n");
+                            let _ = stream.flush();
+                            drop(_subscriber);
+                            self.drain_ready_inbox(&entry);
+                            return None;
+                        };
+                        if write!(stream, "data: {encoded}\n\n").is_err() || stream.flush().is_err()
+                        {
+                            drop(_subscriber);
+                            self.drain_ready_inbox(&entry);
+                            return None;
+                        }
+                        if projected.terminal {
+                            terminal_written = true;
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        let _ = write!(stream, ": projection gap; reconnect with snapshot\n\n");
+                        let _ = stream.flush();
+                        drop(_subscriber);
+                        self.drain_ready_inbox(&entry);
+                        return None;
+                    }
+                }
+            }
+            if terminal_written {
+                let mut inbox = entry.inbox.lock().expect("inbox lockable");
+                for receipt in &mut inbox.receipts {
+                    if let PromptReceiptState::Started {
+                        run: started,
+                        stream_done,
+                        ..
+                    } = &mut receipt.state
+                        && started == &run
+                    {
+                        *stream_done = true;
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        // Releasing the stream slot may allow a queued follow-up to start;
+        // mirror the legacy event route's drain after any stream ends.
+        drop(_subscriber);
+        self.drain_ready_inbox(&entry);
+        None
+    }
+
+    /// Experimental scoped extension routes. Only reachable when a trusted
+    /// host installed an `ExtensionControl`; the binary never does so.
+    pub(super) fn extension_route(
+        self: &Arc<Self>,
+        request: &Request,
+        control: &Arc<nxa_extensions::control::ExtensionControl>,
+    ) -> Response {
+        if request.header("authorization").is_some() {
+            return extension_error(nxa_extensions::control::ControlError::Forbidden);
+        }
+        if request.method == "POST" && request.path.contains('?') {
+            return json_response(400, &json::error_body("invalid extension request"));
+        }
+        let (Some(grant), Some(installation)) = (
+            request.header("x-nxa-grant"),
+            request.header("x-nxa-installation"),
+        ) else {
+            return extension_error(nxa_extensions::control::ControlError::Unauthorized);
+        };
+        let segments: Vec<&str> = request.route_path().split('/').collect();
+        match (request.method.as_str(), segments.as_slice()) {
+            ("GET", ["", "extensions", "v1", "capabilities"]) => {
+                if request.path.contains('?') {
+                    return json_response(400, &json::error_body("invalid extension request"));
+                }
+                match control.discover(grant, installation) {
+                    Ok(view) => json_response(
+                        200,
+                        &body_json(serde_json::json!({
+                            "protocol": { "min": 1, "max": 1 },
+                            "features": view.operations,
+                            "models": view.models,
+                            "read_only": view.read_only,
+                            "limits": {
+                                "max_sessions": view.max_sessions,
+                                "max_runs": view.max_runs,
+                                "accepted_runs": view.accepted_runs,
+                            },
+                            "epoch": view.generation,
+                        })),
+                    ),
+                    Err(error) => extension_error(error),
+                }
+            }
+            ("POST", ["", "extensions", "v1", "sessions"]) => {
+                let view = match control.authorize(
+                    grant,
+                    installation,
+                    nxa_extensions::control::Operation::SessionCreate,
+                ) {
+                    Ok(view) => view,
+                    Err(error) => return extension_error(error),
+                };
+                let body = match extension_json_body(request) {
+                    Some(body)
+                        if body
+                            .keys()
+                            .all(|key| matches!(key.as_str(), "provider" | "model")) =>
+                    {
+                        body
+                    }
+                    _ => return json_response(400, &json::error_body("invalid extension request")),
+                };
+                let provider = body.get("provider").and_then(Value::as_str);
+                let model = body.get("model").and_then(Value::as_str);
+                let (Some(provider), Some(model)) = (provider, model) else {
+                    return json_response(400, &json::error_body("invalid extension request"));
+                };
+                if !view.models.iter().any(|allowed| allowed == model) {
+                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                }
+                let normalized = match nxa_extensions::control::normalized_request(
+                    nxa_extensions::control::Operation::SessionCreate,
+                    &[],
+                    &[("provider", provider), ("model", model)],
+                ) {
+                    Ok(normalized) => normalized,
+                    Err(error) => return extension_error(error),
+                };
+                let project = view.project.clone();
+                // Reserve the new session identity before the durable pending
+                // record so a crash can correlate the target session ID.
+                let (token, session) = match new_session_identity() {
+                    Ok(identity) => identity,
+                    Err(_) => {
+                        return json_response(503, &json::error_body("session unavailable"));
+                    }
+                };
+                let correlation = nxa_extensions::control::OperationCorrelation {
+                    session: Some(token.clone()),
+                    run: None,
+                };
+                self.extension_with_receipt(
+                    control,
+                    grant,
+                    installation,
+                    nxa_extensions::control::Operation::SessionCreate,
+                    request,
+                    &normalized,
+                    correlation,
+                    || {
+                        if let Err(error) = control.bind_session(
+                            grant,
+                            installation,
+                            nxa_extensions::control::Operation::SessionCreate,
+                            &token,
+                        ) {
+                            return extension_error(error);
+                        }
+                        match self.build_session(
+                            session,
+                            Some(provider),
+                            Some(model),
+                            Some(&project),
+                            false,
+                            false,
+                            Some(grant),
+                        ) {
+                            Ok(_) => json_response(
+                                201,
+                                &body_json(serde_json::json!({ "session": token })),
+                            ),
+                            Err(_) => {
+                                control.release_session(grant, &token);
+                                json_response(
+                                    400,
+                                    &json::error_body("session could not be created"),
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+            ("POST", ["", "extensions", "v1", "sessions", session, "runs"])
+                if !session.is_empty() =>
+            {
+                let body = match extension_json_body(request) {
+                    Some(body) => body,
+                    None => {
+                        return json_response(400, &json::error_body("invalid extension request"));
+                    }
+                };
+                let mode = match body.get("delivery") {
+                    None => 0u8,
+                    Some(Value::String(delivery)) if delivery == "queue" => 1,
+                    Some(Value::String(delivery)) if delivery == "steer" => 2,
+                    Some(_) => {
+                        return json_response(400, &json::error_body("invalid extension request"));
+                    }
+                };
+                let allowed: &[&str] = match mode {
+                    0 => &["input", "profile"],
+                    1 => &["delivery", "input", "profile", "submission_id"],
+                    _ => &["delivery", "input", "profile", "run", "submission_id"],
+                };
+                if !body.keys().all(|key| allowed.contains(&key.as_str())) {
+                    return json_response(400, &json::error_body("invalid extension request"));
+                }
+                let Some(input) = body.get("input").and_then(Value::as_str) else {
+                    return json_response(400, &json::error_body("invalid extension request"));
+                };
+                let profile = match body.get("profile") {
+                    None => "extension",
+                    Some(Value::String(profile)) => profile.as_str(),
+                    _ => return json_response(400, &json::error_body("invalid extension request")),
+                };
+                let submission_id = match mode {
+                    0 => None,
+                    _ => {
+                        let Some(id) = body
+                            .get("submission_id")
+                            .and_then(Value::as_str)
+                            .and_then(|id| RequestId::new(id).ok())
+                        else {
+                            return json_response(
+                                400,
+                                &json::error_body("invalid extension request"),
+                            );
+                        };
+                        Some(id)
+                    }
+                };
+                let steer_run = match mode {
+                    2 => {
+                        let Some(run) = body
+                            .get("run")
+                            .and_then(Value::as_str)
+                            .and_then(|run| RunId::new(run).ok())
+                        else {
+                            return json_response(
+                                400,
+                                &json::error_body("invalid extension request"),
+                            );
+                        };
+                        Some(run)
+                    }
+                    _ => None,
+                };
+                let operation = match mode {
+                    0 => nxa_extensions::control::Operation::RunSubmit,
+                    1 => nxa_extensions::control::Operation::QueueAdd,
+                    _ => nxa_extensions::control::Operation::RunSteer,
+                };
+                let scoped =
+                    match control.authorize_session(grant, installation, operation, session) {
+                        Ok(scoped) => scoped,
+                        Err(error) => return extension_error(error),
+                    };
+                // Submit and queue admission both consume run quota under the
+                // existing submit right; a grant with only `queue.add` fails
+                // closed and steering never spends a second run slot.
+                let submit_scoped = if mode == 0 || mode == 1 {
+                    match control.authorize_session(
+                        grant,
+                        installation,
+                        nxa_extensions::control::Operation::RunSubmit,
+                        session,
+                    ) {
+                        Ok(scoped) => Some(scoped),
+                        Err(error) => return extension_error(error),
+                    }
+                } else {
+                    None
+                };
+                let normalized = match mode {
+                    0 => nxa_extensions::control::normalized_request(
+                        nxa_extensions::control::Operation::RunSubmit,
+                        &[session],
+                        &[("input", input), ("profile", profile)],
+                    ),
+                    1 => nxa_extensions::control::normalized_request(
+                        nxa_extensions::control::Operation::QueueAdd,
+                        &[session],
+                        &[
+                            ("input", input),
+                            ("profile", profile),
+                            (
+                                "submission_id",
+                                submission_id.as_ref().map_or("", RequestId::as_str),
+                            ),
+                        ],
+                    ),
+                    _ => nxa_extensions::control::normalized_request(
+                        nxa_extensions::control::Operation::RunSteer,
+                        &[session, steer_run.as_ref().map_or("", RunId::as_str)],
+                        &[
+                            ("input", input),
+                            ("profile", profile),
+                            (
+                                "submission_id",
+                                submission_id.as_ref().map_or("", RequestId::as_str),
+                            ),
+                        ],
+                    ),
+                };
+                let normalized = match normalized {
+                    Ok(normalized) => normalized,
+                    Err(error) => return extension_error(error),
+                };
+                let correlation = nxa_extensions::control::OperationCorrelation {
+                    session: Some((*session).to_owned()),
+                    run: steer_run.as_ref().map(|run| run.as_str().to_owned()),
+                };
+                // Replay and new dispatch both require the live target session
+                // instance, not merely a grant entry naming a reclaimed ID.
+                let Some(entry) = self.session(session) else {
+                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                };
+                if !Self::extension_owned(&entry, grant) {
+                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                }
+                let queue_scope = (mode == 1 || mode == 2).then(|| ExtensionQueueScope {
+                    token: grant.to_owned(),
+                    installation: installation.to_owned(),
+                    session: (*session).to_owned(),
+                });
+                self.extension_with_receipt(
+                    control,
+                    grant,
+                    installation,
+                    operation,
+                    request,
+                    &normalized,
+                    correlation,
+                    || {
+                        if let Err(error) = scoped.recheck() {
+                            return extension_error(error);
+                        }
+                        if let Some(submit_scoped) = &submit_scoped
+                            && let Err(error) = submit_scoped.recheck()
+                        {
+                            return extension_error(error);
+                        }
+                        let Some(current) = self.session(session) else {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
+                        };
+                        if !Arc::ptr_eq(&entry, &current) || !Self::extension_owned(&current, grant)
+                        {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
+                        }
+                        let reservation = if let Some(submit_scoped) = &submit_scoped {
+                            let mut reservation = match control.reserve_run(submit_scoped) {
+                                Ok(reservation) => reservation,
+                                Err(error) => return extension_error(error),
+                            };
+                            // Admission is the linearization point against
+                            // revocation and expiry.
+                            if let Err(error) = reservation.admit() {
+                                return extension_error(error);
+                            }
+                            Some(reservation)
+                        } else {
+                            None
+                        };
+                        #[cfg(test)]
+                        if let Some(gate) = &self.extension_before_dispatch {
+                            gate();
+                        }
+                        let safe = match mode {
+                            0 => serde_json::json!({
+                                "input": input,
+                                "profile": profile,
+                                "mode": "read_only",
+                            }),
+                            1 => serde_json::json!({
+                                "input": input,
+                                "profile": profile,
+                                "mode": "read_only",
+                                "delivery": "queue",
+                                "submission_id": submission_id
+                                    .as_ref()
+                                    .map_or("", RequestId::as_str),
+                            }),
+                            _ => serde_json::json!({
+                                "input": input,
+                                "profile": profile,
+                                "delivery": "steer",
+                                "submission_id": submission_id
+                                    .as_ref()
+                                    .map_or("", RequestId::as_str),
+                                "run": steer_run.as_ref().map_or("", RunId::as_str),
+                            }),
+                        };
+                        let response = self
+                            .submit_run_scoped(&entry, &safe, queue_scope)
+                            .unwrap_or_else(|| {
+                                json_response(400, &json::error_body("run was refused"))
+                            });
+                        if let Some(reservation) = reservation
+                            && !matches!(response.status, 201 | 202)
+                        {
+                            // No run was minted for any non-2xx response.
+                            reservation.rollback();
+                        }
+                        response
+                    },
+                )
+            }
+            ("POST", ["", "extensions", "v1", "sessions", session, "restore"])
+                if !session.is_empty() =>
+            {
+                let view = match control.authorize(
+                    grant,
+                    installation,
+                    nxa_extensions::control::Operation::SessionRestore,
+                ) {
+                    Ok(view) => view,
+                    Err(error) => return extension_error(error),
+                };
+                let body = match extension_json_body(request) {
+                    Some(body)
+                        if body
+                            .keys()
+                            .all(|key| matches!(key.as_str(), "provider" | "model")) =>
+                    {
+                        body
+                    }
+                    _ => return json_response(400, &json::error_body("invalid extension request")),
+                };
+                let provider = body.get("provider").and_then(Value::as_str);
+                let model = body.get("model").and_then(Value::as_str);
+                let (Some(provider), Some(model)) = (provider, model) else {
+                    return json_response(400, &json::error_body("invalid extension request"));
+                };
+                if !view.models.iter().any(|allowed| allowed == model) {
+                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                }
+                // Explicit restore is closed to a saved session already bound
+                // to the grant's project; missing bindings fail closed.
+                let bound = self
+                    .session_projects
+                    .lock()
+                    .expect("session projects lockable")
+                    .as_ref()
+                    .and_then(|bindings| bindings.entries.get(*session).cloned())
+                    .flatten();
+                if bound.as_deref() != Some(view.project.as_str()) {
+                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                }
+                let normalized = match nxa_extensions::control::normalized_request(
+                    nxa_extensions::control::Operation::SessionRestore,
+                    &[session],
+                    &[("provider", provider), ("model", model)],
+                ) {
+                    Ok(normalized) => normalized,
+                    Err(error) => return extension_error(error),
+                };
+                let correlation = nxa_extensions::control::OperationCorrelation {
+                    session: Some((*session).to_owned()),
+                    run: None,
+                };
+                self.extension_with_receipt(
+                    control,
+                    grant,
+                    installation,
+                    nxa_extensions::control::Operation::SessionRestore,
+                    request,
+                    &normalized,
+                    correlation,
+                    || {
+                        if let Err(error) = control.authorize(
+                            grant,
+                            installation,
+                            nxa_extensions::control::Operation::SessionRestore,
+                        ) {
+                            return extension_error(error);
+                        }
+                        if let Err(error) = control.bind_session(
+                            grant,
+                            installation,
+                            nxa_extensions::control::Operation::SessionRestore,
+                            session,
+                        ) {
+                            return extension_error(error);
+                        }
+                        match self.restore_session_owned(
+                            session,
+                            Some(provider),
+                            Some(model),
+                            Some(&view.project),
+                            false,
+                            Some(grant),
+                        ) {
+                            Ok(_) => json_response(
+                                200,
+                                &body_json(serde_json::json!({
+                                    "session": session,
+                                    "restored": true,
+                                })),
+                            ),
+                            Err(error) => {
+                                control.release_session(grant, session);
+                                json_response(error.status(), &json::error_body(error.message()))
+                            }
+                        }
+                    },
+                )
+            }
+            (
+                "POST",
+                [
+                    "",
+                    "extensions",
+                    "v1",
+                    "sessions",
+                    session,
+                    "runs",
+                    run,
+                    "cancel",
+                ],
+            ) if !session.is_empty() && !run.is_empty() => {
+                let scoped = match control.authorize_session(
+                    grant,
+                    installation,
+                    nxa_extensions::control::Operation::RunCancel,
+                    session,
+                ) {
+                    Ok(scoped) => scoped,
+                    Err(error) => return extension_error(error),
+                };
+                let normalized = match nxa_extensions::control::normalized_request(
+                    nxa_extensions::control::Operation::RunCancel,
+                    &[session, run],
+                    &[],
+                ) {
+                    Ok(normalized) => normalized,
+                    Err(error) => return extension_error(error),
+                };
+                let valid_body =
+                    matches!(extension_json_body(request), Some(body) if body.is_empty());
+                if !valid_body {
+                    return json_response(400, &json::error_body("invalid extension request"));
+                }
+                let correlation = nxa_extensions::control::OperationCorrelation {
+                    session: Some((*session).to_owned()),
+                    run: Some((*run).to_owned()),
+                };
+                let Some(entry) = self.session(session) else {
+                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                };
+                if !Self::extension_owned(&entry, grant) {
+                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                }
+                self.extension_with_receipt(
+                    control,
+                    grant,
+                    installation,
+                    nxa_extensions::control::Operation::RunCancel,
+                    request,
+                    &normalized,
+                    correlation,
+                    || {
+                        if let Err(error) = scoped.recheck() {
+                            return extension_error(error);
+                        }
+                        let Some(current) = self.session(session) else {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
+                        };
+                        if !Arc::ptr_eq(&entry, &current) || !Self::extension_owned(&current, grant)
+                        {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
+                        }
+                        self.cancel(&current, run).unwrap_or_else(|| {
+                            json_response(400, &json::error_body("run was refused"))
+                        })
+                    },
+                )
+            }
+            ("GET", ["", "extensions", "v1", "sessions", session, "snapshot"])
+                if !session.is_empty() =>
+            {
+                match control.authorize_session(
+                    grant,
+                    installation,
+                    nxa_extensions::control::Operation::RunSnapshot,
+                    session,
+                ) {
+                    Ok(scoped) => {
+                        if let Err(error) = scoped.recheck() {
+                            return extension_error(error);
+                        }
+                        let run = request
+                            .path
+                            .split_once('?')
+                            .and_then(|(_, query)| {
+                                let mut parts = query.split('&');
+                                let pair = parts.next()?;
+                                (parts.next().is_none())
+                                    .then(|| pair.strip_prefix("run="))
+                                    .flatten()
+                            })
+                            .unwrap_or("");
+                        if run.is_empty() {
+                            return json_response(
+                                400,
+                                &json::error_body("invalid extension request"),
+                            );
+                        }
+                        let Some(entry) = self.session(scoped.session()) else {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
+                        };
+                        if !Self::extension_owned(&entry, grant) {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
+                        }
+                        let response = self.snapshot(&entry, run).unwrap_or_else(|| {
+                            json_response(404, &json::error_body("unknown run"))
+                        });
+                        // Do not deliver data if the scope was revoked or
+                        // expired while the snapshot was being collected.
+                        if let Err(error) = scoped.recheck() {
+                            return extension_error(error);
+                        }
+                        response
+                    }
+                    Err(error) => extension_error(error),
+                }
+            }
+            _ => json_response(404, &json::error_body("unknown route")),
+        }
+    }
+
+    /// Whether the live session instance is still the one created by this
+    /// exact extension grant. Session IDs alone convey no ownership across
+    /// restore, replacement, or reclamation.
+    pub(super) fn extension_owned(entry: &Session, token: &str) -> bool {
+        entry
+            .extension_owner
+            .lock()
+            .expect("extension owner lockable")
+            .as_deref()
+            == Some(token)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn extension_with_receipt(
+        &self,
+        control: &Arc<nxa_extensions::control::ExtensionControl>,
+        token: &str,
+        installation: &str,
+        operation: nxa_extensions::control::Operation,
+        request: &Request,
+        normalized: &[u8],
+        correlation: nxa_extensions::control::OperationCorrelation,
+        dispatch: impl FnOnce() -> Response,
+    ) -> Response {
+        let Some(operation_id) = request.header("x-nxa-operation") else {
+            return json_response(400, &json::error_body("operation identity is required"));
+        };
+        match control.begin_operation_correlated(
+            token,
+            installation,
+            operation,
+            operation_id,
+            normalized,
+            correlation,
+        ) {
+            Ok(nxa_extensions::control::OperationReceipt::Replay { status, body }) => {
+                Response::new(status, "application/json", body)
+            }
+            Ok(nxa_extensions::control::OperationReceipt::Reserved(mut ticket)) => {
+                let response = dispatch();
+                if matches!(
+                    operation,
+                    nxa_extensions::control::Operation::RunSubmit
+                        | nxa_extensions::control::Operation::QueueAdd
+                ) && matches!(response.status, 201 | 202)
+                    && let Ok(body) = serde_json::from_slice::<Value>(&response.body)
+                    && let Some(run) = body.get("run").and_then(Value::as_str)
+                    && let Err(error) =
+                        ticket.correlate(nxa_extensions::control::OperationCorrelation {
+                            session: None,
+                            run: Some(run.to_owned()),
+                        })
+                {
+                    return extension_error(error);
+                }
+                match ticket.finish(Some((response.status, response.body.clone()))) {
+                    Ok(()) => response,
+                    Err(_) => json_response(
+                        503,
+                        &json::error_body("extension operation outcome is uncertain"),
+                    ),
+                }
+            }
+            Err(error) => extension_error(error),
+        }
+    }
+}
+
+/// Builds a runtime reply body with its HTTP status.
+/// Strictly parses one closed extension JSON object, rejecting duplicate keys,
+/// trailing content and non-object roots.
+fn extension_json_body(request: &Request) -> Option<serde_json::Map<String, Value>> {
+    nxa_extensions::protocol::parse_json_object(&request.body, crate::http::MAX_BODY_BYTES)
+}
+
+fn extension_error(error: nxa_extensions::control::ControlError) -> Response {
+    let (status, message) = nxa_extensions::protocol::error_reply(error);
+    json_response(status, &json::error_body(message))
+}

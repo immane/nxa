@@ -1,0 +1,499 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "discovery",
+      "definition": "Discovery",
+      "value": {
+        "protocol": {"min": 1, "max": 1},
+        "features": ["session.create", "run.submit", "run.cancel", "run.snapshot", "run.observe", "queue.add", "run.steer", "session.restore"],
+        "models": ["m"],
+        "read_only": true,
+        "limits": {"max_sessions": 1, "max_runs": 2, "accepted_runs": 0},
+        "epoch": 1
+      }
+    },
+    {
+      "name": "discovery-additive-descriptive-field",
+      "definition": "Discovery",
+      "value": {
+        "protocol": {"min": 1, "max": 1, "future": true},
+        "features": ["session.create", "run.submit", "future.operation"],
+        "models": ["m"],
+        "read_only": true,
+        "limits": {"max_sessions": 1, "max_runs": 2, "accepted_runs": 0},
+        "epoch": 1,
+        "publisher": "future-field"
+      }
+    },
+    {
+      "name": "discovery-partial-overlap",
+      "definition": "Discovery",
+      "value": {
+        "protocol": {"min": 0, "max": 1},
+        "features": ["run.snapshot"],
+        "models": ["m"],
+        "read_only": true,
+        "limits": {"max_sessions": 1, "max_runs": 2, "accepted_runs": 0},
+        "epoch": 1
+      }
+    },
+    {
+      "name": "create-request",
+      "definition": "CreateRequest",
+      "value": {"provider": "mock", "model": "m"}
+    },
+    {
+      "name": "create-response",
+      "definition": "CreateResponse",
+      "value": {"session": "session-one"}
+    },
+    {
+      "name": "submit-request",
+      "definition": "SubmitRequest",
+      "value": {"input": "hello", "profile": "extension"}
+    },
+    {
+      "name": "submit-request-legacy-no-profile",
+      "definition": "SubmitRequest",
+      "value": {"input": "hello"}
+    },
+    {
+      "name": "submit-response",
+      "definition": "SubmitResponse",
+      "value": {"reply": "accepted", "run": "run-1"}
+    },
+    {
+      "name": "submit-response-busy",
+      "definition": "SubmitResponse",
+      "value": {"reply": "busy", "run": "run-previous"}
+    },
+    {
+      "name": "cancel-request",
+      "definition": "CancelRequest",
+      "value": {}
+    },
+    {
+      "name": "cancel-response",
+      "definition": "CancelResponse",
+      "value": {"reply": "accepted", "run": "run-1"}
+    },
+    {
+      "name": "cancel-response-finalized",
+      "definition": "CancelResponse",
+      "value": {"reply": "already-finalized", "run": "run-1"}
+    },
+    {
+      "name": "cancel-response-busy",
+      "definition": "CancelResponse",
+      "value": {"reply": "busy"}
+    },
+    {
+      "name": "cancel-response-stale",
+      "definition": "CancelResponse",
+      "value": {"reply": "stale-or-unknown-target"}
+    },
+    {
+      "name": "cancel-response-rejected",
+      "definition": "CancelResponse",
+      "value": {"reply": "rejected", "error": "extension grant cannot perform operation"}
+    },
+    {
+      "name": "queue-request",
+      "definition": "QueueRequest",
+      "value": {"input": "follow up", "profile": "extension", "delivery": "queue", "submission_id": "queue-1"}
+    },
+    {
+      "name": "queue-response",
+      "definition": "QueueResponse",
+      "value": {"reply": "queued", "id": "queue-1"}
+    },
+    {
+      "name": "steer-request",
+      "definition": "SteerRequest",
+      "value": {"input": "adjust", "profile": "extension", "delivery": "steer", "submission_id": "steer-1", "run": "run-1"}
+    },
+    {
+      "name": "steer-response",
+      "definition": "SteerResponse",
+      "value": {"reply": "steering", "id": "steer-1"}
+    },
+    {
+      "name": "restore-request",
+      "definition": "RestoreRequest",
+      "value": {"provider": "mock", "model": "m"}
+    },
+    {
+      "name": "restore-response",
+      "definition": "RestoreResponse",
+      "value": {"session": "saved-one", "restored": true}
+    },
+    {
+      "name": "snapshot-active",
+      "definition": "Snapshot",
+      "value": {
+        "run": "run-1",
+        "lifecycle": "active",
+        "outcome": null,
+        "last_sequence": null,
+        "content_truncated": false,
+        "pending_approvals": [],
+        "known_outcomes": []
+      }
+    },
+    {
+      "name": "snapshot-active-sequence-zero",
+      "definition": "Snapshot",
+      "value": {
+        "session": "session-one",
+        "run": "run-1",
+        "lifecycle": "active",
+        "outcome": null,
+        "last_sequence": 0,
+        "content_truncated": false,
+        "pending_approvals": [],
+        "known_outcomes": []
+      }
+    },
+    {
+      "name": "snapshot-finalized",
+      "definition": "Snapshot",
+      "value": {
+        "run": "run-1",
+        "lifecycle": "finalized",
+        "outcome": "completed",
+        "last_sequence": 3,
+        "content_truncated": false,
+        "pending_approvals": [],
+        "known_outcomes": [
+          {
+            "call": "call-1",
+            "status": "Succeeded",
+            "effect": "KnownApplied",
+            "evidence": "HostObserved"
+          }
+        ]
+      }
+    },
+    {
+      "name": "snapshot-additive-descriptive-field",
+      "definition": "Snapshot",
+      "value": {
+        "run": "run-1",
+        "lifecycle": "finalized",
+        "outcome": "completed",
+        "last_sequence": 3,
+        "content_truncated": false,
+        "pending_approvals": [],
+        "known_outcomes": [],
+        "future_counter": 7
+      }
+    },
+    {
+      "name": "grant-error",
+      "definition": "GrantError",
+      "value": {"error": "extension grant is invalid"}
+    },
+    {
+      "name": "projected-event",
+      "definition": "ProjectedEvent",
+      "value": {
+        "epoch": 1,
+        "session": "session-one",
+        "run": "run-1",
+        "cursor": 0,
+        "source_sequence": 0,
+        "kind": "run.started",
+        "terminal": false,
+        "detail": {"request": "request-one"}
+      }
+    },
+    {
+      "name": "stdio-ready-additive-description",
+      "definition": "StdioReady",
+      "value": {
+        "v": 1,
+        "kind": "ready",
+        "protocol": 1,
+        "server": "nxa-headless/0.5.0",
+        "capabilities": ["sessions", "submit", "submit-read-only", "snapshot", "cancel"],
+        "limits": {"max_frame_bytes": 1048576, "max_pending_requests": 64, "max_sessions": 1},
+        "workspace": {"root": "/tmp/project", "execution": "local"},
+        "build": "descriptive-additive-field"
+      }
+    },
+    {
+      "name": "stdio-submit-request-additive-description",
+      "definition": "StdioSubmitRequest",
+      "value": {
+        "v": 1,
+        "kind": "request",
+        "id": "submit-1",
+        "op": "submit",
+        "request": "req-submit",
+        "session": "sess-1",
+        "input": "hello",
+        "profile": "plan",
+        "read_only": true,
+        "trace_label": "descriptive-additive-field"
+      }
+    },
+    {
+      "name": "stdio-snapshot-reply",
+      "definition": "StdioReplyWithSnapshot",
+      "value": {
+        "v": 1,
+        "kind": "reply",
+        "id": "snapshot",
+        "reply": "accepted",
+        "result": {
+          "session": "sess-1",
+          "run": "run-1",
+          "lifecycle": "finalized",
+          "outcome": "completed",
+          "last_sequence": 7,
+          "content_truncated": false,
+          "pending_approvals": [],
+          "known_outcomes": []
+        }
+      }
+    }
+  ],
+  "rejected": [
+    {
+      "name": "malformed-discovery-missing-limits",
+      "definition": "Discovery",
+      "value": {
+        "protocol": {"min": 1, "max": 1},
+        "features": [],
+        "models": [],
+        "read_only": true,
+        "epoch": 1
+      }
+    },
+    {
+      "name": "malformed-discovery-feature-type",
+      "definition": "Discovery",
+      "value": {
+        "protocol": {"min": 1, "max": 1},
+        "features": [7],
+        "models": ["m"],
+        "read_only": true,
+        "limits": {"max_sessions": 1, "max_runs": 1, "accepted_runs": 0},
+        "epoch": 1
+      }
+    },
+    {
+      "name": "malformed-create-request-additive-field",
+      "definition": "CreateRequest",
+      "value": {"provider": "mock", "model": "m", "mode": "auto"}
+    },
+    {
+      "name": "malformed-submit-request-additive-field",
+      "definition": "SubmitRequest",
+      "value": {"input": "hello", "mode": "auto"}
+    },
+    {
+      "name": "malformed-cancel-request-extra-field",
+      "definition": "CancelRequest",
+      "value": {"reason": "operator"}
+    },
+    {
+      "name": "malformed-snapshot-extra-required-missing",
+      "definition": "Snapshot",
+      "value": {
+        "run": "run-1",
+        "lifecycle": "active",
+        "outcome": null,
+        "last_sequence": 0,
+        "pending_approvals": [],
+        "known_outcomes": []
+      }
+    },
+    {
+      "name": "malformed-snapshot-bad-outcome",
+      "definition": "Snapshot",
+      "value": {
+        "run": "run-1",
+        "lifecycle": "finalized",
+        "outcome": "done",
+        "last_sequence": 1,
+        "content_truncated": false,
+        "pending_approvals": [],
+        "known_outcomes": []
+      }
+    },
+    {
+      "name": "malformed-cancel-reply-alias",
+      "definition": "CancelResponse",
+      "value": {"reply": "finalized"}
+    },
+    {
+      "name": "malformed-stdio-version",
+      "definition": "StdioHello",
+      "value": {"v": 2, "kind": "hello", "protocol": {"min": 1, "max": 1}, "client": "old"}
+    },
+    {
+      "name": "malformed-stdio-unknown-reply",
+      "definition": "StdioReplyFrame",
+      "value": {"v": 1, "kind": "reply", "id": "id", "reply": "done"}
+    },
+    {
+      "name": "malformed-stdio-event-unknown-payload",
+      "definition": "StdioEventFrame",
+      "value": {
+        "v": 1,
+        "kind": "event",
+        "session": "sess-1",
+        "run": "run-1",
+        "seq": 1,
+        "payload": {"type": "unknown-future-event"}
+      }
+    },
+    {
+      "name": "malformed-stdio-usage-finality",
+      "definition": "StdioUsageFrame",
+      "value": {
+        "v": 1,
+        "kind": "event",
+        "session": "sess-1",
+        "run": "run-1",
+        "seq": 1,
+        "payload": {"type": "usage", "finality": "Estimated"}
+      }
+    },
+    {
+      "name": "malformed-stdio-run-finished-outcome",
+      "definition": "StdioRunFinishedFrame",
+      "value": {
+        "v": 1,
+        "kind": "event",
+        "session": "sess-1",
+        "run": "run-1",
+        "seq": 1,
+        "payload": {
+          "type": "run-finished",
+          "outcome": "success",
+          "persistence": "Ephemeral",
+          "error": null,
+          "persistence_error": null
+        }
+      }
+    },
+    {
+      "name": "malformed-snapshot-active-with-outcome",
+      "definition": "Snapshot",
+      "value": {
+        "run": "run-1",
+        "lifecycle": "active",
+        "outcome": "completed",
+        "last_sequence": 1,
+        "content_truncated": false,
+        "pending_approvals": [],
+        "known_outcomes": []
+      }
+    },
+    {
+      "name": "malformed-snapshot-finalized-without-sequence",
+      "definition": "Snapshot",
+      "value": {
+        "run": "run-1",
+        "lifecycle": "finalized",
+        "outcome": "completed",
+        "last_sequence": null,
+        "content_truncated": false,
+        "pending_approvals": [],
+        "known_outcomes": []
+      }
+    },
+    {
+      "name": "malformed-stdio-snapshot-active-with-outcome",
+      "definition": "StdioReplyWithSnapshot",
+      "value": {
+        "v": 1,
+        "kind": "reply",
+        "id": "snapshot",
+        "reply": "accepted",
+        "result": {
+          "session": "sess-1",
+          "run": "run-1",
+          "lifecycle": "active",
+          "outcome": "completed",
+          "last_sequence": 1,
+          "content_truncated": false,
+          "pending_approvals": [],
+          "known_outcomes": []
+        }
+      }
+    },
+    {
+      "name": "malformed-stdio-unsupported-queue-operation",
+      "definition": "StdioRequestFrame",
+      "value": {
+        "v": 1,
+        "kind": "request",
+        "id": "queue-1",
+        "op": "queue.add",
+        "request": "req-queue",
+        "session": "sess-1",
+        "input": "hello"
+      }
+    },
+    {
+      "name": "malformed-stdio-unsupported-steer-operation",
+      "definition": "StdioRequestFrame",
+      "value": {
+        "v": 1,
+        "kind": "request",
+        "id": "steer-1",
+        "op": "run.steer",
+        "request": "req-steer",
+        "run": "run-1",
+        "input": "hello"
+      }
+    },
+    {
+      "name": "malformed-queue-request-extra-field",
+      "definition": "QueueRequest",
+      "value": {"input": "x", "delivery": "queue", "submission_id": "q", "mode": "auto"}
+    },
+    {
+      "name": "malformed-steer-request-missing-run",
+      "definition": "SteerRequest",
+      "value": {"input": "x", "delivery": "steer", "submission_id": "s"}
+    },
+    {
+      "name": "malformed-restore-response-false",
+      "definition": "RestoreResponse",
+      "value": {"session": "saved-one", "restored": false}
+    }
+  ],
+  "wireFixtures": [
+    {"name": "hello", "definition": "StdioHello", "fixture": "frame-hello"},
+    {"name": "ready", "definition": "StdioReady", "fixture": "frame-ready"},
+    {"name": "ready-legacy", "definition": "StdioReady", "fixture": "frame-ready-legacy"},
+    {"name": "protocol-error", "definition": "StdioProtocolError", "fixture": "frame-protocol-error"},
+    {"name": "session-create-request", "definition": "StdioRequestFrame", "fixture": "request-session-create"},
+    {"name": "submit-request", "definition": "StdioRequestFrame", "fixture": "request-submit"},
+    {"name": "cancel-request", "definition": "StdioRequestFrame", "fixture": "request-cancel"},
+    {"name": "snapshot-request", "definition": "StdioRequestFrame", "fixture": "request-snapshot"},
+    {"name": "reply-accepted", "definition": "StdioReplyFrame", "fixture": "reply-accepted"},
+    {"name": "reply-busy", "definition": "StdioReplyFrame", "fixture": "reply-busy"},
+    {"name": "reply-finalized", "definition": "StdioReplyFrame", "fixture": "reply-finalized"},
+    {"name": "reply-stale", "definition": "StdioReplyFrame", "fixture": "reply-stale"},
+    {"name": "reply-rejected", "definition": "StdioReplyFrame", "fixture": "reply-rejected"},
+    {"name": "run-started", "definition": "StdioEventFrame", "fixture": "event-run-started"},
+    {"name": "model-request-started", "definition": "StdioEventFrame", "fixture": "event-model-request-started"},
+    {"name": "assistant-text", "definition": "StdioEventFrame", "fixture": "event-assistant-text"},
+    {"name": "model-request-finished", "definition": "StdioEventFrame", "fixture": "event-model-request-finished"},
+    {"name": "usage", "definition": "StdioEventFrame", "fixture": "event-usage"},
+    {"name": "context-reduced", "definition": "StdioEventFrame", "fixture": "event-context-reduced"},
+    {"name": "run-finished", "definition": "StdioEventFrame", "fixture": "event-run-finished"},
+    {"name": "snapshot", "definition": "StdioSnapshot", "fixture": "snapshot"}
+  ],
+  "rawMalformed": [
+    {"name": "truncated-json", "text": "{\"error\":"},
+    {"name": "array-root", "text": "[]"},
+    {"name": "scalar-root", "text": "\"ready\""}
+  ]
+}

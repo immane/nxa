@@ -550,3 +550,164 @@ different port, bundle identity and data directory and did not touch the
 existing App on port 8471. Launching the unmodified DMG copy from Finder,
 the default-browser menu action, upgrade and a real container run are not
 covered by these checks.
+
+## Task 20: external Goal pilot
+
+2026-12-16, local macOS 26.3.1 arm64, Rust 1.99.0, Node 22.23.1.
+Base `46e72a5` versus the same workspace plus the additive
+`submit-read-only` advertisement. No changes to features, lockfile or assets.
+Both ad-hoc signed builds used `CARGO_NET_OFFLINE=true sh scripts/package-macos-dmg.sh OUT`
+with separate empty outputs and the same temporary Swift duplicate-map
+overlay described above. Both passed the script's signature, byte and DMG
+verification checks. These are local comparisons, not release guarantees.
+
+| Integrated macOS, extensions disabled | Base | Pilot |
+| --- | ---: | ---: |
+| `Contents/Resources/nxa` (release-package, container, `z`, fat LTO), B | 4,315,776 | 4,315,776 |
+| Repacked DMG, B | 1,396,981 | 1,396,389 |
+| Nine `web.rs` embedded files, raw B | 596,744 | 596,744 |
+| Unique normal dependency tree entries, workspace + external | 18 + 57 | 18 + 57 |
+| Spawn → decoded ready, ms p50 / p95 | 2.276 / 4.332 | 2.359 / 2.691 |
+| Idle child RSS at ready, KiB p50 / p95 | 3,344 / 3,360 | 3,344 / 3,360 |
+| Active child RSS at pending approval, KiB p50 / p95 | 4,432 / 4,528 | 4,464 / 4,496 |
+| Scripted submit → terminal, ms p50 / p95 | 1.219 / 1.838 | 1.256 / 1.335 |
+| Submit + one reply + 17 events including LF, B | 4,595 | 4,595 |
+
+The new ready array entry adds 19 encoded bytes once per handshake. The
+small compressed-size difference is not a predicted saving. Count versions
+with `cargo tree -p nxa-cli --features container --locked --offline --edges normal --prefix none`,
+strip trailing ` (*)`, sort uniquely and split on `nxa-`. This includes
+the CLI itself and excludes dev/build edges.
+
+**Timing recipe:** one warm-up then 20 fresh integrated children per build,
+nearest-rank percentiles using `tools/perf/stdio_ready.py`'s `HELLO`,
+`isolated_environment` and `summarize_ms` helpers. Use `nxa headless --stdio
+--scripted-provider`, unbuffered binary pipes, compact JSON lines, monotonic
+clock and discarded stderr. After ready and a `ps -o rss= -p PID` sample,
+create one session; time `submit` (`id:"0"`, `request:"task0"`, `input:"hello"`,
+`profile:"default"`, `read_only:true`) through decoding `run-finished`.
+Then submit `approval` with read-only false, sample RSS on the pending notice,
+close stdin and reap. The first run includes a scripted provider and fake
+tools, encoding, pipe I/O and Python decoding, **not** isolated Rust dispatch
+time or TUI first input. RSS samples are neither peak nor tree-wide.
+
+**Optional host cost, measured separately:** the same sample count and
+percentiles with the candidate, Node and a local HTTP provider. Create a
+paused two-candidate Goal in advance. Time a fresh `node extensions/typescript/host.mts
+… /goal resume …` process until the server consumes its first full request,
+then sample the Node PID before replying with a valid one-test selection.
+Startup including Node, SDK, state I/O, child launch and first local request
+was **64.51 / 70.80 ms** p50/p95; Node alone was **81,168 / 81,696 KiB**
+RSS. This is a material opt-in cost. Do not start this host by default or
+assume a process per Goal scales.
+
+In a warm Node process, one warm-up and 20 batches of 1,000 in-memory
+exchanges measured **4.17 / 4.35 µs** per exchange (p50/p95 of batch means).
+Parse one accepted reply, six JSON events (start, task start, one text
+fragment, validated task finish, final usage, terminal) and a matching
+snapshot through `collect` and `confirm` with a no-op observer. This is SDK
+decoding and dispatch, excluding byte framing, I/O, storage, authentication
+and rendering. No standalone Rust event-cost, other OS, live model or
+interactive startup regression claim. [Gates and interpretation](tasks/20-extensibility.md).
+
+## Task 20 scoped control E10–E17 (local check)
+
+2026-12-16, macOS 26.3.1 arm64, Rust 1.99.0. The prior release-package
+multicall executable (`target/stage4-implementation/.../nxa`, 4,315,776 B,
+built before the committed `471411c` scoped-control prototype, i.e. the 5a
+pilot package) was compared with a fresh build of the current uncommitted
+E10–E17 tree using the same target, features and link flags:
+`CARGO_NET_OFFLINE=true CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z cargo rustc
+--profile release-package --locked --target aarch64-apple-darwin -p nxa-cli
+--features container --bin nxa -- -C llvm-args=--enable-machine-outliner=never`.
+
+| Artifact / cost | Prior | E10–E17 tree |
+| --- | ---: | ---: |
+| Integrated `nxa` executable, B | 4,315,776 | 4,382,080 |
+| Delta, B | — | +66,304 |
+| Normal dependency tree entries (workspace + external) | 18 + 57 | 18 + 57 |
+
+Investigation of the 4 KiB review trigger: no dependency, feature, Cargo.lock
+or embedded-asset change; the growth is the in-process Rust extension control,
+bounded ledger and observation module now compiled into the server binary even
+though activation remains host-only and disabled by default. DMG compression,
+warm startup latency and RSS were not remeasured for this delta; this is a
+local executable comparison, not a release-size or cross-platform guarantee.
+
+## Task 20 scoped protocol, SDK and host E20–E26 (local check)
+
+2026-12-17, same macOS arm64 host, Rust 1.99.0, same release-package target,
+features and link flags as the E10–E17 check. This compares the E10–E17
+artifact with the current tree after scoped discovery, SSE observation,
+queue/steer withdrawal and explicit restore were added:
+
+| Artifact / cost | E10–E17 tree | E20–E26 tree | Delta |
+| --- | ---: | ---: | ---: |
+| Integrated `nxa` executable, B | 4,382,080 | 4,415,232 | +33,152 |
+| Versus 5a pilot, B | 4,315,776 | 4,415,232 | +99,456 |
+| Normal dependency tree entries | 18 + 57 | 18 + 57 | 0 |
+| Embedded Web assets | unchanged | unchanged | 0 |
+
+Investigation of the 4 KiB review trigger: no `Cargo.toml`, `Cargo.lock`,
+feature, embedded asset or release-manifest change; the growth is the
+host-only scoped adapter and observation projection routes in the server
+binary (still disabled unless a trusted host calls `set_extension_control`).
+The optional Node host/SDK remain outside the Rust distribution and were not
+bundled. DMG compression, warm startup latency and process RSS were not
+remeasured for this delta; this is a local executable comparison, not a
+release-size or cross-platform guarantee.
+
+## Task 20 E32 disabled-extension measurement (local check)
+
+2026-12-17, same macOS arm64 host, Rust 1.99.0, integrated release-package
+multicall binary `target/measurement-e26/aarch64-apple-darwin/release-package/nxa`
+(4,415,232 B), extensions disabled by default (no extension control installed
+and no host running). One warm-up then 20 fresh `nxa headless --stdio
+--scripted-provider` children with isolated HOME, unbuffered binary pipes,
+compact JSON lines, nearest-rank percentiles using `tools/perf/stdio_ready.py`
+helpers; each sample measured spawn→decoded ready, idle RSS at ready, one
+scripted `read_only` submit→decoded `run-finished`, and active RSS at the
+pending approval notice before closing stdin and reaping.
+
+| Integrated child, extensions disabled | 5a pilot | E32 tree |
+| --- | ---: | ---: |
+| Spawn → decoded ready, ms p50 / p95 | 2.359 / 2.691 | 2.484 / 2.765 |
+| Idle child RSS at ready, KiB p50 / p95 | 3,344 / 3,360 | 3,264 / 3,280 |
+| Scripted submit → terminal, ms p50 / p95 | 1.256 / 1.335 | 0.206 / 0.258 |
+| Active child RSS at pending approval, KiB p50 / p95 | 4,464 / 4,496 | 4,144 / 4,208 |
+| Integrated executable, B | 4,315,776 | 4,415,232 |
+| Normal dependency tree entries (workspace + external) | 18 + 57 | 18 + 57 |
+| Embedded Web assets | unchanged | unchanged |
+
+The submit timing differs in method from the earlier pilot run (same scripted
+provider and frame endpoint but a fresh unbuffered reader/warm-up batch), so
+it is not used as a performance-regression claim; ready/RSS are local samples,
+not peak/tree-wide, cross-platform or release guarantees. DMG compression,
+interactive TUI first-input latency and browser-engine behavior were not
+remeasured. Extensions are absent from the packaged binary's default path; the
+compiled-in host-only adapter is not activated by CLI, environment or config.
+
+## Task 20 extension crate extraction (local check)
+
+2026-12-17, same macOS arm64 host and release-package flags. The
+transport-neutral extension domain was extracted from `nxa-server` into the
+new workspace crate `nxa-extensions` (`control`, `observation`, `protocol`);
+the scoped HTTP/SSE adapter moved to `crates/nxa-server/src/server/extension.rs`.
+Behavior and wire formats are unchanged.
+
+| Artifact / cost | Before extraction | After extraction | Delta |
+| --- | ---: | ---: | ---: |
+| Integrated `nxa` executable, B | 4,415,232 | 4,398,688 | -16,544 |
+| Versus 5a pilot, B | 4,315,776 | 4,398,688 | +82,912 |
+| Normal dependency tree entries (workspace + external) | 18 + 57 | 19 + 57 | +1 workspace crate |
+| External dependencies / embedded Web assets | unchanged | unchanged | 0 |
+| Scoped/extension tests | server 305 total | 45 `nxa-extensions` + 263 `nxa-server` | 3 new protocol tests |
+
+The workspace-entry increase is the explicitly added internal
+`nxa-extensions` crate (no external dependency, feature, asset or release
+script change). `cargo fmt --all --check`, Clippy `-D warnings` for both
+crates, and sequential nextest runs passed; the server durable fault-injection
+hook is enabled only through the crate's `test-hooks` feature in server
+dev-dependencies, never in normal/package builds. This remains a local
+executable comparison; DMG compression/RSS/cross-platform were not
+remeasured for this refactor.

@@ -145,7 +145,13 @@ pub fn read_request(stream: &mut TcpStream) -> Result<Request, HttpError> {
         }
         if matches!(
             name.as_str(),
-            "content-length" | "host" | "origin" | "authorization"
+            "content-length"
+                | "host"
+                | "origin"
+                | "authorization"
+                | "x-nxa-grant"
+                | "x-nxa-installation"
+                | "x-nxa-operation"
         ) && headers.contains_key(&name)
         {
             return Err(bad(400, "request header is repeated"));

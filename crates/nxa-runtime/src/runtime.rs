@@ -2569,7 +2569,13 @@ impl Runtime {
             {
                 return Err(Terminal::limit("model turn budget exhausted"));
             }
-            let compacted = compact_live_context(&self.shared, active)?;
+            let compacted = match compact_live_context(&self.shared, active) {
+                Ok(reduction) => reduction,
+                Err(_) if context_compaction::byte_projection_deferred(&self.shared, active) => {
+                    None
+                }
+                Err(terminal) => return Err(terminal),
+            };
             let initial = active.initial_context_reduction.take();
             let combined_reduction = compacted.is_some() && initial.is_some();
             let mut reduction = match (compacted, initial) {
@@ -2957,7 +2963,18 @@ impl Runtime {
                             else {
                                 return Err(Terminal::cancelled());
                             };
-                            compact_live_context(&self.shared, active)?
+                            match compact_live_context(&self.shared, active) {
+                                Ok(reduction) => reduction,
+                                Err(_)
+                                    if context_compaction::byte_projection_deferred(
+                                        &self.shared,
+                                        active,
+                                    ) =>
+                                {
+                                    None
+                                }
+                                Err(terminal) => return Err(terminal),
+                            }
                         };
                         if let Some(reduction) = reduction {
                             let mut state = self.shared.state.lock().await;
@@ -4990,7 +5007,11 @@ impl Runtime {
         if active.terminal.is_some() {
             return Ok(RunState::Finished);
         }
-        if let Some(reduction) = compact_live_context(&self.shared, active)? {
+        if let Some(reduction) = match compact_live_context(&self.shared, active) {
+            Ok(reduction) => reduction,
+            Err(_) if context_compaction::byte_projection_deferred(&self.shared, active) => None,
+            Err(terminal) => return Err(terminal),
+        } {
             publish_context_reduction(&self.shared, active, run, reduction);
         }
         active.source_cursor = active.conversation.len();
