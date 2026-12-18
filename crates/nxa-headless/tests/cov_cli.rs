@@ -251,8 +251,28 @@ fn is_runtime_finish_diagnostic(line: &str) -> bool {
     line.starts_with("nxa-runtime: run finished run=")
 }
 
-/// Asserts stderr is exactly `expected`, apart from the one variable-valued
-/// runtime finish diagnostic emitted after a completed run.
+/// Identifies a bounded per-request provider usage diagnostic. Run, turn, and
+/// usage counters vary with execution, while every field stays present.
+fn is_runtime_usage_telemetry_diagnostic(line: &str) -> bool {
+    line.starts_with("nxa-runtime: provider usage telemetry run=")
+        && [
+            " turn=",
+            " purpose=",
+            " input_tokens=",
+            " output_tokens=",
+            " cache_read_input_tokens=",
+            " cache_write_input_tokens=",
+            " provider_usage_measurement=",
+            " estimated_input_tokens=",
+            " estimate_scale_millis=",
+            " estimate_measurement=",
+        ]
+        .iter()
+        .all(|field| line.contains(field))
+}
+
+/// Asserts stderr is exactly `expected`, apart from the variable-valued
+/// runtime finish and provider usage diagnostics emitted during a run.
 fn assert_stderr_lines(stderr: &str, expected: &[&str]) {
     let mut finish_diagnostics = 0;
     let lines: Vec<&str> = stderr
@@ -276,6 +296,13 @@ fn assert_stderr_lines(stderr: &str, expected: &[&str]) {
                         "incomplete runtime diagnostic: {line}"
                     );
                 }
+                return false;
+            }
+            if line.starts_with("nxa-runtime: provider usage telemetry ") {
+                assert!(
+                    is_runtime_usage_telemetry_diagnostic(line),
+                    "incomplete runtime usage diagnostic: {line}"
+                );
                 return false;
             }
             true
@@ -872,7 +899,8 @@ fn stdout_carries_only_machine_records_and_stderr_carries_the_banner() {
                     || line == USAGE
                     || line == RUNTIME_CONTEXT_BUDGET
                     || line.starts_with("nxa-headless: ")
-                    || is_runtime_finish_diagnostic(line),
+                    || is_runtime_finish_diagnostic(line)
+                    || is_runtime_usage_telemetry_diagnostic(line),
                 "stderr carries only diagnostics: {line}"
             );
             assert!(
@@ -1174,10 +1202,27 @@ fn merged_stream_orders_the_banner_before_the_records() {
         1,
         "the run emits one runtime diagnostic"
     );
+    let usage_diagnostics: Vec<_> = body
+        .iter()
+        .copied()
+        .filter(|line| line.starts_with("nxa-runtime: provider usage telemetry "))
+        .collect();
+    assert!(
+        !usage_diagnostics.is_empty(),
+        "the run reports provider usage diagnostics"
+    );
+    assert!(
+        usage_diagnostics
+            .iter()
+            .all(|line| is_runtime_usage_telemetry_diagnostic(line)),
+        "usage diagnostics keep their bounded field set"
+    );
     let records: Vec<_> = body
         .iter()
         .copied()
-        .filter(|line| !is_runtime_finish_diagnostic(line))
+        .filter(|line| {
+            !is_runtime_finish_diagnostic(line) && !is_runtime_usage_telemetry_diagnostic(line)
+        })
         .collect();
     let prefix = format!("rev={OUTPUT_REV} ");
     for line in &records {
@@ -1229,6 +1274,13 @@ fn broken_stdout_pipe_exits_without_panic() {
     assert!(
         invocation.stderr.lines().any(is_runtime_finish_diagnostic),
         "the completed run keeps its bounded diagnostic"
+    );
+    assert!(
+        invocation
+            .stderr
+            .lines()
+            .any(is_runtime_usage_telemetry_diagnostic),
+        "the completed run keeps its usage diagnostics"
     );
     for marker in ["panicked", "Broken pipe", "BrokenPipe"] {
         assert!(
