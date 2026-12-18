@@ -2872,6 +2872,24 @@ impl Runtime {
                     effective_limits.max_tool_output_bytes = self.shared.effective_output_budget;
                     let response_validated =
                         crate::protocol::validate_batch(&events, &effective_limits).is_ok();
+                    if let EventPayload::ModelRequestStarted {
+                        turn: started_turn,
+                        purpose,
+                        raw_estimated_input_tokens,
+                        estimate_scale_millis,
+                        ..
+                    } = &started_payload
+                    {
+                        context_compaction::record_provider_usage_telemetry(
+                            &self.shared,
+                            run,
+                            started_turn,
+                            *purpose,
+                            *raw_estimated_input_tokens,
+                            *estimate_scale_millis,
+                            &events,
+                        );
+                    }
                     self.publish_model_request_finished(run, &turn, response_validated)
                         .await;
                     if stream_overflow.load(Ordering::SeqCst) || prefix.exceeded.is_some() {
@@ -2989,6 +3007,10 @@ impl Runtime {
                                 return Err(Terminal::limit(
                                     "run duration exhausted while recovering provider access",
                                 ));
+                            }
+                            if let Some(stage) = active.pending_compaction.as_mut() {
+                                stage.summary_retry_count =
+                                    stage.summary_retry_count.saturating_add(1);
                             }
                             let turn_n = active.turn_seq;
                             active.turn_seq += 1;

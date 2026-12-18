@@ -247,6 +247,9 @@ pub(super) struct PendingCompaction {
     no_progress_retry_used: bool,
     // One bounded chunk-split retry after a provider reports request overflow.
     overflow_retry_used: bool,
+    summary_started_at: Option<StdInstant>,
+    summary_chunk_count: usize,
+    pub(super) summary_retry_count: u32,
     // Multiple independent source chunks use bounded parallel map + reduction.
     pub(super) summary_map: bool,
 }
@@ -267,6 +270,9 @@ impl PendingCompaction {
             summary_retry_depth: 0,
             no_progress_retry_used: false,
             overflow_retry_used: false,
+            summary_started_at: None,
+            summary_chunk_count: 1,
+            summary_retry_count: 0,
             summary_map: false,
         }
     }
@@ -592,6 +598,7 @@ fn next_summary_request(
             .expect("summary stage remains installed");
         stage.summary_chunks[index] = head.to_owned();
         stage.summary_chunks.insert(index + 1, tail.to_owned());
+        stage.summary_chunk_count = stage.summary_chunk_count.saturating_add(1);
     };
     let remaining_chunks = active.pending_compaction.as_ref().map_or(0, |stage| {
         stage
@@ -1040,6 +1047,9 @@ fn stage_planned_reduction(
         summary_retry_depth: 0,
         no_progress_retry_used: false,
         overflow_retry_used: false,
+        summary_started_at: None,
+        summary_chunk_count: 1,
+        summary_retry_count: 0,
         summary_map: false,
     };
     let removed = plan.removed;
@@ -1108,6 +1118,8 @@ fn stage_planned_reduction(
                 ));
             }
             stage.summary_map = stage.summary_chunks.len() > 1;
+            stage.summary_started_at = Some(StdInstant::now());
+            stage.summary_chunk_count = stage.summary_chunks.len();
             let required_calls = stage
                 .summary_chunks
                 .len()
@@ -1463,6 +1475,11 @@ fn commit(
         false,
     )?;
     let estimated = estimate(active, &projected);
+    let chunk_count = stage.summary_chunk_count;
+    let retry_count = stage.summary_retry_count;
+    let summary_latency_ms = stage.summary_started_at.map_or(0, |started| {
+        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    });
     diagnose_budget(
         shared,
         active,
@@ -1511,6 +1528,16 @@ fn commit(
             i128::from(before_estimated) - i128::from(estimated),
         ));
     }
+    let retained_bytes = reduction.retained_bytes;
+    let removed_items = reduction.removed_items;
+    let retained_items = reduction.retained_items;
+    let (window_tokens, reserve) = window.unwrap_or((0, 0));
+    shared.diagnostic(format_args!(
+        "nxa-runtime: compaction telemetry run={} turn={} method={method} chunk_count={chunk_count} retry_count={retry_count} summary_latency_ms={summary_latency_ms} before_estimated_input_tokens={before_estimated} after_estimated_input_tokens={estimated} estimated_savings_tokens={} retained_bytes={retained_bytes} removed_items={removed_items} retained_items={retained_items} output_reserve_tokens={reserve} window_tokens={window_tokens} estimate_measurement=heuristic_not_provider_usage",
+        active.run.as_str(),
+        turn.as_str(),
+        i128::from(before_estimated) - i128::from(estimated),
+    ));
     let run = active.run.clone();
     publish_context_reduction(shared, active, &run, reduction);
     Ok(())
@@ -1563,6 +1590,8 @@ pub(super) fn ingest_summary(
                 stage.overflow_retry_used = true;
                 stage.summary_chunks[stage.summary_index] = head;
                 stage.summary_chunks.insert(stage.summary_index + 1, tail);
+                stage.summary_chunk_count = stage.summary_chunk_count.saturating_add(1);
+                stage.summary_retry_count = stage.summary_retry_count.saturating_add(1);
                 stage.summary_in_flight = false;
                 shared.diagnostic(format_args!(
                     "nxa-runtime: summary request overflow run={} turn_sequence={}; retrying once with split chunks; original conversation and accepted staged memory preserved",
@@ -1628,6 +1657,8 @@ pub(super) fn ingest_summary(
             stage.summary_chunks[stage.summary_index] = head;
             stage.summary_chunks.insert(stage.summary_index + 1, tail);
             stage.summary_retry_depth += 1;
+            stage.summary_chunk_count = stage.summary_chunk_count.saturating_add(1);
+            stage.summary_retry_count = stage.summary_retry_count.saturating_add(1);
             stage.summary_in_flight = false;
             shared.diagnostic(format_args!(
                 "nxa-runtime: summary output limit run={} turn_sequence={}; retrying smaller chunk retry={}/{} chunk_bytes={} previous_partial_discarded=true",
@@ -1658,6 +1689,7 @@ pub(super) fn ingest_summary(
         // Never accept the partial response; an identical second incomplete
         // response is unlikely to improve without changing request conditions.
         stage.no_progress_retry_used = true;
+        stage.summary_retry_count = stage.summary_retry_count.saturating_add(1);
         stage.summary_in_flight = false;
         shared.diagnostic(format_args!(
             "nxa-runtime: incomplete context summary run={} turn_sequence={} reason={finish_reason:?} split_depth={}; retrying same chunk within remaining turn budget; previous_partial_discarded=true",
@@ -1695,6 +1727,7 @@ pub(super) fn ingest_summary(
             ));
         }
         stage.no_progress_retry_used = true;
+        stage.summary_retry_count = stage.summary_retry_count.saturating_add(1);
         stage.summary_in_flight = false;
         shared.diagnostic(format_args!(
             "nxa-runtime: empty context summary run={} turn_sequence={}; retrying once; original conversation and accepted staged memory preserved",
@@ -2141,6 +2174,15 @@ pub(super) async fn execute_summary_map_phase(
                         error: active.terminal_error.clone(),
                     });
                 }
+                record_provider_usage_telemetry(
+                    &runtime.shared,
+                    run,
+                    &prepared.turn,
+                    nxa_core::ModelRequestPurpose::Summary,
+                    Some(prepared.raw_estimate),
+                    active.summary_token_estimator.scale_millis(),
+                    &events,
+                );
                 if valid {
                     observe_estimate(
                         &mut active.summary_token_estimator,
@@ -2165,6 +2207,8 @@ pub(super) async fn execute_summary_map_phase(
                                 split_summary_source_chunk(&prepared.task.chunk)
                         {
                             stage.overflow_retry_used = true;
+                            stage.summary_chunk_count = stage.summary_chunk_count.saturating_add(1);
+                            stage.summary_retry_count = stage.summary_retry_count.saturating_add(1);
                             runtime.shared.diagnostic(format_args!(
                                 "nxa-runtime: summary request overflow run={} turn_sequence={}; retrying once with split chunks; original conversation and accepted staged memory preserved",
                                 run.as_str(),
@@ -2203,6 +2247,10 @@ pub(super) async fn execute_summary_map_phase(
                             active.access_failure_attempts,
                             replayed_without_output,
                         ) {
+                            if let Some(stage) = active.pending_compaction.as_mut() {
+                                stage.summary_retry_count =
+                                    stage.summary_retry_count.saturating_add(1);
+                            }
                             access_retries.push((
                                 prepared.task.clone(),
                                 prepared.turn.clone(),
@@ -2257,6 +2305,10 @@ pub(super) async fn execute_summary_map_phase(
                             "context summary output limit recovery exhausted; original conversation preserved",
                         ));
                     };
+                    if let Some(stage) = active.pending_compaction.as_mut() {
+                        stage.summary_chunk_count = stage.summary_chunk_count.saturating_add(1);
+                        stage.summary_retry_count = stage.summary_retry_count.saturating_add(1);
+                    }
                     runtime.shared.diagnostic(format_args!(
                         "nxa-runtime: summary output limit run={} turn_sequence={}; retrying smaller chunk retry={}/{} chunk_bytes={} previous_partial_discarded=true",
                         run.as_str(),
@@ -2296,6 +2348,7 @@ pub(super) async fn execute_summary_map_phase(
                         ));
                     }
                     stage.no_progress_retry_used = true;
+                    stage.summary_retry_count = stage.summary_retry_count.saturating_add(1);
                     runtime.shared.diagnostic(format_args!(
                         "nxa-runtime: incomplete context summary run={} turn_sequence={} reason={finish_reason:?} split_depth={}; retrying same chunk within remaining turn budget; previous_partial_discarded=true",
                         run.as_str(),
@@ -2336,6 +2389,7 @@ pub(super) async fn execute_summary_map_phase(
                         ));
                     }
                     stage.no_progress_retry_used = true;
+                    stage.summary_retry_count = stage.summary_retry_count.saturating_add(1);
                     runtime.shared.diagnostic(format_args!(
                         "nxa-runtime: empty context summary run={} turn_sequence={}; retrying once; original conversation and accepted staged memory preserved",
                         run.as_str(),
@@ -2437,6 +2491,7 @@ pub(super) struct HeldSummary {
     cancel: CancellationToken,
     handle: Option<JoinHandle<Vec<ProviderEvent>>>,
     completed_summary: Option<String>,
+    started_at: StdInstant,
 }
 
 pub(super) fn finish_background_summary(
@@ -2500,6 +2555,7 @@ fn accept_held_summary(
     history_len: usize,
     removed: usize,
     summary: &str,
+    started_at: Option<StdInstant>,
 ) -> Result<bool, Terminal> {
     let turn = TurnId::new("context-projection")
         .map_err(|_| Terminal::failed_internal("projection turn identity is invalid"))?;
@@ -2566,6 +2622,9 @@ fn accept_held_summary(
         summary_retry_depth: 0,
         no_progress_retry_used: false,
         overflow_retry_used: false,
+        summary_started_at: started_at,
+        summary_chunk_count: 1,
+        summary_retry_count: 0,
         summary_map: false,
     };
     commit(shared, active, stage, Some(summary.to_owned()), "summarize")?;
@@ -2762,6 +2821,7 @@ fn start_background_summary_locked(
         cancel,
         handle: None,
         completed_summary: None,
+        started_at: StdInstant::now(),
     };
     let provider = runtime.provider().clone();
     let worker_request = request;
@@ -2860,6 +2920,15 @@ pub(super) async fn drive_background_summary(
                 error: active.terminal_error.clone(),
             });
         }
+        record_provider_usage_telemetry(
+            &runtime.shared,
+            run,
+            &held.turn,
+            nxa_core::ModelRequestPurpose::Summary,
+            Some(held.raw_estimate),
+            active.summary_token_estimator.scale_millis(),
+            &events,
+        );
         if valid {
             observe_estimate(
                 &mut active.summary_token_estimator,
@@ -2889,6 +2958,7 @@ pub(super) async fn drive_background_summary(
                     held.history_len,
                     held.removed,
                     &summary,
+                    Some(held.started_at),
                 )? {
                     runtime.shared.diagnostic(format_args!(
                         "nxa-runtime: held background summary committed run={} turn={}",
@@ -2943,6 +3013,7 @@ pub(super) async fn drive_background_summary(
                         held.history_len,
                         held.removed,
                         &summary,
+                        Some(held.started_at),
                     )? {
                         return Ok(());
                     }
@@ -2999,6 +3070,44 @@ pub(super) async fn drive_background_summary(
         return Ok(());
     }
     start_background_summary_locked(runtime, active, run)
+}
+
+/// Persists one bounded diagnostic record per provider invocation. Missing
+/// usage fields stay explicit (`unknown`); heuristic request estimates are
+/// labeled separately and never presented as provider token counts.
+pub(super) fn record_provider_usage_telemetry(
+    shared: &Shared,
+    run: &RunId,
+    turn: &TurnId,
+    purpose: nxa_core::ModelRequestPurpose,
+    raw_estimate: Option<u64>,
+    scale_millis: u64,
+    events: &[ProviderEvent],
+) {
+    let usage = events.iter().rev().find_map(|event| match event {
+        ProviderEvent::Usage(usage) if usage.finality() == UsageFinality::Final => Some(*usage),
+        ProviderEvent::TurnFinished(finished) => Some(finished.usage()),
+        _ => None,
+    });
+    let display = |value: Option<u64>| {
+        value.map_or_else(|| "unknown".to_owned(), |tokens| tokens.to_string())
+    };
+    let input = usage.and_then(|usage| usage.input_tokens());
+    let output = usage.and_then(|usage| usage.output_tokens());
+    let cache_read = usage.and_then(|usage| usage.cache_read_input_tokens());
+    let cache_write = usage.and_then(|usage| usage.cache_write_input_tokens());
+    let estimate = raw_estimate.map(|raw| raw.saturating_mul(scale_millis).div_ceil(1000));
+    shared.diagnostic(format_args!(
+        "nxa-runtime: provider usage telemetry run={} turn={} purpose={:?} input_tokens={} output_tokens={} cache_read_input_tokens={} cache_write_input_tokens={} provider_usage_measurement=provider_reported_or_unknown estimated_input_tokens={} estimate_scale_millis={scale_millis} estimate_measurement=heuristic_not_provider_usage",
+        run.as_str(),
+        turn.as_str(),
+        purpose,
+        display(input),
+        display(output),
+        display(cache_read),
+        display(cache_write),
+        display(estimate),
+    ));
 }
 
 pub(super) fn record_summary_usage(
@@ -4526,6 +4635,9 @@ mod tests {
             summary_retry_depth: 0,
             no_progress_retry_used: false,
             overflow_retry_used: false,
+            summary_started_at: None,
+            summary_chunk_count: 1,
+            summary_retry_count: 0,
             summary_map: false,
         });
         active.turns_used = 1;
@@ -4916,6 +5028,83 @@ mod tests {
                 active.derived_memory.as_deref(),
                 Some("Prior accepted memory.")
             );
+        }
+    }
+
+    #[test]
+    fn provider_usage_and_compaction_telemetry_label_estimates_and_persist_unknowns() {
+        let (shared, _data) = shared_with_data();
+        let capture = BudgetCapture::default();
+        *shared.diagnostic_writer.lock().unwrap() = Some(Box::new(capture.clone()));
+        let run = RunId::new("telemetry-run").unwrap();
+        let turn = TurnId::new("telemetry-turn").unwrap();
+        let usage =
+            Usage::new(Some(120), Some(30), UsageFinality::Final).with_cache(Some(40), Some(5));
+        record_provider_usage_telemetry(
+            &shared,
+            &run,
+            &turn,
+            nxa_core::ModelRequestPurpose::Task,
+            Some(1_000),
+            1250,
+            &[ProviderEvent::TurnFinished(TurnFinished::new(
+                FinishReason::Stop,
+                usage,
+                None,
+            ))],
+        );
+        record_provider_usage_telemetry(
+            &shared,
+            &run,
+            &turn,
+            nxa_core::ModelRequestPurpose::Summary,
+            Some(2_000),
+            1250,
+            &[],
+        );
+        let mut active = loaded_history(ContextCompactionStrategy::Summarize);
+        let summary_usage =
+            Usage::new(Some(2600), Some(20), UsageFinality::Final).with_cache(Some(900), None);
+        prepare(&shared, &mut active);
+        ingest_summary(
+            &shared,
+            &mut active,
+            &run,
+            vec![
+                ProviderEvent::TextDelta {
+                    item_key: "summary".into(),
+                    text: "Telemetry summary.".into(),
+                },
+                ProviderEvent::TurnFinished(TurnFinished::new(
+                    FinishReason::Stop,
+                    summary_usage,
+                    None,
+                )),
+            ],
+            &mut StreamedPrefix::default(),
+        )
+        .unwrap_or_else(|terminal| panic!("summary failed: {:?}", terminal.error));
+        let log = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(log.matches("provider usage telemetry").count(), 2);
+        assert!(log.contains("purpose=Task input_tokens=120 output_tokens=30 cache_read_input_tokens=40 cache_write_input_tokens=5"));
+        assert!(log.contains("purpose=Summary input_tokens=unknown output_tokens=unknown cache_read_input_tokens=unknown cache_write_input_tokens=unknown"));
+        assert!(log.contains("estimated_input_tokens=1250 estimate_scale_millis=1250 estimate_measurement=heuristic_not_provider_usage"));
+        assert!(log.contains("provider_usage_measurement=provider_reported_or_unknown"));
+        let telemetry = log
+            .lines()
+            .find(|line| line.contains("compaction telemetry"))
+            .expect("compaction telemetry line");
+        for field in [
+            "method=summarize",
+            "chunk_count=",
+            "retry_count=",
+            "summary_latency_ms=",
+            "before_estimated_input_tokens=",
+            "after_estimated_input_tokens=",
+            "retained_bytes=",
+            "estimate_measurement=heuristic_not_provider_usage",
+        ] {
+            assert!(telemetry.contains(field), "missing {field}: {telemetry}");
         }
     }
 
