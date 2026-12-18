@@ -2706,6 +2706,94 @@ fn replayed_submission_with_a_new_operation_id_does_not_charge_twice() {
 }
 
 #[test]
+fn replayed_submission_succeeds_after_run_quota_is_exhausted() {
+    let (base, mock) = serve_mock();
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let token = issue_grant(
+        &control,
+        "planner",
+        "project-1",
+        1,
+        all_operations(),
+        1,
+        1,
+        50_000,
+    );
+    let (port, _, _) = spawn(Arc::clone(&control), &base);
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &token,
+        INSTALLATION,
+        Some("create-exhausted-replay"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session");
+    let runs = format!("/extensions/v1/sessions/{session}/runs");
+    let queued_body =
+        r#"{"input":"only run slot","delivery":"queue","submission_id":"exhausted-submission"}"#;
+    let (status, first) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("exhausted-operation-one"),
+        Some(queued_body),
+    );
+    assert_eq!(status, 201, "{first}");
+    let run = first["run"].as_str().expect("run");
+    let snapshot = wait_extension_finalized(port, session, run, &token, INSTALLATION);
+    assert_eq!(snapshot["outcome"], "completed");
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(control.inspect(&token).unwrap().accepted_runs, 1);
+
+    let (status, replay) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("exhausted-operation-two"),
+        Some(queued_body),
+    );
+    assert_eq!(status, 201, "{replay}");
+    assert_eq!(replay, first);
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(control.inspect(&token).unwrap().accepted_runs, 1);
+
+    let (status, conflict) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("exhausted-operation-conflict"),
+        Some(
+            r#"{"input":"changed input","delivery":"queue","submission_id":"exhausted-submission"}"#,
+        ),
+    );
+    assert_eq!(status, 409, "{conflict}");
+    assert_eq!(control.inspect(&token).unwrap().accepted_runs, 1);
+
+    let (status, exhausted) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("exhausted-operation-new"),
+        Some(r#"{"input":"second real task"}"#),
+    );
+    assert_eq!(status, 429, "{exhausted}");
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(control.inspect(&token).unwrap().accepted_runs, 1);
+}
+
+#[test]
 fn revoked_scoped_observer_drains_runtime_and_unblocks_follow_up_work() {
     let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
     let (release_tx, release_rx) = mpsc::sync_channel(0);

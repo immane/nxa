@@ -4255,7 +4255,7 @@ impl Server {
     /// remembered for terminal-time recording.
     fn submit_run(self: &Arc<Self>, session: &Arc<Session>, body: &Value) -> Option<Response> {
         let mut new_work = false;
-        self.submit_run_scoped(session, body, None, &mut new_work)
+        self.submit_run_scoped(session, body, None, || Ok(()), &mut new_work)
     }
 
     fn submit_run_scoped(
@@ -4263,6 +4263,7 @@ impl Server {
         session: &Arc<Session>,
         body: &Value,
         extension_scope: Option<ExtensionQueueScope>,
+        prepare_new_work: impl FnOnce() -> Result<(), Response>,
         new_work: &mut bool,
     ) -> Option<Response> {
         let model =
@@ -4419,6 +4420,9 @@ impl Server {
             )
         {
             return Some(reply);
+        }
+        if let Err(response) = prepare_new_work() {
+            return Some(response);
         }
         if let Some(run) = steer_run {
             let id = queue_id.expect("steering requires an input id");

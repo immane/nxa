@@ -726,24 +726,6 @@ impl Server {
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
                         }
-                        let reservation = if let Some(submit_scoped) = &submit_scoped {
-                            let mut reservation = match control.reserve_run(submit_scoped) {
-                                Ok(reservation) => reservation,
-                                Err(error) => return extension_error(error),
-                            };
-                            // Admission is the linearization point against
-                            // revocation and expiry.
-                            if let Err(error) = reservation.admit() {
-                                return extension_error(error);
-                            }
-                            Some(reservation)
-                        } else {
-                            None
-                        };
-                        #[cfg(test)]
-                        if let Some(gate) = &self.extension_before_dispatch {
-                            gate();
-                        }
                         let safe = match mode {
                             0 => serde_json::json!({
                                 "input": input,
@@ -769,9 +751,31 @@ impl Server {
                                 "run": steer_run.as_ref().map_or("", RunId::as_str),
                             }),
                         };
+                        let mut reservation = None;
                         let mut accepted_new = false;
                         let response = self
-                            .submit_run_scoped(&entry, &safe, queue_scope, &mut accepted_new)
+                            .submit_run_scoped(
+                                &entry,
+                                &safe,
+                                queue_scope,
+                                || {
+                                    if let Some(submit_scoped) = &submit_scoped {
+                                        let mut admitted = control
+                                            .reserve_run(submit_scoped)
+                                            .map_err(extension_error)?;
+                                        // Admission is the linearization point
+                                        // against revocation and expiry.
+                                        admitted.admit().map_err(extension_error)?;
+                                        reservation = Some(admitted);
+                                    }
+                                    #[cfg(test)]
+                                    if let Some(gate) = &self.extension_before_dispatch {
+                                        gate();
+                                    }
+                                    Ok(())
+                                },
+                                &mut accepted_new,
+                            )
                             .unwrap_or_else(|| {
                                 json_response(400, &json::error_body("run was refused"))
                             });
