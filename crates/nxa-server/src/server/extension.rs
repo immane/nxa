@@ -727,15 +727,17 @@ impl Server {
                                 "run": steer_run.as_ref().map_or("", RunId::as_str),
                             }),
                         };
+                        let mut accepted_new = false;
                         let response = self
-                            .submit_run_scoped(&entry, &safe, queue_scope)
+                            .submit_run_scoped(&entry, &safe, queue_scope, &mut accepted_new)
                             .unwrap_or_else(|| {
                                 json_response(400, &json::error_body("run was refused"))
                             });
                         if let Some(reservation) = reservation
-                            && !matches!(response.status, 201 | 202)
+                            && !accepted_new
                         {
-                            // No run was minted for any non-2xx response.
+                            // Retained Replay responses and refused requests
+                            // did not mint a run or queue slot; refund them.
                             reservation.rollback();
                         }
                         response

@@ -4253,7 +4253,8 @@ impl Server {
     /// a model that did not run. An accepted run with a bound model is
     /// remembered for terminal-time recording.
     fn submit_run(self: &Arc<Self>, session: &Arc<Session>, body: &Value) -> Option<Response> {
-        self.submit_run_scoped(session, body, None)
+        let mut new_work = false;
+        self.submit_run_scoped(session, body, None, &mut new_work)
     }
 
     fn submit_run_scoped(
@@ -4261,6 +4262,7 @@ impl Server {
         session: &Arc<Session>,
         body: &Value,
         extension_scope: Option<ExtensionQueueScope>,
+        new_work: &mut bool,
     ) -> Option<Response> {
         let model =
             match resolve_selection(session.provider.as_deref(), session.model.as_deref(), body) {
@@ -4451,7 +4453,7 @@ impl Server {
         if !inbox.waiting.is_empty()
             || (queue_id.is_some() && *session.streaming.lock().expect("stream flag lockable"))
         {
-            return Some(match queue_id {
+            let response = match queue_id {
                 Some(id) => {
                     let response = inbox.push(
                         id,
@@ -4469,9 +4471,13 @@ impl Server {
                         serde_json::json!({ "reply": "busy", "error": "session has queued prompts" }),
                     ),
                 ),
-            });
+            };
+            if response.status == 202 {
+                *new_work = true;
+            }
+            return Some(response);
         }
-        Some(self.launch_run(
+        let response = self.launch_run(
             session,
             model,
             InboxInput::User(command, skill, allow_helper_edits),
@@ -4479,7 +4485,11 @@ impl Server {
             queue_id,
             true,
             extension_scope,
-        ))
+        );
+        if matches!(response.status, 201 | 202) {
+            *new_work = true;
+        }
+        Some(response)
     }
 
     fn start_inbox_head(self: &Arc<Self>, session: &Arc<Session>, id: &str) -> Response {

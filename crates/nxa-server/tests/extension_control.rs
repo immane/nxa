@@ -2596,6 +2596,85 @@ fn same_settings_legacy_restore_and_foreign_run_steer_drop_extension_access() {
 }
 
 #[test]
+fn replayed_submission_with_a_new_operation_id_does_not_charge_twice() {
+    let (base, mock) = serve_mock();
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let token = issue_grant(
+        &control,
+        "planner",
+        "project-1",
+        1,
+        all_operations(),
+        1,
+        2,
+        50_000,
+    );
+    let (port, _, _) = spawn(Arc::clone(&control), &base);
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &token,
+        INSTALLATION,
+        Some("create-replay"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session");
+    let runs = format!("/extensions/v1/sessions/{session}/runs");
+    let queued_body =
+        r#"{"input":"same queued task","delivery":"queue","submission_id":"same-submission"}"#;
+    let (status, first) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("queue-operation-one"),
+        Some(queued_body),
+    );
+    assert_eq!(status, 201, "{first}");
+    let run = first["run"].as_str().expect("run");
+    let snapshot = wait_extension_finalized(port, session, run, &token, INSTALLATION);
+    assert_eq!(snapshot["outcome"], "completed");
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(control.inspect(&token).unwrap().accepted_runs, 1);
+
+    // A different extension operation id but the same submission id replays
+    // the retained response. It must not consume a second run slot.
+    let (status, replay) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("queue-operation-two"),
+        Some(queued_body),
+    );
+    assert_eq!(status, 201, "{replay}");
+    assert_eq!(replay, first);
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(control.inspect(&token).unwrap().accepted_runs, 1);
+
+    let (status, next) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("next-operation"),
+        Some(r#"{"input":"second real task"}"#),
+    );
+    assert_eq!(status, 201, "{next}");
+    let next_run = next["run"].as_str().expect("run");
+    let snapshot = wait_extension_finalized(port, session, next_run, &token, INSTALLATION);
+    assert_eq!(snapshot["outcome"], "completed");
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 2);
+    assert_eq!(control.inspect(&token).unwrap().accepted_runs, 2);
+}
+
+#[test]
 fn revoked_scoped_observer_drains_runtime_and_unblocks_follow_up_work() {
     let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
     let (release_tx, release_rx) = mpsc::sync_channel(0);
