@@ -14,6 +14,14 @@ const MAX_SUMMARY_OUTPUT_TOKENS: u64 = 4096;
 const MAX_SUMMARY_OUTPUT_RETRIES: u8 = 2;
 const OLD_TOOL_OUTPUT_PREVIEW_BYTES: usize = 2048;
 const COMMAND_OUTPUT_PREVIEW_BYTES: usize = 4096;
+fn configured_summary_output_cap(shared: &Shared, active: &ActiveRun) -> u64 {
+    shared
+        .provider
+        .summary_max_output_tokens_for_run(&active.run)
+        .map_or(MAX_SUMMARY_OUTPUT_TOKENS, u64::from)
+        .max(1)
+}
+
 const SUMMARY_REQUEST: &str = "Summarize the preceding historical data now. Do not continue the original task. Return only a concise, nonempty compact summary, not reasoning alone.";
 
 /// Disjoint payload-byte categories, not independently rounded token estimates.
@@ -402,7 +410,7 @@ fn preferred_summary_chunk_budget(
     let output_reserve = active
         .context_management
         .output_reserve_tokens(window_tokens)
-        .min(MAX_SUMMARY_OUTPUT_TOKENS);
+        .min(configured_summary_output_cap(shared, active));
     let memory_allowance = "x".repeat(nxa_context::MAX_MEMORY_BYTES);
     let with_max_memory = summary_chunk_budget_with(
         shared,
@@ -501,25 +509,20 @@ fn summary_request(
         true,
     )?;
     let estimated = active.summary_token_estimator.estimate(&request);
+    let summary_cap = configured_summary_output_cap(shared, active);
     let Some(window) = active.context_management.window else {
         return request
-            .with_max_output_tokens(MAX_SUMMARY_OUTPUT_TOKENS as u32)
+            .with_max_output_tokens(summary_cap as u32)
             .map(|request| request.with_reasoning_effort(ReasoningEffort::Low))
             .map(Some)
             .map_err(Terminal::failed);
     };
     let window = u64::from(window.tokens());
-    let output = active
-        .context_management
-        .output_reserve_tokens(window)
-        .min(MAX_SUMMARY_OUTPUT_TOKENS)
+    let reserve = active.context_management.output_reserve_tokens(window);
+    let output = reserve
+        .min(summary_cap)
         .min(window.saturating_sub(estimated));
-    if output
-        < active
-            .context_management
-            .output_reserve_tokens(window)
-            .min(128)
-    {
+    if output < reserve.min(summary_cap).min(128) {
         return Ok(None);
     }
     request
@@ -1055,7 +1058,7 @@ fn stage_planned_reduction(
                 active
                     .context_management
                     .output_reserve_tokens(window_tokens)
-                    .min(MAX_SUMMARY_OUTPUT_TOKENS)
+                    .min(configured_summary_output_cap(shared, active))
             });
             let single_fits = if let Some(window) = active.context_management.window {
                 let window_tokens = u64::from(window.tokens());
@@ -1137,6 +1140,7 @@ fn stage_planned_reduction(
     Ok(PlannedReduction::NoChange)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn prepare_context_request(
     shared: &Arc<Shared>,
     active: &mut ActiveRun,
@@ -5680,6 +5684,41 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct SummaryRouteProvider {
+        task_requests: StdMutex<Vec<ModelRequest>>,
+        summary_requests: StdMutex<Vec<ModelRequest>>,
+    }
+
+    impl ProviderPort for SummaryRouteProvider {
+        fn capabilities(&self) -> nxa_core::ProviderCapabilities {
+            nxa_core::ProviderCapabilities {
+                text: true,
+                streaming: false,
+                tool_calls: false,
+                structured_output: false,
+                usage_reporting: true,
+                max_context_items: None,
+                max_output_bytes: None,
+            }
+        }
+        fn summary_max_output_tokens(&self) -> Option<u32> {
+            Some(777)
+        }
+        fn stream(&self, request: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+            self.task_requests.lock().unwrap().push(request.clone());
+            stop("Task answer from session model.")
+        }
+        fn stream_summary(
+            &self,
+            request: &ModelRequest,
+            _: &ProviderContext,
+        ) -> Vec<ProviderEvent> {
+            self.summary_requests.lock().unwrap().push(request.clone());
+            stop("Summary from configured summary model.")
+        }
+    }
+
     struct FailingMapProvider;
 
     impl ProviderPort for FailingMapProvider {
@@ -5824,6 +5863,50 @@ mod tests {
             while let Ok(event) = streams.data.try_recv() { events.push(event); }
             events
         }).await.expect("bounded run")
+    }
+
+    #[tokio::test]
+    async fn explicit_summary_cap_and_route_apply_only_to_summary_requests() {
+        let provider = Arc::new(SummaryRouteProvider::default());
+        let (runtime, _streams) = Runtime::new(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            provider.clone(),
+            Vec::new(),
+        );
+        let mut active = loaded_history(ContextCompactionStrategy::Summarize);
+        active.context_management.window =
+            Some(ContextWindow::new(65_536, ContextWindowSource::Configured).unwrap());
+        active.context_management.policy =
+            ContextManagementPolicy::new(20, 10, ContextCompactionStrategy::Summarize).unwrap();
+        active.conversation[1] =
+            ModelContextItem::assistant_text("old-answer", "historical fact ".repeat(2_200))
+                .unwrap();
+        let run = active.run.clone();
+        runtime.shared.state.lock().await.active = Some(active);
+        assert!(matches!(
+            runtime.on_calling_model(&run).await,
+            Ok(RunState::CallingModel)
+        ));
+        let summary_requests = provider.summary_requests.lock().unwrap();
+        assert_eq!(summary_requests.len(), 1, "summary routed separately");
+        assert_eq!(summary_requests[0].max_output_tokens(), Some(777));
+        assert_eq!(summary_requests[0].instructions().agent(), SUMMARY_PROMPT);
+        assert!(
+            provider.task_requests.lock().unwrap().is_empty(),
+            "task model was not used for the summary"
+        );
+        drop(summary_requests);
+        let state = runtime.shared.state.lock().await;
+        let active = state.active.as_ref().unwrap();
+        assert!(active.pending_compaction.is_none());
+        assert_eq!(
+            active.derived_memory.as_deref(),
+            Some("Summary from configured summary model.")
+        );
     }
 
     #[tokio::test]

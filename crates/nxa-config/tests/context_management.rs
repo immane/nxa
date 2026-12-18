@@ -329,8 +329,8 @@ fn policy_parsing_is_strict_at_both_scopes() {
         json!({"trigger_percent": true}),
         json!({"trigger_percent": null}),
         json!({"target_percent": 0}),
-        json!({"target_percent": 65}),
-        json!({"target_percent": 66}),
+        json!({"target_percent": 80}),
+        json!({"target_percent": 81}),
         json!({"target_percent": 256}),
         json!({"target_percent": -1}),
         json!({"target_percent": 10.0}),
@@ -432,4 +432,88 @@ fn duplicate_context_fields_are_rejected() {
         "\"name\":\"default-model\",\"max_output_tokens\":1,\"max_output_tokens\":2",
     );
     assert!(UserConfig::from_json(&text).is_err());
+}
+
+#[test]
+fn summary_model_and_cap_are_optional_validated_and_round_trip() {
+    let mut doc = document();
+    doc["context_management"] = json!({
+        "summary_model": "other",
+        "summary_max_output_tokens": 2048
+    });
+    let config = parse(&doc);
+    assert_eq!(config.summary_model(), Some("other"));
+    assert_eq!(config.summary_max_output_tokens(), Some(2048));
+    let selection = config
+        .summary_model_for()
+        .unwrap()
+        .expect("summary model resolves");
+    assert_eq!(selection.provider.id, "acme");
+    assert_eq!(selection.model.id, "other");
+    assert_eq!(selection.model.name, "other-model");
+    assert_eq!(selection.max_output_tokens, Some(2048));
+    let encoded: Value = serde_json::from_str(&config.to_json()).unwrap();
+    assert_eq!(encoded["context_management"]["summary_model"], "other");
+    assert_eq!(
+        encoded["context_management"]["summary_max_output_tokens"],
+        2048
+    );
+    assert_eq!(parse(&encoded), config);
+    assert!(config.clone().remove_model("other").is_err());
+
+    for field in ["summary_model", "summary_max_output_tokens"] {
+        for value in [
+            json!(null),
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!(true),
+            json!("x"),
+            json!({}),
+        ] {
+            let mut invalid = document();
+            let mut management = serde_json::Map::new();
+            if field == "summary_model" {
+                management.insert("summary_model".into(), value.clone());
+            } else {
+                management.insert("summary_max_output_tokens".into(), value.clone());
+            }
+            invalid["context_management"] = Value::Object(management);
+            assert_eq!(
+                UserConfig::from_json(&invalid.to_string())
+                    .unwrap_err()
+                    .kind(),
+                ConfigErrorKind::Invalid,
+                "{field}={value}"
+            );
+        }
+    }
+    let mut unknown = document();
+    unknown["context_management"] = json!({"summary_model": "missing"});
+    assert_eq!(
+        UserConfig::from_json(&unknown.to_string())
+            .unwrap_err()
+            .kind(),
+        ConfigErrorKind::Invalid
+    );
+    let mut model_only = document();
+    model_only["models"][0]["context_management"] = json!({"summary_model": "other"});
+    assert_eq!(
+        UserConfig::from_json(&model_only.to_string())
+            .unwrap_err()
+            .kind(),
+        ConfigErrorKind::Invalid
+    );
+    let mut too_large = document();
+    too_large["models"][1]["context_window_tokens"] = json!(2048);
+    too_large["context_management"] = json!({
+        "summary_model": "other",
+        "summary_max_output_tokens": 2048
+    });
+    assert_eq!(
+        UserConfig::from_json(&too_large.to_string())
+            .unwrap_err()
+            .kind(),
+        ConfigErrorKind::Invalid
+    );
 }

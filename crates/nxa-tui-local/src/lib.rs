@@ -328,7 +328,7 @@ pub fn resolve_tui_credential(
 /// touching the process environment. Values never enter the diagnostic.
 pub fn resolve_live_adapter(
     selection: &LiveSelection,
-    lookup: impl FnOnce(
+    lookup: impl FnMut(
         &UserConfig,
         &nxa_config::CredentialRef,
     ) -> Result<String, nxa_config::ConfigError>,
@@ -574,7 +574,7 @@ impl ProviderPort for PerRunProvider {
     }
 
     fn stream(&self, request: &ModelRequest, context: &ProviderContext) -> Vec<ProviderEvent> {
-        self.run_turn(request, context, None)
+        self.run_turn(request, context, None, false)
     }
 
     fn supports_incremental_streaming(&self) -> bool {
@@ -589,7 +589,34 @@ impl ProviderPort for PerRunProvider {
         context: &ProviderContext,
         sink: &(dyn Fn(ProviderEvent) + Send + Sync),
     ) -> Vec<ProviderEvent> {
-        self.run_turn(request, context, Some(sink))
+        self.run_turn(request, context, Some(sink), false)
+    }
+
+    fn stream_summary(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+    ) -> Vec<ProviderEvent> {
+        self.run_turn(request, context, None, true)
+    }
+
+    fn stream_summary_with_sink(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+        sink: &(dyn Fn(ProviderEvent) + Send + Sync),
+    ) -> Vec<ProviderEvent> {
+        self.run_turn(request, context, Some(sink), true)
+    }
+
+    fn supports_incremental_summary_streaming(&self) -> bool {
+        true
+    }
+
+    fn summary_max_output_tokens_for_run(&self, _run: &RunId) -> Option<u32> {
+        let binding = self.binding.lock().expect("live selection lockable");
+        let selection = binding.pending_run.as_deref().unwrap_or(&binding);
+        selection.config.summary_max_output_tokens()
     }
 }
 
@@ -599,6 +626,7 @@ impl PerRunProvider {
         request: &ModelRequest,
         context: &ProviderContext,
         sink: Option<&(dyn Fn(ProviderEvent) + Send + Sync)>,
+        summary: bool,
     ) -> Vec<ProviderEvent> {
         let mut current = self.current.lock().expect("demo provider lockable");
         if current.run.as_ref() != Some(request.run()) {
@@ -620,13 +648,17 @@ impl PerRunProvider {
         }
         match &current.provider {
             #[cfg(any(test, feature = "demo", feature = "testing"))]
-            ActiveProvider::Fake(provider) => match sink {
-                Some(sink) => provider.stream_with_sink(request, context, sink),
-                None => provider.stream(request, context),
+            ActiveProvider::Fake(provider) => match (summary, sink) {
+                (true, Some(sink)) => provider.stream_summary_with_sink(request, context, sink),
+                (true, None) => provider.stream_summary(request, context),
+                (false, Some(sink)) => provider.stream_with_sink(request, context, sink),
+                (false, None) => provider.stream(request, context),
             },
-            ActiveProvider::Live(adapter) => match sink {
-                Some(sink) => adapter.stream_with_sink(request, context, sink),
-                None => adapter.stream(request, context),
+            ActiveProvider::Live(adapter) => match (summary, sink) {
+                (true, Some(sink)) => adapter.stream_summary_with_sink(request, context, sink),
+                (true, None) => adapter.stream_summary(request, context),
+                (false, Some(sink)) => adapter.stream_with_sink(request, context, sink),
+                (false, None) => adapter.stream(request, context),
             },
             ActiveProvider::Unavailable(category, message) => {
                 vec![live_failure(*category, message)]

@@ -63,7 +63,9 @@ mod archive;
 mod context_compaction;
 #[cfg(test)]
 use crate::transport::{CONTROL_CAPACITY, DATA_CAPACITY};
-use context_compaction::{PendingCompaction, prepare_context_request};
+use context_compaction::PendingCompaction;
+#[cfg(test)]
+use context_compaction::prepare_context_request;
 
 // Observation time for cooperative cleanup, not additional execution authority.
 const TOOL_CLEANUP_GRACE: Duration = Duration::from_secs(2);
@@ -2568,7 +2570,7 @@ impl Runtime {
             }
         }
         self.deliver_steering(run).await?;
-        let (mut request, context, mut turn, deadline, mut started_payload) = {
+        let (mut request, context, mut turn, deadline, mut started_payload, summary_call) = {
             let mut state = self.shared.state.lock().await;
             let Some(active) = state.active.as_mut() else {
                 return Err(Terminal::cancelled());
@@ -2660,6 +2662,7 @@ impl Runtime {
             } else {
                 nxa_core::ModelRequestPurpose::Task
             };
+            let summary_call = matches!(purpose, nxa_core::ModelRequestPurpose::Summary);
             let source_results: HashMap<CallId, &str> = active
                 .conversation
                 .iter()
@@ -2728,7 +2731,14 @@ impl Runtime {
             }
             let context = ProviderContext::new(active.started.elapsed(), active.cancelled, None)
                 .with_control(active.token.clone(), active.deadline);
-            (request, context, turn, active.deadline, started_payload)
+            (
+                request,
+                context,
+                turn,
+                active.deadline,
+                started_payload,
+                summary_call,
+            )
         };
         let (wake, token) = {
             let state = self.shared.state.lock().await;
@@ -2750,7 +2760,11 @@ impl Runtime {
                 ));
             }
             let provider = self.provider().clone();
-            let incremental = provider.supports_incremental_streaming();
+            let incremental = if summary_call {
+                provider.supports_incremental_summary_streaming()
+            } else {
+                provider.supports_incremental_streaming()
+            };
             let (stream_tx, mut stream_rx) =
                 mpsc::channel::<(ProviderEvent, OwnedSemaphorePermit)>(PROVISIONAL_STREAM_CAPACITY);
             let stream_overflow = Arc::new(AtomicBool::new(false));
@@ -2797,7 +2811,13 @@ impl Runtime {
                             let _ = stream_tx.send((event, permit)).await;
                         });
                     };
-                    provider.stream_with_sink(&worker_request, &worker_context, &sink)
+                    if summary_call {
+                        provider.stream_summary_with_sink(&worker_request, &worker_context, &sink)
+                    } else {
+                        provider.stream_with_sink(&worker_request, &worker_context, &sink)
+                    }
+                } else if summary_call {
+                    provider.stream_summary(&worker_request, &worker_context)
                 } else {
                     provider.stream(&worker_request, &worker_context)
                 }

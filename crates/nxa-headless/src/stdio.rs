@@ -1825,6 +1825,7 @@ impl LiveRunProvider {
         request: &ModelRequest,
         context: &ProviderContext,
         sink: Option<&(dyn Fn(ProviderEvent) + Send + Sync)>,
+        summary: bool,
     ) -> Vec<ProviderEvent> {
         let Some(adapter) = self.adapter_for_run(request.run()) else {
             return vec![ProviderEvent::Failed(
@@ -1836,9 +1837,11 @@ impl LiveRunProvider {
                 .expect("static no-model message builds"),
             )];
         };
-        match sink {
-            Some(sink) => adapter.stream_with_sink(request, context, sink),
-            None => adapter.stream(request, context),
+        match (summary, sink) {
+            (true, Some(sink)) => adapter.stream_summary_with_sink(request, context, sink),
+            (true, None) => adapter.stream_summary(request, context),
+            (false, Some(sink)) => adapter.stream_with_sink(request, context, sink),
+            (false, None) => adapter.stream(request, context),
         }
     }
 }
@@ -1964,7 +1967,7 @@ impl ProviderPort for LiveRunProvider {
     }
 
     fn stream(&self, request: &ModelRequest, context: &ProviderContext) -> Vec<ProviderEvent> {
-        self.run_turn(request, context, None)
+        self.run_turn(request, context, None, false)
     }
 
     fn supports_incremental_streaming(&self) -> bool {
@@ -1977,7 +1980,40 @@ impl ProviderPort for LiveRunProvider {
         context: &ProviderContext,
         sink: &(dyn Fn(ProviderEvent) + Send + Sync),
     ) -> Vec<ProviderEvent> {
-        self.run_turn(request, context, Some(sink))
+        self.run_turn(request, context, Some(sink), false)
+    }
+
+    fn stream_summary(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+    ) -> Vec<ProviderEvent> {
+        self.run_turn(request, context, None, true)
+    }
+
+    fn stream_summary_with_sink(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+        sink: &(dyn Fn(ProviderEvent) + Send + Sync),
+    ) -> Vec<ProviderEvent> {
+        self.run_turn(request, context, Some(sink), true)
+    }
+
+    fn supports_incremental_summary_streaming(&self) -> bool {
+        true
+    }
+
+    fn summary_max_output_tokens_for_run(&self, run: &RunId) -> Option<u32> {
+        let state = self.state.lock().expect("live provider lockable");
+        if let Some(adapter) = state.active.get(run) {
+            return adapter.summary_max_output_tokens();
+        }
+        state
+            .pending
+            .as_ref()
+            .filter(|_| state.pending_run.as_ref() == Some(run))
+            .and_then(|prepared| prepared.adapter.summary_max_output_tokens())
     }
 }
 

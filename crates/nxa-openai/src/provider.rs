@@ -204,6 +204,10 @@ pub struct OpenAiProvider {
     model: String,
     use_tls: bool,
     protocol: ProtocolKind,
+    /// Optional separate adapter/model for summarization requests.
+    summary_provider: Option<Box<OpenAiProvider>>,
+    /// Optional configured summary output token cap.
+    summary_max_output_tokens: Option<u32>,
 }
 
 /// One automatic metadata lookup. Only a definitive metadata answer may be
@@ -375,6 +379,8 @@ impl OpenAiProvider {
             model,
             use_tls,
             protocol,
+            summary_provider: None,
+            summary_max_output_tokens: None,
         })
     }
 
@@ -499,6 +505,35 @@ impl OpenAiProvider {
     ) -> Self {
         self.context_management = settings;
         self
+    }
+
+    /// Routes summary requests to a separately resolved adapter/model. The
+    /// primary adapter remains the fallback when this setting is rejected or
+    /// unavailable at configuration resolution time.
+    #[must_use]
+    pub fn with_summary_adapter(
+        mut self,
+        summary: Box<OpenAiProvider>,
+        max_output_tokens: Option<u32>,
+    ) -> Self {
+        self.summary_provider = Some(summary);
+        self.summary_max_output_tokens = max_output_tokens;
+        self
+    }
+
+    /// Sets only a summary output token cap while keeping the session model.
+    #[must_use]
+    pub fn with_summary_max_output_tokens(mut self, max_output_tokens: Option<u32>) -> Self {
+        self.summary_max_output_tokens = max_output_tokens;
+        self
+    }
+
+    /// Configured summary model name when a separate summary adapter is active.
+    #[must_use]
+    pub fn summary_model(&self) -> Option<&str> {
+        self.summary_provider
+            .as_ref()
+            .map(|provider| provider.model.as_str())
     }
 
     /// Best-effort model metadata discovery. Explicit configuration wins;
@@ -4556,6 +4591,40 @@ impl ProviderPort for OpenAiProvider {
                 // no old traces rather than failing on unsupported context.
                 nxa_core::ReasoningReplayPolicy::Omit
             }
+        }
+    }
+
+    fn summary_max_output_tokens(&self) -> Option<u32> {
+        self.summary_max_output_tokens
+    }
+
+    fn stream_summary(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+    ) -> Vec<ProviderEvent> {
+        match &self.summary_provider {
+            Some(summary) => summary.stream(request, context),
+            None => self.stream(request, context),
+        }
+    }
+
+    fn stream_summary_with_sink(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+        sink: &(dyn Fn(ProviderEvent) + Send + Sync),
+    ) -> Vec<ProviderEvent> {
+        match &self.summary_provider {
+            Some(summary) => summary.stream_with_sink(request, context, sink),
+            None => self.stream_with_sink(request, context, sink),
+        }
+    }
+
+    fn supports_incremental_summary_streaming(&self) -> bool {
+        match &self.summary_provider {
+            Some(summary) => summary.supports_incremental_streaming(),
+            None => self.supports_incremental_streaming(),
         }
     }
 

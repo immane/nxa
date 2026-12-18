@@ -1284,6 +1284,41 @@ pub trait ProviderPort {
         ReasoningReplayPolicy::Required
     }
 
+    /// Performs one summary invocation. Defaults to the session provider/model;
+    /// configured adapters may route summary work to a separate model/profile.
+    fn stream_summary(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+    ) -> Vec<ProviderEvent> {
+        self.stream(request, context)
+    }
+
+    /// Streaming summary variant matching [`Self::stream_with_sink`].
+    fn stream_summary_with_sink(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderContext,
+        sink: &(dyn Fn(ProviderEvent) + Send + Sync),
+    ) -> Vec<ProviderEvent> {
+        self.stream_with_sink(request, context, sink)
+    }
+
+    /// Whether the summary path supports genuinely incremental streaming.
+    fn supports_incremental_summary_streaming(&self) -> bool {
+        self.supports_incremental_streaming()
+    }
+
+    /// Optional explicit summary output token cap configured for this provider.
+    fn summary_max_output_tokens(&self) -> Option<u32> {
+        None
+    }
+
+    /// Run-aware summary output cap for per-run wrapper providers.
+    fn summary_max_output_tokens_for_run(&self, _run: &RunId) -> Option<u32> {
+        self.summary_max_output_tokens()
+    }
+
     /// Performs one model turn and returns normalized events ending in
     /// exactly one terminal event.
     fn stream(&self, request: &ModelRequest, context: &ProviderContext) -> Vec<ProviderEvent>;
