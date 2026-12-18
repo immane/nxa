@@ -278,6 +278,29 @@ pub fn output_reserve_tokens(window: u64) -> u64 {
     (window / 4).clamp(1, 16_384)
 }
 
+/// Recent-token retention policy for summary selection. Medium/large windows
+/// keep a bounded 15k-24k token tail verbatim; small windows scale the ratio
+/// down so tests and tiny windows can still compact older history.
+pub const RECENT_RETENTION_PERCENT: u64 = 16;
+/// Minimum recent tail for medium/large windows.
+pub const RECENT_RETENTION_MIN_TOKENS: u64 = 15_000;
+/// Maximum recent tail for large windows.
+pub const RECENT_RETENTION_MAX_TOKENS: u64 = 24_000;
+/// Window floor at which the bounded minimum/maximum tail applies.
+const RECENT_RETENTION_BOUNDED_WINDOW: u64 = 65_536;
+
+/// Token tail to retain verbatim during summary selection.
+#[must_use]
+pub fn recent_retention_tokens(window: u64, output_reserve: u64) -> u64 {
+    let usable = window.saturating_sub(output_reserve);
+    let ratio = usable.saturating_mul(RECENT_RETENTION_PERCENT) / 100;
+    if usable >= RECENT_RETENTION_BOUNDED_WINDOW {
+        ratio.clamp(RECENT_RETENTION_MIN_TOKENS, RECENT_RETENTION_MAX_TOKENS)
+    } else {
+        ratio
+    }
+}
+
 /// Small-window-scaled tokenization safety margin for known-window triggers.
 #[must_use]
 pub fn compaction_safety_headroom_tokens(window: u64) -> u64 {
@@ -834,21 +857,26 @@ pub fn plan_reduction<E>(
     Ok(plan)
 }
 
-/// Plans LLM summarization of old, completed exchanges, including uncertain
-/// outcomes. The caller must first durably archive the full source and must
-/// transactionally commit only after successful summarization. `removed` carries
-/// the original full exchanges, never output previews or reconstructed records.
-///
-/// Keeps the current user task, existing evidence projections, and the newest
-/// three complete tool groups verbatim across the history boundary. An estimate
-/// always sees the full candidate, including new evidence. The target is best
-/// effort: protected data or evidence costs may prevent fitting it. Malformed or
-/// pending pairing fails closed. Projection construction exceeding core bounds
-/// also pins the affected exchange rather than dropping identities/arguments.
+/// Plans LLM summarization while preserving at least the newest three complete
+/// tool groups; existing callers keep that compatibility floor.
 pub fn plan_summary_reduction<E>(
     items: &[ModelContextItem],
     history_len: usize,
     target_tokens: u64,
+    estimate: impl FnMut(&[ModelContextItem]) -> Result<u64, E>,
+) -> Result<ReductionPlan, E> {
+    plan_summary_reduction_with_retention(items, history_len, target_tokens, 0, estimate)
+}
+
+/// Retention-aware summary planner. Keeps the newest complete tool groups
+/// covering `recent_retention_tokens` (at least three) verbatim in addition to
+/// the current task and deterministic execution evidence. The target remains
+/// a soft occupancy goal; protected records may exceed it.
+pub fn plan_summary_reduction_with_retention<E>(
+    items: &[ModelContextItem],
+    history_len: usize,
+    target_tokens: u64,
+    recent_retention_tokens: u64,
     mut estimate: impl FnMut(&[ModelContextItem]) -> Result<u64, E>,
 ) -> Result<ReductionPlan, E> {
     let mut plan = ReductionPlan {
@@ -857,7 +885,9 @@ pub fn plan_summary_reduction<E>(
         removed: Vec::new(),
     };
     while estimate(&plan.items)? > target_tokens {
-        let Some(ranges) = summary_removable_ranges(&plan.items, plan.history_len) else {
+        let Some(ranges) =
+            summary_removable_ranges(&plan.items, plan.history_len, recent_retention_tokens)
+        else {
             break;
         };
         let mut selected = None;
@@ -887,6 +917,7 @@ pub fn plan_summary_reduction<E>(
 fn summary_removable_ranges(
     items: &[ModelContextItem],
     history_len: usize,
+    recent_retention_tokens: u64,
 ) -> Option<Vec<(usize, usize)>> {
     if !items.first().is_some_and(ModelContextItem::starts_exchange)
         || !items
@@ -930,7 +961,27 @@ fn summary_removable_ranges(
             _ => {}
         }
     }
-    let old_groups = groups.len().saturating_sub(3);
+    let mut protected_groups = 3usize.min(groups.len());
+    if recent_retention_tokens > 0 && !groups.is_empty() {
+        let mut retained_tokens =
+            groups[groups.len() - protected_groups..]
+                .iter()
+                .fold(0u64, |total, &(start, end)| {
+                    total.saturating_add(estimated_input_tokens_for(0, 0, &items[start..end], 0, 0))
+                });
+        while protected_groups < groups.len() && retained_tokens < recent_retention_tokens {
+            let (start, end) = groups[groups.len() - protected_groups - 1];
+            retained_tokens = retained_tokens.saturating_add(estimated_input_tokens_for(
+                0,
+                0,
+                &items[start..end],
+                0,
+                0,
+            ));
+            protected_groups += 1;
+        }
+    }
+    let old_groups = groups.len().saturating_sub(protected_groups);
     let mut ranges = Vec::new();
     let mut task_start = 0;
     while task_start < items.len() {
@@ -2235,6 +2286,45 @@ mod tests {
         assert_eq!(plan.removed_items, 3);
         assert!(!plan.items.iter().any(is_context_notice));
         assert!(context_calls_are_paired(&plan.items));
+    }
+
+    #[test]
+    fn recent_retention_tail_scales_and_protects_extra_groups() {
+        assert_eq!(recent_retention_tokens(1_000_000, 16_384), 24_000);
+        let medium = recent_retention_tokens(131_072, 16_384);
+        assert!((15_000..=24_000).contains(&medium));
+        assert_eq!(recent_retention_tokens(4_096, 1_024), 491);
+
+        let mut items = vec![ModelContextItem::user_text("task").unwrap()];
+        for id in ["one", "two", "three", "four", "five", "six"] {
+            let mut group = exchange(id, EffectState::KnownNotApplied);
+            if let ModelContextItem::ToolResult { outcome, .. } = &mut group[1] {
+                *outcome = ToolOutcome::new(
+                    ExecutionStatus::Succeeded,
+                    EffectState::KnownNotApplied,
+                    Evidence::HostObserved,
+                    "x".repeat(9_000),
+                    false,
+                )
+                .unwrap();
+            }
+            items.extend(group);
+        }
+        let original = items.clone();
+        let legacy =
+            plan_summary_reduction(&items, 0, 0, |items| Ok::<_, ()>(items.len() as u64)).unwrap();
+        assert_eq!(legacy.removed.len(), 6, "legacy keeps three groups");
+        let retained = plan_summary_reduction_with_retention(&items, 0, 0, 12_000, |items| {
+            Ok::<_, ()>(items.len() as u64)
+        })
+        .unwrap();
+        assert_eq!(
+            retained.removed.len(),
+            4,
+            "retention protects a fourth recent group"
+        );
+        assert_eq!(retained.items[1..], original[5..]);
+        assert_eq!(items, original);
     }
 
     #[test]

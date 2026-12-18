@@ -3,8 +3,9 @@
 use super::*;
 use nxa_context::{
     SUMMARY_PROMPT, TRUNCATE_NOTE, conversation_with_memory, estimated_input_tokens, memory_bytes,
-    needs_compaction, plan_reduction, plan_summary_reduction, project_old_tool_outputs,
-    project_tool_outputs, project_tool_outputs_for_request, render_context_note, summary_text,
+    needs_compaction, plan_reduction, plan_summary_reduction_with_retention,
+    project_old_tool_outputs, project_tool_outputs, project_tool_outputs_for_request,
+    recent_retention_tokens, render_context_note, summary_text,
 };
 use nxa_core::{ContextCompactionStrategy, ReasoningEffort};
 
@@ -192,26 +193,23 @@ pub(super) fn over_byte_budget(active: &ActiveRun) -> bool {
     retained_context_bytes(active) > active.context_management.max_conversation_bytes()
 }
 
-/// Token-scale estimate of a payload filling the hard retained byte ceiling.
-/// Used to keep reduction targets meaningful when a model window is much larger
-/// than the bytes the runtime can actually retain. Framing is omitted, so this
-/// is a conservative upper bound on payload tokens at the byte ceiling.
-fn byte_ceiling_tokens(active: &ActiveRun) -> u64 {
-    let raw = nxa_context::estimated_input_tokens_for(
-        nxa_core::provider::MAX_CONVERSATION_BYTES,
-        0,
-        &[],
-        0,
-        0,
-    );
-    active.token_estimator.estimate_from_raw(raw)
+/// Soft post-compaction occupancy target from the usable token window
+/// (`window - generation reserve`). It is never capped by the hard request
+/// byte guard: a 1M-token window therefore targets the configured percentage
+/// of its usable tokens rather than an implicit ~44k-token byte estimate.
+fn compaction_target(active: &ActiveRun, window: u64, target_percent: u8) -> u64 {
+    let usable = window.saturating_sub(active.context_management.output_reserve_tokens(window));
+    usable.saturating_mul(u64::from(target_percent)) / 100
 }
 
-fn compaction_target(active: &ActiveRun, window: u64, target_percent: u8) -> u64 {
-    window
-        .min(byte_ceiling_tokens(active))
-        .saturating_mul(u64::from(target_percent))
-        / 100
+/// Retention tail expressed in raw estimator tokens. The planner uses the raw
+/// tokenizer-independent estimate internally; the runtime applies the active
+/// calibrated scale so the protected tail matches the request budget.
+fn summary_recent_retention(active: &ActiveRun, window: u64, output: u64) -> u64 {
+    let desired = recent_retention_tokens(window, output);
+    desired
+        .saturating_mul(1_000)
+        .div_ceil(active.token_estimator.scale_millis().max(1))
 }
 
 /// Whether archived summarization can replace uncertainty-pinned history with
@@ -732,7 +730,8 @@ fn stage_planned_reduction(
 ) -> Result<PlannedReduction, Terminal> {
     let policy = active.context_management.policy;
     shared.diagnostic(format_args!(
-        "nxa-runtime: context compaction planned estimated_input_tokens={estimated_input} target_tokens={target} window_tokens={window} output_reserve_tokens={output} archived={archived} removed_items={} retained_items={}",
+        "nxa-runtime: context compaction planned estimated_input_tokens={estimated_input} soft_target_tokens={target} hard_byte_limit_bytes={} window_tokens={window} output_reserve_tokens={output} archived={archived} removed_items={} retained_items={}",
+        active.context_management.max_conversation_bytes(),
         plan.removed.len(),
         plan.items.len(),
     ));
@@ -860,6 +859,7 @@ pub(super) fn prepare_context_request(
         }
         let target = compaction_target(active, window, policy.target_percent());
         let output = active.context_management.output_reserve_tokens(window);
+        let recent_retention = summary_recent_retention(active, window, output);
         let input = estimate_projected_items(
             shared,
             active,
@@ -868,8 +868,12 @@ pub(super) fn prepare_context_request(
             archive_available,
         )?;
         let memory_allowance = "x".repeat(nxa_context::MAX_MEMORY_BYTES);
-        let plan =
-            plan_summary_reduction(&active.conversation, active.history_len, target, |items| {
+        let plan = plan_summary_reduction_with_retention(
+            &active.conversation,
+            active.history_len,
+            target,
+            recent_retention,
+            |items| {
                 // Budget the largest accepted replacement memory, not just the old
                 // summary. Otherwise an apparently fitting plan can overflow on commit.
                 estimate_projected_items(
@@ -879,7 +883,8 @@ pub(super) fn prepare_context_request(
                     Some(&memory_allowance),
                     archive_available,
                 )
-            })?;
+            },
+        )?;
         return match stage_planned_reduction(
             shared,
             active,
@@ -937,19 +942,26 @@ pub(super) fn prepare_context_request(
             nxa_core::ModelRequestPurpose::Task,
         );
         let target = compaction_target(active, window, policy.target_percent());
+        let recent_retention = summary_recent_retention(active, window, output);
         let plan = if policy.strategy() == ContextCompactionStrategy::Summarize && archived {
             // Budget the largest accepted replacement memory, not just the old
             // summary. Otherwise an apparently fitting plan can overflow on commit.
             let memory_allowance = "x".repeat(nxa_context::MAX_MEMORY_BYTES);
-            plan_summary_reduction(&active.conversation, active.history_len, target, |items| {
-                estimate_projected_items(
-                    shared,
-                    active,
-                    items,
-                    Some(&memory_allowance),
-                    archive_available,
-                )
-            })?
+            plan_summary_reduction_with_retention(
+                &active.conversation,
+                active.history_len,
+                target,
+                recent_retention,
+                |items| {
+                    estimate_projected_items(
+                        shared,
+                        active,
+                        items,
+                        Some(&memory_allowance),
+                        archive_available,
+                    )
+                },
+            )?
         } else {
             plan_reduction(&active.conversation, active.history_len, target, |items| {
                 estimate_projected_items(
@@ -2127,6 +2139,21 @@ mod tests {
         let _task_request = prepare(&shared, &mut active);
         assert_eq!(active.turns_used, 1, "no immediate second summary call");
         assert!(active.pending_compaction.is_none());
+    }
+
+    #[test]
+    fn compaction_target_follows_the_token_window_not_the_byte_guard() {
+        let (_shared, _data) = shared_with_data();
+        let mut active = context_run();
+        active.context_management.window =
+            Some(ContextWindow::new(1_000_000, ContextWindowSource::Configured).unwrap());
+        assert_eq!(compaction_target(&active, 1_000_000, 10), 98_361);
+        assert_eq!(summary_recent_retention(&active, 1_000_000, 16_384), 19_200);
+        active.context_management.window =
+            Some(ContextWindow::new(131_072, ContextWindowSource::Configured).unwrap());
+        assert_eq!(compaction_target(&active, 131_072, 10), 11_468);
+        let retention = summary_recent_retention(&active, 131_072, 16_384);
+        assert!((12_000..=19_200).contains(&retention));
     }
 
     #[test]
