@@ -39,16 +39,23 @@ export class HttpClient {
   readonly installation: string;
   readonly fetchImpl: typeof fetch;
   private knownCapabilities?: Discovery;
+  private readonly maxEventBytes: number;
+  private readonly maxResponseBytes: number;
   constructor(options: Options) {
     const baseUrl = options.baseUrl.endsWith("/") ? options.baseUrl : options.baseUrl + "/";
     if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(baseUrl)
       || !/^[a-f0-9]{64}$/.test(options.grant)
-      || !/^[a-fA-F0-9]{64}$/.test(options.installation)) {
+      || !/^[a-fA-F0-9]{64}$/.test(options.installation)
+      || (options.maxFrameBytes !== undefined
+        && (!Number.isSafeInteger(options.maxFrameBytes)
+          || options.maxFrameBytes < 1 || options.maxFrameBytes > 1048576))) {
       throw new HttpControlError("invalid");
     }
     this.baseUrl = baseUrl;
     this.grant = options.grant;
     this.installation = options.installation;
+    this.maxEventBytes = options.maxFrameBytes ?? 131072;
+    this.maxResponseBytes = options.maxFrameBytes ?? 1048576;
     this.knownCapabilities = options.capabilities ? validateDiscovery(options.capabilities) : undefined;
     this.fetchImpl = options.fetch ?? globalThis.fetch;
   }
@@ -80,7 +87,44 @@ export class HttpClient {
     }
     if (!response.ok) throw mapStatus(response.status);
     try {
-      return await response.json();
+      return await this.readJson(response, init.signal);
+    } catch (error) {
+      if (error instanceof HttpControlError) throw error;
+      if (init.signal?.aborted) throw new HttpControlError("interrupted");
+      throw new HttpControlError("protocol", response.status);
+    }
+  }
+  private async readJson(response: Response, signal?: AbortSignal | null): Promise<unknown> {
+    if (!response.body) throw new HttpControlError("protocol", response.status);
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        if (signal?.aborted) {
+          await reader.cancel().catch(() => {});
+          throw new HttpControlError("interrupted");
+        }
+        const {done, value} = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > this.maxResponseBytes) {
+          await reader.cancel().catch(() => {});
+          throw new HttpControlError("limit", response.status);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+    try {
+      const bytes = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
     } catch {
       throw new HttpControlError("protocol", response.status);
     }
@@ -211,7 +255,7 @@ export class HttpClient {
     let previousSource: number | undefined;
     let terminal: ProjectedEvent | undefined;
     try {
-      for await (const value of sse(response.body, 131072, signal)) {
+      for await (const value of sse(response.body, this.maxEventBytes, signal)) {
         if (signal?.aborted) throw new HttpControlError("interrupted");
         let event: ProjectedEvent;
         try { event = validateProjectedEvent(value); } catch { throw new HttpControlError("protocol"); }

@@ -247,6 +247,13 @@ function observingClient(fetchImpl: typeof fetch) {
   });
 }
 
+function observingClientWithMax(fetchImpl: typeof fetch, maxFrameBytes: number) {
+  return new HttpClient({
+    baseUrl: "http://127.0.0.1:8471/", grant, installation, capabilities: discovery,
+    fetch: fetchImpl, maxFrameBytes,
+  });
+}
+
 test("browser observe streams projected events across split frames and requires a terminal", async () => {
   let init: RequestInit | undefined;
   const first = JSON.stringify(projectedStarted);
@@ -317,6 +324,27 @@ test("browser observe streams projected events across split frames and requires 
       sseResponse(events.map(event => `data: ${JSON.stringify(event)}\n\n`))) as typeof fetch);
     await assert.rejects(() => invalid.observe("session-one", "run-1"),
       (error: unknown) => error instanceof HttpControlError && error.code === "protocol");
+  }
+});
+
+test("maxFrameBytes bounds JSON responses and projected SSE frames", async () => {
+  const snapshot = {run: "run-1", lifecycle: "finalized", outcome: "completed",
+    last_sequence: 4, content_truncated: false, pending_approvals: [], known_outcomes: []};
+  const limitedJson = new HttpClient({
+    baseUrl: "http://127.0.0.1:8471/", grant, installation, capabilities: discovery,
+    maxFrameBytes: 64,
+    fetch: (async () => Response.json(snapshot)) as typeof fetch,
+  });
+  await assert.rejects(() => limitedJson.snapshot("session-one", "run-1"),
+    (error: unknown) => error instanceof HttpControlError && error.code === "limit");
+  const limitedSse = observingClientWithMax((async () =>
+    sseResponse([`data: ${JSON.stringify(projectedStarted)}\n\n`])) as typeof fetch, 64);
+  await assert.rejects(() => limitedSse.observe("session-one", "run-1"),
+    (error: unknown) => error instanceof HttpControlError && error.code === "limit");
+  for (const maxFrameBytes of [0, -1, 1.5, 1048577]) {
+    assert.throws(() => new HttpClient({
+      baseUrl: "http://127.0.0.1:8471/", grant, installation, maxFrameBytes,
+    }), (error: unknown) => error instanceof HttpControlError && error.code === "invalid");
   }
 });
 
