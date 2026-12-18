@@ -241,6 +241,48 @@ struct Receipt {
     correlation: OperationCorrelation,
 }
 
+fn correlation_bytes(correlation: &OperationCorrelation) -> usize {
+    correlation.session.as_ref().map_or(0, String::len)
+        + correlation.run.as_ref().map_or(0, String::len)
+}
+
+fn receipt_base_bytes(
+    operation_id: &str,
+    digest: &[u8; 32],
+    correlation: &OperationCorrelation,
+) -> usize {
+    operation_id.len() + digest.len() + correlation_bytes(correlation) + 96
+}
+
+fn receipt_bytes_for(
+    operation_id: &str,
+    digest: &[u8; 32],
+    correlation: &OperationCorrelation,
+    state: &ReceiptState,
+) -> usize {
+    let base = receipt_base_bytes(operation_id, digest, correlation);
+    match state {
+        ReceiptState::Pending => base
+            .saturating_add(
+                RECEIPT_CORRELATION_RESERVE.saturating_sub(correlation_bytes(correlation)),
+            )
+            .saturating_add(RECEIPT_RESPONSE_RESERVE),
+        ReceiptState::Finished { body, .. } => base.saturating_add(body.len()),
+        ReceiptState::Interrupted | ReceiptState::Reconciled { .. } => base,
+    }
+}
+
+impl Receipt {
+    fn receipt_bytes(&self) -> usize {
+        receipt_bytes_for(
+            &self.operation_id,
+            &self.digest,
+            &self.correlation,
+            &self.state,
+        )
+    }
+}
+
 struct Grant {
     spec: GrantSpec,
     revoked: bool,
@@ -313,22 +355,7 @@ impl ScopeLedger {
     }
 
     fn receipt_bytes(&self) -> usize {
-        self.receipts
-            .iter()
-            .map(|receipt| {
-                receipt.operation_id.len()
-                    + receipt.digest.len()
-                    + receipt.correlation.session.as_ref().map_or(0, String::len)
-                    + receipt.correlation.run.as_ref().map_or(0, String::len)
-                    + match &receipt.state {
-                        ReceiptState::Pending
-                        | ReceiptState::Interrupted
-                        | ReceiptState::Reconciled { .. } => 0,
-                        ReceiptState::Finished { body, .. } => body.len(),
-                    }
-                    + 96
-            })
-            .sum()
+        self.receipts.iter().map(Receipt::receipt_bytes).sum()
     }
 
     fn inspection(&self, operation_id: &str) -> Option<OperationInspection> {
@@ -1079,7 +1106,7 @@ impl ExtensionControl {
             .filter(|(key, _)| **key != scope_key)
             .map(|(_, scope)| scope.receipt_bytes())
             .sum();
-        let (merged, scope_base) = {
+        let (merged, projected_scope) = {
             let scope = inner.scopes.get(&scope_key).ok_or(ControlError::Conflict)?;
             let receipt = scope
                 .receipts
@@ -1091,23 +1118,21 @@ impl ExtensionControl {
             }
             let mut merged = receipt.correlation.clone();
             merge_correlation(&mut merged, update)?;
-            (merged, scope.receipt_bytes())
+            let old_receipt_bytes = receipt.receipt_bytes();
+            let new_receipt_bytes = receipt_bytes_for(
+                &receipt.operation_id,
+                &receipt.digest,
+                &merged,
+                &receipt.state,
+            );
+            let projected_scope = scope
+                .receipt_bytes()
+                .saturating_sub(old_receipt_bytes)
+                .saturating_add(new_receipt_bytes);
+            (merged, projected_scope)
         };
-        let old_bytes = {
-            let scope = inner.scopes.get(&scope_key).ok_or(ControlError::Conflict)?;
-            let receipt = scope
-                .receipts
-                .iter()
-                .find(|receipt| receipt.operation_id == operation_id)
-                .ok_or(ControlError::Conflict)?;
-            receipt.correlation.session.as_ref().map_or(0, String::len)
-                + receipt.correlation.run.as_ref().map_or(0, String::len)
-        };
-        let new_bytes = merged.session.as_ref().map_or(0, String::len)
-            + merged.run.as_ref().map_or(0, String::len);
-        let delta = new_bytes.saturating_sub(old_bytes);
-        if scope_base + delta + RECEIPT_RESPONSE_RESERVE > MAX_RECEIPT_BYTES
-            || other_scope_bytes + scope_base + delta + RECEIPT_RESPONSE_RESERVE > MAX_LEDGER_BYTES
+        if projected_scope > MAX_RECEIPT_BYTES
+            || other_scope_bytes.saturating_add(projected_scope) > MAX_LEDGER_BYTES
         {
             return Err(ControlError::Limit);
         }
@@ -1187,6 +1212,7 @@ impl ExtensionControl {
             if !matches!(receipt.state, ReceiptState::Pending) {
                 return Err(ControlError::Conflict);
             }
+            let old_receipt_bytes = receipt.receipt_bytes();
             let mut accepted = match result {
                 Some((status, body)) => Some((status, body)),
                 None => {
@@ -1196,8 +1222,16 @@ impl ExtensionControl {
                 }
             };
             if let Some((status, body)) = accepted.take() {
-                let projected_scope = scope_base + body.len();
-                let total = other_scope_bytes + projected_scope;
+                let finished_bytes = receipt_base_bytes(
+                    &receipt.operation_id,
+                    &receipt.digest,
+                    &receipt.correlation,
+                )
+                .saturating_add(body.len());
+                let projected_scope = scope_base
+                    .saturating_sub(old_receipt_bytes)
+                    .saturating_add(finished_bytes);
+                let total = other_scope_bytes.saturating_add(projected_scope);
                 if projected_scope > MAX_RECEIPT_BYTES || total > MAX_LEDGER_BYTES {
                     receipt.state = ReceiptState::Interrupted;
                     receipt.resolved_ms = None;
@@ -4983,8 +5017,9 @@ mod tests {
                 .all(|scope| scope.receipt_bytes() <= MAX_RECEIPT_BYTES)
         );
 
-        // Reach the correlation Limit branch deterministically by filling the
-        // scope after a pending receipt reserved its initial space.
+        // The pending receipt's initial reservation covers its full
+        // correlation and response headroom even when the scope is filled to
+        // within that reservation; exceeding the response reserve still fails.
         let control = Arc::new(ExtensionControl::new());
         control.set_now(0).unwrap();
         let token = control
@@ -5018,26 +5053,90 @@ mod tests {
         else {
             panic!("pending");
         };
-        let base = 96 + 5 + 32 + 96 + 6 + 32;
-        let body = MAX_RECEIPT_BYTES - base - 64;
+        let pending_reserved = 96 + 5 + 32 + RECEIPT_CORRELATION_RESERVE + RECEIPT_RESPONSE_RESERVE;
+        let fill_base = 96 + 6 + 32;
+        let body = MAX_RECEIPT_BYTES - pending_reserved - fill_base - 64;
         fill.finish(Some((201, vec![b'f'; body]))).unwrap();
-        assert_eq!(
-            pending
-                .correlate(OperationCorrelation {
-                    session: Some("s".repeat(64)),
-                    run: Some("r".repeat(64)),
-                })
-                .unwrap_err(),
-            ControlError::Limit
-        );
+        pending
+            .correlate(OperationCorrelation {
+                session: Some("s".repeat(64)),
+                run: Some("r".repeat(64)),
+            })
+            .unwrap();
         let scope = OperationScope {
             principal: "planner".into(),
             installation: installation(),
             generation: 1,
         };
+        assert_eq!(
+            control
+                .inner
+                .lock()
+                .unwrap()
+                .scopes
+                .values()
+                .map(ScopeLedger::receipt_bytes)
+                .sum::<usize>(),
+            MAX_RECEIPT_BYTES - 64
+        );
+        assert!(matches!(
+            pending.finish(Some((201, vec![b'r'; RECEIPT_RESPONSE_RESERVE + 100]))),
+            Err(ControlError::Limit)
+        ));
         let inspected = control.inspect_operation(&scope, "new-1").unwrap();
-        assert_eq!(inspected.state, ReceiptInspection::Pending);
-        assert_eq!(inspected.correlation, OperationCorrelation::default());
+        assert_eq!(inspected.state, ReceiptInspection::Interrupted);
+    }
+
+    #[test]
+    fn pending_receipts_reserve_response_and_correlation_headroom_before_admission() {
+        let control = Arc::new(ExtensionControl::new());
+        control.set_now(0).unwrap();
+        let token = control
+            .issue(GrantSpec {
+                operations: BTreeSet::from([Operation::RunSubmit]),
+                expires_ms: 100_000,
+                ..spec(0)
+            })
+            .unwrap();
+        let old_base = 96 + "old-1".len() + 32;
+        let pending_reserved =
+            |id: &str| 96 + id.len() + 32 + RECEIPT_CORRELATION_RESERVE + RECEIPT_RESPONSE_RESERVE;
+        let old_body = MAX_RECEIPT_BYTES - old_base - pending_reserved("a") - 500;
+        let OperationReceipt::Reserved(old) = control
+            .begin_operation(
+                &token,
+                &installation(),
+                Operation::RunSubmit,
+                "old-1",
+                b"old",
+            )
+            .unwrap()
+        else {
+            panic!("pending");
+        };
+        old.finish(Some((201, vec![b'o'; old_body]))).unwrap();
+        let OperationReceipt::Reserved(pending) = control
+            .begin_operation(&token, &installation(), Operation::RunSubmit, "a", b"a")
+            .unwrap()
+        else {
+            panic!("pending");
+        };
+        assert!(matches!(
+            control.begin_operation(&token, &installation(), Operation::RunSubmit, "b", b"b",),
+            Err(ControlError::Limit)
+        ));
+        pending
+            .finish(Some((201, vec![b'a'; RECEIPT_RESPONSE_RESERVE + 88])))
+            .unwrap();
+        let scope = OperationScope {
+            principal: "planner".into(),
+            installation: installation(),
+            generation: 1,
+        };
+        assert_eq!(
+            control.inspect_operation(&scope, "a").unwrap().state,
+            ReceiptInspection::Finished { status: 201 }
+        );
         assert!(
             control
                 .inner
@@ -5047,7 +5146,6 @@ mod tests {
                 .values()
                 .all(|scope| scope.receipt_bytes() <= MAX_RECEIPT_BYTES)
         );
-        drop(pending);
     }
 
     #[test]
