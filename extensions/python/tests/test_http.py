@@ -99,6 +99,30 @@ class FakeServer:
 
 
 def projected(cursor: int, kind: str = "usage.updated", terminal: bool = False) -> dict[str, Any]:
+    details: dict[str, dict[str, Any]] = {
+        "run.started": {"request": "request-one"},
+        "usage.updated": {
+            "input": 1,
+            "output": 1,
+            "cache_read": None,
+            "cache_write": None,
+            "finality": "final",
+        },
+        "context.reduced": {
+            "method": "truncate",
+            "removed_items": 0,
+            "retained_items": 1,
+            "item_limit": 1,
+            "retained_bytes": 1,
+            "byte_limit": 1,
+        },
+        "approval.required": {"pending": True},
+        "run.finished": {
+            "outcome": "completed",
+            "persistence": "ephemeral",
+            "error": None,
+        },
+    }
     return {
         "epoch": 1,
         "session": "session-one",
@@ -107,7 +131,7 @@ def projected(cursor: int, kind: str = "usage.updated", terminal: bool = False) 
         "source_sequence": cursor,
         "kind": kind,
         "terminal": terminal,
-        "detail": {},
+        "detail": dict(details[kind]),
     }
 
 
@@ -338,6 +362,74 @@ class HttpClientTests(unittest.TestCase):
         self.assertEqual(stalled, [])
         self.assertEqual(seen, ["run.started", "run.finished"])
         self.assertTrue(terminal["terminal"])
+
+    def test_response_targets_epochs_sequences_and_terminal_details_fail_closed(self) -> None:
+        started = projected(0, "run.started")
+        finished = projected(1, "run.finished", terminal=True)
+        current_events: list[dict[str, Any]] = []
+        current_snapshot: dict[str, Any] = {
+            "run": "run-1",
+            "lifecycle": "finalized",
+            "outcome": "completed",
+            "last_sequence": 1,
+            "content_truncated": False,
+            "pending_approvals": [],
+            "known_outcomes": [],
+        }
+
+        def handler(method: str, path: str, _headers: dict[str, str], _body: bytes) -> Any:
+            if method == "GET" and path == "/extensions/v1/sessions/session-one/runs/run-1/events":
+                return SseResponse(
+                    [("data: " + json.dumps(event) + "\n\n").encode() for event in current_events]
+                )
+            if method == "GET" and path == "/extensions/v1/sessions/session-one/snapshot?run=run-1":
+                return current_snapshot
+            return 404, {"error": "unknown"}
+
+        with FakeServer(handler) as server:
+            client = HttpClient(
+                server.base_url,
+                GRANT,
+                INSTALLATION,
+                capabilities=DISCOVERY,
+            )
+            for events in [
+                [{**started, "epoch": 2}, {**finished, "epoch": 2}],
+                [{**started, "source_sequence": 1}, finished],
+                [started, {**finished, "source_sequence": 0}],
+                [{**started, "detail": {}}, finished],
+                [
+                    started,
+                    {
+                        **finished,
+                        "detail": {
+                            "outcome": "unknown",
+                            "persistence": "ephemeral",
+                            "error": None,
+                        },
+                    },
+                ],
+            ]:
+                current_events = events
+                with self.assertRaises(HttpControlError) as caught:
+                    client.observe("session-one", "run-1")
+                self.assertEqual(caught.exception.code, "protocol")
+            for snapshot in [
+                {**current_snapshot, "run": "run-2"},
+                {**current_snapshot, "session": "session-two"},
+            ]:
+                current_snapshot = snapshot
+                with self.assertRaises(HttpControlError) as caught:
+                    client.snapshot("session-one", "run-1")
+                self.assertEqual(caught.exception.code, "protocol")
+
+            current_events = [started, {**finished, "epoch": 1, "source_sequence": 4}]
+            seen: list[int] = []
+            terminal = client.observe("session-one", "run-1", lambda event: seen.append(event["cursor"]))
+            self.assertTrue(terminal["terminal"])
+            self.assertEqual(seen, [0, 1])
+            current_snapshot = {**current_snapshot, "session": "session-one", "run": "run-1"}
+            self.assertEqual(client.snapshot("session-one", "run-1")["run"], "run-1")
 
     def test_observe_validates_cursors_frames_and_requires_terminal(self) -> None:
         events = [

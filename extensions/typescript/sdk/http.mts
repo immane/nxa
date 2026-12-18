@@ -123,8 +123,15 @@ export class HttpClient {
       {method: "GET", headers: this.headers(), signal, credentials: "omit", redirect: "error"},
     );
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new HttpControlError("protocol");
-    const candidate = {...(value as Record<string, unknown>), session};
-    try { return validateSnapshot(candidate); } catch { throw new HttpControlError("protocol"); }
+    const object = value as Record<string, unknown>;
+    if (Object.hasOwn(object, "session") && object.session !== session) {
+      throw new HttpControlError("protocol");
+    }
+    const candidate = {...object, session};
+    let snapshot: Snapshot;
+    try { snapshot = validateSnapshot(candidate); } catch { throw new HttpControlError("protocol"); }
+    if (snapshot.run !== run) throw new HttpControlError("protocol");
+    return snapshot;
   }
   async cancel(session: string, run: string, operationId: string, signal?: AbortSignal): Promise<void> {
     this.requireFeature("run.cancel");
@@ -197,19 +204,28 @@ export class HttpClient {
     }
     if (!response.ok) throw mapStatus(response.status);
     if (!response.body) throw new HttpControlError("protocol");
+    const capabilities = this.knownCapabilities;
+    if (!capabilities) throw new HttpControlError("unsupported");
+    const expectedEpoch = capabilities.epoch;
     let expectedCursor = 0;
+    let previousSource: number | undefined;
     let terminal: ProjectedEvent | undefined;
     try {
       for await (const value of sse(response.body, 131072, signal)) {
         if (signal?.aborted) throw new HttpControlError("interrupted");
         let event: ProjectedEvent;
         try { event = validateProjectedEvent(value); } catch { throw new HttpControlError("protocol"); }
-        if (event.session !== session || event.run !== run || event.cursor !== expectedCursor) {
+        if (event.epoch !== expectedEpoch || event.session !== session || event.run !== run
+          || event.cursor !== expectedCursor
+          || (previousSource === undefined
+            ? event.source_sequence !== 0
+            : event.source_sequence <= previousSource)) {
           throw new HttpControlError("protocol");
         }
         if (event.terminal !== (event.kind === "run.finished")) {
           throw new HttpControlError("protocol");
         }
+        previousSource = event.source_sequence;
         expectedCursor++;
         onEvent?.(event);
         if (event.terminal) {

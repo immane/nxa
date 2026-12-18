@@ -305,6 +305,36 @@ test("browser observe streams projected events across split frames and requires 
     sseResponse([`data: ${JSON.stringify({...projectedStarted, run: "other"})}\n\n`])) as typeof fetch);
   await assert.rejects(() => wrongRun.observe("session-one", "run-1"),
     (error: unknown) => error instanceof HttpControlError && error.code === "protocol");
+  for (const events of [
+    [{...projectedStarted, epoch: 2}, {...projectedFinished, epoch: 2}],
+    [{...projectedStarted, source_sequence: 1}, projectedFinished],
+    [projectedStarted, {...projectedUsage, source_sequence: 0}, projectedFinished],
+    [{...projectedStarted, detail: {}}, projectedUsage, projectedFinished],
+    [projectedStarted, projectedUsage,
+      {...projectedFinished, detail: {outcome: "unknown", persistence: "ephemeral", error: null}}],
+  ]) {
+    const invalid = observingClient((async () =>
+      sseResponse(events.map(event => `data: ${JSON.stringify(event)}\n\n`))) as typeof fetch);
+    await assert.rejects(() => invalid.observe("session-one", "run-1"),
+      (error: unknown) => error instanceof HttpControlError && error.code === "protocol");
+  }
+});
+
+test("snapshot responses must bind the requested run and session", async () => {
+  const snapshot = {session: "session-one", run: "run-1", lifecycle: "finalized",
+    outcome: "completed", last_sequence: 4, content_truncated: false,
+    pending_approvals: [], known_outcomes: []};
+  for (const value of [
+    {...snapshot, run: "run-2"},
+    {...snapshot, session: "session-two"},
+  ]) {
+    const client = new HttpClient({
+      baseUrl: "http://127.0.0.1:8471/", grant, installation, capabilities: discovery,
+      fetch: (async () => Response.json(value)) as typeof fetch,
+    });
+    await assert.rejects(() => client.snapshot("session-one", "run-1"),
+      (error: unknown) => error instanceof HttpControlError && error.code === "protocol");
+  }
 });
 
 test("browser observe honors abort while stalled and fails browser import without Node globals", async () => {

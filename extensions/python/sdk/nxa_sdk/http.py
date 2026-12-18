@@ -251,11 +251,16 @@ class HttpClient:
         )
         if not isinstance(value, dict):
             raise HttpControlError("protocol")
+        if "session" in value and value["session"] != session:
+            raise HttpControlError("protocol")
         candidate = {**value, "session": session}
         try:
-            return validate_snapshot(candidate)
+            snapshot = validate_snapshot(candidate)
         except SchemaError:
             raise HttpControlError("protocol") from None
+        if snapshot.get("run") != run:
+            raise HttpControlError("protocol")
+        return snapshot
 
     def cancel(
         self,
@@ -413,6 +418,8 @@ class HttpClient:
                     yield chunk
 
             expected_cursor = 0
+            expected_epoch = self._capabilities["epoch"]
+            previous_source: int | None = None
             terminal: dict[str, Any] | None = None
             try:
                 for value in sse(chunks(), MAX_EVENT_BYTES):
@@ -420,14 +427,25 @@ class HttpClient:
                         event = validate_projected_event(value)
                     except SchemaError:
                         raise HttpControlError("protocol") from None
+                    source = event.get("source_sequence")
                     if (
-                        event.get("session") != session
+                        event.get("epoch") != expected_epoch
+                        or event.get("session") != session
                         or event.get("run") != run
                         or event.get("cursor") != expected_cursor
+                        or (
+                            previous_source is None
+                            and source != 0
+                        )
+                        or (
+                            previous_source is not None
+                            and source <= previous_source
+                        )
                     ):
                         raise HttpControlError("protocol")
                     if event.get("terminal") is not (event.get("kind") == "run.finished"):
                         raise HttpControlError("protocol")
+                    previous_source = source
                     expected_cursor += 1
                     if on_event is not None:
                         on_event(event)

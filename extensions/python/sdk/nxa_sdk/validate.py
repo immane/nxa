@@ -199,7 +199,56 @@ def validate_cancel_response(value: object) -> dict[str, Any]:
 
 def validate_projected_event(value: object) -> dict[str, Any]:
     validate_schema({"$ref": "#/definitions/ProjectedEvent"}, value)
-    return value  # type: ignore[return-value]
+    event = value  # type: ignore[assignment]
+    kind = event["kind"]
+    detail = event["detail"]
+    valid(event.get("terminal") is (kind == "run.finished"))
+
+    def nonnegative(item: object) -> bool:
+        return _is_safe_integer(item) and item >= 0
+
+    if kind == "run.started":
+        valid(isinstance(detail.get("request"), str) and detail["request"] != "")
+    elif kind == "usage.updated":
+        for key in ("input", "output", "cache_read", "cache_write"):
+            valid(
+                key in detail
+                and (detail[key] is None or nonnegative(detail[key]))
+            )
+        valid(detail.get("finality") in ("provisional", "final"))
+    elif kind == "context.reduced":
+        valid(
+            detail.get("method")
+            in (
+                "bounded-history",
+                "combined",
+                "initial-history-omission",
+                "summarize",
+                "truncate",
+                "summary-failed",
+            )
+        )
+        for key in (
+            "removed_items",
+            "retained_items",
+            "item_limit",
+            "retained_bytes",
+            "byte_limit",
+        ):
+            valid(key in detail and nonnegative(detail[key]))
+    elif kind == "approval.required":
+        valid(detail.get("pending") is True)
+    elif kind == "run.finished":
+        valid(
+            detail.get("outcome")
+            in ("completed", "failed", "refused", "cancelled", "limit-reached")
+        )
+        valid(detail.get("persistence") in ("ephemeral", "saved", "save-failed"))
+        valid(
+            "error" in detail
+            and (detail["error"] is None or isinstance(detail["error"], str))
+        )
+    return event  # type: ignore[return-value]
 
 
 def validate_queue_request(value: object) -> dict[str, Any]:
