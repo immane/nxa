@@ -48,3 +48,7 @@ install -m 755 "$script_dir/nxa" "$destination/nxa"
 printf 'Installed nxa to %s\n' "$destination"
 printf 'Ensure %s is in your PATH.\n' "$destination"
 printf 'Start the TUI with: nxa\n'
+if [ -f "$script_dir/setup.sh" ]; then
+    printf 'Running project setup scripts...\n'
+    sh "$script_dir/setup.sh"
+fi

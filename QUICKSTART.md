@@ -367,6 +367,11 @@ nxa config model
 nxa
 ```
 
+`./scripts/install.sh` also runs `scripts/setup.sh` after installation. That
+runner executes every idempotent `.sh`/`.py` module in `scripts/setup.d/` in
+lexical order, so newly added setup modules run automatically; run
+`./scripts/setup.sh` again to reapply them.
+
 Cargo package names remain unchanged; for example,
 `cargo run -p nxa-tui` still builds and launches the development TUI with
 its in-process backend.
