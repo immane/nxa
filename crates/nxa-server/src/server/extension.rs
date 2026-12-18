@@ -251,6 +251,10 @@ impl Server {
                 }
                 if event.is_terminal() {
                     terminal_consumed = true;
+                    #[cfg(test)]
+                    if let Some(gate) = &self.extension_after_terminal_consumed {
+                        gate();
+                    }
                 }
                 let ready = match ordered.push(event) {
                     Ok(ready) => ready,
@@ -308,10 +312,13 @@ impl Server {
                 }
             }
         }
-        if delivered_terminal {
+        // Once the runtime terminal leaves the channel it cannot be replayed,
+        // even if stream failover, revocation or write failure interrupts its
+        // delivery. Mark the receipt done in both cases.
+        if terminal_consumed || delivered_terminal {
             Self::mark_scoped_stream_done(&entry, &run);
         }
-        if !delivered_terminal && !terminal_consumed {
+        if !terminal_consumed {
             if self.handoff_scoped_drain(&entry, run.clone(), &mut _subscriber) {
                 return None;
             }
@@ -1405,5 +1412,156 @@ mod tests {
         assert_eq!(pending.events, vec![waiting]);
         drop(pending);
         assert!(entry.control.lock().unwrap().try_recv().is_err());
+    }
+
+    #[test]
+    fn consumed_terminal_marks_receipt_done_even_when_revocation_prevents_delivery() {
+        use std::collections::BTreeSet;
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .expect("unit executor builds");
+        let control = Arc::new(nxa_extensions::control::ExtensionControl::new());
+        control.set_now(0).unwrap();
+        let installation = "a".repeat(64);
+        let token = control
+            .issue(nxa_extensions::control::GrantSpec {
+                principal: "planner".into(),
+                installation: installation.clone(),
+                generation: 1,
+                project: "project-1".into(),
+                models: vec!["m".into()],
+                operations: BTreeSet::from([
+                    nxa_extensions::control::Operation::SessionCreate,
+                    nxa_extensions::control::Operation::RunObserve,
+                ]),
+                max_sessions: 1,
+                max_runs: 1,
+                expires_ms: 10_000,
+            })
+            .unwrap();
+        let mut server = Server::new(runtime.handle().clone());
+        server.set_extension_control(Arc::clone(&control));
+        let session_id = SessionId::new("receipt-session").expect("session id");
+        control
+            .bind_session(
+                &token,
+                &installation,
+                nxa_extensions::control::Operation::SessionCreate,
+                session_id.as_str(),
+            )
+            .unwrap();
+        let session = match server.build_session(
+            session_id.clone(),
+            None,
+            None,
+            None,
+            false,
+            false,
+            Some(&token),
+        ) {
+            Ok(session) => session,
+            Err(error) => panic!("session builds: {} {}", error.status(), error.message()),
+        };
+        let entry = server.session(&session).expect("session registered");
+        let run = RunId::new("receipt-run").expect("run id");
+        entry.extension_runs.lock().unwrap().push_back((
+            run.clone(),
+            ExtensionQueueScope {
+                token: token.clone(),
+                installation: installation.clone(),
+                session: session.clone(),
+            },
+        ));
+        let command = SubmitCommand::new(
+            RequestId::new("submit-receipt").unwrap(),
+            session_id.clone(),
+            "queued",
+            "extension",
+        )
+        .unwrap();
+        entry
+            .inbox
+            .lock()
+            .unwrap()
+            .receipts
+            .push_back(PromptReceipt {
+                id: RequestId::new("submission-receipt").unwrap(),
+                state: PromptReceiptState::Started {
+                    input: InboxInput::User(command, None, false),
+                    run: run.clone(),
+                    stream_done: false,
+                    steer_run: None,
+                },
+            });
+        let (data_tx, data_rx) = mpsc::channel(4);
+        let (_control_tx, control_rx) = mpsc::channel(4);
+        *entry.data.lock().unwrap() = data_rx;
+        *entry.control.lock().unwrap() = control_rx;
+        data_tx
+            .try_send(drain_event(&session_id, &run, 0, false))
+            .unwrap();
+        data_tx
+            .try_send(drain_event(&session_id, &run, 1, true))
+            .unwrap();
+        let hook_control = Arc::clone(&control);
+        let hook_token = token.clone();
+        server.extension_after_terminal_consumed = Some(Arc::new(move || {
+            assert!(hook_control.revoke(&hook_token));
+        }));
+        let server = Arc::new(server);
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut headers = HashMap::new();
+        headers.insert("x-nxa-grant".into(), token);
+        headers.insert("x-nxa-installation".into(), installation);
+        let request = Request {
+            method: "GET".into(),
+            path: format!(
+                "/extensions/v1/sessions/{session}/runs/{}/events",
+                run.as_str()
+            ),
+            headers,
+            body: Vec::new(),
+        };
+        assert!(
+            server
+                .extension_events_route(&request, &control, &mut stream)
+                .is_none()
+        );
+        drop(stream);
+        let mut wire = String::new();
+        client.read_to_string(&mut wire).unwrap();
+        assert!(wire.contains("run.started"), "{wire}");
+        assert!(!wire.contains("run.finished"), "{wire}");
+        let done = entry
+            .inbox
+            .lock()
+            .unwrap()
+            .receipts
+            .front()
+            .is_some_and(|receipt| {
+                matches!(
+                    receipt.state,
+                    PromptReceiptState::Started {
+                        stream_done: true,
+                        ..
+                    }
+                )
+            });
+        assert!(
+            done,
+            "a consumed terminal completes the receipt even without delivery"
+        );
+        assert!(!*entry.streaming.lock().unwrap());
     }
 }

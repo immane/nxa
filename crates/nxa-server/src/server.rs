@@ -966,6 +966,8 @@ pub struct Server {
     #[cfg(test)]
     extension_before_dispatch: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
+    extension_after_terminal_consumed: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
     stream_before_attach: Option<Arc<dyn Fn() + Send + Sync>>,
     desktop_launcher: bool,
     desktop_login: Mutex<Vec<DesktopLogin>>,
@@ -1149,6 +1151,8 @@ impl Server {
             extension_control: None,
             #[cfg(test)]
             extension_before_dispatch: None,
+            #[cfg(test)]
+            extension_after_terminal_consumed: None,
             #[cfg(test)]
             stream_before_attach: None,
             desktop_launcher: false,
