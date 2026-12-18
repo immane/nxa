@@ -214,6 +214,33 @@ test("SSE parser handles split frames, coalesced events and rejects malformed or
   assert.equal(returned, 1);
 });
 
+test("SSE byte limit is independent of network chunk boundaries", async () => {
+  async function collect(parts: string[], limit: number) {
+    const values: unknown[] = [];
+    async function* chunks() {
+      for (const part of parts) yield new TextEncoder().encode(part);
+    }
+    for await (const value of sse(chunks(), limit)) values.push(value);
+    return values;
+  }
+  for (const block of ['data: {"a":1}', 'data: {"a":\r\ndata: 1}']) {
+    const limit = new TextEncoder().encode(block).length;
+    for (const ending of ["\n\n", "\n\r\n", "\r\n\n", "\r\n\r\n"]) {
+      const frame = block + ending;
+      for (let split = 1; split < frame.length; split++) {
+        assert.deepEqual(await collect([frame.slice(0, split), frame.slice(split)], limit), [{a: 1}]);
+        await assert.rejects(
+          () => collect([frame.slice(0, split), frame.slice(split)], limit - 1), /limit/);
+      }
+    }
+  }
+  const oversized = 'data: {"a":10}\n\n';
+  for (let split = 1; split < oversized.length; split++) {
+    await assert.rejects(() => collect([oversized.slice(0, split), oversized.slice(split)],
+      new TextEncoder().encode(oversized).length - 3), /limit/);
+  }
+});
+
 const projectedStarted = {
   epoch: 1, session: "session-one", run: "run-1", cursor: 0, source_sequence: 0,
   kind: "run.started", terminal: false, detail: {request: "request-one"},
@@ -364,6 +391,13 @@ test("maxFrameBytes bounds JSON responses and projected SSE frames", async () =>
     sseResponse([`data: ${JSON.stringify(projectedStarted)}\n\n`])) as typeof fetch, 64);
   await assert.rejects(() => limitedSse.observe("session-one", "run-1"),
     (error: unknown) => error instanceof HttpControlError && error.code === "limit");
+  const projected = [projectedStarted, projectedUsage, projectedFinished];
+  const blocks = projected.map(event => `data: ${JSON.stringify(event)}`);
+  const exactMax = Math.max(...blocks.map(block => new TextEncoder().encode(block).length));
+  const splitFrames = blocks.flatMap(block => [`${block}\n`, "\n"]);
+  const exactSse = observingClientWithMax((async () =>
+    sseResponse(splitFrames)) as typeof fetch, exactMax);
+  assert.equal((await exactSse.observe("session-one", "run-1")).kind, "run.finished");
   for (const maxFrameBytes of [0, -1, 1.5, 1048577]) {
     assert.throws(() => new HttpClient({
       baseUrl: "http://127.0.0.1:8471/", grant, installation, maxFrameBytes,

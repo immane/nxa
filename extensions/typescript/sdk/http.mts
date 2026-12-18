@@ -291,6 +291,18 @@ export class HttpClient {
   }
 }
 
+const SSE_DELIMITER_PREFIXES = ["\n", "\n\r", "\r", "\r\n", "\r\n\r"];
+
+// A trailing prefix of the next blank-line delimiter belongs to framing, not
+// to the current event block. Excluding it keeps the byte limit independent
+// of network chunk boundaries; complete blocks are still checked exactly.
+function pendingDelimiterBytes(buffer: string): number {
+  for (let length = Math.min(3, buffer.length); length > 0; length--) {
+    if (SSE_DELIMITER_PREFIXES.includes(buffer.slice(-length))) return length;
+  }
+  return 0;
+}
+
 // Shared browser/Node SSE parser. Bounds one event and rejects malformed JSON.
 export async function* sse(
   body: AsyncIterable<Uint8Array>, maxEventBytes = 131072, signal?: AbortSignal,
@@ -338,7 +350,9 @@ export async function* sse(
         }
         match = buffer.match(/\r?\n\r?\n/);
       }
-      if (encoder.encode(buffer).length > limit) throw new HttpControlError("limit");
+      if (encoder.encode(buffer).length - pendingDelimiterBytes(buffer) > limit) {
+        throw new HttpControlError("limit");
+      }
     }
     if (signal?.aborted) throw new HttpControlError("interrupted");
     try { decoder.decode(); } catch { throw new HttpControlError("protocol"); }

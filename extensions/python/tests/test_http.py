@@ -327,6 +327,25 @@ class HttpClientTests(unittest.TestCase):
             list(sse([b"data: \xff\n\n"]))
         self.assertEqual(caught.exception.code, "protocol")
 
+    def test_sse_byte_limit_does_not_depend_on_chunk_boundaries(self) -> None:
+        for block in (b'data: {"a":1}', b'data: {"a":\r\ndata: 1}'):
+            expected = [{"a": 1}]
+            for ending in (b"\n\n", b"\n\r\n", b"\r\n\n", b"\r\n\r\n"):
+                frame = block + ending
+                for split in range(1, len(frame)):
+                    self.assertEqual(
+                        list(sse([frame[:split], frame[split:]], len(block))),
+                        expected,
+                    )
+                    with self.assertRaises(HttpControlError) as caught:
+                        list(sse([frame[:split], frame[split:]], len(block) - 1))
+                    self.assertEqual(caught.exception.code, "limit")
+        oversized = b'data: {"a":10}\n\n'
+        for split in range(1, len(oversized)):
+            with self.assertRaises(HttpControlError) as caught:
+                list(sse([oversized[:split], oversized[split:]], len(oversized) - 3))
+            self.assertEqual(caught.exception.code, "limit")
+
     def test_observe_delivers_small_events_before_the_stream_closes(self) -> None:
         started = projected(0, "run.started")
         finished = projected(1, "run.finished", terminal=True)

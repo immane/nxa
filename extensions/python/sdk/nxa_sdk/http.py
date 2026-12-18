@@ -473,6 +473,17 @@ class HttpClient:
             connection.close()
 
 
+_SSE_DELIMITER_PREFIXES = ("\n", "\n\r", "\r", "\r\n", "\r\n\r")
+
+
+def _pending_delimiter_bytes(buffer: str) -> int:
+    """Trailing framing prefix that is not part of the current event block."""
+    for length in range(min(3, len(buffer)), 0, -1):
+        if buffer[-length:] in _SSE_DELIMITER_PREFIXES:
+            return length
+    return 0
+
+
 def sse(
     chunks: Iterable[bytes],
     max_event_bytes: int = MAX_EVENT_BYTES,
@@ -506,7 +517,10 @@ def sse(
                     yield parse_json_strict(data)
                 except ValueError:
                     raise HttpControlError("protocol") from None
-        if len(buffer.encode("utf-8")) > limit:
+        if (
+            len(buffer.encode("utf-8")) - _pending_delimiter_bytes(buffer)
+            > limit
+        ):
             raise HttpControlError("limit")
     try:
         decoder.decode(b"", final=True)
