@@ -4548,8 +4548,9 @@ impl Server {
                 &json::error_body("only the current inbox head can start"),
             );
         };
-        if let Some(scope) = entry.extension_scope.clone()
-            && !self.extension_queue_live(session, &scope)
+        let extension_scope = entry.extension_scope.clone();
+        if let Some(scope) = &extension_scope
+            && !self.extension_queue_live(session, scope)
         {
             return json_response(
                 409,
@@ -4571,7 +4572,7 @@ impl Server {
             &mut inbox,
             Some(id),
             false,
-            None,
+            extension_scope,
         );
         if response.status == 201 {
             inbox.waiting.pop_front();

@@ -2627,6 +2627,124 @@ fn same_settings_legacy_restore_and_foreign_run_steer_drop_extension_access() {
 }
 
 #[test]
+fn manually_started_scoped_queue_preserves_extension_run_ownership() {
+    let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
+    let (release_tx, release_rx) = mpsc::sync_channel(0);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let gate = Arc::clone(&calls);
+    let (base, mock) = serve_mock_with_rejection(1_048_576, move |_| {
+        if gate.fetch_add(1, Ordering::SeqCst) == 0 {
+            let _ = arrived_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        }
+        false
+    });
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let token = issue_grant(
+        &control,
+        "planner",
+        "project-1",
+        1,
+        all_operations(),
+        1,
+        2,
+        50_000,
+    );
+    let (port, _, _) = spawn(Arc::clone(&control), &base);
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &token,
+        INSTALLATION,
+        Some("create-manual-start"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session");
+    let runs = format!("/extensions/v1/sessions/{session}/runs");
+    let (status, submitted) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("submit-manual-start"),
+        Some(r#"{"input":"cancelled first task"}"#),
+    );
+    assert_eq!(status, 201, "{submitted}");
+    let first = submitted["run"].as_str().expect("run").to_owned();
+    arrived_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("provider reached");
+    let (status, queued) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("queue-manual-start"),
+        Some(
+            r#"{"input":"operator-started task","delivery":"queue","submission_id":"manual-start"}"#,
+        ),
+    );
+    assert_eq!(status, 202, "{queued}");
+    let cancel_path = format!("/extensions/v1/sessions/{session}/runs/{first}/cancel");
+    assert_eq!(
+        extension_request(
+            port,
+            "POST",
+            &cancel_path,
+            &token,
+            INSTALLATION,
+            Some("cancel-manual-first"),
+            Some("{}"),
+        )
+        .0,
+        200
+    );
+    release_tx.send(()).expect("release provider");
+    let snapshot = wait_extension_finalized(port, session, &first, &token, INSTALLATION);
+    assert_eq!(snapshot["outcome"], "cancelled");
+    let paused = wait_until(Duration::from_secs(5), || {
+        let (status, inbox) =
+            bearer_request(port, "GET", &format!("/sessions/{session}/inbox"), None);
+        status == 200 && inbox["paused"].is_string()
+    });
+    assert!(
+        paused,
+        "cancelled first run must pause automatic queue draining"
+    );
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+
+    let (status, started) = bearer_request(
+        port,
+        "POST",
+        &format!("/sessions/{session}/inbox/manual-start/start"),
+        Some("{}"),
+    );
+    assert_eq!(status, 201, "{started}");
+    let manual = started["run"].as_str().expect("manual run");
+    assert_ne!(manual, first);
+    let snapshot = wait_extension_finalized(port, session, manual, &token, INSTALLATION);
+    assert_eq!(snapshot["outcome"], "completed");
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 2);
+    assert_eq!(control.inspect(&token).unwrap().accepted_runs, 2);
+    assert!(control.revoke(&token));
+    let (status, refused) = extension_request(
+        port,
+        "GET",
+        &format!("/extensions/v1/sessions/{session}/snapshot?run={manual}"),
+        &token,
+        INSTALLATION,
+        None,
+        None,
+    );
+    assert_eq!(status, 401, "{refused}");
+}
+
+#[test]
 fn replayed_submission_with_a_new_operation_id_does_not_charge_twice() {
     let (base, mock) = serve_mock();
     let control = Arc::new(ExtensionControl::new());
