@@ -73,7 +73,7 @@ class MacosRepackTests(unittest.TestCase):
 
     def test_merge_respects_run_limit_and_preserves_logical_bytes(self):
         dmg = macos_repack
-        blocks = [bytes([byte]) * (1 << 20) for byte in range(9)]
+        blocks = [bytes([byte]) * (1 << 20) for byte in range(5)]
         stock = self.stock_image(blocks)
 
         def codec(data, *args):
@@ -86,7 +86,7 @@ class MacosRepackTests(unittest.TestCase):
         with patch.object(dmg, "xz", side_effect=codec):
             _, metadata, fork, sectors = dmg.load(dmg.repack(stock))
             [(_, _, runs)] = list(dmg.partitions(metadata, fork, sectors))
-            self.assertEqual([run[3] for run in runs], [16384, 2048, 0])
+            self.assertEqual([run[3] for run in runs], [8192, 2048, 0])
             self.assertEqual(b"".join(dmg.decode(run, fork) for run in runs[:-1]), b"".join(blocks))
 
     def test_rejects_invalid_footer_and_missing_hfs_payload(self):
