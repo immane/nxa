@@ -220,17 +220,48 @@ fn missing_store_error() -> AgentError {
 
 /// Opens the private local session store used by the production TUI.
 pub fn application_session_store() -> io::Result<SessionStoreHandle> {
+    open_application_store(None)
+}
+
+/// Opens the production store with the same project policy as the stdio child.
+pub fn application_session_store_with_source(
+    config: &SessionConfig,
+    shared_store: std::path::PathBuf,
+    default_project_root: Option<std::path::PathBuf>,
+) -> io::Result<SessionStoreHandle> {
+    let Some(workspace) = config.tools_root.clone() else {
+        return application_session_store();
+    };
+    let config_path = config
+        .user_config
+        .lock()
+        .expect("user configuration lockable")
+        .path
+        .clone();
+    open_application_store(Some(nxa_session::SharedHistorySource::new(
+        shared_store,
+        workspace,
+        config_path.as_deref(),
+        default_project_root,
+    )))
+}
+
+fn open_application_store(
+    source: Option<nxa_session::SharedHistorySource>,
+) -> io::Result<SessionStoreHandle> {
     let directory = nxa_session::default_data_dir().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Unsupported,
             "private local session storage is unavailable on this platform",
         )
     })?;
-    nxa_bootstrap::open_directory_session_store(&directory).map_err(|error| match error {
-        nxa_bootstrap::BootstrapError::DirectorySessionStoreUnavailable { detail } => {
-            io::Error::other(detail)
+    nxa_bootstrap::open_directory_session_store_with_source(&directory, source).map_err(|error| {
+        match error {
+            nxa_bootstrap::BootstrapError::DirectorySessionStoreUnavailable { detail } => {
+                io::Error::other(detail)
+            }
+            other => io::Error::other(format!("{other:?}")),
         }
-        other => io::Error::other(format!("{other:?}")),
     })
 }
 
@@ -988,4 +1019,179 @@ pub fn resolve_container_images(_session_config: &mut SessionConfig) -> io::Resu
         io::ErrorKind::Unsupported,
         "container execution is not enabled on this platform",
     ))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use nxa_config::projects::{ProjectCatalog, path_near_config};
+    use nxa_core::store::StoredMessage;
+    use nxa_core::{
+        ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore,
+        SourceRecord,
+    };
+    use nxa_frontend::shared_user_config;
+
+    use super::*;
+
+    static NONCE: AtomicU64 = AtomicU64::new(0);
+
+    fn private_dir(path: &Path) {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn template(workspace: &Path, config_path: &Path) -> SessionConfig {
+        SessionConfig {
+            diagnostics: None,
+            user_config: shared_user_config(
+                UserConfig::default_config(),
+                Some(config_path.to_path_buf()),
+            ),
+            settings: nxa_config::load_settings(nxa_config::SettingsProfile::Tui, None, &[])
+                .expect("test settings load"),
+            active_model: None,
+            tools_root: Some(workspace.to_path_buf()),
+            strict_tools: false,
+            execution: ExecutionMode::Local,
+            gateway_image: None,
+            workload_image: None,
+            demo: false,
+        }
+    }
+
+    fn create_session(store: &mut nxa_session::FileSessionStore, id: &str) {
+        let session = SessionId::new(id).unwrap();
+        store
+            .save_checkpoint(
+                &SessionCheckpoint::new(
+                    session.clone(),
+                    STORE_FORMAT_REVISION,
+                    1,
+                    vec![StoredMessage {
+                        source: "user".to_owned(),
+                        text: "shared input".to_owned(),
+                        complete: true,
+                    }],
+                    "tui-local-test",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let run = RunId::new(format!("run-{id}")).unwrap();
+        store
+            .append_source_record(
+                &SourceRecord::new(
+                    session,
+                    1,
+                    run,
+                    ModelContextItem::user_text("shared input").unwrap(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn in_process_runtime_lists_and_restores_only_the_current_project() {
+        use nxa_core::{CommandReply, ListSessionsCommand, RequestId, RestoreSessionCommand};
+        let nonce = NONCE.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "nxa-tui-local-shared-{}-{nonce}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        private_dir(&root);
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let workspace = std::fs::canonicalize(workspace).unwrap();
+        let config_path = root.join("config.json");
+        let catalog_path = path_near_config(&config_path);
+        let mut catalog = ProjectCatalog::default();
+        let project = catalog.add("Workspace", &workspace).unwrap();
+        catalog.save(&catalog_path).unwrap();
+
+        let shared_directory = root.join("shared");
+        let mut writer = nxa_session::FileSessionStore::open(&shared_directory).unwrap();
+        create_session(&mut writer, "sess-shared");
+        create_session(&mut writer, "sess-other");
+        let bindings = format!(
+            r#"{{"sess-shared":"{}","sess-other":"project-999"}}"#,
+            project.id
+        );
+        nxa_config::projects::write_project_data(
+            &shared_directory.join("session-projects.json"),
+            bindings.as_bytes(),
+        )
+        .unwrap();
+        let snapshot_before = std::fs::read(shared_directory.join("session-store.json")).unwrap();
+
+        let local_directory = root.join("local");
+        let source = nxa_session::SharedHistorySource::new(
+            shared_directory.clone(),
+            workspace.clone(),
+            Some(&config_path),
+            None,
+        );
+        let local_handle =
+            nxa_bootstrap::open_directory_session_store_with_source(&local_directory, Some(source))
+                .expect("local store opens");
+        let session_config = template(&workspace, &config_path);
+        let process = InProcessProcess::new(session_config.clone(), Some(local_handle.clone()));
+        let (slot, _streams) = process.create_session(&session_config).unwrap();
+        let listed = slot
+            .handle(Command::ListSessions(
+                ListSessionsCommand::new(RequestId::new("req-list").unwrap(), 128).unwrap(),
+            ))
+            .await;
+        let ids: Vec<_> = listed
+            .sessions()
+            .iter()
+            .map(|entry| entry.session.as_str())
+            .collect();
+        assert_eq!(ids, vec!["sess-shared"]);
+        let restore = |id: &str| {
+            Command::RestoreSession(RestoreSessionCommand {
+                request: RequestId::new(format!("req-{id}")).unwrap(),
+                session: SessionId::new(id).unwrap(),
+            })
+        };
+        assert_eq!(
+            slot.handle(restore("sess-other")).await.reply(),
+            CommandReply::Rejected
+        );
+        let target = SessionId::new("sess-shared").unwrap();
+        assert_eq!(
+            slot.handle(restore(target.as_str())).await.reply(),
+            CommandReply::Accepted
+        );
+        assert_eq!(
+            local_handle
+                .load_source_records(&target, 0, 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            local_handle
+                .load_session(&SessionId::new("sess-other").unwrap())
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read(shared_directory.join("session-store.json")).unwrap(),
+            snapshot_before
+        );
+        assert_eq!(writer.list_sessions(10).unwrap().len(), 2);
+
+        drop(slot);
+        drop(process);
+        drop(local_handle);
+        drop(writer);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

@@ -83,6 +83,7 @@ pub mod model;
 pub mod projects;
 pub mod settings;
 pub mod store;
+pub mod tui_preferences;
 pub mod tui_settings;
 
 pub use diagnostics::{DiagnosticLog, default_data_dir};
@@ -103,5 +104,11 @@ pub use store::{
     remove_stored_credential_at, resolve_credential, resolve_credential_at, resolve_path,
     resolve_path_with, resolve_with, save, store_stored_credential, store_stored_credential_at,
     summary, update,
+};
+pub use tui_preferences::{
+    TUI_CONFIG_ENV_VAR, TUI_CONFIG_FILE_NAME, TUI_SESSION_SOURCE_ENV,
+    TUI_SHARED_DEFAULT_PROJECT_ENV, TUI_SHARED_STORE_ENV, TuiSessionConfig, TuiSessionSource,
+    default_tui_config_path, default_tui_config_path_with, load_tui_session_config,
+    resolve_tui_config_path,
 };
 pub use tui_settings::{ThemeSettings, TuiSettings};

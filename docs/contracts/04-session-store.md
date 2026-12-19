@@ -68,6 +68,31 @@ session is selected or updated. At most one selected session body and its
 incremental merge budget are cached; switching sessions or publishing a
 checkpoint consumes that cache. An invalid old session body therefore does not
 prevent listing or creating another session. It is not application-encrypted.
+
+By default the TUI also offers a read-only view of the App/Server/Web
+`FileSessionStore` under its existing whole-store lock: it reads the published
+snapshot and append-only journal without locking, truncating, repairing, or
+writing source files, retries a bounded read when the snapshot identity changes
+mid-read, and selects only sessions whose `session-projects.json` binding
+matches the canonical current TUI workspace (through the project catalog beside
+the user configuration, or the source store's reserved `default` project root).
+An explicit restore atomically copies the selected checkpoint and source history
+into the TUI's own `DirectorySessionStore` without operation records or grants;
+continued turns are written only there, and deleting the local copy never
+deletes source history. TUI-local project bindings live in the TUI-owned
+`tui-session-projects.json` sidecar beside its store. The directory store's
+single writer records the canonical workspace in the local pending transaction
+on first save or import. Recovery applies the binding before publishing the
+index, even if the next process opens from a different workspace. Deletion
+removes the local binding in the same recoverable transaction. Existing
+transactions without a workspace remain readable; checkpoint and index formats
+are unchanged. While shared history is active, listing, restoring and deleting
+local sessions require a matching binding. A renamed startup label is not
+evidence of project ownership.
+The TUI-only `tui.json` `session.source = "local"` mode disables the shared view
+and keeps only local history. A missing shared snapshot falls back to local
+behavior; legacy local sessions without a project binding remain visible in
+local mode and are excluded while a shared source is active.
 Restore only populates the runtime's
 bounded history cache; unfinished calls are represented as unknown effects and
 are never replayed. A completed run reports saved only after its source records

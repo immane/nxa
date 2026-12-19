@@ -27,6 +27,9 @@ use nxa_core::{
 use serde_json::{Value, json};
 
 pub mod diagnostics;
+pub mod shared;
+
+pub use shared::SharedHistorySource;
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod windows_snapshots;
@@ -387,6 +390,7 @@ pub struct DirectorySessionStore {
     sessions_directory: PathBuf,
     index_path: PathBuf,
     sessions: Vec<SessionMetadata>,
+    shared: Option<SharedHistorySource>,
     write_uncertain: bool,
     // At most one selected session body is retained. Checkpoint publication
     // consumes this cache; journal-only writes keep its incremental budget.
@@ -409,6 +413,7 @@ impl DirectorySessionStore {
             sessions_directory,
             index_path,
             sessions,
+            shared: None,
             write_uncertain: false,
             loaded: Mutex::new(None),
             _lock: lock,
@@ -418,6 +423,23 @@ impl DirectorySessionStore {
         // update so explicit deletion cannot leave another copy of its body.
         store.discard_staging()?;
         Ok(store)
+    }
+
+    /// Enables a read-only shared source on this directory's single writer.
+    #[must_use]
+    pub fn with_shared_history(mut self, source: SharedHistorySource) -> Self {
+        self.shared = Some(source);
+        self
+    }
+
+    fn active_source(&self) -> Option<&SharedHistorySource> {
+        self.shared
+            .as_ref()
+            .filter(|source| source.source_present())
+    }
+
+    fn bindings_path(&self) -> PathBuf {
+        self.index_path.with_file_name(shared::BINDINGS_FILE_NAME)
     }
 
     fn ensure_available(&self) -> Result<(), AgentError> {
@@ -456,14 +478,38 @@ impl DirectorySessionStore {
     }
 
     fn publish(&mut self, session: &SessionId, revision: Option<u64>) -> Result<(), AgentError> {
+        self.publish_with_binding(session, revision, None)
+    }
+
+    fn publish_new(&mut self, session: &SessionId, revision: u64) -> Result<(), AgentError> {
+        let project = self
+            .shared
+            .as_ref()
+            .and_then(SharedHistorySource::workspace_root)
+            .map(shared::project_path)
+            .transpose()?
+            .map(str::to_owned);
+        self.publish_with_binding(session, Some(revision), project)
+    }
+
+    fn publish_with_binding(
+        &mut self,
+        session: &SessionId,
+        revision: Option<u64>,
+        project: Option<String>,
+    ) -> Result<(), AgentError> {
         self.ensure_available()?;
         if revision.is_none() {
             self.discard_staging()?;
         }
-        let bytes = serde_json::to_vec(&json!({
+        let mut intent = json!({
             "session": session.as_str(), "revision": revision,
-        }))
-        .map_err(|_| store_error("session transaction could not be encoded"))?;
+        });
+        if let Some(project) = project {
+            intent["project"] = Value::String(project);
+        }
+        let bytes = serde_json::to_vec(&intent)
+            .map_err(|_| store_error("session transaction could not be encoded"))?;
         atomic_write(
             &self.journal_path(),
             &bytes,
@@ -485,9 +531,22 @@ impl DirectorySessionStore {
         };
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| store_error("session transaction is invalid"))?;
-        let root = nxa_validation::parse_document_object(text, 1024)
+        // A project path may contain characters encoded as six-byte JSON escapes.
+        let root = nxa_validation::parse_document_object(text, 32 * 1024)
             .map_err(|_| store_error("session transaction is invalid"))?;
-        check_keys(&root, &["session", "revision"])?;
+        let project = if let Some(value) = root.get("project") {
+            check_keys(&root, &["session", "revision", "project"])?;
+            let path = Path::new(
+                value
+                    .as_str()
+                    .ok_or_else(|| store_error("session project is invalid"))?,
+            );
+            shared::project_path(path)?;
+            Some(path)
+        } else {
+            check_keys(&root, &["session", "revision"])?;
+            None
+        };
         let session = SessionId::new(string(field(&root, "session")?)?)
             .map_err(|_| store_error("session transaction identity is invalid"))?;
         let value = field(&root, "revision")?;
@@ -496,6 +555,9 @@ impl DirectorySessionStore {
         } else {
             Some(number(value)?)
         };
+        if revision.is_none() && project.is_some() {
+            return Err(store_error("session deletion cannot assign a project"));
+        }
         if revision.is_some() {
             if fs::symlink_metadata(self.staging_path()).is_ok() {
                 fs::rename(self.staging_path(), self.session_path(&session))
@@ -506,6 +568,11 @@ impl DirectorySessionStore {
             sync_directory(&self.sessions_directory)?;
         }
         let mut entries = self.sessions.clone();
+        // The intent remains durable until both metadata files are committed.
+        // Replay uses the original project, even if reopened from another workspace.
+        if project.is_some() || revision.is_none() {
+            shared::apply_binding(&self.bindings_path(), &session, project, &entries)?;
+        }
         entries.retain(|entry| entry.session != session);
         if let Some(logical_revision) = revision {
             entries.push(SessionMetadata {
@@ -680,7 +747,11 @@ impl DirectorySessionStore {
             .ok_or_else(|| store_error("session data is missing"))?;
         let session = checkpoint.session().clone();
         let revision = checkpoint.logical_revision();
-        self.publish(&session, Some(revision))
+        if self.sessions.iter().any(|entry| entry.session == session) {
+            self.publish(&session, Some(revision))
+        } else {
+            self.publish_new(&session, revision)
+        }
     }
 }
 
@@ -941,9 +1012,49 @@ impl SessionStore for DirectorySessionStore {
         Ok(count)
     }
 
+    fn prepare_restore(&mut self, session: &SessionId) -> Result<(), AgentError> {
+        self.ensure_available()?;
+        let Some(source) = self.active_source() else {
+            return Ok(());
+        };
+        if self.sessions.iter().any(|entry| &entry.session == session) {
+            return source.authorize_local(&self.bindings_path(), session);
+        }
+        let recovered = source.load_project_session(session)?;
+        let checkpoint = recovered.checkpoint();
+        if self.sessions.len() >= nxa_core::store::MAX_SESSIONS {
+            return Err(capacity_error(
+                "session capacity reached; delete an old session with :session delete <id>",
+            ));
+        }
+        // Only the validated checkpoint and source history cross the store boundary.
+        let bytes = encode(
+            std::slice::from_ref(checkpoint),
+            &[],
+            &[],
+            recovered.source_records(),
+        )?;
+        decode(&bytes)?;
+        if fs::symlink_metadata(self.session_path(session)).is_ok() {
+            return Err(store_error(
+                "orphaned session data exists; refusing to overwrite it",
+            ));
+        }
+        atomic_write(
+            &self.staging_path(),
+            &bytes,
+            &mut self.write_uncertain,
+            sync_directory,
+        )?;
+        self.publish_new(session, checkpoint.logical_revision())
+    }
+
     fn list_sessions(&self, limit: usize) -> Result<Vec<SessionMetadata>, AgentError> {
         self.ensure_available()?;
         let mut entries = self.sessions.clone();
+        if let Some(source) = self.active_source() {
+            return source.merge_sessions(&self.bindings_path(), entries, limit);
+        }
         entries.sort_by(|left, right| left.session.as_str().cmp(right.session.as_str()));
         entries.truncate(limit);
         Ok(entries)
@@ -1046,6 +1157,9 @@ impl SessionStore for DirectorySessionStore {
         self.ensure_available()?;
         if !self.sessions.iter().any(|entry| &entry.session == session) {
             return Err(store_error("session was not found"));
+        }
+        if let Some(source) = self.active_source() {
+            source.authorize_local(&self.bindings_path(), session)?;
         }
         *self
             .loaded

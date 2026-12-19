@@ -1083,12 +1083,13 @@ impl Runtime {
 
         let session = command.session.clone();
         let recovered = tokio::task::spawn_blocking(move || {
-            let store = store.lock().map_err(|_| {
+            let mut store = store.lock().map_err(|_| {
                 runtime_error(
                     ErrorCategory::StorageFailure,
                     "session store is unavailable",
                 )
             })?;
+            store.prepare_restore(&session)?;
             recover_session(store.as_ref(), &session)
         })
         .await;

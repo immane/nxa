@@ -32,11 +32,12 @@ use nxa_bootstrap::session::{
     session_tools,
 };
 use nxa_bootstrap::{
-    BootstrapError, LaunchRequest, LoadedConfiguration, open_directory_session_store,
+    BootstrapError, LaunchRequest, LoadedConfiguration, open_directory_session_store_with_source,
 };
 use nxa_config::{
     ConfigError, ExecutionMode, ProtocolKind, ProviderProfile, ProviderSettings, SettingsProfile,
-    ToolsSettings, UpdateError, UserConfig, parse_tool_network,
+    TUI_SESSION_SOURCE_ENV, TUI_SHARED_DEFAULT_PROJECT_ENV, TUI_SHARED_STORE_ENV, ToolsSettings,
+    UpdateError, UserConfig, parse_tool_network,
 };
 use nxa_core::provider::ModelContextItem;
 use nxa_core::{
@@ -164,9 +165,21 @@ pub fn run(args: &[String]) -> i32 {
         },
     };
 
+    let source = match tui_history_source(&loaded, &options) {
+        Ok(source) => source,
+        Err(message) => {
+            write_stderr_line(&format!("nxa-headless: {message}"));
+            write_direct(&Frame::ProtocolError {
+                code: "startup-failed".to_owned(),
+                message: Some(message.to_owned()),
+                supported: None,
+            });
+            return 1;
+        }
+    };
     let history = match options.history.as_deref() {
         None => None,
-        Some(directory) => match open_directory_session_store(directory) {
+        Some(directory) => match open_directory_session_store_with_source(directory, source) {
             Ok(store) => Some(store),
             Err(error) => {
                 write_stderr_line(&format!("nxa-headless: history store failed: {error:?}"));
@@ -712,6 +725,50 @@ impl Shared {
             forwarder_data: OnceLock::new(),
         }
     }
+}
+
+/// Reads the TUI parent's internal shared-history environment. Direct
+/// `nxa-headless --stdio` invocations carry none of these variables and keep
+/// their existing local-only behavior. An unknown explicit value fails
+/// startup instead of silently ignoring a parent request.
+fn tui_history_source(
+    loaded: &LoadedConfiguration,
+    options: &Options,
+) -> Result<Option<nxa_session::SharedHistorySource>, &'static str> {
+    let Some(source) = std::env::var_os(TUI_SESSION_SOURCE_ENV) else {
+        return Ok(None);
+    };
+    let source = source
+        .to_str()
+        .ok_or("invalid TUI session source environment")?;
+    match nxa_config::TuiSessionSource::parse(source) {
+        Some(nxa_config::TuiSessionSource::Local) => return Ok(None),
+        Some(nxa_config::TuiSessionSource::Shared) => {}
+        None => return Err("invalid TUI session source environment"),
+    }
+    if options.history.is_none() {
+        return Ok(None);
+    }
+    let Some(shared_store) = std::env::var_os(TUI_SHARED_STORE_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+    else {
+        return Ok(None);
+    };
+    let Some(workspace) = canonical_tools_root(options.tools_root.as_deref()).map(PathBuf::from)
+    else {
+        return Ok(None);
+    };
+    let default_project_root = std::env::var_os(TUI_SHARED_DEFAULT_PROJECT_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let shared = nxa_session::SharedHistorySource::new(
+        shared_store,
+        workspace,
+        loaded.config_path(),
+        default_project_root,
+    );
+    Ok(Some(shared))
 }
 
 /// Canonical presentation of the `--tools-root` the child jails tools to.
@@ -2561,13 +2618,23 @@ async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> 
         }
         *pending += 1;
     }
-    let exists = {
+    // Check visibility without importing anything. Runtime rechecks the binding
+    // under the store lock when it actually restores the selected history.
+    let visible = {
         let target = target.clone();
-        tokio::task::spawn_blocking(move || store.load_session(&target)).await
+        tokio::task::spawn_blocking(move || {
+            store
+                .list_sessions(nxa_core::commands::MAX_LIST_LIMIT)
+                .map(|sessions| sessions.iter().any(|entry| entry.session == target))
+        })
+        .await
     };
-    if !matches!(exists, Ok(Ok(_))) {
+    if !matches!(visible, Ok(Ok(true))) {
         *shared.pending_creates.lock().expect("sessions lockable") -= 1;
-        return stale_reply(id, "saved session is unknown");
+        return match visible {
+            Ok(Ok(false)) => stale_reply(id, "saved session is unknown"),
+            _ => history_failure(id),
+        };
     }
     // A restore has no default model. Wire the workspace's live provider so
     // a later explicit submit can choose one without resolving it on restore.

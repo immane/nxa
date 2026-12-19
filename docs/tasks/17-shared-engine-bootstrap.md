@@ -198,6 +198,15 @@ On macOS the current TUI history is under `Library/Application Support/nxa/sessi
 `Library/Application Support/nxa/desktop/sessions` (single-snapshot
 `FileSessionStore`, `session-store.json`). Through Stage 4, keep the existing
 [store selection and whole-store single-writer lock](../../crates/nxa-session/src/lib.rs).
+
+Current compatibility adapter (before Stage 5): the TUI defaults to a
+read-only, project-scoped view of the existing App/Server/Web store, copies one
+selected session into its own local store on explicit restore, and never
+changes the source store, its lock, formats, or project bindings. A TUI-only
+`tui.json` `session.source = "local"` option keeps local-only history. This is
+not the unified-history migration below; Server/Web/App storage ownership and
+formats remain unchanged until Stage 5 is implemented. The TUI-local pending
+transaction can carry the workspace for recovery of first saves and imports.
 One TUI child owns the store for its slots. A second process targeting a locked
 store must get a clear failure, not silently switch to memory or break the
 lock. Separate sessions/processes can still edit the same project; separate

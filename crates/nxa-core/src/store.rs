@@ -312,6 +312,12 @@ pub trait SessionStore {
         ))
     }
 
+    /// Authorize an explicit restore and materialize remote history if needed.
+    /// Called under the same store lock as recovery, never for ordinary reads.
+    fn prepare_restore(&mut self, _session: &SessionId) -> Result<(), AgentError> {
+        Ok(())
+    }
+
     /// Appends one accepted original item. Stores that do not support source
     /// history fail explicitly rather than pretending the item was archived.
     fn append_source_record(&mut self, _record: &SourceRecord) -> Result<(), AgentError> {

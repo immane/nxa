@@ -673,6 +673,65 @@ cancelled, and limited runs are not retained—even if a tool already changed
 a file. Cancellation is not rollback; reread affected files before relying
 on their state. Restarting loses in-memory history unless you restore a saved session.
 
+### TUI shared and local saved sessions
+
+By default the TUI lists saved sessions from the App/Server/Web store that are
+bound to the current TUI workspace. On macOS the desktop App store is
+`~/Library/Application Support/nxa/desktop/sessions`; when no App store snapshot
+is present, the TUI uses `launch.session_store` if configured, otherwise local history. Server users with a
+custom store can set `session.shared_store` in the TUI preference file below
+(or set the shared `defaults.launch.session_store` setting). Project bindings
+are read from the store's `session-projects.json` and the project catalog next
+to the user configuration (`projects.json`); matching is by canonical workspace
+path. Sessions bound to the reserved `default` project are hidden unless you
+set `shared_default_project`. This maps **all** `default` sessions in the
+source store to one workspace; use it only if they belong to that workspace.
+Unknown or unbound sessions are excluded.
+
+The shared store is read strictly read-only: the TUI never locks, repairs, or
+modifies the App/Server/Web snapshot, journal, bindings, or history. Selecting a
+shared session atomically copies that history into the TUI's own local store,
+then continues there. New turns are saved only in TUI-local history and are not
+synchronized back to Web/App; deleting the local copy never deletes the source.
+While sharing is active, only this workspace's local copies can be restored
+or deleted. If publication is interrupted, reopening the local store completes
+the transaction using its original workspace.
+`:session list` / the session picker show matching shared sessions alongside
+local ones, and restoring never replays tools or old grants.
+
+To use only TUI-local history (the pre-existing behavior, with no shared
+visibility), create `$XDG_CONFIG_HOME/nxa/tui.json` or
+`~/.config/nxa/tui.json` (override with `NXA_TUI_CONFIG`):
+
+```jsonc
+{
+  "revision": 1,
+  "session": {
+    "source": "local"
+  }
+}
+```
+
+For a custom shared store or explicit default-project mapping:
+
+```jsonc
+{
+  "revision": 1,
+  "session": {
+    "source": "shared",
+    "shared_store": "/absolute/path/to/server/session-store",
+    "shared_default_project": "/absolute/path/to/workspace"
+  }
+}
+```
+
+This TUI-only preference file is separate from operational settings and the
+provider/model document, so older server binaries never read or reject it.
+Missing files default to `source: "shared"`; malformed or unknown fields fail
+startup explicitly. Legacy TUI-local sessions that predate project-binding
+metadata remain visible in `local` mode and are hidden while a shared source is
+active.
+
 Use `:model` (or `:model set <id>`) to select a configured model. Startup prefers
 the first recent, then favourite, then configured model. `Tab` in the composer
 cycles `build`, read-only `plan`, and custom modes; `default_mode` initializes

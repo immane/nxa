@@ -189,6 +189,7 @@ struct StdioLaunch {
 struct LoadedSession {
     config: SessionConfig,
     stdio: Option<StdioLaunch>,
+    session_source: crate::session_source::ResolvedSessionSource,
 }
 
 /// Loads the user configuration for both the interactive and the headless
@@ -223,6 +224,17 @@ fn load_session_config(argv: &[String], entry: EntryPoint) -> io::Result<LoadedS
     }
     let config = user_config_snapshot(&session.user_config);
     let launch = session.settings.launch();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let tui_preferences =
+        nxa_config::load_tui_session_config(nxa_config::resolve_tui_config_path().as_deref())
+            .map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid TUI preferences: {error}"),
+                )
+            })?;
+    let session_source =
+        crate::session_source::resolve_session_source(&tui_preferences, launch, &cwd, args.demo);
     apply_tui_launch_defaults(&mut args, launch);
     let (effective_gateway, effective_workload) = merge_startup_images(&args, &config);
     let mut effective_args = args.clone();
@@ -277,6 +289,7 @@ fn load_session_config(argv: &[String], entry: EntryPoint) -> io::Result<LoadedS
     Ok(LoadedSession {
         config: session,
         stdio,
+        session_source,
     })
 }
 
@@ -1169,6 +1182,7 @@ async fn run(argv: &[String], entry: EntryPoint) -> io::Result<()> {
     let LoadedSession {
         config: session_config,
         stdio,
+        session_source,
     } = load_session_config(argv, entry)?;
     eprintln!(
         "nxa-tui dev: live wiring by default. Interactive sessions use private local history storage (not encrypted); \
@@ -1196,7 +1210,7 @@ async fn run(argv: &[String], entry: EntryPoint) -> io::Result<()> {
             session_config.settings.tui().input.mouse_capture,
         ) {
             Ok(mut guard) => {
-                let report = interactive(session_config, stdio).await;
+                let report = interactive(session_config, stdio, session_source).await;
                 // Retryable restoration: a step that fails stays owned and is
                 // attempted again on drop, and the failure is reported rather
                 // than presented as a clean restore.
@@ -4037,6 +4051,7 @@ struct InteractiveReport {
 async fn interactive(
     mut session_config: SessionConfig,
     stdio: Option<StdioLaunch>,
+    session_source: crate::session_source::ResolvedSessionSource,
 ) -> io::Result<InteractiveReport> {
     // Demo/PTY tests remain isolated from the user's local state directory.
     // The stdio child opens the runtime log itself; opening it here too would
@@ -4049,6 +4064,7 @@ async fn interactive(
     let process_backend = match &stdio {
         Some(launch) => {
             let mut options = nxa_wire::SpawnOptions::default();
+            session_source.apply_stdio_env(&mut options);
             if io::stderr().is_terminal() {
                 // Keep draining the child's stderr, but never paint its log
                 // lines over the full-screen UI. Redirected stderr still works.
@@ -4068,10 +4084,15 @@ async fn interactive(
                 if session_config.demo {
                     InProcessBackend::new(session_config.clone(), None)
                 } else {
-                    InProcessBackend::new(
-                        session_config.clone(),
-                        Some(nxa_tui_local::application_session_store()?),
-                    )
+                    let store = match session_source.shared_store {
+                        Some(shared_store) => nxa_tui_local::application_session_store_with_source(
+                            &session_config,
+                            shared_store,
+                            session_source.default_project_root,
+                        )?,
+                        None => nxa_tui_local::application_session_store()?,
+                    };
+                    InProcessBackend::new(session_config.clone(), Some(store))
                 }
             }
             #[cfg(not(feature = "in-process"))]

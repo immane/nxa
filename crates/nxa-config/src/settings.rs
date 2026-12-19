@@ -439,7 +439,7 @@ fn parse_settings(text: &str) -> Result<Value, ConfigError> {
     parse_document(&strip_comments(text)?)
 }
 
-fn strip_comments(text: &str) -> Result<String, ConfigError> {
+pub(crate) fn strip_comments(text: &str) -> Result<String, ConfigError> {
     if text.len() > MAX_DOCUMENT_BYTES {
         return Err(invalid("settings document is too large"));
     }
