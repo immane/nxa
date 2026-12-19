@@ -20,14 +20,14 @@ use nxa_core::{
     ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort,
     RetryGuidance, RunId, SessionId, SkillId, Snapshot, SubmitCommand, ToolRegistration,
 };
-#[cfg(any(test, feature = "demo", feature = "testing"))]
-use nxa_fakes::{FakeProvider, FakeTool};
+#[cfg(any(test, feature = "testing"))]
+use nxa_fakes::FakeProvider;
 use nxa_frontend::{
     EventStreams, ExecutionMode, LiveHandle, LiveSelection, RunSelection, SessionConfig,
     SharedUserConfig, take_selection_for_run,
 };
 use nxa_openai::OpenAiProvider;
-#[cfg(any(test, feature = "demo", feature = "testing"))]
+#[cfg(any(test, feature = "testing"))]
 use nxa_runtime::Policy;
 use nxa_runtime::RuntimeConfig;
 pub use nxa_runtime::{Runtime, SessionStoreHandle};
@@ -117,7 +117,7 @@ impl InProcessSession {
     }
 
     /// Test-only construction over an already assembled runtime.
-    #[cfg(any(test, feature = "demo", feature = "testing"))]
+    #[cfg(any(test, feature = "testing"))]
     pub fn from_runtime(runtime: Runtime) -> Self {
         Self {
             runtime,
@@ -273,7 +273,7 @@ pub fn tui_mutation_ownership() -> &'static nxa_tools::MutationOwnership {
 /// selection that exists but is unusable, so a missing credential is an
 /// explicit terminal error instead of a silent fake run.
 pub enum LiveResolve {
-    #[cfg(any(test, feature = "demo", feature = "testing"))]
+    #[cfg(any(test, feature = "testing"))]
     Demo,
     Live(Box<OpenAiProvider>),
     Failed(ErrorCategory, &'static str),
@@ -359,17 +359,13 @@ pub fn resolve_live_adapter(
     ) -> Result<String, nxa_config::ConfigError>,
 ) -> LiveResolve {
     let Some(model_id) = selection.active_model.as_deref() else {
-        #[cfg(any(test, feature = "demo", feature = "testing"))]
+        #[cfg(any(test, feature = "testing"))]
         if selection.demo {
             return LiveResolve::Demo;
         }
         return LiveResolve::Failed(
             ErrorCategory::InvalidInput,
-            if cfg!(feature = "demo") {
-                "no model configured: add a model or relaunch with --demo for the scripted demo"
-            } else {
-                "no model configured: add a model"
-            },
+            "no model configured: add a model",
         );
     };
     if nxa_config::presets::free_model(model_id).is_some() {
@@ -448,7 +444,7 @@ pub struct PerRunProvider {
 
 #[derive(Clone)]
 pub enum ActiveProvider {
-    #[cfg(any(test, feature = "demo", feature = "testing"))]
+    #[cfg(any(test, feature = "testing"))]
     Fake(Arc<FakeProvider>),
     Live(Box<OpenAiProvider>),
     Unavailable(ErrorCategory, &'static str),
@@ -463,7 +459,7 @@ impl PerRunProvider {
     /// Demo-only wiring: the shared selection carries no models, so every
     /// run serves the scripted demo. Unit tests use this; production uses
     /// [`PerRunProvider::live`].
-    #[cfg(any(test, feature = "demo", feature = "testing"))]
+    #[cfg(any(test, feature = "testing"))]
     pub fn new() -> Self {
         Self::live(Arc::new(Mutex::new(LiveSelection {
             config: UserConfig::default_config(),
@@ -477,7 +473,7 @@ impl PerRunProvider {
     }
 
     /// Production wiring over the slot's shared selection.
-    #[cfg(any(test, feature = "demo", feature = "testing"))]
+    #[cfg(any(test, feature = "testing"))]
     pub fn live(binding: LiveHandle) -> Self {
         Self::live_with_bindings(binding, RunBindings::default())
     }
@@ -501,7 +497,7 @@ impl PerRunProvider {
     }
 }
 
-#[cfg(any(test, feature = "demo", feature = "testing"))]
+#[cfg(any(test, feature = "testing"))]
 impl Default for PerRunProvider {
     fn default() -> Self {
         Self::new()
@@ -699,7 +695,7 @@ impl PerRunProvider {
                     bindings.insert(request.run().clone(), selection.clone());
                 }
                 current.provider = match resolve_live_adapter_with_config(&selection) {
-                    #[cfg(any(test, feature = "demo", feature = "testing"))]
+                    #[cfg(any(test, feature = "testing"))]
                     LiveResolve::Demo => {
                         ActiveProvider::Fake(Arc::new(FakeProvider::demo_two_turn()))
                     }
@@ -712,7 +708,7 @@ impl PerRunProvider {
             current.provider.clone()
         };
         match provider {
-            #[cfg(any(test, feature = "demo", feature = "testing"))]
+            #[cfg(any(test, feature = "testing"))]
             ActiveProvider::Fake(provider) => match (summary, sink) {
                 (true, Some(sink)) => provider.stream_summary_with_sink(request, context, sink),
                 (true, None) => provider.stream_summary(request, context),
@@ -732,8 +728,8 @@ impl PerRunProvider {
     }
 }
 
-/// Fallible demo composition used by tests and the non-terminal fallback.
-#[cfg(any(test, feature = "demo", feature = "testing"))]
+/// Fallible offline composition for tests.
+#[cfg(any(test, feature = "testing"))]
 pub fn build_demo_runtime(limits: nxa_core::Limits) -> io::Result<(Runtime, EventStreams)> {
     let config = RuntimeConfig {
         limits,
@@ -741,23 +737,19 @@ pub fn build_demo_runtime(limits: nxa_core::Limits) -> io::Result<(Runtime, Even
         has_approval_handler: true,
     };
     let provider = Arc::new(PerRunProvider::new());
-    let tools = vec![
-        ToolRegistration::read(Arc::new(FakeTool::read_only())),
-        ToolRegistration::mutation(Arc::new(FakeTool::mutation())),
-    ];
+    let tools = nxa_fakes::session_tools();
     Runtime::try_new(config, provider, tools).map_err(io::Error::other)
 }
 
-/// Demo session used by headless fallback and tests.
-#[cfg(any(test, feature = "demo", feature = "testing"))]
+/// Offline session for tests.
+#[cfg(any(test, feature = "testing"))]
 pub fn demo_session(limits: nxa_core::Limits) -> io::Result<(InProcessSession, EventStreams)> {
     let (runtime, streams) = build_demo_runtime(limits)?;
     Ok((InProcessSession::from_runtime(runtime), streams))
 }
 
 /// Production composition over the startup configuration: the provider
-/// resolves per run from the slot's selection (demo script while nothing
-/// is selected, live adapter once it resolves), and file reads/writes are
+/// resolves per run from the slot's selection, and file reads/writes are
 /// real and jailed to the startup root (`--tools-root`, else the working
 /// directory). Returns the shared selection handle alongside so the
 /// frontend keeps it in sync on model switches.
@@ -815,12 +807,9 @@ pub fn build_live_runtime_with_store(
             }
         }
         ExecutionMode::Local => match &session_config.tools_root {
-            #[cfg(any(test, feature = "demo", feature = "testing"))]
-            None if cfg!(any(test, feature = "testing"))
-                || (cfg!(feature = "demo") && session_config.demo) =>
-            {
-                (nxa_bootstrap::session::ToolsMode::Fakes, None)
-            }
+            #[cfg(any(test, feature = "testing"))]
+            None => (nxa_bootstrap::session::ToolsMode::Fakes, None),
+            #[cfg(not(any(test, feature = "testing")))]
             None => return Err(io::Error::other("workspace root is unavailable")),
             Some(root) => {
                 let canonical = std::fs::canonicalize(root).map_err(|_| {
@@ -858,6 +847,12 @@ pub fn build_live_runtime_with_store(
             Some(detail) => io::Error::other(detail),
             None => io::Error::other(error.message()),
         })?;
+    #[cfg(any(test, feature = "testing"))]
+    let tools = if matches!(mode, nxa_bootstrap::session::ToolsMode::Fakes) {
+        nxa_fakes::session_tools()
+    } else {
+        tools
+    };
     let config = RuntimeConfig {
         limits: session_config.settings.limits(),
         policy,

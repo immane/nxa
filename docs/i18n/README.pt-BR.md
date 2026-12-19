@@ -170,8 +170,7 @@ auxiliares de protocolo fechados. Seu adaptador HTTP/SSE fica isolado no Server
 e é habilitado apenas por uma API explícita do host; `nxa-headless` mantém seu
 perfil stdio v1 separado e nunca instala esse plano de controle. As versões
 multicall atuais expõem um [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line)
-ativo e sem ferramentas; pacotes mais antigos não. A entrada mais antiga
-`nxa headless TASK` continua sendo um executor de testes com scripts. A
+ativo e sem ferramentas; pacotes mais antigos não. A
 [tarefa do motor compartilhado](../tasks/17-shared-engine-bootstrap.md) registra
 a divisão de transportes e as etapas de empacotamento.
 

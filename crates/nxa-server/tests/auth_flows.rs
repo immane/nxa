@@ -54,7 +54,7 @@ fn real_tool_http_requires_bearer_and_rejects_untrusted_host_or_origin() {
         .enable_time()
         .build()
         .expect("runtime builds");
-    let mut server = nxa_server::Server::new(runtime.handle().clone());
+    let mut server = nxa_server::Server::scripted_for_tests(runtime.handle().clone());
     server
         .set_server_settings(&nxa_config::settings::ServerSettings {
             max_sessions: 1,

@@ -106,7 +106,7 @@ fn development_server(root: &Path, catalog_path: Option<PathBuf>) -> Server {
         .enable_time()
         .build()
         .expect("test executor builds");
-    let mut server = Server::new(runtime.handle().clone());
+    let mut server = Server::scripted_for_tests(runtime.handle().clone());
     std::mem::forget(runtime);
     server
         .set_tools_mode(nxa_server::ToolsMode::Development {
@@ -124,7 +124,7 @@ fn fake_server() -> Server {
         .enable_time()
         .build()
         .expect("test executor builds");
-    let mut server = Server::new(runtime.handle().clone());
+    let mut server = Server::scripted_for_tests(runtime.handle().clone());
     std::mem::forget(runtime);
     server.set_auth_token(TOKEN).expect("token validates");
     server
@@ -463,7 +463,7 @@ fn container_mode_reports_allocation_without_host_paths() {
             .enable_time()
             .build()
             .expect("test executor builds");
-        let mut server = Server::new(runtime.handle().clone());
+        let mut server = Server::scripted_for_tests(runtime.handle().clone());
         std::mem::forget(runtime);
         server.set_auth_token(TOKEN).expect("token validates");
         server
@@ -527,7 +527,7 @@ fn configuration_and_project_writes_require_configured_authentication() {
         .enable_time()
         .build()
         .expect("test executor builds");
-    let server = Server::new(runtime.handle().clone());
+    let server = Server::scripted_for_tests(runtime.handle().clone());
     std::mem::forget(runtime);
     let port = spawn(server);
 

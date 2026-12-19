@@ -3,7 +3,7 @@
 //! Sessions bound to a configured provider serve the real OpenAI-compatible
 //! adapter over loopback: selection is validated before any run is minted,
 //! missing credentials fail without network touch, and the mock's text
-//! reaches the terminal outcome. Fake sessions keep the demo script.
+//! reaches the terminal outcome. Unbound sessions are rejected.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -59,7 +59,7 @@ fn get(port: u16, path: &str) -> (u16, Value) {
     )
 }
 
-fn configured(endpoint: &str, credential: &str) -> nxa_config::UserConfig {
+pub(crate) fn configured(endpoint: &str, credential: &str) -> nxa_config::UserConfig {
     configured_protocol(
         endpoint,
         credential,
@@ -228,6 +228,18 @@ fn events_until_terminal(port: u16, session: &str, run: &str) -> Vec<Value> {
 }
 
 #[test]
+fn empty_configuration_does_not_choose_a_provider_for_the_caller() {
+    let port = spawn_server(nxa_config::UserConfig::default_config());
+    let (status, body) = create_session(port, "{}");
+    assert_eq!(status, 400);
+    assert!(body.get("session").is_none());
+    assert!(
+        body.to_string()
+            .contains("select Free or a configured provider")
+    );
+}
+
+#[test]
 fn selection_is_validated_before_any_run_is_minted() {
     let (base, _) = serve_mock();
     let port = spawn_server(configured(&base, "HOME"));
@@ -239,11 +251,9 @@ fn selection_is_validated_before_any_run_is_minted() {
     assert_eq!(status, 400, "a model without its provider is rejected");
     let (status, _) = create_session(port, r#"{"provider":42}"#);
     assert_eq!(status, 400, "non-string identities are invalid");
-    // Default sessions keep the demo script untouched.
     let (status, body) = create_session(port, "{}");
-    assert_eq!(status, 201);
-    assert!(body.get("provider").is_none());
-    assert!(body.get("model").is_none());
+    assert_eq!(status, 400);
+    assert!(body.get("session").is_none());
 }
 
 #[test]
@@ -301,9 +311,9 @@ fn real_sessions_complete_with_mock_text_and_fake_sessions_coexist() {
     assert_eq!(snapshot["lifecycle"], "finalized");
     assert_eq!(snapshot["outcome"], "completed");
 
-    // A default session in the same process still serves the demo script.
+    // An earlier binding must not become an implicit default.
     let (status, _) = create_session(port, "{}");
-    assert_eq!(status, 201);
+    assert_eq!(status, 400);
 }
 
 #[test]

@@ -1,9 +1,7 @@
 //! `nxa-server` binary: loopback HTTP frontend for the agent runtime.
 //!
 //! Binds `127.0.0.1` only. Real tools/providers require bearer authentication;
-//! only the fake demo may run unauthenticated. Sessions created
-//! without a provider selection serve scripted fakes; sessions bound to
-//! a configured provider use the real OpenAI-compatible adapter.
+//! inference requires an explicit provider selection.
 //! Do not expose this server to a network.
 
 #![forbid(unsafe_code)]
@@ -49,7 +47,7 @@ fn usage() -> ! {
     eprintln!(
         "usage: nxa-server [--port N] [--config PATH] [--base-config PATH] [--config-overlay PATH ...] [--check-config|--print-effective-config] [--session-store DIRECTORY] [--tools fake|real] [--tools-root PATH] [--strict-tools] [--network enabled|disabled] [--execution local|container] [--gateway-image IMAGE@sha256:DIGEST] [--container-image IMAGE@sha256:DIGEST] [--benchmark-pilot] [--auth-token-env NAME] [--help]"
     );
-    eprintln!("  Serves the M0 test-only demo API on 127.0.0.1:N (default {DEFAULT_PORT}).");
+    eprintln!("  Serves the loopback API on 127.0.0.1:N (default {DEFAULT_PORT}).");
     eprintln!("  --config overrides NXA_CONFIG and the platform config path.");
     eprintln!(
         "  --base-config and repeatable --config-overlay select operational settings layers; NXA_BASE_CONFIG overrides the machine base."
@@ -63,7 +61,7 @@ fn usage() -> ! {
     );
     eprintln!("  --benchmark-pilot enables isolated benchmark execution requirements.");
     eprintln!(
-        "  --auth-token-env reads a 64-hex-character bearer token from the named environment variable."
+        "  --auth-token-env reads a 64-hex-character bearer token from the named environment variable. Required for inference, including Free."
     );
     #[cfg(unix)]
     eprintln!(
@@ -71,7 +69,7 @@ fn usage() -> ! {
     );
     #[cfg(unix)]
     eprintln!(
-        "  real tools default to development mode; --strict-tools requires approval for writes/exec. Fake tools touch no real files."
+        "  real tools default to development mode; --strict-tools requires approval for writes/exec. The default --tools fake disables workspace tools."
     );
     #[cfg(not(unix))]
     eprintln!(
@@ -656,12 +654,7 @@ pub fn run(argv: &[String]) {
         eprintln!("nxa-server: invalid bearer credential ({error})");
         std::process::exit(1);
     }
-    // The banner describes the default wiring, not every session: tools
-    // follow the startup mode, while each session's provider is chosen at
-    // creation (unbound sessions serve the demo script, bound sessions use
-    // the real adapter). Reporting only the provider count keeps operator
-    // output free of configuration values. Counted before `set_config`
-    // moves the document into the server.
+    // Keep provider identities out of the startup banner.
     let configured = config.providers().len();
     server.set_config(config, path);
     #[cfg(all(
@@ -674,7 +667,7 @@ pub fn run(argv: &[String]) {
         server.set_windows_config_store(store);
     }
     let providers = if configured == 0 {
-        "no configured providers (all sessions serve the demo script)".to_owned()
+        "no configured providers; select Free or configure a provider".to_owned()
     } else {
         format!("{configured} configured provider(s) available for bound sessions")
     };
@@ -882,11 +875,11 @@ pub fn run(argv: &[String]) {
         }
     } else {
         eprintln!(
-            "nxa-server M0 TEST-ONLY demo: loopback API on 127.0.0.1:{port} (scripted fakes by default, {providers}, {}; never expose)",
+            "nxa-server loopback API on 127.0.0.1:{port} (workspace tools disabled, {providers}, {}; never expose)",
             if token.is_some() {
                 "authenticated"
             } else {
-                "test-only unauthenticated demo"
+                "unauthenticated; inference disabled"
             }
         );
     }
@@ -1420,7 +1413,7 @@ mod cov_main_args {
 
     /// Both flags may be combined in either order; neither consumes the
     /// other's value, so the two spellings must be equivalent. Tool flags
-    /// default to scripted fakes with no root.
+    /// default to no workspace tools.
     #[test]
     fn port_and_config_flags_combine_independently() {
         assert_eq!(

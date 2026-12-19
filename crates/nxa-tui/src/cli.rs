@@ -1,8 +1,7 @@
 //! Interactive TUI over the runtime command/event port.
 //!
 //! Interactive sessions use the runtime command/event port and private local
-//! session storage. The explicit `--demo` path wires scripted doubles and
-//! remains ephemeral; a stderr banner says which mode is active.
+//! session storage.
 //!
 //! Frontend loop invariants (M0-test scope, not product defaults):
 //!
@@ -107,12 +106,13 @@ use backend::{
 use input_ready::InputReady;
 
 const DEMO_PROFILE: &str = "m0-test";
+#[cfg(all(test, feature = "in-process"))]
 const DEMO_INPUT: &str = "m0 test-only demo submission";
 /// Persistent maintenance cadence, even while events are continuously ready.
 const TICK: Duration = Duration::from_millis(50);
 /// Periodic parser draining and burst cadence; Linux also observes input readiness.
 const INPUT_POLL: Duration = Duration::from_millis(20);
-#[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
+#[cfg(all(test, feature = "in-process"))]
 const HEADLESS_TIMEOUT: Duration = Duration::from_secs(60);
 /// Bounded window for cancellation reconciliation before terminal restore.
 const RECONCILE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -184,7 +184,6 @@ struct StdioLaunch {
     gateway_image: Option<String>,
     workload_image: Option<String>,
     network: Option<bool>,
-    demo: bool,
 }
 
 /// Configuration plus the selected backend description, resolved once before
@@ -237,7 +236,7 @@ fn load_session_config(argv: &[String], entry: EntryPoint) -> io::Result<LoadedS
                 )
             })?;
     let session_source =
-        crate::session_source::resolve_session_source(&tui_preferences, launch, &cwd, args.demo);
+        crate::session_source::resolve_session_source(&tui_preferences, launch, &cwd);
     apply_tui_launch_defaults(&mut args, launch);
     let (effective_gateway, effective_workload) = merge_startup_images(&args, &config);
     let mut effective_args = args.clone();
@@ -249,22 +248,19 @@ fn load_session_config(argv: &[String], entry: EntryPoint) -> io::Result<LoadedS
         cfg!(feature = "container"),
     )?;
     session.tools_root = resolve_tools_root(args.tools_root);
-    session.demo = args.demo;
     session.strict_tools = args.strict_tools;
     session.execution = args.execution;
     session.gateway_image = effective_gateway;
     session.workload_image = effective_workload;
-    if !session.demo {
-        eprintln!(
-            "nxa-tui: tool network {} ({:?}; filesystem and approvals unchanged)",
-            if session.settings.tools().network_access {
-                "enabled"
-            } else {
-                "disabled"
-            },
-            session.execution
-        );
-    }
+    eprintln!(
+        "nxa-tui: tool network {} ({:?}; filesystem and approvals unchanged)",
+        if session.settings.tools().network_access {
+            "enabled"
+        } else {
+            "disabled"
+        },
+        session.execution
+    );
     let stdio = if args.backend == BackendMode::Stdio {
         Some(StdioLaunch {
             child: resolve_child_program(entry)?,
@@ -276,15 +272,14 @@ fn load_session_config(argv: &[String], entry: EntryPoint) -> io::Result<LoadedS
             // apply them here keeps the client free of `nxa-session`.
             history: None,
             diagnostics: None,
-            history_default: !session.demo,
-            diagnostics_default: !session.demo,
+            history_default: true,
+            diagnostics_default: true,
             tools_root: session.tools_root.clone(),
             strict_tools: session.strict_tools,
             execution: session.execution,
             gateway_image: session.gateway_image.clone(),
             workload_image: session.workload_image.clone(),
             network: args.network_access,
-            demo: session.demo,
         })
     } else {
         None
@@ -346,10 +341,10 @@ fn validate_execution_args(
             "container execution requires an available workspace directory",
         ));
     }
-    if args.strict_tools || args.demo {
+    if args.strict_tools {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "container execution cannot be combined with --strict-tools or --demo",
+            "container execution cannot be combined with --strict-tools",
         ));
     }
     if args.gateway_image.is_none() || args.workload_image.is_none() {
@@ -484,9 +479,6 @@ fn stdio_child_args(launch: &StdioLaunch) -> Vec<OsString> {
         args.push(diagnostics.as_os_str().to_owned());
     } else if launch.diagnostics_default {
         args.push(OsString::from("--diagnostics-default"));
-    }
-    if launch.demo {
-        args.push(OsString::from("--scripted-provider"));
     }
     args
 }
@@ -669,10 +661,8 @@ fn snapshot_reasoning_effort(effort: &str) -> Option<nxa_core::ReasoningEffort> 
 }
 
 /// Startup arguments select operational-settings layers, the project root,
-/// strict permissions, or the scripted demo. Provider/model configuration
+/// and strict permissions. Provider/model configuration
 /// remains selected by `NXA_CONFIG` or the platform config path.
-/// Without `--demo` nothing scripted ever serves: unconfigured runs fail
-/// with a not-configured diagnostic instead of a silent fake.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StartupArgs {
     network_access: Option<bool>,
@@ -681,9 +671,6 @@ struct StartupArgs {
     /// the working directory by default; `None` (tests only) keeps every
     /// tool scripted. Development writes in this root are automatic.
     tools_root: Option<std::path::PathBuf>,
-    /// Serve the scripted demo wiring (fake provider/tools, canned
-    /// submission). The dev-version default is off.
-    demo: bool,
     execution: ExecutionMode,
     execution_set: bool,
     /// Hidden experimental backend selector. Defaults to in-process.
@@ -706,14 +693,11 @@ enum StartupAction {
     Usage,
 }
 
-/// Parses the supported project, permission, demo, and help flags.
-/// Anything else (including a bare word,
-/// which the historical parser ignored) is usage, never a silent boot
-/// into scripted mode on a mistyped flag.
+/// Parses the supported project, permission, and help flags.
+/// Unknown flags and bare words are usage errors.
 fn parse_startup_args_for(argv: &[String], entry: EntryPoint) -> StartupAction {
     let mut network_access = None;
     let mut tools_root: Option<std::path::PathBuf> = None;
-    let mut demo = false;
     let mut strict_tools = false;
     let mut execution = ExecutionMode::Local;
     let mut execution_set = false;
@@ -734,8 +718,6 @@ fn parse_startup_args_for(argv: &[String], entry: EntryPoint) -> StartupAction {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return StartupAction::Help,
-            "--demo" if entry == EntryPoint::Standalone && cfg!(feature = "demo") => demo = true,
-            "--demo" => return StartupAction::Usage,
             "--strict-tools" => strict_tools = true,
             "--network" => {
                 if network_access.is_some() {
@@ -822,7 +804,6 @@ fn parse_startup_args_for(argv: &[String], entry: EntryPoint) -> StartupAction {
     StartupAction::Run(StartupArgs {
         network_access,
         tools_root,
-        demo,
         strict_tools,
         execution,
         execution_set,
@@ -844,18 +825,13 @@ fn parse_startup_args(argv: &[String]) -> StartupAction {
 /// Prints actionable help or a concise invalid-argument diagnostic.
 /// Keeping the exit separate from parsing makes rejection paths testable.
 fn startup_usage(help: bool, entry: EntryPoint) -> ! {
-    let (name, backend, demo, container) = match entry {
+    let (name, backend, container) = match entry {
         EntryPoint::Standalone => (
             "nxa-tui",
             if cfg!(feature = "in-process") {
                 "  --backend stdio     Run through the sibling nxa-headless child (default: in-process)"
             } else {
                 "  --backend stdio     Default: run through the sibling nxa-headless child"
-            },
-            if cfg!(feature = "demo") {
-                "  --demo              Run the scripted demo (may use live models and real tools)\n"
-            } else {
-                "  Demo support: disabled; rebuild with --features demo to use --demo.\n"
             },
             if cfg!(feature = "in-process") {
                 concat!(
@@ -871,7 +847,6 @@ fn startup_usage(help: bool, entry: EntryPoint) -> ! {
         EntryPoint::Multicall => (
             "nxa tui",
             "  --backend stdio     Default: run through this executable's Headless subcommand",
-            "",
             "  Container sessions require an nxa-cli build with --features container.\n",
         ),
     };
@@ -881,8 +856,7 @@ fn startup_usage(help: bool, entry: EntryPoint) -> ! {
             "Modes:\n",
             "  --execution <MODE>  Select local (default) or container execution\n",
             "  --network <MODE>    Tool network enabled (default) or disabled; providers unaffected\n",
-            "  --run <MODE>        Alias for --execution\n",
-            "{}\n",
+            "  --run <MODE>        Alias for --execution\n\n",
             "Workspace and tools:\n",
             "  --tools-root <PATH> Workspace jail; defaults to the current directory\n",
             "  --strict-tools      Use the strict jailed-tools policy\n\n",
@@ -898,7 +872,7 @@ fn startup_usage(help: bool, entry: EntryPoint) -> ! {
             "{}\n",
             "  -h, --help          Print this help\n\n",
             "Behavior:\n",
-            "  Run :connect to set up a provider in the integrated terminal.\n",
+            "  Run :connect to choose Free or configure a provider.\n",
             "  Local mode is default.\n",
             "  Container mode is experimental, needs both images (flags or user config)\n",
             "  and a workspace. It does not establish isolation.\n",
@@ -908,7 +882,6 @@ fn startup_usage(help: bool, entry: EntryPoint) -> ! {
             "{}\n",
         ),
         name,
-        demo,
         backend,
         container,
         if entry == EntryPoint::Multicall || !cfg!(feature = "in-process") {
@@ -1168,7 +1141,7 @@ fn run_cli(argv: &[String], entry: EntryPoint, catalog: Option<Catalog>) {
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("nxa-tui demo failed to start: {error}");
+            eprintln!("nxa-tui failed to start: {error}");
             std::process::exit(1);
         }
     };
@@ -1185,7 +1158,7 @@ fn run_cli(argv: &[String], entry: EntryPoint, catalog: Option<Catalog>) {
         );
     }
     if let Err(error) = result {
-        eprintln!("nxa-tui demo failed: {error}");
+        eprintln!("nxa-tui failed: {error}");
         std::process::exit(1);
     }
 }
@@ -1205,13 +1178,7 @@ async fn run(argv: &[String], entry: EntryPoint, catalog: Option<Catalog>) -> io
           uses the real adapter (network egress, billable); local --tools-root enables \
            jailed file tools + sandboxed exec (writes/exec require approval). \
            --execution container is experimental and does not establish isolation. \
-           Without a configured provider, runs fail as not-configured; \
-           {}",
-        if cfg!(feature = "demo") {
-            "Relaunch with --demo for the scripted ephemeral demo."
-        } else {
-            "Demo support is disabled in this build."
-        }
+           Choose Free or configure a provider with :connect."
     );
     if session_config.execution == ExecutionMode::Container {
         eprintln!(
@@ -1269,32 +1236,12 @@ async fn run(argv: &[String], entry: EntryPoint, catalog: Option<Catalog>) -> io
                 }
                 if session_config.execution == ExecutionMode::Container {
                     return Err(io::Error::other(format!(
-                        "terminal setup failed ({error}); container execution requires an interactive terminal and cannot fall back to scripted tools"
+                        "terminal setup failed ({error}); container execution requires an interactive terminal"
                     )));
                 }
-                #[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
-                {
-                    if !session_config.demo {
-                        return Err(io::Error::other(format!(
-                            "terminal setup failed ({error}); {}",
-                            if cfg!(feature = "demo") {
-                                "relaunch with --demo for the scripted transcript fallback"
-                            } else {
-                                "an interactive terminal is required"
-                            }
-                        )));
-                    }
-                    eprintln!("terminal setup failed ({error}); demo transcript fallback");
-                    let (session, streams) =
-                        backend::demo_session(session_config.settings.limits())?;
-                    headless(BackendSession::InProcess(session), streams, session_config).await
-                }
-                #[cfg(not(all(any(test, feature = "demo"), feature = "in-process")))]
-                {
-                    Err(io::Error::other(format!(
-                        "terminal setup failed ({error}); an interactive terminal is required"
-                    )))
-                }
+                Err(io::Error::other(format!(
+                    "terminal setup failed ({error}); an interactive terminal is required"
+                )))
             }
         }
     } else {
@@ -1305,27 +1252,12 @@ async fn run(argv: &[String], entry: EntryPoint, catalog: Option<Catalog>) -> io
         }
         if session_config.execution == ExecutionMode::Container {
             return Err(io::Error::other(
-                "container execution requires an interactive terminal; it cannot fall back to scripted tools",
+                "container execution requires an interactive terminal",
             ));
         }
-        #[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
-        {
-            if !session_config.demo {
-                return Err(io::Error::other(if cfg!(feature = "demo") {
-                    "no terminal attached; relaunch with --demo for the scripted transcript fallback"
-                } else {
-                    "no terminal attached; an interactive terminal is required"
-                }));
-            }
-            let (session, streams) = backend::demo_session(session_config.settings.limits())?;
-            headless(BackendSession::InProcess(session), streams, session_config).await
-        }
-        #[cfg(not(all(any(test, feature = "demo"), feature = "in-process")))]
-        {
-            Err(io::Error::other(
-                "no terminal attached; an interactive terminal is required",
-            ))
-        }
+        Err(io::Error::other(
+            "no terminal attached; an interactive terminal is required",
+        ))
     }
 }
 
@@ -1479,9 +1411,7 @@ struct Frontend {
     /// The single process-owned user document. Reads take short snapshots;
     /// terminal usage updates and persistence are serialized through this owner.
     user_config: SharedUserConfig,
-    /// Scripted demo explicitly requested with `--demo`, from
-    /// [`SessionConfig`]. Mirrored into the shared selection so runs
-    /// resolve fakes only through this flag.
+    /// Scripted selection for unit-test fixtures.
     demo: bool,
     /// Currently selected model id, or `None` when none is configured.
     active_model: Option<String>,
@@ -1733,11 +1663,6 @@ impl Frontend {
             notice
         };
         self.state.notice(&message);
-    }
-
-    /// Only an unselected demo can safely submit the canned prompt at startup.
-    fn should_auto_submit_demo(&self) -> bool {
-        self.demo && self.active_model.is_none()
     }
 
     /// Advances the active model through the configured models in admission
@@ -3866,7 +3791,7 @@ async fn handle_key_with_runtime(
                 connect::open(front);
                 return false;
             }
-            if front.catalog.is_some() && front.active_model.is_none() && !front.demo {
+            if front.catalog.is_some() && front.active_model.is_none() {
                 connect::open(front);
                 return false;
             }
@@ -4152,22 +4077,16 @@ struct InteractiveReport {
     close_warnings: Vec<(String, &'static str)>,
 }
 
-/// Interactive scripted demo: one canned submission, live approval card,
-/// full test-only keyset. The loop stays up across terminal outcomes so
-/// further tasks can be submitted; it exits on quit, channel close, or
-/// error, cancelling live work first. Conversations live in a session
-/// registry: the first slot serves the canned submission, further slots
-/// arrive through `:session new`, and only the active slot is polled.
+/// Run the interactive session registry until quit or disconnect.
 async fn interactive(
     mut session_config: SessionConfig,
     stdio: Option<StdioLaunch>,
     session_source: crate::session_source::ResolvedSessionSource,
     catalog: Option<Catalog>,
 ) -> io::Result<InteractiveReport> {
-    // Demo/PTY tests remain isolated from the user's local state directory.
     // The stdio child opens the runtime log itself; opening it here too would
     // create a second sink the child never writes to.
-    if !session_config.demo && stdio.is_none() {
+    if stdio.is_none() {
         session_config.diagnostics = Some(diagnostics::DiagnosticLog::open_default()?);
     }
     let terminal_backend = CrosstermBackend::new(io::stdout());
@@ -4192,21 +4111,17 @@ async fn interactive(
         None => {
             #[cfg(feature = "in-process")]
             {
-                if session_config.demo {
-                    InProcessBackend::new(session_config.clone(), None)
+                let store = if session_source.scoped {
+                    nxa_tui_local::application_session_store_with_source(
+                        &session_config,
+                        session_source.shared_store,
+                        session_source.projects_path,
+                        session_source.default_project_root,
+                    )?
                 } else {
-                    let store = if session_source.scoped {
-                        nxa_tui_local::application_session_store_with_source(
-                            &session_config,
-                            session_source.shared_store,
-                            session_source.projects_path,
-                            session_source.default_project_root,
-                        )?
-                    } else {
-                        nxa_tui_local::application_session_store()?
-                    };
-                    InProcessBackend::new(session_config.clone(), Some(store))
-                }
+                    nxa_tui_local::application_session_store()?
+                };
+                InProcessBackend::new(session_config.clone(), Some(store))
             }
             #[cfg(not(feature = "in-process"))]
             {
@@ -4216,11 +4131,7 @@ async fn interactive(
             }
         }
     };
-    let session = if session_config.demo {
-        SessionId::new(DEMO_SESSION).map_err(|_| io::Error::other("demo session id rejected"))?
-    } else {
-        new_tui_session_id()?
-    };
+    let session = new_tui_session_id()?;
     let mut front = Frontend::with_config(session, session_config.clone());
     front.execution = session_config.execution;
     attach_backend_capabilities(&mut front, &process_backend);
@@ -4277,14 +4188,10 @@ async fn interactive(
         front.session = session.clone();
     }
     let process_backend = process_backend.with_template(session_config.clone());
-    let legacy_present = if !session_config.demo {
-        process_backend
-            .legacy_history_present_async()
-            .await
-            .unwrap_or(false)
-    } else {
-        false
-    };
+    let legacy_present = process_backend
+        .legacy_history_present_async()
+        .await
+        .unwrap_or(false);
     if legacy_present {
         front.state.notice(
             "legacy session file detected (not read); :session import explicitly reads it to import saved sessions",
@@ -4305,7 +4212,7 @@ async fn interactive(
         process_backend,
     );
     sessions.shared_history = session_source.scoped;
-    sessions.catalog = catalog.filter(|_| !session_config.demo);
+    sessions.catalog = catalog;
     if sessions.catalog.is_some() && sessions.active().front.active_model.is_none() {
         sessions.active_mut().front.catalog = sessions.catalog;
         connect::open(&mut sessions.active_mut().front);
@@ -4322,25 +4229,6 @@ async fn interactive(
     let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + TICK, TICK);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    // Canned submission through the same command path as typed input. The
-    // draft is recorded and the run adopted only after `Accepted`. A selected
-    // model must never be auto-submitted, even if its credentials are missing.
-    if sessions.active().front.should_auto_submit_demo() {
-        let slot = sessions.active_mut();
-        let submit = submit_command(
-            slot.front.next_request(),
-            slot.front.session.clone(),
-            DEMO_INPUT,
-            DEMO_PROFILE,
-            false,
-        )
-        .map_err(io::Error::other)?;
-        let owns_pending_selection = slot.front.prepare_run_selection();
-        let reply = slot.backend.handle(submit).await;
-        if settle_submit(&mut slot.front, DEMO_INPUT, &reply, owns_pending_selection) {
-            slot.front.state.notice("canned M0 submission accepted");
-        }
-    }
     gate.request();
 
     let result = interactive_loop(&mut sessions, &mut gate, &mut terminal, &mut interval).await;
@@ -5027,7 +4915,7 @@ fn drain_available(
 /// outcome, applying merged events in order. Returns true when the run still
 /// has no terminal outcome: native provider/tool work may still be running,
 /// and no rollback or cleanup is claimed.
-#[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
+#[cfg(all(test, feature = "in-process"))]
 async fn reconcile_after_stop(
     backend: &BackendSession,
     streams: &mut EventStreams,
@@ -5155,7 +5043,7 @@ fn exit_warning(front: &Frontend) -> Option<&'static str> {
 /// path fires without a user present, so it must never resolve a live
 /// adapter or touch the network. Callers pass [`build_runtime`], never
 /// [`build_live_runtime`].
-#[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
+#[cfg(all(test, feature = "in-process"))]
 async fn headless(
     backend: BackendSession,
     mut streams: EventStreams,
@@ -5251,7 +5139,7 @@ async fn headless(
     Ok(())
 }
 
-#[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
+#[cfg(all(test, feature = "in-process"))]
 fn ensure_headless_completeness(front: &mut Frontend) {
     if !front.merger.is_finalized()
         || front
@@ -5268,7 +5156,7 @@ fn ensure_headless_completeness(front: &mut Frontend) {
 /// Applies merged headless events in order. Approvals are denied through the
 /// runtime command path (no user can confirm them); returns true when the
 /// terminal outcome was applied.
-#[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
+#[cfg(all(test, feature = "in-process"))]
 async fn apply_headless(
     backend: &BackendSession,
     front: &mut Frontend,
@@ -10988,16 +10876,6 @@ mod cov_live_wiring {
         }
     }
 
-    /// Unwraps the demo flag from the `Run` variant.
-    fn demo_flag(args: &[&str]) -> bool {
-        match parse_startup_args(&argv(args)) {
-            StartupAction::Run(parsed) => parsed.demo,
-            StartupAction::Help | StartupAction::Usage => {
-                panic!("expected a run action for {args:?}")
-            }
-        }
-    }
-
     /// Asserts the parser rejects the flags with usage.
     fn usage(args: &[&str]) {
         assert!(
@@ -11145,16 +11023,8 @@ mod cov_live_wiring {
     }
 
     #[test]
-    fn demo_mode_is_an_explicit_opt_in_flag() {
-        assert!(!demo_flag(&[]), "the dev default serves no fakes");
-        if !cfg!(feature = "demo") {
-            usage(&["--demo"]);
-            return;
-        }
-        assert!(demo_flag(&["--demo"]), "--demo opts in");
-        assert!(demo_flag(&["--demo", "--tools-root", "/srv/root"]));
-        assert!(demo_flag(&["--tools-root", "/srv/root", "--demo"]));
-        assert_eq!(tools_root(&["--demo"]), None);
+    fn removed_demo_flag_is_rejected() {
+        usage(&["--demo"]);
     }
 
     #[test]
@@ -11336,7 +11206,7 @@ mod cov_live_wiring {
         );
         if let LiveResolve::Failed(_, message) = resolved {
             assert!(message.contains("no model configured"));
-            assert_eq!(message.contains("--demo"), cfg!(feature = "demo"));
+            assert!(!message.contains("--demo"));
         }
         // The same selection with the flag serves the scripted demo.
         selection.demo = true;
@@ -12000,12 +11870,6 @@ mod cov_live_wiring {
             workload_image: None,
         };
         let (_runtime, _streams, live) = build_live_runtime(&session).expect("demo wiring builds");
-        let mut front = Frontend::new(SessionId::new("sess-test-live").unwrap());
-        assert!(!front.should_auto_submit_demo());
-        front.demo = true;
-        assert!(front.should_auto_submit_demo());
-        front.active_model = Some("m0".to_owned());
-        assert!(!front.should_auto_submit_demo());
         drop(live);
     }
 
@@ -12270,7 +12134,6 @@ mod stdio_backend_tests {
             gateway_image: None,
             workload_image: None,
             network: Some(false),
-            demo: true,
         };
         let args: Vec<String> = stdio_child_args(&launch)
             .into_iter()
@@ -12298,7 +12161,6 @@ mod stdio_backend_tests {
                 "--local-reasoning",
                 "--diagnostics-log",
                 "/data/logs/tui-runtime.log",
-                "--scripted-provider",
             ]
         );
     }
@@ -12321,7 +12183,6 @@ mod stdio_backend_tests {
             gateway_image: Some("sha256:gateway".to_owned()),
             workload_image: Some("sha256:workload".to_owned()),
             network: Some(true),
-            demo: false,
         };
         let args: Vec<String> = stdio_child_args(&launch)
             .into_iter()

@@ -1,12 +1,6 @@
-//! `nxa-server`: loopback HTTP frontend for the agent runtime (M0-test scope).
-//!
-//! TEST-ONLY. This crate transports the same runtime command/event port the
-//! TUI uses over plain HTTP/1.1 on loopback, with server-sent events for the
-//! live stream. It is never real configuration: the demo wiring uses
-//! scripted [`nxa_fakes`] doubles (no provider credentials, no network
-//! egress beyond loopback, ephemeral sessions by default), and the server binds
-//! `127.0.0.1` only. Real tools and configured providers require a bearer
-//! credential; only the test-only fake demo may use APIs unauthenticated.
+//! Loopback HTTP frontend for the runtime command/event port.
+//! Sessions require a provider binding. Real tools and inference require
+//! bearer authentication; an unconfigured server never submits a prompt.
 //! The built-in static web shell and health endpoint are public. The
 //! credential holder can submit, approve, and cancel. Do not expose this
 //! server to a network.
@@ -42,10 +36,9 @@
 //! - `POST /sessions` -> `201 {"session": "<id>"}`. One
 //!   [`nxa_runtime::Runtime`] per
 //!   session: sessions never alias runs, calls, or approvals, and a second
-//!   session is never blocked by the first. An optional
-//!   `{"provider": "<id>", "model": "<id>"}` body binds the session to a
-//!   configured provider served by the real OpenAI-compatible adapter;
-//!   without it the session serves the demo script. An optional
+//!   session is never blocked by the first. The request must name a provider
+//!   and may select a model, e.g. `{"provider":"<id>","model":"<id>"}`.
+//!   Missing providers are rejected with `400`. An optional
 //!   `"project":"<id>"` binds the session's local tools to an admitted
 //!   project root; `"default"` selects the startup `--tools-root`. Unknown
 //!   identities fail before any run is minted, and a missing credential
@@ -100,7 +93,7 @@
 //!   included because the document cannot hold a value.
 //! - Provider/model selection is fixed at `POST /sessions` session creation.
 //!   Submit may omit those fields or repeat the exact binding; conflicting
-//!   values and live selections on a demo session are `400`. A selected
+//!   values are `400`. A selected
 //!   provider whose credential does not resolve is `503` during creation.
 //!   An accepted run records its bound model and, at terminal completion,
 //!   marks that model recently used and saves the file. A failed save is
@@ -137,7 +130,7 @@
 //! runtime port from blocking connection threads (`rt`, `rt-multi-thread`,
 //! `time`, `sync`, `macros`); sockets stay plain blocking `std::net` I/O,
 //! so there is intentionally no `net`/`io-util` async I/O and no HTTP
-//! framework. `nxa-fakes` supplies the test-only demo wiring.
+//! framework. `nxa-fakes` supplies the test-only fixture wiring.
 //! `nxa-tools` supplies opt-in real filesystem and sandboxed exec tools.
 //! `--tools real` defaults to development mode with `--tools-root` as the
 //! project (default: working directory): project/temp operations are automatic,

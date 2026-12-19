@@ -8,7 +8,7 @@ usage() {
         '  tui       Open the terminal interface (default in an interactive terminal)' \
         '  server    Start the local HTTP server' \
         '  config    Run the configuration wizard [provider|model]' \
-        '  headless  Run the scripted test frontend (not a live-model client)' \
+        '  headless  Serve the interactive protocol with --stdio' \
         '' \
         'Use nxa <command> --help for command-specific options where supported.'
 }

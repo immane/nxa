@@ -172,8 +172,7 @@ Protokollhelfer. Sein HTTP/SSE-Adapter ist im Server isoliert und nur über eine
 explizite Host-API aktiviert; `nxa-headless` behält sein separates
 v1-stdio-Profil und installiert diese Kontrollfläche niemals. Aktuelle
 Multicall-Releases bieten ein Live-[`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line)
-ohne Tools; ältere Pakete nicht. Der ältere Einstieg `nxa headless TASK` bleibt
-ein skriptgesteuerter Testläufer. Die [Shared-Engine-Aufgabe](../tasks/17-shared-engine-bootstrap.md)
+ohne Tools; ältere Pakete nicht. Die [Shared-Engine-Aufgabe](../tasks/17-shared-engine-bootstrap.md)
 dokumentiert die Transportaufteilung und die Paketierungsstufen.
 
 ```mermaid

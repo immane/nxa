@@ -78,7 +78,9 @@ fn spawn_server() -> u16 {
         .enable_time()
         .build()
         .expect("test executor builds");
-    let server = Arc::new(nxa_server::Server::new(runtime.handle().clone()));
+    let server = Arc::new(nxa_server::Server::scripted_for_tests(
+        runtime.handle().clone(),
+    ));
     std::thread::spawn(move || {
         // The executor outlives the test: it is reclaimed at process exit.
         std::mem::forget(runtime);

@@ -204,10 +204,10 @@ fn is_admissible(status: ExecutionStatus, effect: EffectState) -> bool {
 }
 
 #[test]
-fn health_json_reports_ok_with_the_test_only_scope() {
+fn health_json_reports_ok_with_loopback_scope() {
     assert_eq!(
         health_json(),
-        json!({ "status": "ok", "scope": "loopback test-only demo" })
+        json!({ "status": "ok", "scope": "loopback" })
     );
     assert_eq!(field_count(&health_json()), 2);
 }

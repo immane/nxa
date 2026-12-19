@@ -74,10 +74,9 @@ fn resolve_session_source_with(
     preferences: &TuiSessionConfig,
     launch: &LaunchSettings,
     cwd: &Path,
-    demo: bool,
     desktop_store: Option<PathBuf>,
 ) -> ResolvedSessionSource {
-    if demo || preferences.source == TuiSessionSource::Local {
+    if preferences.source == TuiSessionSource::Local {
         return ResolvedSessionSource::default();
     }
     let explicit = preferences
@@ -120,9 +119,8 @@ pub(crate) fn resolve_session_source(
     preferences: &TuiSessionConfig,
     launch: &LaunchSettings,
     cwd: &Path,
-    demo: bool,
 ) -> ResolvedSessionSource {
-    resolve_session_source_with(preferences, launch, cwd, demo, platform_desktop_store())
+    resolve_session_source_with(preferences, launch, cwd, platform_desktop_store())
 }
 
 #[cfg(target_os = "macos")]
@@ -154,7 +152,7 @@ mod tests {
     }
 
     #[test]
-    fn local_and_demo_modes_disable_shared_sources() {
+    fn local_mode_disables_shared_sources() {
         let launch = LaunchSettings::default();
         let prefs = TuiSessionConfig {
             source: TuiSessionSource::Local,
@@ -165,20 +163,9 @@ mod tests {
             &prefs,
             &launch,
             Path::new("/workspace"),
-            false,
             Some(PathBuf::from("/tmp/desktop")),
         );
         assert!(!resolved.enabled());
-
-        let prefs = TuiSessionConfig::default();
-        let demo = resolve_session_source_with(
-            &prefs,
-            &launch,
-            Path::new("/workspace"),
-            true,
-            Some(PathBuf::from("/tmp/desktop")),
-        );
-        assert!(!demo.enabled());
     }
 
     #[test]
@@ -198,7 +185,6 @@ mod tests {
             &prefs,
             &launch,
             Path::new("/workspace"),
-            false,
             Some(PathBuf::from("/tmp/desktop")),
         );
         assert_eq!(
@@ -230,13 +216,12 @@ mod tests {
             ..LaunchSettings::default()
         };
         let prefs = TuiSessionConfig::default();
-        let resolved =
-            resolve_session_source_with(&prefs, &launch, &cwd, false, Some(desktop.clone()));
+        let resolved = resolve_session_source_with(&prefs, &launch, &cwd, Some(desktop.clone()));
         assert_eq!(resolved.shared_store, Some(desktop.clone()));
         assert_eq!(resolved.default_project_root, None);
 
         std::fs::remove_file(desktop.join("session-store.json")).unwrap();
-        let resolved = resolve_session_source_with(&prefs, &launch, &cwd, false, Some(desktop));
+        let resolved = resolve_session_source_with(&prefs, &launch, &cwd, Some(desktop));
         assert_eq!(resolved.shared_store, Some(launch_store));
         assert_eq!(resolved.projects_path, None);
         assert_eq!(resolved.default_project_root, None);

@@ -104,7 +104,7 @@ irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 
 一個引擎服務兩種傳輸。`nxa-bootstrap` 解析設定、憑證、工具、原則與所選的工作階段儲存，然後組裝工作階段並傳回其 `nxa-runtime` 控制代碼。迴路 HTTP/SSE Server 轉接器為瀏覽器與桌面應用程式提供服務。封裝的 TUI 建置會透過 `nxa-wire` 中的 stdio 通訊協定驅動私有的 Headless 子處理程序；一般 Cargo 建置在開發時保留程序內後端。
 
-核心定義型別與契約。執行環境負責執行與原則；傳輸、供應商、工具與儲存透過窄介面連接。選用的 `nxa-extensions` crate 負責與傳輸無關的擴充功能領域：主機簽發的限定範圍授權與回執、有界事件投影、核對，以及封閉的通訊協定輔助函式。其 HTTP/SSE 轉接器隔離在 Server 中，僅能透過明確的主機 API 啟用；`nxa-headless` 保留其獨立的 v1 stdio 設定檔，且絕不安裝該控制平面。目前的 multicall 發行版本提供現行可用、無需工具的 [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line)；較舊的套件則未提供。較舊的 `nxa headless TASK` 進入點仍為腳本式測試執行器。[共用引擎任務](../tasks/17-shared-engine-bootstrap.md)記錄了傳輸拆分與封裝階段。
+核心定義型別與契約。執行環境負責執行與原則；傳輸、供應商、工具與儲存透過窄介面連接。選用的 `nxa-extensions` crate 負責與傳輸無關的擴充功能領域：主機簽發的限定範圍授權與回執、有界事件投影、核對，以及封閉的通訊協定輔助函式。其 HTTP/SSE 轉接器隔離在 Server 中，僅能透過明確的主機 API 啟用；`nxa-headless` 保留其獨立的 v1 stdio 設定檔，且絕不安裝該控制平面。目前的 multicall 發行版本提供現行可用、無需工具的 [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line)；較舊的套件則未提供。[共用引擎任務](../tasks/17-shared-engine-bootstrap.md)記錄了傳輸拆分與封裝階段。
 
 ```mermaid
 flowchart TB

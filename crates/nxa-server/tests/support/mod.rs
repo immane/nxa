@@ -36,6 +36,14 @@ pub fn serve_mock_with_rejection(
     body_limit: usize,
     rejects: impl Fn(&[u8]) -> bool + Send + 'static,
 ) -> (String, Mock) {
+    serve_mock_with_first_turn(body_limit, rejects, None)
+}
+
+pub fn serve_mock_with_first_turn(
+    body_limit: usize,
+    rejects: impl Fn(&[u8]) -> bool + Send + 'static,
+    mut first_turn: Option<&'static str>,
+) -> (String, Mock) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback binds");
     let port = listener.local_addr().expect("port known").port();
     let mock = Mock {
@@ -93,6 +101,8 @@ pub fn serve_mock_with_rejection(
                 .to_owned();
             let (status, body) = if rejects(&rest) {
                 (400, r#"{"error":{"message":"fixture rejected the model"}}"#)
+            } else if path.ends_with("/chat/completions") && first_turn.is_some() {
+                (200, first_turn.take().unwrap())
             } else if path.ends_with("/responses") {
                 (
                     200,

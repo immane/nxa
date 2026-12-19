@@ -26,7 +26,7 @@ test('Free discovers only after consent and never replaces a configured choice',
   await context.ensureSession();
   assert.deepEqual(calls, [['/config/model-catalog', '{"preset":"@free"}']]);
   assert.equal(state.selection.model, state.sessionModel);
-  assert.equal(state.selection.demo, false);
+  assert.ok(!('demo' in state.selection));
   state.savedPersistence = true;
   state.freeUnavailable = new Set([state.sessionModel]);
   await assert.rejects(context.ensureSession());

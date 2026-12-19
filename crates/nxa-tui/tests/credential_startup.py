@@ -13,7 +13,7 @@ import termios
 import time
 
 
-def check(binary, demo, reference):
+def check(binary, reference):
     with tempfile.TemporaryDirectory(prefix="nxa-credential-startup-") as root:
         config_dir = os.path.join(root, "nxa")
         os.mkdir(config_dir)
@@ -37,7 +37,7 @@ def check(binary, demo, reference):
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 120, 0, 0))
         env = {"HOME": root, "XDG_CONFIG_HOME": root, "NXA_CONFIG": path,
                "TERM": "xterm-256color", "TEST_PROVIDER_KEY": "synthetic"}
-        proc = subprocess.Popen([binary] + (["--demo"] if demo else []),
+        proc = subprocess.Popen([binary],
                                 stdin=slave, stdout=slave, stderr=slave, env=env, cwd=root)
         os.close(slave)
         try:
@@ -77,6 +77,4 @@ def check(binary, demo, reference):
 
 
 for ref in ({"stored": "p"}, {"env": "TEST_PROVIDER_KEY"}):
-    check(sys.argv[1], False, ref)
-    if sys.argv[2] == "demo":
-        check(sys.argv[1], True, ref)
+    check(sys.argv[1], ref)

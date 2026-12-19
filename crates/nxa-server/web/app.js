@@ -812,7 +812,7 @@ async function markServerReachable() {
 
 function freeChoice(model = null) {
   return {
-    provider: '@free', model, demo: false,
+    provider: '@free', model,
     label: model ? `Free · ${model.slice(5)}` : 'Free (Auto)',
     detail: 'Vireonix / OVHcloud · no API key · rate limited',
   };
@@ -845,7 +845,6 @@ function buildChoices(config) {
   for (const id of byId.keys()) add(id);
   if (!ordered.length) return [freeChoice()];
   return ordered.map((entry) => ({
-    demo: false,
     provider: entry.provider,
     model: entry.id,
     label: entry.name || entry.id,
@@ -854,7 +853,7 @@ function buildChoices(config) {
 }
 
 function choiceKey(choice) {
-  return choice?.demo ? 'demo' : `${choice?.provider}\u0000${choice?.model}`;
+  return `${choice?.provider}\u0000${choice?.model}`;
 }
 
 function buildProjectChoices(projects) {
@@ -862,7 +861,6 @@ function buildProjectChoices(projects) {
   const choices = [];
   if (projects.default && typeof projects.default.id === 'string') {
     choices.push({
-      demo: false,
       id: projects.default.id,
       label: projects.default.name || 'Startup workspace',
       path: typeof projects.default.path === 'string' ? projects.default.path : '',
@@ -872,7 +870,6 @@ function buildProjectChoices(projects) {
     for (const project of projects.projects) {
       if (!project || typeof project.id !== 'string') continue;
       choices.push({
-        demo: false,
         id: project.id,
         label: typeof project.name === 'string' ? project.name : project.id,
         path: typeof project.path === 'string' ? project.path : '',
@@ -1533,7 +1530,7 @@ function configModeLabel(mode) {
     case 'container':
       return 'Container tools';
     case 'fakes':
-      return 'Scripted demo tools';
+      return 'Tools disabled';
     default:
       return 'Unknown tool mode';
   }
@@ -2307,15 +2304,12 @@ function populateModels(preferred) {
   }
   const sessionChoice = state.session
     ? state.choices.find((choice) =>
-        choice.demo
-          ? !state.sessionProvider
-          : choice.provider === state.sessionProvider && choice.model === state.sessionModel)
+        choice.provider === state.sessionProvider && choice.model === state.sessionModel)
     : null;
   let selected = (!state.session && preferred && state.choices.find(choice => choice.model === preferred))
     || state.choices.find((choice) => choiceKey(choice) === previous) || sessionChoice;
   if (state.session && !selected) {
     selected = {
-      demo: !state.sessionProvider,
       provider: state.sessionProvider,
       model: state.sessionModel,
       label: state.sessionModel || 'Unknown model',
@@ -3097,17 +3091,16 @@ async function openSavedSession(id) {
   let choice = state.selection;
   let needsModel = false;
   if (meta.provider && meta.model) {
-    choice = state.choices.find((entry) => !entry.demo
-      && entry.provider === meta.provider && entry.model === meta.model) || choice;
+    choice = state.choices.find((entry) => entry.provider === meta.provider && entry.model === meta.model) || choice;
   }
   const nativeHistory = state.projects?.mode === 'windows-beta';
   if (nativeHistory) {
     const binding = listed && Object.hasOwn(listed, 'provider') ? listed : meta;
     choice = state.choices.find((entry) => entry.provider === binding.provider && entry.model === binding.model);
-    if (!choice && listed === binding) {
+    if (!choice && listed === binding && binding.provider) {
       // Reattach to an existing runtime even if its model was edited or
       // deleted. No new provider binding or tool grant is created.
-      choice = { provider: binding.provider, model: binding.model, demo: !binding.provider };
+      choice = { provider: binding.provider, model: binding.model };
     }
     needsModel = !choice;
   }
@@ -3133,7 +3126,7 @@ async function openSavedSession(id) {
     }
   }
   const body = {};
-  if (choice && !choice.demo) {
+  if (choice?.provider) {
     body.provider = choice.provider;
     body.model = choice.model;
   }
@@ -3192,7 +3185,7 @@ function updateControls() {
   dom.newSessionMobile.disabled = !canNewSession;
   dom.message.disabled = !connected || blocked;
   if (dom.attachFile) {
-    dom.attachFile.disabled = dom.message.disabled || state.submitting || !state.selection || state.selection.demo;
+    dom.attachFile.disabled = dom.message.disabled || state.submitting || !state.selection;
   }
   dom.send.disabled = !connected || state.submitting || state.connecting || state.projectSaving
     || blocked || (!state.session && !state.selection)
@@ -3501,14 +3494,14 @@ async function resolveFreeChoice() {
 }
 
 async function ensureSession({ restore = false } = {}) {
-  if (!state.selection) throw new ApiError(400, 'Select a model before sending.');
+  if (!state.selection?.provider) throw new ApiError(400, 'Select a model before sending.');
   if (state.selection.provider === '@free' && (!state.selection.model ||
       (state.savedPersistence && state.freeUnavailable?.has(state.selection.model)))) {
     await resolveFreeChoice();
   }
   if (state.session) {
-    const provider = state.selection.demo ? null : state.selection.provider;
-    const model = state.selection.demo ? null : state.selection.model;
+    const provider = state.selection.provider;
+    const model = state.selection.model;
     const delegation = state.teamwork !== false;
     if (!restore && provider === state.sessionProvider && model === state.sessionModel
         && delegation === (state.sessionDelegation ?? true)) return;
@@ -3516,8 +3509,7 @@ async function ensureSession({ restore = false } = {}) {
       if (restore) throw new ApiError(409, 'This session has expired and was not saved. Copy your draft before starting a new session.');
       throw new ApiError(409, 'Switching models or teamwork in an existing session requires --session-store. Start a new session to apply it.');
     }
-    const body = {};
-    if (provider) Object.assign(body, { provider, model });
+    const body = { provider, model };
     if (state.sessionProjectId) body.project = state.sessionProjectId;
     if (!delegation) body.delegation = false;
     const restored = await api(`/sessions/${encodeURIComponent(state.session)}/restore`, { method: 'POST', body });
@@ -3528,11 +3520,7 @@ async function ensureSession({ restore = false } = {}) {
     rememberSession(state.session, { provider, model, delegation });
     return;
   }
-  const body = {};
-  if (!state.selection.demo) {
-    body.provider = state.selection.provider;
-    body.model = state.selection.model;
-  }
+  const body = { provider: state.selection.provider, model: state.selection.model };
   if (state.projects?.enabled && state.projectSelection) {
     body.project = state.projectSelection.id;
   }
@@ -3542,8 +3530,8 @@ async function ensureSession({ restore = false } = {}) {
     throw new ApiError(200, 'Server did not return a session identity.');
   }
   state.session = reply.session;
-  state.sessionProvider = state.selection.demo ? null : state.selection.provider;
-  state.sessionModel = state.selection.demo ? null : state.selection.model;
+  state.sessionProvider = state.selection.provider;
+  state.sessionModel = state.selection.model;
   state.sessionProjectId = state.projects?.enabled && state.projectSelection
     ? state.projectSelection.id
     : null;
@@ -3804,7 +3792,7 @@ async function sendMessage({ steer = false } = {}) {
     if (!confirmFree()) return;
   }
   const skill = state.skillDraft;
-  if (skill && (steer || /^\/btw(?:\s|$)/.test(text) || !state.selection || state.selection.demo)) {
+  if (skill && (steer || /^\/btw(?:\s|$)/.test(text) || !state.selection)) {
     setAttachmentStatus('Use Send or Queue with a configured model to use a skill.');
     return;
   }
@@ -3849,7 +3837,7 @@ async function sendMessage({ steer = false } = {}) {
     };
     let upload;
     if (files.length) {
-      if (!state.selection || state.selection.demo) throw new ApiError(409, 'Select a configured model to send attachments.');
+      if (!state.selection) throw new ApiError(409, 'Select a configured model to send attachments.');
       const payload = await readDraftAttachments(textFiles);
       upload = { id: attachmentId || crypto.randomUUID(), files: payload };
       if (imageFiles.length) {
@@ -7824,7 +7812,7 @@ function sessionProviderEntry() {
 
 // Effective task effort for the selected model: model, provider, then global.
 function effectiveEffort() {
-  if (!state.selection || state.selection.demo) return 'inherit';
+  if (!state.selection) return 'inherit';
   const model = state.config?.models?.find((entry) => entry.id === state.selection.model);
   const provider = state.config?.providers?.find((entry) => entry.id === state.selection.provider);
   return model?.task_reasoning_effort || provider?.task_reasoning_effort
@@ -7835,7 +7823,7 @@ function effectiveEffort() {
 // makes the final decision and reports it when the session is created.
 function teamworkEligibility() {
   if (!state.connected) return 'Connect to use agent teamwork.';
-  if (!state.selection || state.selection.demo || state.selection.provider === '@free') return 'Helpers need a configured model.';
+  if (!state.selection || state.selection.provider === '@free') return 'Helpers need a configured model.';
   if (!state.projects?.enabled) return 'Needs local project tools (start the server with --tools real).';
   const project = state.session ? state.sessionProjectId : state.projectSelection?.id;
   if (!project) return 'Needs a project for this session.';
@@ -7861,7 +7849,7 @@ function updateModelTrigger() {
   const label = state.selection ? state.selection.label : 'No model';
   dom.modelTriggerName.textContent = label;
   const effort = EFFORT_LABELS[effectiveEffort()] || 'Default';
-  dom.modelTriggerEffort.textContent = state.selection && !state.selection.demo && state.selection.provider !== '@free' ? effort : '';
+  dom.modelTriggerEffort.textContent = state.selection && state.selection.provider !== '@free' ? effort : '';
   dom.modelTrigger.title = state.selection ? `${state.selection.label} — ${state.selection.detail}` : 'No model';
   dom.menuModelValue.textContent = label;
   dom.menuEffortValue.textContent = effort;
@@ -7869,7 +7857,7 @@ function updateModelTrigger() {
   dom.teamworkSwitch.setAttribute('aria-checked', String(!blocked && state.teamwork !== false));
   dom.teamworkSwitch.disabled = Boolean(blocked);
   dom.teamworkHelp.textContent = teamworkHelpText();
-  dom.menuEffort.disabled = !state.selection || state.selection.demo || state.selection.provider === '@free';
+  dom.menuEffort.disabled = !state.selection || state.selection.provider === '@free';
   updateToolsModeChip();
   renderContextMeter();
   renderHelperStatus();
@@ -7889,7 +7877,7 @@ function updateToolsModeChip() {
     'windows-beta': state.projects?.automatic_creation === true
       ? ['Auto in project · Windows Beta', `Project reads and new files run automatically. ${state.projects?.automatic_commands === true ? 'PowerShell commands run automatically through MXC.' : 'PowerShell commands require approval.'} Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.`]
       : ['Ask first · Windows Beta', 'New files and PowerShell commands require approval. Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.'],
-    fakes: ['Demo tools', 'Scripted test tools; nothing touches your files.'],
+    fakes: ['Tools disabled', 'No workspace access.'],
     container: ['Build', 'Container Build: project edits and commands run in the managed container. Plan uses a separate read-only workload, so it does not stop Build.'],
   };
   const entry = labels[mode];
@@ -8142,7 +8130,7 @@ function usageChip(detail) {
   const rows = [];
   const model = selectedModelEntry();
   if (state.sessionProvider) rows.push(['Provider / model', `${state.sessionProvider}/${model?.name || state.sessionModel || 'default'}`]);
-  else rows.push(['Model', 'Demo script']);
+  else rows.push(['Model', 'No model selected']);
   const tokens = (value) => value === null ? 'Not reported' : `${value.toLocaleString()} tok`;
   if (breakdown) {
     if (breakdown.hitRate !== null) rows.push(['Cache hit', `${Math.round(breakdown.hitRate * 1000) / 10}%`]);
@@ -8677,13 +8665,8 @@ dom.model.addEventListener('change', async () => {
       if (!currentSavedView(view)) return;
     }
     view.needsModel = false;
-    if (state.selection.demo) {
-      delete view.body.provider;
-      delete view.body.model;
-    } else {
-      view.body.provider = state.selection.provider;
-      view.body.model = state.selection.model;
-    }
+    view.body.provider = state.selection.provider;
+    view.body.model = state.selection.model;
     state.sessionProvider = view.body.provider || null;
     state.sessionModel = view.body.model || null;
     scheduleSavedRestore(view);

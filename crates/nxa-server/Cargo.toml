@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = []
+testing = ["dep:nxa-fakes"]
 windows-beta = ["nxa-tools/windows-exec-beta", "nxa-bootstrap/windows-beta"]
 container = [
     "nxa-runtime/container",
@@ -41,13 +42,12 @@ nxa-session = { path = "../nxa-session" }
 # User configuration: path resolution, strict load, atomic save, redacted
 # summary, and credential references (never values) for submit gating.
 nxa-config = { path = "../nxa-config" }
-# Scripted doubles for the test-only demo wiring (no real providers).
-nxa-fakes = { path = "../nxa-fakes" }
+# Scripted doubles for explicitly selected test fixtures.
+nxa-fakes = { path = "../nxa-fakes", optional = true }
 # OpenAI-compatible adapter for configured provider sessions, including
 # platform-specific HTTPS transport.
 nxa-openai = { path = "../nxa-openai" }
-# Real root-jailed file reader for opt-in `--tools real` sessions.
-# Mutations stay scripted; reads that escape the jail are denied.
+# Workspace tools for opt-in `--tools real` sessions.
 nxa-tools = { path = "../nxa-tools" }
 nxa-validation = { path = "../nxa-validation" }
 nxa-container = { path = "../nxa-container", optional = true }
@@ -61,6 +61,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
 
 [dev-dependencies]
+nxa-server = { path = ".", features = ["testing"] }
 # Enable the extension crate's deterministic ledger failure-injection hook only
 # while compiling tests; normal server builds keep production hooks disabled.
 nxa-extensions = { path = "../nxa-extensions", features = ["test-hooks"] }

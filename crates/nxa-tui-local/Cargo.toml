@@ -5,9 +5,6 @@ edition = "2024"
 
 [features]
 default = []
-# Scripted demo provider/tools. Kept out of ordinary builds so the TUI does
-# not link the fakes unless the user explicitly asks for the demo.
-demo = ["dep:nxa-fakes"]
 # Test-only helpers reused by the client's unit tests.
 testing = ["dep:nxa-fakes"]
 # Container-backed tools, forwarded from the client's container feature.
@@ -36,7 +33,7 @@ nxa-openai = { path = "../nxa-openai" }
 nxa-tools = { path = "../nxa-tools" }
 # Private local session store and bounded diagnostics.
 nxa-session = { path = "../nxa-session" }
-# Scripted demo doubles, enabled only by the `demo` feature.
+# Scripted demo doubles, enabled only by the `testing` feature.
 nxa-fakes = { path = "../nxa-fakes", optional = true }
 # Async driver for the in-process runtime.
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }

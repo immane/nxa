@@ -25,8 +25,18 @@ fn native_server_serves_embedded_web_and_ntfs_read_only() -> io::Result<()> {
     fs::write(checkout.join(".env"), "synthetic protected file")?;
     fs::write(fixture.root.join("outside.svg"), svg)?;
     fs::hard_link(fixture.root.join("outside.svg"), checkout.join("alias.svg"))?;
+    let (endpoint, _mock) = crate::support::serve_mock_with_first_turn(
+        1_048_576,
+        |_| false,
+        Some(
+            r#"{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":"host_read","arguments":"{\"path\":\"a\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+        ),
+    );
+    let config = crate::provider_sessions::configured(&endpoint, "NXA_TEST_PROVIDER_KEY").to_json();
+    fs::write(fixture.root.join("config.json"), &config)?;
     let launched = fixture
         .command()
+        .env("NXA_TEST_PROVIDER_KEY", "synthetic-only")
         .args(["--tools", "real", "--strict-tools", "--network", "enabled"])
         .arg("--tools-root")
         .arg(fixture.root.join("checkout"))
@@ -83,7 +93,7 @@ fn native_server_serves_embedded_web_and_ntfs_read_only() -> io::Result<()> {
         "POST",
         "/sessions",
         201,
-        Some(&json!({"project":"default","delegation":true})),
+        Some(&json!({"project":"default","provider":"mock","delegation":true})),
     )?;
     assert_eq!(session["delegation"], false);
     let session = session["session"].as_str().unwrap();
@@ -127,7 +137,7 @@ fn native_server_serves_embedded_web_and_ntfs_read_only() -> io::Result<()> {
         "POST",
         "/sessions",
         201,
-        Some(&json!({"project":"default"})),
+        Some(&json!({"project":"default","provider":"mock"})),
     )?;
     let second = second["session"].as_str().unwrap();
     assert_session_identity(second);
@@ -137,7 +147,7 @@ fn native_server_serves_embedded_web_and_ntfs_read_only() -> io::Result<()> {
         "POST",
         &format!("/sessions/{session}/runs"),
         201,
-        Some(&json!({"input":"Run the synthetic demo."})),
+        Some(&json!({"input":"Read file a."})),
     )?;
     let run = task["run"].as_str().unwrap();
     let (status, body) = request(
@@ -161,7 +171,10 @@ fn native_server_serves_embedded_web_and_ntfs_read_only() -> io::Result<()> {
     );
     assert!(body.contains("synthetic-native-ntfs-read"));
     assert!(!fixture.root.join("checkout").join("b").try_exists()?);
-    assert!(!fixture.root.join("config.json").try_exists()?);
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("config.json"))?,
+        config
+    );
     assert!(!fixture.root.join("projects.json").try_exists()?);
     Ok(())
 }

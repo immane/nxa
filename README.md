@@ -159,8 +159,7 @@ in the Server and enabled only through an explicit host API; `nxa-headless`
 keeps its separate v1 stdio profile and never installs that control plane.
 Current multicall releases expose a live, tool-free
 [`nxa run`](QUICKSTART.md#run-one-prompt-from-the-command-line); older
-packages do not. The older `nxa headless TASK` entry remains a scripted test
-runner. The [shared engine task](docs/tasks/17-shared-engine-bootstrap.md)
+packages do not. The [shared engine task](docs/tasks/17-shared-engine-bootstrap.md)
 records the transport split and packaging stages.
 
 ```mermaid

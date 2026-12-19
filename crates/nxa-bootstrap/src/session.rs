@@ -18,14 +18,13 @@ use nxa_core::{
 use nxa_openai::OpenAiProvider;
 use nxa_runtime::Policy;
 
-/// Tool wiring for demo sessions. Fakes are the default: nothing touches
-/// the real filesystem. `RealFiles` executes jailed `host_read`, `host_list`,
+/// Tool wiring for runtime sessions. `RealFiles` executes jailed `host_read`, `host_list`,
 /// `host_search`, `host_write`, `host_patch`, and sandboxed `host_exec` tools (strict mutations and exec require approval); the root is
 /// validated up front and per session. On Windows, `RealFiles` only
 /// registers project-local `host_read` and `host_list`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolsMode {
-    /// Scripted doubles only; the default.
+    /// No workspace access. The legacy name is retained for configuration compatibility.
     Fakes,
     /// Real jailed reads and approval-gated writes rooted here.
     RealFiles {
@@ -171,15 +170,7 @@ pub fn session_tools_with_allocation(
             if request.project_root.is_some() {
                 return Err(invalid("projects are not enabled"));
             }
-            Ok((
-                Policy::m0_test(),
-                vec![
-                    ToolRegistration::read(std::sync::Arc::new(nxa_fakes::FakeTool::read_only())),
-                    ToolRegistration::mutation(
-                        std::sync::Arc::new(nxa_fakes::FakeTool::mutation()),
-                    ),
-                ],
-            ))
+            Ok((Policy::m0_test(), Vec::new()))
         }
         #[cfg(unix)]
         ToolsMode::Development { root } => {

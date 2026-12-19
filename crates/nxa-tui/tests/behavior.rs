@@ -21,7 +21,7 @@ mod file_tool_presentation;
 mod history_startup;
 #[cfg(feature = "in-process")]
 mod input_pressure;
-#[cfg(feature = "demo")]
+#[cfg(feature = "in-process")]
 mod pty_render;
 #[cfg(feature = "in-process")]
 mod startup_failure;

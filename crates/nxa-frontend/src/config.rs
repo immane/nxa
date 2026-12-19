@@ -41,7 +41,7 @@ pub fn user_config_snapshot(shared: &SharedUserConfig) -> UserConfig {
 /// How a session executes its tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionMode {
-    /// Local filesystem tools (or scripted demo/test tools).
+    /// Local filesystem tools.
     Local,
     /// Container-backed tools.
     Container,
@@ -69,6 +69,6 @@ pub struct SessionConfig {
     pub gateway_image: Option<String>,
     /// Resolved container workload image.
     pub workload_image: Option<String>,
-    /// Scripted demo explicitly requested with `--demo`.
+    /// Scripted selection for offline test fixtures.
     pub demo: bool,
 }

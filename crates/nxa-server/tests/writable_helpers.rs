@@ -157,7 +157,7 @@ impl Fixture {
             .enable_time()
             .build()
             .unwrap();
-        let mut server = Server::new(executor.handle().clone());
+        let mut server = Server::scripted_for_tests(executor.handle().clone());
         let mut config = UserConfig::default_config();
         config
             .add_provider(

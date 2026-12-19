@@ -173,8 +173,7 @@ Son adaptateur HTTP/SSE est isolé dans le serveur et activé uniquement via une
 API hôte explicite ; `nxa-headless` conserve son profil stdio v1 distinct et
 n'installe jamais ce plan de contrôle. Les versions multicall actuelles exposent
 un [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line) en
-direct sans outils ; les anciens paquets non. L'ancienne entrée
-`nxa headless TASK` reste un exécuteur de tests scripté. La
+direct sans outils ; les anciens paquets non. La
 [tâche du moteur partagé](../tasks/17-shared-engine-bootstrap.md) consigne la
 séparation des transports et les étapes d'empaquetage.
 

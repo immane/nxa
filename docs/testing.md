@@ -109,7 +109,7 @@ that particular request. The retained view may be larger than the final
 previewed request. Persistence formats are unchanged; the event stream adds the
 `model-request-retrying` progress event. Detailed budget diagnostics require a
 host-owned diagnostic writer; ordinary stderr receives one concise utilization
-line per request. The default scripted headless runner retains its existing
+line per request. The test-only scripted headless runner retains its existing
 stderr contract; `nxa-headless` CLI tests cover separate and merged streams and
 a closed stdout pipe without relaxing their output assertions.
 
@@ -294,8 +294,8 @@ python3 -B crates/nxa-tui/tests/stage3_parity.py "$PWD/target/debug/nxa" --multi
 ```
 
 The multicall behavior tests copy only `nxa` into a path with spaces. They
-check Server config validation and authentication, scripted one-shot exit
-codes, live one-shot replies and failures against a loopback provider fixture,
+check Server config validation and authentication, rejection of scripted tasks,
+live one-shot replies and failures against a loopback provider fixture,
 and the interactive Headless handshake. The Unix PTY cases run the
 streaming/cancellation and Stage 3 parity fixtures through `nxa tui` with no
 sibling Headless executable. These tests do not launch the macOS App or
@@ -325,20 +325,20 @@ that bypass these libc entry points are not observed.
 The TUI has an opt-in real-terminal rendering regression (Unix and Python 3):
 
 ```sh
-cargo nextest run -j 1 -p nxa-tui --features demo session_commands_preserve_the_terminal_screen --run-ignored all --locked --offline
+cargo nextest run -j 1 -p nxa-tui session_commands_preserve_the_terminal_screen --run-ignored all --locked --offline
 ```
 
 It connects stdout and stderr to the same pseudo-terminal and checks incremental
 rendering at three sizes while opening commands, creating/listing/switching
-sessions, and opening/closing help. It uses `--demo` with an empty configuration;
-it does not call live providers or open the user's session store. Runtime
-diagnostics must not write directly to a terminal owned by the TUI. Interactive
-non-demo runs write bounded, metadata-only local logs automatically (see
-[Quickstart diagnostics](../QUICKSTART.md#tui-diagnostics)). Demo runs do not open
-the user's log directory; redirect stderr to retain their runtime diagnostics.
-The `demo` feature is disabled by default. Run `cargo nextest run -p nxa-tui
---features demo --locked --offline` as well when changing demo behavior; the
-default suite separately checks that `--demo` is rejected without the feature.
+sessions, and opening/closing help. It uses an empty configuration and temporary
+home without submitting a prompt. Runtime diagnostics must not write directly
+to a terminal owned by the TUI.
+
+Server and Headless integration tests enable `testing` through development
+dependencies. Server fixtures explicitly use `Server::scripted_for_tests`.
+For offline protocol experiments, build `cargo build -p nxa-headless --features testing`
+and run `target/debug/nxa-headless --stdio --scripted-provider`. Regular builds
+reject scripted tasks and provider flags.
 
 Development/test builds retain line-table debug information, debug assertions,
 overflow checks, and incremental compilation. Dependencies omit debug information.
