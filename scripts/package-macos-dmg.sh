@@ -69,9 +69,10 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/nxa.icns"
 # the bundled icon keeps the 1024px representation without the extra bytes.
 python3 "$ROOT/scripts/optimize-macos-icns.py" "$APP/Contents/Resources/nxa.icns" "$APP_ICON"
 # Re-sign the multicall binary with the 16 KiB code-signature pages used by
-# arm64 macOS; linker signing uses 4 KiB pages and adds thousands of hashes.
-codesign --force --sign - "$APP/Contents/Resources/nxa"
-codesign --force --sign - "$APP"
+# arm64 macOS; older codesign defaults to 4 KiB pages and adds thousands of
+# hashes.
+codesign --force --sign - --pagesize 16384 "$APP/Contents/Resources/nxa"
+codesign --force --sign - --pagesize 16384 "$APP"
 codesign --verify --deep --strict "$APP"
 
 mkdir "$STAGING/disk"
