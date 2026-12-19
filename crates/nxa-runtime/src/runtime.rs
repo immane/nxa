@@ -229,6 +229,17 @@ impl SessionStoreHandle {
             .list_sessions(limit)
     }
 
+    /// Lists visible history and reports degraded shared reads.
+    pub fn session_listing(
+        &self,
+        limit: usize,
+    ) -> Result<nxa_core::store::SessionListing, AgentError> {
+        self.0
+            .lock()
+            .map_err(|_| runtime_error(ErrorCategory::Internal, "session store is unavailable"))?
+            .session_listing(limit)
+    }
+
     /// Loads one saved checkpoint without restoring it into a runtime.
     pub fn load_session(&self, session: &SessionId) -> Result<SessionCheckpoint, AgentError> {
         self.0
@@ -1005,11 +1016,29 @@ impl Runtime {
     }
 
     async fn list_sessions(&self, command: ListSessionsCommand) -> CommandResponse {
-        if command.validate().is_err() || self.shared.store_uncertain.load(Ordering::SeqCst) {
-            return CommandResponse::new(command.request, CommandReply::Rejected, None);
+        if command.validate().is_err() {
+            return CommandResponse::new(command.request, CommandReply::Rejected, None).with_error(
+                runtime_error(
+                    ErrorCategory::InvalidInput,
+                    "session list request is invalid",
+                ),
+            );
+        }
+        if self.shared.store_uncertain.load(Ordering::SeqCst) {
+            return CommandResponse::new(command.request, CommandReply::Rejected, None).with_error(
+                runtime_error(
+                    ErrorCategory::StorageFailure,
+                    "session store write is unresolved; reopen the store before listing saved sessions",
+                ),
+            );
         }
         let Some(store) = self.shared.session_store.clone() else {
-            return CommandResponse::new(command.request, CommandReply::Rejected, None);
+            return CommandResponse::new(command.request, CommandReply::Rejected, None).with_error(
+                runtime_error(
+                    ErrorCategory::StorageFailure,
+                    "session store is unavailable",
+                ),
+            );
         };
         let limit = command.limit;
         let result = tokio::task::spawn_blocking(move || {
@@ -1019,15 +1048,26 @@ impl Runtime {
                     "session store is unavailable",
                 )
             })?;
-            store.list_sessions(limit)
+            store.session_listing(limit)
         })
         .await;
         match result {
-            Ok(Ok(sessions)) if sessions.len() <= limit => {
+            Ok(Ok(listing)) if listing.sessions.len() <= limit => {
                 CommandResponse::new(command.request, CommandReply::Accepted, None)
-                    .with_sessions(sessions)
+                    .with_session_listing(listing)
             }
-            _ => CommandResponse::new(command.request, CommandReply::Rejected, None),
+            Ok(Err(error)) => CommandResponse::new(command.request, CommandReply::Rejected, None)
+                .with_error(error),
+            Ok(Ok(_)) => CommandResponse::new(command.request, CommandReply::Rejected, None)
+                .with_error(runtime_error(
+                    ErrorCategory::StorageFailure,
+                    "session list exceeded its bound",
+                )),
+            Err(_) => CommandResponse::new(command.request, CommandReply::Rejected, None)
+                .with_error(runtime_error(
+                    ErrorCategory::StorageFailure,
+                    "session store is unavailable",
+                )),
         }
     }
 
@@ -1055,7 +1095,12 @@ impl Runtime {
                 .await
         })
         .await
-        .unwrap_or_else(|_| CommandResponse::new(request, CommandReply::Rejected, None))
+        .unwrap_or_else(|_| {
+            CommandResponse::new(request, CommandReply::Rejected, None).with_error(runtime_error(
+                ErrorCategory::StorageFailure,
+                "session restore task failed",
+            ))
+        })
     }
 
     async fn restore_session_inner(
@@ -1064,10 +1109,20 @@ impl Runtime {
         retention_override: Option<usize>,
     ) -> CommandResponse {
         let Some(store) = self.shared.session_store.clone() else {
-            return CommandResponse::new(command.request, CommandReply::Rejected, None);
+            return CommandResponse::new(command.request, CommandReply::Rejected, None).with_error(
+                runtime_error(
+                    ErrorCategory::StorageFailure,
+                    "session store is unavailable",
+                ),
+            );
         };
         if self.shared.store_uncertain.load(Ordering::SeqCst) {
-            return CommandResponse::new(command.request, CommandReply::Rejected, None);
+            return CommandResponse::new(command.request, CommandReply::Rejected, None).with_error(
+                runtime_error(
+                    ErrorCategory::StorageFailure,
+                    "session store write is unresolved; reopen the store and restore the saved session before continuing",
+                ),
+            );
         }
         {
             let mut state = self.shared.state.lock().await;
@@ -1083,27 +1138,41 @@ impl Runtime {
 
         let session = command.session.clone();
         let recovered = tokio::task::spawn_blocking(move || {
-            let store = store.lock().map_err(|_| {
+            let mut store = store.lock().map_err(|_| {
                 runtime_error(
                     ErrorCategory::StorageFailure,
                     "session store is unavailable",
                 )
             })?;
+            store.prepare_restore(&session)?;
             recover_session(store.as_ref(), &session)
         })
         .await;
         let recovered = match recovered {
             Ok(Ok(recovered)) => recovered,
-            _ => {
+            Ok(Err(error)) => {
                 self.shared.state.lock().await.restore_busy = false;
-                return CommandResponse::new(command.request, CommandReply::Rejected, None);
+                return CommandResponse::new(command.request, CommandReply::Rejected, None)
+                    .with_error(error);
+            }
+            Err(_) => {
+                self.shared.state.lock().await.restore_busy = false;
+                return CommandResponse::new(command.request, CommandReply::Rejected, None)
+                    .with_error(runtime_error(
+                        ErrorCategory::StorageFailure,
+                        "session store is unavailable",
+                    ));
             }
         };
         let items = match restore_items(restored_image_history(recovered.source_records())) {
             Ok(items) => items,
             Err(()) => {
                 self.shared.state.lock().await.restore_busy = false;
-                return CommandResponse::new(command.request, CommandReply::Rejected, None);
+                return CommandResponse::new(command.request, CommandReply::Rejected, None)
+                    .with_error(runtime_error(
+                        ErrorCategory::StorageFailure,
+                        "saved session history is invalid",
+                    ));
             }
         };
         let max_history_bytes = retention_override.unwrap_or_else(|| {
@@ -1116,7 +1185,12 @@ impl Runtime {
             bounded_restored_history(items, self.shared.context_items_bound, max_history_bytes)
         else {
             self.shared.state.lock().await.restore_busy = false;
-            return CommandResponse::new(command.request, CommandReply::Rejected, None);
+            return CommandResponse::new(command.request, CommandReply::Rejected, None).with_error(
+                runtime_error(
+                    ErrorCategory::ResourceLimit,
+                    "saved history could not be loaded within the retention bounds",
+                ),
+            );
         };
         let mut state = self.shared.state.lock().await;
         if state.active.is_some() {

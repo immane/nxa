@@ -601,11 +601,23 @@ pub fn open_session_store(
 pub fn open_directory_session_store(
     directory: &Path,
 ) -> Result<SessionStoreHandle, BootstrapError> {
+    open_directory_session_store_with_source(directory, None)
+}
+
+/// Both TUI transports use the same store owner for local and shared history.
+pub fn open_directory_session_store_with_source(
+    directory: &Path,
+    source: Option<nxa_session::SharedHistorySource>,
+) -> Result<SessionStoreHandle, BootstrapError> {
     let store = nxa_session::DirectorySessionStore::open(directory).map_err(|error| {
         BootstrapError::DirectorySessionStoreUnavailable {
             detail: error.to_string(),
         }
     })?;
+    let store = match source {
+        Some(source) => store.with_shared_history(source),
+        None => store,
+    };
     Ok(SessionStoreHandle::new(Box::new(store)))
 }
 

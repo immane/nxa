@@ -865,7 +865,7 @@ impl InProcessBackend {
                     .await
                     .map_err(|error| client_agent_error(&error))?;
                 if reply.reply != nxa_core::CommandReply::Accepted {
-                    return Err(history_backend_error());
+                    return Err(history_reply_error(&reply));
                 }
                 reply
                     .result
@@ -909,13 +909,7 @@ impl InProcessBackend {
                         .request(Op::HistoryImport, STDIO_REQUEST_TIMEOUT),
                 )
                 .map_err(|error| client_agent_error(&error))?;
-                reply
-                    .result
-                    .as_ref()
-                    .and_then(|result| result.get("imported"))
-                    .and_then(serde_json::Value::as_u64)
-                    .and_then(|count| usize::try_from(count).ok())
-                    .ok_or_else(history_backend_error)
+                history_import_count(&reply)
             }
             Self::Empty(_) => Err(history_backend_error()),
         }
@@ -949,13 +943,7 @@ impl InProcessBackend {
                     .request(Op::HistoryImport, STDIO_REQUEST_TIMEOUT)
                     .await
                     .map_err(|error| client_agent_error(&error))?;
-                reply
-                    .result
-                    .as_ref()
-                    .and_then(|result| result.get("imported"))
-                    .and_then(serde_json::Value::as_u64)
-                    .and_then(|count| usize::try_from(count).ok())
-                    .ok_or_else(history_backend_error)
+                history_import_count(&reply)
             }
             Self::Empty(_) => Err(history_backend_error()),
         }
@@ -1073,7 +1061,12 @@ impl StdioProcess {
             .await
             .map_err(client_io_error)?;
         if reply.reply != nxa_core::CommandReply::Accepted {
-            return Err(io::Error::other("stdio backend rejected session restore"));
+            let detail = reply
+                .error
+                .as_ref()
+                .and_then(|error| error.message.as_deref())
+                .unwrap_or("session restore was rejected");
+            return Err(io::Error::other(detail.to_owned()));
         }
         let result = reply
             .result
@@ -1392,12 +1385,33 @@ fn history_backend_error() -> AgentError {
     .expect("static history error message builds")
 }
 
+fn history_reply_error(reply: &Reply) -> AgentError {
+    reply
+        .error
+        .as_ref()
+        .and_then(|error| error.to_agent_error().ok())
+        .unwrap_or_else(history_backend_error)
+}
+
 fn accepted_or_history_error(reply: &Reply) -> Result<(), AgentError> {
     if reply.reply == nxa_core::CommandReply::Accepted {
         Ok(())
     } else {
-        Err(history_backend_error())
+        Err(history_reply_error(reply))
     }
+}
+
+fn history_import_count(reply: &Reply) -> Result<usize, AgentError> {
+    if reply.reply != nxa_core::CommandReply::Accepted {
+        return Err(history_reply_error(reply));
+    }
+    reply
+        .result
+        .as_ref()
+        .and_then(|result| result.get("imported"))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|count| usize::try_from(count).ok())
+        .ok_or_else(history_backend_error)
 }
 
 /// The model a stdio submit carries: the selection frozen before dispatch,

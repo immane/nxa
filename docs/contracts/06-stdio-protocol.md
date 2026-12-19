@@ -212,6 +212,12 @@ client shows its existing Helpers-unavailable notice. Helper events stay
 ordinary run events (for example child completion); no new event kinds are
 added.
 
+`history.list` may include `shared_unavailable: true` in an accepted result
+when a selected shared source or required mapping is unavailable. The
+`sessions` array retains verified local sessions and any independently verified
+`default` sessions if only the catalog failed. The field is omitted for
+complete listings, including when no shared source was selected.
+
 `history.restore` creates a new live session whose session id is the saved
 `target` and loads the saved history into it with the runtime's restore
 operation (no replay and no restored grants). Restore does not select a
@@ -224,10 +230,12 @@ but cannot submit a production run from it. An accepted reply is
 reply carries (`restored_history` and `restored_omitted_items`), so the
 client builds the transcript through its existing decoder. A target already
 live in this child is `rejected` with `error.code` `already-open`; an unknown
-target is `stale` with `error.code` `unknown-target`. The live-session limit
-applies. `history.status` reports whether the legacy `session-store.json`
-beside the history directory exists; it is available only with the `history`
-capability.
+or out-of-scope target is `stale` with `error.code` `unknown-target`. Capacity
+failures use `session-limit`; other restore, import, and delete failures retain
+their safe category, retry guidance, and static diagnostic with `error.code`
+`history-unavailable`. The live-session limit applies. `history.status`
+reports whether the legacy `session-store.json` beside the history directory
+exists; it is available only with the `history` capability.
 
 ## Configuration
 

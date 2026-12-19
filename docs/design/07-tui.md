@@ -51,7 +51,7 @@ Cancellation must remain available while output streams or an approval is pendin
 
 ## History and Rendering
 
-Start a new conversation by default. Automatic saves use the configured local store outside the project. Listing or selecting previous sessions is explicit and bounded; restoration never reruns old tools or restores their grants.
+Start a new conversation by default. Automatic saves use the configured local store outside the project. Listing or selecting previous sessions is explicit and bounded; restoration never reruns old tools or restores their grants. By default the TUI also lists saved App/Server/Web sessions bound to the current project, reading that source store read-only and copying a selected history into TUI-local storage before continuation; shared history is never modified or synchronized back. The TUI-only `tui.json` can select local-only history instead.
 
 `Ctrl+S`, `:s`, and bare `:session` open a searchable session dialog combining
 live slots and saved sessions. Arrow keys select, Enter switches or restores, and

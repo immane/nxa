@@ -32,11 +32,12 @@ use nxa_bootstrap::session::{
     session_tools,
 };
 use nxa_bootstrap::{
-    BootstrapError, LaunchRequest, LoadedConfiguration, open_directory_session_store,
+    BootstrapError, LaunchRequest, LoadedConfiguration, open_directory_session_store_with_source,
 };
 use nxa_config::{
     ConfigError, ExecutionMode, ProtocolKind, ProviderProfile, ProviderSettings, SettingsProfile,
-    ToolsSettings, UpdateError, UserConfig, parse_tool_network,
+    TUI_SESSION_SOURCE_ENV, TUI_SHARED_DEFAULT_PROJECT_ENV, TUI_SHARED_PROJECTS_ENV,
+    TUI_SHARED_STORE_ENV, ToolsSettings, UpdateError, UserConfig, parse_tool_network,
 };
 use nxa_core::provider::ModelContextItem;
 use nxa_core::{
@@ -164,9 +165,21 @@ pub fn run(args: &[String]) -> i32 {
         },
     };
 
+    let source = match tui_history_source(&options) {
+        Ok(source) => source,
+        Err(message) => {
+            write_stderr_line(&format!("nxa-headless: {message}"));
+            write_direct(&Frame::ProtocolError {
+                code: "startup-failed".to_owned(),
+                message: Some(message.to_owned()),
+                supported: None,
+            });
+            return 1;
+        }
+    };
     let history = match options.history.as_deref() {
         None => None,
-        Some(directory) => match open_directory_session_store(directory) {
+        Some(directory) => match open_directory_session_store_with_source(directory, source) {
             Ok(store) => Some(store),
             Err(error) => {
                 write_stderr_line(&format!("nxa-headless: history store failed: {error:?}"));
@@ -712,6 +725,41 @@ impl Shared {
             forwarder_data: OnceLock::new(),
         }
     }
+}
+
+/// Reads the TUI parent's internal shared-history environment. Direct
+/// `nxa-headless --stdio` invocations carry none of these variables and keep
+/// their existing local-only behavior. An unknown explicit value fails
+/// startup instead of silently ignoring a parent request.
+fn tui_history_source(
+    options: &Options,
+) -> Result<Option<nxa_session::SharedHistorySource>, &'static str> {
+    let Some(source) = std::env::var_os(TUI_SESSION_SOURCE_ENV) else {
+        return Ok(None);
+    };
+    let source = source
+        .to_str()
+        .ok_or("invalid TUI session source environment")?;
+    match nxa_config::TuiSessionSource::parse(source) {
+        Some(nxa_config::TuiSessionSource::Local) => return Ok(None),
+        Some(nxa_config::TuiSessionSource::Shared) => {}
+        None => return Err("invalid TUI session source environment"),
+    }
+    if options.history.is_none() {
+        return Ok(None);
+    }
+    let path = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let shared = nxa_session::SharedHistorySource::scoped(
+        path(TUI_SHARED_STORE_ENV),
+        options.tools_root.as_deref(),
+        path(TUI_SHARED_PROJECTS_ENV),
+        path(TUI_SHARED_DEFAULT_PROJECT_ENV),
+    );
+    Ok(Some(shared))
 }
 
 /// Canonical presentation of the `--tools-root` the child jails tools to.
@@ -2509,13 +2557,17 @@ async fn history_list(
             Some(response)
         }
         None => {
-            let listed = tokio::task::spawn_blocking(move || store.list_sessions(limit)).await;
+            let listed = tokio::task::spawn_blocking(move || store.session_listing(limit)).await;
             match listed {
-                Ok(Ok(sessions)) => Some(
+                Ok(Ok(listing)) => Some(
                     nxa_core::CommandResponse::new(request, CommandReply::Accepted, None)
-                        .with_sessions(sessions),
+                        .with_session_listing(listing),
                 ),
-                _ => None,
+                Ok(Err(error)) => Some(
+                    nxa_core::CommandResponse::new(request, CommandReply::Rejected, None)
+                        .with_error(error),
+                ),
+                Err(_) => None,
             }
         }
     };
@@ -2532,9 +2584,9 @@ async fn history_list(
 }
 
 async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> Value {
-    let Some(store) = shared.history.clone() else {
+    if shared.history.is_none() {
         return history_unavailable(id);
-    };
+    }
     if shared
         .sessions
         .lock()
@@ -2561,14 +2613,6 @@ async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> 
         }
         *pending += 1;
     }
-    let exists = {
-        let target = target.clone();
-        tokio::task::spawn_blocking(move || store.load_session(&target)).await
-    };
-    if !matches!(exists, Ok(Ok(_))) {
-        *shared.pending_creates.lock().expect("sessions lockable") -= 1;
-        return stale_reply(id, "saved session is unknown");
-    }
     // A restore has no default model. Wire the workspace's live provider so
     // a later explicit submit can choose one without resolving it on restore.
     let live_provider = !shared.scripted_provider && shared.tools_root.is_some();
@@ -2593,7 +2637,7 @@ async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> 
         .await;
     if response.reply() != CommandReply::Accepted {
         *shared.pending_creates.lock().expect("sessions lockable") -= 1;
-        return history_failure(id);
+        return history_error_reply(id, response.error());
     }
     let entry = Arc::new(SessionEntry {
         runtime: assembled.runtime,
@@ -2714,7 +2758,8 @@ async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
             None,
             Some(json!({ "imported": imported })),
         ),
-        _ => history_failure(id),
+        Ok(Err(error)) => history_error_reply(id, Some(&error)),
+        Err(_) => history_failure(id),
     }
 }
 
@@ -2725,7 +2770,8 @@ async fn history_delete(shared: &Arc<Shared>, id: &str, target: &SessionId) -> V
     let target = target.clone();
     match tokio::task::spawn_blocking(move || store.delete_session(&target)).await {
         Ok(Ok(())) => reply(id, CommandReply::Accepted, None, None),
-        _ => history_failure(id),
+        Ok(Err(error)) => history_error_reply(id, Some(&error)),
+        Err(_) => history_failure(id),
     }
 }
 
@@ -2753,6 +2799,25 @@ fn history_failure(id: &str) -> Value {
             "history operation failed",
             RetryGuidance::DoNotRetry,
         )),
+        None,
+    )
+}
+
+fn history_error_reply(id: &str, error: Option<&AgentError>) -> Value {
+    let Some(error) = error else {
+        return history_failure(id);
+    };
+    if error.category() == ErrorCategory::InvalidInput {
+        return stale_reply(id, "saved session is unknown");
+    }
+    let code = match error.category() {
+        ErrorCategory::ResourceLimit => "session-limit",
+        _ => "history-unavailable",
+    };
+    reply(
+        id,
+        CommandReply::Rejected,
+        Some(WireError::from_agent_error(error).with_code(code)),
         None,
     )
 }

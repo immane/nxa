@@ -1421,6 +1421,239 @@ fn history_list_already_open_restore_and_second_process_lock() {
 }
 
 #[test]
+#[cfg(unix)]
+fn shared_tui_history_lists_and_restores_only_the_current_project() {
+    use nxa_core::store::StoredMessage;
+    use nxa_core::{
+        ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore,
+    };
+
+    let fixture = TempDir::new("shared-history-fixture");
+    let workspace = fixture.path.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace directory");
+    let config_path = fixture.path.join("config.json");
+    let projects_path = fixture.path.join("server-projects.json");
+    let mut catalog = nxa_config::projects::ProjectCatalog::default();
+    let project = catalog
+        .add("Workspace", &workspace)
+        .expect("project admitted");
+    catalog.save(&projects_path).expect("catalog saved");
+    // The child's own catalog has the same ID but points at another workspace.
+    let mut local_catalog = nxa_config::projects::ProjectCatalog::default();
+    let unrelated = local_catalog.add("Unrelated", &fixture.path).unwrap();
+    assert_eq!(unrelated.id, project.id);
+    local_catalog
+        .save(&nxa_config::projects::path_near_config(&config_path))
+        .unwrap();
+    let shared_directory = fixture.path.join("shared-store");
+    let mut writer =
+        nxa_session::FileSessionStore::open(&shared_directory).expect("shared store opens");
+    for (id, text) in [
+        ("sess-shared-project", "shared project history"),
+        ("sess-other-project", "other project history"),
+    ] {
+        let session = SessionId::new(id).expect("session id");
+        let checkpoint = SessionCheckpoint::new(
+            session.clone(),
+            STORE_FORMAT_REVISION,
+            1,
+            vec![StoredMessage {
+                source: "user".to_owned(),
+                text: text.to_owned(),
+                complete: true,
+            }],
+            "stdio-test",
+        )
+        .expect("checkpoint");
+        writer
+            .save_checkpoint(&checkpoint)
+            .expect("checkpoint saved");
+        let run = RunId::new(format!("run-{id}")).expect("run id");
+        writer
+            .append_source_record(
+                &nxa_core::SourceRecord::new(
+                    session,
+                    1,
+                    run,
+                    ModelContextItem::user_text(text).expect("text item"),
+                )
+                .expect("source record"),
+            )
+            .expect("source appended");
+    }
+    nxa_config::projects::write_project_data(
+        &shared_directory.join("session-projects.json"),
+        serde_json::json!({
+            "sess-shared-project": project.id,
+            "sess-other-project": "project-999",
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .expect("project bindings written");
+    let snapshot_before =
+        std::fs::read(shared_directory.join("session-store.json")).expect("snapshot readable");
+
+    let local_history = TempDir::new("shared-local-history");
+    let shared_arg = shared_directory.to_str().expect("shared path");
+    let workspace_arg = workspace.to_str().expect("workspace path");
+    let config_arg = config_path.to_str().expect("config path");
+    let local_arg = local_history.path.to_str().expect("local history path");
+    let mut child = StdioChild::spawn(
+        "shared-history-child",
+        &[
+            "--scripted-provider",
+            "--history",
+            local_arg,
+            "--tools-root",
+            workspace_arg,
+            "--config",
+            config_arg,
+        ],
+        &[
+            ("NXA_TUI_SESSION_SOURCE", "shared"),
+            ("NXA_TUI_SHARED_STORE", shared_arg),
+            ("NXA_TUI_SHARED_PROJECTS", projects_path.to_str().unwrap()),
+            ("NXA_TUI_SHARED_DEFAULT_PROJECT", workspace_arg),
+        ],
+    );
+    child.handshake();
+    let listed = send_reply(
+        &mut child,
+        "list-shared",
+        "history.list",
+        json!({ "request": "req-list-shared", "limit": 10 }),
+    );
+    assert_eq!(listed["reply"], "accepted", "{listed:?}");
+    let sessions = listed["result"]["sessions"]
+        .as_array()
+        .expect("session metadata");
+    assert!(
+        sessions
+            .iter()
+            .any(|metadata| metadata["session"] == "sess-shared-project"),
+        "{sessions:?}"
+    );
+    assert!(
+        !sessions
+            .iter()
+            .any(|metadata| metadata["session"] == "sess-other-project"),
+        "another project's session must stay hidden: {sessions:?}"
+    );
+
+    let hidden = send_reply(
+        &mut child,
+        "restore-hidden",
+        "history.restore",
+        json!({ "target": "sess-other-project" }),
+    );
+    assert_target_reply(&hidden, "stale", "unknown-target");
+
+    let restored = send_reply(
+        &mut child,
+        "restore-shared",
+        "history.restore",
+        json!({ "target": "sess-shared-project" }),
+    );
+    assert_eq!(restored["reply"], "accepted", "{restored:?}");
+    let history = restored["result"]["restored"]["restored_history"]
+        .as_array()
+        .expect("restored history");
+    assert!(
+        history
+            .iter()
+            .any(|item| item["type"] == "user-text" && item["text"] == "shared project history"),
+        "{history:?}"
+    );
+    assert_eq!(
+        std::fs::read(shared_directory.join("session-store.json")).expect("shared snapshot"),
+        snapshot_before,
+        "the App/Server/Web snapshot is never modified"
+    );
+    assert_eq!(
+        writer
+            .list_sessions(10)
+            .expect("writer still owns its lock")
+            .len(),
+        2
+    );
+
+    std::fs::write(&projects_path, "invalid").unwrap();
+    let degraded = send_reply(
+        &mut child,
+        "list-degraded",
+        "history.list",
+        json!({ "request": "req-list-degraded", "limit": 10 }),
+    );
+    assert_eq!(degraded["reply"], "accepted");
+    assert_eq!(degraded["result"]["shared_unavailable"], true);
+    assert_eq!(
+        degraded["result"]["sessions"][0]["session"],
+        "sess-shared-project"
+    );
+    let unavailable = send_reply(
+        &mut child,
+        "restore-unavailable",
+        "history.restore",
+        json!({ "target": "sess-other-project" }),
+    );
+    assert_eq!(unavailable["reply"], "rejected", "{unavailable:?}");
+    assert_eq!(unavailable["error"]["code"], "history-unavailable");
+    assert_eq!(
+        unavailable["error"]["message"],
+        "shared project catalog is invalid"
+    );
+
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+    drop(writer);
+    let local = nxa_session::DirectorySessionStore::open(&local_history.path)
+        .expect("local store reopens after child exits");
+    let recovered = nxa_session::recover_session(
+        &local,
+        &SessionId::new("sess-shared-project").expect("session id"),
+    )
+    .expect("copied history is present in TUI-local storage");
+    assert_eq!(recovered.source_records().len(), 1);
+}
+
+#[test]
+fn shared_history_without_a_source_reports_unknown_targets_without_storage_errors() {
+    let history = TempDir::new("history-no-source");
+    let mut child = StdioChild::spawn(
+        "shared-history-no-source",
+        &[
+            "--scripted-provider",
+            "--history",
+            history.path.to_str().unwrap(),
+        ],
+        &[
+            ("NXA_TUI_SESSION_SOURCE", "shared"),
+            ("NXA_TUI_SHARED_STORE", ""),
+        ],
+    );
+    child.handshake();
+    let listed = send_reply(
+        &mut child,
+        "list-empty",
+        "history.list",
+        json!({"request":"req-empty","limit":10}),
+    );
+    assert_eq!(listed["reply"], "accepted");
+    assert_eq!(listed["result"]["sessions"], json!([]));
+    assert!(listed["result"].get("shared_unavailable").is_none());
+    let unknown = send_reply(
+        &mut child,
+        "restore-unknown",
+        "history.restore",
+        json!({"target":"sess-unknown"}),
+    );
+    assert_target_reply(&unknown, "stale", "unknown-target");
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
 fn history_restore_creates_the_saved_session_and_reports_workspace() {
     let history = TempDir::new("history-restore-live");
     let tools = TempDir::new("history-restore-tools");

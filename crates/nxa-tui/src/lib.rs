@@ -27,6 +27,7 @@ pub mod keys;
 pub mod markdown;
 pub mod render;
 pub mod sanitize;
+mod session_source;
 pub mod slash;
 pub mod state;
 pub mod terminal;

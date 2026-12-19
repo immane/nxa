@@ -76,6 +76,30 @@ Launch defaults use `defaults.launch` or the selected profile’s `launch`: `exe
 
 Both frontends accept `--check-config` and `--print-effective-config`. Effective output is plain JSON with `runtime`, `provider`, `server`, `tools`, `launch`, and `tui` objects, without comments. This diagnostic output is the resolved operational-configuration snapshot, including the explicit tool-network CLI override, not other final startup arguments or user-config image selection. Unknown keys, duplicate keys, unsupported revisions, malformed files, and invalid values (including inactive profiles) fail explicitly. Files are limited to 65,536 bytes, enforced during bounded reads before parsing. An absent conventional system base is allowed; an explicitly configured base or overlay that cannot be read is an error.
 
+### TUI-only session source preferences
+
+The TUI reads an optional revision-1 JSONC document at `$XDG_CONFIG_HOME/nxa/tui.json` (falling back to `$HOME/.config/nxa/tui.json`; `NXA_TUI_CONFIG` selects another path). It is separate from the shared operational-settings schema and provider/model document so older server binaries never parse or reject TUI-only fields. A missing file or omitted field keeps the default. The schema rejects unknown fields, duplicate keys, unsupported revisions, and invalid path strings; file size mirrors the 65,536-byte settings bound.
+
+```jsonc
+{
+  "revision": 1,
+  "session": {
+    "source": "shared", // default; or "local" for TUI-only history
+    "shared_store": "/optional/App-or-server/session-store",
+    "shared_projects": "/optional/server/projects.json",
+    "shared_default_project": "/optional/startup-workspace"
+  }
+}
+```
+
+`session.source = "shared"` (the default) lets the TUI list and restore saved App/Server/Web sessions whose binding matches the current TUI workspace. Explicit restore copies the selected history into TUI-local storage. The source store, project catalog, bindings, snapshot, and lock files are never modified by the TUI. `session.source = "local"` disables that view and uses only TUI-local history without project filtering.
+
+`shared_store` overrides automatic selection. Otherwise the TUI prefers the macOS App directory (`$HOME/Library/Application Support/nxa/desktop/sessions`) when it contains a snapshot, then the configured `launch.session_store`. Relative paths resolve from the process working directory. With no source selected, shared mode lists workspace-scoped local history without a warning. Missing bindings or a missing or unreadable catalog needed for named sessions produce a partial listing. An independently mapped `default` project remains available if only the catalog fails.
+
+`shared_projects` names the source server's `projects.json` for either custom store setting. Named project IDs are excluded without this mapping. Only the automatically discovered desktop store uses the catalog beside the conventional user configuration. The TUI never substitutes its own configuration override for an unknown server catalog.
+
+`shared_default_project` explicitly assigns all of the source store's reserved `default` sessions to one workspace. Without a valid mapping those sessions are excluded. Neither the App's current startup folder, a project label nor `launch.tools_root` establishes which workspace an old `default` session belonged to.
+
 Validate revisions, selected profiles, numeric bounds, references, and incompatible settings before dispatch. Unknown mandatory settings fail explicitly. Deferred secrets or integrations may report not-ready status, but startup must not pretend unsafe or invalid configuration is ready for execution.
 
 Bound configuration size and processing. Do not perform network discovery, package installation, repository-wide scanning, or plugin launch during ordinary configuration loading.
