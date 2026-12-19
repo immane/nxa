@@ -1724,6 +1724,7 @@ impl Server {
                     Some(_),
                     ToolsMode::Development { root } | ToolsMode::RealFiles { root },
                 ) if delegation
+                    && bound_provider.as_deref() != Some(nxa_config::presets::FREE.id)
                     && adapter.capabilities().text
                     && adapter.capabilities().tool_calls
                     && (binding.is_some()
@@ -2015,6 +2016,21 @@ impl Server {
         ),
         SessionError,
     > {
+        if id == nxa_config::presets::FREE.id {
+            if self.auth_token.is_none() {
+                return Err(SessionError::new(
+                    403,
+                    "Free requires local server authentication",
+                ));
+            }
+            let adapter = nxa_bootstrap::session::free_provider(
+                model.unwrap_or_default(),
+                &self.provider_settings,
+                &self.limits,
+            )
+            .map_err(SessionError::from)?;
+            return Ok((adapter, None));
+        }
         let selection = {
             let config = self.config.lock().expect("config lockable");
             nxa_bootstrap::session::select_provider(
@@ -3882,6 +3898,12 @@ impl Server {
             );
         }
         let catalog = match (body_str(body, "preset"), body_str(body, "provider")) {
+            (Some(id), None) if id == nxa_config::presets::FREE.id => {
+                if body.get("api_token").is_some() {
+                    return json_response(400, &json::error_body("Free does not accept API keys"));
+                }
+                nxa_openai::preset_models(nxa_config::presets::FREE, "")
+            }
             (Some(id), None) => {
                 let Some(preset) = provider_preset(id) else {
                     return json_response(400, &json::error_body("unknown provider preset"));
@@ -5507,6 +5529,9 @@ impl Server {
         let Some(model) = run_models.remove(run) else {
             return;
         };
+        if nxa_config::presets::free_model(&model).is_some() {
+            return;
+        }
         let mut config = self.config.lock().expect("config lockable");
         match self.apply_config_edit(&mut config, |next| next.record_use(&model)) {
             Ok(()) => {}
@@ -7407,6 +7432,25 @@ mod tests {
             body.insert("model".to_owned(), serde_json::json!(model));
         }
         Value::Object(body)
+    }
+
+    #[test]
+    fn free_sessions_require_local_auth_and_a_known_anonymous_binding() {
+        let (mut server, _runtime) = server_with_gated_config();
+        let provider = Some("@free");
+        let model = "free/Vireonix/auto";
+        assert!(server.create_session_with(provider, Some(model)).is_err());
+        server.set_auth_token(&"a".repeat(64)).unwrap();
+        assert!(server.create_session_with(provider, None).is_err());
+        assert!(
+            server
+                .create_session_with(provider, Some("free/Vireonix/other"))
+                .is_err()
+        );
+        assert!(server.create_session_with(provider, Some(model)).is_ok());
+        let config = server.config.lock().unwrap();
+        assert!(config.provider("@free").is_none());
+        assert!(config.model(model).is_none());
     }
 
     #[test]

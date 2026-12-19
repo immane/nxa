@@ -50,7 +50,10 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-Ejecuta `nxa` en tu proyecto. Elige un proveedor, pega tu clave de API y pulsa
+[Free (Auto)](../../QUICKSTART.md#free-auto) permite usar modelos en línea sin clave.
+El contexto se envía a Vireonix u OVHcloud. Vireonix puede usarlo para entrenar modelos.
+
+Ejecuta `nxa` en tu proyecto. Si prefieres tu propio proveedor, selecciónalo, pega tu clave de API y pulsa
 Intro. Ollama local no requiere clave. Usa `/connect` para añadir otro proveedor
 y `:model` para cambiar de modelo. [Detalles del instalador y alternativa para la beta](../../QUICKSTART.md#install-the-terminal).
 

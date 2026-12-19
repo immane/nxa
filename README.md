@@ -49,8 +49,10 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-Run `nxa` in your project. Choose a provider, paste your API key and press
-Enter. Local Ollama skips the key. Use `/connect` to add another provider
+Run `nxa` in your project. Choose [Free (Auto)](QUICKSTART.md#free-auto)
+for anonymous online inference, or choose a provider and paste your API key.
+Free sends context to Vireonix or OVHcloud; Vireonix may use it for training.
+Local Ollama skips the key. Use `/connect` to add another provider
 and `:model` to switch models. [Installer details and beta fallback](QUICKSTART.md#install-the-terminal).
 
 > Optional standalone command tools for Git review, project checks, documentation

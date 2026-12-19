@@ -1743,35 +1743,43 @@ fn prepare_live_run(
     limits: &Limits,
     model: &str,
 ) -> Result<PreparedRun, WireError> {
-    let entry = config.model(model).cloned().ok_or_else(|| {
-        static_error(
-            ErrorCategory::InvalidInput,
-            "model-unavailable",
-            "selected model is unknown",
-            RetryGuidance::DoNotRetry,
+    let (adapter, binding) = if nxa_config::presets::free_model(model).is_some() {
+        (
+            nxa_bootstrap::session::free_provider(model, provider_settings, limits)
+                .map_err(submit_model_error)?,
+            None,
         )
-    })?;
-    let provider = entry.provider.clone();
-    let selected = select_provider(
-        config,
-        &provider,
-        Some(model),
-        provider_settings,
-        limits,
-        |config, credential| {
-            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            if config_path.is_none()
-                && let Some(root) = _project
-                && let nxa_config::CredentialRef::Stored { provider } = credential
-            {
-                return nxa_config::WindowsConfigStore::open_for_project(root)?
-                    .resolve_stored(config, provider);
-            }
-            crate::resolve_credential(config, config_path, credential)
-        },
-    )
-    .map_err(submit_model_error)?;
-    let (adapter, binding) = selected.into_parts();
+    } else {
+        let entry = config.model(model).cloned().ok_or_else(|| {
+            static_error(
+                ErrorCategory::InvalidInput,
+                "model-unavailable",
+                "selected model is unknown",
+                RetryGuidance::DoNotRetry,
+            )
+        })?;
+        let provider = entry.provider.clone();
+        let selected = select_provider(
+            config,
+            &provider,
+            Some(model),
+            provider_settings,
+            limits,
+            |config, credential| {
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                if config_path.is_none()
+                    && let Some(root) = _project
+                    && let nxa_config::CredentialRef::Stored { provider } = credential
+                {
+                    return nxa_config::WindowsConfigStore::open_for_project(root)?
+                        .resolve_stored(config, provider);
+                }
+                crate::resolve_credential(config, config_path, credential)
+            },
+        )
+        .map_err(submit_model_error)?;
+        selected.into_parts()
+    };
     let settings = adapter.context_management();
     let protocol = binding
         .as_ref()

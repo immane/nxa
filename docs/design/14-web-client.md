@@ -10,8 +10,8 @@ The client supports:
 
 - same-origin connection to the loopback server and model discovery from
   `GET /config`;
-- selecting a configured provider/model, or the test-only demo script when no
-  provider is configured;
+- selecting a configured provider/model, or [Free (Auto)](../../QUICKSTART.md#free-auto)
+  when no model is selectable;
 - selecting an admitted local project root when real local tools are enabled;
 - adding and removing project roots through the authenticated API;
 - adding a provider from a service preset or a custom connection; discovering its
@@ -417,6 +417,12 @@ remain listed and configured, but their models are omitted from new-session
 choices and the server refuses a direct selection with a static error. The
 summary reports the effective flag. A disabled or deleted provider cannot
 start another run in a bound session; an accepted run is not interrupted.
+
+Free is a runtime binding, not a saved preset. After consent the authenticated
+client posts `{"preset":"@free"}` to `/config/model-catalog`. It binds a
+returned `free/<source>/<model>` ID with provider `@free`. The server checks
+the source/model pair against a fixed list and sends no credential. The
+unbound scripted API remains separate; Free never falls back to it.
 
 Updates retain optional context limits when the form leaves them untouched.
 Model defaults and provider ownership are validated by `nxa-config`; an

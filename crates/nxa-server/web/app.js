@@ -232,6 +232,8 @@ const state = {
   connected: false,
   connecting: false,
   credential: '',
+  freeConsent: false,
+  freeUnavailable: new Set(),
   config: null,
   thinkingSaving: false,
   configSaving: false,
@@ -808,6 +810,14 @@ async function markServerReachable() {
 
 /* Configuration and model choices */
 
+function freeChoice(model = null) {
+  return {
+    provider: '@free', model, demo: false,
+    label: model ? `Free · ${model.slice(5)}` : 'Free (Auto)',
+    detail: 'Vireonix / OVHcloud · no API key · rate limited',
+  };
+}
+
 function buildChoices(config) {
   const models = Array.isArray(config?.models) ? config.models : [];
   const disabledProviders = new Set(
@@ -815,15 +825,6 @@ function buildChoices(config) {
       .filter((provider) => provider && provider.enabled === false)
       .map((provider) => provider.id),
   );
-  if (!models.length) {
-    return [{
-      demo: true,
-      provider: null,
-      model: null,
-      label: 'Demo script',
-      detail: 'test-only · no provider configured',
-    }];
-  }
   const byId = new Map();
   for (const entry of models) {
     if (!entry || typeof entry.id !== 'string' || typeof entry.provider !== 'string') continue;
@@ -839,9 +840,10 @@ function buildChoices(config) {
     seen.add(id);
     ordered.push(entry);
   };
-  if (Array.isArray(config.favourites)) config.favourites.forEach(add);
-  if (Array.isArray(config.recent)) config.recent.forEach(add);
+  if (Array.isArray(config?.favourites)) config.favourites.forEach(add);
+  if (Array.isArray(config?.recent)) config.recent.forEach(add);
   for (const id of byId.keys()) add(id);
+  if (!ordered.length) return [freeChoice()];
   return ordered.map((entry) => ({
     demo: false,
     provider: entry.provider,
@@ -1515,7 +1517,7 @@ function updateConnectionDetail() {
   const models = Array.isArray(state.config?.models) ? state.config.models.length : 0;
   dom.connectionDetail.textContent = models
     ? `Connected. ${providers} provider${providers === 1 ? '' : 's'} and ${models} model${models === 1 ? '' : 's'} available.`
-    : 'Connected. No selectable models are configured; the demo script remains available.';
+    : 'Connected. Free uses Vireonix or OVHcloud without a provider API key.';
 }
 
 function configModeLabel(mode) {
@@ -1813,7 +1815,7 @@ function renderProviderList() {
   dom.providerList.replaceChildren();
   const providers = Array.isArray(state.config?.providers) ? state.config.providers : [];
   if (!providers.length) {
-    dom.providerList.append(label(node('p', 'config-empty'), 'No providers configured. The demo script is still available.'));
+    dom.providerList.append(label(node('p', 'config-empty'), 'No providers configured. Free uses Vireonix or OVHcloud without an API key.'));
   }
   for (const provider of providers) {
     const item = node('div', 'config-item');
@@ -2299,6 +2301,10 @@ function renderConfigEditors({ hydrateThinking = false } = {}) {
 function populateModels(preferred) {
   const previous = state.selection ? choiceKey(state.selection) : '';
   state.choices = buildChoices(state.config);
+  if (state.sessionProvider === '@free' && state.sessionModel) {
+    state.choices = state.choices.filter(choice => choice.provider !== '@free');
+    state.choices.push(freeChoice(state.sessionModel));
+  }
   const sessionChoice = state.session
     ? state.choices.find((choice) =>
         choice.demo
@@ -2461,6 +2467,8 @@ async function connect(candidate) {
 
     state.connected = true;
     state.credential = candidate;
+    state.freeConsent = false;
+    state.freeUnavailable.clear();
     state.config = config;
     dom.serverVersion.textContent = typeof config.version === 'string' ? config.version : 'Not reported';
     state.projects = projects;
@@ -3104,6 +3112,15 @@ async function openSavedSession(id) {
     needsModel = !choice;
   }
   const serverBound = listed && Object.hasOwn(listed, 'project');
+  const savedBinding = listed && Object.hasOwn(listed, 'provider') ? listed : meta;
+  if (savedBinding.provider === '@free' && savedBinding.model?.startsWith('free/')) {
+    choice = freeChoice(savedBinding.model);
+    needsModel = false;
+  } else if (choice?.provider === '@free') {
+    // Opening history must not discover models or silently reroute old chats.
+    choice = null;
+    needsModel = true;
+  }
   const storedProject = serverBound ? listed.project : state.embedded ? null : meta.project;
   let project = null;
   if (state.projects?.enabled) {
@@ -3457,8 +3474,38 @@ function setSessionTitleFromInput(text) {
   if (state.session) rememberSession(state.session, { title: state.sessionTitle });
 }
 
+function confirmFree() {
+  if (!state.credential) {
+    addNotice('warning', 'Free requires an authenticated local server. Use the desktop app or start nxa server with --auth-token-env.', 'free-auth');
+    return false;
+  }
+  if (!state.freeConsent) {
+    state.freeConsent = window.confirm(t('Free sends chat history, code and tool results to Vireonix or OVHcloud. Vireonix may use them for training. Avoid private data. Continue?'));
+  }
+  return state.freeConsent;
+}
+
+async function resolveFreeChoice() {
+  if (!state.freeConsent) throw new ApiError(409, 'Confirm Free before sending.');
+  const selection = state.selection;
+  const generation = state.connectGeneration;
+  const result = await api('/config/model-catalog', { method: 'POST', body: { preset: '@free' } });
+  if (selection !== state.selection || generation !== state.connectGeneration) {
+    throw new ApiError(409, 'Connection or model changed during Free discovery.');
+  }
+  const model = result?.models?.find(id => !state.freeUnavailable?.has(id));
+  if (!model) state.freeUnavailable?.clear();
+  if (!model?.startsWith('free/')) throw new ApiError(503, 'Free unavailable. Retry later or connect a provider.');
+  Object.assign(selection, freeChoice(model));
+  updateModelDisplay();
+}
+
 async function ensureSession({ restore = false } = {}) {
   if (!state.selection) throw new ApiError(400, 'Select a model before sending.');
+  if (state.selection.provider === '@free' && (!state.selection.model ||
+      (state.savedPersistence && state.freeUnavailable?.has(state.selection.model)))) {
+    await resolveFreeChoice();
+  }
   if (state.session) {
     const provider = state.selection.demo ? null : state.selection.provider;
     const model = state.selection.demo ? null : state.selection.model;
@@ -3752,6 +3799,10 @@ async function sendMessage({ steer = false } = {}) {
   }
   if (!savedSessionCanSend()) return;
   if (steer && (!state.active || !state.run || state.cancelRequested)) return;
+  if (state.selection?.provider === '@free' ||
+      (state.sessionProvider === '@free' && /^\/btw(?:\s|$)/.test(text))) {
+    if (!confirmFree()) return;
+  }
   const skill = state.skillDraft;
   if (skill && (steer || /^\/btw(?:\s|$)/.test(text) || !state.selection || state.selection.demo)) {
     setAttachmentStatus('Use Send or Queue with a configured model to use a skill.');
@@ -6759,6 +6810,13 @@ function finishRun(detail, { fromSnapshot = false } = {}) {
   scrollToBottomSoon();
   updateJumpLatest();
   if (!state.replayingSession) {
+    if (state.sessionProvider === '@free' && (detail.error?.category === 'RateLimited'
+        || [404, 503].includes(detail.error?.http_status))) {
+      state.freeUnavailable?.add(state.sessionModel);
+      addNotice('warning', state.savedPersistence
+        ? 'Free model unavailable. Your next message will try another Free model.'
+        : 'Free model unavailable. Start a new chat to try another Free model.', 'free-unavailable');
+    }
     void refreshSavedSessions();
     void verifyTerminalSnapshot(session, run, lastSeq, fromSnapshot);
     if (fromSnapshot) void refreshPromptInbox(session, { adopt: true, follow: true });
@@ -7777,7 +7835,7 @@ function effectiveEffort() {
 // makes the final decision and reports it when the session is created.
 function teamworkEligibility() {
   if (!state.connected) return 'Connect to use agent teamwork.';
-  if (!state.selection || state.selection.demo) return 'Needs a configured model; the demo script cannot start helpers.';
+  if (!state.selection || state.selection.demo || state.selection.provider === '@free') return 'Helpers need a configured model.';
   if (!state.projects?.enabled) return 'Needs local project tools (start the server with --tools real).';
   const project = state.session ? state.sessionProjectId : state.projectSelection?.id;
   if (!project) return 'Needs a project for this session.';
@@ -7803,7 +7861,7 @@ function updateModelTrigger() {
   const label = state.selection ? state.selection.label : 'No model';
   dom.modelTriggerName.textContent = label;
   const effort = EFFORT_LABELS[effectiveEffort()] || 'Default';
-  dom.modelTriggerEffort.textContent = state.selection && !state.selection.demo ? effort : '';
+  dom.modelTriggerEffort.textContent = state.selection && !state.selection.demo && state.selection.provider !== '@free' ? effort : '';
   dom.modelTrigger.title = state.selection ? `${state.selection.label} — ${state.selection.detail}` : 'No model';
   dom.menuModelValue.textContent = label;
   dom.menuEffortValue.textContent = effort;
@@ -7811,7 +7869,7 @@ function updateModelTrigger() {
   dom.teamworkSwitch.setAttribute('aria-checked', String(!blocked && state.teamwork !== false));
   dom.teamworkSwitch.disabled = Boolean(blocked);
   dom.teamworkHelp.textContent = teamworkHelpText();
-  dom.menuEffort.disabled = !state.selection || state.selection.demo;
+  dom.menuEffort.disabled = !state.selection || state.selection.demo || state.selection.provider === '@free';
   updateToolsModeChip();
   renderContextMeter();
   renderHelperStatus();
@@ -8602,13 +8660,22 @@ dom.connectionForm.addEventListener('submit', (event) => {
 });
 dom.disconnect.addEventListener('click', disconnect);
 
-dom.model.addEventListener('change', () => {
+dom.model.addEventListener('change', async () => {
   const index = Number(dom.model.value);
   state.selection = state.choices[index] || null;
   const view = state.savedView;
-  if (view && state.projects?.mode === 'windows-beta'
-      && (view.needsModel || view.restoreState === 'failed')
+  if (view && (view.needsModel || (state.projects?.mode === 'windows-beta' && view.restoreState === 'failed'))
       && currentSavedView(view) && state.selection) {
+    if (state.selection.provider === '@free' && !state.selection.model) {
+      if (!confirmFree()) return;
+      try {
+        await resolveFreeChoice();
+      } catch (error) {
+        if (currentSavedView(view)) addNotice('warning', error.message, 'free-unavailable');
+        return;
+      }
+      if (!currentSavedView(view)) return;
+    }
     view.needsModel = false;
     if (state.selection.demo) {
       delete view.body.provider;

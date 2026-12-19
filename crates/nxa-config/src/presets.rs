@@ -11,6 +11,45 @@ pub struct ProviderPreset {
     pub recommended: &'static [&'static str],
 }
 
+/// Runtime-only selection. Neither '@' nor '/' is valid in a saved config ID.
+/// Keep this out of the editable presets: Free never accepts a credential.
+pub const FREE: ProviderPreset = ProviderPreset {
+    id: "@free",
+    name: "Free (Auto)",
+    endpoint: "https://vireonix.ai/v1",
+    protocol: ProtocolKind::ChatCompletions,
+    env: None,
+    recommended: &["auto"],
+};
+
+pub const FREE_SOURCES: &[ProviderPreset] = &[
+    ProviderPreset {
+        name: "Vireonix",
+        ..FREE
+    },
+    ProviderPreset {
+        name: "OVHcloud",
+        endpoint: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+        recommended: &[
+            "Qwen3.6-27B",
+            "Qwen3.5-397B-A17B",
+            "gpt-oss-120b",
+            "gpt-oss-20b",
+            "Qwen3.5-9B",
+        ],
+        ..FREE
+    },
+];
+
+/// Only reviewed chat models may cross the anonymous inference boundary.
+pub fn free_model(id: &str) -> Option<(ProviderPreset, &str)> {
+    let (source, name) = id.strip_prefix("free/")?.split_once('/')?;
+    FREE_SOURCES
+        .iter()
+        .find(|p| p.name == source && p.recommended.contains(&name))
+        .map(|preset| (*preset, name))
+}
+
 pub const PRESETS: &[ProviderPreset] = &[
     ProviderPreset {
         id: "deepseek",

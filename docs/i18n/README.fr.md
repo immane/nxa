@@ -50,7 +50,10 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-Exécutez `nxa` dans votre projet. Choisissez un fournisseur, collez votre clé API
+[Free (Auto)](../../QUICKSTART.md#free-auto) permet d’utiliser des modèles en ligne sans clé.
+Le contexte est envoyé à Vireonix ou à OVHcloud. Vireonix peut l’utiliser pour entraîner ses modèles.
+
+Exécutez `nxa` dans votre projet. Pour utiliser votre propre fournisseur, sélectionnez-le, collez votre clé API
 et appuyez sur Entrée. Ollama local n'a pas besoin de clé. Utilisez `/connect`
 pour ajouter un autre fournisseur et `:model` pour changer de modèle.
 [Détails de l'installateur et solution de repli bêta](../../QUICKSTART.md#install-the-terminal).

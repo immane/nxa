@@ -361,6 +361,20 @@ pub struct SelectedProvider {
     adapter: OpenAiProvider,
 }
 
+/// Build a keyless session adapter without consulting user profiles, summary
+/// providers, or credentials. The model ID is validated again at dispatch.
+pub fn free_provider(
+    model: &str,
+    settings: &ProviderSettings,
+    limits: &Limits,
+) -> Result<OpenAiProvider, SessionBuildError> {
+    let adapter = OpenAiProvider::free(model)
+        .and_then(|adapter| adapter.with_operational_settings(settings))
+        .map_err(|_| invalid("invalid Free model or settings"))?;
+    admit_capabilities(&adapter.capabilities(), limits)?;
+    Ok(adapter)
+}
+
 impl SelectedProvider {
     /// Applies context management and best-effort discovery, returning the
     /// live adapter plus the optional bound profile/model pair.

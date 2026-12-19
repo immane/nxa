@@ -372,6 +372,16 @@ pub fn resolve_live_adapter(
             },
         );
     };
+    if nxa_config::presets::free_model(model_id).is_some() {
+        return match nxa_bootstrap::session::free_provider(
+            model_id,
+            &selection.provider_settings,
+            &tui_runtime_limits(),
+        ) {
+            Ok(adapter) => LiveResolve::Live(Box::new(adapter)),
+            Err(error) => live_resolve_for_session_error(error.kind(), error.message()),
+        };
+    }
     let Some(entry) = selection.config.model(model_id) else {
         return LiveResolve::Failed(ErrorCategory::InvalidInput, "selected model is unknown");
     };

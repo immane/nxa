@@ -23,7 +23,8 @@ or run `~/.local/bin/nxa` immediately. Windows installs under
 `%LOCALAPPDATA%\Programs\nxa\bin` and updates your user PATH.
 
 Run `nxa` in a project. With no model, the TUI opens **Connect a provider**.
-Pick a service and press Enter, then paste a key and press Enter. A detected
+Choose **Free (Auto)** for keyless online access, or pick a service and
+press Enter, then paste a key and press Enter. A detected
 environment variable can be used by pressing Enter without pasting; only its
 name is saved. Local Ollama needs no key. Connecting requests the model
 directory, not a chat completion. A recommended available model is selected
@@ -334,6 +335,29 @@ the full optional suite is documented in [Testing](docs/testing.md).
 | `crates/nxa-integration` | Cross-crate behavior and regression tests |
 | `tools/perf` | stdlib-only startup/readiness measurement harnesses + their tests |
 | `docs/` | Design, contracts, task gates; start at `docs/index.md` |
+
+## Free (Auto)
+
+In the integrated terminal, select **Free (Auto)** in `/connect` and confirm
+the data notice. Web and desktop offer Free when there is no selectable
+model and ask before the first send. A standalone Web server still requires
+local `--auth-token-env` authentication for live inference. This local
+credential is never sent to a model service.
+
+Free checks the public model directories of [Vireonix](https://vireonix.ai/docs)
+and [OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-getting-started).
+It uses only built-in anonymous routes, without provider keys, registration
+or changes to your provider list. Vireonix `auto` routes requests internally;
+the underlying model may vary. **Chat history, code and tool results can
+leave your machine. [Vireonix may use them for training](https://vireonix.ai/privacy).**
+Use a trusted provider for private work.
+
+Availability and quotas vary. After rate limits or an unavailable model,
+the terminal and persistent Web sessions can switch for the next message;
+start a new chat for a nonpersistent Web session. Failed tasks are not
+replayed automatically. If no eligible model is available, retry later or
+connect a provider. Services requiring keys, even with free quotas, belong
+in your own provider configuration.
 
 ## Scripted runs and demo fallback
 
@@ -988,7 +1012,7 @@ frontend install or build). It connects to `/health`, `/config`, and `/projects`
 on load, lets you choose a configured model and project, creates a session on
 the first message, and then uses the loopback HTTP and SSE APIs for the live
 transcript, tool activity, approvals, cancellation, usage, and terminal outcome.
-If no provider is configured, the model menu offers the test-only demo script.
+If no model is selectable, the model menu offers [Free (Auto)](#free-auto).
 
 Start a message with `/` to open composer commands. In a local project, type
 `@` to browse its files and folders. Use the arrow keys to select a suggestion,

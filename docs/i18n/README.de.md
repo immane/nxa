@@ -50,7 +50,10 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-Führe `nxa` in deinem Projekt aus. Wähle einen Anbieter, füge deinen API-Schlüssel
+Mit [Free (Auto)](../../QUICKSTART.md#free-auto) kannst du Online-Modelle ohne API-Schlüssel nutzen.
+Der Kontext geht an Vireonix oder OVHcloud. Vireonix kann ihn zum Training verwenden.
+
+Führe `nxa` in deinem Projekt aus. Wenn du einen eigenen Anbieter nutzen möchtest, wähle ihn aus, füge deinen API-Schlüssel
 ein und drücke die Eingabetaste. Lokales Ollama benötigt keinen Schlüssel. Mit
 `/connect` fügst du einen weiteren Anbieter hinzu, mit `:model` wechselst du das
 Modell. [Details zum Installer und Beta-Fallback](../../QUICKSTART.md#install-the-terminal).

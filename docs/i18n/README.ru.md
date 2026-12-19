@@ -59,7 +59,10 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-Запустите `nxa` в своём проекте. Выберите провайдера, вставьте API-ключ и нажмите
+[Free (Auto)](../../QUICKSTART.md#free-auto) позволяет работать с онлайн-моделями без ключа.
+Контекст передаётся Vireonix или OVHcloud. Vireonix может использовать его для обучения моделей.
+
+Запустите `nxa` в своём проекте. Чтобы использовать своего провайдера, выберите его, вставьте API-ключ и нажмите
 Enter. Локальная Ollama не требует ключа. Используйте `/connect`, чтобы добавить
 другого провайдера, и `:model`, чтобы переключать модели. [Подробности об
 установщике и запасной вариант для беты](../../QUICKSTART.md#install-the-terminal).

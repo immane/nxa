@@ -1523,6 +1523,7 @@ struct Frontend {
     pending_session_cmds: Vec<SessionArgs>,
     catalog: Option<Catalog>,
     connect: Option<connect::Dialog>,
+    free_alternatives: Vec<String>,
     draft_skill: Option<SkillId>,
     storage_busy: bool,
     /// Stable tool-card identity; committed on release, never on a drag.
@@ -1571,6 +1572,7 @@ impl Frontend {
             pending_session_cmds: Vec::new(),
             catalog: None,
             connect: None,
+            free_alternatives: Vec::new(),
             draft_skill: None,
             storage_busy: false,
             pointer_press: None,
@@ -2052,6 +2054,9 @@ impl Frontend {
     fn sync_model_display(&mut self) {
         let config = self.config_snapshot();
         let display = self.active_model.as_deref().and_then(|id| {
+            if let Some((source, name)) = nxa_config::presets::free_model(id) {
+                return Some((name.to_owned(), format!("Free · {}", source.name)));
+            }
             config
                 .model(id)
                 .map(|entry| (id.to_owned(), entry.provider.clone()))
@@ -2077,6 +2082,9 @@ impl Frontend {
         let Some(id) = self.run_models.remove(run) else {
             return;
         };
+        if nxa_config::presets::free_model(&id).is_some() {
+            return;
+        }
         if let Some(config) = self.stdio_config.clone() {
             match config.record_use(&id) {
                 Ok(snapshot) => self.use_config_snapshot(snapshot, false),
@@ -2274,6 +2282,30 @@ impl Frontend {
                 self.state_rejected += 1;
             } else if let EventPayload::RunFinished(finished) = event.payload() {
                 self.terminal_outcome = Some((event.run().clone(), finished.outcome()));
+                if self
+                    .active_model
+                    .as_deref()
+                    .and_then(nxa_config::presets::free_model)
+                    .is_some()
+                    && self.run_models.get(event.run()) == self.active_model.as_ref()
+                    && finished.error().is_some_and(|error| {
+                        error.category() == nxa_core::ErrorCategory::RateLimited
+                            || error.correlation().iter().any(|(k, v)| {
+                                k == "http_status" && matches!(v.as_str(), "404" | "503")
+                            })
+                    })
+                {
+                    if let Some(next) = self.free_alternatives.pop() {
+                        self.state
+                            .notice(&format!("Free model unavailable. Next message: {next}"));
+                        self.active_model = Some(next);
+                        self.sync_model_display();
+                        self.sync_live_binding();
+                    } else {
+                        self.state
+                            .notice("Free unavailable. Retry later or use :connect.");
+                    }
+                }
             }
             if terminal {
                 self.focus = Focus::Composer;
@@ -7477,6 +7509,70 @@ mod cov_main_topup {
         let mut front = Frontend::with_config(session(), config);
         front.merger.adopt(&run);
         (run, front)
+    }
+
+    #[tokio::test]
+    async fn free_connect_requires_consent_and_never_saves_a_profile() {
+        let mut front = Frontend::with_config(session(), defaults_config());
+        front.catalog = Some(|preset, key| {
+            assert_eq!(preset.id, "@free");
+            assert!(key.is_empty());
+            Ok(vec![
+                "free/unknown".into(),
+                "free/Vireonix/auto".into(),
+                "free/OVHcloud/gpt-oss-20b".into(),
+            ])
+        });
+        connect::open(&mut front);
+        connect::key(&mut front, press(KeyCode::Enter));
+        assert!(!connect::poll(&mut front));
+        assert!(front.active_model.is_none());
+        connect::key(&mut front, press(KeyCode::Enter));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !connect::poll(&mut front) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(front.active_model.as_deref(), Some("free/Vireonix/auto"));
+        assert_eq!(front.free_alternatives, ["free/OVHcloud/gpt-oss-20b"]);
+        assert!(front.config_snapshot().providers().is_empty());
+        assert!(front.config_snapshot().models().is_empty());
+    }
+
+    #[test]
+    fn free_rate_limit_switches_only_the_next_selection_without_recording_use() {
+        let (run, mut front) = frontend_with(defaults_config());
+        let model = "free/Vireonix/auto".to_owned();
+        front.active_model = Some(model.clone());
+        front.run_models.insert(run.clone(), model);
+        front
+            .free_alternatives
+            .push("free/OVHcloud/gpt-oss-20b".into());
+        let error = nxa_core::AgentError::new(
+            nxa_core::ErrorCategory::RateLimited,
+            "provider rate limit reached",
+            nxa_core::RetryGuidance::RetryAfterBackoff,
+        )
+        .unwrap();
+        let failed = RunEvent::new(
+            session(),
+            run.clone(),
+            1,
+            EventPayload::RunFinished(
+                RunFinished::new(RunOutcome::Failed, PersistenceState::Ephemeral, None)
+                    .unwrap()
+                    .with_error(error),
+            ),
+        );
+        assert!(front.apply_events([started(&run, 0), failed]));
+        assert_eq!(
+            front.active_model.as_deref(),
+            Some("free/OVHcloud/gpt-oss-20b")
+        );
+        assert!(front.config_snapshot().recent().is_empty());
+        assert!(front.run_models.is_empty());
     }
 
     fn test_config_snapshot() -> nxa_wire::ConfigSnapshot {
