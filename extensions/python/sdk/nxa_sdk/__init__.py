@@ -50,7 +50,7 @@ from .validate import (
     validate_submit_response,
 )
 
-__version__ = "0.5.1b1"
+__version__ = "0.5.1b2"
 
 __all__ = [
     "ControlError",
