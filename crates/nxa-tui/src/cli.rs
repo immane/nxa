@@ -92,6 +92,9 @@ use tokio::sync::mpsc;
 
 #[path = "backend.rs"]
 mod backend;
+#[path = "connect.rs"]
+mod connect;
+pub use connect::Catalog;
 #[path = "diagnostics.rs"]
 mod diagnostics;
 #[path = "input_ready.rs"]
@@ -895,8 +898,8 @@ fn startup_usage(help: bool, entry: EntryPoint) -> ! {
             "{}\n",
             "  -h, --help          Print this help\n\n",
             "Behavior:\n",
-            "  Live provider wiring is used when configured; otherwise\n",
-            "  task submission reports that no provider is configured. Local mode is default.\n",
+            "  Run :connect to set up a provider in the integrated terminal.\n",
+            "  Local mode is default.\n",
             "  Container mode is experimental, needs both images (flags or user config)\n",
             "  and a workspace. It does not establish isolation.\n",
             "{}",
@@ -974,6 +977,7 @@ fn attach_backend_capabilities(front: &mut Frontend, backend: &InProcessBackend)
 /// stdio backend plugs in at the same boundary without changing the picker
 /// surface.
 struct SessionRegistry {
+    catalog: Option<Catalog>,
     slots: Vec<SessionSlot>,
     active: usize,
     backend: InProcessBackend,
@@ -989,6 +993,7 @@ impl SessionRegistry {
 
     fn with_backend(first: SessionSlot, backend: InProcessBackend) -> Self {
         Self {
+            catalog: None,
             slots: vec![first],
             active: 0,
             backend,
@@ -1054,11 +1059,10 @@ impl SessionRegistry {
     fn create(&mut self) -> io::Result<usize> {
         let number = self.slots.len() + 1;
         let mut session_config = self.backend.template().clone();
-        if self.backend.is_stdio() {
-            // New conversations inherit the active slot's child-owned
-            // configuration snapshot rather than the startup local document.
-            session_config.user_config = Arc::clone(&self.active().front.user_config);
-        }
+        // New conversations inherit the active slot's configuration: the
+        // child owns it over stdio, and in-process onboarding updates the
+        // active document after startup.
+        session_config.user_config = Arc::clone(&self.active().front.user_config);
         session_config.active_model = if self.backend.is_stdio() {
             // Older children bind at session.create; a child advertising
             // `submit-model` receives the frozen model on every submit, so
@@ -1137,17 +1141,26 @@ impl SessionRegistry {
 
 /// Runs the standalone TUI. `argv` includes the command name at index zero.
 pub fn run_standalone(argv: &[String]) {
-    run_cli(argv, EntryPoint::Standalone);
+    #[cfg(feature = "in-process")]
+    let catalog = Some(nxa_tui_local::preset_models as Catalog);
+    #[cfg(not(feature = "in-process"))]
+    let catalog = None;
+    run_cli(argv, EntryPoint::Standalone, catalog);
 }
 
 /// Runs the multicall TUI with its own executable as the stdio companion.
 ///
 /// `argv` includes the command name at index zero.
 pub fn run_multicall(argv: &[String]) {
-    run_cli(argv, EntryPoint::Multicall);
+    run_cli(argv, EntryPoint::Multicall, None);
 }
 
-fn run_cli(argv: &[String], entry: EntryPoint) {
+/// The packaged host supplies discovery without linking provider I/O into the client.
+pub fn run_with_catalog(argv: &[String], catalog: Catalog) {
+    run_cli(argv, EntryPoint::Multicall, Some(catalog));
+}
+
+fn run_cli(argv: &[String], entry: EntryPoint, catalog: Option<Catalog>) {
     install_panic_hook();
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1159,7 +1172,7 @@ fn run_cli(argv: &[String], entry: EntryPoint) {
             std::process::exit(1);
         }
     };
-    let result = runtime.block_on(run(argv, entry));
+    let result = runtime.block_on(run(argv, entry, catalog));
     // Explicit bounded teardown: a blocking provider/tool call that outlives
     // the frontend must not hold process exit open indefinitely. Any work
     // still outstanding after the bound is reported, never claimed clean.
@@ -1177,7 +1190,7 @@ fn run_cli(argv: &[String], entry: EntryPoint) {
     }
 }
 
-async fn run(argv: &[String], entry: EntryPoint) -> io::Result<()> {
+async fn run(argv: &[String], entry: EntryPoint, catalog: Option<Catalog>) -> io::Result<()> {
     // Loaded once, before the terminal is touched: an invalid document must
     // fail as a startup error on the plain stderr surface, never inside a
     // restored-screen report. Both paths below share this one load.
@@ -1212,7 +1225,7 @@ async fn run(argv: &[String], entry: EntryPoint) -> io::Result<()> {
             session_config.settings.tui().input.mouse_capture,
         ) {
             Ok(mut guard) => {
-                let report = interactive(session_config, stdio, session_source).await;
+                let report = interactive(session_config, stdio, session_source, catalog).await;
                 // Retryable restoration: a step that fails stays owned and is
                 // attempted again on drop, and the failure is reported rather
                 // than presented as a clean restore.
@@ -1508,6 +1521,8 @@ struct Frontend {
     /// the batch, where runtimes can be built. At most one push per Enter
     /// keypress, drained every tick, so the queue stays tiny.
     pending_session_cmds: Vec<SessionArgs>,
+    catalog: Option<Catalog>,
+    connect: Option<connect::Dialog>,
     draft_skill: Option<SkillId>,
     storage_busy: bool,
     /// Stable tool-card identity; committed on release, never on a drag.
@@ -1554,6 +1569,8 @@ impl Frontend {
             #[cfg(not(feature = "in-process"))]
             completion_unavailable_noticed: false,
             pending_session_cmds: Vec::new(),
+            catalog: None,
+            connect: None,
             draft_skill: None,
             storage_busy: false,
             pointer_press: None,
@@ -1821,6 +1838,7 @@ impl Frontend {
             ),
             ("m".into(), "Open the model picker".into()),
             ("model".into(), "Select or inspect the active model".into()),
+            ("connect".into(), "Connect a provider".into()),
             (
                 "usage".into(),
                 "Show observed input/output token usage".into(),
@@ -2402,6 +2420,7 @@ fn read_input() -> io::Result<Option<Input>> {
     if poll(Duration::ZERO)? {
         return Ok(match read()? {
             Event::Key(key) => Some(Input::Key(key)),
+            Event::Paste(text) => Some(Input::Paste(text)),
             Event::Mouse(mouse) => Some(Input::Mouse(mouse)),
             _ => None,
         });
@@ -2412,9 +2431,9 @@ fn read_input() -> io::Result<Option<Input>> {
 /// One terminal input: a key press or a mouse report. Wheel, press, drag,
 /// and release drive scrolling and drag selection; other mouse traffic is
 /// drained and ignored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Input {
     Key(KeyEvent),
+    Paste(String),
     Mouse(MouseEvent),
 }
 
@@ -2743,8 +2762,14 @@ async fn handle_key_batch(
     for _ in 0..limit {
         let Some(input) = next()? else { break };
         match input {
+            Input::Paste(text) => {
+                if let Some(dialog) = front.connect.as_mut() {
+                    dialog.paste(&text);
+                    handled += 1;
+                }
+            }
             Input::Mouse(mouse) => {
-                if handle_mouse(front, mouse) {
+                if front.connect.is_none() && handle_mouse(front, mouse) {
                     handled += 1;
                 }
             }
@@ -2821,6 +2846,10 @@ fn skills_document(front: &Frontend, id: Option<&str>) -> Result<(String, String
 /// borrow the registry; every other command answers on the active front.
 fn handle_slash(front: &mut Frontend, command: SlashCommand) -> bool {
     match command {
+        SlashCommand::Connect => {
+            connect::open(front);
+            false
+        }
         SlashCommand::Help => {
             front.state.open_help();
             false
@@ -3644,6 +3673,9 @@ async fn handle_key_with_runtime(
     backend: Option<&BackendSession>,
     key: KeyEvent,
 ) -> bool {
+    if front.connect.is_some() {
+        return connect::key(front, key);
+    }
     if key.kind == KeyEventKind::Press
         && key
             .modifiers
@@ -3795,6 +3827,15 @@ async fn handle_key_with_runtime(
                 front.state.notice(
                     "previous run is still being reconciled; draft preserved; submit again shortly",
                 );
+                return false;
+            }
+            if front.state.composer().trim() == "/connect" {
+                front.state.composer_take();
+                connect::open(front);
+                return false;
+            }
+            if front.catalog.is_some() && front.active_model.is_none() && !front.demo {
+                connect::open(front);
                 return false;
             }
             let request = front.next_request();
@@ -4089,6 +4130,7 @@ async fn interactive(
     mut session_config: SessionConfig,
     stdio: Option<StdioLaunch>,
     session_source: crate::session_source::ResolvedSessionSource,
+    catalog: Option<Catalog>,
 ) -> io::Result<InteractiveReport> {
     // Demo/PTY tests remain isolated from the user's local state directory.
     // The stdio child opens the runtime log itself; opening it here too would
@@ -4231,6 +4273,11 @@ async fn interactive(
         process_backend,
     );
     sessions.shared_history = session_source.scoped;
+    sessions.catalog = catalog.filter(|_| !session_config.demo);
+    if sessions.catalog.is_some() && sessions.active().front.active_model.is_none() {
+        sessions.active_mut().front.catalog = sessions.catalog;
+        connect::open(&mut sessions.active_mut().front);
+    }
     let mut gate = RefreshGate::new(Duration::from_millis(
         sessions
             .active()
@@ -4625,8 +4672,10 @@ async fn interactive_loop(
             None => {
                 dirty |= sessions.poll_maintenance();
                 let storage_busy = sessions.maintenance.is_some();
+                let catalog = sessions.catalog;
                 let batch = {
                     let slot = sessions.active_mut();
+                    slot.front.catalog = catalog;
                     slot.front.storage_busy = storage_busy;
                     handle_key_batch(
                         &mut slot.front,
@@ -4652,6 +4701,7 @@ async fn interactive_loop(
                 }
             }
             Some(LoopStep::Tick) => {
+                dirty |= connect::poll(&mut sessions.active_mut().front);
                 dirty |= sessions.poll_maintenance();
                 dirty |= sessions.active_mut().front.poll_file_completions();
                 // A just-expired copy toast needs one last frame to vanish;
@@ -5038,7 +5088,13 @@ fn draw(
 ) -> io::Result<()> {
     let focus = front.focus;
     terminal
-        .draw(|frame| render(&mut front.state, frame.size(), frame.buffer_mut(), focus))
+        .draw(|frame| {
+            if let Some(dialog) = &front.connect {
+                dialog.draw(frame);
+            } else {
+                render(&mut front.state, frame.size(), frame.buffer_mut(), focus);
+            }
+        })
         .map_err(io::Error::other)?;
     Ok(())
 }

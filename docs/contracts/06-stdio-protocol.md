@@ -42,8 +42,9 @@ default history directory (the same one the in-process TUI uses) and is the
 form the TUI passes, so the client does not need session-storage path helpers.
 `--scripted-provider` is test-only: it allows
 `session.create` without a model to use the scripted offline provider. Without
-the flag, `session.create` without a model still succeeds, but the session has
-no provider and `submit` is rejected with a static error whose message is
+the flag, `session.create` without a model still succeeds. A workspace session
+can later receive an explicit `submit.model` after onboarding. Without a
+resolved selection, `submit` is rejected with a static error whose message is
 `no model configured: add a model`; no run starts. A live selection never
 falls back to a scripted run. Usage errors exit `2` before any frame is
 written.
@@ -160,6 +161,7 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `history.import` | none | imported count |
 | `history.delete` | `target` | none |
 | `config.get` | none | the safe configuration snapshot |
+| `config.reload` | none | re-read the existing local provider document and return its safe snapshot |
 | `config.record-use` | `model` | the safe configuration snapshot |
 | `config.set-show-reasoning` | `show` | the safe configuration snapshot |
 | `skills.list` | none | `{entries:[{id, description}]}` |
@@ -184,9 +186,8 @@ failure replies `rejected` with an invalid-input error and a static message from
 `error.category` `authentication` and retry guidance. In every failure case no
 run starts and no per-run binding is retained. An accepted submit result is
 `{"run":"<id>","model":"<model id or null>"}`; `model` is null only for a
-session created without a model (which rejects `submit` unless
-`--scripted-provider`). A later picker or `submit.model` change affects only
-later runs, never an accepted one.
+scripted run without a selected model. A later picker or `submit.model`
+change affects only later runs, never an accepted one.
 
 The `session.create` reply issues the opaque session ID the client must use
 in subsequent requests; a UI slot label is not that ID. A new session gets a
@@ -245,14 +246,18 @@ default mode, boot model, and reasoning visibility from the child's snapshot.
 The snapshot never contains secret values, credential references, or provider
 endpoints: providers expose only `id`, `display_name`, and `enabled`.
 
-`config.get` returns the current snapshot. `config.record-use` and
+`config.get` returns the current snapshot. The paired terminal uses
+`config.reload` after saving a provider locally. It accepts no path or
+credentials. A missing or invalid document returns `config-reload-failed`
+and retains the in-memory snapshot. `config.record-use` and
 `config.set-show-reasoning` apply one change under the same in-process lock
 the child uses to resolve a submit model, so a configuration write and a model
 resolution never observe a torn document. With a configuration path they use
 the D4 cross-process lock from `nxa-config`: re-read the latest file, apply the
 change, save atomically, and refresh the snapshot. A concurrent external edit
-therefore survives. Without a configuration path the change stays in memory and
-the reply is still `accepted`.
+therefore survives. On Windows, non-scripted workspaces without an explicit
+path use their managed configuration store. Otherwise, without a path, the
+change stays in memory and the reply is still `accepted`.
 
 A reply's `result` is the snapshot after the operation, including on a
 rejected save. `config.record-use` rejects `error.code` `unknown-model` for a
@@ -381,7 +386,7 @@ timeout; frame too large, invalid UTF-8/JSON and truncated final frame in
 each direction; duplicate and stale request ids; too many pending requests;
 create → submit → stream → approve, deny, cancel → snapshot → shutdown with
 the scripted provider; a session created without a model accepts
-`session.create` but rejects `submit` without starting a run; EOF during a
+`session.create` but rejects `submit` without a model; EOF during a
 tool; child crash mid-run; stalled client
 (blocked stdout) under an output flood with cancel staying responsive;
 round-trip fixtures for every command, reply and event payload including

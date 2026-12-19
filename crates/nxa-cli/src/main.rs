@@ -44,7 +44,7 @@ fn main() -> ExitCode {
     let command = args.next();
     if command.is_none() {
         if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-            nxa_tui::cli::run_multicall(&["nxa tui".into()]);
+            nxa_tui::cli::run_with_catalog(&["nxa tui".into()], nxa_headless::preset_models);
         } else {
             usage();
         }
@@ -67,7 +67,7 @@ fn main() -> ExitCode {
                 }
             }
             if command == "tui" {
-                nxa_tui::cli::run_multicall(&argv);
+                nxa_tui::cli::run_with_catalog(&argv, nxa_headless::preset_models);
             } else {
                 nxa_server::cli::run(&argv);
             }

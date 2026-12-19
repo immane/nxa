@@ -80,6 +80,7 @@
 
 pub mod diagnostics;
 pub mod model;
+pub mod presets;
 pub mod projects;
 pub mod settings;
 pub mod store;

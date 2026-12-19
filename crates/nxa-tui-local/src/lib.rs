@@ -7,6 +7,8 @@
 
 #![forbid(unsafe_code)]
 
+pub use nxa_openai::preset_models;
+
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex};

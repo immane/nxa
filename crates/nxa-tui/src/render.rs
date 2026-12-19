@@ -694,6 +694,10 @@ fn help_lines(state: &AppState) -> Vec<Line<'static>> {
         "Open this command, shortcut, and version guide",
     ));
     lines.push(help_row(
+        ":connect",
+        "Connect a provider and select a model",
+    ));
+    lines.push(help_row(
         ":m  ·  :model",
         "Open the configured model picker",
     ));

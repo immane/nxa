@@ -437,6 +437,45 @@ def check_main(binary, mode, base):
         second.close()
 
 
+def check_onboarding(binary, mode, root):
+    home, workspace = prepare_home(root, mode + "-onboarding")
+    config = write_config(home)
+    document = json.loads(config.read_text())
+    document.update(models=[], favourites=[])
+    config.write_text(json.dumps(document))
+    before = len(Provider.requests)
+    tui = Tui(binary, mode, home, workspace, config)
+    try:
+        tui.wait(lambda: tui.contains("use saved default"), "first-run setup")
+        tui.write(b"\x1b")
+        tui.wait(lambda: tui.status() == "idle", "skip onboarding")
+        tui.submit("first onboarding task")
+        tui.wait(lambda: tui.contains("use saved default"), "reopen for draft")
+        tui.write(b"\r")
+        tui.wait(lambda: tui.contains("first onboarding task") and tui.contains("model-one"),
+                 "draft restored with default model")
+        assert len(Provider.requests) == before
+        tui.write(b"\r")
+        tui.wait(lambda: tui.status() == "finished: Completed", "first task")
+        assert Provider.requests[-1]["model"] == "model-one"
+        tui.submit("/connect")
+        tui.wait(lambda: tui.contains("Connect a provider"), "connect shortcut")
+        tui.write(b"\r")
+        tui.wait(lambda: tui.contains("API key:"), "masked prompt")
+        tui.write(b"synthetic-private-key")
+        tui.wait(lambda: tui.contains("••••"), "key masked")
+        assert b"synthetic-private-key" not in tui.captured
+        tui.write(b"\x1b")
+        tui.wait(lambda: tui.contains("Choose"), "back to services")
+        tui.write(b"\x1b")
+        tui.wait(lambda: tui.status() == "finished: Completed", "cancel")
+        assert len(Provider.requests) == before + 1
+        tui.quit()
+    finally:
+        tui.close()
+    print(mode, "onboarding, draft and masked key: PASS")
+
+
 with tempfile.TemporaryDirectory(prefix="nxa-stage3-") as directory:
     root = Path(directory)
     server = http.server.HTTPServer(("127.0.0.1", 0), Provider)
@@ -456,6 +495,8 @@ with tempfile.TemporaryDirectory(prefix="nxa-stage3-") as directory:
             if sys.argv[2:] == ["--compare-backends"]:
                 modes.append("stdio")
         for mode in modes:
+            if mode != "installed":
+                check_onboarding(sys.argv[1], mode, root)
             check_main(sys.argv[1], mode, root)
             check_save_failure(sys.argv[1], mode, root)
             check_rejected_draft(sys.argv[1], mode, root)

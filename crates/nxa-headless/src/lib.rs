@@ -79,6 +79,7 @@
 pub mod cli;
 pub mod one_shot;
 pub mod stdio;
+pub use nxa_openai::preset_models;
 
 use std::collections::VecDeque;
 use std::fmt;

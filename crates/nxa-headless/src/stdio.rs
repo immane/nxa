@@ -216,6 +216,23 @@ pub fn run(args: &[String]) -> i32 {
         diagnostics,
         diagnostics_failed,
     ));
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if shared.config_path.is_none()
+        && !shared.scripted_provider
+        && let Some(root) = &shared.tools_root
+    {
+        match nxa_config::WindowsConfigStore::open_for_project(root).and_then(|store| store.load())
+        {
+            Ok(Some(config)) => {
+                shared.config.lock().expect("configuration lockable").config = config
+            }
+            Ok(None) => {}
+            Err(_) => {
+                write_stderr_line("nxa-headless: private Windows configuration unavailable");
+                return 1;
+            }
+        }
+    }
     let (inbound_tx, mut inbound_rx) = mpsc::channel::<Inbound>(INBOUND_CAPACITY);
     spawn_reader(inbound_tx);
 
@@ -1244,6 +1261,7 @@ async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
         Op::HistoryImport => history_import(shared, id).await,
         Op::HistoryDelete { target } => history_delete(shared, id, &target).await,
         Op::ConfigGet => config_get(shared, id),
+        Op::ConfigReload => config_reload(shared, id),
         Op::ConfigRecordUse { model } => config_record_use(shared, id, &model),
         Op::ConfigSetShowReasoning { show } => config_set_show_reasoning(shared, id, show),
         Op::SkillsList => skills_list(shared, id),
@@ -1433,7 +1451,9 @@ async fn create_session(
         }
         *pending += 1;
     }
-    let assembled = match assemble_session(shared, model.is_some(), project_root, helpers).await {
+    // A project opened before onboarding can receive a model on a later submit.
+    let live = model.is_some() || (!shared.scripted_provider && shared.tools_root.is_some());
+    let assembled = match assemble_session(shared, live, project_root, helpers).await {
         Ok(assembled) => assembled,
         Err(error) => {
             *shared.pending_creates.lock().expect("sessions lockable") -= 1;
@@ -1718,6 +1738,7 @@ fn submit_model_error(error: SessionBuildError) -> WireError {
 fn prepare_live_run(
     config: &UserConfig,
     config_path: Option<&Path>,
+    _project: Option<&Path>,
     provider_settings: &ProviderSettings,
     limits: &Limits,
     model: &str,
@@ -1737,7 +1758,17 @@ fn prepare_live_run(
         Some(model),
         provider_settings,
         limits,
-        |config, credential| crate::resolve_credential(config, config_path, credential),
+        |config, credential| {
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            if config_path.is_none()
+                && let Some(root) = _project
+                && let nxa_config::CredentialRef::Stored { provider } = credential
+            {
+                return nxa_config::WindowsConfigStore::open_for_project(root)?
+                    .resolve_stored(config, provider);
+            }
+            crate::resolve_credential(config, config_path, credential)
+        },
     )
     .map_err(submit_model_error)?;
     let (adapter, binding) = selected.into_parts();
@@ -2438,6 +2469,7 @@ async fn submit(
             prepare_live_run(
                 &state.config,
                 shared.config_path.as_deref(),
+                shared.tools_root.as_deref(),
                 &shared.provider_settings,
                 &shared.limits,
                 requested,
@@ -2893,20 +2925,75 @@ fn config_get(shared: &Arc<Shared>, id: &str) -> Value {
     config_reply(id, &state, CommandReply::Accepted, None)
 }
 
-fn config_record_use(shared: &Arc<Shared>, id: &str, model: &str) -> Value {
+fn config_reload(shared: &Arc<Shared>, id: &str) -> Value {
     let mut state = shared.config.lock().expect("configuration lockable");
-    let outcome = change_config(&mut state, shared.config_path.as_deref(), |config| {
-        config.record_use(model)
-    });
-    config_change_reply(id, &state, outcome)
+    let loaded = match &shared.config_path {
+        Some(path) => nxa_config::load(path),
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        None if shared.tools_root.is_some() => nxa_config::WindowsConfigStore::open_for_project(
+            shared.tools_root.as_deref().expect("checked project"),
+        )
+        .and_then(|store| store.load()),
+        None => Ok(None),
+    };
+    let Ok(Some(config)) = loaded else {
+        return config_reply(
+            id,
+            &state,
+            CommandReply::Rejected,
+            Some(static_error(
+                ErrorCategory::StorageFailure,
+                "config-reload-failed",
+                "configuration could not be reloaded",
+                RetryGuidance::DoNotRetry,
+            )),
+        );
+    };
+    if config != state.config {
+        state.config = config;
+        state.revision += 1;
+    }
+    config_reply(id, &state, CommandReply::Accepted, None)
+}
+
+fn config_record_use(shared: &Arc<Shared>, id: &str, model: &str) -> Value {
+    edit_config(shared, id, |config| config.record_use(model))
 }
 
 fn config_set_show_reasoning(shared: &Arc<Shared>, id: &str, show: bool) -> Value {
-    let mut state = shared.config.lock().expect("configuration lockable");
-    let outcome = change_config(&mut state, shared.config_path.as_deref(), |config| {
+    edit_config(shared, id, |config| {
         config.set_show_reasoning(show);
         Ok(())
-    });
+    })
+}
+
+fn edit_config(
+    shared: &Arc<Shared>,
+    id: &str,
+    edit: impl Fn(&mut UserConfig) -> Result<(), ConfigError>,
+) -> Value {
+    let mut state = shared.config.lock().expect("configuration lockable");
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if shared.config_path.is_none()
+        && !shared.scripted_provider
+        && let Some(root) = &shared.tools_root
+    {
+        let mut next = state.config.clone();
+        let outcome = edit(&mut next)
+            .map_err(|_| ConfigApplyError::UnknownModel)
+            .and_then(|()| {
+                if next != state.config {
+                    nxa_config::WindowsConfigStore::open_for_project(root)
+                        .and_then(|store| store.update(&state.config, &next, None))
+                        .map_err(|_| ConfigApplyError::SaveFailed)?;
+                    state.config = next;
+                    state.revision += 1;
+                }
+                Ok(())
+            });
+        return config_change_reply(id, &state, outcome);
+    }
+    let outcome = change_config(&mut state, shared.config_path.as_deref(), edit);
     config_change_reply(id, &state, outcome)
 }
 

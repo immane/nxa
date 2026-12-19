@@ -3786,10 +3786,8 @@ impl Server {
         let provider_id = profile.id.as_str();
         let edit = |fresh: &mut UserConfig| -> Result<Option<String>, ConfigError> {
             if add_default {
-                let id = available_id(&profile.default_model, |id| fresh.model(id).is_some());
                 fresh.add_provider(profile.clone())?;
-                fresh.add_model(ModelEntry::new(&id, provider_id, &profile.default_model)?)?;
-                Ok(Some(id))
+                nxa_config::presets::add_default_model(fresh, provider_id).map(Some)
             } else {
                 fresh.upsert_provider(profile.clone())?;
                 Ok(None)
@@ -3859,11 +3857,7 @@ impl Server {
             return json_response(400, &json::error_body("choose a default API model ID"));
         };
         let mut config = self.config.lock().expect("config lockable");
-        let id = available_id(preset.id, |id| {
-            config.providers().iter().any(|profile| {
-                profile.id == id || matches!(&profile.credential, CredentialRef::Stored { provider } if provider == id)
-            })
-        });
+        let id = preset.provider_id(&config);
         let credential = CredentialRef::stored(&id).expect("generated provider id is valid");
         let profile = match ProviderProfile::new_with_protocol(
             id,
@@ -3887,7 +3881,7 @@ impl Server {
                 &json::error_body("server authentication is not configured"),
             );
         }
-        let (adapter, token) = match (body_str(body, "preset"), body_str(body, "provider")) {
+        let catalog = match (body_str(body, "preset"), body_str(body, "provider")) {
             (Some(id), None) => {
                 let Some(preset) = provider_preset(id) else {
                     return json_response(400, &json::error_body("unknown provider preset"));
@@ -3896,14 +3890,7 @@ impl Server {
                     Ok(token) => token,
                     Err(message) => return json_response(400, &json::error_body(message)),
                 };
-                let adapter = nxa_openai::OpenAiProvider::new_for_protocol(
-                    preset.endpoint,
-                    CredentialRef::env_var("NXA_UNUSED").expect("static credential reference"),
-                    "catalog",
-                    preset.protocol,
-                )
-                .expect("static provider preset is valid");
-                (adapter, token.to_owned())
+                nxa_openai::preset_models(preset, token)
             }
             (None, Some(id)) if body.get("api_token").is_none() => {
                 let config = self.config.lock().expect("config lockable");
@@ -3947,7 +3934,8 @@ impl Server {
                         );
                     }
                 };
-                (adapter, token)
+                drop(config);
+                adapter.list_models(&token)
             }
             _ => {
                 return json_response(
@@ -3956,7 +3944,7 @@ impl Server {
                 );
             }
         };
-        match adapter.list_models(&token) {
+        match catalog {
             Ok(models) => json_response(200, &body_json(serde_json::json!({ "models": models }))),
             Err(error) => {
                 use nxa_core::ErrorCategory::*;
@@ -5842,61 +5830,7 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
     }
 }
 
-/// Extracts one string field from a JSON object body.
-struct ProviderPreset {
-    id: &'static str,
-    name: &'static str,
-    endpoint: &'static str,
-    protocol: ProtocolKind,
-}
-
-fn provider_preset(id: &str) -> Option<ProviderPreset> {
-    let (id, name, endpoint, protocol) = match id {
-        "opencode-go" => (
-            "opencode-go",
-            "OpenCode Go",
-            "https://opencode.ai/inference/go/openai/v1",
-            ProtocolKind::ChatCompletions,
-        ),
-        "deepseek" => (
-            "deepseek",
-            "DeepSeek",
-            "https://api.deepseek.com",
-            ProtocolKind::ChatCompletions,
-        ),
-        "openai" => (
-            "openai",
-            "OpenAI",
-            "https://api.openai.com/v1",
-            ProtocolKind::ChatCompletions,
-        ),
-        "ollama" => (
-            "ollama",
-            "Ollama",
-            "http://127.0.0.1:11434/v1",
-            ProtocolKind::ChatCompletions,
-        ),
-        "anthropic" => (
-            "anthropic",
-            "Anthropic",
-            "https://api.anthropic.com",
-            ProtocolKind::AnthropicMessages,
-        ),
-        "openrouter" => (
-            "openrouter",
-            "OpenRouter",
-            "https://openrouter.ai/api/v1",
-            ProtocolKind::ChatCompletions,
-        ),
-        _ => return None,
-    };
-    Some(ProviderPreset {
-        id,
-        name,
-        endpoint,
-        protocol,
-    })
-}
+use nxa_config::presets::{ProviderPreset, available_id, provider_preset};
 
 fn preset_token<'a>(body: &'a Value, preset: &ProviderPreset) -> Result<&'a str, &'static str> {
     match body_str(body, "api_token") {
@@ -5910,30 +5844,6 @@ fn preset_token<'a>(body: &'a Value, preset: &ProviderPreset) -> Result<&'a str,
         None | Some("") if preset.id == "ollama" => Ok("ollama"),
         _ => Err("enter a valid API key"),
     }
-}
-
-fn available_id(name: &str, occupied: impl Fn(&str) -> bool) -> String {
-    // Keep room for a numeric suffix and preserve the exact ID separately.
-    let base: String = name
-        .chars()
-        .take(56)
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let base = base.trim_matches('-');
-    let base = if base.is_empty() { "model" } else { base };
-    if !occupied(base) {
-        return base.to_owned();
-    }
-    (2..)
-        .map(|suffix| format!("{base}-{suffix}"))
-        .find(|id| !occupied(id))
-        .expect("configuration capacity bounds the occupied IDs")
 }
 
 fn body_str<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
