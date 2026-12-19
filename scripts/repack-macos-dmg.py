@@ -114,8 +114,14 @@ def repack(source):
                 raw = b"".join(decode(run, fork) for run in group)
                 # Code dominates the app bundle; retain the four-byte
                 # instruction alignment in the literal contexts after BCJ.
-                packed = xz(raw, "--threads=1", "--check=none", "--arm64",
-                            "--lzma2=preset=9e,dict=8MiB,lc=2,lp=2")
+                # Code and data runs favour different match search lengths.
+                # Keep the original as a candidate; decoder requirements stay fixed.
+                packed = min(
+                    (xz(raw, "--threads=1", "--check=none", "--arm64",
+                        "--lzma2=preset=9e,dict=8MiB,lc=2,lp=2" + tuning)
+                     for tuning in ("", ",nice=128", ",nice=64", ",nice=40", ",mf=bt3")),
+                    key=len,
+                )
                 require(xz(packed, "--decompress", "--memlimit-decompress=16MiB") == raw,
                         "recompressed ULMO run differs from the source")
                 length = len(raw) // SECTOR
@@ -140,7 +146,11 @@ def repack(source):
     require(hfs_partitions == 1 and replaced > 0, "no HFS+ payload runs to repack")
     # Preserve the original partition and master CRCs: they cover logical
     # sectors, not the compressed bytes. The caller also runs hdiutil verify.
+    # Remove indentation and base64 line breaks only if the plist round trips.
     xml = plistlib.dumps(metadata, sort_keys=False)
+    compact = b"".join(line.strip() for line in xml.splitlines())
+    if plistlib.loads(compact) == metadata:
+        xml = compact
     footer = bytearray(footer)
     struct.pack_into(">Q", footer, 32, len(output))
     struct.pack_into(">2Q", footer, 216, len(output), len(xml))

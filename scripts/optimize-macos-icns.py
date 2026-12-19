@@ -206,7 +206,10 @@ def encode_indexed(width, height, rgba):
     output.extend(png_chunk(b"PLTE", bytes(palette)))
     if any(alpha != 255 for alpha in transparency):
         output.extend(png_chunk(b"tRNS", bytes(transparency)))
-    output.extend(png_chunk(b"IDAT", zlib.compress(bytes(scanlines), 9)))
+    # Flat palette regions can compress better without per-row predictors.
+    plain = b"".join(b"\0" + indices[i:i + width] for i in range(0, len(indices), width))
+    compressed = min(zlib.compress(scanlines, 9), zlib.compress(plain, 9), key=len)
+    output.extend(png_chunk(b"IDAT", compressed))
     output.extend(png_chunk(b"IEND", b""))
     return bytes(output)
 
