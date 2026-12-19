@@ -20,6 +20,7 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
+import zlib
 from unittest.mock import patch
 
 
@@ -118,6 +119,22 @@ class MacosIcnsTests(unittest.TestCase):
             offset += length
         return result
 
+    @staticmethod
+    def rgba_png(width, height, pixel):
+        raw = bytearray()
+        for y in range(height):
+            raw.append(0)
+            for x in range(width):
+                raw.extend(pixel(x, y))
+        def chunk(kind, data):
+            checksum = zlib.crc32(kind)
+            checksum = zlib.crc32(data, checksum) & 0xFFFFFFFF
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", checksum)
+        return (b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(bytes(raw)))
+                + chunk(b"IEND", b""))
+
     def test_replaces_only_the_1024px_payload(self):
         icon = self.png(1024, 1024, b"icon")
         source = self.icns([
@@ -132,6 +149,27 @@ class MacosIcnsTests(unittest.TestCase):
             (b"ic10", icon),
             (b"info", b"meta"),
         ])
+
+    def test_losslessly_indexes_rgba_payloads(self):
+        icon = self.png(1024, 1024, b"icon")
+        colors = [
+            (255, 0, 0, 255), (0, 255, 0, 128),
+            (0, 0, 255, 255), (10, 20, 30, 0),
+        ]
+        rgba = self.rgba_png(64, 64, lambda x, y: colors[(x // 4 + y // 4) % len(colors)])
+        source = self.icns([
+            (b"ic14", rgba),
+            (b"ic10", self.png(1024, 1024, b"old")),
+        ])
+        result = macos_icns.optimize(source, icon)
+        elements = dict(self.elements(result))
+        optimized = elements[b"ic14"]
+        self.assertEqual(optimized[25], macos_icns.INDEXED_COLOR_TYPE)
+        self.assertLess(len(optimized), len(rgba))
+        self.assertEqual(
+            macos_icns.decode_png_rgba(optimized),
+            macos_icns.decode_png_rgba(rgba),
+        )
 
     def test_rejects_bad_inputs(self):
         icon = self.png(1024, 1024)
