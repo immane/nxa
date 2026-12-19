@@ -58,6 +58,8 @@ jobs:
           python3 -B scripts/check-release-cli.py "$nxa"
           python3 -B crates/nxa-tui/tests/input_pressure.py "$nxa" --multicall
           python3 -B crates/nxa-tui/tests/stage3_parity.py "$nxa" --multicall
+          tar -czf dist/nxa-linux-x64.tgz -C "$scratch/install with spaces/libexec/nxa" nxa nxa-config-multicall
+          (cd dist && sha256sum nxa-linux-x64.tgz > nxa-linux-x64.tgz.sha256)
       - name: Build and verify integrated macOS DMG
         if: runner.os == 'macOS'
         shell: bash
@@ -73,6 +75,8 @@ jobs:
           scripts/package-macos-dmg.sh "$PWD/dist-macos"
           sh scripts/check-macos-dmg.sh "$PWD/dist-macos/nxa-macos-arm64.dmg"
           mkdir dist
+          tar -czf dist/nxa-darwin-arm64.tgz -C dist-macos/nxa.app/Contents/Resources nxa nxa-config-multicall
+          (cd dist && shasum -a 256 nxa-darwin-arm64.tgz > nxa-darwin-arm64.tgz.sha256)
           mv "$PWD/dist-macos/nxa-macos-arm64.dmg" "dist/nxa-${version}-${target}.dmg"
           (
             cd dist
@@ -114,6 +118,9 @@ jobs:
           $cli = Join-Path $scratch "$($archive[0].BaseName)/nxa-cli.exe"
           python -B scripts/check-release-cli.py $cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath $cli -Destination dist/nxa-windows-x64.exe
+          $hash = (Get-FileHash dist/nxa-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  nxa-windows-x64.exe" | Set-Content -Encoding ascii dist/nxa-windows-x64.exe.sha256
       - name: List artifacts
         shell: pwsh
         run: Get-ChildItem dist | Format-Table Name, Length
@@ -125,7 +132,7 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Publish pre-release
+    name: Publish release
     needs: [unix, windows]
     if: github.event_name == 'push' || inputs.tag != ''
     permissions:
@@ -147,13 +154,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 6
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 12
           assets=()
           for suffix in aarch64-apple-darwin.dmg x86_64-unknown-linux-gnu.tar.gz x86_64-pc-windows-msvc.zip; do
             path="dist/nxa-${TAG#v}-${suffix}"
             test -s "$path"
             test -s "$path.sha256"
             assets+=("$path")
+          done
+          for asset in nxa-darwin-arm64.tgz nxa-linux-x64.tgz nxa-windows-x64.exe; do
+            test -s "dist/$asset"
+            test -s "dist/$asset.sha256"
+            assets+=("dist/$asset" "dist/$asset.sha256")
           done
           (cd dist && sha256sum --check --strict ./*.sha256)
           notes=$(mktemp)
@@ -165,7 +177,9 @@ jobs:
             cat ./*.sha256
             printf '```\n'
           ) >> "$notes"
-          gh release create "$TAG" "${assets[@]}" --verify-tag --prerelease \
+          channel=(--prerelease)
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then channel=(--latest); fi
+          gh release create "$TAG" "${assets[@]}" --verify-tag "${channel[@]}" \
             --title "nxa $TAG" --notes-file "$notes"
           gh release view "$TAG" --json isPrerelease,assets \
             --jq '{isPrerelease, assets: [.assets[] | {name, size}]}'

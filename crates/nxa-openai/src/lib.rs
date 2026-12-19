@@ -65,3 +65,18 @@
 pub mod provider;
 
 pub use provider::OpenAiProvider;
+
+/// Discover models only at a built-in origin. No inference request is made.
+pub fn preset_models(
+    preset: nxa_config::presets::ProviderPreset,
+    token: &str,
+) -> Result<Vec<String>, nxa_core::AgentError> {
+    OpenAiProvider::new_for_protocol(
+        preset.endpoint,
+        nxa_config::CredentialRef::env_var("NXA_UNUSED").expect("static credential reference"),
+        "catalog",
+        preset.protocol,
+    )
+    .expect("static provider preset is valid")
+    .list_models(token)
+}

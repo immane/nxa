@@ -38,8 +38,9 @@ check is also opt-in: see [container network checks](../containers/README.md#too
 The `--network disabled` flag disables tool networking, not provider requests.
 
 Release packaging has offline stdlib-only regression tests:
-`python3 scripts/test-release.py`. These cover archive determinism, checksums,
-installation, tampering, symlink rejection, macOS ICNS payload replacement, and
+`python3 scripts/test-release.py` and `python3 scripts/test-get.py`. These cover
+the piped installer (latest, beta fallback and corrupted downloads), archive
+determinism, checksums, installation, tampering, symlink rejection, macOS ICNS payload replacement, and
 CLI dispatch without compiling Rust. An actual native artifact requires
 `python3 scripts/package-release.py --offline` and an extracted-install smoke
 test on each intended platform; unit tests alone do not establish binary

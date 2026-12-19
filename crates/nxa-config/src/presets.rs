@@ -1,0 +1,148 @@
+//! Built-in direct providers shared by the web and terminal clients.
+use crate::{ConfigError, CredentialRef, ModelEntry, ProtocolKind, UserConfig};
+
+#[derive(Clone, Copy)]
+pub struct ProviderPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub endpoint: &'static str,
+    pub protocol: ProtocolKind,
+    pub env: Option<&'static str>,
+    pub recommended: &'static [&'static str],
+}
+
+pub const PRESETS: &[ProviderPreset] = &[
+    ProviderPreset {
+        id: "deepseek",
+        name: "DeepSeek",
+        endpoint: "https://api.deepseek.com",
+        protocol: ProtocolKind::ChatCompletions,
+        env: Some("DEEPSEEK_API_KEY"),
+        recommended: &["deepseek-v4-flash", "deepseek-chat", "deepseek-v4-pro"],
+    },
+    ProviderPreset {
+        id: "opencode-go",
+        name: "OpenCode Go",
+        endpoint: "https://opencode.ai/inference/go/openai/v1",
+        protocol: ProtocolKind::ChatCompletions,
+        env: Some("OPENCODE_API_KEY"),
+        recommended: &["glm-5", "kimi-k2.5", "minimax-m2.5", "glm-4.7"],
+    },
+    ProviderPreset {
+        id: "openai",
+        name: "OpenAI",
+        endpoint: "https://api.openai.com/v1",
+        protocol: ProtocolKind::ChatCompletions,
+        env: Some("OPENAI_API_KEY"),
+        recommended: &["gpt-5-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-4o"],
+    },
+    ProviderPreset {
+        id: "anthropic",
+        name: "Anthropic",
+        endpoint: "https://api.anthropic.com",
+        protocol: ProtocolKind::AnthropicMessages,
+        env: Some("ANTHROPIC_API_KEY"),
+        recommended: &[
+            "claude-sonnet-4-6",
+            "claude-sonnet-4-5-20250929",
+            "claude-sonnet-4-20250514",
+        ],
+    },
+    ProviderPreset {
+        id: "openrouter",
+        name: "OpenRouter",
+        endpoint: "https://openrouter.ai/api/v1",
+        protocol: ProtocolKind::ChatCompletions,
+        env: Some("OPENROUTER_API_KEY"),
+        recommended: &[
+            "anthropic/claude-sonnet-4.6",
+            "openai/gpt-5-mini",
+            "deepseek/deepseek-chat",
+        ],
+    },
+    ProviderPreset {
+        id: "ollama",
+        name: "Ollama",
+        endpoint: "http://127.0.0.1:11434/v1",
+        protocol: ProtocolKind::ChatCompletions,
+        env: None,
+        recommended: &["qwen3-coder:latest", "qwen2.5-coder:latest"],
+    },
+];
+
+pub fn provider_preset(id: &str) -> Option<ProviderPreset> {
+    PRESETS.iter().find(|p| p.id == id).copied()
+}
+
+impl ProviderPreset {
+    pub fn provider_id(&self, config: &UserConfig) -> String {
+        available_id(self.id, |id| {
+            config.providers().iter().any(|p| {
+                p.id == id
+                    || matches!(&p.credential, CredentialRef::Stored { provider } if provider == id)
+            })
+        })
+    }
+
+    pub fn preferred<'a>(&self, models: &'a [String]) -> Option<&'a str> {
+        self.recommended
+            .iter()
+            .find_map(|name| models.iter().find(|m| m == name))
+            .or_else(|| match models {
+                [only] if self.env.is_none() => Some(only),
+                _ => None,
+            })
+            .map(String::as_str)
+    }
+}
+
+/// Add a selectable entry for a provider's default vendor model, preserving
+/// the vendor spelling even when the local ID needs sanitizing or a suffix.
+pub fn add_default_model(config: &mut UserConfig, provider: &str) -> Result<String, ConfigError> {
+    let profile = config
+        .provider(provider)
+        .ok_or_else(|| crate::store::invalid("provider is unknown"))?;
+    let id = available_id(&profile.default_model, |id| config.model(id).is_some());
+    config.add_model(ModelEntry::new(&id, provider, &profile.default_model)?)?;
+    Ok(id)
+}
+
+pub fn available_id(name: &str, occupied: impl Fn(&str) -> bool) -> String {
+    let base: String = name
+        .chars()
+        .take(56)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let base = base.trim_matches('-');
+    let base = if base.is_empty() { "model" } else { base };
+    if !occupied(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|suffix| format!("{base}-{suffix}"))
+        .find(|id| !occupied(id))
+        .expect("configuration capacity bounds the occupied IDs")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_auto_select_known_remote_models_or_the_only_local_model() {
+        let deepseek = provider_preset("deepseek").unwrap();
+        let ollama = provider_preset("ollama").unwrap();
+        let mut catalog = vec!["unrelated".to_owned()];
+        assert_eq!(deepseek.preferred(&catalog), None);
+        assert_eq!(ollama.preferred(&catalog), Some("unrelated"));
+        catalog.extend(["deepseek-chat".to_owned(), "deepseek-v4-flash".to_owned()]);
+        assert_eq!(deepseek.preferred(&catalog), Some("deepseek-v4-flash"));
+        assert_eq!(ollama.preferred(&catalog), None);
+    }
+}

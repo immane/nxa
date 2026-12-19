@@ -33,6 +33,22 @@ projects, and pick up saved conversations without a separate frontend build.
 
 [Download](https://github.com/immane/nxa/releases) · [Quickstart](QUICKSTART.md) · [Documentation](docs/index.md) · [Testing](docs/testing.md)
 
+**Terminal · macOS Apple Silicon / Linux x86_64**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
+```
+
+**Windows x64 · PowerShell**
+
+```powershell
+irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
+```
+
+Run `nxa` in your project. Choose a provider, paste your API key and press
+Enter. Local Ollama skips the key. Use `/connect` to add another provider
+and `:model` to switch models. [Installer details and beta fallback](QUICKSTART.md#install-the-terminal).
+
 > Optional standalone command tools for Git review, project checks, documentation
 fetch, multi-language code navigation, and an MCP bridge live in
 [`plugins/`](plugins/README.md). Experimental application-level extension
@@ -99,7 +115,7 @@ a local measurement, not a guarantee for every release build.
 
 ## Get started
 
-Choose one package from the [integrated beta release](https://github.com/immane/nxa/releases/latest).
+For manual installation, choose a package from [GitHub Releases](https://github.com/immane/nxa/releases).
 All three include the terminal, Server with embedded Web, and Headless.
 
 | Platform | Download | Start |

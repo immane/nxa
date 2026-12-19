@@ -1,5 +1,39 @@
 # nxa — Quickstart
 
+## Install the terminal
+
+macOS Apple Silicon or x86_64 Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
+```
+
+Windows x64 (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
+```
+
+The installers download prebuilt terminal assets from GitHub Releases
+(`latest/download` first; if absent, a matching published package including
+betas), verify SHA-256 and run `--version`. Rerun to upgrade. Availability
+starts with the first release containing the new terminal assets. On Unix
+add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile if needed,
+or run `~/.local/bin/nxa` immediately. Windows installs under
+`%LOCALAPPDATA%\Programs\nxa\bin` and updates your user PATH.
+
+Run `nxa` in a project. With no model, the TUI opens **Connect a provider**.
+Pick a service and press Enter, then paste a key and press Enter. A detected
+environment variable can be used by pressing Enter without pasting; only its
+name is saved. Local Ollama needs no key. Connecting requests the model
+directory, not a chat completion. A recommended available model is selected
+automatically; otherwise choose one with the arrow keys. If discovery fails,
+retry or press Tab to enter an unverified model ID. Esc skips setup; submitting
+an unconfigured draft reopens it and keeps the text for explicit submission.
+Use `:connect` or send exactly `/connect` to add a service later. `:model`
+switches configured models. Custom endpoints remain in Web settings or the
+optional Unix `nxa config` wizard (Python 3).
+
 ## Status snapshot
 
 - See `git status` and `git log` for the current worktree and revision.
@@ -69,7 +103,10 @@ runner.
 For a CI build without publication, run **Release** on the desired source ref
 and leave `tag` blank. Download the three platform artifacts and their SHA-256
 sidecars. Run the platform acceptance checks before tagging a release. Published
-GitHub Releases list checksums in the notes rather than attaching sidecars.
+GitHub Releases list checksums in the notes and attach sidecars for the
+fixed-name terminal downloads (`nxa-darwin-arm64.tgz`, `nxa-linux-x64.tgz`
+and `nxa-windows-x64.exe`). Tags of the form `vX.Y.Z` publish as latest;
+other version tags remain prereleases.
 
 The macOS build needs Python 3, the native SDK, and `xz` with ARM64 BCJ support.
 It verifies the finished DMG with `hdiutil` and requires it to be strictly
@@ -328,7 +365,7 @@ The TUI uses real development tools rooted at the working directory, even with
 `--demo`: project/temp operations apply for real. Demo fallback is available
 only when no configured model is selected; `--demo` does not override a live
 model or guarantee a side-effect-free run. Without `--demo`, an unconfigured
-submission fails explicitly instead of returning a fake reply. Interactive live
+interactive submission opens setup in the integrated terminal. Interactive live
 TUI sessions use private local history storage; demo sessions are ephemeral.
 Startup does not resolve provider credentials; the selected provider is validated
 when a run is submitted. The interactive canned demo runs automatically only

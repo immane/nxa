@@ -289,6 +289,7 @@ pub fn ops() -> Vec<(&'static str, Op)> {
         ("history-delete", Op::HistoryDelete { target: session() }),
         ("diagnostics-status", Op::DiagnosticsStatus),
         ("config-get", Op::ConfigGet),
+        ("config-reload", Op::ConfigReload),
         (
             "config-record-use",
             Op::ConfigRecordUse {

@@ -83,6 +83,10 @@ impl ConfigClient {
         Self::finish(self.request(Op::ConfigGet)?)
     }
 
+    pub(crate) fn reload(&self) -> Result<ConfigSnapshot, ConfigOpFailure> {
+        Self::finish(self.request(Op::ConfigReload)?)
+    }
+
     pub(crate) fn record_use(&self, model: &str) -> Result<ConfigSnapshot, ConfigOpFailure> {
         Self::finish(self.request(Op::ConfigRecordUse {
             model: model.to_owned(),

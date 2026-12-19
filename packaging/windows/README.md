@@ -27,8 +27,9 @@ Open `nxa.exe` from Explorer, or run `.\nxa-cli.exe tui`, `server`, or
 `headless` from PowerShell in the extracted directory. The desktop launcher
 uses `nxa-cli.exe server` as its owned backend. TUI uses its own executable
 over private stdio; it does not offer the App/Server's Windows Beta MXC mode.
-Configure providers in the desktop App or with an explicit `NXA_CONFIG` file
-for the terminal. The Unix configuration wizard is not shipped on Windows.
+Use `/connect` in the packaged terminal or configure providers in the desktop
+App. Both use the managed Windows store by default. An explicit `NXA_CONFIG`
+file is read-only. The Unix configuration wizard is not shipped on Windows.
 
 The **Windows port** workflow can also be run manually with
 `package_desktop=true` to build and upload `nxa-windows-beta-x64` as a CI

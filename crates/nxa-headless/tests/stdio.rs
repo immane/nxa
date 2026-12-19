@@ -2532,6 +2532,44 @@ fn submit_model_overrides_per_run_and_reaches_the_provider() {
 }
 
 #[test]
+fn onboarding_reloads_a_new_model_in_the_open_workspace_without_exposing_credentials() {
+    let mock = MockChat::spawn();
+    let workspace = TempDir::new("onboarding-workspace");
+    let directory = TempDir::new("onboarding-config");
+    let path = directory.path.join("config.json");
+    let mut child = StdioChild::spawn(
+        "onboarding",
+        &[
+            "--config",
+            path.to_str().unwrap(),
+            "--tools-root",
+            workspace.path.to_str().unwrap(),
+        ],
+        &[("NXA_STDIO_TEST_KEY", "test-key")],
+    );
+    child.handshake();
+    let session = create_session(&mut child, "initial");
+    let missing = submit_with_model(&mut child, "missing", &session, None);
+    assert_target_reply(&missing, "rejected", "no-model");
+    write_two_model_config(&directory, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let reply = send_reply(&mut child, "refresh", "config.reload", json!({}));
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    let text = Value::Object(reply).to_string();
+    assert!(
+        !text.contains("NXA_STDIO_TEST_KEY")
+            && !text.contains("test-key")
+            && !text.contains(&mock.endpoint)
+    );
+    assert!(mock.models().is_empty());
+    let first = submit_with_model(&mut child, "first", &session, Some("model-b"));
+    assert_eq!(first["reply"], "accepted", "{first:?}");
+    finish_run(&mut child, first["result"]["run"].as_str().unwrap());
+    assert_eq!(mock.models(), ["b-model"]);
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
 fn restored_workspace_session_accepts_an_explicit_live_model() {
     let mock = MockChat::spawn();
     let workspace = TempDir::new("restore-model-workspace");

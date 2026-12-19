@@ -1,7 +1,8 @@
 //! Desktop commands entered in the viewport command line.
 //!
 //! Commands are parsed only after the user presses Enter. Composer input
-//! beginning with `/` is ordinary prompt text. Unknown commands are reported,
+//! beginning with `/` is ordinary prompt text except for the exact `/connect`
+//! shortcut handled by the composer. Unknown commands are reported,
 //! never guessed, and command names match exactly (lowercase).
 
 /// Local desktop command. Only [`SlashCommand::Quit`] leaves the loop;
@@ -10,6 +11,8 @@
 pub enum SlashCommand {
     /// List available commands.
     Help,
+    /// Connect a built-in provider.
+    Connect,
     /// Show the active model, or switch to the named configured model.
     Model(Option<String>),
     /// Show the last observed input/output token counters.
@@ -99,6 +102,7 @@ impl SlashCommand {
         };
         let command = match word {
             "help" => SlashCommand::Help,
+            "connect" if args.is_empty() => SlashCommand::Connect,
             "m" => SlashCommand::Model(if args.is_empty() {
                 None
             } else {
@@ -135,6 +139,7 @@ impl SlashCommand {
     #[must_use]
     pub fn help_text() -> &'static str {
         ":help — open the help dialog\n\
+         :connect — connect a provider and select a model\n\
          :m, :model — open the model picker\n\
          :m <id>, :model <id>, :model set <id> — select an exact configured model\n\
          :usage — show observed input/output tokens\n\
@@ -161,6 +166,11 @@ mod tests {
     #[test]
     fn every_command_parses_with_and_without_arguments() {
         assert_eq!(SlashCommand::parse(":help"), Some(SlashCommand::Help));
+        assert_eq!(SlashCommand::parse(":connect"), Some(SlashCommand::Connect));
+        assert_eq!(
+            SlashCommand::parse(":connect now"),
+            Some(SlashCommand::Unknown("connect".to_owned()))
+        );
         assert_eq!(SlashCommand::parse("  :help  "), Some(SlashCommand::Help));
         assert_eq!(
             SlashCommand::parse(":model"),

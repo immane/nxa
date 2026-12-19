@@ -83,7 +83,7 @@
         </h1>
         <p class="lede" data-i18n="hero.lede">One Rust runtime powers a native terminal, an embedded Web client and native desktop launchers for macOS and Windows. Stream model responses, work in local projects and pick up saved conversations, without a separate frontend build.</p>
         <div class="actions">
-          <a class="btn primary" href="https://github.com/immane/nxa/releases/latest" data-i18n="hero.download">download latest</a>
+          <a class="btn primary" href="https://github.com/immane/nxa/releases" data-i18n="hero.download">download latest</a>
           <a class="btn" href="#install" data-i18n="hero.platforms">all platforms ↓</a>
           <a class="btn ghost" href="https://github.com/immane/nxa/blob/main/QUICKSTART.md" data-i18n="hero.quickstart">quickstart →</a>
         </div>
@@ -249,21 +249,26 @@ That's the classic programmer's greeting, so I'll assume you're here to build so
         <p class="kicker" data-i18n="install.kicker">06 / install</p>
         <h2 id="install-title" data-i18n="install.title">Get started</h2>
       </header>
+      <p>macOS arm64 · Linux x86_64</p>
+      <div class="code"><pre><code id="cmd-unix">curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh</code></pre><button class="copy" data-copy="cmd-unix" type="button">copy</button></div>
+      <p>Windows x64 · PowerShell</p>
+      <div class="code"><pre><code id="cmd-win">irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex</code></pre><button class="copy" data-copy="cmd-win" type="button">copy</button></div>
+      <p><code>nxa</code> → Provider → API Key → Enter</p>
       <div class="install">
         <div class="step">
           <h3 data-i18n="install.macos.title">macOS · Apple Silicon</h3>
           <p data-i18n="install.macos.body">One DMG with the App, terminal, Server and embedded Web. Drag nxa to Applications.</p>
-          <a class="btn primary" href="https://github.com/immane/nxa/releases/latest" data-i18n="install.macos.button">download .dmg</a>
+          <a class="btn primary" href="https://github.com/immane/nxa/releases" data-i18n="install.macos.button">download .dmg</a>
         </div>
         <div class="step">
           <h3 data-i18n="install.linux.title">Linux · x86_64</h3>
           <p data-i18n="install.linux.body">One archive with the terminal, Server and embedded Web; no desktop App. Extract it, then run <code>python3 install.py "$HOME/.local/bin"</code>.</p>
-          <a class="btn" href="https://github.com/immane/nxa/releases/latest" data-i18n="install.linux.button">download .tar.gz</a>
+          <a class="btn" href="https://github.com/immane/nxa/releases" data-i18n="install.linux.button">download .tar.gz</a>
         </div>
         <div class="step">
           <h3 data-i18n="install.windows.title">Windows · x64</h3>
           <p data-i18n="install.windows.body">Extract the whole ZIP. Run <code>.\nxa-cli.exe tui</code> in PowerShell, or open <code>nxa.exe</code> for the desktop beta.</p>
-          <a class="btn" href="https://github.com/immane/nxa/releases/latest" data-i18n="install.windows.button">download .zip</a>
+          <a class="btn" href="https://github.com/immane/nxa/releases" data-i18n="install.windows.button">download .zip</a>
         </div>
         <div class="step">
           <h3 data-i18n="install.source.title">From source</h3>

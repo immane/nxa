@@ -163,6 +163,8 @@ pub enum Op {
     },
     /// Fetch the child's safe configuration snapshot.
     ConfigGet,
+    /// Re-read the child's own provider document after interactive setup.
+    ConfigReload,
     /// Record one model as recently used in the child's document.
     ConfigRecordUse {
         /// Model identity to record.
@@ -578,6 +580,9 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
         Op::ConfigGet => {
             map.insert("op".to_owned(), json!("config.get"));
         }
+        Op::ConfigReload => {
+            map.insert("op".to_owned(), json!("config.reload"));
+        }
         Op::ConfigRecordUse { model } => {
             map.insert("op".to_owned(), json!("config.record-use"));
             map.insert("model".to_owned(), json!(model));
@@ -680,6 +685,7 @@ fn decode_op(map: &Map<String, Value>, id: &str) -> Result<Op, DecodeError> {
             target: parse_session(map, "target")?,
         }),
         "config.get" => Ok(Op::ConfigGet),
+        "config.reload" => Ok(Op::ConfigReload),
         "config.record-use" => Ok(Op::ConfigRecordUse {
             model: required_str(map, "model")?.to_owned(),
         }),
