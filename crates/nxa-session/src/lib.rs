@@ -27,7 +27,7 @@ use nxa_core::{
 use serde_json::{Value, json};
 
 pub mod diagnostics;
-pub mod shared;
+mod shared;
 
 pub use shared::SharedHistorySource;
 
@@ -486,6 +486,23 @@ impl DirectorySessionStore {
         self.publish_with_binding(session, Some(revision), project)
     }
 
+    fn preflight_new_binding(&self, session: &SessionId) -> Result<(), AgentError> {
+        if let Some(project) = self
+            .shared
+            .as_ref()
+            .and_then(SharedHistorySource::workspace_root)
+        {
+            shared::project_path(project)?;
+            shared::validate_binding(
+                &self.bindings_path(),
+                session,
+                Some(project),
+                &self.sessions,
+            )?;
+        }
+        Ok(())
+    }
+
     fn publish_with_binding(
         &mut self,
         session: &SessionId,
@@ -634,6 +651,15 @@ impl DirectorySessionStore {
 
     fn load_file_store(&self, session: &SessionId) -> Result<FileSessionStore, AgentError> {
         self.ensure_available()?;
+        if let Some(source) = &self.shared {
+            source.authorize_local(&self.bindings_path(), session)?;
+        }
+        self.load_local_body(session)
+    }
+
+    // Legacy import also compares unbound bodies for idempotency. It must
+    // never expose those bodies or adopt them into the current project.
+    fn load_local_body(&self, session: &SessionId) -> Result<FileSessionStore, AgentError> {
         if let Some(store) = self
             .loaded
             .lock()
@@ -940,7 +966,7 @@ impl SessionStore for DirectorySessionStore {
             })
             .count();
         if self.sessions.len() + missing > nxa_core::store::MAX_SESSIONS {
-            return Err(store_error(
+            return Err(capacity_error(
                 "import exceeds session capacity; delete old saved sessions first",
             ));
         }
@@ -970,7 +996,7 @@ impl SessionStore for DirectorySessionStore {
             )?;
             decode(&bytes)?;
             if self.sessions.iter().any(|entry| &entry.session == session) {
-                let existing = self.load_file_store(session)?;
+                let existing = self.load_local_body(session)?;
                 if encode(
                     &existing.sessions,
                     &existing.intents,
@@ -1009,18 +1035,24 @@ impl SessionStore for DirectorySessionStore {
     fn prepare_restore(&mut self, session: &SessionId) -> Result<(), AgentError> {
         self.ensure_available()?;
         let Some(source) = &self.shared else {
-            return Ok(());
+            return if self.sessions.iter().any(|entry| &entry.session == session) {
+                Ok(())
+            } else {
+                Err(session_unavailable_error())
+            };
         };
         if self.sessions.iter().any(|entry| &entry.session == session) {
             return source.authorize_local(&self.bindings_path(), session);
         }
+        // Unknown and out-of-scope targets do not consume local capacity.
         let recovered = source.load_project_session(session)?;
-        let checkpoint = recovered.checkpoint();
         if self.sessions.len() >= nxa_core::store::MAX_SESSIONS {
             return Err(capacity_error(
                 "session capacity reached; delete an old session with :session delete <id>",
             ));
         }
+        self.preflight_new_binding(session)?;
+        let checkpoint = recovered.checkpoint();
         // Only the validated checkpoint and source history cross the store boundary.
         let bytes = encode(
             std::slice::from_ref(checkpoint),
@@ -1092,10 +1124,11 @@ impl SessionStore for DirectorySessionStore {
             return Ok(false);
         }
         if self.sessions.len() >= nxa_core::store::MAX_SESSIONS {
-            return Err(store_error(
+            return Err(capacity_error(
                 "session capacity reached; delete an old session with :session delete <id>",
             ));
         }
+        self.preflight_new_binding(checkpoint.session())?;
         let path = self.session_path(checkpoint.session());
         if fs::symlink_metadata(&path).is_ok() {
             return Err(store_error(
@@ -1157,11 +1190,13 @@ impl SessionStore for DirectorySessionStore {
     fn delete_session(&mut self, session: &SessionId) -> Result<(), AgentError> {
         self.ensure_available()?;
         if !self.sessions.iter().any(|entry| &entry.session == session) {
-            return Err(store_error("session was not found"));
+            return Err(session_unavailable_error());
         }
         if let Some(source) = &self.shared {
             source.authorize_local(&self.bindings_path(), session)?;
         }
+        // Local mode also removes a prior workspace binding during replay.
+        shared::validate_binding(&self.bindings_path(), session, None, &self.sessions)?;
         *self
             .loaded
             .lock()
@@ -2676,6 +2711,15 @@ fn store_error(message: &'static str) -> AgentError {
     .expect("static session-store message builds")
 }
 
+pub(crate) fn session_unavailable_error() -> AgentError {
+    AgentError::new(
+        ErrorCategory::InvalidInput,
+        "saved session is not available in this project",
+        RetryGuidance::DoNotRetry,
+    )
+    .expect("static session availability message builds")
+}
+
 fn capacity_error(message: &'static str) -> AgentError {
     AgentError::new(
         ErrorCategory::ResourceLimit,
@@ -3070,6 +3114,16 @@ mod tests {
         assert!(store.list_sessions(10).unwrap().is_empty());
         assert_eq!(store.import_legacy_sessions().unwrap(), 1);
         assert_eq!(store.import_legacy_sessions().unwrap(), 0);
+        let mut scoped = store.with_shared_history(SharedHistorySource::scoped(
+            None,
+            Some(&directory),
+            None,
+            None,
+        ));
+        assert_eq!(scoped.import_legacy_sessions().unwrap(), 0);
+        assert!(scoped.load_session(checkpoint.session()).is_err());
+        drop(scoped);
+        let mut store = DirectorySessionStore::open(&directory).unwrap();
         assert_eq!(
             store.load_session(checkpoint.session()).unwrap(),
             checkpoint

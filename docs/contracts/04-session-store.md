@@ -87,10 +87,14 @@ index, even if the next process opens from a different workspace. Deletion
 removes the local binding in the same recoverable transaction. Existing
 transactions without a workspace remain readable; checkpoint and index formats
 are unchanged. In shared mode, listing, restoring and deleting local sessions
-require a matching binding regardless of snapshot availability. An unknown
+require a matching binding regardless of snapshot availability. Direct body
+reads, cached reads and updates enforce the same scope. An unknown
 workspace never matches. Failed shared reads leave verified local sessions
 available and mark the listing incomplete. An invalid local binding file
-remains an error. A renamed startup label is not evidence of project ownership.
+remains an error. New bound saves, shared imports and deletions (including
+local-mode deletions) validate their binding update before
+writing the pending journal, so invalid sidecar data fails without leaving an
+unrecoverable transaction. A renamed startup label is not evidence of project ownership.
 The TUI-only `tui.json` `session.source = "local"` mode disables the shared view
 and keeps only local history. Legacy local sessions without a project binding
 remain visible in local mode and are excluded in shared mode.

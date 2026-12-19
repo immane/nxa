@@ -1591,6 +1591,18 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
         degraded["result"]["sessions"][0]["session"],
         "sess-shared-project"
     );
+    let unavailable = send_reply(
+        &mut child,
+        "restore-unavailable",
+        "history.restore",
+        json!({ "target": "sess-other-project" }),
+    );
+    assert_eq!(unavailable["reply"], "rejected", "{unavailable:?}");
+    assert_eq!(unavailable["error"]["code"], "history-unavailable");
+    assert_eq!(
+        unavailable["error"]["message"],
+        "shared project catalog is invalid"
+    );
 
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
@@ -1603,6 +1615,42 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
     )
     .expect("copied history is present in TUI-local storage");
     assert_eq!(recovered.source_records().len(), 1);
+}
+
+#[test]
+fn shared_history_without_a_source_reports_unknown_targets_without_storage_errors() {
+    let history = TempDir::new("history-no-source");
+    let mut child = StdioChild::spawn(
+        "shared-history-no-source",
+        &[
+            "--scripted-provider",
+            "--history",
+            history.path.to_str().unwrap(),
+        ],
+        &[
+            ("NXA_TUI_SESSION_SOURCE", "shared"),
+            ("NXA_TUI_SHARED_STORE", ""),
+        ],
+    );
+    child.handshake();
+    let listed = send_reply(
+        &mut child,
+        "list-empty",
+        "history.list",
+        json!({"request":"req-empty","limit":10}),
+    );
+    assert_eq!(listed["reply"], "accepted");
+    assert_eq!(listed["result"]["sessions"], json!([]));
+    assert!(listed["result"].get("shared_unavailable").is_none());
+    let unknown = send_reply(
+        &mut child,
+        "restore-unknown",
+        "history.restore",
+        json!({"target":"sess-unknown"}),
+    );
+    assert_target_reply(&unknown, "stale", "unknown-target");
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }
 
 #[test]

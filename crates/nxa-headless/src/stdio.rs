@@ -2563,7 +2563,11 @@ async fn history_list(
                     nxa_core::CommandResponse::new(request, CommandReply::Accepted, None)
                         .with_session_listing(listing),
                 ),
-                _ => None,
+                Ok(Err(error)) => Some(
+                    nxa_core::CommandResponse::new(request, CommandReply::Rejected, None)
+                        .with_error(error),
+                ),
+                Err(_) => None,
             }
         }
     };
@@ -2580,9 +2584,9 @@ async fn history_list(
 }
 
 async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> Value {
-    let Some(store) = shared.history.clone() else {
+    if shared.history.is_none() {
         return history_unavailable(id);
-    };
+    }
     if shared
         .sessions
         .lock()
@@ -2609,24 +2613,6 @@ async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> 
         }
         *pending += 1;
     }
-    // Check visibility without importing anything. Runtime rechecks the binding
-    // under the store lock when it actually restores the selected history.
-    let visible = {
-        let target = target.clone();
-        tokio::task::spawn_blocking(move || {
-            store
-                .list_sessions(nxa_core::commands::MAX_LIST_LIMIT)
-                .map(|sessions| sessions.iter().any(|entry| entry.session == target))
-        })
-        .await
-    };
-    if !matches!(visible, Ok(Ok(true))) {
-        *shared.pending_creates.lock().expect("sessions lockable") -= 1;
-        return match visible {
-            Ok(Ok(false)) => stale_reply(id, "saved session is unknown"),
-            _ => history_failure(id),
-        };
-    }
     // A restore has no default model. Wire the workspace's live provider so
     // a later explicit submit can choose one without resolving it on restore.
     let live_provider = !shared.scripted_provider && shared.tools_root.is_some();
@@ -2651,7 +2637,7 @@ async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> 
         .await;
     if response.reply() != CommandReply::Accepted {
         *shared.pending_creates.lock().expect("sessions lockable") -= 1;
-        return history_failure(id);
+        return history_error_reply(id, response.error());
     }
     let entry = Arc::new(SessionEntry {
         runtime: assembled.runtime,
@@ -2772,7 +2758,8 @@ async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
             None,
             Some(json!({ "imported": imported })),
         ),
-        _ => history_failure(id),
+        Ok(Err(error)) => history_error_reply(id, Some(&error)),
+        Err(_) => history_failure(id),
     }
 }
 
@@ -2783,7 +2770,8 @@ async fn history_delete(shared: &Arc<Shared>, id: &str, target: &SessionId) -> V
     let target = target.clone();
     match tokio::task::spawn_blocking(move || store.delete_session(&target)).await {
         Ok(Ok(())) => reply(id, CommandReply::Accepted, None, None),
-        _ => history_failure(id),
+        Ok(Err(error)) => history_error_reply(id, Some(&error)),
+        Err(_) => history_failure(id),
     }
 }
 
@@ -2811,6 +2799,25 @@ fn history_failure(id: &str) -> Value {
             "history operation failed",
             RetryGuidance::DoNotRetry,
         )),
+        None,
+    )
+}
+
+fn history_error_reply(id: &str, error: Option<&AgentError>) -> Value {
+    let Some(error) = error else {
+        return history_failure(id);
+    };
+    if error.category() == ErrorCategory::InvalidInput {
+        return stale_reply(id, "saved session is unknown");
+    }
+    let code = match error.category() {
+        ErrorCategory::ResourceLimit => "session-limit",
+        _ => "history-unavailable",
+    };
+    reply(
+        id,
+        CommandReply::Rejected,
+        Some(WireError::from_agent_error(error).with_code(code)),
         None,
     )
 }

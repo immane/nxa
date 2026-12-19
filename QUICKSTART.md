@@ -694,7 +694,10 @@ then continues there. New turns are saved only in TUI-local history and are not
 synchronized back to Web/App; deleting the local copy never deletes the source.
 In shared mode, only this workspace's local sessions can be listed, restored
 or deleted, even when the shared store is missing or unreadable. A failed
-shared read shows a notice alongside the local results.
+shared read shows a notice alongside verified results. If the notice appears,
+check `session-projects.json` in the selected store and `session.shared_projects`
+for custom stores. Without a selected store, only local matches are shown
+and no warning is issued.
 If publication is interrupted, reopening the local store completes
 the transaction using its original workspace.
 `:session list` / the session picker show matching shared sessions alongside

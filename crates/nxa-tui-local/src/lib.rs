@@ -1124,10 +1124,10 @@ mod tests {
         let snapshot_before = std::fs::read(shared_directory.join("session-store.json")).unwrap();
 
         let local_directory = root.join("local");
-        let source = nxa_session::SharedHistorySource::new(
-            shared_directory.clone(),
-            workspace.clone(),
-            Some(&config_path),
+        let source = nxa_session::SharedHistorySource::scoped(
+            Some(shared_directory.clone()),
+            Some(&workspace),
+            Some(path_near_config(&config_path)),
             None,
         );
         let local_handle =

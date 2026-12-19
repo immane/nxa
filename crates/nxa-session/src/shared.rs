@@ -11,7 +11,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nxa_config::projects::{ProjectCatalog, path_near_config};
+use nxa_config::projects::ProjectCatalog;
+#[cfg(test)]
+use nxa_config::projects::path_near_config;
+use nxa_core::store::SessionListing;
 use nxa_core::{
     AgentError, SessionCheckpoint, SessionId, SessionMetadata, SessionStore, SourceRecord,
     ToolIntentRecord, ToolOutcomeRecord,
@@ -19,7 +22,8 @@ use nxa_core::{
 
 use super::{
     RecoveredSession, atomic_write, check_keys, decode, field, load_operations_from, number,
-    operations_path_for, read_snapshot, recover_session, store_error, sync_directory,
+    operations_path_for, read_snapshot, recover_session, session_unavailable_error, store_error,
+    sync_directory,
 };
 
 pub(super) const BINDINGS_FILE_NAME: &str = "tui-session-projects.json";
@@ -47,8 +51,9 @@ impl SharedHistorySource {
     /// Binds a shared store to the TUI's current workspace. The workspace,
     /// catalog project roots and optional default project root are matched by
     /// canonical path.
+    #[cfg(test)]
     #[must_use]
-    pub fn new(
+    fn new(
         directory: PathBuf,
         workspace_root: PathBuf,
         user_config_path: Option<&Path>,
@@ -84,48 +89,32 @@ impl SharedHistorySource {
         }
     }
 
-    /// Whether a published shared snapshot exists for a usable workspace.
-    /// This does not determine authorization for local sessions.
-    #[must_use]
-    pub fn source_present(&self) -> bool {
-        #[cfg(unix)]
-        {
-            if self.workspace_root.is_none() {
-                return false;
-            }
-            let Some(directory) = &self.directory else {
-                return false;
-            };
-            let snapshot = directory.join("session-store.json");
-            match fs::symlink_metadata(snapshot) {
-                Ok(_) => true,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                Err(_) => true,
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            false
-        }
-    }
-
     /// Lists only shared sessions bound to the TUI's current project.
-    pub fn list_project_sessions(&self, limit: usize) -> Result<Vec<SessionMetadata>, AgentError> {
+    fn list_project_sessions(&self, limit: usize) -> Result<SessionListing, AgentError> {
+        let Some(directory) = &self.directory else {
+            return Ok(SessionListing {
+                sessions: Vec::new(),
+                shared_unavailable: false,
+            });
+        };
         #[cfg(unix)]
         {
-            let Some(directory) = &self.directory else {
-                return Ok(Vec::new());
-            };
             let bindings = Self::load_project_bindings(directory)?;
-            let catalog = if bindings.values().flatten().any(|id| id != "default") {
-                self.load_catalog()?
-            } else {
-                None
-            };
             let Some(store) = ReadOnlyFileSessionStore::open(directory)? else {
                 return Err(store_error("shared session store was not found"));
             };
             let mut sessions = store.list_sessions(nxa_core::store::MAX_SESSIONS)?;
+            // Live-only bindings need no catalog. An explicit default mapping
+            // remains usable even when named projects cannot be resolved.
+            let needs_catalog = sessions.iter().any(|entry| {
+                bindings
+                    .get(entry.session.as_str())
+                    .and_then(Option::as_deref)
+                    .is_some_and(|id| id != "default")
+            });
+            let catalog = needs_catalog.then(|| self.load_catalog()).transpose();
+            let shared_unavailable = catalog.is_err() || self.workspace_root.is_none();
+            let catalog = catalog.unwrap_or(None);
             sessions.retain(|entry| {
                 self.binding_matches(
                     bindings
@@ -135,37 +124,40 @@ impl SharedHistorySource {
                 )
             });
             sessions.truncate(limit);
-            Ok(sessions)
+            Ok(SessionListing {
+                sessions,
+                shared_unavailable,
+            })
         }
         #[cfg(not(unix))]
         {
-            let _ = limit;
-            Ok(Vec::new())
+            let _ = (directory, limit);
+            Err(store_error(
+                "shared session storage is unsupported on this platform",
+            ))
         }
     }
 
     /// Loads one selected shared session after verifying its project binding.
     /// The source store is never modified.
-    pub fn load_project_session(
+    pub(super) fn load_project_session(
         &self,
         session: &SessionId,
     ) -> Result<RecoveredSession, AgentError> {
+        let directory = self
+            .directory
+            .as_deref()
+            .ok_or_else(session_unavailable_error)?;
         #[cfg(unix)]
         {
-            let directory = self
-                .directory
-                .as_deref()
-                .ok_or_else(|| store_error("shared session store was not found"))?;
             let bindings = Self::load_project_bindings(directory)?;
             let bound = bindings.get(session.as_str()).and_then(Option::as_deref);
             let catalog = match bound {
                 None | Some("default") => None,
-                Some(_) => self.load_catalog()?,
+                Some(_) => Some(self.load_catalog()?),
             };
             if !self.binding_matches(bound, catalog.as_ref()) {
-                return Err(store_error(
-                    "saved session is not part of the current project",
-                ));
+                return Err(session_unavailable_error());
             }
             let Some(store) = ReadOnlyFileSessionStore::open(directory)? else {
                 return Err(store_error("shared session store was not found"));
@@ -174,7 +166,7 @@ impl SharedHistorySource {
         }
         #[cfg(not(unix))]
         {
-            let _ = session;
+            let _ = (directory, session);
             Err(store_error(
                 "shared session storage is unsupported on this platform",
             ))
@@ -187,7 +179,7 @@ impl SharedHistorySource {
     ) -> Result<HashMap<String, Option<String>>, AgentError> {
         let path = directory.join("session-projects.json");
         let Some(bytes) = read_snapshot(&path)? else {
-            return Ok(HashMap::new());
+            return Err(store_error("shared project bindings are missing"));
         };
         if bytes.len() > MAX_PROJECT_BINDINGS_BYTES {
             return Err(store_error("shared project bindings are invalid"));
@@ -227,13 +219,15 @@ impl SharedHistorySource {
     }
 
     #[cfg(unix)]
-    fn load_catalog(&self) -> Result<Option<ProjectCatalog>, AgentError> {
+    fn load_catalog(&self) -> Result<ProjectCatalog, AgentError> {
         let Some(path) = &self.projects_path else {
-            return Ok(None);
+            return Err(store_error(
+                "set session.shared_projects to the shared project catalog",
+            ));
         };
         match ProjectCatalog::load(path) {
             Ok(None) => Err(store_error("shared project catalog is missing")),
-            Ok(catalog) => Ok(catalog),
+            Ok(Some(catalog)) => Ok(catalog),
             Err(_) => Err(store_error("shared project catalog is invalid")),
         }
     }
@@ -355,7 +349,7 @@ impl SessionStore for ReadOnlyFileSessionStore {
             .iter()
             .find(|checkpoint| checkpoint.session() == id)
             .cloned()
-            .ok_or_else(|| store_error("session was not found"))
+            .ok_or_else(session_unavailable_error)
     }
 
     fn save_checkpoint(&mut self, _checkpoint: &SessionCheckpoint) -> Result<(), AgentError> {
@@ -401,9 +395,7 @@ impl SharedHistorySource {
         {
             return Ok(());
         }
-        Err(store_error(
-            "saved session is not part of the current project",
-        ))
+        Err(session_unavailable_error())
     }
 
     /// Merges TUI-local saved metadata with project-matching shared sessions.
@@ -413,7 +405,7 @@ impl SharedHistorySource {
         path: &Path,
         local: Vec<SessionMetadata>,
         limit: usize,
-    ) -> Result<nxa_core::store::SessionListing, AgentError> {
+    ) -> Result<SessionListing, AgentError> {
         let bindings = read_tui_bindings(path)?;
         let local_ids: HashSet<SessionId> =
             local.iter().map(|entry| entry.session.clone()).collect();
@@ -431,16 +423,17 @@ impl SharedHistorySource {
             Ok(shared) => {
                 merged.extend(
                     shared
+                        .sessions
                         .into_iter()
                         .filter(|entry| !local_ids.contains(&entry.session)),
                 );
-                false
+                shared.shared_unavailable
             }
             Err(_) => true,
         };
         merged.sort_by(|left, right| left.session.as_str().cmp(right.session.as_str()));
         merged.truncate(limit);
-        Ok(nxa_core::store::SessionListing {
+        Ok(SessionListing {
             sessions: merged,
             shared_unavailable,
         })
@@ -453,6 +446,35 @@ pub(super) fn project_path(path: &Path) -> Result<&str, AgentError> {
         .ok_or_else(|| store_error("workspace path is not valid for project bindings"))
 }
 
+fn updated_bindings(
+    path: &Path,
+    session: &SessionId,
+    workspace: Option<&Path>,
+    saved: &[SessionMetadata],
+) -> Result<Option<HashMap<SessionId, PathBuf>>, AgentError> {
+    let mut bindings = read_tui_bindings(path)?;
+    if let Some(root) = workspace {
+        bindings.retain(|id, _| saved.iter().any(|entry| entry.session == *id));
+        bindings.insert(session.clone(), root.to_owned());
+    } else if bindings.remove(session).is_none() {
+        return Ok(None);
+    }
+    Ok(Some(bindings))
+}
+
+/// Validate a binding update before its transaction journal becomes durable.
+pub(super) fn validate_binding(
+    path: &Path,
+    session: &SessionId,
+    workspace: Option<&Path>,
+    saved: &[SessionMetadata],
+) -> Result<(), AgentError> {
+    if let Some(bindings) = updated_bindings(path, session, workspace, saved)? {
+        encode_tui_bindings(&bindings)?;
+    }
+    Ok(())
+}
+
 /// Replay under the directory store's writer lock, before publishing its index.
 pub(super) fn apply_binding(
     path: &Path,
@@ -460,14 +482,13 @@ pub(super) fn apply_binding(
     workspace: Option<&Path>,
     saved: &[SessionMetadata],
 ) -> Result<(), AgentError> {
-    let mut bindings = read_tui_bindings(path)?;
-    if let Some(root) = workspace {
-        bindings.retain(|id, _| saved.iter().any(|entry| entry.session == *id));
-        bindings.insert(session.clone(), root.to_owned());
-    } else if bindings.remove(session).is_none() {
+    let Some(bindings) = updated_bindings(path, session, workspace, saved)? else {
         return Ok(());
-    }
-    write_tui_bindings(path, &bindings)
+    };
+    let bytes = encode_tui_bindings(&bindings)?;
+    let mut uncertain = false;
+    atomic_write(path, &bytes, &mut uncertain, sync_directory)
+        .map_err(|_| store_error("TUI session project bindings could not be written"))
 }
 
 fn read_tui_bindings(path: &Path) -> Result<HashMap<SessionId, PathBuf>, AgentError> {
@@ -514,10 +535,7 @@ fn read_tui_bindings(path: &Path) -> Result<HashMap<SessionId, PathBuf>, AgentEr
     Ok(bindings)
 }
 
-fn write_tui_bindings(
-    path: &Path,
-    bindings: &HashMap<SessionId, PathBuf>,
-) -> Result<(), AgentError> {
+fn encode_tui_bindings(bindings: &HashMap<SessionId, PathBuf>) -> Result<Vec<u8>, AgentError> {
     let mut ordered: Vec<_> = bindings.iter().collect();
     ordered.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
     let sessions = ordered
@@ -540,9 +558,7 @@ fn write_tui_bindings(
     if bytes.len() > MAX_BINDINGS_BYTES {
         return Err(store_error("TUI session project bindings are too large"));
     }
-    let mut uncertain = false;
-    atomic_write(path, &bytes, &mut uncertain, sync_directory)
-        .map_err(|_| store_error("TUI session project bindings could not be written"))
+    Ok(bytes)
 }
 
 #[cfg(all(test, unix))]
@@ -551,7 +567,8 @@ mod tests {
 
     use nxa_core::store::StoredMessage;
     use nxa_core::{
-        ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionStore,
+        ErrorCategory, ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint,
+        SessionStore,
     };
 
     use super::*;
@@ -653,8 +670,7 @@ mod tests {
             Some(&fixture.config_path),
             Some(fixture.project.clone()),
         );
-        assert!(source.source_present());
-        let listed = source.list_project_sessions(128).unwrap();
+        let listed = source.list_project_sessions(128).unwrap().sessions;
         let ids: Vec<_> = listed.iter().map(|entry| entry.session.as_str()).collect();
         assert_eq!(ids, vec!["sess-default", "sess-project"]);
 
@@ -682,6 +698,7 @@ mod tests {
         let ids: Vec<_> = without_default
             .list_project_sessions(128)
             .unwrap()
+            .sessions
             .into_iter()
             .map(|entry| entry.session.as_str().to_owned())
             .collect();
@@ -689,6 +706,7 @@ mod tests {
         let limited: Vec<_> = without_default
             .list_project_sessions(1)
             .unwrap()
+            .sessions
             .into_iter()
             .map(|entry| entry.session.as_str().to_owned())
             .collect();
@@ -706,7 +724,13 @@ mod tests {
             Some(&fixture.config_path),
             Some(fixture.project.clone()),
         );
-        assert!(wrong.list_project_sessions(128).unwrap().is_empty());
+        assert!(
+            wrong
+                .list_project_sessions(128)
+                .unwrap()
+                .sessions
+                .is_empty()
+        );
 
         // Reading the source never writes, repairs, or releases the lock.
         assert_eq!(
@@ -873,7 +897,9 @@ mod tests {
                 path,
                 None,
             );
-            assert!(source.list_project_sessions(10).unwrap().is_empty());
+            let listing = source.list_project_sessions(10).unwrap();
+            assert!(listing.sessions.is_empty());
+            assert_eq!(listing.shared_unavailable, source.projects_path.is_none());
             assert!(source.load_project_session(&id).is_err());
         }
         let source = SharedHistorySource::scoped(
@@ -942,6 +968,7 @@ mod tests {
                 !source
                     .list_project_sessions(64)
                     .unwrap()
+                    .sessions
                     .iter()
                     .any(|item| item.session == id)
             );
@@ -967,7 +994,7 @@ mod tests {
             Some(&fixture.config_path),
             Some(fixture.project.clone()),
         );
-        let listed = source.list_project_sessions(64).unwrap();
+        let listed = source.list_project_sessions(64).unwrap().sessions;
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].session.as_str(), "sess-default");
         let _ = fs::remove_dir_all(fixture.root);
@@ -991,16 +1018,46 @@ mod tests {
         assert!(local.list_sessions(64).unwrap().is_empty());
         assert!(local.prepare_restore(&id).is_err());
         assert!(local.delete_session(&id).is_err());
-        assert!(local.load_source_records(&id, 0, 10).unwrap().is_empty());
+        assert!(local.load_source_records(&id, 0, 10).is_err());
         assert!(!local.bindings_path().exists());
         drop(local);
         let _ = fs::remove_dir_all(fixture.root);
     }
 
     #[test]
-    fn failed_binding_replays_original_workspace_before_exposing_import() {
+    fn pending_binding_replays_original_workspace_before_exposing_import() {
         let fixture = fixture("binding-recovery");
         let directory = fixture.root.join("local");
+        let id = SessionId::new("sess-project").unwrap();
+        let store = DirectorySessionStore::open(&directory).unwrap();
+        let bindings = store.bindings_path();
+        let checkpoint = fixture.writer.load_session(&id).unwrap();
+        let records = fixture.writer.load_source_records(&id, 0, 10).unwrap();
+        // Simulate a crash after the staged body and binding intent are durable.
+        let body = crate::encode(&[checkpoint], &[], &[], &records).unwrap();
+        let mut uncertain = false;
+        crate::atomic_write(
+            &store.staging_path(),
+            &body,
+            &mut uncertain,
+            crate::sync_directory,
+        )
+        .unwrap();
+        let intent = serde_json::to_vec(&serde_json::json!({
+            "session": id.as_str(),
+            "revision": 1,
+            "project": crate::shared::project_path(&fixture.project).unwrap(),
+        }))
+        .unwrap();
+        crate::atomic_write(
+            &store.journal_path(),
+            &intent,
+            &mut uncertain,
+            crate::sync_directory,
+        )
+        .unwrap();
+        drop(store);
+
         let source = |root: &Path| {
             SharedHistorySource::new(
                 fixture.shared_directory.clone(),
@@ -1009,25 +1066,13 @@ mod tests {
                 None,
             )
         };
-        let mut local = DirectorySessionStore::open(&directory)
-            .unwrap()
-            .with_shared_history(source(&fixture.project));
-        let id = SessionId::new("sess-project").unwrap();
-        let bindings = directory.join(BINDINGS_FILE_NAME);
-        // Force the sidecar write to fail after the body was installed.
-        fs::create_dir(&bindings).unwrap();
-        assert!(local.prepare_restore(&id).is_err());
-        assert!(local.journal_path().exists());
-        assert!(local.session_path(&id).exists());
-        assert!(local.list_sessions(64).is_err());
-        drop(local);
-        fs::remove_dir(&bindings).unwrap();
         let mut other = DirectorySessionStore::open(&directory)
             .unwrap()
             .with_shared_history(source(&fixture.root));
         assert!(other.list_sessions(64).unwrap().is_empty());
         assert!(other.prepare_restore(&id).is_err());
         assert!(other.delete_session(&id).is_err());
+        assert!(!other.journal_path().exists());
         drop(other);
         let mut local = DirectorySessionStore::open(&directory)
             .unwrap()
@@ -1042,6 +1087,218 @@ mod tests {
         assert!(!read_tui_bindings(&bindings).unwrap().contains_key(&id));
         assert!(local.load_session(&id).is_err());
         assert!(fixture.writer.load_session(&id).is_ok());
+        drop(local);
+        let _ = fs::remove_dir_all(fixture.root);
+    }
+
+    #[test]
+    fn corrupted_bindings_fail_before_creating_a_recovery_transaction() {
+        let fixture = fixture("corrupt-bindings");
+        let directory = fixture.root.join("local");
+        let source = SharedHistorySource::new(
+            fixture.shared_directory.clone(),
+            fixture.project.clone(),
+            Some(&fixture.config_path),
+            None,
+        );
+        let mut local = DirectorySessionStore::open(&directory)
+            .unwrap()
+            .with_shared_history(source);
+        let bindings = directory.join(BINDINGS_FILE_NAME);
+        fs::write(&bindings, b"invalid").unwrap();
+
+        let imported = SessionId::new("sess-project").unwrap();
+        let error = local.prepare_restore(&imported).unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::StorageFailure);
+        assert!(!local.journal_path().exists());
+        assert!(!local.staging_path().exists());
+
+        let fresh = SessionCheckpoint::new(
+            SessionId::new("sess-fresh").unwrap(),
+            STORE_FORMAT_REVISION,
+            1,
+            vec![StoredMessage {
+                source: "user".into(),
+                text: "fresh".into(),
+                complete: true,
+            }],
+            "test-profile",
+        )
+        .unwrap();
+        let error = local.initialize_session(&fresh).unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::StorageFailure);
+        assert!(!local.journal_path().exists());
+        assert!(!local.staging_path().exists());
+        assert!(local.sessions.is_empty());
+        drop(local);
+
+        fs::remove_file(&bindings).unwrap();
+        let mut local = DirectorySessionStore::open(&directory)
+            .unwrap()
+            .with_shared_history(SharedHistorySource::new(
+                fixture.shared_directory.clone(),
+                fixture.project.clone(),
+                Some(&fixture.config_path),
+                None,
+            ));
+        local.prepare_restore(&imported).unwrap();
+        let error = local
+            .prepare_restore(&SessionId::new("sess-unlisted").unwrap())
+            .unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::InvalidInput);
+        let error = local
+            .delete_session(&SessionId::new("sess-unlisted").unwrap())
+            .unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::InvalidInput);
+        drop(local);
+        let _ = fs::remove_dir_all(fixture.root);
+    }
+
+    #[test]
+    fn cached_and_reopened_bodies_require_current_project_authorization() {
+        let fixture = fixture("cache-scope");
+        let directory = fixture.root.join("local");
+        let id = SessionId::new("sess-project").unwrap();
+        let mut local = DirectorySessionStore::open(&directory)
+            .unwrap()
+            .with_shared_history(SharedHistorySource::new(
+                fixture.shared_directory.clone(),
+                fixture.project.clone(),
+                Some(&fixture.config_path),
+                None,
+            ));
+        local.prepare_restore(&id).unwrap();
+        assert_eq!(local.last_source_sequence(&id).unwrap(), 1);
+        let other = SharedHistorySource::scoped(None, Some(&fixture.root), None, None);
+        let local = local.with_shared_history(other.clone());
+        let check = |store: &DirectorySessionStore| {
+            assert!(store.load_session(&id).is_err());
+            assert!(store.load_source_records(&id, 0, 10).is_err());
+            assert!(store.last_source_sequence(&id).is_err());
+            assert!(recover_session(store, &id).is_err());
+        };
+        check(&local);
+        drop(local);
+        let local = DirectorySessionStore::open(&directory)
+            .unwrap()
+            .with_shared_history(other);
+        check(&local);
+        drop(local);
+        let _ = fs::remove_dir_all(fixture.root);
+    }
+
+    #[test]
+    fn local_delete_rejects_bad_bindings_before_journaling() {
+        let fixture = fixture("delete-preflight");
+        let directory = fixture.root.join("local");
+        let id = SessionId::new("sess-project").unwrap();
+        let mut local = DirectorySessionStore::open(&directory).unwrap();
+        local
+            .initialize_session(&fixture.writer.load_session(&id).unwrap())
+            .unwrap();
+        nxa_config::projects::write_project_data(&local.bindings_path(), b"invalid").unwrap();
+        assert_eq!(
+            local.delete_session(&id).unwrap_err().category(),
+            ErrorCategory::StorageFailure
+        );
+        assert!(!local.journal_path().exists());
+        assert!(local.load_session(&id).is_ok());
+        drop(local);
+        let mut reopened = DirectorySessionStore::open(&directory).unwrap();
+        assert!(reopened.load_session(&id).is_ok());
+        fs::remove_file(reopened.bindings_path()).unwrap();
+        reopened.delete_session(&id).unwrap();
+        drop(reopened);
+        let _ = fs::remove_dir_all(fixture.root);
+    }
+
+    #[test]
+    fn missing_mappings_report_partial_results_but_no_source_is_normal() {
+        let fixture = fixture("missing-mappings");
+        let scope = |directory| {
+            SharedHistorySource::scoped(
+                directory,
+                Some(&fixture.project),
+                None,
+                Some(fixture.project.clone()),
+            )
+        };
+        let mut local = DirectorySessionStore::open(fixture.root.join("local"))
+            .unwrap()
+            .with_shared_history(scope(None));
+        let id = SessionId::new("sess-project").unwrap();
+        assert!(!local.session_listing(10).unwrap().shared_unavailable);
+        assert_eq!(
+            local.prepare_restore(&id).unwrap_err().category(),
+            ErrorCategory::InvalidInput
+        );
+        local = local.with_shared_history(scope(Some(fixture.shared_directory.clone())));
+        let partial = local.session_listing(10).unwrap();
+        assert!(partial.shared_unavailable);
+        assert_eq!(partial.sessions.len(), 1);
+        assert_eq!(partial.sessions[0].session.as_str(), "sess-default");
+        local.prepare_restore(&partial.sessions[0].session).unwrap();
+        fs::remove_file(fixture.shared_directory.join("session-projects.json")).unwrap();
+        assert_eq!(local.session_listing(10).unwrap(), partial);
+        assert_eq!(
+            local.prepare_restore(&id).unwrap_err().category(),
+            ErrorCategory::StorageFailure
+        );
+        drop(local);
+        let _ = fs::remove_dir_all(fixture.root);
+    }
+
+    #[test]
+    fn restore_capacity_is_distinct_from_a_missing_target() {
+        let fixture = fixture("restore-capacity");
+        let directory = fixture.root.join("local");
+        let source = SharedHistorySource::new(
+            fixture.shared_directory.clone(),
+            fixture.project.clone(),
+            Some(&fixture.config_path),
+            None,
+        );
+        let mut local = DirectorySessionStore::open(&directory)
+            .unwrap()
+            .with_shared_history(source);
+        local.sessions.extend(
+            (0..nxa_core::store::MAX_SESSIONS).map(|index| SessionMetadata {
+                session: SessionId::new(format!("sess-full-{index}")).unwrap(),
+                logical_revision: 1,
+            }),
+        );
+        let error = local
+            .prepare_restore(&SessionId::new("sess-project").unwrap())
+            .unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::ResourceLimit);
+        assert!(error.message().contains("session capacity reached"));
+        for target in ["sess-unknown", "sess-other"] {
+            let error = local
+                .prepare_restore(&SessionId::new(target).unwrap())
+                .unwrap_err();
+            assert_eq!(error.category(), ErrorCategory::InvalidInput);
+        }
+        let checkpoint = fixture
+            .writer
+            .load_session(&SessionId::new("sess-project").unwrap())
+            .unwrap();
+        assert_eq!(
+            local
+                .initialize_session(&checkpoint)
+                .unwrap_err()
+                .category(),
+            ErrorCategory::ResourceLimit
+        );
+        nxa_config::projects::write_project_data(
+            &directory.join("session-store.json"),
+            &crate::encode(&[checkpoint], &[], &[], &[]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            local.import_legacy_sessions().unwrap_err().category(),
+            ErrorCategory::ResourceLimit
+        );
+        assert!(!local.journal_path().exists());
         drop(local);
         let _ = fs::remove_dir_all(fixture.root);
     }

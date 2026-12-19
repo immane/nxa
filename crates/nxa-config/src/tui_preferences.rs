@@ -5,19 +5,17 @@
 //! document. Missing files and fields retain the built-in defaults.
 
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use crate::settings::strip_comments;
-use crate::store::{ConfigError, MAX_DOCUMENT_BYTES, invalid, parse_document};
+use crate::settings::{parse_settings, read_bounded_document};
+use crate::store::{ConfigError, invalid};
 
 /// File name beside the provider/model document.
-pub const TUI_CONFIG_FILE_NAME: &str = "tui.json";
+const TUI_CONFIG_FILE_NAME: &str = "tui.json";
 /// Optional environment override naming a different TUI preference file.
-pub const TUI_CONFIG_ENV_VAR: &str = "NXA_TUI_CONFIG";
+const TUI_CONFIG_ENV_VAR: &str = "NXA_TUI_CONFIG";
 /// Internal TUI-to-child transport for the selected session source.
 pub const TUI_SESSION_SOURCE_ENV: &str = "NXA_TUI_SESSION_SOURCE";
 /// Internal TUI-to-child transport for the shared session store directory.
@@ -64,7 +62,7 @@ impl TuiSessionSource {
 }
 
 /// TUI-local session-source preferences.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TuiSessionConfig {
     /// Defaults to sharing read-only access with the App/Server/Web store.
@@ -82,20 +80,9 @@ pub struct TuiSessionConfig {
     pub shared_default_project: Option<String>,
 }
 
-impl Default for TuiSessionConfig {
-    fn default() -> Self {
-        Self {
-            source: TuiSessionSource::Shared,
-            shared_store: None,
-            shared_projects: None,
-            shared_default_project: None,
-        }
-    }
-}
-
 impl TuiSessionConfig {
     /// Rejects empty, oversized, or NUL-containing path strings.
-    pub fn validate(&self) -> Result<(), ConfigError> {
+    fn validate(&self) -> Result<(), ConfigError> {
         for path in [
             self.shared_store.as_deref(),
             self.shared_projects.as_deref(),
@@ -125,23 +112,17 @@ struct TuiPreferencesFile {
 /// locations. Unlike a platform-native app store, this follows the existing
 /// user configuration convention on every Unix platform.
 #[must_use]
-pub fn default_tui_config_path_with(
+fn default_tui_config_path_with(
     xdg_config_home: Option<String>,
     home: Option<String>,
 ) -> Option<PathBuf> {
-    let base = xdg_config_home
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            home.filter(|value| !value.is_empty())
-                .map(|home| format!("{home}/.config"))
-        })?;
-    Some(PathBuf::from(base).join("nxa").join(TUI_CONFIG_FILE_NAME))
+    crate::store::default_path_with(xdg_config_home, home)
+        .map(|path| path.with_file_name(TUI_CONFIG_FILE_NAME))
 }
 
 /// Returns the default TUI preference path (`$XDG_CONFIG_HOME/nxa/tui.json`,
 /// else `$HOME/.config/nxa/tui.json`).
-#[must_use]
-pub fn default_tui_config_path() -> Option<PathBuf> {
+fn default_tui_config_path() -> Option<PathBuf> {
     default_tui_config_path_with(
         std::env::var("XDG_CONFIG_HOME").ok(),
         std::env::var("HOME").ok(),
@@ -170,15 +151,12 @@ pub fn load_tui_session_config(path: Option<&Path>) -> Result<TuiSessionConfig, 
         }
         Err(_) => return Err(invalid("TUI preferences could not be read")),
     };
-    let mut text = String::new();
-    file.take((MAX_DOCUMENT_BYTES + 1) as u64)
-        .read_to_string(&mut text)
-        .map_err(|_| invalid("TUI preferences could not be read"))?;
-    if text.len() > MAX_DOCUMENT_BYTES {
-        return Err(invalid("TUI preferences are too large"));
-    }
-    let stripped = strip_comments(&text)?;
-    let value: Value = parse_document(&stripped)?;
+    let text = read_bounded_document(
+        file,
+        "TUI preferences could not be read",
+        "TUI preferences are too large",
+    )?;
+    let value = parse_settings(&text).map_err(|_| invalid("TUI preferences are invalid"))?;
     let file: TuiPreferencesFile =
         serde_json::from_value(value).map_err(|_| invalid("TUI preferences are invalid"))?;
     if file.revision != TUI_CONFIG_REVISION {

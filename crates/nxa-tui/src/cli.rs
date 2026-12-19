@@ -978,6 +978,7 @@ struct SessionRegistry {
     active: usize,
     backend: InProcessBackend,
     maintenance: Option<(SessionId, tokio::sync::oneshot::Receiver<String>)>,
+    shared_history: bool,
 }
 
 impl SessionRegistry {
@@ -992,6 +993,7 @@ impl SessionRegistry {
             active: 0,
             backend,
             maintenance: None,
+            shared_history: false,
         }
     }
 
@@ -3018,6 +3020,33 @@ fn handle_session_command(sessions: &mut SessionRegistry, args: &SessionArgs) ->
     }
 }
 
+fn legacy_import_notice(count: usize, shared_history: bool) -> String {
+    if shared_history {
+        format!(
+            "imported {count} legacy sessions; legacy history is unbound and hidden in shared mode — set session.source to \"local\" to view it"
+        )
+    } else {
+        format!("imported {count} legacy sessions; use :session list, then :session restore <id>")
+    }
+}
+
+fn saved_listing_failure(error: Option<&nxa_core::AgentError>, suffix: &str) -> String {
+    match error {
+        Some(error) => format!("saved session listing failed: {}{suffix}", error.message()),
+        None => format!("saved session listing failed{suffix}"),
+    }
+}
+
+fn delete_failure_notice(id: &str, error: &nxa_core::AgentError) -> String {
+    if error.category() == nxa_core::ErrorCategory::StorageFailure {
+        format!(
+            "could not delete saved session {id}: {error}; restart the TUI to reconcile storage before retrying"
+        )
+    } else {
+        format!("could not delete saved session {id}: {error}")
+    }
+}
+
 fn live_session_choices(sessions: &SessionRegistry) -> Vec<nxa_tui::state::SessionChoice> {
     sessions
         .slots
@@ -3039,6 +3068,8 @@ fn live_session_choices(sessions: &SessionRegistry) -> Vec<nxa_tui::state::Sessi
         })
         .collect()
 }
+
+const PARTIAL_HISTORY_NOTICE: &str = "Shared history is incomplete. Check the shared store, its project bindings and session.shared_projects.";
 
 async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionArgs) {
     sessions.poll_maintenance();
@@ -3070,7 +3101,11 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                     .await;
                 if reply.reply() == CommandReply::Accepted && reply.has_sessions() {
                     if reply.shared_history_unavailable() {
-                        sessions.active_mut().front.state.notice("Shared history unavailable; showing this project's local sessions only.");
+                        sessions
+                            .active_mut()
+                            .front
+                            .state
+                            .notice(PARTIAL_HISTORY_NOTICE);
                     }
                     for entry in reply.sessions() {
                         if choices
@@ -3086,11 +3121,9 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                         });
                     }
                 } else {
-                    sessions
-                        .active_mut()
-                        .front
-                        .state
-                        .notice("saved session listing failed; showing live sessions only");
+                    let notice =
+                        saved_listing_failure(reply.error(), "; showing live sessions only");
+                    sessions.active_mut().front.state.notice(&notice);
                 }
             }
             sessions
@@ -3104,9 +3137,7 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                 "importing legacy sessions through the stdio backend; this does not roll back",
             );
             let message = match sessions.backend.import_legacy_sessions_async().await {
-                Ok(count) => format!(
-                    "imported {count} legacy sessions; use :session list, then :session restore <id>"
-                ),
+                Ok(count) => legacy_import_notice(count, sessions.shared_history),
                 Err(error) => format!(
                     "legacy session import failed: {error}; it may be partially complete; restart the TUI to reconcile storage before retrying"
                 ),
@@ -3137,9 +3168,7 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
             };
             let message = match sessions.backend.delete_session_async(&session).await {
                 Ok(()) => format!("deleted saved session {id}"),
-                Err(error) => format!(
-                    "could not delete saved session {id}: {error}; restart the TUI to reconcile storage before retrying"
-                ),
+                Err(error) => delete_failure_notice(id, &error),
             };
             sessions.active_mut().front.state.notice(&message);
         }
@@ -3151,12 +3180,11 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                 .state
                 .notice("explicitly reading the legacy session file to import saved sessions in background; quitting does not roll it back");
             let (sender, receiver) = tokio::sync::oneshot::channel();
+            let shared_history = sessions.shared_history;
             sessions.maintenance = Some((sessions.active().front.session.clone(), receiver));
             tokio::task::spawn_blocking(move || {
                 let message = match backend.import_legacy_sessions() {
-                    Ok(count) => format!(
-                        "imported {count} legacy sessions; use :session list, then :session restore <id>"
-                    ),
+                    Ok(count) => legacy_import_notice(count, shared_history),
                     Err(error) => format!(
                         "legacy session import failed: {error}; it may be partially complete; restart the TUI to reconcile storage before retrying"
                     ),
@@ -3196,9 +3224,7 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
             tokio::task::spawn_blocking(move || {
                 let message = match backend.delete_session(&session) {
                     Ok(()) => format!("deleted saved session {id}"),
-                    Err(error) => format!(
-                        "could not delete saved session {id}: {error}; restart the TUI to reconcile storage before retrying"
-                    ),
+                    Err(error) => delete_failure_notice(&id, &error),
                 };
                 let _ = sender.send(message);
             });
@@ -3218,16 +3244,20 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                 .await;
             if reply.reply() == CommandReply::Accepted && reply.has_sessions() {
                 if reply.shared_history_unavailable() {
-                    sessions.active_mut().front.state.notice(
-                        "Shared history unavailable; showing this project's local sessions only.",
-                    );
-                }
-                if reply.sessions().is_empty() {
                     sessions
                         .active_mut()
                         .front
                         .state
-                        .notice("no saved sessions");
+                        .notice(PARTIAL_HISTORY_NOTICE);
+                }
+                if reply.sessions().is_empty() {
+                    sessions.active_mut().front.state.notice(
+                        if reply.shared_history_unavailable() {
+                            "no verified sessions available for this project"
+                        } else {
+                            "no saved sessions"
+                        },
+                    );
                 } else {
                     for entry in reply.sessions() {
                         if sessions
@@ -3245,11 +3275,8 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                     }
                 }
             } else {
-                sessions
-                    .active_mut()
-                    .front
-                    .state
-                    .notice("saved session listing failed");
+                let notice = saved_listing_failure(reply.error(), "");
+                sessions.active_mut().front.state.notice(&notice);
             }
         }
         SessionArgs::Restore(id) => restore_persisted_session(sessions, id).await,
@@ -3312,12 +3339,12 @@ async fn restore_persisted_session(sessions: &mut SessionRegistry, id: &str) {
             .await
         {
             Ok(restored) => restored,
-            Err(_) => {
+            Err(error) => {
                 sessions
                     .active_mut()
                     .front
                     .state
-                    .notice("saved session could not be restored");
+                    .notice(&format!("saved session could not be restored: {error}"));
                 return;
             }
         }
@@ -3352,11 +3379,13 @@ async fn restore_persisted_session(sessions: &mut SessionRegistry, id: &str) {
             }))
             .await;
         if reply.reply() != CommandReply::Accepted {
-            sessions
-                .active_mut()
-                .front
-                .state
-                .notice("saved session could not be restored");
+            let notice = match reply.error() {
+                Some(error) => {
+                    format!("saved session could not be restored: {}", error.message())
+                }
+                None => "saved session could not be restored".to_owned(),
+            };
+            sessions.active_mut().front.state.notice(&notice);
             return;
         }
         (backend_session, streams, session, reply)
@@ -4201,6 +4230,7 @@ async fn interactive(
         },
         process_backend,
     );
+    sessions.shared_history = session_source.scoped;
     let mut gate = RefreshGate::new(Duration::from_millis(
         sessions
             .active()
@@ -7848,6 +7878,10 @@ mod cov_main_topup {
         execute_session_command(&mut sessions, &SessionArgs::Import).await;
         finish_maintenance(&mut sessions).await;
         assert!(transcript(&sessions.active().front).contains("imported 0 legacy sessions"));
+        sessions.shared_history = true;
+        execute_session_command(&mut sessions, &SessionArgs::Import).await;
+        finish_maintenance(&mut sessions).await;
+        assert!(transcript(&sessions.active().front).contains("set session.source to \"local\""));
         drop(sessions);
 
         let store = nxa_session::DirectorySessionStore::open(&directory).expect("store reopens");

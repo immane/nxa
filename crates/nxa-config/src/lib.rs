@@ -106,9 +106,8 @@ pub use store::{
     summary, update,
 };
 pub use tui_preferences::{
-    TUI_CONFIG_ENV_VAR, TUI_CONFIG_FILE_NAME, TUI_SESSION_SOURCE_ENV,
-    TUI_SHARED_DEFAULT_PROJECT_ENV, TUI_SHARED_PROJECTS_ENV, TUI_SHARED_STORE_ENV,
-    TuiSessionConfig, TuiSessionSource, default_tui_config_path, default_tui_config_path_with,
-    load_tui_session_config, resolve_tui_config_path,
+    TUI_SESSION_SOURCE_ENV, TUI_SHARED_DEFAULT_PROJECT_ENV, TUI_SHARED_PROJECTS_ENV,
+    TUI_SHARED_STORE_ENV, TuiSessionConfig, TuiSessionSource, load_tui_session_config,
+    resolve_tui_config_path,
 };
 pub use tui_settings::{ThemeSettings, TuiSettings};

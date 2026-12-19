@@ -387,13 +387,25 @@ pub fn load_settings(
 }
 
 fn read_settings(file: std::fs::File) -> Result<String, ConfigError> {
-    // Read at most one byte beyond the budget, including for growing files and pipes.
+    read_bounded_document(
+        file,
+        "settings document could not be read",
+        "settings document is too large",
+    )
+}
+
+/// Read at most one byte beyond the budget, including for growing files and pipes.
+pub(crate) fn read_bounded_document(
+    file: std::fs::File,
+    read_error: &'static str,
+    size_error: &'static str,
+) -> Result<String, ConfigError> {
     let mut text = String::new();
     file.take((MAX_DOCUMENT_BYTES + 1) as u64)
         .read_to_string(&mut text)
-        .map_err(|_| invalid("settings document could not be read"))?;
+        .map_err(|_| invalid(read_error))?;
     if text.len() > MAX_DOCUMENT_BYTES {
-        return Err(invalid("settings document is too large"));
+        return Err(invalid(size_error));
     }
     Ok(text)
 }
@@ -435,7 +447,7 @@ pub fn settings_json(settings: &EffectiveSettings) -> String {
     .expect("validated operational settings are JSON serializable")
 }
 
-fn parse_settings(text: &str) -> Result<Value, ConfigError> {
+pub(crate) fn parse_settings(text: &str) -> Result<Value, ConfigError> {
     parse_document(&strip_comments(text)?)
 }
 
