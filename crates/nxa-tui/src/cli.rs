@@ -3069,6 +3069,9 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                     ))
                     .await;
                 if reply.reply() == CommandReply::Accepted && reply.has_sessions() {
+                    if reply.shared_history_unavailable() {
+                        sessions.active_mut().front.state.notice("Shared history unavailable; showing this project's local sessions only.");
+                    }
                     for entry in reply.sessions() {
                         if choices
                             .iter()
@@ -3214,6 +3217,11 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                 ))
                 .await;
             if reply.reply() == CommandReply::Accepted && reply.has_sessions() {
+                if reply.shared_history_unavailable() {
+                    sessions.active_mut().front.state.notice(
+                        "Shared history unavailable; showing this project's local sessions only.",
+                    );
+                }
                 if reply.sessions().is_empty() {
                     sessions
                         .active_mut()
@@ -4084,13 +4092,15 @@ async fn interactive(
                 if session_config.demo {
                     InProcessBackend::new(session_config.clone(), None)
                 } else {
-                    let store = match session_source.shared_store {
-                        Some(shared_store) => nxa_tui_local::application_session_store_with_source(
+                    let store = if session_source.scoped {
+                        nxa_tui_local::application_session_store_with_source(
                             &session_config,
-                            shared_store,
+                            session_source.shared_store,
+                            session_source.projects_path,
                             session_source.default_project_root,
-                        )?,
-                        None => nxa_tui_local::application_session_store()?,
+                        )?
+                    } else {
+                        nxa_tui_local::application_session_store()?
                     };
                     InProcessBackend::new(session_config.clone(), Some(store))
                 }

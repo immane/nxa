@@ -10,16 +10,17 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use nxa_config::{
-    LaunchSettings, TUI_SESSION_SOURCE_ENV, TUI_SHARED_DEFAULT_PROJECT_ENV, TUI_SHARED_STORE_ENV,
-    TuiSessionConfig, TuiSessionSource,
+    LaunchSettings, TUI_SESSION_SOURCE_ENV, TUI_SHARED_DEFAULT_PROJECT_ENV,
+    TUI_SHARED_PROJECTS_ENV, TUI_SHARED_STORE_ENV, TuiSessionConfig, TuiSessionSource,
 };
 
 /// Effective read-only shared-source configuration for one TUI process.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ResolvedSessionSource {
-    /// Shared App/Server/Web session-store directory; `None` selects local-only
-    /// TUI history.
+    /// Project isolation applies even if no shared store can be discovered.
+    pub(crate) scoped: bool,
     pub(crate) shared_store: Option<PathBuf>,
+    pub(crate) projects_path: Option<PathBuf>,
     /// Optional workspace root for sessions bound to the shared store's
     /// reserved `default` project.
     pub(crate) default_project_root: Option<PathBuf>,
@@ -28,37 +29,34 @@ pub(crate) struct ResolvedSessionSource {
 impl ResolvedSessionSource {
     #[cfg(test)]
     pub(crate) fn enabled(&self) -> bool {
-        self.shared_store.is_some()
+        self.scoped
     }
 
     /// Configures the child environment. Spawn options apply `env` before
     /// `env_remove`, so keys we set are overridden and only absent internal
     /// variables are removed to prevent an inherited host value from leaking.
     pub(crate) fn apply_stdio_env(&self, options: &mut nxa_wire::SpawnOptions) {
-        if let Some(store) = &self.shared_store {
+        if self.scoped {
             options.env.push((
                 OsString::from(TUI_SESSION_SOURCE_ENV),
                 OsString::from(TuiSessionSource::Shared.as_str()),
             ));
-            options
-                .env
-                .push((OsString::from(TUI_SHARED_STORE_ENV), store.clone().into()));
-            if let Some(project) = &self.default_project_root {
-                options.env.push((
-                    OsString::from(TUI_SHARED_DEFAULT_PROJECT_ENV),
-                    project.clone().into(),
-                ));
-            } else {
-                options
-                    .env_remove
-                    .push(OsString::from(TUI_SHARED_DEFAULT_PROJECT_ENV));
-            }
         } else {
-            options.env_remove.extend([
-                OsString::from(TUI_SESSION_SOURCE_ENV),
-                OsString::from(TUI_SHARED_STORE_ENV),
-                OsString::from(TUI_SHARED_DEFAULT_PROJECT_ENV),
-            ]);
+            options
+                .env_remove
+                .push(OsString::from(TUI_SESSION_SOURCE_ENV));
+        }
+        for (key, path) in [
+            (TUI_SHARED_STORE_ENV, &self.shared_store),
+            (TUI_SHARED_PROJECTS_ENV, &self.projects_path),
+            (TUI_SHARED_DEFAULT_PROJECT_ENV, &self.default_project_root),
+        ] {
+            match path {
+                Some(path) if self.scoped => {
+                    options.env.push((key.into(), path.as_os_str().to_owned()))
+                }
+                _ => options.env_remove.push(key.into()),
+            }
         }
     }
 }
@@ -90,12 +88,18 @@ fn resolve_session_source_with(
         .session_store
         .as_deref()
         .map(|path| resolve_relative(cwd, path));
-    let store = explicit.or_else(|| match desktop_store {
-        Some(desktop) if desktop.join("session-store.json").is_file() => Some(desktop),
-        other => launch_store.or(other),
-    });
-    let Some(store) = store else {
-        return ResolvedSessionSource::default();
+    // Catalog IDs are local to one server. Select the store and catalog as a pair.
+    let custom_projects = preferences
+        .shared_projects
+        .as_deref()
+        .map(|path| resolve_relative(cwd, path));
+    let (shared_store, projects_path) = match (explicit, desktop_store) {
+        (Some(store), _) => (Some(store), custom_projects),
+        (None, Some(desktop)) if desktop.join("session-store.json").is_file() => (
+            Some(desktop),
+            nxa_config::default_path().map(|path| nxa_config::projects::path_near_config(&path)),
+        ),
+        _ => (launch_store, custom_projects),
     };
     // Both the App's current startup folder and launch.tools_root can change
     // independently of old `default` bindings. Only accept a user mapping.
@@ -104,7 +108,9 @@ fn resolve_session_source_with(
         .as_deref()
         .map(|path| resolve_relative(cwd, path));
     ResolvedSessionSource {
-        shared_store: Some(store),
+        scoped: true,
+        shared_store,
+        projects_path,
         default_project_root,
     }
 }
@@ -185,6 +191,7 @@ mod tests {
         let prefs = TuiSessionConfig {
             source: TuiSessionSource::Shared,
             shared_store: Some("custom-store".into()),
+            shared_projects: Some("server/projects.json".into()),
             shared_default_project: Some("custom-project".into()),
         };
         let resolved = resolve_session_source_with(
@@ -197,6 +204,10 @@ mod tests {
         assert_eq!(
             resolved.shared_store,
             Some(PathBuf::from("/workspace/custom-store"))
+        );
+        assert_eq!(
+            resolved.projects_path,
+            Some(PathBuf::from("/workspace/server/projects.json"))
         );
         assert_eq!(
             resolved.default_project_root,
@@ -227,6 +238,7 @@ mod tests {
         std::fs::remove_file(desktop.join("session-store.json")).unwrap();
         let resolved = resolve_session_source_with(&prefs, &launch, &cwd, false, Some(desktop));
         assert_eq!(resolved.shared_store, Some(launch_store));
+        assert_eq!(resolved.projects_path, None);
         assert_eq!(resolved.default_project_root, None);
         let _ = std::fs::remove_dir_all(cwd);
     }
@@ -235,6 +247,8 @@ mod tests {
     fn stdio_env_removes_inherited_values_and_encodes_shared_source() {
         let mut options = nxa_wire::SpawnOptions::default();
         ResolvedSessionSource {
+            scoped: true,
+            projects_path: Some(PathBuf::from("/server/projects.json")),
             shared_store: Some(PathBuf::from("/shared")),
             default_project_root: Some(PathBuf::from("/project")),
         }
@@ -252,19 +266,28 @@ mod tests {
             OsString::from("/shared")
         )));
         assert!(options.env.contains(&(
+            OsString::from(TUI_SHARED_PROJECTS_ENV),
+            OsString::from("/server/projects.json")
+        )));
+        assert!(options.env.contains(&(
             OsString::from(TUI_SHARED_DEFAULT_PROJECT_ENV),
             OsString::from("/project")
         )));
 
         let mut no_default = nxa_wire::SpawnOptions::default();
         ResolvedSessionSource {
+            scoped: true,
+            projects_path: None,
             shared_store: Some(PathBuf::from("/shared")),
             default_project_root: None,
         }
         .apply_stdio_env(&mut no_default);
         assert_eq!(
             no_default.env_remove,
-            vec![OsString::from(TUI_SHARED_DEFAULT_PROJECT_ENV)]
+            vec![
+                OsString::from(TUI_SHARED_PROJECTS_ENV),
+                OsString::from(TUI_SHARED_DEFAULT_PROJECT_ENV)
+            ]
         );
         assert!(no_default.env.contains(&(
             OsString::from(TUI_SESSION_SOURCE_ENV),
@@ -273,7 +296,7 @@ mod tests {
 
         let mut local = nxa_wire::SpawnOptions::default();
         ResolvedSessionSource::default().apply_stdio_env(&mut local);
-        assert_eq!(local.env_remove.len(), 3);
+        assert_eq!(local.env_remove.len(), 4);
         assert!(local.env.is_empty());
     }
 }

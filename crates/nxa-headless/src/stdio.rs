@@ -36,8 +36,8 @@ use nxa_bootstrap::{
 };
 use nxa_config::{
     ConfigError, ExecutionMode, ProtocolKind, ProviderProfile, ProviderSettings, SettingsProfile,
-    TUI_SESSION_SOURCE_ENV, TUI_SHARED_DEFAULT_PROJECT_ENV, TUI_SHARED_STORE_ENV, ToolsSettings,
-    UpdateError, UserConfig, parse_tool_network,
+    TUI_SESSION_SOURCE_ENV, TUI_SHARED_DEFAULT_PROJECT_ENV, TUI_SHARED_PROJECTS_ENV,
+    TUI_SHARED_STORE_ENV, ToolsSettings, UpdateError, UserConfig, parse_tool_network,
 };
 use nxa_core::provider::ModelContextItem;
 use nxa_core::{
@@ -165,7 +165,7 @@ pub fn run(args: &[String]) -> i32 {
         },
     };
 
-    let source = match tui_history_source(&loaded, &options) {
+    let source = match tui_history_source(&options) {
         Ok(source) => source,
         Err(message) => {
             write_stderr_line(&format!("nxa-headless: {message}"));
@@ -732,7 +732,6 @@ impl Shared {
 /// their existing local-only behavior. An unknown explicit value fails
 /// startup instead of silently ignoring a parent request.
 fn tui_history_source(
-    loaded: &LoadedConfiguration,
     options: &Options,
 ) -> Result<Option<nxa_session::SharedHistorySource>, &'static str> {
     let Some(source) = std::env::var_os(TUI_SESSION_SOURCE_ENV) else {
@@ -749,24 +748,16 @@ fn tui_history_source(
     if options.history.is_none() {
         return Ok(None);
     }
-    let Some(shared_store) = std::env::var_os(TUI_SHARED_STORE_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-    else {
-        return Ok(None);
+    let path = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
     };
-    let Some(workspace) = canonical_tools_root(options.tools_root.as_deref()).map(PathBuf::from)
-    else {
-        return Ok(None);
-    };
-    let default_project_root = std::env::var_os(TUI_SHARED_DEFAULT_PROJECT_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    let shared = nxa_session::SharedHistorySource::new(
-        shared_store,
-        workspace,
-        loaded.config_path(),
-        default_project_root,
+    let shared = nxa_session::SharedHistorySource::scoped(
+        path(TUI_SHARED_STORE_ENV),
+        options.tools_root.as_deref(),
+        path(TUI_SHARED_PROJECTS_ENV),
+        path(TUI_SHARED_DEFAULT_PROJECT_ENV),
     );
     Ok(Some(shared))
 }
@@ -2566,11 +2557,11 @@ async fn history_list(
             Some(response)
         }
         None => {
-            let listed = tokio::task::spawn_blocking(move || store.list_sessions(limit)).await;
+            let listed = tokio::task::spawn_blocking(move || store.session_listing(limit)).await;
             match listed {
-                Ok(Ok(sessions)) => Some(
+                Ok(Ok(listing)) => Some(
                     nxa_core::CommandResponse::new(request, CommandReply::Accepted, None)
-                        .with_sessions(sessions),
+                        .with_session_listing(listing),
                 ),
                 _ => None,
             }

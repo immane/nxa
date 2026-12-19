@@ -226,22 +226,14 @@ pub fn application_session_store() -> io::Result<SessionStoreHandle> {
 /// Opens the production store with the same project policy as the stdio child.
 pub fn application_session_store_with_source(
     config: &SessionConfig,
-    shared_store: std::path::PathBuf,
+    shared_store: Option<std::path::PathBuf>,
+    projects_path: Option<std::path::PathBuf>,
     default_project_root: Option<std::path::PathBuf>,
 ) -> io::Result<SessionStoreHandle> {
-    let Some(workspace) = config.tools_root.clone() else {
-        return application_session_store();
-    };
-    let config_path = config
-        .user_config
-        .lock()
-        .expect("user configuration lockable")
-        .path
-        .clone();
-    open_application_store(Some(nxa_session::SharedHistorySource::new(
+    open_application_store(Some(nxa_session::SharedHistorySource::scoped(
         shared_store,
-        workspace,
-        config_path.as_deref(),
+        config.tools_root.as_deref(),
+        projects_path,
         default_project_root,
     )))
 }

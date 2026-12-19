@@ -229,6 +229,17 @@ impl SessionStoreHandle {
             .list_sessions(limit)
     }
 
+    /// Lists visible history and reports degraded shared reads.
+    pub fn session_listing(
+        &self,
+        limit: usize,
+    ) -> Result<nxa_core::store::SessionListing, AgentError> {
+        self.0
+            .lock()
+            .map_err(|_| runtime_error(ErrorCategory::Internal, "session store is unavailable"))?
+            .session_listing(limit)
+    }
+
     /// Loads one saved checkpoint without restoring it into a runtime.
     pub fn load_session(&self, session: &SessionId) -> Result<SessionCheckpoint, AgentError> {
         self.0
@@ -1019,13 +1030,13 @@ impl Runtime {
                     "session store is unavailable",
                 )
             })?;
-            store.list_sessions(limit)
+            store.session_listing(limit)
         })
         .await;
         match result {
-            Ok(Ok(sessions)) if sessions.len() <= limit => {
+            Ok(Ok(listing)) if listing.sessions.len() <= limit => {
                 CommandResponse::new(command.request, CommandReply::Accepted, None)
-                    .with_sessions(sessions)
+                    .with_session_listing(listing)
             }
             _ => CommandResponse::new(command.request, CommandReply::Rejected, None),
         }

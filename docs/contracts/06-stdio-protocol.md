@@ -212,6 +212,11 @@ client shows its existing Helpers-unavailable notice. Helper events stay
 ordinary run events (for example child completion); no new event kinds are
 added.
 
+`history.list` may include `shared_unavailable: true` in an accepted result
+when the optional shared source could not be read. The `sessions` array then
+contains only verified local sessions for the workspace. The field is omitted
+for complete listings.
+
 `history.restore` creates a new live session whose session id is the saved
 `target` and loads the saved history into it with the runtime's restore
 operation (no replay and no restored grants). Restore does not select a

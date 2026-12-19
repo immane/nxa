@@ -1432,12 +1432,19 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
     let workspace = fixture.path.join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace directory");
     let config_path = fixture.path.join("config.json");
-    let projects_path = nxa_config::projects::path_near_config(&config_path);
+    let projects_path = fixture.path.join("server-projects.json");
     let mut catalog = nxa_config::projects::ProjectCatalog::default();
     let project = catalog
         .add("Workspace", &workspace)
         .expect("project admitted");
     catalog.save(&projects_path).expect("catalog saved");
+    // The child's own catalog has the same ID but points at another workspace.
+    let mut local_catalog = nxa_config::projects::ProjectCatalog::default();
+    let unrelated = local_catalog.add("Unrelated", &fixture.path).unwrap();
+    assert_eq!(unrelated.id, project.id);
+    local_catalog
+        .save(&nxa_config::projects::path_near_config(&config_path))
+        .unwrap();
     let shared_directory = fixture.path.join("shared-store");
     let mut writer =
         nxa_session::FileSessionStore::open(&shared_directory).expect("shared store opens");
@@ -1506,6 +1513,7 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
         &[
             ("NXA_TUI_SESSION_SOURCE", "shared"),
             ("NXA_TUI_SHARED_STORE", shared_arg),
+            ("NXA_TUI_SHARED_PROJECTS", projects_path.to_str().unwrap()),
             ("NXA_TUI_SHARED_DEFAULT_PROJECT", workspace_arg),
         ],
     );
@@ -1568,6 +1576,20 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
             .expect("writer still owns its lock")
             .len(),
         2
+    );
+
+    std::fs::write(&projects_path, "invalid").unwrap();
+    let degraded = send_reply(
+        &mut child,
+        "list-degraded",
+        "history.list",
+        json!({ "request": "req-list-degraded", "limit": 10 }),
+    );
+    assert_eq!(degraded["reply"], "accepted");
+    assert_eq!(degraded["result"]["shared_unavailable"], true);
+    assert_eq!(
+        degraded["result"]["sessions"][0]["session"],
+        "sess-shared-project"
     );
 
     child.close_stdin();

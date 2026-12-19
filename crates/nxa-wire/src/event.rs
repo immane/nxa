@@ -542,6 +542,9 @@ pub fn encode_command_response(response: &CommandResponse) -> Value {
         map.insert("run".to_owned(), json!(run.as_str()));
     }
     if response.has_sessions() {
+        if response.shared_history_unavailable() {
+            map.insert("shared_unavailable".to_owned(), Value::Bool(true));
+        }
         map.insert(
             "sessions".to_owned(),
             Value::Array(
@@ -610,7 +613,15 @@ pub fn decode_command_response(value: &Value) -> Result<CommandResponse, DecodeE
             .iter()
             .map(decode_session_metadata)
             .collect::<Result<Vec<_>, _>>()?;
-        response = response.with_sessions(sessions);
+        let shared_unavailable = match map.get("shared_unavailable") {
+            Some(Value::Bool(value)) => *value,
+            None => false,
+            _ => return Err(DecodeError::InvalidField("shared_unavailable")),
+        };
+        response = response.with_session_listing(nxa_core::store::SessionListing {
+            sessions,
+            shared_unavailable,
+        });
     }
     if let Some(value) = map.get("restored_session")
         && !value.is_null()

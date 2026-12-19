@@ -432,12 +432,6 @@ impl DirectorySessionStore {
         self
     }
 
-    fn active_source(&self) -> Option<&SharedHistorySource> {
-        self.shared
-            .as_ref()
-            .filter(|source| source.source_present())
-    }
-
     fn bindings_path(&self) -> PathBuf {
         self.index_path.with_file_name(shared::BINDINGS_FILE_NAME)
     }
@@ -1014,7 +1008,7 @@ impl SessionStore for DirectorySessionStore {
 
     fn prepare_restore(&mut self, session: &SessionId) -> Result<(), AgentError> {
         self.ensure_available()?;
-        let Some(source) = self.active_source() else {
+        let Some(source) = &self.shared else {
             return Ok(());
         };
         if self.sessions.iter().any(|entry| &entry.session == session) {
@@ -1050,14 +1044,21 @@ impl SessionStore for DirectorySessionStore {
     }
 
     fn list_sessions(&self, limit: usize) -> Result<Vec<SessionMetadata>, AgentError> {
+        Ok(self.session_listing(limit)?.sessions)
+    }
+
+    fn session_listing(&self, limit: usize) -> Result<nxa_core::store::SessionListing, AgentError> {
         self.ensure_available()?;
         let mut entries = self.sessions.clone();
-        if let Some(source) = self.active_source() {
+        if let Some(source) = &self.shared {
             return source.merge_sessions(&self.bindings_path(), entries, limit);
         }
         entries.sort_by(|left, right| left.session.as_str().cmp(right.session.as_str()));
         entries.truncate(limit);
-        Ok(entries)
+        Ok(nxa_core::store::SessionListing {
+            sessions: entries,
+            shared_unavailable: false,
+        })
     }
 
     fn load_session(&self, id: &SessionId) -> Result<SessionCheckpoint, AgentError> {
@@ -1158,7 +1159,7 @@ impl SessionStore for DirectorySessionStore {
         if !self.sessions.iter().any(|entry| &entry.session == session) {
             return Err(store_error("session was not found"));
         }
-        if let Some(source) = self.active_source() {
+        if let Some(source) = &self.shared {
             source.authorize_local(&self.bindings_path(), session)?;
         }
         *self

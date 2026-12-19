@@ -74,8 +74,8 @@ By default the TUI also offers a read-only view of the App/Server/Web
 snapshot and append-only journal without locking, truncating, repairing, or
 writing source files, retries a bounded read when the snapshot identity changes
 mid-read, and selects only sessions whose `session-projects.json` binding
-matches the canonical current TUI workspace (through the project catalog beside
-the user configuration, or the source store's reserved `default` project root).
+matches the canonical current TUI workspace through the source's own project
+catalog or an explicit mapping for the reserved `default` project.
 An explicit restore atomically copies the selected checkpoint and source history
 into the TUI's own `DirectorySessionStore` without operation records or grants;
 continued turns are written only there, and deleting the local copy never
@@ -86,13 +86,14 @@ on first save or import. Recovery applies the binding before publishing the
 index, even if the next process opens from a different workspace. Deletion
 removes the local binding in the same recoverable transaction. Existing
 transactions without a workspace remain readable; checkpoint and index formats
-are unchanged. While shared history is active, listing, restoring and deleting
-local sessions require a matching binding. A renamed startup label is not
-evidence of project ownership.
+are unchanged. In shared mode, listing, restoring and deleting local sessions
+require a matching binding regardless of snapshot availability. An unknown
+workspace never matches. Failed shared reads leave verified local sessions
+available and mark the listing incomplete. An invalid local binding file
+remains an error. A renamed startup label is not evidence of project ownership.
 The TUI-only `tui.json` `session.source = "local"` mode disables the shared view
-and keeps only local history. A missing shared snapshot falls back to local
-behavior; legacy local sessions without a project binding remain visible in
-local mode and are excluded while a shared source is active.
+and keeps only local history. Legacy local sessions without a project binding
+remain visible in local mode and are excluded in shared mode.
 Restore only populates the runtime's
 bounded history cache; unfinished calls are represented as unknown effects and
 are never replayed. A completed run reports saved only after its source records

@@ -222,8 +222,7 @@ pub struct CommandResponse {
     reply: CommandReply,
     error: Option<AgentError>,
     run: Option<RunId>,
-    sessions: Vec<crate::SessionMetadata>,
-    has_sessions: bool,
+    listing: Option<crate::store::SessionListing>,
     restored_session: Option<crate::SessionId>,
     restored_history: Vec<crate::provider::ModelContextItem>,
     restored_omitted_items: usize,
@@ -239,8 +238,7 @@ impl CommandResponse {
             reply,
             error: None,
             run,
-            sessions: Vec::new(),
-            has_sessions: false,
+            listing: None,
             restored_session: None,
             restored_history: Vec::new(),
             restored_omitted_items: 0,
@@ -276,16 +274,30 @@ impl CommandResponse {
 
     /// Attaches bounded metadata returned by an explicit session listing.
     #[must_use]
-    pub fn with_sessions(mut self, sessions: Vec<crate::SessionMetadata>) -> Self {
-        self.sessions = sessions;
-        self.has_sessions = true;
+    pub fn with_sessions(self, sessions: Vec<crate::SessionMetadata>) -> Self {
+        self.with_session_listing(crate::store::SessionListing {
+            sessions,
+            shared_unavailable: false,
+        })
+    }
+
+    #[must_use]
+    pub fn with_session_listing(mut self, listing: crate::store::SessionListing) -> Self {
+        self.listing = Some(listing);
         self
+    }
+
+    #[must_use]
+    pub fn shared_history_unavailable(&self) -> bool {
+        self.listing
+            .as_ref()
+            .is_some_and(|listing| listing.shared_unavailable)
     }
 
     /// Returns whether this response carries a listing, including an empty one.
     #[must_use]
     pub fn has_sessions(&self) -> bool {
-        self.has_sessions
+        self.listing.is_some()
     }
 
     /// Marks the session whose history was explicitly restored.
@@ -341,7 +353,9 @@ impl CommandResponse {
     /// Returns session metadata for a list command; never includes history.
     #[must_use]
     pub fn sessions(&self) -> &[crate::SessionMetadata] {
-        &self.sessions
+        self.listing
+            .as_ref()
+            .map_or(&[], |listing| listing.sessions.as_slice())
     }
 
     /// Returns the restored session identity, if this response restored one.
@@ -1320,8 +1334,7 @@ mod cov_commands_private {
             reply: CommandReply::Accepted,
             error: None,
             run: None,
-            sessions: Vec::new(),
-            has_sessions: false,
+            listing: None,
             restored_session: None,
             restored_history: Vec::new(),
             restored_omitted_items: 0,

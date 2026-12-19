@@ -239,8 +239,7 @@ impl SourceRecord {
     }
 }
 
-/// Bounded session-metadata lookup result. Listing never loads full
-/// conversation contents.
+/// Bounded session-metadata lookup result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionMetadata {
     /// Session identity.
@@ -249,13 +248,28 @@ pub struct SessionMetadata {
     pub logical_revision: u64,
 }
 
+/// A partial listing still contains only verified, visible sessions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionListing {
+    pub sessions: Vec<SessionMetadata>,
+    pub shared_unavailable: bool,
+}
+
 /// Session-store port. Narrow by design: bounded listing, selected-session
 /// load, versioned checkpoint save, and intent/outcome recording. A stale
 /// save must not overwrite a newer session silently; conflict policy lives
 /// in the implementation against `logical_revision`.
 pub trait SessionStore {
-    /// Lists up to `limit` session metadata entries without loading history.
+    /// Lists up to `limit` session metadata entries.
     fn list_sessions(&self, limit: usize) -> Result<Vec<SessionMetadata>, AgentError>;
+
+    /// Includes availability information for stores with an optional secondary source.
+    fn session_listing(&self, limit: usize) -> Result<SessionListing, AgentError> {
+        Ok(SessionListing {
+            sessions: self.list_sessions(limit)?,
+            shared_unavailable: false,
+        })
+    }
 
     /// Loads the selected session on demand.
     fn load_session(&self, id: &SessionId) -> Result<SessionCheckpoint, AgentError>;

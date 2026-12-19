@@ -22,6 +22,8 @@ pub const TUI_CONFIG_ENV_VAR: &str = "NXA_TUI_CONFIG";
 pub const TUI_SESSION_SOURCE_ENV: &str = "NXA_TUI_SESSION_SOURCE";
 /// Internal TUI-to-child transport for the shared session store directory.
 pub const TUI_SHARED_STORE_ENV: &str = "NXA_TUI_SHARED_STORE";
+/// Internal TUI-to-child transport for the source's project catalog.
+pub const TUI_SHARED_PROJECTS_ENV: &str = "NXA_TUI_SHARED_PROJECTS";
 /// Internal TUI-to-child transport for the shared store's default project root.
 pub const TUI_SHARED_DEFAULT_PROJECT_ENV: &str = "NXA_TUI_SHARED_DEFAULT_PROJECT";
 
@@ -71,6 +73,9 @@ pub struct TuiSessionConfig {
     /// from the process working directory.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shared_store: Option<String>,
+    /// Server's projects.json for a custom shared store.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_projects: Option<String>,
     /// Optional workspace root for sessions bound to the shared store's
     /// reserved `default` project.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,6 +87,7 @@ impl Default for TuiSessionConfig {
         Self {
             source: TuiSessionSource::Shared,
             shared_store: None,
+            shared_projects: None,
             shared_default_project: None,
         }
     }
@@ -92,6 +98,7 @@ impl TuiSessionConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
         for path in [
             self.shared_store.as_deref(),
+            self.shared_projects.as_deref(),
             self.shared_default_project.as_deref(),
         ] {
             if path.is_some_and(|value| {
