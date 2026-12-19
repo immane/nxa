@@ -1,0 +1,6 @@
+{
+  "id": "id-config-reload",
+  "kind": "request",
+  "op": "config.reload",
+  "v": 1
+}
