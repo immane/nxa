@@ -16,7 +16,9 @@ RUN = struct.Struct(">IIQQQQ")
 XZ = 0x80000008
 END = 0xFFFFFFFF
 ZERO = (0, 2)
-MAX_RUN_SECTORS = 4 * 1024 * 1024 // SECTOR
+# Merge adjacent HFS runs up to 8 MiB so the app payload compresses as one
+# stream while the 8 MiB compression dictionary and decode budget stay bounded.
+MAX_RUN_SECTORS = 8 * 1024 * 1024 // SECTOR
 # Limit this packager to small local release images, not arbitrary disk dumps.
 MAX_DISK_SECTORS = 64 * 1024 * 1024 // SECTOR
 
