@@ -509,10 +509,28 @@ export default function WebVmWorkspace() {
         aria-describedby="vm-keyboard-hint"
       >
         <div className="vm-head">
-          <span className="vm-title">nxa / WebVM</span>
           <span className="vm-status" data-state={status.state} role="status" aria-live="polite">
             {statusText(status.state, status, t)}
           </span>
+          <span className="vm-title">nxa / WebVM</span>
+          <div className="vm-tabs" hidden={!configured} role="tablist" aria-label={t("demo.viewsAria", "Demo views")}>
+            {VIEWS.map((item, index) => (
+              <button
+                key={item.id}
+                ref={(element) => { tabRefs.current[item.id] = element; }}
+                type="button"
+                role="tab"
+                id={`demo-tab-${item.id}`}
+                aria-controls={`demo-panel-${item.id}`}
+                aria-selected={view === item.id}
+                tabIndex={view === item.id ? 0 : -1}
+                onClick={() => setView(item.id)}
+                onKeyDown={(event) => onTabKeyDown(event, index)}
+              >
+                {t(item.labelKey, item.fallback)}
+              </button>
+            ))}
+          </div>
           <div className="vm-head-actions" hidden={!configured}>
             <button type="button" onClick={save} disabled={!ready || saving || !writable} aria-label={saveLabel}
               title={saveStatus && !saving ? `${saveLabel} · ${saveStatus}` : saveLabel} aria-describedby="vm-save-status vm-checkpoint">
@@ -533,24 +551,6 @@ export default function WebVmWorkspace() {
               </svg>
             </button>
           </div>
-        </div>
-        <div className="vm-tabs" hidden={!configured} role="tablist" aria-label={t("demo.viewsAria", "Demo views")}>
-          {VIEWS.map((item, index) => (
-            <button
-              key={item.id}
-              ref={(element) => { tabRefs.current[item.id] = element; }}
-              type="button"
-              role="tab"
-              id={`demo-tab-${item.id}`}
-              aria-controls={`demo-panel-${item.id}`}
-              aria-selected={view === item.id}
-              tabIndex={view === item.id ? 0 : -1}
-              onClick={() => setView(item.id)}
-              onKeyDown={(event) => onTabKeyDown(event, index)}
-            >
-              {t(item.labelKey, item.fallback)}
-            </button>
-          ))}
         </div>
         <div className="vm-tab-panels">
           {!configured ? (
