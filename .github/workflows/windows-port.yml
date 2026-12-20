@@ -95,6 +95,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Test native Windows primitives and synthetic MXC fixtures
         run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --features mxc-beta --lib
+      - name: Check Windows Beta release feature build
+        run: >-
+          cargo check -p nxa-server --target x86_64-pc-windows-msvc --locked
+          --features windows-beta --lib
+
       - name: Check Windows Server desktop handoff
         run: >-
           cargo test -p nxa-server --target x86_64-pc-windows-msvc --locked

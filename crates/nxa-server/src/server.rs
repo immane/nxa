@@ -1029,7 +1029,7 @@ impl SessionError {
     }
 
     /// Maps back to a domain error for the legacy constructor path.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(any(test, feature = "testing", target_os = "windows"))]
     fn into_agent_error(self) -> nxa_core::AgentError {
         nxa_core::AgentError::new(
             nxa_core::ErrorCategory::InvalidInput,
