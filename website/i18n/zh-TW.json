@@ -100,6 +100,7 @@
   "demo.kicker": "01 / 線上版",
   "demo.title": "在瀏覽器中執行 nxa。",
   "demo.lede": "真實的 32 位元 Linux 客體會在此分頁本機啟動。可在終端機或 Shell 中編輯檔案；沒有任何伺服器端執行。",
+  "demo.corsNotice": "提示：線上版僅支援 API 允許瀏覽器直接請求（CORS）的服務商；本站暫不提供 relay 或代理服務。",
   "demo.terminal": "終端機",
   "demo.web": "Web",
   "demo.shell": "Shell",

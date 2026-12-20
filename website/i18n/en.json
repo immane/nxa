@@ -100,6 +100,7 @@
   "demo.kicker": "01 / live version",
   "demo.title": "Run nxa in your browser.",
   "demo.lede": "A real 32-bit Linux guest boots locally in this tab. Edit files in the terminal or shell; nothing runs on a server.",
+  "demo.corsNotice": "Notice: the live version only supports providers whose APIs allow direct browser fetch (CORS). This site does not provide a relay or proxy service.",
   "demo.terminal": "Terminal",
   "demo.web": "Web",
   "demo.shell": "Shell",

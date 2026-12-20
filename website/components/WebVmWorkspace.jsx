@@ -533,6 +533,7 @@ export default function WebVmWorkspace() {
         <p className="kicker">{t("demo.kicker", "01 / try it now")}</p>
         <h2 id="demo-title">{t("demo.title", "Run nxa in your browser.")}</h2>
         <p className="section-intro">{t("demo.lede", "A real 32-bit Linux guest boots locally in this tab. Edit files in the terminal or shell; nothing runs on a server.")}</p>
+        <p className="section-notice" role="note">{t("demo.corsNotice", "Notice: the live version only supports providers whose APIs allow direct browser fetch (CORS). This site does not provide a relay or proxy service.")}</p>
       </div>
       <div
         ref={workspaceRef}
