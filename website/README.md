@@ -1,54 +1,209 @@
 # nxa website
 
-Next.js (App Router) + Tailwind CSS product site with a client-side WebVM
-demo. The legacy static files (`index.html`, `styles.css`, `i18n.js`,
-`main.js`, `demo/`) remain in this directory while the existing GitHub Pages
-deployment stays available for rollback. The Next.js app is the new source of
-truth for pages and translations; `scripts/check-website-i18n.py` checks both
-trees while the legacy page remains.
+The product website and in-browser WebVM demo for
+[nxa](https://github.com/immane/nxa).
 
-## Preview locally
+Built with Next.js (App Router), React, Tailwind CSS, xterm.js and v86, the
+site combines a static product landing page with a client-side 32-bit Linux
+guest that runs the real nxa TUI, shell and Web client entirely in the browser.
+No server executes user tasks or proxies model traffic for the demo.
+
+## Highlights
+
+- Retro terminal landing page with hero, collapsible feature list, live demo,
+  install commands and copy buttons.
+- Live WebVM workspace with Terminal, Web and Shell views, Save, Reset,
+  Fullscreen and a resizable panel.
+- Trusted same-origin nxa Web client connected to the guest server through a
+  dedicated `MessageChannel` bridge.
+- Browser-local checkpoints in OPFS/IndexedDB with automatic initial save,
+  reload restore and TUI repaint after restore.
+- Ten complete locales with URL, storage and browser-language resolution.
+- Strict CSP, frame and content-type headers; no external script or proxy
+  dependency for page delivery.
+
+## Tech stack
+
+| Layer | Technology |
+| --- | --- |
+| Framework | Next.js 16 App Router, React 19, Tailwind CSS 4 |
+| Terminal | xterm.js 6 with Fit addon |
+| Virtual machine | v86 (WASM), Linux i686 guest, virtio-console channels |
+| Web client | Trusted shell from `crates/nxa-server/web` served under `/nxa-web/` |
+| Storage | Origin Private File System (OPFS) + IndexedDB |
+| Language | JavaScript/JSX, CSS, Node.js ESM scripts |
+
+## Quick start
+
+### Requirements
+
+- Node.js 22+ and npm.
+- Python 3 for `npm run check:i18n`.
+- For the full WebVM demo: the nxa WebVM artifacts (`../dist/webvm/manifest.json`
+  plus the trusted shell source in `../crates/nxa-server/web`) and a pinned
+  v86 build and firmware directory.
+
+### Install and run
 
 ```sh
-cd website
 npm ci
+npm run dev
+```
+
+Open http://localhost:3000. Without WebVM artifacts the site still builds and
+the demo shows an explicit unavailable notice with download links.
+
+To stage the full WebVM runtime locally:
+
+```sh
 NXA_WEBVM_V86_DIR=/path/to/v86/package \
 NXA_WEBVM_FIRMWARE_DIR=/path/to/v86-firmware \
 npm run dev
 ```
 
 `npm run dev` and `npm run build` run `scripts/prepare-site.mjs` first. It
-copies the browser VM modules (`lib/vm`, `lib/bridge`, `lib/storage`), the
-marketing assets and the trusted nxa Web shell into `public/` (generated files
-are gitignored). When `dist/webvm/manifest.json` exists it also copies the
-kernel/rootfs/package into `public/webvm-assets/`; when the v86/firmware
-environment variables point at the pinned v86 package and firmware, it copies
-those into `public/webvm/{v86,firmware}` and writes
-`public/webvm/config.json` from the manifest. Without those assets the site
-still builds and the demo shows an explicit unavailable notice with download
-links instead of failing.
+copies the browser modules (`lib/vm`, `lib/bridge`, `lib/storage`), marketing
+assets and the trusted nxa Web shell into `public/` (generated files are
+gitignored). When `dist/webvm/manifest.json` exists, it copies the
+kernel/rootfs/package into `public/webvm-assets/`; when the v86 and firmware
+environment variables are set, it copies those files into
+`public/webvm/{v86,firmware}` and writes `public/webvm/config.json` from the
+manifest.
 
 On a LAN HTTP preview, browsers without Web Crypto must support Fetch integrity
-to verify the package. The guest also verifies the package before installation.
-Use HTTPS or localhost for persistent checkpoints, which require Web Crypto
-and Web Locks.
+to verify the install package; the guest installer independently verifies the
+package before installation. Use HTTPS or localhost for persistent checkpoints,
+which require Web Crypto and Web Locks.
 
-Build and run the production preview:
+### Production preview
 
 ```sh
-cd website
 NXA_WEBVM_V86_DIR=/path/to/v86/package \
 NXA_WEBVM_FIRMWARE_DIR=/path/to/v86-firmware \
 npm run build
 npm run start -- -H 127.0.0.1 -p 3000
 ```
 
-The WebVM assets are published before they are referenced. For a Vercel
-preview, upload the immutable `dist/webvm` artifacts (or copy them into the
-build's `public/webvm-assets/` during asset staging) and publish
-`/webvm/config.json` with the pinned manifest hashes/origins. No Vercel
-serverless function proxies inference or guest traffic; the browser Worker
-performs direct HTTPS requests only to the admitted origins from the manifest.
+## Scripts
+
+| Command | Purpose |
+| --- | --- |
+| `npm run prepare:site` | Stage generated assets into `public/`. |
+| `npm run dev` | Prepare assets and start the Next.js dev server with webpack. |
+| `npm run build` | Prepare assets and create the production build. |
+| `npm run start` | Serve the production build. |
+| `npm run test:bridge` | Run the provider bridge Node tests. |
+| `npm run check:i18n` | Validate locale keys and markup coverage. |
+
+## Project structure
+
+```text
+website/
+├── app/                    # App Router layout, page and global styles
+├── components/             # LandingPage, WebVmWorkspace, I18n provider
+├── i18n/                   # Ten locale dictionaries (en, zh-CN, zh-TW, ja, ko, de, fr, es, ru, pt-BR)
+├── lib/
+│   ├── vm/                 # WebVM Worker, guest channels, installer protocol, provider host
+│   ├── bridge/             # Direct provider bridge and protocol validation
+│   └── storage/            # OPFS/IndexedDB checkpoint store
+├── assets/                 # Source marketing assets copied to public/assets
+├── scripts/                # Asset staging and trusted nxa-web transport shim
+├── public/                 # Generated runtime assets (gitignored)
+├── next.config.mjs         # CSP and security headers
+└── package.json            # Project scripts and dependencies
+```
+
+## Architecture
+
+```mermaid
+flowchart TB
+  subgraph Browser["Browser — same origin"]
+    direction TB
+    UI["Next.js static UI<br/>LandingPage · WebVmWorkspace · I18n"]
+    XTerm["xterm.js<br/>Terminal + Shell views"]
+    Frame["Trusted nxa Web shell<br/>/nxa-web/ iframe"]
+    Worker["WebVM Worker<br/>v86 emulator · channel RPC"]
+    Bridge["Direct provider bridge<br/>allowlisted HTTPS origins"]
+    Store[("OPFS + IndexedDB<br/>checkpoint generations")]
+  end
+
+  subgraph Guest["32-bit Linux guest — runs locally in v86"]
+    Agent["nxa-webvm-agent"]
+    TUI["nxa TUI<br/>PTY hvc1"]
+    GuestShell["Guest shell<br/>PTY hvc2"]
+    Server["nxa server<br/>HTTP hvc3"]
+    ProviderRelay["Provider relay<br/>hvc0"]
+  end
+
+  subgraph Hosting["Static hosting / Vercel"]
+    Static["HTML · JS · CSS · locale JSON<br/>kernel · initrd · install package · v86"]
+  end
+
+  Providers["Admitted model providers"]
+  Parent["Parent page bridge<br/>health check · MessageChannel · retry"]
+
+  Static -->|"HTTPS delivery"| UI
+  UI --> XTerm
+  UI --> Parent
+  Parent -->|"mounts iframe"| Frame
+  Frame <-->|"API fetch over MessageChannel"| Parent
+  Parent <-->|"Worker RPC"| Worker
+  XTerm <-->|"PTY attach / input / output"| Worker
+  Worker <-->|"save / restore"| Store
+  Worker <-->|"virtio-console hvc0–hvc3"| Agent
+  Agent --> TUI
+  Agent --> GuestShell
+  Agent --> Server
+  Server <-->|"HTTP requests and responses"| Worker
+  Server <-->|"provider RPC"| ProviderRelay
+  ProviderRelay <-->|"hvc0 frames"| Worker
+  Worker --> Bridge
+  Bridge -->|"direct HTTPS / SSE"| Providers
+```
+
+### Runtime boundaries
+
+- **Static UI**: `/` is statically prerendered; locale switching happens in the
+  browser from `i18n/*.json` dictionaries.
+- **WebVM Worker**: runs v86 off the main thread and validates every guest-port
+  request (method, path, headers, port allowlist and size) before using the
+  authenticated hvc3 channel.
+- **Guest agent**: spawns the nxa TUI, shell and server, injects per-boot
+  authority, and exposes the provider relay on hvc0.
+- **Provider bridge**: browser direct HTTPS/SSE requests are limited to origins
+  admitted by the manifest; no server-side inference proxy exists.
+- **Checkpoints**: saved state and workspace blobs stay in the current origin's
+  OPFS/IndexedDB namespace and are never uploaded.
+
+## WebVM workspace
+
+- **Terminal**: xterm.js attached to the guest nxa TUI (hvc1). After restoring
+  a checkpoint, the Worker triggers a resize repaint so a fresh xterm does not
+  stay blank.
+- **Web**: trusted nxa Web assets copied from `crates/nxa-server/web/` and
+  served under `/nxa-web/`. The parent page checks guest `/health`, mounts the
+  iframe on first use and owns a dedicated `MessageChannel` bridge. A failed
+  startup retries once, then shows the failing stage (`VM /health`,
+  `Web bridge`, `Web client`) with **Reconnect** without resetting the VM. The
+  guest server remains behind the Worker's authenticated hvc3 channel.
+- **Shell**: xterm.js attached to the guest shell PTY (hvc2).
+- **Controls**: Save (manual checkpoint), Reset (confirm; deletes only this demo
+  namespace), Fullscreen, keyboard-accessible tabs and a resizable workspace.
+  The first clean boot saves an initial checkpoint; later visits restore it
+  directly. Set `checkpoint.enabled=false` in the runtime config for a
+  non-persistent session.
+
+## Internationalization
+
+Ten locales share `i18n/*.json`: `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `de`, `fr`,
+`es`, `ru`, `pt-BR`. The app imports the same dictionaries for static English
+SSR and client-side switching. Locale resolution follows `?lang=`, saved
+`nxa.locale`, browser language, then English; switching updates `<html lang>`,
+title/meta, the URL and the saved preference. Alternate `hreflang` links are
+emitted in `app/layout.jsx`.
+
+Commands, terminal samples, product names and code identifiers stay in English
+on purpose.
 
 ## Security headers
 
@@ -60,59 +215,32 @@ tab; the guest server's native `X-Frame-Options: DENY` / `frame-ancestors
 `Referrer-Policy`, `Permissions-Policy`, and disables `X-Powered-By`.
 `/webvm-assets/*` is served immutable; `/webvm/lib/*` revalidates.
 
-## Languages
+## Deployment
 
-Ten locales share `i18n/*.json`: `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `de`,
-`fr`, `es`, `ru`, `pt-BR`. The Next app imports the same dictionaries for
-static English SSR and client-side switching. Locale resolution follows
-`?lang=`, saved `nxa.locale`, browser language, then English; switching updates
-`<html lang>`, title/meta, the URL and saved preference. Alternate `hreflang`
-links are emitted in `app/layout.jsx`.
+The site is deployed as static output. The WebVM assets must be published
+before they are referenced:
 
-```sh
-python3 -B ../scripts/check-website-i18n.py
-npm run test:bridge
-```
+- Stage `dist/webvm` (kernel, rootfs, install package, manifest) into the build
+  so `scripts/prepare-site.mjs` writes `public/webvm-assets/` and
+  `public/webvm/config.json`.
+- Provide the pinned v86 and firmware directories through
+  `NXA_WEBVM_V86_DIR` and `NXA_WEBVM_FIRMWARE_DIR`.
+- Keep the site and `/nxa-web/` on the same origin so the iframe bridge and
+  CSP remain valid.
+- No serverless function proxies inference or guest traffic; provider requests
+  are direct HTTPS calls from the browser Worker to manifest-approved origins.
 
-Commands, terminal samples, product names and code identifiers stay in English
-on purpose.
+## Recovery
 
-## WebVM demo views
-
-- **Terminal**: xterm.js attached to the guest nxa TUI (hvc1).
-- **Web**: the trusted nxa Web client assets copied from
-  `crates/nxa-server/web/` and served under `/nxa-web/`. Its transport shim
-  forwards same-origin API fetches over a dedicated `MessageChannel` to the
-  parent page after a guest health check. A failed startup retries once, then
-  offers **Reconnect** without resetting the VM. The guest server remains behind the worker's authenticated hvc3
-  channel. The dummy browser token is replaced by the guest agent's per-boot
-  authority and is never exposed to the marketing page.
-- **Shell**: xterm.js attached to the guest shell PTY (hvc2).
-- Controls: Save (manual checkpoint), Reset (confirm; deletes only this demo
-  namespace), Fullscreen, keyboard-accessible tabs and resizable workspace.
-  The first clean boot saves an initial checkpoint; later visits restore it
-  directly. Checkpoints stay in browser OPFS/IndexedDB, are local and
-  sensitive, and never enter telemetry. Use `checkpoint.enabled=false` in the
-  runtime config for a non-persistent session.
-
-## Recovery and rollback
-
-- Delete `website/.next`, `website/node_modules` and generated `website/public`
-  subdirectories (`assets/`, `nxa-web/`, `webvm/`, `webvm-assets/`) and rerun
+- Delete `.next/`, `node_modules/` and generated `public/` subdirectories
+  (`assets/`, `nxa-web/`, `webvm/`, `webvm-assets/`) and rerun
   `npm ci && npm run build` to rebuild from source.
-- To recover a browser demo after an interrupted save/corrupt generation, the
-  P4 store keeps the previous generation; for an incompatible upgrade use the
-  workspace recovery path/export from the demo. Reset removes only the
-  `nxa-webvm-demo` namespace in the current origin.
-- Keep the legacy `website/index.html` and GitHub Pages workflow until the
-  Vercel preview passes responsive/localization/headers/demo checks and the
-  cutover is coordinated. The production domain change does not migrate browser
-  storage.
+- For a corrupted or interrupted checkpoint, the store keeps the previous
+  generation; **Reset** clears only the `nxa-webvm-demo` namespace in the
+  current origin.
+- A different origin (for example a new preview domain) starts with fresh
+  browser storage.
 
-## Legacy static preview (rollback)
+## License
 
-```sh
-python3 -m http.server 8000 --bind 127.0.0.1 --directory website
-```
-
-Legacy content still uses `i18n/*.json` fetched relative to the site root.
+Part of nxa and released under the [MIT License](../LICENSE).
