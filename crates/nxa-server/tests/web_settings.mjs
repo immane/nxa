@@ -184,6 +184,14 @@ test('execution settings switch from local to container without dispatching inva
   assert.match(field('execution-cli').value, /^--execution container --network disabled/);
 });
 
+test('about panel presents the app logo, title, and version together', () => {
+  const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+  const about = html.slice(html.indexOf('id="about-panel"'));
+  assert.match(about, /<img class="about-logo" src="\/assets\/icon-192\.png"/);
+  const header = about.slice(about.indexOf('class="about-header"'), about.indexOf('class="install-block"'));
+  assert.ok(header.indexOf('id="about-title"') < header.indexOf('id="server-version"'));
+});
+
 test('appearance separates language from text and layout, and theme contains background before palette', () => {
   const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
   const sections = [...html.matchAll(/data-settings-section="([^"]+)"/g)].map((match) => match[1]);
