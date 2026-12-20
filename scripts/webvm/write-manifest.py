@@ -7,8 +7,40 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 
 MAX_BASE_IMAGE_BYTES = 10_000_000
+MAX_PROVIDER_ORIGINS = 32
+
+
+def provider_origins(path: Path) -> list[str]:
+    origins: list[str] = []
+    seen: set[str] = set()
+    for raw_line in path.read_text().splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parsed = urlsplit(line)
+        if (
+            parsed.scheme != "https"
+            or not parsed.netloc
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+            or f"https://{parsed.netloc}" != line
+        ):
+            raise SystemExit(f"invalid provider bridge origin: {line!r}")
+        if line in seen:
+            raise SystemExit(f"duplicate provider bridge origin: {line}")
+        seen.add(line)
+        origins.append(line)
+        if len(origins) > MAX_PROVIDER_ORIGINS:
+            raise SystemExit(f"too many provider bridge origins (max {MAX_PROVIDER_ORIGINS})")
+    if not origins:
+        raise SystemExit("provider bridge origins file is empty")
+    return sorted(origins)
 
 
 def file_record(path: Path) -> dict:
@@ -29,6 +61,7 @@ def main() -> int:
     parser.add_argument("--installer", type=Path, required=True)
     parser.add_argument("--agent", type=Path, required=True)
     parser.add_argument("--guest-ports-file", type=Path, required=True)
+    parser.add_argument("--provider-origins-file", type=Path, required=True)
     parser.add_argument("--build-id", required=True)
     parser.add_argument("--nxa-version", required=True)
     parser.add_argument("--toolchain-url", required=True)
@@ -63,6 +96,7 @@ def main() -> int:
         raise SystemExit(f"base Linux image is {base_bytes} bytes, over {MAX_BASE_IMAGE_BYTES}")
     if not args.build_id or len(args.build_id) > 63:
         raise SystemExit("invalid build id")
+    allowed_origins = provider_origins(args.provider_origins_file)
 
     manifest = {
         "schema": 1,
@@ -141,16 +175,7 @@ def main() -> int:
             "maxRequestBytes": 8388608,
             "modes": ["direct", "offline"],
             "httpsOnly": True,
-            "allowedOrigins": [
-                "https://vireonix.ai",
-                "https://oai.endpoints.kepler.ai.cloud.ovh.net",
-                "https://api.deepseek.com",
-                "https://opencode.ai",
-                "https://api.openai.com",
-                "https://api.anthropic.com",
-                "https://openrouter.ai",
-                "https://models.dev",
-            ],
+            "allowedOrigins": allowed_origins,
             "notes": "Provider requests are opt-in via NXA_WEBVM_PROVIDER_SOCKET; native nxa keeps direct TLS. hvc0 is reused only after the installer exits; browser Worker forwards admitted HTTPS requests through Direct/Offline bridge.",
         },
     }

@@ -833,7 +833,7 @@ impl OpenAiProvider {
 
     fn discover_opencode_go_context_window(&self) -> ContextDiscovery {
         let Ok(catalog) = Self::build(
-            "https://models.dev",
+            nxa_config::presets::METADATA_CATALOG_ENDPOINT,
             self.credential.clone(),
             self.model.clone(),
             ProtocolKind::ChatCompletions,

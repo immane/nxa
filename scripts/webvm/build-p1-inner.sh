@@ -105,6 +105,12 @@ file "$NXA_BINARY"
 cp "$NXA_BINARY" "$OUT/nxa-i686-linux-musl"
 chmod 0755 "$OUT/nxa-i686-linux-musl"
 
+# --- Provider Bridge origins (single source: nxa-config presets) ------------
+PROVIDER_ORIGINS="$WORK/provider-origins.txt"
+cargo run --quiet --manifest-path "$SRC/Cargo.toml" -p nxa-config \
+    --example provider-origins --locked >"$PROVIDER_ORIGINS"
+test -s "$PROVIDER_ORIGINS"
+
 # --- libcap target library (for static Bubblewrap) --------------------------
 rm -rf "$WORK/libcap-src" "$WORK/sysroot"
 mkdir -p "$WORK/libcap-src" "$WORK/sysroot"
@@ -286,6 +292,7 @@ python3 -B "$SRC/scripts/webvm/write-manifest.py" \
     --installer "$OUT/nxa-webvm-install" \
     --agent "$OUT/nxa-webvm-agent" \
     --guest-ports-file "$ROOTFS/etc/nxa-webvm/guest-ports" \
+    --provider-origins-file "$PROVIDER_ORIGINS" \
     --build-id "$BUILD_ID" \
     --nxa-version "$NXA_VERSION" \
     --toolchain-url "$TOOLCHAIN_URL" \
@@ -296,5 +303,23 @@ python3 -B "$SRC/scripts/webvm/write-manifest.py" \
     --libcap-sha256 "$LIBCAP_SOURCE_SHA256" \
     --bubblewrap-version "$BUBBLEWRAP_VERSION" \
     --bubblewrap-sha256 "$BUBBLEWRAP_SOURCE_SHA256"
+
+# Every origin exported from nxa-config must be present in the manifest.
+python3 -B - "$OUT/manifest.json" "$PROVIDER_ORIGINS" <<'PY'
+import json, sys
+from pathlib import Path
+manifest = json.loads(Path(sys.argv[1]).read_text())
+expected = sorted(
+    line.strip()
+    for line in Path(sys.argv[2]).read_text().splitlines()
+    if line.strip() and not line.startswith("#")
+)
+actual = manifest["providerBridge"]["allowedOrigins"]
+missing = [origin for origin in expected if origin not in actual]
+if missing:
+    raise SystemExit(f"manifest is missing provider bridge origins: {missing}")
+if actual != expected:
+    raise SystemExit(f"manifest provider bridge origins differ from nxa-config: {actual} != {expected}")
+PY
 
 echo "WebVM image and manifest written to $OUT"

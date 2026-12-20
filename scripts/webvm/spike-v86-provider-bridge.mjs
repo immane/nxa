@@ -4,8 +4,9 @@
 // through the guest Unix socket -> hvc0 -> Worker -> DirectBridge fetch.
 //
 // Default mode uses a deterministic HTTPS fixture provider on 127.0.0.1:18443.
-// --live-free mode uses the real zero-key OVHcloud Free route (and records the
-// Vireonix CORS failure); live calls are opt-in.
+// --live-free / --live-probe run real zero-key Free routes; provider origins
+// come from the WebVM manifest and candidate models from discovery or
+// repeatable --live-model flags. Live calls are opt-in.
 
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -20,6 +21,13 @@ function option(name) {
   const index = process.argv.indexOf(`--${name}`);
   if (index < 0 || !process.argv[index + 1]) throw new Error(`missing --${name}`);
   return process.argv[index + 1];
+}
+function optionValues(name) {
+  const values = [];
+  for (let index = 0; index < process.argv.length; index += 1) {
+    if (process.argv[index] === `--${name}` && process.argv[index + 1]) values.push(process.argv[index + 1]);
+  }
+  return values;
 }
 function flag(name) { return process.argv.includes(`--${name}`); }
 function assert(condition, message) { if (!condition) throw new Error(message); }
@@ -44,6 +52,13 @@ const timeout = Number(option('timeout'));
 const liveFree = flag('live-free');
 const liveProbe = flag('live-probe');
 const liveMode = liveFree || liveProbe;
+const liveModels = optionValues('live-model');
+const liveTool = flag('live-tool');
+const manifestPath = path.resolve(
+  process.argv.includes('--manifest')
+    ? process.argv[process.argv.indexOf('--manifest') + 1]
+    : path.join(path.dirname(packagePath), 'manifest.json'),
+);
 if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('--timeout must be milliseconds');
 
 await fs.mkdir(outDir, { recursive: true });
@@ -65,10 +80,13 @@ let fixtureServer = null;
 const FIXTURE_PORT = 18443;
 let providerOrigins = [];
 if (liveMode) {
-  providerOrigins = [
-    'https://oai.endpoints.kepler.ai.cloud.ovh.net',
-    'https://vireonix.ai',
-  ];
+  const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+  const origins = manifest?.providerBridge?.allowedOrigins;
+  if (!Array.isArray(origins) || origins.length === 0
+      || origins.some((origin) => typeof origin !== 'string' || !origin.startsWith('https://'))) {
+    throw new Error(`manifest has no valid providerBridge.allowedOrigins: ${manifestPath}`);
+  }
+  providerOrigins = origins;
 } else {
   providerOrigins = [`https://127.0.0.1:${FIXTURE_PORT}`];
   const keyPath = path.join(outDir, 'fixture-key.pem');
@@ -603,41 +621,69 @@ try {
       console.log(`Provider bridge live: Free catalog unavailable (${catalog.status})`);
     }
 
-    const ovhSession = await page.evaluate(() => window.__p3.createSession('@free', 'free/OVHcloud/gpt-oss-20b'));
-    assert(ovhSession.status === 201 && ovhSession.session, `free session failed: ${JSON.stringify(ovhSession)}`);
-    const ovhStart = Date.now();
-    const ovhRun = await page.evaluate((session) => window.__p3.run(session, 'Reply with one word: pong', { timeoutMs: 60000 }), ovhSession.session);
-    result.live = { ovhcloud: { ...summarizeRun(ovhRun), elapsedMs: Date.now() - ovhStart } };
-    delete result.live.ovhcloud.terminal;
-    const ovhSummary = result.live.ovhcloud;
-    if (ovhSummary.completed && ovhSummary.text.trim().length > 0) {
-      result.flags.ovhcloudCompleted = true;
-      console.log(`Provider bridge live: OVHcloud zero-key reply: ${ovhSummary.text.trim()}`);
-    } else {
-      assert(ovhSummary.outcome === 'failed' && ovhSummary.error, `OVHcloud unexpected run: ${JSON.stringify(ovhSummary)}`);
-      result.flags.ovhcloudBlocked = true;
-      console.log(`Provider bridge live: OVHcloud failed in browser: ${JSON.stringify(ovhSummary.error)}`);
-      if (liveFree) {
-        throw new Error(`OVHcloud zero-key route did not complete: ${JSON.stringify(ovhSummary.error)}`);
+    const candidates = liveModels.length > 0
+      ? liveModels
+      : (Array.isArray(catalog.models) ? catalog.models : []);
+    if (candidates.length === 0) throw new Error('live probe found no Free model to test');
+    result.live = {};
+    result.liveOrder = candidates.slice(0, 8);
+    let completedModel = null;
+    for (const model of result.liveOrder) {
+      const sessionResult = await page.evaluate((name) => window.__p3.createSession('@free', name), model);
+      assert(sessionResult.status === 201 && sessionResult.session,
+        `free session failed for ${model}: ${JSON.stringify(sessionResult)}`);
+      const runStarted = Date.now();
+      const run = await page.evaluate(
+        (session) => window.__p3.run(session, 'Reply with one word: pong', { timeoutMs: 60000 }),
+        sessionResult.session,
+      );
+      const summary = { ...summarizeRun(run), elapsedMs: Date.now() - runStarted };
+      delete summary.terminal;
+      result.live[model] = summary;
+      if (summary.completed && summary.text.trim().length > 0) {
+        result.flags.liveCompleted = true;
+        if (completedModel === null) completedModel = model;
+        console.log(`Provider bridge live: ${model} reply: ${summary.text.trim()}`);
+      } else {
+        assert(summary.outcome === 'failed' && summary.error,
+          `${model} unexpected run: ${JSON.stringify(summary)}`);
+        result.flags.liveFailed = true;
+        console.log(`Provider bridge live: ${model} failed in browser: ${JSON.stringify(summary.error)}`);
       }
     }
-
-    const vireonixSession = await page.evaluate(() => window.__p3.createSession('@free', 'free/Vireonix/auto'));
-    assert(vireonixSession.status === 201 && vireonixSession.session, `vireonix session: ${JSON.stringify(vireonixSession)}`);
-    const vireonixStart = Date.now();
-    const vireonixRun = await page.evaluate((session) => window.__p3.run(session, 'Reply with one word: pong', { timeoutMs: 30000 }), vireonixSession.session);
-    result.live.vireonix = { ...summarizeRun(vireonixRun), elapsedMs: Date.now() - vireonixStart };
-    delete result.live.vireonix.terminal;
-    const vireonixSummary = result.live.vireonix;
-    if (vireonixSummary.completed) {
-      result.flags.vireonixCompleted = true;
-      console.log(`Provider bridge live: Vireonix reply: ${vireonixSummary.text.trim()}`);
-    } else {
-      result.flags.vireonixBlocked = true;
-      console.log(`Provider bridge live: Vireonix failed in browser: ${JSON.stringify(vireonixSummary.error)}`);
-    }
+    const selected = liveModels[0] ?? result.liveOrder[0];
+    result.selectedModel = selected;
     if (liveFree) {
-      assert(vireonixSummary.completed === false, 'Vireonix unexpectedly completed via direct browser CORS');
+      assert(result.live[selected]?.completed && result.live[selected].text.trim().length > 0,
+        `selected zero-key route did not complete: ${selected} ${JSON.stringify(result.live[selected])}`);
+    }
+    if (liveTool) {
+      const toolModel = completedModel ?? selected;
+      const toolSession = await page.evaluate((name) => window.__p3.createSession('@free', name), toolModel);
+      assert(toolSession.status === 201 && toolSession.session,
+        `live tool session failed: ${JSON.stringify(toolSession)}`);
+      const toolStarted = Date.now();
+      const toolRun = await page.evaluate(
+        (session) => window.__p3.run(
+          session,
+          'Use the host_exec tool to run this exact command: /bin/sh -c "printf webvm-live-tool > /workspace/webvm-live-tool.txt && cat /workspace/webvm-live-tool.txt". Then reply with the command output only.',
+          { timeoutMs: 90000 },
+        ),
+        toolSession.session,
+      );
+      const toolSummary = { ...summarizeRun(toolRun), elapsedMs: Date.now() - toolStarted };
+      result.liveTool = {
+        model: toolModel,
+        ...toolSummary,
+        toolStarted: (toolRun.events ?? []).some((event) => event.kind === 'tool-started'),
+        toolFinished: (toolRun.events ?? []).some((event) => event.kind === 'tool-finished'),
+      };
+      delete result.liveTool.terminal;
+      assert(toolSummary.completed, `live tool run failed: ${JSON.stringify(toolSummary).slice(0, 600)}`);
+      assert(result.liveTool.toolStarted && result.liveTool.toolFinished, 'live model did not complete a tool call');
+      assert(toolSummary.text.includes('webvm-live-tool'), `live tool output missing: ${toolSummary.text}`);
+      result.flags.liveTool = true;
+      console.log(`Provider bridge live: ${toolModel} host_exec tool round trip passed`);
     }
   }
 

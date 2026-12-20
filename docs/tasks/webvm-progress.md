@@ -26,7 +26,9 @@ another model can resume without reading the whole session.
   [webvm-p1.json](evidence/webvm-p1.json), P2
   [webvm-p2.json](evidence/webvm-p2.json), P3 guest-port proxy
   [webvm-guest-port-proxy.json](evidence/webvm-guest-port-proxy.json), P3
-  provider bridge [webvm-p3-provider-bridge.json](evidence/webvm-p3-provider-bridge.json).
+  provider bridge [webvm-p3-provider-bridge.json](evidence/webvm-p3-provider-bridge.json),
+  P3 decoupled origins + Kilo zero-key route
+  [webvm-p3-kilo-free-router.json](evidence/webvm-p3-kilo-free-router.json).
 
 ## P0 — complete (2026-12-20)
 
@@ -307,9 +309,10 @@ Evidence: [webvm-guest-port-proxy.json](evidence/webvm-guest-port-proxy.json).
       base image **2,266,379 B**; agent 66,556 B `f1b77763...`; manifest
       `channels.guestPortProxy` records allowlist/methods/limits/auth and
       production `allowedPorts: []`.
-- [x] P3 provider transport work started (browser Provider Bridge path
-      implemented and deterministic-fixture verified; live zero-key completion
-      remains the P3 exit blocker — see the P3 in-progress section below).
+- [x] P3 provider transport, decoupled manifest origins and Kilo zero-key Free
+      route implemented; deterministic fixture and live WebVM Kilo completion +
+      `host_exec` passed (see P3 in-progress section below for remaining keyed
+      matrix items).
 
 ### Guest-port proxy notes / limits
 
@@ -331,10 +334,12 @@ Evidence: [webvm-guest-port-proxy.json](evidence/webvm-guest-port-proxy.json).
 
 ## P3 — in progress (2026-12-20)
 
-Deliverable started: browser Provider Bridge transport is implemented and
-tested with a deterministic HTTPS fixture; live zero-key interactive
-completion is currently blocked by upstream OVHcloud quota/CORS. Evidence:
-[webvm-p3-provider-bridge.json](evidence/webvm-p3-provider-bridge.json).
+Deliverable: browser Provider Bridge transport, build-generated manifest
+origins and Kilo zero-key Free route are implemented; live zero-key browser
+completion and live model-driven `host_exec` passed. Remaining P3 work is the
+keyed provider matrix and user-key browser hardening. Evidence:
+[webvm-p3-provider-bridge.json](evidence/webvm-p3-provider-bridge.json) and
+[webvm-p3-kilo-free-router.json](evidence/webvm-p3-kilo-free-router.json).
 
 - [x] Guest Provider Bridge channel: `provider` agent mode reuses hvc0 only
       after the installer exits; Unix socket `/run/nxa-webvm/provider.sock`
@@ -356,36 +361,47 @@ completion is currently blocked by upstream OVHcloud quota/CORS. Evidence:
       Provider Bridge after INSTALLED, uses existing Direct/Offline bridge with
       configured HTTPS origins, validates metadata/headers/size/concurrency,
       streams HEAD/DATA/CLOSE/ERROR frames, aborts fetch on guest cancel.
-      Manifest adds `providerBridge` protocol metadata and preset origins.
-- [x] Deterministic browser test passed (Worker ready 3.03 s, total 4.03 s):
+      Manifest adds `providerBridge` protocol metadata and generated origins.
+- [x] Manifest origin decoupling: `nxa_config::presets::provider_bridge_origins`
+      exports every built-in HTTPS preset origin plus `models.dev`; the
+      `provider-origins` example feeds `write-manifest.py`; the build verifies
+      the manifest list exactly and fails if any origin is missing. The live
+      probe reads allowed origins from the manifest and selects providers from
+      discovery or `--live-model`; `website/` source needed no change for Kilo.
+- [x] Kilo Free source: `Kilo` is first in `FREE_SOURCES` with endpoint
+      `https://ai-gateway.kilo.ai/api/v1` and reviewed model
+      `kilo-auto/free`; TUI/Web/README consent and warnings updated. Kilo's
+      duplicate empty terminal finish/usage chunk is accepted without allowing
+      post-finish content or tool fragments.
+- [x] Deterministic browser test passed (Worker ready 3.53 s, total 4.72 s):
       real guest nxa server created a bridge-provider session; Rust SSE POST
       reached browser fetch with fixture bearer + browser Origin and one POST;
       `host_exec` tool call/result two-turn round trip; streaming cancellation
       aborted browser fetch with one POST; CORS-rejected response and 401 both
       terminated with one POST (no replay).
-- [x] Live browser-origin probe recorded (Worker ready 2.68 s, total 6.22 s):
-      Free catalog via browser returned OVHcloud recommendations (status 200);
-      Vireonix browser fetch failed CORS (`Protocol`, no fallback); OVHcloud
-      chat POST returned HTTP 429 `RateLimited` with upstream
-      `x-ratelimit-limit-year: 1`, `remaining: 0`, `retry-after: 996693`.
-      Direct curl confirmed the same annual quota exhaustion.
-- [x] Rust tests: `cargo test -p nxa-openai` 51 unit (1 ignored) + 68
-      provider + 10 runtime tests passed, including 4 bridge transport tests.
+- [x] **P3 zero-key exit check passed:** real WebVM `--live-free` ran with the
+      production rootfs and final package: Free catalog returned
+      `free/Kilo/kilo-auto/free` first; the actual guest nxa -> Provider Bridge
+      -> browser DirectBridge fetch -> Kilo Gateway SSE completed `pong` in
+      1.78 s with no API key. A live-probe `--live-tool` run also completed a
+      model-driven `host_exec` round trip returning `webvm-live-tool` in
+      3.99 s. OVHcloud remained `RateLimited` 429/`DoNotRetry` (annual quota
+      exhausted); Vireonix remained `Protocol` browser CORS rejection with no
+      fallback or relay.
+- [x] Rust tests: `cargo test -p nxa-openai` 51 unit (1 ignored) + 69
+      provider + 10 runtime tests passed, including 4 bridge transport tests
+      and the new duplicate-empty-terminal usage-chunk regression; `nxa-config`,
+      `nxa-tui` and `nxa-server` suites passed.
 - [x] Final artifacts (`manifest.json`): kernel 1,597,952 B `e8d1dfa1...`
-      (cache reuse); rootfs 670,576 B `531ecb04...`; base image
-      **2,268,528 B**; agent 70,652 B `0dcebab0...`; package 5,016,380 B
-      `3e0198eb...`.
-- [x] Regressions passed: QEMU final production (boot 9.1 s, total 30.3 s)
-      and fixture (boot 8.0 s, total 31.7 s); corrupt package fresh/sentinel;
-      Worker guest-port proxy production/fixture; P2 v86 production;
-      installer PTY tests 4/4; website bridge tests 18/18.
-- [ ] **P3 exit blocker:** verified zero-key interactive AI completion from
-      the browser origin. OVHcloud annual anonymous quota is exhausted for
-      this host (429, retry-after ~996693 s); Vireonix lacks CORS headers and
-      was rejected without switching providers or using a relay. Deterministic
-      fixture completion is not a substitute for a real zero-key route. Re-run
-      `--live-free` after quota reset or when an approved zero-key path is
-      chosen.
+      (cache reuse); rootfs 670,576 B `531ecb04...` (byte-identical reuse);
+      base image **2,268,528 B**; agent 70,652 B `0dcebab0...`; package
+      5,016,380 B `c43f0786...`; manifest `allowedOrigins` includes
+      `https://ai-gateway.kilo.ai` and all other built-in origins.
+- [x] Regressions passed: QEMU final production (boot 15.5 s, total 37.2 s)
+      and fixture (boot 8.7 s, total 33.1 s); corrupt package fresh/sentinel;
+      Worker guest-port proxy production/fixture; P2 v86 production (25.5 s);
+      installer PTY tests 4/4; website bridge tests 18/18; web i18n/inbox
+      19/19.
 - [ ] Provider matrix from actual preview/production origins with opt-in keys
       for DeepSeek, OpenAI, Anthropic, OpenRouter and OpenCode Go; add
       Responses/Anthropic deterministic fixtures for transport coverage.
@@ -401,14 +417,16 @@ completion is currently blocked by upstream OVHcloud quota/CORS. Evidence:
 
 ## P3 — next steps
 
-1. Re-verify the OVHcloud zero-key chat route with `--live-free` when the
-   anonymous quota resets, or choose an approved zero-key provider path.
-2. Run the full provider acceptance matrix with opt-in keys and deterministic
-   protocol fixtures, recording discovery, POST, first SSE chunk, completion,
-   tool call/result, cancellation, auth failure and rate limiting per provider
-   from browser origins.
-3. Harden credential handling (browser memory, route-level binding, no keys in
-   snapshots/logs) and keep the optional relay unadvertised until deployed.
+1. Run the full provider acceptance matrix with opt-in keys and deterministic
+   Responses/Anthropic protocol fixtures, recording discovery, POST, first SSE
+   chunk, completion, tool call/result, cancellation, auth failure and rate
+   limiting per provider from browser origins. Re-check OVHcloud when its
+   anonymous quota resets, but Kilo now covers the zero-key path.
+2. Harden credential handling (browser memory, route-level binding, no keys in
+   snapshots/logs, TUI/Web key-entry audit, preview/production origin tests)
+   and review browser/network-layer POST retry behavior before enabling real
+   user keys.
+3. Keep the optional relay unadvertised until a compatible deployment exists.
 
 ## Open decisions / limits
 
@@ -416,8 +434,14 @@ completion is currently blocked by upstream OVHcloud quota/CORS. Evidence:
   unchanged.
 - Network Bridge has Direct/Offline/fake-relay contracts; no real relay or
   guest WAN/DNS/TLS path yet. Browser Direct provider transport is implemented
-  and deterministic-fixture tested; live browser-origin matrix is partial
-  (OVHcloud catalog OK, chat 429 quota; Vireonix CORS blocked).
+  and deterministic-fixture tested; live browser-origin matrix now has a
+  verified Kilo zero-key completion/tool path, while OVHcloud remains 429
+  quota and Vireonix remains CORS blocked.
+- Manifest provider origins now come from `nxa-config` at build time. Ordinary
+  nxa provider/model/SSE/tool/consent changes require only nxa source plus a
+  rebuilt i686 package/manifest; browser capabilities (`website/lib/vm/`,
+  `website/lib/bridge/`), NXB1 protocol changes, checkpoint storage and
+  browser-memory user keys still belong to website work.
 - P2 Web authority is per-boot and never placed in URLs, logs, or host page
   state, but Shell and Web server currently share guest uid 1000, so a
   same-uid guest process could inspect the server environment; revisit

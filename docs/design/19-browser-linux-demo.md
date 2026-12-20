@@ -1,24 +1,26 @@
 # Browser Linux demo: implementation plan
 
 Status: **P0–P2 passed on 2026-12-20; P3 in progress (Provider Bridge
-transport and controlled guest-port proxy verified; live zero-key interactive
-completion currently blocked by upstream 429 rate limiting).** A real i686 Linux guest runs
-under QEMU and v86 in headless Chromium; the P1 image has a private
-virtio-console installer and Bubblewrap 0.13.1 profile A verified; P2 adds
-persistent TUI/Shell PTYs and an authenticated loopback Web proxy on private
-virtio-console channels, with real model-driven `host_exec`/`host_read` and
-stream cancellation verified using a deterministic fixture; P3 groundwork adds
-allowlisted loopback guest-port HTTP/SSE forwarding, a Worker/MessageChannel
-VM transport and an isolated sandboxed preview shell. Evidence is in
+transport, controlled guest-port proxy and a live zero-key Kilo browser
+completion/tool path verified; keyed provider matrix and browser-memory user
+keys remain).** A real i686 Linux guest runs under QEMU and v86 in headless
+Chromium; the P1 image has a private virtio-console installer and Bubblewrap
+0.13.1 profile A verified; P2 adds persistent TUI/Shell PTYs and an
+authenticated loopback Web proxy on private virtio-console channels, with real
+model-driven `host_exec`/`host_read` and stream cancellation verified using a
+deterministic fixture; P3 groundwork adds allowlisted loopback guest-port
+HTTP/SSE forwarding, a Worker/MessageChannel VM transport, an isolated
+sandboxed preview shell, build-generated provider origins and the Kilo
+zero-key Free route. Evidence is in
 [webvm-p0.json](../tasks/evidence/webvm-p0.json),
 [webvm-p1.json](../tasks/evidence/webvm-p1.json),
 [webvm-p2.json](../tasks/evidence/webvm-p2.json),
 [webvm-guest-port-proxy.json](../tasks/evidence/webvm-guest-port-proxy.json),
-[webvm-p3-provider-bridge.json](../tasks/evidence/webvm-p3-provider-bridge.json)
-and [webvm-progress.md](../tasks/webvm-progress.md). Live provider
-compatibility beyond the recorded probe, checkpoint recovery and production
-deployment are still unverified. No sandbox exception is established by this
-document.
+[webvm-p3-provider-bridge.json](../tasks/evidence/webvm-p3-provider-bridge.json),
+[webvm-p3-kilo-free-router.json](../tasks/evidence/webvm-p3-kilo-free-router.json)
+and [webvm-progress.md](../tasks/webvm-progress.md). Keyed live provider
+compatibility, checkpoint recovery and production deployment are still
+unverified. No sandbox exception is established by this document.
 
 ## 1. User experience and release criteria
 
@@ -297,7 +299,11 @@ retry rules remain in Rust. The browser Worker routes admitted origins through
 the existing Direct/Offline bridge; validation, redirect refusal, credential
 handling and response bounds stay there. Uncertain browser fetch failures map
 to terminal provider errors so a POST is never silently replayed. Native nxa
-behavior is unchanged when the environment variable is unset.
+behavior is unchanged when the environment variable is unset. The manifest
+`providerBridge.allowedOrigins` list is generated from the built-in provider
+and metadata definitions in `nxa-config` during the image build, and the build
+fails if any exported origin is missing from the manifest; adding or replacing
+a built-in provider therefore requires no website source change.
 
 The broker must distinguish trusted provider traffic from guest shell/tool
 traffic using separate channels, not a guest-supplied purpose string alone.
