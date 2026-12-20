@@ -3,6 +3,7 @@
 // requests without ever touching the guest channel directly.
 
 import { GUEST_PORT_PROXY } from './guest-port-limits.js';
+import { toBytes } from './guest-channels.js';
 
 function concatBytes(chunks) {
   let total = 0;
@@ -107,16 +108,137 @@ class ResponseStream {
   }
 }
 
+class ClientPty {
+  constructor(client, channel) {
+    this.client = client;
+    this.channel = channel;
+    this.rows = 24;
+    this.cols = 80;
+    this.decoder = new TextDecoder();
+    this.text = '';
+    this.onOutput = null;
+    this.exitCode = null;
+    this.error = null;
+    this.waiters = [];
+  }
+
+  _append(bytes) {
+    const text = this.decoder.decode(bytes, { stream: true });
+    if (!text) return;
+    this.text = (this.text + text).slice(-1024 * 1024);
+    if (this.onOutput) {
+      try { this.onOutput(text); } catch {}
+    }
+    this._wake();
+  }
+
+  _exit(code) {
+    this.exitCode = code;
+    this._wake();
+  }
+
+  _error(message) {
+    this.error = message;
+    this._wake();
+  }
+
+  _wake() {
+    for (const waiter of [...this.waiters]) waiter.check();
+  }
+
+  _waitFailure(target) {
+    if (this.error) return new Error(this.error);
+    if (this.exitCode !== null) return new Error(`PTY exited (${this.exitCode}) before ${JSON.stringify(target)}`);
+    return null;
+  }
+
+  waitFor(needle, timeoutMs = 10000) {
+    const target = String(needle);
+    if (this.text.includes(target)) return Promise.resolve(this.text);
+    const failure = this._waitFailure(target);
+    if (failure) return Promise.reject(failure);
+    return new Promise((resolve, reject) => {
+      const waiter = {};
+      const cleanup = () => {
+        clearTimeout(waiter.timer);
+        const index = this.waiters.indexOf(waiter);
+        if (index >= 0) this.waiters.splice(index, 1);
+      };
+      waiter.check = () => {
+        if (this.text.includes(target)) {
+          cleanup();
+          resolve(this.text);
+          return;
+        }
+        const error = this._waitFailure(target);
+        if (error) {
+          cleanup();
+          reject(error);
+        }
+      };
+      waiter.timer = setTimeout(() => {
+        cleanup();
+        reject(new Error(`PTY output timed out waiting for ${JSON.stringify(target)}`));
+      }, timeoutMs);
+      this.waiters.push(waiter);
+    });
+  }
+
+  async send(data) {
+    return this.client._request({
+      type: 'pty.input',
+      channel: this.channel,
+      data: toBytes(data),
+    }, 15000);
+  }
+
+  async line(text) {
+    return this.send(`${text}\r`);
+  }
+
+  async resize(rows, cols) {
+    const result = await this.client._request({ type: 'pty.resize', channel: this.channel, rows, cols }, 15000);
+    this.rows = result.rows;
+    this.cols = result.cols;
+    return result;
+  }
+
+  async detach() {
+    return this.client._request({ type: 'pty.detach', channel: this.channel }, 10000);
+  }
+}
+
 export class GuestVmClient {
-  constructor({ workerUrl = new URL('./worker.js', import.meta.url), config, timeoutMs = 30000, onStatus = null } = {}) {
+  constructor({
+    workerUrl = new URL('./worker.js', import.meta.url),
+    config,
+    timeoutMs = 30000,
+    onStatus = null,
+    onCheckpoint = null,
+    autoSaveOnVisibility = true,
+  } = {}) {
     if (!config || typeof config !== 'object') throw new TypeError('config is required');
     this.config = { ...config, generation: config.generation ?? randomGeneration() };
     this.timeoutMs = timeoutMs;
     this.onStatus = onStatus;
+    this.onCheckpoint = onCheckpoint;
     this.worker = new Worker(workerUrl, { type: 'module' });
     const channel = new MessageChannel();
     this.port = channel.port1;
     this.active = new Map();
+    this.pending = new Map();
+    this.ptys = new Map();
+    this.checkpointEvents = [];
+    this.nextControl = 0;
+    this.visibilityHandler = null;
+    if (autoSaveOnVisibility && this.config.checkpoint?.enabled !== false && globalThis.document?.addEventListener) {
+      this.visibilityHandler = () => {
+        if (globalThis.document.visibilityState === 'hidden') {
+          this.saveCheckpoint({ automatic: true }).catch(() => {});
+        }
+      };
+      globalThis.document.addEventListener('visibilitychange', this.visibilityHandler);
+    }
     this.nextId = 0;
     this.status = 'starting';
     this.statusHistory = [];
@@ -178,6 +300,10 @@ export class GuestVmClient {
       state: message.state,
       guestBuildId: message.guestBuildId ?? null,
       message: message.message ?? null,
+      generationId: message.generationId ?? null,
+      recovered: message.recovered ?? null,
+      checkpoint: message.checkpoint ?? null,
+      initialCheckpoint: message.initialCheckpoint ?? null,
     };
     this.statusHistory.push(entry);
     if (this.onStatus) {
@@ -218,7 +344,30 @@ export class GuestVmClient {
       clearTimeout(waiter.timer);
       waiter.reject(error);
     }
+    for (const [id, pending] of this.pending) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+      this.pending.delete(id);
+    }
     this._failActive(error);
+  }
+
+  _request(message, timeoutMs = 30000) {
+    const id = `ctl-${++this.nextControl}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`timed out waiting for VM control response: ${message.type}`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this._send({ ...message, id });
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error);
+      }
+    });
   }
 
   _onMessage(message) {
@@ -229,6 +378,44 @@ export class GuestVmClient {
     }
     if (message.type === 'status') {
       this._onStatus(message);
+      return;
+    }
+    if (message.type === 'control.result') {
+      const pending = this.pending.get(message.id);
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      this.pending.delete(message.id);
+      if (message.ok) {
+        pending.resolve(message.value);
+      } else {
+        const error = new Error(message.error?.message || 'VM control request failed');
+        error.code = message.error?.code || 'error';
+        pending.reject(error);
+      }
+      return;
+    }
+    if (message.type === 'checkpoint') {
+      this.checkpointEvents.push(message);
+      if (this.checkpointEvents.length > 64) this.checkpointEvents.shift();
+      if (this.onCheckpoint) {
+        try { this.onCheckpoint(message); } catch {}
+      }
+      return;
+    }
+    if (message.type === 'pty.output') {
+      const session = this.ptys.get(message.channel);
+      if (session) {
+        const data = message.data instanceof Uint8Array ? message.data : new Uint8Array(message.data);
+        session._append(data);
+      }
+      return;
+    }
+    if (message.type === 'pty.exit') {
+      this.ptys.get(message.channel)?._exit(message.code);
+      return;
+    }
+    if (message.type === 'pty.error') {
+      this.ptys.get(message.channel)?._error(message.message || 'PTY error');
       return;
     }
     if (!message.type.startsWith('response.')) return;
@@ -311,7 +498,61 @@ export class GuestVmClient {
     return { status: stream.status, headers: stream.headers, body };
   }
 
+  async checkpointStatus() {
+    return this._request({ type: 'checkpoint.status' }, 15000);
+  }
+
+  async saveCheckpoint({ automatic = false, timeoutMs = 120000 } = {}) {
+    return this._request({ type: 'checkpoint.save', automatic }, timeoutMs);
+  }
+
+  async reset(timeoutMs = 60000) {
+    try {
+      return await this._request({ type: 'checkpoint.reset' }, timeoutMs);
+    } finally {
+      this.close();
+    }
+  }
+
+  async exportWorkspace(timeoutMs = 30000) {
+    const result = await this._request({ type: 'workspace.export' }, timeoutMs);
+    const archive = result?.archive;
+    if (archive instanceof Uint8Array) return archive;
+    if (archive instanceof ArrayBuffer) return new Uint8Array(archive);
+    throw new Error('invalid workspace export response');
+  }
+
+  async importWorkspace(archive, timeoutMs = 30000) {
+    const bytes = toBytes(archive);
+    return this._request({ type: 'workspace.import', archive: bytes }, timeoutMs);
+  }
+
+  async recoverWorkspace(timeoutMs = 30000) {
+    return this._request({ type: 'checkpoint.recoverWorkspace' }, timeoutMs);
+  }
+
+  async attachPty(channel, timeoutMs = 15000) {
+    if (channel !== 1 && channel !== 2) throw new Error('invalid PTY channel');
+    const existing = this.ptys.get(channel);
+    if (existing) return existing;
+    const session = new ClientPty(this, channel);
+    this.ptys.set(channel, session);
+    try {
+      const ready = await this._request({ type: 'pty.attach', channel }, timeoutMs);
+      session.rows = ready.rows;
+      session.cols = ready.cols;
+      return session;
+    } catch (error) {
+      this.ptys.delete(channel);
+      throw error;
+    }
+  }
+
   close() {
+    if (this.visibilityHandler && globalThis.document?.removeEventListener) {
+      globalThis.document.removeEventListener('visibilitychange', this.visibilityHandler);
+      this.visibilityHandler = null;
+    }
     try {
       this._send({ type: 'shutdown' });
     } catch {}

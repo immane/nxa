@@ -5,12 +5,19 @@
 
 import {
   ChannelTimeoutError,
+  PtyChannel,
   WebChannel,
   toBytes,
+  MAX_WORKSPACE_BYTES,
 } from './guest-channels.js';
 import { Decoder, installOverChannel } from './installer-protocol.js';
 import { GUEST_PORT_PROXY } from './guest-port-limits.js';
 import { createProviderBridgeHost } from './provider-bridge-host.js';
+import {
+  CheckpointError,
+  CheckpointStore,
+  normalizeConfigIdentity,
+} from '../storage/checkpoint-store.js';
 
 let port = null;
 let config = null;
@@ -20,6 +27,31 @@ let providerHost = null;
 let ready = false;
 let active = new Map();
 let allowedPorts = new Set();
+let ptys = new Map();
+let checkpointStore = null;
+let checkpointIdentity = null;
+let checkpointStatus = {
+  enabled: false,
+  writable: false,
+  state: 'disabled',
+  storage: null,
+  namespace: null,
+  pointer: { current: null, previous: null },
+  generations: [],
+  pendingWorkspaceRecovery: false,
+  lastSave: null,
+  error: null,
+};
+let checkpointDirty = false;
+let checkpointCapture = false;
+let checkpointSaving = false;
+let checkpointTimer = null;
+let port0Sink = null;
+let saveChain = Promise.resolve();
+let checkpointPreviousOverride = null;
+let pendingWorkspaceRecovery = null;
+let incompatibleGenerationId = null;
+let shuttingDown = false;
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -130,6 +162,29 @@ function validateConfig(input) {
   if (providerMode === 'direct' && providerOrigins.length === 0) {
     throw new Error('direct provider bridge requires allowed origins');
   }
+  const checkpointInput = input.checkpoint ?? {};
+  if (!checkpointInput || typeof checkpointInput !== 'object' || Array.isArray(checkpointInput)) {
+    throw new Error('invalid checkpoint config');
+  }
+  const checkpointEnabled = checkpointInput.enabled ?? true;
+  if (typeof checkpointEnabled !== 'boolean') throw new Error('invalid checkpoint enabled flag');
+  const checkpointNamespace = checkpointInput.namespace ?? 'default';
+  if (typeof checkpointNamespace !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(checkpointNamespace)) {
+    throw new Error('invalid checkpoint namespace');
+  }
+  const checkpointAutoSaveMs = checkpointInput.autoSaveMs ?? 60000;
+  if (!Number.isInteger(checkpointAutoSaveMs) || checkpointAutoSaveMs < 0
+      || checkpointAutoSaveMs > 600000 || (checkpointAutoSaveMs > 0 && checkpointAutoSaveMs < 200)) {
+    throw new Error('invalid checkpoint autosave interval');
+  }
+  const checkpointMaxGenerations = checkpointInput.maxGenerations ?? 2;
+  if (!Number.isInteger(checkpointMaxGenerations) || checkpointMaxGenerations < 2 || checkpointMaxGenerations > 4) {
+    throw new Error('invalid checkpoint generation limit');
+  }
+  const recoverWorkspaceOnMismatch = checkpointInput.recoverWorkspaceOnMismatch ?? false;
+  if (typeof recoverWorkspaceOnMismatch !== 'boolean') throw new Error('invalid checkpoint recovery flag');
+  const saveInitial = checkpointInput.saveInitial ?? true;
+  if (typeof saveInitial !== 'boolean') throw new Error('invalid checkpoint initial-save flag');
   return {
     protocolVersion: input.protocolVersion,
     generation: input.generation,
@@ -142,6 +197,10 @@ function validateConfig(input) {
     },
     kernelUrl: resolveUrl(input.kernelUrl, 'kernelUrl'),
     initrdUrl: resolveUrl(input.initrdUrl, 'initrdUrl'),
+    kernelSha256: typeof input.kernelSha256 === 'string' && /^[0-9a-f]{64}$/i.test(input.kernelSha256)
+      ? input.kernelSha256.toLowerCase() : null,
+    initrdSha256: typeof input.initrdSha256 === 'string' && /^[0-9a-f]{64}$/i.test(input.initrdSha256)
+      ? input.initrdSha256.toLowerCase() : null,
     package: {
       url: resolveUrl(input.package.url, 'package.url'),
       bytes: input.package.bytes,
@@ -156,6 +215,14 @@ function validateConfig(input) {
     providerBridge: {
       mode: providerMode,
       allowedOrigins: providerOrigins,
+    },
+    checkpoint: {
+      enabled: checkpointEnabled,
+      namespace: checkpointNamespace,
+      autoSaveMs: checkpointAutoSaveMs,
+      maxGenerations: checkpointMaxGenerations,
+      recoverWorkspaceOnMismatch,
+      saveInitial,
     },
     installTimeoutMs: Number.isFinite(input.installTimeoutMs) ? input.installTimeoutMs : 90000,
     bootTimeoutMs: Number.isFinite(input.bootTimeoutMs) ? input.bootTimeoutMs : 60000,
@@ -312,6 +379,10 @@ function handleRequest(message) {
     post({ type: 'response.error', id: id || 'unknown', message: sanitizeError(error) });
     return;
   }
+  if (checkpointCapture) {
+    post({ type: 'response.error', id: request.id, message: 'checkpoint save in progress' });
+    return;
+  }
   if (!ready || !web) {
     post({ type: 'response.error', id: request.id, message: 'guest is not ready' });
     return;
@@ -330,6 +401,7 @@ function handleRequest(message) {
   }
   const entry = { guest: request.guest, cancelled: false, stream: null };
   active.set(request.id, entry);
+  markCheckpointDirty();
   runRequest(request, entry);
 }
 
@@ -397,33 +469,164 @@ function handleCancel(message) {
   if (entry.stream) entry.stream.cancel().catch(() => {});
 }
 
-function handleMainMessage(event) {
-  const message = event.data;
-  if (!message || typeof message !== 'object') return;
-  if (message.type === 'request.start') handleRequest(message);
-  else if (message.type === 'request.cancel') handleCancel(message);
-  else if (message.type === 'shutdown') {
-    try {
-      if (providerHost) providerHost.close();
-    } catch {}
-    try {
-      if (vm) vm.destroy();
-    } catch {}
-    self.close();
-  }
+function checkpointSummary() {
+  return {
+    enabled: Boolean(config?.checkpoint?.enabled),
+    writable: Boolean(checkpointStore),
+    state: checkpointStatus.state,
+    storage: checkpointStatus.storage,
+    namespace: checkpointStatus.namespace,
+    pointer: checkpointStatus.pointer,
+    generations: checkpointStatus.generations,
+    pendingWorkspaceRecovery: Boolean(pendingWorkspaceRecovery),
+    incompatibleGenerationId,
+    lastSave: checkpointStatus.lastSave,
+    error: checkpointStatus.error,
+  };
 }
 
-async function boot(inputConfig) {
-  config = validateConfig(inputConfig);
-  allowedPorts = new Set(config.allowedPorts);
-  postStatus('booting');
-  const packagePromise = fetchPackage(config.package);
-  const v86Module = await import(config.v86.moduleUrl);
-  const V86 = v86Module.V86;
-  if (typeof V86 !== 'function') throw new Error('v86 module did not export V86');
-  const marker = makeSerialMarker();
-  const installer = makeInstallerChannel();
-  vm = new V86({
+async function refreshCheckpointSummary() {
+  if (checkpointStore) {
+    try {
+      const description = await checkpointStore.describe();
+      checkpointStatus.storage = description.storage;
+      checkpointStatus.pointer = description.pointer;
+      checkpointStatus.generations = description.generations;
+    } catch (error) {
+      checkpointStatus.error = sanitizeError(error);
+    }
+  }
+  return checkpointSummary();
+}
+
+function postCheckpoint(state, detail = {}) {
+  post({ type: 'checkpoint', state, ...detail });
+}
+
+function markCheckpointDirty() {
+  if (checkpointStore && !shuttingDown) checkpointDirty = true;
+}
+
+function withTimeout(promise, ms, label) {
+  let timer = null;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error(`${label} timed out`);
+        error.name = 'TimeoutError';
+        reject(error);
+      }, ms);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function ensurePty(channel) {
+  if (channel !== 1 && channel !== 2) throw new CheckpointError('invalid', 'invalid PTY channel');
+  let pty = ptys.get(channel);
+  if (!pty) {
+    pty = new PtyChannel(async (frame) => {
+      if (!vm) throw new Error('VM is not ready');
+      vm.bus.send(`virtio-console${channel}-input-bytes`, frame);
+      await delay(0);
+    });
+    pty.onOutput = (payload) => {
+      const copy = payload.slice();
+      post({ type: 'pty.output', channel, data: copy }, [copy.buffer]);
+    };
+    pty.onExit = (code) => post({ type: 'pty.exit', channel, code });
+    pty.onError = (message) => post({ type: 'pty.error', channel, message });
+    ptys.set(channel, pty);
+  }
+  return pty;
+}
+
+function preparePtys() {
+  ptys = new Map();
+  ensurePty(1);
+  ensurePty(2);
+}
+
+function destroyVm() {
+  for (const entry of active.values()) {
+    entry.cancelled = true;
+    if (entry.stream) entry.stream.cancel().catch(() => {});
+  }
+  active.clear();
+  try {
+    if (providerHost) providerHost.close();
+  } catch {}
+  providerHost = null;
+  try {
+    if (vm) vm.destroy();
+  } catch {}
+  vm = null;
+  web = null;
+  port0Sink = null;
+  ptys = new Map();
+  ready = false;
+}
+
+function waitForEmulatorLoaded(instance, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve();
+    };
+    instance.add_listener('emulator-loaded', done);
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('timed out waiting for emulator load'));
+    }, timeoutMs);
+  });
+}
+
+function makeWebChannel() {
+  return new WebChannel(async (frame) => {
+    if (!vm) throw new Error('VM is not ready');
+    vm.bus.send('virtio-console3-input-bytes', frame);
+    await delay(0);
+  });
+}
+
+function makeProviderHost() {
+  return createProviderBridgeHost({
+    mode: config.providerBridge.mode,
+    allowedOrigins: config.providerBridge.allowedOrigins,
+    generation: config.generation,
+    sendFrame: async (frame) => {
+      if (!vm) throw new Error('VM is not ready');
+      vm.bus.send('virtio-console0-input-bytes', frame);
+      await delay(0);
+    },
+  });
+}
+
+function attachVmListeners(instance, marker = null) {
+  if (marker) instance.add_listener('serial0-output-byte', (byte) => marker.feed(byte));
+  instance.add_listener('virtio-console0-output-bytes', (bytes) => {
+    if (port0Sink) port0Sink(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+  });
+  for (const port of [1, 2]) {
+    instance.add_listener(`virtio-console${port}-output-bytes`, (bytes) => {
+      const pty = ptys.get(port);
+      if (pty) pty.feed(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+    });
+  }
+  instance.add_listener('virtio-console3-output-bytes', (bytes) => {
+    if (web) web.feed(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+  });
+}
+
+function vmOptions(autostart) {
+  return {
     wasm_path: config.v86.wasmUrl,
     bios: { url: config.v86.biosUrl },
     vga_bios: { url: config.v86.vgaBiosUrl },
@@ -432,29 +635,109 @@ async function boot(inputConfig) {
     cmdline: config.cmdline,
     memory_size: config.memoryBytes,
     vga_memory_size: config.vgaMemoryBytes,
-    autostart: true,
+    autostart,
     serial_console: { type: 'none' },
     virtio_console: { type: 'none' },
     disable_keyboard: true,
     disable_mouse: true,
     disable_speaker: true,
-  });
-  vm.add_listener('serial0-output-byte', (byte) => marker.feed(byte));
-  let port0Sink = (bytes) => installer.feed(bytes);
-  vm.add_listener('virtio-console0-output-bytes', (bytes) => {
-    port0Sink(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
-  });
-  web = new WebChannel(async (frame) => {
-    vm.bus.send('virtio-console3-input-bytes', frame);
-    await delay(0);
-  });
-  vm.add_listener('virtio-console3-output-bytes', (bytes) => {
-    web.feed(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
-  });
+  };
+}
+
+async function setupCheckpoint() {
+  if (!config.checkpoint.enabled) {
+    checkpointStatus = {
+      ...checkpointStatus,
+      enabled: false,
+      writable: false,
+      state: 'disabled',
+      namespace: null,
+      storage: null,
+      error: null,
+    };
+    return null;
+  }
+  checkpointIdentity = normalizeConfigIdentity(config);
+  checkpointStatus.enabled = true;
+  checkpointStatus.namespace = config.checkpoint.namespace;
+  try {
+    checkpointStore = await CheckpointStore.open({ namespace: config.checkpoint.namespace });
+    const acquired = await checkpointStore.acquireWriterLock();
+    checkpointStatus.storage = checkpointStore.storageKind;
+    if (!acquired) {
+      checkpointStatus.writable = false;
+      checkpointStatus.state = 'locked';
+      checkpointStatus.error = checkpointStore.lockError?.message ?? 'workspace is open in another tab';
+      postCheckpoint('locked', { message: checkpointStatus.error });
+      await checkpointStore.close();
+      checkpointStore = null;
+      return null;
+    }
+    checkpointStatus.writable = true;
+    const removed = await checkpointStore.cleanupOrphans();
+    checkpointStatus.clearedOrphans = removed.length;
+    const load = await checkpointStore.loadCurrent(checkpointIdentity);
+    if (load.status === 'incompatible') {
+      incompatibleGenerationId = load.generationId;
+      if (load.workspaceBytes) pendingWorkspaceRecovery = load.workspaceBytes;
+      checkpointStatus.state = 'incompatible';
+      postCheckpoint('incompatible', {
+        generationId: load.generationId,
+        workspaceAvailable: Boolean(load.workspaceBytes),
+      });
+    } else if (load.status === 'corrupt') {
+      checkpointStatus.state = 'corrupt';
+      checkpointStatus.error = load.error;
+      postCheckpoint('corrupt', { message: load.error });
+    } else if (load.status === 'empty') {
+      checkpointStatus.state = 'fresh';
+    }
+    await refreshCheckpointSummary();
+    return load;
+  } catch (error) {
+    checkpointStatus.writable = false;
+    checkpointStatus.state = 'unavailable';
+    checkpointStatus.error = sanitizeError(error);
+    postCheckpoint('unavailable', { message: checkpointStatus.error });
+    if (checkpointStore) {
+      try { await checkpointStore.close(); } catch {}
+      checkpointStore = null;
+    }
+    return null;
+  }
+}
+
+function stopCheckpointTimer() {
+  if (checkpointTimer) {
+    clearInterval(checkpointTimer);
+    checkpointTimer = null;
+  }
+}
+
+function startCheckpointTimer() {
+  stopCheckpointTimer();
+  if (!config.checkpoint.enabled || !checkpointStore || config.checkpoint.autoSaveMs <= 0) return;
+  checkpointTimer = setInterval(() => {
+    if (!ready || !checkpointDirty || checkpointSaving || checkpointCapture || shuttingDown) return;
+    enqueueSave({ automatic: true }).catch(() => {});
+  }, config.checkpoint.autoSaveMs);
+}
+
+async function startFreshVm(V86) {
+  postStatus('booting');
+  const packagePromise = fetchPackage(config.package);
+  const marker = makeSerialMarker();
+  const installer = makeInstallerChannel();
+  preparePtys();
+  port0Sink = (bytes) => installer.feed(bytes);
+  vm = new V86(vmOptions(true));
+  web = makeWebChannel();
+  attachVmListeners(vm, marker);
   const pkg = await packagePromise;
   postStatus('installing', { guestBuildId: config.guestBuildId });
   await installOverChannel({
     send: async (bytes) => {
+      if (!vm) throw new Error('VM is not ready');
       vm.bus.send('virtio-console0-input-bytes', bytes);
       await delay(0);
     },
@@ -464,15 +747,7 @@ async function boot(inputConfig) {
     digest: pkg.digest,
     timeoutMs: config.installTimeoutMs,
   });
-  providerHost = createProviderBridgeHost({
-    mode: config.providerBridge.mode,
-    allowedOrigins: config.providerBridge.allowedOrigins,
-    generation: config.generation,
-    sendFrame: async (frame) => {
-      vm.bus.send('virtio-console0-input-bytes', frame);
-      await delay(0);
-    },
-  });
+  providerHost = makeProviderHost();
   port0Sink = (bytes) => providerHost.feed(bytes);
   let bootTimer = null;
   try {
@@ -485,8 +760,347 @@ async function boot(inputConfig) {
   } finally {
     if (bootTimer) clearTimeout(bootTimer);
   }
+}
+
+async function startRestoredVm(V86, load) {
+  postStatus('restoring', {
+    guestBuildId: config.guestBuildId,
+    generationId: load.generationId,
+    recovered: load.status === 'recovered',
+  });
+  preparePtys();
+  vm = new V86(vmOptions(false));
+  web = makeWebChannel();
+  attachVmListeners(vm, null);
+  providerHost = makeProviderHost();
+  port0Sink = (bytes) => providerHost.feed(bytes);
+  const loaded = waitForEmulatorLoaded(vm, 30000);
+  await loaded;
+  const state = load.stateBytes instanceof ArrayBuffer
+    ? load.stateBytes
+    : load.stateBytes.buffer.slice(load.stateBytes.byteOffset, load.stateBytes.byteOffset + load.stateBytes.byteLength);
+  await vm.restore_state(state);
+  await vm.run();
+  const response = await web.request('GET', '/health', new Uint8Array(0), {}, 15000);
+  if (response.status !== 200) throw new Error('restored guest health check failed');
+}
+
+async function performSave({ automatic = false, initial = false } = {}) {
+  if (!checkpointStore) {
+    const code = checkpointStatus.state === 'locked' ? 'locked' : 'unavailable';
+    return { ok: false, code, message: checkpointStatus.error ?? 'checkpoint storage is unavailable', automatic, initial };
+  }
+  if (!ready || !vm || !web) {
+    return { ok: false, code: 'not-ready', message: 'guest is not ready', automatic, initial };
+  }
+  checkpointSaving = true;
+  checkpointCapture = true;
+  postCheckpoint('saving', { automatic, initial });
+  const started = performance.now();
+  let workspaceBytes = null;
+  let stateBuffer = null;
+  let pausedMs = null;
+  let pauseStarted = null;
+  try {
+    workspaceBytes = await web.exportWorkspace({ timeoutMs: 15000 });
+    if (!(workspaceBytes instanceof Uint8Array)) workspaceBytes = toBytes(workspaceBytes);
+    if (workspaceBytes.byteLength > MAX_WORKSPACE_BYTES) throw new CheckpointError('limit', 'workspace archive is too large');
+    pauseStarted = performance.now();
+    await withTimeout(vm.stop(), 5000, 'VM pause');
+    try {
+      stateBuffer = await withTimeout(vm.save_state(), 30000, 'VM snapshot');
+    } finally {
+      try { await withTimeout(vm.run(), 5000, 'VM resume'); } catch {}
+      pausedMs = performance.now() - pauseStarted;
+    }
+  } catch (error) {
+    checkpointCapture = false;
+    checkpointSaving = false;
+    const result = {
+      ok: false,
+      code: error instanceof CheckpointError ? error.code : error?.name === 'TimeoutError' ? 'timeout' : 'capture-failed',
+      message: sanitizeError(error),
+      automatic,
+      initial,
+    };
+    checkpointStatus.lastSave = result;
+    postCheckpoint('error', result);
+    return result;
+  } finally {
+    checkpointCapture = false;
+  }
+  try {
+    const staged = await checkpointStore.stageGeneration({
+      identity: checkpointIdentity,
+      stateBytes: stateBuffer,
+      workspaceBytes,
+      metadata: { automatic, initial, guestBuildId: config.guestBuildId },
+    });
+    let committed;
+    try {
+      committed = await checkpointStore.commitGeneration(staged, {
+        previousId: checkpointPreviousOverride,
+        maxGenerations: config.checkpoint.maxGenerations,
+      });
+    } catch (error) {
+      await checkpointStore.discardStaged(staged).catch(() => {});
+      throw error;
+    }
+    checkpointPreviousOverride = null;
+    checkpointDirty = false;
+    const result = {
+      ok: true,
+      generationId: committed.id,
+      createdAt: committed.createdAt ?? null,
+      stateBytes: committed.state.bytes,
+      workspaceBytes: committed.workspace.bytes,
+      copyBytes: stateBuffer.byteLength + workspaceBytes.byteLength,
+      stateSha256: committed.state.sha256,
+      workspaceSha256: committed.workspace.sha256,
+      pausedMs: Math.round(pausedMs ?? 0),
+      totalMs: Math.round(performance.now() - started),
+      storage: checkpointStore.storageKind,
+      automatic,
+      initial,
+    };
+    checkpointStatus.lastSave = result;
+    await refreshCheckpointSummary();
+    postCheckpoint('saved', result);
+    return result;
+  } catch (error) {
+    const result = {
+      ok: false,
+      code: error instanceof CheckpointError ? error.code : 'save-failed',
+      message: sanitizeError(error),
+      automatic,
+      initial,
+    };
+    checkpointStatus.lastSave = result;
+    checkpointStatus.error = result.message;
+    postCheckpoint('error', result);
+    return result;
+  } finally {
+    checkpointSaving = false;
+  }
+}
+
+function enqueueSave(options) {
+  const task = () => performSave(options);
+  const next = saveChain.then(task, task);
+  saveChain = next.catch(() => {});
+  return next;
+}
+
+async function resetDemoState() {
+  if (!config.checkpoint.enabled) throw new CheckpointError('disabled', 'checkpoints are disabled');
+  if (!checkpointStore) {
+    const code = checkpointStatus.state === 'locked' ? 'locked' : 'unavailable';
+    throw new CheckpointError(code, checkpointStatus.error ?? 'checkpoint storage is unavailable');
+  }
+  stopCheckpointTimer();
+  await saveChain.catch(() => {});
+  await checkpointStore.reset();
+  await checkpointStore.releaseWriterLock();
+  await checkpointStore.close();
+  checkpointStore = null;
+  checkpointDirty = false;
+  pendingWorkspaceRecovery = null;
+  incompatibleGenerationId = null;
+  checkpointPreviousOverride = null;
+  checkpointStatus.pointer = { current: null, previous: null };
+  checkpointStatus.generations = [];
+  shutdownVm();
+  checkpointStatus.state = 'reset';
+  checkpointStatus.error = null;
+  checkpointStatus.lastSave = null;
+  postCheckpoint('reset', {});
+  return { ok: true, namespace: config.checkpoint.namespace };
+}
+
+function shutdownVm() {
+  stopCheckpointTimer();
+  let firstError = null;
+  for (const [id, entry] of active) {
+    post({ type: 'response.error', id, message: 'guest has been shut down' });
+    entry.cancelled = true;
+    if (entry.stream) entry.stream.cancel().catch(() => {});
+  }
+  active.clear();
+  try {
+    if (providerHost) providerHost.close();
+  } catch (error) {
+    firstError = firstError ?? error;
+  }
+  providerHost = null;
+  try {
+    if (vm) vm.destroy();
+  } catch (error) {
+    firstError = firstError ?? error;
+  }
+  vm = null;
+  web = null;
+  port0Sink = null;
+  ptys = new Map();
+  ready = false;
+  return firstError;
+}
+
+function shutdownWorker() {
+  shuttingDown = true;
+  shutdownVm();
+  if (checkpointStore) {
+    checkpointStore.close().catch(() => {});
+    checkpointStore = null;
+  }
+  self.close();
+}
+
+async function handleControl(message) {
+  const id = message.id;
+  try {
+    let value;
+    if (message.type === 'checkpoint.status') {
+      value = await refreshCheckpointSummary();
+    } else if (message.type === 'checkpoint.save') {
+      value = await enqueueSave({ automatic: Boolean(message.automatic) });
+    } else if (message.type === 'checkpoint.reset') {
+      value = await resetDemoState();
+    } else if (message.type === 'checkpoint.markDirty') {
+      markCheckpointDirty();
+      value = { dirty: checkpointDirty };
+    } else if (message.type === 'checkpoint.recoverWorkspace') {
+      if (!pendingWorkspaceRecovery) throw new CheckpointError('unavailable', 'no recovered workspace is available');
+      if (!ready || !web) throw new CheckpointError('not-ready', 'guest is not ready');
+      const bytes = pendingWorkspaceRecovery;
+      await web.importWorkspace(bytes, { timeoutMs: 20000 });
+      pendingWorkspaceRecovery = null;
+      markCheckpointDirty();
+      value = { bytes: bytes.byteLength };
+      postCheckpoint('workspace-recovered', { bytes: bytes.byteLength });
+    } else if (message.type === 'workspace.export') {
+      if (!ready || !web) throw new CheckpointError('not-ready', 'guest is not ready');
+      const archive = await web.exportWorkspace({ timeoutMs: 20000 });
+      value = { archive };
+    } else if (message.type === 'workspace.import') {
+      if (!ready || !web) throw new CheckpointError('not-ready', 'guest is not ready');
+      const bytes = toBytes(message.archive);
+      if (bytes.byteLength > MAX_WORKSPACE_BYTES) throw new CheckpointError('limit', 'workspace archive is too large');
+      await web.importWorkspace(bytes, { timeoutMs: 20000 });
+      markCheckpointDirty();
+      value = { bytes: bytes.byteLength };
+    } else if (message.type === 'pty.attach') {
+      if (!ready) throw new CheckpointError('not-ready', 'guest is not ready');
+      const readyInfo = await ensurePty(message.channel).attach(15000);
+      value = readyInfo;
+    } else if (message.type === 'pty.input') {
+      if (!ready) throw new CheckpointError('not-ready', 'guest is not ready');
+      if (checkpointCapture) throw new CheckpointError('busy', 'checkpoint save in progress');
+      const bytes = toBytes(message.data);
+      await ensurePty(message.channel).send(bytes);
+      markCheckpointDirty();
+      value = { bytes: bytes.byteLength };
+    } else if (message.type === 'pty.resize') {
+      if (!ready) throw new CheckpointError('not-ready', 'guest is not ready');
+      if (!Number.isInteger(message.rows) || !Number.isInteger(message.cols)
+          || message.rows < 1 || message.rows > 500 || message.cols < 1 || message.cols > 500) {
+        throw new CheckpointError('invalid', 'invalid terminal size');
+      }
+      await ensurePty(message.channel).resize(message.rows, message.cols);
+      value = { rows: message.rows, cols: message.cols };
+    } else if (message.type === 'pty.detach') {
+      if (ready) await ensurePty(message.channel).detach();
+      value = { ok: true };
+    } else {
+      throw new CheckpointError('invalid', 'unknown control request');
+    }
+    post({ type: 'control.result', id, ok: true, value });
+  } catch (error) {
+    post({
+      type: 'control.result',
+      id,
+      ok: false,
+      error: {
+        code: error instanceof CheckpointError ? error.code : typeof error?.code === 'string' ? error.code : 'error',
+        message: sanitizeError(error),
+      },
+    });
+  }
+}
+
+function handleMainMessage(event) {
+  const message = event.data;
+  if (!message || typeof message !== 'object') return;
+  if (message.type === 'request.start') handleRequest(message);
+  else if (message.type === 'request.cancel') handleCancel(message);
+  else if (message.type === 'shutdown') shutdownWorker();
+  else if (typeof message.type === 'string'
+      && (message.type.startsWith('checkpoint.') || message.type.startsWith('workspace.') || message.type.startsWith('pty.'))) {
+    handleControl(message);
+  }
+}
+
+async function boot(inputConfig) {
+  config = validateConfig(inputConfig);
+  allowedPorts = new Set(config.allowedPorts);
+  checkpointIdentity = normalizeConfigIdentity(config);
+  postStatus('booting', { guestBuildId: config.guestBuildId });
+  const v86Module = await import(config.v86.moduleUrl);
+  const V86 = v86Module.V86;
+  if (typeof V86 !== 'function') throw new Error('v86 module did not export V86');
+  const load = await setupCheckpoint();
+  let restored = false;
+  if (load && (load.status === 'ok' || load.status === 'recovered')) {
+    try {
+      await startRestoredVm(V86, load);
+      restored = true;
+      if (load.status === 'recovered') await checkpointStore?.promoteRecovered(load.generationId);
+      checkpointPreviousOverride = load.status === 'recovered' ? load.generationId : null;
+      checkpointStatus.state = load.status === 'recovered' ? 'recovered' : 'restored';
+      checkpointStatus.error = null;
+      await refreshCheckpointSummary();
+      postCheckpoint(load.status === 'recovered' ? 'recovered' : 'restored', {
+        generationId: load.generationId,
+        corruptGenerationId: load.corruptGenerationId ?? null,
+      });
+    } catch (error) {
+      checkpointStatus.state = 'corrupt';
+      checkpointStatus.error = sanitizeError(error);
+      postCheckpoint('corrupt', { message: checkpointStatus.error });
+      destroyVm();
+    }
+  }
+  let initialCheckpoint = false;
+  if (!restored) {
+    await startFreshVm(V86);
+    if (config.checkpoint.recoverWorkspaceOnMismatch && pendingWorkspaceRecovery) {
+      try {
+        const bytes = pendingWorkspaceRecovery;
+        await web.importWorkspace(bytes, { timeoutMs: 20000 });
+        pendingWorkspaceRecovery = null;
+        checkpointDirty = true;
+        postCheckpoint('workspace-recovered', { bytes: bytes.byteLength });
+      } catch (error) {
+        checkpointStatus.error = sanitizeError(error);
+        postCheckpoint('error', { message: checkpointStatus.error, code: 'recovery-failed' });
+      }
+    }
+    if (checkpointStatus.state === 'empty') checkpointStatus.state = 'fresh';
+  }
   ready = true;
-  postStatus('ready', { guestBuildId: config.guestBuildId });
+  // A first clean boot is saved automatically so return visits restore the
+  // installed, ready guest directly instead of booting and installing again.
+  if (!restored && checkpointStore && checkpointStatus.state === 'fresh'
+      && checkpointStatus.pointer.current === null && config.checkpoint.saveInitial) {
+    const initial = await enqueueSave({ automatic: true, initial: true });
+    initialCheckpoint = Boolean(initial?.ok);
+  }
+  await refreshCheckpointSummary();
+  startCheckpointTimer();
+  postStatus('ready', {
+    guestBuildId: config.guestBuildId,
+    checkpoint: checkpointSummary(),
+    initialCheckpoint,
+  });
 }
 
 self.onmessage = (event) => {
@@ -504,5 +1118,11 @@ self.onmessage = (event) => {
     generation,
     capabilities: ['guest-port-proxy'],
   });
-  boot(message.config).catch((error) => failConnection(error));
+  boot(message.config).catch(async (error) => {
+    failConnection(error);
+    if (checkpointStore) {
+      try { await checkpointStore.close(); } catch {}
+      checkpointStore = null;
+    }
+  });
 };

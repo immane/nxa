@@ -84,6 +84,7 @@ const vmModules = new Set([
   'provider-bridge-protocol.js',
 ]);
 const bridgeModules = new Set(['direct.js', 'offline.js', 'protocol.js', 'index.js', 'relay.js']);
+const storageModules = new Set(['checkpoint-store.js']);
 
 const fixedRoutes = new Map([
   ['/demo/', { file: path.join(websiteDir, 'demo/index.html'), type: 'text/html; charset=utf-8' }],
@@ -119,15 +120,17 @@ const server = http.createServer(async (request, response) => {
       response.end(packageBytes);
       return;
     }
-    if (pathname.startsWith('/lib/vm/') || pathname.startsWith('/lib/bridge/')) {
-      const isVm = pathname.startsWith('/lib/vm/');
-      const name = pathname.slice(isVm ? '/lib/vm/'.length : '/lib/bridge/'.length);
-      if (!(isVm ? vmModules : bridgeModules).has(name)) {
+    if (pathname.startsWith('/lib/vm/') || pathname.startsWith('/lib/bridge/') || pathname.startsWith('/lib/storage/')) {
+      const kind = pathname.startsWith('/lib/vm/') ? 'vm' : pathname.startsWith('/lib/bridge/') ? 'bridge' : 'storage';
+      const prefix = `/lib/${kind}/`;
+      const name = pathname.slice(prefix.length);
+      const modules = kind === 'vm' ? vmModules : kind === 'bridge' ? bridgeModules : storageModules;
+      if (!modules.has(name)) {
         response.writeHead(404);
         response.end('not found');
         return;
       }
-      const bytes = await fs.readFile(path.join(websiteDir, isVm ? 'lib/vm' : 'lib/bridge', name));
+      const bytes = await fs.readFile(path.join(websiteDir, `lib/${kind}`, name));
       response.writeHead(200, {
         'content-type': 'text/javascript; charset=utf-8',
         'content-length': bytes.length,
