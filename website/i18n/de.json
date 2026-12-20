@@ -97,7 +97,7 @@
   "footer.releases": "Releases",
   "footer.docs": "Doku",
   "nav.demo": "ausprobieren",
-  "demo.kicker": "01 / Live-Demo",
+  "demo.kicker": "01 / Online-Version",
   "demo.title": "nxa im Browser ausführen.",
   "demo.lede": "Ein echter 32-Bit-Linux-Gast startet lokal in diesem Tab. Bearbeite Dateien im Terminal oder Shell; nichts läuft auf einem Server.",
   "demo.terminal": "Terminal",

@@ -97,7 +97,7 @@
   "footer.releases": "릴리스",
   "footer.docs": "문서",
   "nav.demo": "체험하기",
-  "demo.kicker": "01 / 라이브 데모",
+  "demo.kicker": "01 / 온라인 버전",
   "demo.title": "브라우저에서 nxa를 실행하세요.",
   "demo.lede": "실제 32비트 Linux 게스트가 이 탭에서 로컬로 부팅됩니다. 터미널이나 셸에서 파일을 편집하며 서버에서는 실행되지 않습니다.",
   "demo.terminal": "터미널",

@@ -39,9 +39,8 @@ No server executes user tasks or proxies model traffic for the demo.
 
 - Node.js 22+ and npm.
 - Python 3 for `npm run check:i18n`.
-- For the full WebVM demo: the nxa WebVM artifacts (`../dist/webvm/manifest.json`
-  plus the trusted shell source in `../crates/nxa-server/web`) and a pinned
-  v86 build and firmware directory.
+- The repository checkout includes `vendor/webvm/` and the trusted shell
+  source in `../crates/nxa-server/web`.
 
 ### Install and run
 
@@ -50,25 +49,17 @@ npm ci
 npm run dev
 ```
 
-Open http://localhost:3000. Without WebVM artifacts the site still builds and
-the demo shows an explicit unavailable notice with download links.
-
-To stage the full WebVM runtime locally:
-
-```sh
-NXA_WEBVM_V86_DIR=/path/to/v86/package \
-NXA_WEBVM_FIRMWARE_DIR=/path/to/v86-firmware \
-npm run dev
-```
+Open http://localhost:3000. The WebVM demo needs either a published
+`nxa-i686-linux-musl` release asset or a local WebVM build.
 
 `npm run dev` and `npm run build` run `scripts/prepare-site.mjs` first. It
 copies the browser modules (`lib/vm`, `lib/bridge`, `lib/storage`), marketing
 assets and the trusted nxa Web shell into `public/` (generated files are
-gitignored). When `dist/webvm/manifest.json` exists, it copies the
-kernel/rootfs/package into `public/webvm-assets/`; when the v86 and firmware
-environment variables are set, it copies those files into
-`public/webvm/{v86,firmware}` and writes `public/webvm/config.json` from the
-manifest.
+gitignored). It stages the bundled guest in `public/webvm-assets/`, copies
+v86 and firmware into `public/webvm/{v86,firmware}` and generates
+`public/webvm/config.json`. A local `../dist/webvm/manifest.json` takes
+precedence for the guest. `NXA_WEBVM_V86_DIR` and `NXA_WEBVM_FIRMWARE_DIR`
+optionally override the bundled emulator and firmware.
 
 On a LAN HTTP preview, browsers without Web Crypto must support Fetch integrity
 to verify the install package; the guest installer independently verifies the
@@ -78,8 +69,6 @@ which require Web Crypto and Web Locks.
 ### Production preview
 
 ```sh
-NXA_WEBVM_V86_DIR=/path/to/v86/package \
-NXA_WEBVM_FIRMWARE_DIR=/path/to/v86-firmware \
 npm run build
 npm run start -- -H 127.0.0.1 -p 3000
 ```
@@ -219,14 +208,21 @@ tab; the guest server's native `X-Frame-Options: DENY` / `frame-ancestors
 
 ## Deployment
 
-The site is deployed as static output. The WebVM assets must be published
-before they are referenced:
+Run `npm run build` from `website/` with access to `../crates/nxa-server/web`.
+The build fetches `nxa-i686-linux-musl` from `immane/nxa` on GitHub, preferring
+Latest and otherwise checking recent releases (including prereleases).
+It verifies the size and SHA-256 against GitHub's release metadata and serves
+the package from a content-specific URL. Before the first package is published
+the site builds with the demo unavailable. Download or integrity errors fail
+the build. A local `../dist/webvm/manifest.json` bypasses the download.
 
-- Stage `dist/webvm` (kernel, rootfs, install package, manifest) into the build
-  so `scripts/prepare-site.mjs` writes `public/webvm-assets/` and
-  `public/webvm/config.json`.
-- Provide the pinned v86 and firmware directories through
-  `NXA_WEBVM_V86_DIR` and `NXA_WEBVM_FIRMWARE_DIR`.
+- Set the optional GitHub Actions secret `VERCEL_DEPLOY_HOOK_URL` to the
+  website's production deploy hook to request a rebuild after each release.
+  Otherwise redeploy manually after publishing.
+- To refresh the guest, copy `manifest.json`, `nxa-webvm-bzImage` and
+  `nxa-webvm-rootfs.cpio.gz` from the same `dist/webvm/` build into
+  `website/vendor/webvm/`. Omit `nxaVersion`, `package.bytes` and
+  `package.sha256` from the template; the website fills these at build time.
 - Keep the site and `/nxa-web/` on the same origin so the iframe bridge and
   CSP remain valid.
 - No serverless function proxies inference or guest traffic; provider requests
