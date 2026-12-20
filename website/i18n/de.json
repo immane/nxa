@@ -100,6 +100,7 @@
   "demo.kicker": "01 / Online-Version",
   "demo.title": "nxa im Browser ausführen.",
   "demo.lede": "Ein echter 32-Bit-Linux-Gast startet lokal in diesem Tab. Bearbeite Dateien im Terminal oder Shell; nichts läuft auf einem Server.",
+  "demo.corsNotice": "Hinweis: Die Live-Version unterstützt nur Anbieter, deren APIs direkte Browser-Anfragen (CORS) erlauben. Diese Website bietet keinen Relay- oder Proxy-Dienst an.",
   "demo.terminal": "Terminal",
   "demo.web": "Web",
   "demo.shell": "Shell",

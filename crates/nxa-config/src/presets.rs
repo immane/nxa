@@ -95,7 +95,8 @@ pub const PRESETS: &[ProviderPreset] = &[
         endpoint: "https://api.deepseek.com",
         protocol: ProtocolKind::ChatCompletions,
         env: Some("DEEPSEEK_API_KEY"),
-        recommended: &["deepseek-v4-flash", "deepseek-chat", "deepseek-v4-pro"],
+        // Current catalog IDs; legacy deepseek-chat and deepseek-v4-flash are retired aliases.
+        recommended: &["deepseek-flash", "deepseek-v4-pro"],
     },
     ProviderPreset {
         id: "opencode-go",
@@ -248,7 +249,9 @@ mod tests {
         assert_eq!(deepseek.preferred(&catalog), None);
         assert_eq!(ollama.preferred(&catalog), Some("unrelated"));
         catalog.extend(["deepseek-chat".to_owned(), "deepseek-v4-flash".to_owned()]);
-        assert_eq!(deepseek.preferred(&catalog), Some("deepseek-v4-flash"));
+        assert_eq!(deepseek.preferred(&catalog), None);
         assert_eq!(ollama.preferred(&catalog), None);
+        catalog.extend(["deepseek-v4-pro".to_owned(), "deepseek-flash".to_owned()]);
+        assert_eq!(deepseek.preferred(&catalog), Some("deepseek-flash"));
     }
 }

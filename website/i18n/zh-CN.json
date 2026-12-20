@@ -100,6 +100,7 @@
   "demo.kicker": "01 / 在线版",
   "demo.title": "在浏览器中运行 nxa。",
   "demo.lede": "真实的 32 位 Linux 客户机在此标签页本地启动。可在终端或 Shell 中编辑文件；没有服务端执行。",
+  "demo.corsNotice": "提示：在线版仅支持 API 允许浏览器直接请求（CORS）的服务商；本站暂不提供 relay 或代理服务。",
   "demo.terminal": "终端",
   "demo.web": "Web",
   "demo.shell": "Shell",
