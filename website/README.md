@@ -180,12 +180,14 @@ flowchart TB
 - **Terminal**: xterm.js attached to the guest nxa TUI (hvc1). After restoring
   a checkpoint, the Worker triggers a resize repaint so a fresh xterm does not
   stay blank.
-- **Web**: trusted nxa Web assets copied from `crates/nxa-server/web/` and
-  served under `/nxa-web/`. The parent page checks guest `/health`, mounts the
-  iframe on first use and owns a dedicated `MessageChannel` bridge. A failed
-  startup retries once, then shows the failing stage (`VM /health`,
-  `Web bridge`, `Web client`) with **Reconnect** without resetting the VM. The
-  guest server remains behind the Worker's authenticated hvc3 channel.
+- **Web** (default): trusted nxa Web assets copied from `crates/nxa-server/web/`
+  and served under `/nxa-web/`, defaulting to the **Ink** (true black) theme
+  until the user selects another theme. The parent page checks guest
+  `/health`, mounts the iframe on first use and owns a dedicated
+  `MessageChannel` bridge. A failed startup retries once, then shows the
+  failing stage (`VM /health`, `Web bridge`, `Web client`) with **Reconnect**
+  without resetting the VM. The guest server remains behind the Worker's
+  authenticated hvc3 channel.
 - **Shell**: xterm.js attached to the guest shell PTY (hvc2).
 - **Controls**: Save (manual checkpoint), Reset (confirm; deletes only this demo
   namespace), Fullscreen, keyboard-accessible tabs and a resizable workspace.

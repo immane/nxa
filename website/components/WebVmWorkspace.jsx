@@ -341,7 +341,7 @@ export default function WebVmWorkspace() {
   const [saveMessage, setSaveMessage] = useState("");
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
-  const [view, setView] = useState("terminal");
+  const [view, setView] = useState("web");
   const [fullscreen, setFullscreen] = useState(false);
   const tabRefs = useRef({});
   const translateRef = useRef(t);

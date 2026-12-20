@@ -11,6 +11,9 @@
     if (!existing || !/^[a-f0-9]{64}$/i.test(existing)) {
       window.localStorage.setItem("nxa.server-token", DUMMY_TOKEN);
     }
+    if (!window.localStorage.getItem("nxa.theme")) {
+      window.localStorage.setItem("nxa.theme", "ink");
+    }
   } catch {
     // Storage blocked: the app can still use the injected parent transport.
   }

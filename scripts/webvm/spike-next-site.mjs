@@ -97,6 +97,11 @@ try {
 
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
   const page = await context.newPage();
+  await page.addInitScript(() => {
+    window.addEventListener('message', (event) => {
+      if (event.source && event.source !== window) event.stopImmediatePropagation();
+    }, true);
+  });
   page.setDefaultTimeout(timeout);
   const requests = [];
   page.on('request', (request) => requests.push(request.url()));
@@ -149,6 +154,20 @@ try {
   await page.waitForFunction(() => document.querySelector('.vm-status')?.textContent?.trim() === 'guest ready', null, { timeout });
   result.demoFirstReadyMs = Date.now() - bootStarted;
   assert(result.demoFirstReadyMs < 20000, `demo first ready too slow: ${result.demoFirstReadyMs}`);
+  assert(await page.locator('#demo-tab-web').getAttribute('aria-selected') === 'true', 'Web view is not selected by default');
+  await page.waitForSelector('#demo-panel-web iframe.vm-web-frame', { timeout: 30000 });
+  let frame = null;
+  for (let attempt = 0; attempt < 80 && !frame; attempt += 1) {
+    frame = page.frames().find((candidate) => candidate.url().includes('/nxa-web/index.html'));
+    if (!frame) await sleep(100);
+  }
+  assert(frame, 'nxa Web iframe was not created');
+  await frame.waitForFunction(() => document.querySelector('#connection-status')?.dataset.state === 'ok', null, { timeout: 30000 });
+  assert(await frame.evaluate(() => document.documentElement.dataset.theme) === 'ink', 'Ink theme is not active');
+  assert(await frame.locator('#message').isEnabled(), 'Web composer is disabled');
+  console.log('P5: default Web view connected with Ink theme');
+
+  await page.locator('#demo-tab-terminal').click();
   await page.waitForSelector('#demo-panel-terminal .xterm', { timeout: 30000 });
   await page.locator('#demo-panel-terminal .vm-terminal').click();
   await page.waitForFunction(() => document.querySelector('#demo-panel-terminal .xterm-rows')?.textContent?.includes('Connect a provider'));
@@ -185,23 +204,10 @@ try {
   result.flags.saveButton = true;
 
   // Trusted nxa Web client in the Web view talks to the guest server via the parent bridge.
-  // A blocked window-level handshake must not strand the Web client.
-  await page.evaluate(() => {
-    window.addEventListener('message', (event) => {
-      if (event.source === document.querySelector('#demo-panel-web iframe')?.contentWindow) {
-        event.stopImmediatePropagation();
-      }
-    }, true);
-  });
   await page.locator('#demo-tab-web').click();
   await page.waitForSelector('#demo-panel-web iframe.vm-web-frame', { timeout: 30000 });
-  let frame = null;
-  for (let attempt = 0; attempt < 80 && !frame; attempt += 1) {
-    frame = page.frames().find((candidate) => candidate.url().includes('/nxa-web/index.html'));
-    if (!frame) await sleep(100);
-  }
   assert(frame, 'nxa Web iframe was not created');
-  await frame.waitForFunction(() => document.querySelector('#connection-status')?.textContent?.trim() === 'Connected', null, { timeout: 30000 });
+  await frame.waitForFunction(() => document.querySelector('#connection-status')?.dataset.state === 'ok', null, { timeout: 30000 });
   const webWelcome = await frame.locator('#welcome-title').textContent();
   assert(webWelcome && webWelcome.length > 0, 'nxa Web client welcome did not render');
   result.flags.webView = true;
