@@ -160,7 +160,9 @@ flowchart TB
 - **Guest agent**: spawns the nxa TUI, shell and server, injects per-boot
   authority, and exposes the provider relay on hvc0.
 - **Provider bridge**: browser direct HTTPS/SSE requests are limited to origins
-  admitted by the manifest; no server-side inference proxy exists.
+  admitted by the manifest; no server-side inference proxy exists. The bridge
+  allows 60 seconds for response headers and 60 seconds between nonempty
+  response chunks, with a ten-minute total deadline per request.
 - **Checkpoints**: saved state and workspace blobs stay in the current origin's
   OPFS/IndexedDB namespace and are never uploaded.
 

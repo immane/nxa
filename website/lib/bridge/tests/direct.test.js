@@ -227,6 +227,49 @@ test('propagates caller cancellation and times out stalled requests', async () =
   assert.deepEqual(b.stats(), { active: 0, closed: false });
 });
 
+function timedStream(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let source;
+  const b = bridge({
+    timeoutMs: undefined,
+    fetchImpl: async (_, { signal }) => new Response(new ReadableStream({
+      start(controller) {
+        source = controller;
+        signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+      },
+    })),
+  });
+  return { b, send: () => source.enqueue(encoder.encode('data: ok\n\n')) };
+}
+
+test('headers and streamed data renew the 60s idle window, then a stall times out', async (t) => {
+  const { b, send } = timedStream(t);
+  const response = b.requestProvider(request());
+  t.mock.timers.tick(50_000);
+  const reader = (await response).body.getReader();
+  t.mock.timers.tick(50_000);
+  send();
+  assert.equal((await reader.read()).done, false);
+  t.mock.timers.tick(59_999);
+  assert.equal(b.stats().active, 1);
+  t.mock.timers.tick(1);
+  await assert.rejects(reader.read(), (error) => error.code === ErrorCode.TIMEOUT);
+  assert.equal(b.stats().active, 0);
+});
+
+test('continuous streaming cannot extend the ten-minute request deadline', async (t) => {
+  const { b, send } = timedStream(t);
+  const reader = (await b.requestProvider(request())).body.getReader();
+  for (let i = 0; i < 11; i += 1) {
+    t.mock.timers.tick(50_000);
+    send();
+    assert.equal((await reader.read()).done, false);
+  }
+  t.mock.timers.tick(50_000);
+  await assert.rejects(reader.read(), (error) => error.code === ErrorCode.TIMEOUT);
+  assert.equal(b.stats().active, 0);
+});
+
 test('close rejects pending work and future requests', async () => {
   const pending = (url, init) => new Promise((resolve, reject) => {
     init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });

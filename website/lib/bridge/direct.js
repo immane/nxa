@@ -85,7 +85,7 @@ export function createDirectBridge(options) {
     throw new BridgeError(ErrorCode.INVALID, 'generation is required');
   }
   const origins = parseAllowedOrigins(options.allowedOrigins);
-  const timeoutMs = options.timeoutMs ?? 60_000;
+  const timeoutMs = options.timeoutMs ?? 10 * 60_000;
   const maxConcurrent = options.maxConcurrent ?? 4;
   const maxResponseBytes = options.maxResponseBytes ?? 32 * 1024 * 1024;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 10 * 60_000
@@ -131,11 +131,23 @@ export function createDirectBridge(options) {
     const controller = new AbortController();
     requests.add(controller);
     let released = false;
-    let timer;
+    let idleTimer;
+    const deadline = setTimeout(() => {
+      controller.abort(new BridgeError(ErrorCode.TIMEOUT, `request exceeded ${timeoutMs} ms`));
+    }, timeoutMs);
+    // Headers and each nonempty chunk renew only the idle window, never the deadline.
+    function noteProgress() {
+      clearTimeout(idleTimer);
+      if (released) return;
+      idleTimer = setTimeout(() => {
+        controller.abort(new BridgeError(ErrorCode.TIMEOUT, 'provider idle for 60 seconds'));
+      }, 60_000);
+    }
     const release = () => {
       if (released) return;
       released = true;
-      clearTimeout(timer);
+      clearTimeout(idleTimer);
+      clearTimeout(deadline);
       signal?.removeEventListener('abort', onAbort);
       requests.delete(controller);
       active -= 1;
@@ -144,9 +156,8 @@ export function createDirectBridge(options) {
       controller.abort(new BridgeError(ErrorCode.CANCELLED, 'request was cancelled'));
     }
     signal?.addEventListener('abort', onAbort, { once: true });
-    timer = setTimeout(() => {
-      controller.abort(new BridgeError(ErrorCode.TIMEOUT, `request exceeded ${timeoutMs} ms`));
-    }, timeoutMs);
+    controller.signal.addEventListener('abort', release, { once: true });
+    noteProgress();
 
     let response;
     try {
@@ -187,6 +198,7 @@ export function createDirectBridge(options) {
 
     // Pull only when the consumer asks, so a slow SSE reader applies backpressure
     // to the browser stream. The request slot stays occupied until the body ends.
+    noteProgress();
     const reader = body.getReader();
     let received = 0;
     let done = false;
@@ -225,6 +237,7 @@ export function createDirectBridge(options) {
           streamController.error(new BridgeError(ErrorCode.LIMIT, 'response exceeded the byte limit'));
           return;
         }
+        if (bytes.byteLength > 0) noteProgress();
         streamController.enqueue(bytes);
       },
       async cancel() {
