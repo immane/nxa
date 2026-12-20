@@ -80,7 +80,10 @@ const vmModules = new Set([
   'guest-channels.js',
   'installer-protocol.js',
   'guest-port-limits.js',
+  'provider-bridge-host.js',
+  'provider-bridge-protocol.js',
 ]);
+const bridgeModules = new Set(['direct.js', 'offline.js', 'protocol.js', 'index.js', 'relay.js']);
 
 const fixedRoutes = new Map([
   ['/demo/', { file: path.join(websiteDir, 'demo/index.html'), type: 'text/html; charset=utf-8' }],
@@ -116,14 +119,15 @@ const server = http.createServer(async (request, response) => {
       response.end(packageBytes);
       return;
     }
-    if (pathname.startsWith('/lib/vm/')) {
-      const name = pathname.slice('/lib/vm/'.length);
-      if (!vmModules.has(name)) {
+    if (pathname.startsWith('/lib/vm/') || pathname.startsWith('/lib/bridge/')) {
+      const isVm = pathname.startsWith('/lib/vm/');
+      const name = pathname.slice(isVm ? '/lib/vm/'.length : '/lib/bridge/'.length);
+      if (!(isVm ? vmModules : bridgeModules).has(name)) {
         response.writeHead(404);
         response.end('not found');
         return;
       }
-      const bytes = await fs.readFile(path.join(websiteDir, 'lib/vm', name));
+      const bytes = await fs.readFile(path.join(websiteDir, isVm ? 'lib/vm' : 'lib/bridge', name));
       response.writeHead(200, {
         'content-type': 'text/javascript; charset=utf-8',
         'content-length': bytes.length,

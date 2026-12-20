@@ -271,6 +271,7 @@ grep -qx 'usr/bin/bwrap' "$ROOTFS_LIST"
 grep -qx 'usr/bin/true' "$ROOTFS_LIST"
 grep -q '^nxa:x:1000:1000:' "$ROOTFS/etc/passwd"
 grep -q '^nxa:x:1000:' "$ROOTFS/etc/group"
+grep -q '^export NXA_WEBVM_PROVIDER_SOCKET=/run/nxa-webvm/provider.sock$' "$ROOTFS/etc/profile"
 if grep -q '^usr/bin/nxa$' "$ROOTFS_LIST"; then
     echo "base image unexpectedly contains /usr/bin/nxa" >&2
     exit 1

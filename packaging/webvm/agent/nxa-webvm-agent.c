@@ -34,6 +34,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -50,6 +51,11 @@
 #define MAX_GUEST_RESPONSE_BYTES (1024 * 1024)
 #define MAX_GUEST_PORTS 16
 #define GUEST_PORTS_FILE "/etc/nxa-webvm/guest-ports"
+#define MAX_BRIDGE_STREAMS 8
+#define MAX_BRIDGE_META_BYTES (16 * 1024)
+#define MAX_BRIDGE_BODY_BYTES (8 * 1024 * 1024)
+#define PROVIDER_SOCKET_PATH "/run/nxa-webvm/provider.sock"
+#define PROVIDER_READY_PATH "/run/nxa-webvm/provider.ready"
 #define NXA_UID 1000
 #define NXA_GID 1000
 
@@ -77,8 +83,23 @@ enum {
     WEB_ERROR = 0x83,
 };
 
+/* Provider bridge frame types (NXB1): local Rust <-> agent <-> browser Worker */
+enum {
+    BRIDGE_OPEN = 1,
+    BRIDGE_META = 2,
+    BRIDGE_BODY = 3,
+    BRIDGE_END = 4,
+    BRIDGE_CANCEL = 5,
+    BRIDGE_HEAD = 0x81,
+    BRIDGE_HEAD_META = 0x82,
+    BRIDGE_DATA = 0x83,
+    BRIDGE_CLOSE = 0x84,
+    BRIDGE_ERROR = 0x85,
+};
+
 static const uint8_t PTY_MAGIC[4] = {'N', 'X', 'P', '1'};
 static const uint8_t WEB_MAGIC[4] = {'N', 'X', 'W', '1'};
+static const uint8_t BRIDGE_MAGIC[4] = {'N', 'X', 'B', '1'};
 
 static uint64_t now_ms(void) {
     struct timespec ts;
@@ -239,6 +260,7 @@ static void set_sane_environment(const char *home) {
     setenv("TERM", "xterm-256color", 1);
     setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
     setenv("LANG", "C.UTF-8", 1);
+    setenv("NXA_WEBVM_PROVIDER_SOCKET", PROVIDER_SOCKET_PATH, 1);
 }
 
 /* ------------------------------------------------------------ bounded rings */
@@ -1230,13 +1252,319 @@ static int run_web_agent(const char *channel_path) {
     return 0;
 }
 
+/* ------------------------------------------------------- Provider bridge */
+
+typedef struct {
+    bool used;
+    uint16_t id;
+    int local_fd;
+    bool open_seen;
+    bool meta_complete;
+    bool end_seen;
+    bool local_closed;
+    uint32_t meta_len;
+    size_t meta_received;
+    size_t body_bytes;
+    uint8_t rx[HEADER_BYTES + MAX_PAYLOAD];
+    size_t rx_len;
+    size_t rx_expected;
+    bool header_parsed;
+} bridge_stream;
+
+static bridge_stream *bridge_find_id(bridge_stream streams[MAX_BRIDGE_STREAMS], uint16_t id) {
+    for (size_t i = 0; i < MAX_BRIDGE_STREAMS; i++) {
+        if (streams[i].used && streams[i].id == id) return &streams[i];
+    }
+    return NULL;
+}
+
+static void bridge_free(bridge_stream *stream) {
+    if (stream->local_fd >= 0) close(stream->local_fd);
+    memset(stream, 0, sizeof(*stream));
+    stream->local_fd = -1;
+    stream->rx_expected = HEADER_BYTES;
+}
+
+static void bridge_close_local(bridge_stream *stream) {
+    if (stream->local_fd >= 0) {
+        close(stream->local_fd);
+        stream->local_fd = -1;
+    }
+    stream->local_closed = true;
+}
+
+static int bridge_send_cancel(int channel, const bridge_stream *stream) {
+    return send_frame(channel, BRIDGE_MAGIC, BRIDGE_CANCEL, 0, stream->id, NULL, 0);
+}
+
+static bool bridge_forward_request_frame(int channel, bridge_stream *stream, uint8_t type,
+                                         const uint8_t *payload, uint32_t length,
+                                         bool *channel_ok) {
+    if (type == BRIDGE_OPEN) {
+        if (stream->open_seen || length < 4) return false;
+        uint32_t total = get_be32(payload);
+        if (total == 0 || total > MAX_BRIDGE_META_BYTES || length - 4 > total) return false;
+        stream->meta_len = total;
+        stream->meta_received = length - 4;
+        stream->meta_complete = stream->meta_received == stream->meta_len;
+        stream->open_seen = true;
+    } else if (type == BRIDGE_META) {
+        if (!stream->open_seen || stream->end_seen || stream->meta_complete
+            || length > stream->meta_len - stream->meta_received) {
+            return false;
+        }
+        stream->meta_received += length;
+        stream->meta_complete = stream->meta_received == stream->meta_len;
+    } else if (type == BRIDGE_BODY) {
+        if (!stream->open_seen || !stream->meta_complete || stream->end_seen
+            || length > MAX_BRIDGE_BODY_BYTES - stream->body_bytes) {
+            return false;
+        }
+        stream->body_bytes += length;
+    } else if (type == BRIDGE_END) {
+        if (!stream->open_seen || !stream->meta_complete || stream->end_seen) return false;
+        stream->end_seen = true;
+    } else if (type != BRIDGE_CANCEL) {
+        return false;
+    }
+    if (send_frame(channel, BRIDGE_MAGIC, type, 0, stream->id, payload, length) != 0) {
+        *channel_ok = false;
+        return false;
+    }
+    return true;
+}
+
+static int bridge_read_local(int channel, bridge_stream *stream, bool *channel_ok) {
+    for (;;) {
+        if (!stream->header_parsed) {
+            if (stream->rx_len == HEADER_BYTES) {
+                const uint8_t *header = stream->rx;
+                if (memcmp(header, BRIDGE_MAGIC, 4) != 0 || header[5] != 0) return -1;
+                uint32_t length = get_be32(header + 8);
+                if (length > MAX_PAYLOAD) return -1;
+                stream->rx_expected = HEADER_BYTES + length;
+                stream->header_parsed = true;
+            } else {
+                size_t room = HEADER_BYTES - stream->rx_len;
+                ssize_t count = recv(stream->local_fd, stream->rx + stream->rx_len, room, 0);
+                if (count > 0) {
+                    stream->rx_len += (size_t)count;
+                    continue;
+                }
+                if (count == 0) return -1;
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+                return -1;
+            }
+        }
+        if (stream->rx_len < stream->rx_expected) {
+            size_t room = stream->rx_expected - stream->rx_len;
+            ssize_t count = recv(stream->local_fd, stream->rx + stream->rx_len, room, 0);
+            if (count > 0) {
+                stream->rx_len += (size_t)count;
+                continue;
+            }
+            if (count == 0) return -1;
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+            return -1;
+        }
+        uint8_t type = stream->rx[4];
+        uint32_t length = (uint32_t)(stream->rx_expected - HEADER_BYTES);
+        if (!bridge_forward_request_frame(channel, stream, type,
+                                          stream->rx + HEADER_BYTES, length, channel_ok)) {
+            return -1;
+        }
+        stream->rx_len = 0;
+        stream->rx_expected = HEADER_BYTES;
+        stream->header_parsed = false;
+        if (!*channel_ok) return 0;
+    }
+}
+
+static void bridge_handle_local_closed(int channel, bridge_stream *stream, bool *channel_ok) {
+    bool tell_host = stream->open_seen && !stream->local_closed;
+    bridge_close_local(stream);
+    if (!stream->open_seen) {
+        bridge_free(stream);
+        return;
+    }
+    if (tell_host && bridge_send_cancel(channel, stream) != 0) {
+        *channel_ok = false;
+    }
+}
+
+static int setup_provider_socket(const char *path) {
+    char directory[256];
+    snprintf(directory, sizeof(directory), "%s", path);
+    char *slash = strrchr(directory, '/');
+    if (!slash) return -1;
+    *slash = '\0';
+    if (directory[0] != '\0' && mkdir(directory, 0755) != 0 && errno != EEXIST) return -1;
+    unlink(path);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un address;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(address.sun_path)) {
+        close(fd);
+        return -1;
+    }
+    snprintf(address.sun_path, sizeof(address.sun_path), "%s", path);
+    if (bind(fd, (struct sockaddr *)&address, sizeof(address)) != 0
+        || listen(fd, 16) != 0) {
+        close(fd);
+        unlink(path);
+        return -1;
+    }
+    chmod(path, 0600);
+    if (chown(path, NXA_UID, NXA_GID) != 0) {
+        close(fd);
+        unlink(path);
+        return -1;
+    }
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    return fd;
+}
+
+static int run_provider_agent(const char *channel_path, const char *socket_path) {
+    signal(SIGPIPE, SIG_IGN);
+    int channel = open_channel(channel_path);
+    if (channel < 0) {
+        fprintf(stderr, "nxa-webvm-agent: cannot open %s: %s\n", channel_path, strerror(errno));
+        return 1;
+    }
+    int listener = setup_provider_socket(socket_path);
+    if (listener < 0) {
+        fprintf(stderr, "nxa-webvm-agent: cannot bind %s: %s\n", socket_path, strerror(errno));
+        close(channel);
+        return 1;
+    }
+    write_marker(PROVIDER_READY_PATH);
+    bridge_stream streams[MAX_BRIDGE_STREAMS];
+    for (size_t i = 0; i < MAX_BRIDGE_STREAMS; i++) {
+        memset(&streams[i], 0, sizeof(streams[i]));
+        streams[i].local_fd = -1;
+        streams[i].rx_expected = HEADER_BYTES;
+    }
+    uint16_t next_id = 1;
+    uint8_t payload[MAX_PAYLOAD];
+    bool channel_ok = true;
+    while (channel_ok) {
+        struct pollfd fds[2 + MAX_BRIDGE_STREAMS];
+        nfds_t count = 0;
+        fds[count++] = (struct pollfd){.fd = channel, .events = POLLIN};
+        fds[count++] = (struct pollfd){.fd = listener, .events = POLLIN};
+        size_t local_index[MAX_BRIDGE_STREAMS];
+        size_t local_count = 0;
+        for (size_t i = 0; i < MAX_BRIDGE_STREAMS; i++) {
+            if (streams[i].used && streams[i].local_fd >= 0) {
+                local_index[local_count] = i;
+                fds[count++] = (struct pollfd){.fd = streams[i].local_fd,
+                                               .events = POLLIN | POLLHUP | POLLERR};
+                local_count++;
+            }
+        }
+        int ready = poll(fds, count, 100);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) break;
+        if (fds[0].revents & POLLIN) {
+            uint8_t type, status;
+            uint16_t stream_id;
+            uint32_t length = 0;
+            if (receive_frame(channel, BRIDGE_MAGIC, &type, &status, &stream_id, payload, &length) != 0) {
+                break;
+            }
+            bridge_stream *stream = bridge_find_id(streams, stream_id);
+            if (!stream) continue;
+            if (stream->local_fd >= 0) {
+                if (send_frame(stream->local_fd, BRIDGE_MAGIC, type, status, 0, payload, length) != 0) {
+                    bridge_close_local(stream);
+                    if (bridge_send_cancel(channel, stream) != 0) {
+                        channel_ok = false;
+                        break;
+                    }
+                }
+            }
+            if (type == BRIDGE_CLOSE || type == BRIDGE_ERROR) {
+                bridge_free(stream);
+            }
+        }
+        if (fds[1].revents & POLLIN) {
+            for (;;) {
+                int client = accept(listener, NULL, NULL);
+                if (client < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                int flags = fcntl(client, F_GETFL, 0);
+                if (flags >= 0) fcntl(client, F_SETFL, flags | O_NONBLOCK);
+                bridge_stream *slot = NULL;
+                for (size_t i = 0; i < MAX_BRIDGE_STREAMS; i++) {
+                    if (!streams[i].used) {
+                        slot = &streams[i];
+                        break;
+                    }
+                }
+                if (!slot) {
+                    close(client);
+                    continue;
+                }
+                uint16_t id = 0;
+                for (size_t tries = 0; tries < 65535; tries++) {
+                    if (next_id == 0) next_id = 1;
+                    uint16_t candidate = next_id++;
+                    if (!bridge_find_id(streams, candidate)) {
+                        id = candidate;
+                        break;
+                    }
+                }
+                if (id == 0) {
+                    close(client);
+                    continue;
+                }
+                memset(slot, 0, sizeof(*slot));
+                slot->used = true;
+                slot->id = id;
+                slot->local_fd = client;
+                slot->rx_expected = HEADER_BYTES;
+            }
+        }
+        for (size_t i = 0; i < local_count && channel_ok; i++) {
+            size_t index = local_index[i];
+            bridge_stream *stream = &streams[index];
+            if (!stream->used || stream->local_fd < 0) continue;
+            struct pollfd *item = &fds[2 + i];
+            if (item->revents & (POLLIN | POLLHUP | POLLERR)) {
+                int result = bridge_read_local(channel, stream, &channel_ok);
+                if (result < 0) {
+                    bridge_handle_local_closed(channel, stream, &channel_ok);
+                }
+            }
+        }
+    }
+    for (size_t i = 0; i < MAX_BRIDGE_STREAMS; i++) {
+        if (streams[i].used) bridge_free(&streams[i]);
+    }
+    close(listener);
+    unlink(socket_path);
+    close(channel);
+    return 0;
+}
+
 /* ---------------------------------------------------------------- main */
 
 static void usage(const char *program) {
     fprintf(stderr,
             "usage: %s pty --channel PATH --mode tui|shell\n"
-            "       %s web --channel PATH\n",
-            program, program);
+            "       %s web --channel PATH\n"
+            "       %s provider [--channel PATH] [--socket PATH]\n",
+            program, program, program);
 }
 
 int main(int argc, char **argv) {
@@ -1271,6 +1599,19 @@ int main(int argc, char **argv) {
             }
         }
         return run_web_agent(channel);
+    }
+    if (strcmp(argv[1], "provider") == 0) {
+        const char *channel = "/dev/hvc0";
+        const char *socket_path = PROVIDER_SOCKET_PATH;
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--channel") == 0 && i + 1 < argc) channel = argv[++i];
+            else if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) socket_path = argv[++i];
+            else {
+                usage(argv[0]);
+                return 2;
+            }
+        }
+        return run_provider_agent(channel, socket_path);
     }
     usage(argv[0]);
     return 2;

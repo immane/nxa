@@ -29,6 +29,8 @@ use serde_json::{Value, json};
     all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
 ))]
 mod native_tls_transport;
+#[cfg(unix)]
+mod bridge_transport;
 #[cfg(any(
     target_os = "macos",
     all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
@@ -203,6 +205,7 @@ pub struct OpenAiProvider {
     discovered_window: Option<std::sync::Arc<Mutex<Option<nxa_core::ContextWindow>>>>,
     model: String,
     use_tls: bool,
+    webvm_bridge_socket: Option<std::path::PathBuf>,
     protocol: ProtocolKind,
     /// Optional separate adapter/model for summarization requests.
     summary_provider: Option<Box<OpenAiProvider>>,
@@ -386,6 +389,7 @@ impl OpenAiProvider {
             discovered_window: None,
             model,
             use_tls,
+            webvm_bridge_socket: None,
             protocol,
             summary_provider: None,
             summary_max_output_tokens: None,
@@ -496,6 +500,23 @@ impl OpenAiProvider {
     pub fn with_resolved_credential(mut self, value: impl Into<String>) -> Self {
         self.credential_value = Some(value.into());
         self
+    }
+
+    /// Routes HTTPS provider traffic through the WebVM Provider Bridge Unix
+    /// socket. This is opt-in; native nxa keeps its normal TLS transport.
+    #[must_use]
+    pub fn with_webvm_bridge_socket(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.webvm_bridge_socket = Some(path.into());
+        self
+    }
+
+    #[cfg(unix)]
+    fn bridge_socket_path(&self) -> Option<std::path::PathBuf> {
+        self.webvm_bridge_socket.clone().or_else(|| {
+            std::env::var_os("NXA_WEBVM_PROVIDER_SOCKET")
+                .filter(|value| !value.is_empty())
+                .map(std::path::PathBuf::from)
+        })
     }
 
     fn resolved_credential(&self) -> Option<String> {
@@ -1036,6 +1057,8 @@ impl OpenAiProvider {
             address,
             body.len(),
         );
+        #[cfg(unix)]
+        let bridge_socket = self.bridge_socket_path();
         retry_exchange(
             &self.operational_settings,
             context,
@@ -1043,6 +1066,26 @@ impl OpenAiProvider {
             sink,
             |tracked_sink| {
                 if self.use_tls {
+                    #[cfg(unix)]
+                    if let Some(socket) = bridge_socket.as_deref() {
+                        return match bridge_transport::spawn_provider_bridge(
+                            socket,
+                            head.as_bytes(),
+                            body,
+                            context,
+                            deadline,
+                            quantum_for(deadline),
+                        ) {
+                            Ok(mut source) => stream_response(
+                                &mut source,
+                                deadline,
+                                context,
+                                tracked_sink,
+                                self.protocol,
+                            ),
+                            Err(failure) => vec![failure],
+                        };
+                    }
                     match spawn_tls(
                         &self.host,
                         self.port,
@@ -1803,6 +1846,10 @@ fn read_metadata_response(
     max_bytes: usize,
     deadline: Instant,
 ) -> Option<(u16, Vec<u8>)> {
+    #[cfg(unix)]
+    if provider.use_tls && let Some(socket) = provider.bridge_socket_path() {
+        return bridge_transport::metadata_request(&socket, request, max_bytes, deadline);
+    }
     let boundary = request.windows(4).position(|bytes| bytes == b"\r\n\r\n")? + 4;
     let (request_head, request_body) = request.split_at(boundary);
     let connect_timeout =

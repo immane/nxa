@@ -1,7 +1,8 @@
 # Browser Linux demo: implementation plan
 
-Status: **P0–P2 passed on 2026-12-20; P3 in progress (controlled guest-port
-proxy verified; provider transport pending).** A real i686 Linux guest runs
+Status: **P0–P2 passed on 2026-12-20; P3 in progress (Provider Bridge
+transport and controlled guest-port proxy verified; live zero-key interactive
+completion currently blocked by upstream 429 rate limiting).** A real i686 Linux guest runs
 under QEMU and v86 in headless Chromium; the P1 image has a private
 virtio-console installer and Bubblewrap 0.13.1 profile A verified; P2 adds
 persistent TUI/Shell PTYs and an authenticated loopback Web proxy on private
@@ -12,10 +13,12 @@ VM transport and an isolated sandboxed preview shell. Evidence is in
 [webvm-p0.json](../tasks/evidence/webvm-p0.json),
 [webvm-p1.json](../tasks/evidence/webvm-p1.json),
 [webvm-p2.json](../tasks/evidence/webvm-p2.json),
-[webvm-guest-port-proxy.json](../tasks/evidence/webvm-guest-port-proxy.json)
-and [webvm-progress.md](../tasks/webvm-progress.md). Provider compatibility,
-checkpoint recovery and production deployment are still unverified. No sandbox
-exception is established by this document.
+[webvm-guest-port-proxy.json](../tasks/evidence/webvm-guest-port-proxy.json),
+[webvm-p3-provider-bridge.json](../tasks/evidence/webvm-p3-provider-bridge.json)
+and [webvm-progress.md](../tasks/webvm-progress.md). Live provider
+compatibility beyond the recorded probe, checkpoint recovery and production
+deployment are still unverified. No sandbox exception is established by this
+document.
 
 ## 1. User experience and release criteria
 
@@ -280,6 +283,21 @@ headers and streamed bytes. Do not intercept encrypted guest traffic or
 pretend that [v86's fetch backend](https://github.com/copy/v86/blob/master/docs/networking.md)
 can transparently run native HTTPS, Git or SSH. Cover model discovery as
 well as inference. Inventory other HTTP consumers separately.
+
+**WebVM Provider Bridge implementation.** After the installer exits, hvc0 is
+reused as a private NXB1 frame channel between a guest bridge agent and the
+browser Worker. The agent exposes a root-managed Unix socket
+(`/run/nxa-webvm/provider.sock`, owned by `nxa`) and relays framed metadata,
+request body, response headers/body and cancellation; it does not parse
+provider traffic. Rust provider transport is opt-in through
+`NXA_WEBVM_PROVIDER_SOCKET`, transmits only structured HTTPS
+method/URL/header/body frames and reconstructs HTTP response bytes for the
+existing parser, so provider selection, encoding, SSE, tool calls, usage and
+retry rules remain in Rust. The browser Worker routes admitted origins through
+the existing Direct/Offline bridge; validation, redirect refusal, credential
+handling and response bounds stay there. Uncertain browser fetch failures map
+to terminal provider errors so a POST is never silently replayed. Native nxa
+behavior is unchanged when the environment variable is unset.
 
 The broker must distinguish trusted provider traffic from guest shell/tool
 traffic using separate channels, not a guest-supplied purpose string alone.

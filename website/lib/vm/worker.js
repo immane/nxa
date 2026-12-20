@@ -10,11 +10,13 @@ import {
 } from './guest-channels.js';
 import { Decoder, installOverChannel } from './installer-protocol.js';
 import { GUEST_PORT_PROXY } from './guest-port-limits.js';
+import { createProviderBridgeHost } from './provider-bridge-host.js';
 
 let port = null;
 let config = null;
 let vm = null;
 let web = null;
+let providerHost = null;
 let ready = false;
 let active = new Map();
 let allowedPorts = new Set();
@@ -99,6 +101,35 @@ function validateConfig(input) {
   if (!Number.isInteger(memoryBytes) || memoryBytes < 16 * 1024 * 1024 || memoryBytes > 512 * 1024 * 1024) {
     throw new Error('invalid memory size');
   }
+  const providerBridgeInput = input.providerBridge ?? { mode: 'offline', allowedOrigins: [] };
+  if (!providerBridgeInput || typeof providerBridgeInput !== 'object' || Array.isArray(providerBridgeInput)) {
+    throw new Error('invalid provider bridge config');
+  }
+  const providerMode = providerBridgeInput.mode ?? 'offline';
+  if (providerMode !== 'direct' && providerMode !== 'offline') {
+    throw new Error('invalid provider bridge mode');
+  }
+  const providerOriginsInput = providerBridgeInput.allowedOrigins ?? [];
+  if (!Array.isArray(providerOriginsInput) || providerOriginsInput.length > 32) {
+    throw new Error('invalid provider allowed origins');
+  }
+  const providerOrigins = [];
+  for (const value of providerOriginsInput) {
+    let origin;
+    try {
+      origin = new URL(value);
+    } catch {
+      throw new Error('invalid provider origin');
+    }
+    if (origin.protocol !== 'https:' || origin.username || origin.password
+        || origin.pathname !== '/' || origin.search || origin.hash) {
+      throw new Error('invalid provider origin');
+    }
+    if (!providerOrigins.includes(origin.origin)) providerOrigins.push(origin.origin);
+  }
+  if (providerMode === 'direct' && providerOrigins.length === 0) {
+    throw new Error('direct provider bridge requires allowed origins');
+  }
   return {
     protocolVersion: input.protocolVersion,
     generation: input.generation,
@@ -122,6 +153,10 @@ function validateConfig(input) {
     memoryBytes,
     vgaMemoryBytes: 2 * 1024 * 1024,
     allowedPorts: [...unique].sort((a, b) => a - b),
+    providerBridge: {
+      mode: providerMode,
+      allowedOrigins: providerOrigins,
+    },
     installTimeoutMs: Number.isFinite(input.installTimeoutMs) ? input.installTimeoutMs : 90000,
     bootTimeoutMs: Number.isFinite(input.bootTimeoutMs) ? input.bootTimeoutMs : 60000,
   };
@@ -369,6 +404,9 @@ function handleMainMessage(event) {
   else if (message.type === 'request.cancel') handleCancel(message);
   else if (message.type === 'shutdown') {
     try {
+      if (providerHost) providerHost.close();
+    } catch {}
+    try {
       if (vm) vm.destroy();
     } catch {}
     self.close();
@@ -402,8 +440,9 @@ async function boot(inputConfig) {
     disable_speaker: true,
   });
   vm.add_listener('serial0-output-byte', (byte) => marker.feed(byte));
+  let port0Sink = (bytes) => installer.feed(bytes);
   vm.add_listener('virtio-console0-output-bytes', (bytes) => {
-    installer.feed(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+    port0Sink(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
   });
   web = new WebChannel(async (frame) => {
     vm.bus.send('virtio-console3-input-bytes', frame);
@@ -425,6 +464,16 @@ async function boot(inputConfig) {
     digest: pkg.digest,
     timeoutMs: config.installTimeoutMs,
   });
+  providerHost = createProviderBridgeHost({
+    mode: config.providerBridge.mode,
+    allowedOrigins: config.providerBridge.allowedOrigins,
+    generation: config.generation,
+    sendFrame: async (frame) => {
+      vm.bus.send('virtio-console0-input-bytes', frame);
+      await delay(0);
+    },
+  });
+  port0Sink = (bytes) => providerHost.feed(bytes);
   let bootTimer = null;
   try {
     await Promise.race([

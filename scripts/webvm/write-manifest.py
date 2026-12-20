@@ -130,6 +130,29 @@ def main() -> int:
                 "authentication": "managed nxa target injects the per-boot bearer and strips caller Host/Authorization; allowlisted guest ports preserve caller Authorization/Cookie and never receive the nxa bearer",
             },
         },
+        "providerBridge": {
+            "protocol": 1,
+            "channel": "hvc0",
+            "socket": "/run/nxa-webvm/provider.sock",
+            "env": "NXA_WEBVM_PROVIDER_SOCKET",
+            "frameMagic": "NXB1",
+            "maxPayloadBytes": 4000,
+            "maxMetadataBytes": 16384,
+            "maxRequestBytes": 8388608,
+            "modes": ["direct", "offline"],
+            "httpsOnly": True,
+            "allowedOrigins": [
+                "https://vireonix.ai",
+                "https://oai.endpoints.kepler.ai.cloud.ovh.net",
+                "https://api.deepseek.com",
+                "https://opencode.ai",
+                "https://api.openai.com",
+                "https://api.anthropic.com",
+                "https://openrouter.ai",
+                "https://models.dev",
+            ],
+            "notes": "Provider requests are opt-in via NXA_WEBVM_PROVIDER_SOCKET; native nxa keeps direct TLS. hvc0 is reused only after the installer exits; browser Worker forwards admitted HTTPS requests through Direct/Offline bridge.",
+        },
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

@@ -25,7 +25,8 @@ another model can resume without reading the whole session.
 - Evidence: P0 [webvm-p0.json](evidence/webvm-p0.json), P1
   [webvm-p1.json](evidence/webvm-p1.json), P2
   [webvm-p2.json](evidence/webvm-p2.json), P3 guest-port proxy
-  [webvm-guest-port-proxy.json](evidence/webvm-guest-port-proxy.json).
+  [webvm-guest-port-proxy.json](evidence/webvm-guest-port-proxy.json), P3
+  provider bridge [webvm-p3-provider-bridge.json](evidence/webvm-p3-provider-bridge.json).
 
 ## P0 — complete (2026-12-20)
 
@@ -128,10 +129,15 @@ sandbox Profile A validation. Evidence: [webvm-p1.json](evidence/webvm-p1.json).
   `spike-v86-guest-proxy.mjs` (Worker/port-proxy browser smoke),
   `fixtures/` (test-only mock model/HTTP app/ports).
 - `website/lib/bridge/`: Direct/Offline/fake-relay contracts + 18 tests.
+- `crates/nxa-openai/src/provider/bridge_transport.rs`: opt-in WebVM Provider
+  Bridge Unix-socket transport.
 - `website/lib/vm/`: canonical `guest-channels.js`, `installer-protocol.js`,
-  `worker.js`, `client.js`, `sandbox.js`, `guest-port-limits.js`.
+  `worker.js`, `client.js`, `sandbox.js`, `guest-port-limits.js`,
+  `provider-bridge-protocol.js`, `provider-bridge-host.js`.
 - `website/demo/`: dedicated isolated guest-port preview shell (not the
   marketing page).
+- `scripts/webvm/spike-v86-provider-bridge.mjs`: Worker Provider Bridge
+  deterministic fixture + opt-in live probe.
 
 Generated ignored artifacts: `dist/webvm/` (`manifest.json`,
 `nxa-webvm-bzImage`, `nxa-webvm-rootfs.cpio.gz`, `nxa-i686-linux-musl`,
@@ -301,8 +307,9 @@ Evidence: [webvm-guest-port-proxy.json](evidence/webvm-guest-port-proxy.json).
       base image **2,266,379 B**; agent 66,556 B `f1b77763...`; manifest
       `channels.guestPortProxy` records allowlist/methods/limits/auth and
       production `allowedPorts: []`.
-- [ ] Next P3 provider transport work (browser provider HTTP/SSE path and at
-      least one verified zero-key interactive AI route).
+- [x] P3 provider transport work started (browser Provider Bridge path
+      implemented and deterministic-fixture verified; live zero-key completion
+      remains the P3 exit blocker — see the P3 in-progress section below).
 
 ### Guest-port proxy notes / limits
 
@@ -322,25 +329,95 @@ Evidence: [webvm-guest-port-proxy.json](evidence/webvm-guest-port-proxy.json).
    origin and keep the isolated demo shell separate from the marketing page
    and its security headers.
 
-## P3 — next
+## P3 — in progress (2026-12-20)
 
-1. Implement the provider transport boundary below Rust provider logic so
-   request encoding, SSE parsing, tool calls, usage and retries stay in nxa;
-   browser Direct path carries approved HTTP requests/SSE; Offline path rejects
-   external calls explicitly.
-2. Verify browser-origin policy and at least one zero-key interactive AI route
-   from the real preview origin; ensure failed/uncertain POSTs are never
-   replayed and credentials stay out of URLs, logs and snapshots.
-3. Record the provider matrix (Vireonix, OVHcloud, DeepSeek, OpenAI, Anthropic,
-   OpenRouter, OpenCode Go) with deterministic fixtures in CI and opt-in live
-   calls; keep the optional relay interface unadvertised until deployed.
+Deliverable started: browser Provider Bridge transport is implemented and
+tested with a deterministic HTTPS fixture; live zero-key interactive
+completion is currently blocked by upstream OVHcloud quota/CORS. Evidence:
+[webvm-p3-provider-bridge.json](evidence/webvm-p3-provider-bridge.json).
+
+- [x] Guest Provider Bridge channel: `provider` agent mode reuses hvc0 only
+      after the installer exits; Unix socket `/run/nxa-webvm/provider.sock`
+      (owner `nxa`, mode 0600); NXB1 framing with metadata <=16 KiB, body
+      <=8 MiB, 8 concurrent streams; relays frames/cancel without parsing
+      provider traffic; rcS starts it after install and waits ready; profile
+      and PTY/server children export `NXA_WEBVM_PROVIDER_SOCKET`.
+- [x] Rust transport (`crates/nxa-openai/src/provider/bridge_transport.rs`):
+      opt-in on `NXA_WEBVM_PROVIDER_SOCKET` (or test setter); converts HTTPS
+      request head/body to structured metadata+body frames and rebuilds
+      status/headers/body for the existing `stream_response` parser. Provider
+      selection, encoding, SSE, tool validation, usage and retry rules stay in
+      Rust. Metadata discovery (`read_metadata_response`) uses the bridge too.
+      Bridge errors are static terminal errors (`DoNotRetry`), so uncertain
+      browser fetch failures do not replay POSTs. Native nxa behavior is
+      unchanged when the env var is unset.
+- [x] Worker bridge host (`provider-bridge-protocol.js`,
+      `provider-bridge-host.js`, `worker.js`): switches hvc0 from installer to
+      Provider Bridge after INSTALLED, uses existing Direct/Offline bridge with
+      configured HTTPS origins, validates metadata/headers/size/concurrency,
+      streams HEAD/DATA/CLOSE/ERROR frames, aborts fetch on guest cancel.
+      Manifest adds `providerBridge` protocol metadata and preset origins.
+- [x] Deterministic browser test passed (Worker ready 3.03 s, total 4.03 s):
+      real guest nxa server created a bridge-provider session; Rust SSE POST
+      reached browser fetch with fixture bearer + browser Origin and one POST;
+      `host_exec` tool call/result two-turn round trip; streaming cancellation
+      aborted browser fetch with one POST; CORS-rejected response and 401 both
+      terminated with one POST (no replay).
+- [x] Live browser-origin probe recorded (Worker ready 2.68 s, total 6.22 s):
+      Free catalog via browser returned OVHcloud recommendations (status 200);
+      Vireonix browser fetch failed CORS (`Protocol`, no fallback); OVHcloud
+      chat POST returned HTTP 429 `RateLimited` with upstream
+      `x-ratelimit-limit-year: 1`, `remaining: 0`, `retry-after: 996693`.
+      Direct curl confirmed the same annual quota exhaustion.
+- [x] Rust tests: `cargo test -p nxa-openai` 51 unit (1 ignored) + 68
+      provider + 10 runtime tests passed, including 4 bridge transport tests.
+- [x] Final artifacts (`manifest.json`): kernel 1,597,952 B `e8d1dfa1...`
+      (cache reuse); rootfs 670,576 B `531ecb04...`; base image
+      **2,268,528 B**; agent 70,652 B `0dcebab0...`; package 5,016,380 B
+      `3e0198eb...`.
+- [x] Regressions passed: QEMU final production (boot 9.1 s, total 30.3 s)
+      and fixture (boot 8.0 s, total 31.7 s); corrupt package fresh/sentinel;
+      Worker guest-port proxy production/fixture; P2 v86 production;
+      installer PTY tests 4/4; website bridge tests 18/18.
+- [ ] **P3 exit blocker:** verified zero-key interactive AI completion from
+      the browser origin. OVHcloud annual anonymous quota is exhausted for
+      this host (429, retry-after ~996693 s); Vireonix lacks CORS headers and
+      was rejected without switching providers or using a relay. Deterministic
+      fixture completion is not a substitute for a real zero-key route. Re-run
+      `--live-free` after quota reset or when an approved zero-key path is
+      chosen.
+- [ ] Provider matrix from actual preview/production origins with opt-in keys
+      for DeepSeek, OpenAI, Anthropic, OpenRouter and OpenCode Go; add
+      Responses/Anthropic deterministic fixtures for transport coverage.
+- [ ] Before enabling real user keys: move keys into browser memory outside
+      VM snapshots, bind credentials to exact origin + permitted routes, audit
+      TUI/Web key-entry paths, and test separate preview/production origins.
+- [ ] Review browser/network-layer POST retry behavior: during fixture
+      development Chromium made two POST connections 2 ms apart when the test
+      server reset the socket before any response bytes. nxa does not replay
+      bridge failures, and the deterministic test uses a CORS-rejected
+      response (one POST); absolute POST-at-most-once across browser transport
+      resets needs explicit acceptance/review.
+
+## P3 — next steps
+
+1. Re-verify the OVHcloud zero-key chat route with `--live-free` when the
+   anonymous quota resets, or choose an approved zero-key provider path.
+2. Run the full provider acceptance matrix with opt-in keys and deterministic
+   protocol fixtures, recording discovery, POST, first SSE chunk, completion,
+   tool call/result, cancellation, auth failure and rate limiting per provider
+   from browser origins.
+3. Harden credential handling (browser memory, route-level binding, no keys in
+   snapshots/logs) and keep the optional relay unadvertised until deployed.
 
 ## Open decisions / limits
 
 - Sandbox Profile A (Bubblewrap 0.13.1) is selected; native nxa policy is
   unchanged.
 - Network Bridge has Direct/Offline/fake-relay contracts; no real relay or
-  guest WAN/DNS/TLS path yet; no provider tests from a browser.
+  guest WAN/DNS/TLS path yet. Browser Direct provider transport is implemented
+  and deterministic-fixture tested; live browser-origin matrix is partial
+  (OVHcloud catalog OK, chat 429 quota; Vireonix CORS blocked).
 - P2 Web authority is per-boot and never placed in URLs, logs, or host page
   state, but Shell and Web server currently share guest uid 1000, so a
   same-uid guest process could inspect the server environment; revisit
