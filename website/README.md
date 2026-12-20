@@ -178,6 +178,11 @@ flowchart TB
   without resetting the VM. The guest server remains behind the Worker's
   authenticated hvc3 channel.
 - **Shell**: xterm.js attached to the guest shell PTY (hvc2).
+- **Input containment**: Page zoom is disabled (non-scalable viewport,
+  `touch-action`, and blocked pinch, Ctrl/Cmd+wheel and zoom-key gestures,
+  including inside the Web iframe). Wheel input inside `.vm-tab-panels` scrolls
+  only the active view's inner content and never chains to the page scrollbar at
+  its scroll edges or over non-scrollable areas.
 - **Controls**: Save (manual checkpoint), Reset (confirm; deletes only this demo
   namespace), Fullscreen, keyboard-accessible tabs and a resizable workspace.
   The first clean boot saves an initial checkpoint; later visits restore it
