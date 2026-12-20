@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Licença: MIT" /></a>
-  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.2-orange.svg" alt="Estágio: Beta" /></a>
+  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.3-orange.svg" alt="Estágio: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -392,7 +392,7 @@ isolamento aprovado. Veja [Segurança](../../SECURITY.md) e o
 
 ## Status do projeto
 
-**0.5.1-beta.2.** As portas M0–M4 com escopo definido estão concluídas para seus
+**0.5.1-beta.3.** As portas M0–M4 com escopo definido estão concluídas para seus
 ambientes de referência registrados. A fatia de extensibilidade M5 orientada à
 demanda é experimental e opcional: controle de extensões com escopo instalado
 pelo host, fixtures de protocolo/SDK, e o piloto Goal em TypeScript e o SDK
