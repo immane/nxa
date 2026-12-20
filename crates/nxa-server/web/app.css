@@ -4162,10 +4162,6 @@ body[data-backdrop="image"] .composer {
   display: grid;
   gap: 14px;
   margin: 22px 0 30px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel);
 }
 
 .interface-grid {
