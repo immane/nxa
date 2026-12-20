@@ -205,8 +205,9 @@ explicit reasoning hint. Summary requests retain their explicit hint regardless
 of these settings.
 Neither setting guarantees a strict reasoning-token or time bound, and no
 measured performance or task-quality improvement is claimed. The independent
-`show_reasoning` preference only controls local display of returned reasoning;
-it does not enable or disable model thinking.
+`show_reasoning` preference controls whether TUI reasoning entries expand by
+default. Folded live entries follow the latest line; restored entries stay
+hidden when folded. This preference does not enable or disable model thinking.
 
 The redacted configuration summary includes each field only when configured.
 `POST /config/thinking` requires exactly one `task_reasoning_effort` field and

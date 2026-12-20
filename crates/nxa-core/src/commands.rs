@@ -655,7 +655,7 @@ pub enum EventPayload {
     ChildDelivered(crate::provider::ChildCompletion),
     /// Ordered presentation fragment.
     AssistantTextDelta(AssistantText),
-    /// Sensitive provider reasoning, emitted only for explicitly opted-in local presentation.
+    /// Sensitive provider reasoning, emitted only for explicitly opted-in live presentation.
     AssistantReasoningDelta(AssistantText),
     /// Runtime committed a reduced active context view. The typed method says
     /// whether the change summarized, truncated, or bounded history; it never

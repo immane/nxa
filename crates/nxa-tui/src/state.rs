@@ -120,7 +120,7 @@ pub enum EntryKind {
     User,
     /// Streamed assistant text.
     Assistant,
-    /// Provider-returned reasoning, hidden until explicitly opened.
+    /// Provider-returned reasoning, with a one-line preview for live streams.
     Reasoning,
     /// Tool previews, status, and outcomes.
     Tool,
@@ -368,7 +368,7 @@ impl Entry {
         // Assistant bodies render as Markdown: the parsed logical lines (not
         // the raw stored lines) are what both height and rendering measure.
         if self.folded && self.compact_prefix.is_none() {
-            return wrapped_height(&folded_text(&self.title, self.lines.len()), width) + 1;
+            return self.title_height(width) + 1;
         }
         let body_width = body_width(width);
         let mut height = wrapped_height(&self.display_title(), width);
@@ -430,7 +430,7 @@ impl Entry {
             stop
         };
         if self.folded && self.compact_prefix.is_none() {
-            let marker = folded_text(&self.title, self.lines.len());
+            let marker = self.folded_title(width);
             for chunk in chunks(&marker, width) {
                 if emit(chunk, false, Vec::new()) {
                     return;
@@ -526,9 +526,36 @@ impl Entry {
         }
     }
 
+    fn folded_title(&self, width: usize) -> String {
+        if self.kind == EntryKind::Reasoning && self.stream.is_some() {
+            let prefix = "▸ thinking · ";
+            let mut remaining = width.saturating_sub(display_width(prefix));
+            if remaining == 0 {
+                return chunks(prefix, width).next().unwrap_or_default().to_owned();
+            }
+            let line = self
+                .lines
+                .iter()
+                .rev()
+                .map(|s| s.trim_end())
+                .find(|s| !s.is_empty())
+                .unwrap_or("");
+            let mut start = line.len();
+            for (index, ch) in line.char_indices().rev() {
+                let Some(rest) = remaining.checked_sub(display_width_char(ch)) else {
+                    break;
+                };
+                remaining = rest;
+                start = index;
+            }
+            return format!("{prefix}{}", &line[start..]);
+        }
+        folded_text(&self.title, self.lines.len())
+    }
+
     fn title_height(&self, width: usize) -> usize {
         if self.folded && self.compact_prefix.is_none() {
-            wrapped_height(&folded_text(&self.title, self.lines.len()), width)
+            wrapped_height(&self.folded_title(width), width)
         } else {
             wrapped_height(&self.display_title(), width)
         }
@@ -2107,14 +2134,9 @@ impl AppState {
             + row;
         let mut start = 0;
         for (index, entry) in self.entries.iter().enumerate() {
-            let header = if entry.folded && entry.compact_prefix.is_none() {
-                folded_text(&entry.title, entry.lines.len())
-            } else {
-                entry.display_title()
-            };
             if matches!(entry.kind, EntryKind::Tool | EntryKind::Reasoning)
                 && !entry.path_only_tool
-                && (start..start + wrapped_height(&header, width)).contains(&position)
+                && (start..start + entry.title_height(width)).contains(&position)
             {
                 return Some(index);
             }
@@ -3962,6 +3984,29 @@ mod tests {
         assert!(state.transcript().join("\n").contains("secret"));
         assert!(state.toggle_tool_at_row(row));
         assert!(!state.transcript().join("\n").contains("secret"));
+    }
+
+    #[test]
+    fn folded_live_reasoning_follows_the_latest_line_in_one_row() {
+        let mut entry = Entry::new_stream(
+            EntryKind::Reasoning,
+            "thinking",
+            StreamKey::Reasoning {
+                turn: TurnId::new("t1-0").unwrap(),
+            },
+        );
+        entry.folded = true;
+        entry.append_text("first");
+        assert_eq!(render_entry_lines(&entry, 40)[0], "▸ thinking · first");
+        entry.append_text("\nnew 最新内容\n\n");
+        let width = display_width("▸ thinking · 内容");
+        assert_eq!(render_entry_lines(&entry, width), ["▸ thinking · 内容", ""]);
+        for width in 1..40 {
+            assert_eq!(entry.wrapped_len(width), 2);
+            assert_eq!(render_entry_lines(&entry, width).len(), 2);
+        }
+        entry.folded = false;
+        assert!(render_entry_lines(&entry, 40).join("\n").contains("first"));
     }
 
     #[test]

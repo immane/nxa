@@ -1841,6 +1841,9 @@ impl Server {
             None => Runtime::try_new_with_instructions(config, provider, tools, instructions),
         }
         .map_err(|_| SessionError::new(500, "session wiring is invalid"))?;
+        if self.auth_token.is_some() && extension_owner.is_none() {
+            runtime.enable_web_reasoning();
+        }
         #[cfg(unix)]
         let runtime = if let Some(spec) = exploration
             .as_ref()

@@ -2072,9 +2072,9 @@ impl Frontend {
                 }
             }
             self.state.notice(if show {
-                "reasoning shown · Ctrl+R hides"
+                "reasoning expanded · Ctrl+R folds"
             } else {
-                "reasoning hidden · Ctrl+R shows"
+                "reasoning folded · Ctrl+R expands"
             });
             return;
         }
@@ -2106,9 +2106,9 @@ impl Frontend {
             self.state.notice(if save_failed {
                 "reasoning visibility changed; config save failed"
             } else if show {
-                "reasoning shown · Ctrl+R hides"
+                "reasoning expanded · Ctrl+R folds"
             } else {
-                "reasoning hidden · Ctrl+R shows"
+                "reasoning folded · Ctrl+R expands"
             });
         }
     }
