@@ -113,7 +113,7 @@ impl Dialog {
                     .saved
                     .iter()
                     .map(|id| (id.as_str(), "use saved default"))
-                    .chain([(FREE.name, "No API key · Vireonix / OVHcloud")])
+                    .chain([(FREE.name, "No API key · Kilo / Vireonix / OVHcloud")])
                     .chain(PRESETS.iter().map(|p| {
                         (
                             p.name,
@@ -130,13 +130,16 @@ impl Dialog {
             }
             Page::FreeNotice => {
                 lines.push(
-                    "Free sends history, code and tool results to Vireonix or OVHcloud.".into(),
+                    "Free sends history, code and tool results to Kilo, Vireonix or OVHcloud."
+                        .into(),
                 );
-                lines.push("Vireonix may use them for training. Avoid private data.".into());
+                lines.push(
+                    "Free providers may log or use them for training. Avoid private data.".into(),
+                );
                 "Enter Allow and find a model   Esc Back"
             }
             Page::FreeLoading(_) => {
-                lines.push("Checking Free models on Vireonix and OVHcloud…".into());
+                lines.push("Checking Free models on Kilo, Vireonix and OVHcloud…".into());
                 "Esc Cancel"
             }
             Page::Key => {

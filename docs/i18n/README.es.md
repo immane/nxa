@@ -51,7 +51,7 @@ irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
 [Free (Auto)](../../QUICKSTART.md#free-auto) permite usar modelos en línea sin clave.
-El contexto se envía a Vireonix u OVHcloud. Vireonix puede usarlo para entrenar modelos.
+El contexto se envía a Kilo, Vireonix u OVHcloud. Los proveedores gratuitos pueden registrarlo o usarlo para entrenar modelos.
 
 Ejecuta `nxa` en tu proyecto. Si prefieres tu propio proveedor, selecciónalo, pega tu clave de API y pulsa
 Intro. Ollama local no requiere clave. Usa `/connect` para añadir otro proveedor

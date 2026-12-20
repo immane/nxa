@@ -309,7 +309,7 @@ and Web key-entry paths before enabling user keys. Never ship a shared secret
 in site assets. Start with anonymous inference if key isolation is unresolved.
 
 **Provider acceptance.** Test from the actual preview and production origins.
-An OPTIONS result is insufficient. For both Free sources (Vireonix and
+An OPTIONS result is insufficient. For all Free sources (Kilo, Vireonix and
 OVHcloud), DeepSeek, OpenAI, Anthropic, OpenRouter and OpenCode Go, record
 discovery, actual POST, first SSE chunk, completion, tool call/result,
 cancellation, authentication failure and rate limiting. Use deterministic
