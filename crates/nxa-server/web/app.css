@@ -4157,6 +4157,7 @@ body[data-backdrop="image"] .composer {
   font-size: 12px;
 }
 
+.language-settings,
 .interface-settings {
   display: grid;
   gap: 14px;

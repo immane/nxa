@@ -66,6 +66,7 @@ export default {
   "Close settings": "关闭设置",
   "Settings categories": "设置分类",
   "Appearance": "外观",
+  "Theme": "主题",
   "Connection": "连接",
   "Thinking": "思考",
   "Projects": "项目",

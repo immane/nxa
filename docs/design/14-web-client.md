@@ -353,8 +353,8 @@ session is created. The client sends the selected project id in
 
 ## Provider and model configuration
 
-Settings uses a wide dialog with category navigation for Appearance, Connection,
-Thinking, Projects, Providers, Models, and About. On narrow screens the navigation becomes
+Settings uses a wide dialog with category navigation for Appearance, Theme,
+Connection, Thinking, Projects, Providers, Models, and About. On narrow screens the navigation becomes
 a horizontally scrollable row. Switching categories preserves unsaved form values.
 **Appearance → Language** can follow the browser or use English or Simplified
 Chinese. The preference is local to the browser or embedded desktop WebView.

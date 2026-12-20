@@ -205,6 +205,8 @@ try {
   // Settings dialog scrolls its content from both the content area and non-scrollable chrome.
   await frame.locator('#open-settings').click();
   await frame.waitForSelector('#settings[open]');
+  await frame.locator('[data-settings-section="theme-panel"]').click();
+  await frame.waitForFunction(() => !document.querySelector('#theme-panel')?.hidden);
   const webFrameBox = await page.locator('#demo-panel-web iframe.vm-web-frame').boundingBox();
   const framePoint = async (selector) => {
     const point = await frame.evaluate((sel) => {

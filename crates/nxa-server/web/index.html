@@ -202,6 +202,7 @@
     <div class="settings-layout">
     <nav class="settings-nav" aria-label="Settings categories" data-i18n-aria-label>
       <button type="button" data-settings-section="appearance-panel" aria-controls="appearance-panel" aria-current="page" data-i18n>Appearance</button>
+      <button type="button" data-settings-section="theme-panel" aria-controls="theme-panel" data-i18n>Theme</button>
       <button type="button" data-settings-section="connection-form" aria-controls="connection-form" data-i18n>Connection</button>
       <button type="button" data-settings-section="thinking-form" aria-controls="thinking-form" data-i18n>Thinking</button>
       <button type="button" data-settings-section="projects-block" aria-controls="projects-block" data-i18n>Projects</button>
@@ -215,6 +216,16 @@
     <section class="settings-panel" id="appearance-panel" aria-labelledby="appearance-title">
     <h3 id="appearance-title" data-i18n>Appearance</h3>
     <p class="muted" data-i18n>Appearance and your server connection are remembered in this browser.</p>
+    <section class="language-settings" id="language-settings" aria-labelledby="language-title">
+      <div class="appearance-heading"><h4 id="language-title" data-i18n>Language</h4></div>
+      <div class="range-field" id="language-field">
+        <select id="ui-language" aria-labelledby="language-title">
+          <option value="system" data-i18n>Follow browser</option>
+          <option value="en" lang="en">English</option>
+          <option value="zh-CN" lang="zh-CN">简体中文</option>
+        </select>
+      </div>
+    </section>
     <section class="interface-settings" id="interface-settings" aria-labelledby="interface-title">
       <div class="appearance-heading"><h4 id="interface-title" data-i18n>Text and layout</h4><button id="interface-reset" type="button" data-i18n>Reset</button></div>
       <div class="interface-grid">
@@ -259,45 +270,11 @@
         <p class="hint" id="motion-hint" data-i18n>Reduce turns off spinners, streaming cursors, and transitions.</p>
       </fieldset>
       </div>
-      <div class="range-field" id="language-field">
-        <label for="ui-language" data-i18n>Language</label>
-        <select id="ui-language">
-          <option value="system" data-i18n>Follow browser</option>
-          <option value="en" lang="en">English</option>
-          <option value="zh-CN" lang="zh-CN">简体中文</option>
-        </select>
-      </div>
       <p class="interface-sample" id="interface-sample" aria-hidden="true"><strong data-i18n>Preview.</strong> <span data-i18n>The agent read</span> <code>src/main.rs</code> <span data-i18n>and found the parser in a few seconds.</span></p>
     </section>
-    <fieldset class="theme-picker" id="theme" aria-describedby="theme-hint">
-      <legend data-i18n>Color palette</legend>
-      <p class="hint" id="theme-hint" data-i18n>Choose a look. Changes apply immediately; use arrow keys to browse.</p>
-      <div class="theme-grid">
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="system" checked><span class="theme-preview" data-theme="system" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>System</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Follow your device</span></label>
-        <span class="theme-group-label" aria-hidden="true" data-i18n>Dark</span>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="graphite"><span class="theme-preview" data-theme="graphite" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Graphite</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · neutral</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="midnight"><span class="theme-preview" data-theme="midnight" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Midnight</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · blue</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="forest"><span class="theme-preview" data-theme="forest" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Forest</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · green</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="ocean"><span class="theme-preview" data-theme="ocean" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Ocean</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · teal</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="amethyst"><span class="theme-preview" data-theme="amethyst" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Amethyst</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · violet</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="ink"><span class="theme-preview" data-theme="ink" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Ink</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · true black</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="fjord"><span class="theme-preview" data-theme="fjord" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Fjord</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · arctic</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="twilight"><span class="theme-preview" data-theme="twilight" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Twilight</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · indigo</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="mocha"><span class="theme-preview" data-theme="mocha" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Mocha</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · pastel</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="ember"><span class="theme-preview" data-theme="ember" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Ember</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · amber</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="dusk"><span class="theme-preview" data-theme="dusk" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Dusk</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · rose</span></label>
-        <span class="theme-group-label" aria-hidden="true" data-i18n>Light</span>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="paper"><span class="theme-preview" data-theme="paper" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Paper</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · neutral</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="sand"><span class="theme-preview" data-theme="sand" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Sand</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · warm</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="blossom"><span class="theme-preview" data-theme="blossom" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Blossom</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · rose</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="lavender"><span class="theme-preview" data-theme="lavender" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Lavender</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · lilac</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="mint"><span class="theme-preview" data-theme="mint" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Mint</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · fresh</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="sky"><span class="theme-preview" data-theme="sky" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Sky</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · blue</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="latte"><span class="theme-preview" data-theme="latte" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Latte</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · pastel</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="peach"><span class="theme-preview" data-theme="peach" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Peach</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · coral</span></label>
-        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="solar"><span class="theme-preview" data-theme="solar" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Solar</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · cream</span></label>
-      </div>
-    </fieldset>
+    </section>
+    <section class="settings-panel" id="theme-panel" aria-labelledby="theme-title" hidden>
+    <h3 id="theme-title" data-i18n>Theme</h3>
     <fieldset class="background-picker" id="background-picker" aria-describedby="background-hint">
       <legend data-i18n>Background</legend>
       <p class="hint" id="background-hint" data-i18n>Use your own image behind the workspace. It is resized to at most 2560 px and stored only in this browser; it is never uploaded to the server.</p>
@@ -342,6 +319,35 @@
         <ul class="background-history-list" id="background-history-list" aria-label="Recently used backgrounds" data-i18n-aria-label></ul>
       </div>
       <p class="dialog-status status" id="background-status" role="status"></p>
+    </fieldset>
+    <fieldset class="theme-picker" id="theme" aria-describedby="theme-hint">
+      <legend data-i18n>Color palette</legend>
+      <p class="hint" id="theme-hint" data-i18n>Choose a look. Changes apply immediately; use arrow keys to browse.</p>
+      <div class="theme-grid">
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="system" checked><span class="theme-preview" data-theme="system" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>System</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Follow your device</span></label>
+        <span class="theme-group-label" aria-hidden="true" data-i18n>Dark</span>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="graphite"><span class="theme-preview" data-theme="graphite" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Graphite</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · neutral</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="midnight"><span class="theme-preview" data-theme="midnight" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Midnight</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · blue</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="forest"><span class="theme-preview" data-theme="forest" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Forest</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · green</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="ocean"><span class="theme-preview" data-theme="ocean" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Ocean</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · teal</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="amethyst"><span class="theme-preview" data-theme="amethyst" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Amethyst</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · violet</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="ink"><span class="theme-preview" data-theme="ink" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Ink</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · true black</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="fjord"><span class="theme-preview" data-theme="fjord" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Fjord</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · arctic</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="twilight"><span class="theme-preview" data-theme="twilight" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Twilight</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · indigo</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="mocha"><span class="theme-preview" data-theme="mocha" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Mocha</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · pastel</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="ember"><span class="theme-preview" data-theme="ember" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Ember</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · amber</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="dusk"><span class="theme-preview" data-theme="dusk" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Dusk</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Dark · rose</span></label>
+        <span class="theme-group-label" aria-hidden="true" data-i18n>Light</span>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="paper"><span class="theme-preview" data-theme="paper" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Paper</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · neutral</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="sand"><span class="theme-preview" data-theme="sand" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Sand</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · warm</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="blossom"><span class="theme-preview" data-theme="blossom" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Blossom</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · rose</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="lavender"><span class="theme-preview" data-theme="lavender" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Lavender</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · lilac</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="mint"><span class="theme-preview" data-theme="mint" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Mint</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · fresh</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="sky"><span class="theme-preview" data-theme="sky" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Sky</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · blue</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="latte"><span class="theme-preview" data-theme="latte" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Latte</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · pastel</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="peach"><span class="theme-preview" data-theme="peach" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Peach</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · coral</span></label>
+        <label class="theme-card"><input class="sr-only" type="radio" name="theme" value="solar"><span class="theme-preview" data-theme="solar" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-card-name"><span data-i18n>Solar</span> <span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-card-detail" data-i18n>Light · cream</span></label>
+      </div>
     </fieldset>
     </section>
     <form class="settings-panel" id="connection-form" aria-labelledby="connection-title" hidden>
