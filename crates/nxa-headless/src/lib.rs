@@ -23,7 +23,7 @@
 //! the value. Encoding is reversible for any UTF-8 text; malformed escapes
 //! and non-UTF-8 byte sequences are rejected by the decoder. No `Debug`
 //! formatting is used. Event lines are sorted by per-run sequence before
-//! printing. Diagnostics and [`FAKE_BANNER`] go to stderr only.
+//! printing. Diagnostics and `FAKE_BANNER` go to stderr only.
 //!
 //! Report retention separates mandatory control records (`RunStarted`, model
 //! request lifecycle, committed context reductions, approvals, tool lifecycle,
