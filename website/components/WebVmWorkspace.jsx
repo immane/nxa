@@ -24,15 +24,40 @@ function statusText(state, status, t) {
   }
 }
 
-function TerminalPanel({ client, ready, channel, active, ariaLabel, t }) {
+function PanelLoader({ web = false, children }) {
+  return (
+    <div className="vm-loader" role="status">
+      <svg viewBox="0 0 80 60" aria-hidden="true">
+        <rect x="3" y="3" width="74" height="54" rx="7" strokeOpacity=".55" />
+        <path d="M3 17h74" strokeOpacity=".35" />
+        <path d="M12 10h1m6 0h1m6 0h1" strokeWidth="3" />
+        {web ? (
+          <>
+            <rect x="12" y="26" width="15" height="22" rx="2" fill="currentColor" opacity=".35" />
+            <path className="vm-loader-lines" d="M36 28h31M36 37h25M36 46h16" strokeWidth="3" />
+          </>
+        ) : (
+          <>
+            <path d="m20 29 9 8-9 8" strokeWidth="3" />
+            <path className="vm-loader-cursor" d="M37 45h14" strokeWidth="3" />
+          </>
+        )}
+      </svg>
+      <span>{children}</span>
+      <div className="vm-loader-track" aria-hidden="true" />
+    </div>
+  );
+}
+
+function TerminalPanel({ client, channel, active, ariaLabel }) {
   const containerRef = useRef(null);
   const termRef = useRef(null);
   const fitRef = useRef(null);
   const ptyRef = useRef(null);
   const [error, setError] = useState("");
+  const [attached, setAttached] = useState(false);
 
   useEffect(() => {
-    if (!client || !ready) return undefined;
     let cancelled = false;
     let term = null;
     let fit = null;
@@ -98,6 +123,7 @@ function TerminalPanel({ client, ready, channel, active, ariaLabel, t }) {
         });
         observer.observe(containerRef.current);
         pty.resize(term.rows, term.cols).catch(() => {});
+        setAttached(true);
       } catch (attachError) {
         if (!cancelled) setError(attachError instanceof Error ? attachError.message : String(attachError));
       }
@@ -114,7 +140,7 @@ function TerminalPanel({ client, ready, channel, active, ariaLabel, t }) {
       ptyRef.current = null;
       if (containerRef.current) delete containerRef.current.__xterm;
     };
-  }, [client, ready, channel]);
+  }, [client, channel]);
 
   useEffect(() => {
     if (!active || !fitRef.current) return;
@@ -131,31 +157,27 @@ function TerminalPanel({ client, ready, channel, active, ariaLabel, t }) {
   return (
     <>
       <div ref={containerRef} className="vm-terminal" role="application" aria-label={ariaLabel} />
+      {!attached && !error && <PanelLoader>{ariaLabel}…</PanelLoader>}
       {error ? <div className="vm-notice" role="alert">{error}</div> : null}
     </>
   );
 }
 
-function WebPanel({ client, ready, active, t }) {
-  const [activated, setActivated] = useState(false);
+function WebPanel({ client, active, t }) {
+  const [activated, setActivated] = useState(active);
   const [attempt, setAttempt] = useState(0);
   const [failureStage, setFailureStage] = useState("");
 
   useEffect(() => {
-    if (!ready) {
-      setActivated(false);
-      setAttempt(0);
-    } else if (active) {
-      setActivated(true);
-    }
-  }, [active, ready]);
+    if (active) setActivated(true);
+  }, [active]);
 
   const retry = useCallback((stage) => {
     setFailureStage(stage);
     setAttempt((value) => value + 1);
   }, []);
-  if (!ready || !activated) {
-    return <div className="vm-notice" role="status">{t("demo.webLoading")}</div>;
+  if (!activated) {
+    return <PanelLoader web>{t("demo.webLoading")}</PanelLoader>;
   }
   if (attempt >= 2) {
     return (
@@ -310,7 +332,7 @@ function WebFrame({ client, onFailure, t }) {
   }, [client, onFailure]);
 
   if (!listening) {
-    return <div className="vm-notice">{t("demo.webLoading", "Connecting trusted nxa Web client…")}</div>;
+    return <PanelLoader web>{t("demo.webLoading")}</PanelLoader>;
   }
   return (
     <div className="vm-web-shell">
@@ -321,11 +343,7 @@ function WebFrame({ client, onFailure, t }) {
         title={t("demo.webTitle", "nxa Web · trusted demo shell")}
         aria-label={t("demo.webAria", "nxa Web client running against the guest server")}
       />
-      {!connected ? (
-        <div className="vm-notice vm-web-connecting" role="status">
-          {t("demo.webLoading", "Connecting trusted nxa Web client…")}
-        </div>
-      ) : null}
+      {!connected && <PanelLoader web>{t("demo.webLoading")}</PanelLoader>}
     </div>
   );
 }
@@ -562,25 +580,21 @@ export default function WebVmWorkspace() {
               </div>
             </div>
           ) : (
-            <>
-              <div className="vm-panel" role="tabpanel" id="demo-panel-terminal" aria-labelledby="demo-tab-terminal" hidden={view !== "terminal"}>
-                {ready ? (
-                  <TerminalPanel client={client} ready={ready} channel={1} active={view === "terminal"} ariaLabel={t("demo.terminalAria", "nxa TUI terminal")} t={t} />
-                ) : (
+            VIEWS.map(({ id, channel }) => (
+              <div key={id} className="vm-panel" role="tabpanel" id={`demo-panel-${id}`}
+                aria-labelledby={`demo-tab-${id}`} hidden={view !== id}>
+                {!ready && status.state === "error" ? (
                   <div className="vm-notice">{statusText(status.state, status, t)}</div>
+                ) : !ready ? (
+                  <PanelLoader web={id === "web"}>{statusText(status.state, status, t)}</PanelLoader>
+                ) : id === "web" ? (
+                  <WebPanel client={client} active={view === id} t={t} />
+                ) : (
+                  <TerminalPanel client={client} channel={channel} active={view === id}
+                    ariaLabel={id === "shell" ? t("demo.shellAria") : t("demo.terminalAria")} />
                 )}
               </div>
-              <div className="vm-panel" role="tabpanel" id="demo-panel-web" aria-labelledby="demo-tab-web" hidden={view !== "web"}>
-                <WebPanel client={client} ready={ready} active={view === "web"} t={t} />
-              </div>
-              <div className="vm-panel" role="tabpanel" id="demo-panel-shell" aria-labelledby="demo-tab-shell" hidden={view !== "shell"}>
-                {ready ? (
-                  <TerminalPanel client={client} ready={ready} channel={2} active={view === "shell"} ariaLabel={t("demo.shellAria", "guest shell terminal")} t={t} />
-                ) : (
-                  <div className="vm-notice">{statusText(status.state, status, t)}</div>
-                )}
-              </div>
-            </>
+            ))
           )}
         </div>
         <span id="vm-save-status" className="vm-sr" role="status">{saveStatus}</span>
