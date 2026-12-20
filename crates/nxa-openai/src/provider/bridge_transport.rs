@@ -76,21 +76,38 @@ struct RequestMetadata {
 }
 
 fn parse_request_metadata(head: &[u8]) -> Result<RequestMetadata, ProviderEvent> {
-    let head = std::str::from_utf8(head)
-        .map_err(|_| bridge_error(ErrorCategory::InvalidInput, "provider request head is invalid"))?;
+    let head = std::str::from_utf8(head).map_err(|_| {
+        bridge_error(
+            ErrorCategory::InvalidInput,
+            "provider request head is invalid",
+        )
+    })?;
     let mut lines = head.split("\r\n");
-    let request_line = lines
-        .next()
-        .ok_or_else(|| bridge_error(ErrorCategory::InvalidInput, "provider request line is missing"))?;
+    let request_line = lines.next().ok_or_else(|| {
+        bridge_error(
+            ErrorCategory::InvalidInput,
+            "provider request line is missing",
+        )
+    })?;
     let mut parts = request_line.split_whitespace();
     let method = parts
         .next()
         .filter(|method| !method.is_empty())
-        .ok_or_else(|| bridge_error(ErrorCategory::InvalidInput, "provider request method is missing"))?;
+        .ok_or_else(|| {
+            bridge_error(
+                ErrorCategory::InvalidInput,
+                "provider request method is missing",
+            )
+        })?;
     let target = parts
         .next()
         .filter(|target| target.starts_with('/'))
-        .ok_or_else(|| bridge_error(ErrorCategory::InvalidInput, "provider request target is missing"))?;
+        .ok_or_else(|| {
+            bridge_error(
+                ErrorCategory::InvalidInput,
+                "provider request target is missing",
+            )
+        })?;
     if parts.next() != Some("HTTP/1.1") || parts.next().is_some() {
         return Err(bridge_error(
             ErrorCategory::InvalidInput,
@@ -111,9 +128,7 @@ fn parse_request_metadata(head: &[u8]) -> Result<RequestMetadata, ProviderEvent>
         };
         let name = name.trim().to_ascii_lowercase();
         let value = value.trim();
-        if name.is_empty()
-            || value.bytes().any(|byte| byte == b'\r' || byte == b'\n')
-        {
+        if name.is_empty() || value.bytes().any(|byte| byte == b'\r' || byte == b'\n') {
             return Err(bridge_error(
                 ErrorCategory::InvalidInput,
                 "provider request header is invalid",
@@ -144,7 +159,12 @@ fn parse_request_metadata(head: &[u8]) -> Result<RequestMetadata, ProviderEvent>
     }
     let host = host
         .filter(|host| !host.is_empty() && !host.bytes().any(|byte| byte.is_ascii_control()))
-        .ok_or_else(|| bridge_error(ErrorCategory::InvalidInput, "provider host header is missing"))?;
+        .ok_or_else(|| {
+            bridge_error(
+                ErrorCategory::InvalidInput,
+                "provider host header is missing",
+            )
+        })?;
     let url = format!("https://{host}{target}");
     if url.len() > 2048 {
         return Err(bridge_error(
@@ -196,7 +216,11 @@ fn write_live(
             Ok(written) => remaining = &remaining[written..],
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                std::thread::sleep(quantum.min(Duration::from_millis(5)).max(Duration::from_millis(1)));
+                std::thread::sleep(
+                    quantum
+                        .min(Duration::from_millis(5))
+                        .max(Duration::from_millis(1)),
+                );
             }
             Err(_) => {
                 return Err(bridge_error(
@@ -244,7 +268,12 @@ fn spawn_bridge(
         "url": metadata.url,
         "headers": metadata.headers,
     }))
-    .map_err(|_| bridge_error(ErrorCategory::InvalidInput, "provider request metadata is invalid"))?;
+    .map_err(|_| {
+        bridge_error(
+            ErrorCategory::InvalidInput,
+            "provider request metadata is invalid",
+        )
+    })?;
     if metadata_bytes.is_empty() || metadata_bytes.len() > MAX_METADATA_BYTES {
         return Err(bridge_error(
             ErrorCategory::InvalidInput,
@@ -257,12 +286,8 @@ fn spawn_bridge(
             "provider request body is too large",
         ));
     }
-    let mut stream = UnixStream::connect(socket_path).map_err(|_| {
-        bridge_error(
-            ErrorCategory::Unavailable,
-            "provider bridge is unavailable",
-        )
-    })?;
+    let mut stream = UnixStream::connect(socket_path)
+        .map_err(|_| bridge_error(ErrorCategory::Unavailable, "provider bridge is unavailable"))?;
     stream
         .set_nonblocking(true)
         .map_err(|_| bridge_error(ErrorCategory::Unavailable, "provider bridge setup failed"))?;
@@ -275,7 +300,14 @@ fn spawn_bridge(
     let mut offset = first;
     while offset < metadata_bytes.len() {
         let end = (offset + MAX_PAYLOAD).min(metadata_bytes.len());
-        write_frame(&mut stream, META, &metadata_bytes[offset..end], context, deadline, quantum)?;
+        write_frame(
+            &mut stream,
+            META,
+            &metadata_bytes[offset..end],
+            context,
+            deadline,
+            quantum,
+        )?;
         offset = end;
     }
     for chunk in body.chunks(MAX_PAYLOAD) {
@@ -292,18 +324,27 @@ fn spawn_bridge(
 }
 
 fn build_response_head(metadata: &[u8]) -> Result<Vec<u8>, ProviderEvent> {
-    let value: Value = serde_json::from_slice(metadata).map_err(|_| {
-        bridge_error(ErrorCategory::Protocol, "provider response head is invalid")
-    })?;
+    let value: Value = serde_json::from_slice(metadata)
+        .map_err(|_| bridge_error(ErrorCategory::Protocol, "provider response head is invalid"))?;
     let status = value
         .get("status")
         .and_then(Value::as_u64)
         .filter(|status| (100..=599).contains(status))
-        .ok_or_else(|| bridge_error(ErrorCategory::Protocol, "provider response status is invalid"))?;
+        .ok_or_else(|| {
+            bridge_error(
+                ErrorCategory::Protocol,
+                "provider response status is invalid",
+            )
+        })?;
     let headers = value
         .get("headers")
         .and_then(Value::as_array)
-        .ok_or_else(|| bridge_error(ErrorCategory::Protocol, "provider response headers are invalid"))?;
+        .ok_or_else(|| {
+            bridge_error(
+                ErrorCategory::Protocol,
+                "provider response headers are invalid",
+            )
+        })?;
     if headers.len() > 512 {
         return Err(bridge_error(
             ErrorCategory::Protocol,
@@ -330,7 +371,9 @@ fn build_response_head(metadata: &[u8]) -> Result<Vec<u8>, ProviderEvent> {
         if name.is_empty()
             || name.len() > 128
             || value.len() > 16 * 1024
-            || name.bytes().any(|byte| byte == b'\r' || byte == b'\n' || byte == b':')
+            || name
+                .bytes()
+                .any(|byte| byte == b'\r' || byte == b'\n' || byte == b':')
             || value.bytes().any(|byte| byte == b'\r' || byte == b'\n')
         {
             return Err(bridge_error(
@@ -341,7 +384,11 @@ fn build_response_head(metadata: &[u8]) -> Result<Vec<u8>, ProviderEvent> {
         let lower = name.to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "content-length" | "transfer-encoding" | "content-encoding" | "connection" | "keep-alive"
+            "content-length"
+                | "transfer-encoding"
+                | "content-encoding"
+                | "connection"
+                | "keep-alive"
         ) {
             continue;
         }
@@ -423,9 +470,9 @@ impl BridgeSource {
                                 "provider response head is invalid",
                             ));
                         }
-                        let total = u32::from_be_bytes([
-                            payload[0], payload[1], payload[2], payload[3],
-                        ]) as usize;
+                        let total =
+                            u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]])
+                                as usize;
                         if total == 0 || total > MAX_METADATA_BYTES || payload.len() - 4 > total {
                             return Err(bridge_error(
                                 ErrorCategory::Protocol,
@@ -481,7 +528,9 @@ impl BridgeSource {
                     ERROR => {
                         let code = serde_json::from_slice::<Value>(&payload)
                             .ok()
-                            .and_then(|value| value.get("code").and_then(Value::as_str).map(str::to_owned))
+                            .and_then(|value| {
+                                value.get("code").and_then(Value::as_str).map(str::to_owned)
+                            })
                             .unwrap_or_else(|| "network".to_owned());
                         return Err(bridge_failure(&code));
                     }
@@ -504,8 +553,14 @@ impl BridgeSource {
                 }
                 Ok(read) => self.buffer.extend_from_slice(&chunk[..read]),
                 Err(error) if matches!(error.kind(), ErrorKind::Interrupted) => {}
-                Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                    std::thread::sleep(quantum.min(Duration::from_millis(10)).max(Duration::from_millis(1)));
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    std::thread::sleep(
+                        quantum
+                            .min(Duration::from_millis(10))
+                            .max(Duration::from_millis(1)),
+                    );
                     return Ok(Some(Vec::new()));
                 }
                 Err(_) => {
@@ -543,15 +598,8 @@ pub(super) fn metadata_request(
     let (head, body) = request.split_at(boundary);
     let context = ProviderContext::new(Duration::ZERO, false, None);
     let quantum = Duration::from_millis(100);
-    let mut source = spawn_bridge(
-        socket_path,
-        head,
-        body,
-        &context,
-        Some(deadline),
-        quantum,
-    )
-    .ok()?;
+    let mut source =
+        spawn_bridge(socket_path, head, body, &context, Some(deadline), quantum).ok()?;
     let mut response = Vec::new();
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -570,7 +618,13 @@ pub(super) fn metadata_request(
     }
     let boundary = response.windows(4).position(|bytes| bytes == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&response[..boundary]).ok()?;
-    let status: u16 = head.lines().next()?.split_whitespace().nth(1)?.parse().ok()?;
+    let status: u16 = head
+        .lines()
+        .next()?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()?;
     if !(200..300).contains(&status) {
         return Some((status, Vec::new()));
     }

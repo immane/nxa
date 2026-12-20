@@ -2246,8 +2246,8 @@ mod webvm_bridge_tests {
     use super::*;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::thread::JoinHandle;
 
     const MAGIC: &[u8; 4] = b"NXB1";
@@ -2311,9 +2311,11 @@ mod webvm_bridge_tests {
                     if payload.len() < 4 {
                         return None;
                     }
-                    meta_len = Some(u32::from_be_bytes([
-                        payload[0], payload[1], payload[2], payload[3],
-                    ]) as usize);
+                    meta_len =
+                        Some(
+                            u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]])
+                                as usize,
+                        );
                     meta.extend_from_slice(&payload[4..]);
                 }
                 2 => meta.extend_from_slice(&payload),
@@ -2363,9 +2365,7 @@ mod webvm_bridge_tests {
         write_frame(stream, 0x84, &[]);
     }
 
-    fn start(
-        handler: impl Fn(&Exchange, &mut UnixStream) + Send + Sync + 'static,
-    ) -> FakeBridge {
+    fn start(handler: impl Fn(&Exchange, &mut UnixStream) + Send + Sync + 'static) -> FakeBridge {
         static NEXT: AtomicUsize = AtomicUsize::new(1);
         let suffix = NEXT.fetch_add(1, Ordering::SeqCst);
         let path = std::env::temp_dir().join(format!(
@@ -2374,7 +2374,9 @@ mod webvm_bridge_tests {
         ));
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).expect("socket binds");
-        listener.set_nonblocking(true).expect("nonblocking listener");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
         let hits = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -2414,9 +2416,11 @@ mod webvm_bridge_tests {
             assert!(url.starts_with("https://bridge.invalid"), "{url}");
             assert!(url.ends_with("/v1/chat/completions"), "{url}");
             let headers = exchange.metadata["headers"].as_object().expect("headers");
-            assert!(headers["authorization"]
-                .as_str()
-                .is_some_and(|value| value.starts_with("Bearer ")));
+            assert!(
+                headers["authorization"]
+                    .as_str()
+                    .is_some_and(|value| value.starts_with("Bearer "))
+            );
             assert_eq!(headers["content-type"], "application/json");
             assert!(!headers.contains_key("host"));
             assert!(!headers.contains_key("content-length"));
@@ -2502,13 +2506,9 @@ mod webvm_bridge_tests {
                 false,
             );
         });
-        let provider = OpenAiProvider::new(
-            "https://bridge.invalid/v1",
-            present_credential(),
-            "m1",
-        )
-        .expect("provider builds")
-        .with_webvm_bridge_socket(&bridge.path);
+        let provider = OpenAiProvider::new("https://bridge.invalid/v1", present_credential(), "m1")
+            .expect("provider builds")
+            .with_webvm_bridge_socket(&bridge.path);
         let models = provider.list_models("discover-key").expect("catalog");
         assert_eq!(models, ["m1", "m2"]);
         assert_eq!(bridge.hits.load(Ordering::SeqCst), 1);
@@ -2528,10 +2528,8 @@ mod webvm_bridge_tests {
         .expect("provider builds")
         .with_webvm_bridge_socket(&bridge.path);
         let token = CancellationToken::new();
-        let context = ProviderContext::new(Duration::from_secs(5), false, None).with_control(
-            token.clone(),
-            Instant::now() + Duration::from_secs(5),
-        );
+        let context = ProviderContext::new(Duration::from_secs(5), false, None)
+            .with_control(token.clone(), Instant::now() + Duration::from_secs(5));
         let cancel = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));
             token.cancel();

@@ -24,13 +24,13 @@ use nxa_core::{
 };
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+mod bridge_transport;
 #[cfg(any(
     target_os = "macos",
     all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
 ))]
 mod native_tls_transport;
-#[cfg(unix)]
-mod bridge_transport;
 #[cfg(any(
     target_os = "macos",
     all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
@@ -1847,7 +1847,9 @@ fn read_metadata_response(
     deadline: Instant,
 ) -> Option<(u16, Vec<u8>)> {
     #[cfg(unix)]
-    if provider.use_tls && let Some(socket) = provider.bridge_socket_path() {
+    if provider.use_tls
+        && let Some(socket) = provider.bridge_socket_path()
+    {
         return bridge_transport::metadata_request(&socket, request, max_bytes, deadline);
     }
     let boundary = request.windows(4).position(|bytes| bytes == b"\r\n\r\n")? + 4;
