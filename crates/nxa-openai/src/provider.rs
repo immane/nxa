@@ -2653,10 +2653,30 @@ fn apply_sse_data(acc: &mut SseAccum, payload: &str) -> Result<SseApplied, Vec<P
         return Ok(applied);
     };
     if !acc.reason.is_empty() {
-        return Err(vec![provider_error(
-            ErrorCategory::Protocol,
-            "provider choice follows its finish reason",
-        )]);
+        // Some OpenAI-compatible gateways (for example Kilo) repeat the
+        // terminal finish_reason on a usage-only chunk with an empty delta.
+        // Accept that exact no-payload shape; any content, reasoning or tool
+        // fragment after completion remains a protocol failure.
+        let duplicate_terminal = choice.get("finish_reason").and_then(Value::as_str)
+            == Some(acc.reason.as_str())
+            && choice.get("delta").is_none_or(|delta| {
+                delta.as_object().is_some_and(|fields| {
+                    fields.iter().all(|(key, value)| match key.as_str() {
+                        "role" => value.as_str() == Some("assistant"),
+                        "content" | "reasoning" | "reasoning_content" => {
+                            value.is_null() || value.as_str() == Some("")
+                        }
+                        _ => false,
+                    })
+                })
+            });
+        if !duplicate_terminal {
+            return Err(vec![provider_error(
+                ErrorCategory::Protocol,
+                "provider choice follows its finish reason",
+            )]);
+        }
+        return Ok(applied);
     }
     if let Some(next) = choice.get("finish_reason").and_then(Value::as_str)
         && !next.is_empty()
@@ -4752,6 +4772,7 @@ mod saved_key_tests {
             "free/Vireonix/paid",
             "free/example.org/auto",
             "free/OVHcloud/auto",
+            "free/Kilo/auto",
         ] {
             assert!(OpenAiProvider::free(id).is_err());
         }
@@ -4763,6 +4784,10 @@ mod saved_key_tests {
         assert_eq!(adapter.model(), "auto");
         assert!(adapter.resolved_credential().is_none());
         assert!(adapter.list_models("must-not-leave-host").is_err());
+        let kilo = OpenAiProvider::free("free/Kilo/kilo-auto/free").unwrap();
+        assert_eq!(kilo.host, "ai-gateway.kilo.ai");
+        assert_eq!(kilo.model(), "kilo-auto/free");
+        assert!(kilo.resolved_credential().is_none());
     }
 
     #[test]
@@ -4826,6 +4851,11 @@ mod opencode_go_tests {
         assert!(body.get("stream_options").is_none());
         let other = OpenAiProvider::free("free/OVHcloud/Qwen3.6-27B").unwrap();
         assert_eq!(other.request_body(&request).unwrap()["stream"], true);
+        let kilo = OpenAiProvider::free("free/Kilo/kilo-auto/free").unwrap();
+        let kilo_body = kilo.request_body(&request).unwrap();
+        assert_eq!(kilo_body["model"], "kilo-auto/free");
+        assert_eq!(kilo_body["stream"], true);
+        assert_eq!(kilo_body["stream_options"]["include_usage"], true);
     }
 
     #[test]

@@ -814,7 +814,7 @@ function freeChoice(model = null) {
   return {
     provider: '@free', model,
     label: model ? `Free · ${model.slice(5)}` : 'Free (Auto)',
-    detail: 'Vireonix / OVHcloud · no API key · rate limited',
+    detail: 'Kilo / Vireonix / OVHcloud · no API key · rate limited',
   };
 }
 
@@ -1514,7 +1514,7 @@ function updateConnectionDetail() {
   const models = Array.isArray(state.config?.models) ? state.config.models.length : 0;
   dom.connectionDetail.textContent = models
     ? `Connected. ${providers} provider${providers === 1 ? '' : 's'} and ${models} model${models === 1 ? '' : 's'} available.`
-    : 'Connected. Free uses Vireonix or OVHcloud without a provider API key.';
+    : 'Connected. Free uses Kilo, Vireonix or OVHcloud without a provider API key.';
 }
 
 function configModeLabel(mode) {
@@ -1812,7 +1812,7 @@ function renderProviderList() {
   dom.providerList.replaceChildren();
   const providers = Array.isArray(state.config?.providers) ? state.config.providers : [];
   if (!providers.length) {
-    dom.providerList.append(label(node('p', 'config-empty'), 'No providers configured. Free uses Vireonix or OVHcloud without an API key.'));
+    dom.providerList.append(label(node('p', 'config-empty'), 'No providers configured. Free uses Kilo, Vireonix or OVHcloud without an API key.'));
   }
   for (const provider of providers) {
     const item = node('div', 'config-item');
@@ -3473,7 +3473,7 @@ function confirmFree() {
     return false;
   }
   if (!state.freeConsent) {
-    state.freeConsent = window.confirm(t('Free sends chat history, code and tool results to Vireonix or OVHcloud. Vireonix may use them for training. Avoid private data. Continue?'));
+    state.freeConsent = window.confirm(t('Free sends chat history, code and tool results to Kilo, Vireonix or OVHcloud. Free providers may log or use them for training. Avoid private data. Continue?'));
   }
   return state.freeConsent;
 }

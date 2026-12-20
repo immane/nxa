@@ -2204,6 +2204,10 @@ fn sse_rejects_choice_payload_after_finish_and_unindexed_tool_fragments() {
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\ndata: [DONE]\n"
         ),
+        concat!(
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"late\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n"
+        ),
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"c\",\"function\":{\"name\":\"host_read\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n",
     ] {
         let (base, _) = serve_raw(&sse_head(body.len()), body);
@@ -2212,4 +2216,27 @@ fn sse_rejects_choice_payload_after_finish_and_unindexed_tool_fragments() {
             ErrorCategory::Protocol
         );
     }
+}
+
+#[test]
+fn sse_accepts_duplicate_empty_terminal_chunk_with_usage() {
+    let body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"\",\"role\":\"assistant\",\"reasoning\":\"think\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-9\",\"type\":\"function\",\"function\":{\"name\":\"host_read\",\"arguments\":\"{\\\"path\\\":\\\"src\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"\",\"role\":\"assistant\",\"reasoning\":null},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: {\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":7}}\n\n",
+        "data: [DONE]\n",
+    );
+    let (base, _) = serve_raw(&sse_head(body.len()), body);
+    let events = provider(&base).stream(&base_request(), &live_context());
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProviderEvent::ToolCallReady(candidate) if candidate.provider_ref() == "call-9"
+    )));
+    let terminal = finished(&events);
+    assert_eq!(terminal.reason(), FinishReason::ToolCalls);
+    assert_eq!(
+        terminal.usage(),
+        Usage::new(Some(5), Some(7), UsageFinality::Final)
+    );
 }

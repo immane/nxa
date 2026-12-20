@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-在專案中執行 `nxa`。選擇 [Free (Auto)](../../QUICKSTART.md#free-auto) 即可免金鑰使用線上模型。系統會將上下文傳送至 Vireonix 或 OVHcloud，Vireonix 可能將其用於訓練。也可以選擇自己的供應商，貼上 API 金鑰並按 Enter。本機 Ollama 無須金鑰。使用 `/connect` 新增其他供應商，並使用 `:model` 切換模型。[安裝程式詳細資訊與 Beta 備援方案](../../QUICKSTART.md#install-the-terminal)。
+在專案中執行 `nxa`。選擇 [Free (Auto)](../../QUICKSTART.md#free-auto) 即可免金鑰使用線上模型。系統會將上下文傳送至 Kilo、Vireonix 或 OVHcloud，免費供應商可能記錄這些內容或用於訓練。也可以選擇自己的供應商，貼上 API 金鑰並按 Enter。本機 Ollama 無須金鑰。使用 `/connect` 新增其他供應商，並使用 `:model` 切換模型。[安裝程式詳細資訊與 Beta 備援方案](../../QUICKSTART.md#install-the-terminal)。
 
 > 選用的獨立指令工具（用於 Git 審查、專案檢查、文件擷取、多語言程式碼導覽，以及 MCP 橋接）位於 [`plugins/`](../../plugins/README.md)。實驗性的應用程式層級擴充功能支援、Goal 參考主機，以及 TypeScript/Python SDK 位於 [`extensions/`](../../extensions/README.md)。
 

@@ -24,6 +24,12 @@ pub const FREE: ProviderPreset = ProviderPreset {
 
 pub const FREE_SOURCES: &[ProviderPreset] = &[
     ProviderPreset {
+        name: "Kilo",
+        endpoint: "https://ai-gateway.kilo.ai/api/v1",
+        recommended: &["kilo-auto/free"],
+        ..FREE
+    },
+    ProviderPreset {
         name: "Vireonix",
         ..FREE
     },
@@ -172,6 +178,15 @@ pub fn available_id(name: &str, occupied: impl Fn(&str) -> bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kilo_free_model_is_reviewed_and_available_by_route() {
+        let (preset, model) = free_model("free/Kilo/kilo-auto/free").unwrap();
+        assert_eq!(preset.name, "Kilo");
+        assert_eq!(model, "kilo-auto/free");
+        assert_eq!(preset.endpoint, "https://ai-gateway.kilo.ai/api/v1");
+        assert!(free_model("free/Kilo/auto").is_none());
+    }
 
     #[test]
     fn only_auto_select_known_remote_models_or_the_only_local_model() {
