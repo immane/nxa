@@ -49,6 +49,7 @@
 #define MAX_GUEST_STREAMS 4
 #define MAX_GUEST_REQUEST_BYTES (64 * 1024)
 #define MAX_GUEST_RESPONSE_BYTES (1024 * 1024)
+#define MAX_WORKSPACE_BYTES (16 * 1024 * 1024)
 #define MAX_GUEST_PORTS 16
 #define GUEST_PORTS_FILE "/etc/nxa-webvm/guest-ports"
 #define MAX_BRIDGE_STREAMS 8
@@ -78,6 +79,10 @@ enum {
     WEB_REQUEST = 2,
     WEB_END = 3,
     WEB_CANCEL = 4,
+    WEB_WORKSPACE_EXPORT = 5,
+    WEB_WORKSPACE_IMPORT = 6,
+    WEB_WORKSPACE_DATA = 7,
+    WEB_WORKSPACE_END = 8,
     WEB_RESPONSE = 0x81,
     WEB_CLOSE = 0x82,
     WEB_ERROR = 0x83,
@@ -634,6 +639,150 @@ typedef struct {
 } web_stream;
 
 typedef struct {
+    bool active;
+    bool importing;
+    uint16_t id;
+    int fd;
+    pid_t pid;
+    size_t bytes;
+    char temp_path[128];
+} workspace_transfer;
+
+static int wait_child_quiet(pid_t pid) {
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 1;
+}
+
+static void workspace_reset(workspace_transfer *transfer) {
+    if (transfer->fd >= 0) {
+        close(transfer->fd);
+        transfer->fd = -1;
+    }
+    if (transfer->pid > 0) {
+        int status = 0;
+        if (waitpid(transfer->pid, &status, WNOHANG) == 0) {
+            kill(transfer->pid, SIGTERM);
+            for (int i = 0; i < 20; i++) {
+                if (waitpid(transfer->pid, &status, WNOHANG) == transfer->pid) {
+                    transfer->pid = -1;
+                    break;
+                }
+                usleep(10000);
+            }
+            if (transfer->pid > 0) {
+                kill(transfer->pid, SIGKILL);
+                wait_child_quiet(transfer->pid);
+            }
+        }
+        transfer->pid = -1;
+    }
+    if (transfer->temp_path[0] != '\0') {
+        unlink(transfer->temp_path);
+        transfer->temp_path[0] = '\0';
+    }
+    transfer->active = false;
+    transfer->importing = false;
+    transfer->id = 0;
+    transfer->bytes = 0;
+}
+
+static int workspace_start_export(workspace_transfer *transfer, uint16_t id) {
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        reset_child_signals();
+        if (dup2(pipefd[1], STDOUT_FILENO) < 0) _exit(126);
+        close(pipefd[1]);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+        }
+        set_sane_environment("/home/nxa");
+        execl("/bin/tar", "tar", "-C", "/workspace", "-cf", "-", ".", (char *)NULL);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    int flags = fcntl(pipefd[0], F_GETFL, 0);
+    if (flags >= 0) fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK);
+    memset(transfer, 0, sizeof(*transfer));
+    transfer->active = true;
+    transfer->importing = false;
+    transfer->id = id;
+    transfer->fd = pipefd[0];
+    transfer->pid = pid;
+    return 0;
+}
+
+static int workspace_start_import(workspace_transfer *transfer, uint16_t id) {
+    char path[128];
+    snprintf(path, sizeof(path), "/run/nxa-webvm/workspace-%u.tar", (unsigned)id);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    memset(transfer, 0, sizeof(*transfer));
+    transfer->active = true;
+    transfer->importing = true;
+    transfer->id = id;
+    transfer->fd = fd;
+    transfer->pid = -1;
+    snprintf(transfer->temp_path, sizeof(transfer->temp_path), "%s", path);
+    return 0;
+}
+
+static int workspace_extract_archive(workspace_transfer *transfer) {
+    if (transfer->fd >= 0) {
+        close(transfer->fd);
+        transfer->fd = -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        reset_child_signals();
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+        }
+        set_sane_environment("/home/nxa");
+        execl("/bin/tar", "tar", "-C", "/workspace", "-xf", transfer->temp_path, (char *)NULL);
+        _exit(127);
+    }
+    int code = wait_child_quiet(pid);
+    if (code != 0) return code;
+    pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        reset_child_signals();
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+        }
+        set_sane_environment("/home/nxa");
+        execl("/bin/chown", "chown", "-R", "1000:1000", "/workspace", (char *)NULL);
+        _exit(127);
+    }
+    return wait_child_quiet(pid) == 0 ? 0 : -1;
+}
+
+typedef struct {
     uint16_t ports[MAX_GUEST_PORTS];
     size_t count;
 } guest_port_allowlist;
@@ -1047,10 +1196,11 @@ static int run_web_agent(const char *channel_path) {
         memset(&streams[i], 0, sizeof(streams[i]));
         streams[i].sock = -1;
     }
+    workspace_transfer workspace = {.fd = -1, .pid = -1};
     uint8_t payload[MAX_PAYLOAD];
     bool channel_ok = true;
     while (channel_ok) {
-        struct pollfd fds[1 + MAX_WEB_STREAMS + 1];
+        struct pollfd fds[2 + MAX_WEB_STREAMS + 1];
         nfds_t count = 0;
         fds[count++] = (struct pollfd){.fd = channel, .events = POLLIN};
         int log_index = -1;
@@ -1066,6 +1216,11 @@ static int run_web_agent(const char *channel_path) {
                 fds[count++] = (struct pollfd){.fd = streams[i].sock, .events = POLLIN};
                 active++;
             }
+        }
+        int workspace_index = -1;
+        if (workspace.active && !workspace.importing && workspace.fd >= 0) {
+            workspace_index = (int)count;
+            fds[count++] = (struct pollfd){.fd = workspace.fd, .events = POLLIN | POLLHUP | POLLERR};
         }
         nfds_t base = (nfds_t)(1 + (log_index >= 0 ? 1 : 0));
         int ready = poll(fds, count, 100);
@@ -1202,6 +1357,48 @@ static int run_web_agent(const char *channel_path) {
                         }
                     }
                 }
+            } else if (type == WEB_WORKSPACE_EXPORT) {
+                if (workspace.active) {
+                    send_error_frame(channel, WEB_MAGIC, stream_id, "workspace transfer active");
+                } else if (length != 0) {
+                    send_error_frame(channel, WEB_MAGIC, stream_id, "invalid workspace export frame");
+                } else if (workspace_start_export(&workspace, stream_id) != 0) {
+                    send_error_frame(channel, WEB_MAGIC, stream_id, "workspace export failed");
+                }
+            } else if (type == WEB_WORKSPACE_IMPORT) {
+                if (workspace.active) {
+                    send_error_frame(channel, WEB_MAGIC, stream_id, "workspace transfer active");
+                } else if (length != 0) {
+                    send_error_frame(channel, WEB_MAGIC, stream_id, "invalid workspace import frame");
+                } else if (workspace_start_import(&workspace, stream_id) != 0) {
+                    send_error_frame(channel, WEB_MAGIC, stream_id, "workspace import failed");
+                }
+            } else if (type == WEB_WORKSPACE_DATA) {
+                if (!workspace.active || !workspace.importing || workspace.id != stream_id) {
+                    send_error_frame(channel, WEB_MAGIC, stream_id, "workspace import is not active");
+                } else if (length > MAX_WORKSPACE_BYTES - workspace.bytes) {
+                    send_error_frame(channel, WEB_MAGIC, stream_id, "workspace archive too large");
+                    workspace_reset(&workspace);
+                } else if (length > 0 && write_all(workspace.fd, payload, length) != 0) {
+                    send_error_frame(channel, WEB_MAGIC, stream_id, "workspace import write failed");
+                    workspace_reset(&workspace);
+                } else {
+                    workspace.bytes += length;
+                }
+            } else if (type == WEB_WORKSPACE_END) {
+                if (!workspace.active || !workspace.importing || workspace.id != stream_id || length != 0) {
+                    send_error_frame(channel, WEB_MAGIC, stream_id, "workspace import is not active");
+                } else {
+                    int result = workspace_extract_archive(&workspace);
+                    workspace_reset(&workspace);
+                    if (result == 0) {
+                        if (send_frame(channel, WEB_MAGIC, WEB_CLOSE, 0, stream_id, NULL, 0) != 0) {
+                            channel_ok = false;
+                        }
+                    } else {
+                        send_error_frame(channel, WEB_MAGIC, stream_id, "workspace import failed");
+                    }
+                }
             } else if (type == WEB_CANCEL) {
                 web_stream *target = find_stream(streams, stream_id);
                 if (target) {
@@ -1209,6 +1406,12 @@ static int run_web_agent(const char *channel_path) {
                         channel_ok = false;
                     }
                     free_stream(target);
+                }
+                if (workspace.active && workspace.id == stream_id) {
+                    workspace_reset(&workspace);
+                    if (send_frame(channel, WEB_MAGIC, WEB_CLOSE, 1, stream_id, NULL, 0) != 0) {
+                        channel_ok = false;
+                    }
                 }
             }
         }
@@ -1242,7 +1445,45 @@ static int run_web_agent(const char *channel_path) {
                 }
             }
         }
+        if (workspace_index >= 0 && channel_ok
+            && (fds[workspace_index].revents & (POLLIN | POLLHUP | POLLERR))) {
+            for (;;) {
+                uint8_t buffer[3800];
+                ssize_t got = read(workspace.fd, buffer, sizeof(buffer));
+                if (got > 0) {
+                    if ((size_t)got > MAX_WORKSPACE_BYTES - workspace.bytes) {
+                        send_error_frame(channel, WEB_MAGIC, workspace.id, "workspace archive too large");
+                        workspace_reset(&workspace);
+                        break;
+                    }
+                    workspace.bytes += (size_t)got;
+                    if (send_frame(channel, WEB_MAGIC, WEB_RESPONSE, 0, workspace.id,
+                                   buffer, (uint32_t)got) != 0) {
+                        channel_ok = false;
+                        break;
+                    }
+                    continue;
+                }
+                if (got < 0 && errno == EINTR) continue;
+                if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+                uint16_t workspace_id = workspace.id;
+                close(workspace.fd);
+                workspace.fd = -1;
+                int code = wait_child_quiet(workspace.pid);
+                workspace.pid = -1;
+                workspace_reset(&workspace);
+                if (code == 0) {
+                    if (send_frame(channel, WEB_MAGIC, WEB_CLOSE, 0, workspace_id, NULL, 0) != 0) {
+                        channel_ok = false;
+                    }
+                } else {
+                    send_error_frame(channel, WEB_MAGIC, workspace_id, "workspace export failed");
+                }
+                break;
+            }
+        }
     }
+    workspace_reset(&workspace);
     for (size_t i = 0; i < MAX_WEB_STREAMS; i++) {
         if (streams[i].used) free_stream(&streams[i]);
     }

@@ -24,10 +24,16 @@ export const WEB = Object.freeze({
   REQUEST: 2,
   END: 3,
   CANCEL: 4,
+  WORKSPACE_EXPORT: 5,
+  WORKSPACE_IMPORT: 6,
+  WORKSPACE_DATA: 7,
+  WORKSPACE_END: 8,
   RESPONSE: 0x81,
   CLOSE: 0x82,
   ERROR: 0x83,
 });
+
+export const MAX_WORKSPACE_BYTES = 16 * 1024 * 1024;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -326,6 +332,87 @@ export class WebChannel {
 
   cancel(stream) {
     return this.channel.send(WEB_MAGIC, WEB.CANCEL, { stream });
+  }
+
+  async _collectWorkspace(stream, timeoutMs) {
+    const chunks = [];
+    let total = 0;
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const state = this.streams.get(stream);
+      if (!state) throw new Error('unknown workspace stream');
+      if (state.error) {
+        this.streams.delete(stream);
+        throw new Error(`Web channel error: ${state.error}`);
+      }
+      if (state.chunks.length > 0) {
+        const chunk = state.chunks.shift();
+        total += chunk.length;
+        if (total > MAX_WORKSPACE_BYTES) {
+          await this.cancel(stream).catch(() => {});
+          this.streams.delete(stream);
+          throw new Error('workspace archive is too large');
+        }
+        chunks.push(chunk);
+        continue;
+      }
+      if (state.closed) {
+        const status = state.closeStatus;
+        this.streams.delete(stream);
+        if (status !== 0) throw new Error('workspace export was cancelled');
+        return concatBytes(chunks);
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        await this.cancel(stream).catch(() => {});
+        this.streams.delete(stream);
+        throw new ChannelTimeoutError('timed out waiting for workspace export');
+      }
+      await this.channel.waitUntil(
+        () => (state.chunks.length > 0 || state.closed || state.error ? true : undefined),
+        remaining,
+        'workspace export',
+      );
+    }
+  }
+
+  async exportWorkspace({ timeoutMs = this.timeoutMs } = {}) {
+    const id = this.nextStream;
+    this.nextStream = (this.nextStream + 1) & 0xffff || 1;
+    this.streams.set(id, { chunks: [], closed: false, closeStatus: 0, error: null, port: null });
+    await this.channel.send(WEB_MAGIC, WEB.WORKSPACE_EXPORT, { stream: id });
+    return this._collectWorkspace(id, timeoutMs);
+  }
+
+  async importWorkspace(archive, { timeoutMs = this.timeoutMs } = {}) {
+    const bytes = toBytes(archive);
+    if (bytes.length > MAX_WORKSPACE_BYTES) throw new Error('workspace archive is too large');
+    const id = this.nextStream;
+    this.nextStream = (this.nextStream + 1) & 0xffff || 1;
+    this.streams.set(id, { chunks: [], closed: false, closeStatus: 0, error: null, port: null });
+    try {
+      await this.channel.send(WEB_MAGIC, WEB.WORKSPACE_IMPORT, { stream: id });
+      for (let offset = 0; offset < bytes.length; offset += MAX_PAYLOAD) {
+        await this.channel.send(WEB_MAGIC, WEB.WORKSPACE_DATA, {
+          stream: id,
+          payload: bytes.subarray(offset, offset + MAX_PAYLOAD),
+        });
+      }
+      await this.channel.send(WEB_MAGIC, WEB.WORKSPACE_END, { stream: id });
+      const state = this.streams.get(id);
+      const deadline = Date.now() + timeoutMs;
+      await this.channel.waitUntil(
+        () => (state.closed || state.error ? true : undefined),
+        timeoutMs,
+        'workspace import',
+      );
+      if (Date.now() > deadline) throw new ChannelTimeoutError('timed out waiting for workspace import');
+      if (state.error) throw new Error(`Web channel error: ${state.error}`);
+      if (state.closeStatus !== 0) throw new Error('workspace import was cancelled');
+      return { bytes: bytes.length };
+    } finally {
+      this.streams.delete(id);
+    }
   }
 }
 
