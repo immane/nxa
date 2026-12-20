@@ -76,7 +76,7 @@
   "trust.item6": "Windows-Desktop ist Beta: Er benötigt WebView2 Evergreen und eine verifizierte MXC-Komponente. Das Terminal nicht.",
   "trust.item7": "Beta: Die dokumentierten M0–M4-Gates sind abgeschlossen; Produktions- und Sicherheitsreife wird nicht behauptet.",
   "trust.policy": "Sicherheitsrichtlinie →",
-  "install.kicker": "06 / Installation",
+  "install.kicker": "02 / Installation",
   "install.title": "Erste Schritte",
   "install.macos.title": "macOS · Apple Silicon",
   "install.macos.body": "Ein DMG mit App, Terminal, Server und eingebettetem Web. Ziehen Sie nxa in den Ordner „Programme“.",
@@ -97,7 +97,7 @@
   "footer.releases": "Releases",
   "footer.docs": "Doku",
   "nav.demo": "ausprobieren",
-  "demo.kicker": "00 / Live-Demo",
+  "demo.kicker": "01 / Live-Demo",
   "demo.title": "nxa im Browser ausführen.",
   "demo.lede": "Ein echter 32-Bit-Linux-Gast startet lokal in diesem Tab. Bearbeite Dateien im Terminal oder Shell; nichts läuft auf einem Server.",
   "demo.terminal": "Terminal",
@@ -127,5 +127,8 @@
   "demo.webTitle": "nxa Web · vertrauenswürdige Demo-Hülle",
   "demo.webAria": "nxa-Web-Client verbunden mit dem Gastsystem",
   "demo.webLoading": "Vertrauenswürdiger nxa-Web-Client wird verbunden…",
+  "demo.webFailed": "Verbindung zu nxa Web in der virtuellen Maschine fehlgeschlagen.",
+  "demo.webRetry": "Erneut verbinden",
+  "demo.saveRequiresHttps": "Zum Speichern von Prüfpunkten HTTPS oder localhost verwenden.",
   "demo.keyboardHint": "Terminal anklicken zum Fokussieren. Tab wechselt Steuerelemente; Escape beendet Vollbild."
 }

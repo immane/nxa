@@ -76,7 +76,7 @@
   "trust.item6": "Windows デスクトップは Beta です。WebView2 Evergreen と検証済みの MXC コンポーネントが必要です。ターミナルには不要です。",
   "trust.item7": "Beta：記録済みの M0–M4 ゲートは完了しています。本番運用やセキュリティ準備完了を主張するものではありません。",
   "trust.policy": "セキュリティポリシー →",
-  "install.kicker": "06 / インストール",
+  "install.kicker": "02 / インストール",
   "install.title": "はじめかた",
   "install.macos.title": "macOS · Apple Silicon",
   "install.macos.body": "App、ターミナル、Server、組み込み Web を含む 1 つの DMG。nxa を「アプリケーション」へドラッグします。",
@@ -97,7 +97,7 @@
   "footer.releases": "リリース",
   "footer.docs": "ドキュメント",
   "nav.demo": "試してみる",
-  "demo.kicker": "00 / ライブデモ",
+  "demo.kicker": "01 / ライブデモ",
   "demo.title": "ブラウザで nxa を実行。",
   "demo.lede": "実際の 32 ビット Linux ゲストがこのタブ内でローカルに起動します。ターミナルやシェルでファイルを編集でき、サーバーでは実行されません。",
   "demo.terminal": "ターミナル",
@@ -127,5 +127,8 @@
   "demo.webTitle": "nxa Web · 信頼されたデモシェル",
   "demo.webAria": "ゲストサーバーに接続する nxa Web クライアント",
   "demo.webLoading": "信頼された nxa Web クライアントに接続中…",
+  "demo.webFailed": "仮想マシン内の nxa Web に接続できませんでした。",
+  "demo.webRetry": "再接続",
+  "demo.saveRequiresHttps": "チェックポイントの保存には HTTPS または localhost を使用してください。",
   "demo.keyboardHint": "ターミナルをクリックしてフォーカス。Tab で操作を移動、Escape で全画面を終了。"
 }

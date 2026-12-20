@@ -304,13 +304,32 @@ function makeSerialMarker() {
   return { feed, promise };
 }
 
+// Version the download, not the checkpoint identity (which already includes the hashes).
+function assetUrl(url, digest) {
+  const asset = new URL(url);
+  if (digest && asset.pathname.startsWith('/webvm-assets/')) asset.searchParams.set('sha256', digest);
+  return asset.href;
+}
+
 async function fetchPackage(pkg) {
-  const response = await fetch(pkg.url);
+  // LAN HTTP previews lack Web Crypto. Require Fetch integrity there; the
+  // guest installer independently hashes the received bytes in both modes.
+  let request = assetUrl(pkg.url, pkg.sha256);
+  let digest;
+  if (!globalThis.crypto?.subtle) {
+    digest = Uint8Array.from(pkg.sha256.match(/../g), (pair) => parseInt(pair, 16));
+    const integrity = `sha256-${btoa(String.fromCharCode(...digest))}`;
+    request = new Request(request, { integrity });
+    if (request.integrity !== integrity) throw new Error('Package verification requires HTTPS or localhost in this browser.');
+  }
+  const response = await fetch(request);
   if (!response.ok) throw new Error(`package download failed: HTTP ${response.status}`);
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (bytes.length !== pkg.bytes) throw new Error(`package size mismatch: ${bytes.length} != ${pkg.bytes}`);
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  if (hexOf(digest) !== pkg.sha256) throw new Error('package sha256 mismatch');
+  if (!digest) {
+    digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    if (hexOf(digest) !== pkg.sha256) throw new Error('package sha256 mismatch');
+  }
   return { bytes, digest };
 }
 
@@ -630,8 +649,8 @@ function vmOptions(autostart) {
     wasm_path: config.v86.wasmUrl,
     bios: { url: config.v86.biosUrl },
     vga_bios: { url: config.v86.vgaBiosUrl },
-    bzimage: { url: config.kernelUrl },
-    initrd: { url: config.initrdUrl },
+    bzimage: { url: assetUrl(config.kernelUrl, config.kernelSha256) },
+    initrd: { url: assetUrl(config.initrdUrl, config.initrdSha256) },
     cmdline: config.cmdline,
     memory_size: config.memoryBytes,
     vga_memory_size: config.vgaMemoryBytes,
@@ -645,7 +664,7 @@ function vmOptions(autostart) {
 }
 
 async function setupCheckpoint() {
-  if (!config.checkpoint.enabled) {
+  if (!config.checkpoint.enabled || !globalThis.crypto?.subtle || !globalThis.navigator?.locks) {
     checkpointStatus = {
       ...checkpointStatus,
       enabled: false,
@@ -990,8 +1009,20 @@ async function handleControl(message) {
       value = { bytes: bytes.byteLength };
     } else if (message.type === 'pty.attach') {
       if (!ready) throw new CheckpointError('not-ready', 'guest is not ready');
-      const readyInfo = await ensurePty(message.channel).attach(15000);
-      value = readyInfo;
+      const pty = ensurePty(message.channel);
+      const size = await pty.attach(15000);
+      if (message.channel === 1 && ['restored', 'recovered'].includes(checkpointStatus.state)) {
+        // The guest retains the TUI's previous screen, but a new browser terminal is empty.
+        // Let the TUI paint at a distinct size before restoring it so resizes don't coalesce.
+        pty.takeAvailable();
+        await pty.resize(size.rows === 1 ? 2 : size.rows - 1, size.cols);
+        try {
+          await pty.readAvailable(750);
+        } finally {
+          await pty.resize(size.rows, size.cols);
+        }
+      }
+      value = size;
     } else if (message.type === 'pty.input') {
       if (!ready) throw new CheckpointError('not-ready', 'guest is not ready');
       if (checkpointCapture) throw new CheckpointError('busy', 'checkpoint save in progress');

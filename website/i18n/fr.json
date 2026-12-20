@@ -76,7 +76,7 @@
   "trust.item6": "Le bureau Windows est en Beta : il exige WebView2 Evergreen et un composant MXC vérifié. Le terminal, non.",
   "trust.item7": "Beta : les jalons M0–M4 documentés sont terminés ; la préparation production et sécurité n'est pas revendiquée.",
   "trust.policy": "Politique de sécurité →",
-  "install.kicker": "06 / installation",
+  "install.kicker": "02 / installation",
   "install.title": "Commencer",
   "install.macos.title": "macOS · Apple Silicon",
   "install.macos.body": "Un DMG avec l'App, le terminal, le Server et le Web intégré. Glissez nxa dans « Applications ».",
@@ -97,7 +97,7 @@
   "footer.releases": "versions",
   "footer.docs": "docs",
   "nav.demo": "essayer",
-  "demo.kicker": "00 / démo en direct",
+  "demo.kicker": "01 / démo en direct",
   "demo.title": "Exécutez nxa dans votre navigateur.",
   "demo.lede": "Un véritable invité Linux 32 bits démarre localement dans cet onglet. Modifiez des fichiers dans le terminal ou le shell ; rien ne s’exécute sur un serveur.",
   "demo.terminal": "Terminal",
@@ -127,5 +127,8 @@
   "demo.webTitle": "nxa Web · enveloppe de démo approuvée",
   "demo.webAria": "Client Web nxa connecté au serveur invité",
   "demo.webLoading": "Connexion du client Web nxa approuvé…",
+  "demo.webFailed": "Impossible de se connecter à nxa Web dans la machine virtuelle.",
+  "demo.webRetry": "Se reconnecter",
+  "demo.saveRequiresHttps": "Utilisez HTTPS ou localhost pour enregistrer les points de contrôle.",
   "demo.keyboardHint": "Cliquez sur un terminal pour le cibler. Tab parcourt les contrôles ; Échap quitte le plein écran."
 }

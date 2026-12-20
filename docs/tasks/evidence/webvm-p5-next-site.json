@@ -24,15 +24,15 @@
     },
     "landing": [
       "Next App Router static page migrated from the legacy static landing content with Tailwind CSS v4 and preserved terminal visual identity",
-      "all ten locales in website/i18n/*.json (129 keys each), ?lang= URL sync, saved nxa.locale preference, localized title/meta and alternate hreflang links in layout metadata",
-      "responsive hero + resizable WebVM workspace replacing the recorded demo; key features/numbers/architecture/trust/install sections and copy buttons retained",
+      "all ten locales in website/i18n/*.json (132 keys each), ?lang= URL sync, saved nxa.locale preference, localized title/meta and alternate hreflang links in layout metadata",
+      "responsive hero with divider-separated single-column feature list (00 / what to build, personal and review items removed) instead of boxed cards in the former hero slot; full-width resizable WebVM workspace (01 / live demo) in the former features position; install (02 / install) and copy buttons retained; surfaces/numbers/architecture/trust sections removed",
       "keyboard-accessible WAI-ARIA tabs, language selector and skip link; Tailwind utilities used for layout/responsive details"
     ],
     "demo": {
       "worker": "client-side VM Worker from /webvm/lib/vm/worker.js with /webvm/config.json from the WebVM manifest",
       "terminal": "xterm.js 6.0.0 attached to guest nxa TUI hvc1 via ClientPty",
       "shell": "xterm.js attached to guest shell hvc2; real command execution verified",
-      "web": "trusted copy of crates/nxa-server/web under /nxa-web/ with a same-origin postMessage transport shim; guest API fetches are forwarded through the parent Worker hvc3 authenticated proxy; guest server native X-Frame-Options/CSP are never weakened",
+      "web": "trusted copy of crates/nxa-server/web under /nxa-web/ with a same-origin MessageChannel transport shim; guest API fetches are forwarded through the parent Worker hvc3 authenticated proxy; guest server native X-Frame-Options/CSP are never weakened",
       "controls": "Save, Reset (confirmation + namespace delete), Fullscreen toggle, resizable workspace with aria labels and keyboard hint",
       "checkpoint": "uses P4 browser-local checkpoint store/config (initial clean checkpoint, save and reload restore)"
     },
@@ -82,7 +82,7 @@
     },
     "i18n": {
       "command": "python3 -B scripts/check-website-i18n.py",
-      "result": "Next+legacy sources: 10 locales, 129 keys each, markup balanced"
+      "result": "Next+legacy sources: 10 locales, 132 keys each, markup balanced"
     },
     "bridge": {
       "command": "npm run test:bridge --prefix website",

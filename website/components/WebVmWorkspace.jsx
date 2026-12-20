@@ -45,12 +45,14 @@ function TerminalPanel({ client, ready, channel, active, ariaLabel, t }) {
         if (cancelled || !containerRef.current) return;
         const Terminal = xtermModule.Terminal ?? xtermModule.default?.Terminal;
         const FitAddon = fitModule.FitAddon ?? fitModule.default?.FitAddon;
+        const style = getComputedStyle(containerRef.current);
         term = new Terminal({
           cursorBlink: true,
           convertEol: false,
           scrollback: 2000,
-          fontFamily: "var(--mono)",
-          fontSize: 13,
+          fontFamily: style.fontFamily,
+          fontSize: parseFloat(style.fontSize),
+          lineHeight: 1.15,
           theme: {
             background: "#050706",
             foreground: "#e7efe9",
@@ -88,7 +90,7 @@ function TerminalPanel({ client, ready, channel, active, ariaLabel, t }) {
           });
         });
         observer = new ResizeObserver(() => {
-          if (!containerRef.current || !termRef.current || !fitRef.current) return;
+          if (!containerRef.current?.clientWidth || !termRef.current || !fitRef.current) return;
           try {
             fitRef.current.fit();
             ptyRef.current?.resize(termRef.current.rows, termRef.current.cols).catch(() => {});
@@ -135,22 +137,74 @@ function TerminalPanel({ client, ready, channel, active, ariaLabel, t }) {
 }
 
 function WebPanel({ client, ready, active, t }) {
-  const iframeRef = useRef(null);
-  const streamsRef = useRef(new Map());
-  const [listening, setListening] = useState(false);
+  const [activated, setActivated] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [failureStage, setFailureStage] = useState("");
 
   useEffect(() => {
-    if (!client || !ready) return undefined;
-    const pending = streamsRef.current;
+    if (!ready) {
+      setActivated(false);
+      setAttempt(0);
+    } else if (active) {
+      setActivated(true);
+    }
+  }, [active, ready]);
+
+  const retry = useCallback((stage) => {
+    setFailureStage(stage);
+    setAttempt((value) => value + 1);
+  }, []);
+  if (!ready || !activated) {
+    return <div className="vm-notice" role="status">{t("demo.webLoading")}</div>;
+  }
+  if (attempt >= 2) {
+    return (
+      <div className="vm-notice" role="alert">
+        <div>
+          <p>{t("demo.webFailed")} <code>{failureStage}</code></p>
+          <button type="button" className="btn" onClick={() => setAttempt(0)}>{t("demo.webRetry")}</button>
+        </div>
+      </div>
+    );
+  }
+  return <WebFrame key={attempt} client={client} onFailure={retry} t={t} />;
+}
+
+function WebFrame({ client, onFailure, t }) {
+  const bindFrame = useRef(null);
+  const [listening, setListening] = useState(false);
+  const [connected, setConnected] = useState(false);
+
+  useEffect(() => {
+    // Every iframe starts request IDs at 1. Keep replies and cancellation local to this attempt.
+    const pending = new Map();
+    let disposed = false;
+    let starting = true;
+    let channel;
+    let stage = "VM /health";
+    const failStartup = () => {
+      if (disposed || !starting) return;
+      starting = false;
+      onFailure(stage);
+    };
+    let timer = setTimeout(failStartup, 16000);
     const postToFrame = (message) => {
-      const target = iframeRef.current?.contentWindow;
-      if (target) target.postMessage(message, window.location.origin);
+      if (!disposed) channel.postMessage(message);
     };
     const onMessage = (event) => {
-      if (event.origin !== window.location.origin) return;
-      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
+      if (disposed) return;
       const message = event.data;
       if (!message || typeof message !== "object") return;
+      if (message.type === "nxa-web-connection") {
+        if (message.state === "ok") {
+          starting = false;
+          clearTimeout(timer);
+          setConnected(true);
+        } else if (message.state === "error") {
+          failStartup();
+        }
+        return;
+      }
       if (message.type === "nxa-web-abort") {
         const entry = pending.get(message.id);
         if (entry) {
@@ -163,6 +217,7 @@ function WebPanel({ client, ready, active, t }) {
       if (message.type !== "nxa-web-fetch") return;
       const id = message.id;
       const path = typeof message.path === "string" ? message.path : "";
+      if (starting && ["/health", "/config", "/projects"].includes(path)) stage = `Web ${path}`;
       if (!path.startsWith("/") || path.length > 2048 || path.includes("\r") || path.includes("\n")) {
         postToFrame({ type: "nxa-web-error", id, message: "invalid guest Web path" });
         return;
@@ -183,11 +238,16 @@ function WebPanel({ client, ready, active, t }) {
           return;
         }
       }
+      const entry = { stream: null, cancelled: false };
+      pending.set(id, entry);
       (async () => {
         try {
           const stream = await client.openStream({ method, path, headers, body });
-          const entry = { stream, cancelled: false };
-          pending.set(id, entry);
+          if (disposed || entry.cancelled) {
+            await stream.cancel();
+            return;
+          }
+          entry.stream = stream;
           postToFrame({ type: "nxa-web-response", id, status: stream.status, headers: stream.headers });
           for (;;) {
             if (entry.cancelled) break;
@@ -199,6 +259,7 @@ function WebPanel({ client, ready, active, t }) {
           }
           if (!entry.cancelled) postToFrame({ type: "nxa-web-end", id });
         } catch (error) {
+          if (disposed || entry.cancelled) return;
           postToFrame({
             type: "nxa-web-error",
             id,
@@ -209,27 +270,63 @@ function WebPanel({ client, ready, active, t }) {
         }
       })();
     };
-    window.addEventListener("message", onMessage);
-    setListening(true);
+    bindFrame.current = (frame) => {
+      if (disposed || channel) return;
+      const doc = frame.contentDocument;
+      if (!doc || doc.location.origin !== window.location.origin || doc.location.pathname !== "/nxa-web/index.html") {
+        stage = "Web frame";
+        return failStartup();
+      }
+      const source = doc.defaultView;
+      if (!source?.nxaWebPort) {
+        stage = "Web transport";
+        return failStartup();
+      }
+      channel = source.nxaWebPort;
+      delete source.nxaWebPort;
+      stage = "Web client";
+      channel.onmessage = onMessage;
+    };
+    // A guest boot marker alone does not guarantee the HTTP channel is responding.
+    client.request({ method: "GET", path: "/health" }, { timeoutMs: 15000 }).then((response) => {
+      if (disposed || !starting) return;
+      if (response.status !== 200) {
+        stage = `VM /health · HTTP ${response.status}`;
+        return failStartup();
+      }
+      stage = "Web bridge";
+      clearTimeout(timer);
+      timer = setTimeout(failStartup, 15000);
+      setListening(true);
+    }).catch(failStartup);
     return () => {
-      window.removeEventListener("message", onMessage);
+      disposed = true;
+      clearTimeout(timer);
+      bindFrame.current = null;
+      channel?.close();
       for (const entry of pending.values()) entry.stream?.cancel().catch(() => {});
       pending.clear();
-      setListening(false);
     };
-  }, [client, ready]);
+  }, [client, onFailure]);
 
-  if (!ready || !listening) {
+  if (!listening) {
     return <div className="vm-notice">{t("demo.webLoading", "Connecting trusted nxa Web client…")}</div>;
   }
   return (
-    <iframe
-      ref={iframeRef}
-      className="vm-web-frame"
-      src="/nxa-web/index.html"
-      title={t("demo.webTitle", "nxa Web · trusted demo shell")}
-      aria-label={t("demo.webAria", "nxa Web client running against the guest server")}
-    />
+    <div className="vm-web-shell">
+      <iframe
+        onLoad={(event) => bindFrame.current?.(event.currentTarget)}
+        className="vm-web-frame"
+        src="/nxa-web/index.html?bridge=2"
+        title={t("demo.webTitle", "nxa Web · trusted demo shell")}
+        aria-label={t("demo.webAria", "nxa Web client running against the guest server")}
+      />
+      {!connected ? (
+        <div className="vm-notice vm-web-connecting" role="status">
+          {t("demo.webLoading", "Connecting trusted nxa Web client…")}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -390,38 +487,54 @@ export default function WebVmWorkspace() {
   const configured = status.state !== "unavailable";
   const ready = Boolean(readyInfo && client);
   const writable = checkpoint?.writable !== false;
+  const saveLabel = saving ? t("demo.saving", "Saving…") : t("demo.save", "Save");
+  const saveStatus = checkpoint?.state === "disabled"
+    ? t("demo.saveRequiresHttps")
+    : writable ? saveMessage : t("demo.locked", "Another tab owns this workspace checkpoint.");
+  const resetLabel = t("demo.reset", "Reset");
+  const fullscreenLabel = fullscreen ? t("demo.exitFullscreen", "Exit fullscreen") : t("demo.fullscreen", "Fullscreen");
 
   return (
-    <section id="demo" className="workspace-wrap" aria-labelledby="demo-title">
-      <div className="section-head" style={{ marginBottom: "18px" }}>
-        <p className="kicker">{t("demo.kicker", "00 / try it now")}</p>
-        <h2 id="demo-title" className="!text-[clamp(24px,3vw,36px)]">{t("demo.title", "Run nxa in your browser.")}</h2>
+    <section id="demo" className="workspace-wrap section" aria-labelledby="demo-title">
+      <div className="section-head">
+        <p className="kicker">{t("demo.kicker", "01 / try it now")}</p>
+        <h2 id="demo-title">{t("demo.title", "Run nxa in your browser.")}</h2>
         <p className="section-intro">{t("demo.lede", "A real 32-bit Linux guest boots locally in this tab. Edit files in the terminal or shell; nothing runs on a server.")}</p>
       </div>
       <div
         ref={workspaceRef}
-        className="vm-workspace"
+        className={`vm-workspace${configured ? "" : " is-unavailable"}`}
         role="region"
         aria-label={t("demo.workspaceAria", "Interactive nxa browser demo")}
+        aria-describedby="vm-keyboard-hint"
       >
         <div className="vm-head">
-          <span className="vm-title">{t("demo.title", "Run nxa in your browser.")}</span>
+          <span className="vm-title">nxa / WebVM</span>
           <span className="vm-status" data-state={status.state} role="status" aria-live="polite">
             {statusText(status.state, status, t)}
           </span>
-          <div className="vm-head-actions">
-            <button type="button" onClick={save} disabled={!ready || saving || !writable}>
-              {saving ? t("demo.saving", "Saving…") : t("demo.save", "Save")}
+          <div className="vm-head-actions" hidden={!configured}>
+            <button type="button" onClick={save} disabled={!ready || saving || !writable} aria-label={saveLabel}
+              title={saveStatus && !saving ? `${saveLabel} · ${saveStatus}` : saveLabel} aria-describedby="vm-save-status vm-checkpoint">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 3v6h9V3M7 21v-8h10v8" />
+              </svg>
             </button>
-            <button type="button" onClick={reset} disabled={!client || resetting || !writable}>
-              {t("demo.reset", "Reset")}
+            <button type="button" onClick={reset} disabled={!client || resetting || !writable} aria-label={resetLabel} title={resetLabel}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 4v6h6M3 10a9 9 0 1 1 1.2 7" />
+              </svg>
             </button>
-            <button type="button" onClick={toggleFullscreen} aria-pressed={fullscreen}>
-              {fullscreen ? t("demo.exitFullscreen", "Exit fullscreen") : t("demo.fullscreen", "Fullscreen")}
+            <button type="button" onClick={toggleFullscreen} aria-pressed={fullscreen} aria-label={fullscreenLabel} title={fullscreenLabel}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d={fullscreen
+                  ? "M9 3v6H3m12-6v6h6M3 15h6v6m6 0v-6h6"
+                  : "M9 3H3v6m12-6h6v6M3 15v6h6m6 0h6v-6"} />
+              </svg>
             </button>
           </div>
         </div>
-        <div className="vm-tabs" role="tablist" aria-label={t("demo.viewsAria", "Demo views")}>
+        <div className="vm-tabs" hidden={!configured} role="tablist" aria-label={t("demo.viewsAria", "Demo views")}>
           {VIEWS.map((item, index) => (
             <button
               key={item.id}
@@ -441,9 +554,8 @@ export default function WebVmWorkspace() {
         </div>
         <div className="vm-tab-panels">
           {!configured ? (
-            <div className="vm-panel" role="tabpanel" id="demo-panel-terminal" aria-labelledby="demo-tab-terminal">
+            <div className="vm-panel">
               <div className="vm-notice">
-                <p>{t("demo.unavailable", "WebVM assets are not published on this preview.")}</p>
                 <div className="vm-downloads">
                   <a className="btn" href="https://github.com/immane/nxa/releases">{t("demo.download", "Install nxa locally")}</a>
                 </div>
@@ -471,12 +583,11 @@ export default function WebVmWorkspace() {
             </>
           )}
         </div>
-        <p className="vm-hint">
-          {t("demo.keyboardHint", "Click a terminal to focus. Tab cycles controls; Escape leaves fullscreen.")}
-          {saveMessage ? ` · ${saveMessage}` : ""}
-          {checkpoint?.pointer?.current ? ` · ${t("demo.savedAt", "Checkpoint {selection}").replace("{selection}", checkpoint.pointer.current)}` : ""}
-          {checkpoint?.writable === false ? ` · ${t("demo.locked", "Another tab owns this workspace checkpoint.")}` : ""}
-        </p>
+        <span id="vm-save-status" className="vm-sr" role="status">{saveStatus}</span>
+        <span id="vm-keyboard-hint" hidden>{t("demo.keyboardHint")}</span>
+        <span id="vm-checkpoint" hidden>
+          {checkpoint?.pointer?.current && t("demo.savedAt").replace("{selection}", checkpoint.pointer.current)}
+        </span>
       </div>
     </section>
   );

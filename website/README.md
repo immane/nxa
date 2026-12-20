@@ -28,6 +28,11 @@ those into `public/webvm/{v86,firmware}` and writes
 still builds and the demo shows an explicit unavailable notice with download
 links instead of failing.
 
+On a LAN HTTP preview, browsers without Web Crypto must support Fetch integrity
+to verify the package. The guest also verifies the package before installation.
+Use HTTPS or localhost for persistent checkpoints, which require Web Crypto
+and Web Locks.
+
 Build and run the production preview:
 
 ```sh
@@ -77,8 +82,9 @@ on purpose.
 - **Terminal**: xterm.js attached to the guest nxa TUI (hvc1).
 - **Web**: the trusted nxa Web client assets copied from
   `crates/nxa-server/web/` and served under `/nxa-web/`. Its transport shim
-  forwards same-origin API fetches over `postMessage` to the parent page's VM
-  Worker; the guest server remains behind the worker's authenticated hvc3
+  forwards same-origin API fetches over a dedicated `MessageChannel` to the
+  parent page after a guest health check. A failed startup retries once, then
+  offers **Reconnect** without resetting the VM. The guest server remains behind the worker's authenticated hvc3
   channel. The dummy browser token is replaced by the guest agent's per-boot
   authority and is never exposed to the marketing page.
 - **Shell**: xterm.js attached to the guest shell PTY (hvc2).

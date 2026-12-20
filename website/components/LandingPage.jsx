@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useI18n, LOCALES } from "./I18n";
 import WebVmWorkspace from "./WebVmWorkspace";
 
@@ -25,78 +25,12 @@ function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", sel
   );
 }
 
-function SurfacesTabs({ t }) {
-  const tabs = [
-    { id: "web", label: "Web", image: "/assets/web.jpg", width: 1800, height: 1315, altKey: "surfaces.web.alt", bodyKey: "surfaces.web.body" },
-    { id: "app", label: "App", image: "/assets/appearance.jpg", width: 1800, height: 1307, altKey: "surfaces.desktop.alt", bodyKey: "surfaces.desktop.body" },
-    { id: "tui", label: "TUI", image: "/assets/tui.png", width: 1100, height: 698, altKey: "surfaces.tui.alt", bodyKey: "surfaces.tui.body" },
-    { id: "cli", label: "CLI" },
-  ];
-  const [active, setActive] = useState("web");
-  const refs = useRef({});
-  const onKeyDown = (event, index) => {
-    const keys = { ArrowRight: 1, ArrowLeft: -1, Home: -index, End: tabs.length - 1 - index };
-    if (!(event.key in keys)) return;
-    event.preventDefault();
-    const next = tabs[(index + keys[event.key] + tabs.length) % tabs.length];
-    setActive(next.id);
-    refs.current[next.id]?.focus();
-  };
-  return (
-    <div className="tabs" data-tabs>
-      <div className="tablist" role="tablist" aria-label={t("surfaces.aria", "Surfaces")}>
-        {tabs.map((tab, index) => (
-          <button
-            key={tab.id}
-            ref={(element) => { refs.current[tab.id] = element; }}
-            type="button"
-            role="tab"
-            id={`tab-${tab.id}`}
-            aria-controls={`panel-${tab.id}`}
-            aria-selected={active === tab.id}
-            tabIndex={active === tab.id ? 0 : -1}
-            onClick={() => setActive(tab.id)}
-            onKeyDown={(event) => onKeyDown(event, index)}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-      {tabs.slice(0, 3).map((tab) => (
-        <div key={tab.id} className="panel" role="tabpanel" id={`panel-${tab.id}`} aria-labelledby={`tab-${tab.id}`} hidden={active !== tab.id}>
-          <img src={tab.image} width={tab.width} height={tab.height} loading="lazy" alt={t(tab.altKey, "")} />
-          <p dangerouslySetInnerHTML={{ __html: t(tab.bodyKey, "") }} />
-        </div>
-      ))}
-      <div className="panel" role="tabpanel" id="panel-cli" aria-labelledby="tab-cli" hidden={active !== "cli"}>
-        <div className="panel-text">
-          <div className="term term-compact">
-            <div className="term-bar">
-              <span className="lights" aria-hidden="true"><i /><i /><i /></span>
-              <span className="term-title">nxa run · CLI</span>
-            </div>
-            <pre className="term-body" lang="en"><code><span className="p">$</span> nxa run &apos;Hello, world!&apos;
-<span className="w">Hello! 👋 Welcome — good to see you.
-
-That&apos;s the classic programmer&apos;s greeting, so I&apos;ll assume you&apos;re here to build something. What can I help you with today — code, debugging, explanations, or something else entirely?</span></code></pre>
-          </div>
-          <p dangerouslySetInnerHTML={{ __html: t("surfaces.cli.body", "") }} />
-          <p>
-            <span dangerouslySetInnerHTML={{ __html: t("surfaces.cli.run", "") }} />{" "}
-            <a href="/assets/hello-world-cli.txt" dangerouslySetInnerHTML={{ __html: t("surfaces.cli.trace", "Read the raw CLI excerpt →") }} />
-          </p>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export default function LandingPage() {
   const { locale, setLocale, t } = useI18n();
 
   useEffect(() => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return undefined;
-    const targets = document.querySelectorAll(".section-head, .card, .tabs, .numbers, .arch, .item, .step");
+    const targets = document.querySelectorAll(".section > .section-head, .step");
     const reveal = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
@@ -130,7 +64,6 @@ export default function LandingPage() {
   return (
     <>
       <a className="skip" href="#main">{t("nav.skip", "Skip to content")}</a>
-      <div className="crt" aria-hidden="true" />
       <header className="nav" id="top">
         <a className="brand" href="#top" aria-label={t("nav.home", "nxa home")}>
           <img src="/assets/nxa-icon.svg" alt="" width={22} height={22} />
@@ -138,12 +71,8 @@ export default function LandingPage() {
         </a>
         <nav aria-label={t("nav.primary", "Primary")}>
           <ul>
-            <li><a href="#demo">{t("nav.demo", "try it")}</a></li>
             <li><a href="#features">{t("nav.features", "what to build")}</a></li>
-            <li><a href="#surfaces">{t("nav.surfaces", "surfaces")}</a></li>
-            <li><a href="#numbers">{t("nav.numbers", "numbers")}</a></li>
-            <li><a href="#architecture">{t("nav.architecture", "architecture")}</a></li>
-            <li><a href="#trust">{t("nav.trust", "trust")}</a></li>
+            <li><a href="#demo">{t("nav.demo", "try it")}</a></li>
             <li><a href="#install">{t("nav.install", "install")}</a></li>
           </ul>
         </nav>
@@ -177,7 +106,7 @@ export default function LandingPage() {
       <main id="main">
         <section className="hero" aria-labelledby="hero-title">
           <div className="hero-copy">
-            <p className="eyebrow"><span className="dot" aria-hidden="true" />latest release · <span>{t("hero.preview", "preview")}</span></p>
+            <p className="eyebrow"><span className="dot" aria-hidden="true" />nxa / {t("hero.preview", "preview")}</p>
             <h1 id="hero-title">
               <span className="logo" aria-hidden="true"><span className="chev">&gt;</span>nxa</span>
               <span className="visually-hidden">nxa</span>
@@ -186,112 +115,56 @@ export default function LandingPage() {
             </h1>
             <p className="lede" dangerouslySetInnerHTML={{ __html: t("hero.lede", "") }} />
             <div className="actions">
-              <a className="btn primary" href="https://github.com/immane/nxa/releases">{t("hero.download", "download latest")}</a>
-              <a className="btn" href="#install">{t("hero.platforms", "all platforms ↓")}</a>
+              <a className="btn primary" href="#demo">
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m4 5 7 7-7 7m9-1h8" /></svg>
+                {t("nav.demo", "try it")}
+              </a>
+              <a className="btn" href="https://github.com/immane/nxa/releases">
+                <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" /></svg>
+                {t("hero.download", "download latest")}
+              </a>
               <a className="btn ghost" href="https://github.com/immane/nxa/blob/main/QUICKSTART.md">{t("hero.quickstart", "quickstart →")}</a>
             </div>
             <p className="note">{t("hero.note", "macOS arm64 · Linux x86_64 · Windows x64 · MIT licensed")}</p>
           </div>
-          <WebVmWorkspace />
+
+          <section id="features" className="features-panel" aria-labelledby="features-title">
+            <header className="section-head">
+              <svg className="pixel-terminal" viewBox="0 0 62 54" aria-hidden="true" shapeRendering="crispEdges">
+                <path fill="#194e37" d="M14 6h36v3h4v30h-4v4H14zM9 46h43v5H9z" />
+                <path fill="#88e8af" d="M10 6h34v3h3v31H7V9h3zM5 44h39v4H5z" />
+                <path fill="#cef9d9" d="M10 6h34v2H10zM7 9h2v30H7zM5 44h39v1H5z" />
+                <path fill="#0b271e" d="M11 10h32v22H11zM31 35h12v2H31zM11 35h3v2h-3zM9 46h4v1H9zm6 0h4v1h-4zm6 0h15v1H21z" />
+                <path fill="currentColor" d="M17 15h3v3h3v3h3v2h-3v3h-3v3h-3v-4h3v-2h2v-2h-2v-2h-3zM27 26h10v3H27zM56 1h2v3h3v2h-3v3h-2V6h-3V4h3zM1 29h2v2H1z" />
+              </svg>
+              <p className="kicker">00 / <span>{t("nav.features", "what to build")}</span></p>
+              <h2 id="features-title">{t("features.title", "What could you build with nxa?")}</h2>
+              <p className="section-intro text-balance">{t("features.intro", "")}</p>
+            </header>
+            <div className="features">
+              {[
+                ["features.edge", "features.edge.body"],
+                ["features.messaging", "features.messaging.body"],
+                ["features.remote", "features.remote.body"],
+                ["features.assemble", "features.assemble.body"],
+              ].map(([titleKey, bodyKey], index) => (
+                <details name="ideas" key={titleKey} open={index === 0}>
+                  <summary>
+                    <span aria-hidden="true">0{index + 1}</span>
+                    {t(titleKey, "")}
+                  </summary>
+                  <p>{t(bodyKey, "")}</p>
+                </details>
+              ))}
+            </div>
+          </section>
         </section>
 
-        <section className="strip" aria-label={t("strip.aria", "Highlights")}>
-          <ul>
-            <li><b>32.3 ms</b><span>{t("strip.mac", "warm launch → input, macOS arm64")}</span></li>
-            <li><b>12.4 ms</b><span>{t("strip.linux", "warm launch → input, Linux x86_64")}</span></li>
-            <li><b>1.39 MiB</b><span>{t("strip.dmg", "integrated macOS DMG")}</span></li>
-            <li><b>4</b><span>{t("strip.runtime", "interfaces, one runtime")}</span></li>
-          </ul>
-        </section>
-
-        <section id="features" className="section" aria-labelledby="features-title">
-          <header className="section-head">
-            <p className="kicker">01 / <span>{t("nav.features", "what to build")}</span></p>
-            <h2 id="features-title">{t("features.title", "What could you build with nxa?")}</h2>
-            <p className="section-intro text-balance">{t("features.intro", "")}</p>
-          </header>
-          <div className="grid features">
-            {[
-              ["features.edge", "features.edge.body"],
-              ["features.messaging", "features.messaging.body"],
-              ["features.remote", "features.remote.body"],
-              ["features.personal", "features.personal.body"],
-              ["features.review", "features.review.body"],
-              ["features.assemble", "features.assemble.body"],
-            ].map(([titleKey, bodyKey]) => (
-              <article className="card" key={titleKey}>
-                <h3>{t(titleKey, "")}</h3>
-                <p>{t(bodyKey, "")}</p>
-              </article>
-            ))}
-          </div>
-        </section>
-
-        <section id="surfaces" className="section" aria-labelledby="surfaces-title">
-          <header className="section-head">
-            <p className="kicker">{t("surfaces.kicker", "02 / surfaces")}</p>
-            <h2 id="surfaces-title">{t("surfaces.title", "One runtime, four ways in")}</h2>
-          </header>
-          <SurfacesTabs t={t} />
-        </section>
-
-        <section id="numbers" className="section" aria-labelledby="numbers-title">
-          <header className="section-head">
-            <p className="kicker">{t("numbers.kicker", "03 / numbers")}</p>
-            <h2 id="numbers-title">{t("numbers.title", "Fast and small, measured")}</h2>
-          </header>
-          <div className="numbers">
-            <table>
-              <caption className="visually-hidden">{t("numbers.caption", "Measured startup and package size")}</caption>
-              <thead><tr><th scope="col">{t("numbers.measured", "measured")}</th><th scope="col">{t("numbers.result", "result")}</th></tr></thead>
-              <tbody>
-                <tr><td>{t("numbers.launch", "Warm TUI launch to composer input, median")}</td><td><b>32.3 ms</b> macOS arm64 · <b>12.4 ms</b> Linux x86_64</td></tr>
-                <tr><td>{t("numbers.dmgLabel", "Integrated macOS arm64 preview, 0.4.1-beta.4")}</td><td dangerouslySetInnerHTML={{ __html: t("numbers.dmgValue", "") }} /></tr>
-              </tbody>
-            </table>
-            <p className="fine" dangerouslySetInnerHTML={{ __html: t("numbers.note", "") }} />
-          </div>
-        </section>
-
-        <section id="architecture" className="section" aria-labelledby="arch-title">
-          <header className="section-head">
-            <p className="kicker">{t("architecture.kicker", "04 / architecture")}</p>
-            <h2 id="arch-title">{t("architecture.title", "A small core with narrow ports")}</h2>
-          </header>
-          <div className="arch">
-            <pre className="diagram" aria-label={t("architecture.diagramAria", "")}><code>  terminal ───┐
-  web ────────┼── commands ──▶ <span className="g">runtime</span> ──▶ provider port ──▶ model APIs
-  macOS ──────┤
-  windows ────┘◀── events ────  policy     ──▶ tool port ─────▶ sandboxed tools
-                                lifecycle  ──▶ store port ────▶ session history
-                                cancel</code></pre>
-            <ul className="points">
-              <li>{t("architecture.point1", "")}</li>
-              <li>{t("architecture.point2", "")}</li>
-              <li>{t("architecture.point3", "")}</li>
-            </ul>
-          </div>
-        </section>
-
-        <section id="trust" className="section" aria-labelledby="trust-title">
-          <header className="section-head">
-            <p className="kicker">{t("trust.kicker", "05 / trust")}</p>
-            <h2 id="trust-title">{t("trust.title", "Safety, stated plainly")}</h2>
-          </header>
-          <div className="grid trust">
-            {["trust.item1", "trust.item2", "trust.item3", "trust.item4", "trust.item5", "trust.item6", "trust.item7"].map((key, index) => (
-              <div className={`item${index >= 4 ? " warn" : ""}`} key={key}>
-                <span className="mark">{index >= 4 ? "!" : "✓"}</span>
-                <p dangerouslySetInnerHTML={{ __html: t(key, "") }} />
-              </div>
-            ))}
-          </div>
-          <p className="fine"><a href="https://github.com/immane/nxa/blob/main/SECURITY.md" dangerouslySetInnerHTML={{ __html: t("trust.policy", "Security policy →") }} /></p>
-        </section>
+        <WebVmWorkspace />
 
         <section id="install" className="section" aria-labelledby="install-title">
           <header className="section-head">
-            <p className="kicker">{t("install.kicker", "06 / install")}</p>
+            <p className="kicker">{t("install.kicker", "02 / install")}</p>
             <h2 id="install-title">{t("install.title", "Get started")}</h2>
           </header>
           <p>macOS arm64 · Linux x86_64</p>

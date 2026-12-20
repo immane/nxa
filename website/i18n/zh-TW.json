@@ -76,7 +76,7 @@
   "trust.item6": "Windows 桌面仍為 Beta：需要 WebView2 Evergreen 和已驗證的 MXC 元件；終端機不需要。",
   "trust.item7": "Beta：已記錄的 M0–M4 閘門已完成；不聲稱達到生產或安全就緒。",
   "trust.policy": "安全政策 →",
-  "install.kicker": "06 / 安裝",
+  "install.kicker": "02 / 安裝",
   "install.title": "開始使用",
   "install.macos.title": "macOS · Apple Silicon",
   "install.macos.body": "一個 DMG，包含 App、終端機、Server 與內嵌 Web。將 nxa 拖曳到「應用程式」。",
@@ -97,7 +97,7 @@
   "footer.releases": "版本發佈",
   "footer.docs": "文件",
   "nav.demo": "立即體驗",
-  "demo.kicker": "00 / 線上展示",
+  "demo.kicker": "01 / 線上展示",
   "demo.title": "在瀏覽器中執行 nxa。",
   "demo.lede": "真實的 32 位元 Linux 客體會在此分頁本機啟動。可在終端機或 Shell 中編輯檔案；沒有任何伺服器端執行。",
   "demo.terminal": "終端機",
@@ -127,5 +127,8 @@
   "demo.webTitle": "nxa Web · 受信任展示外殼",
   "demo.webAria": "連線至客體伺服器的 nxa Web 用戶端",
   "demo.webLoading": "正在連線受信任的 nxa Web 用戶端…",
+  "demo.webFailed": "無法連線至虛擬機中的 nxa Web 服務。",
+  "demo.webRetry": "重新連線",
+  "demo.saveRequiresHttps": "請透過 HTTPS 或 localhost 存取以儲存檢查點。",
   "demo.keyboardHint": "點擊終端機以聚焦。Tab 切換控制項；Escape 離開全螢幕。"
 }

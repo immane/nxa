@@ -19,12 +19,35 @@
   const pending = new Map();
   let nextId = 1;
 
-  const parentOrigin = () => window.location.origin;
-  const post = (message, transfer) => {
-    if (!window.parent || window.parent === window) return;
-    if (transfer) window.parent.postMessage(message, parentOrigin(), transfer);
-    else window.parent.postMessage(message, parentOrigin());
+  const { port1, port2 } = new MessageChannel();
+  // The same-origin parent claims this port on iframe load. Requests made
+  // before then stay queued until the parent installs its message handler.
+  window.nxaWebPort = port2;
+  const post = (message) => port1.postMessage(message);
+
+  // Let the embedding page show a loading state until the client connects.
+  let lastConnectionState = "";
+  const reportConnection = () => {
+    const status = document.getElementById("connection-status");
+    const state = status?.dataset.state || "";
+    if (!state || state === lastConnectionState) return;
+    lastConnectionState = state;
+    post({ type: "nxa-web-connection", state });
   };
+  const watchConnection = () => {
+    const status = document.getElementById("connection-status");
+    if (!status) return;
+    new MutationObserver(reportConnection).observe(status, {
+      attributes: true,
+      attributeFilter: ["data-state"],
+    });
+    reportConnection();
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", watchConnection, { once: true });
+  } else {
+    watchConnection();
+  }
 
   const abortEntry = (id, entry) => {
     if (entry.aborted || entry.ended) return;
@@ -38,8 +61,7 @@
     entry.reject?.(new DOMException("The operation was aborted.", "AbortError"));
   };
 
-  window.addEventListener("message", (event) => {
-    if (event.source !== window.parent || event.origin !== parentOrigin()) return;
+  port1.onmessage = (event) => {
     const message = event.data;
     if (!message || typeof message !== "object") return;
     const entry = pending.get(message.id);
@@ -90,7 +112,7 @@
         try { entry.streamController.error(error); } catch {}
       }
     }
-  });
+  };
 
   window.fetch = async (input, init = {}) => {
     const request = input instanceof Request ? input : new Request(input, init);

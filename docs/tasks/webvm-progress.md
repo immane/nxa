@@ -528,17 +528,20 @@ publishing on the preview origin.
       `npm run build --prefix website` uses Next production build with
       webpack; `/` is statically prerendered. CI adds a website job
       (`npm ci`, build, bridge tests).
-- [x] Landing page migrated to `website/app` + `website/components` with all
-      sections, visual identity, install commands, copy controls, responsive
-      layout, Tailwind CSS integration, ten locales (129 keys each), `?lang=`
+- [x] Landing page migrated to `website/app` + `website/components` with
+      visual identity, features panel at 00 in the hero slot, full-width
+      WebVM live workspace at 01, install at 02, copy controls, responsive
+      layout, Tailwind CSS integration, ten locales (132 keys each), `?lang=`
       sync, saved `nxa.locale`, localized metadata and alternate hreflang
       links. `scripts/check-website-i18n.py` now scans Next source plus legacy
-      keys and passes `10 locales, 129 keys each`.
+      keys and passes `10 locales, 132 keys each`. Sections 02–05
+      (surfaces/numbers/architecture/trust) were removed from the page;
+      their locale keys remain for legacy-site compatibility.
 - [x] WebVM workspace (`WebVmWorkspace.jsx`): real client-side Worker via the
       staged `/webvm/config.json` from `dist/webvm/manifest.json`; xterm.js
       Terminal attached to hvc1 nxa TUI; xterm.js Shell attached to hvc2;
       Web view renders the trusted copied nxa Web shell from
-      `crates/nxa-server/web` under `/nxa-web/` with a postMessage transport
+      `crates/nxa-server/web` under `/nxa-web/` with a MessageChannel transport
       shim forwarding API fetch streams through the parent Worker hvc3
       authenticated proxy. Save, Reset (confirm), Fullscreen, resizable
       workspace, WAI-ARIA tabs and skip link are wired. First clean boot

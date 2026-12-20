@@ -128,12 +128,7 @@ try {
   result.flags.localization = true;
   console.log('P5: localization, URL sync and saved preference passed');
 
-  // Keyboard accessibility: surfaces tabs + workspace tabs + skip link.
-  await page.locator('#tab-web').focus();
-  await page.keyboard.press('ArrowRight');
-  await page.waitForFunction(() => document.querySelector('#tab-app')?.getAttribute('aria-selected') === 'true');
-  await page.keyboard.press('ArrowRight');
-  await page.waitForFunction(() => document.querySelector('#tab-tui')?.getAttribute('aria-selected') === 'true');
+  // Keyboard accessibility: workspace tabs + skip link.
   await page.locator('#demo-tab-terminal').focus();
   await page.keyboard.press('ArrowRight');
   await page.waitForFunction(() => document.querySelector('#demo-tab-web')?.getAttribute('aria-selected') === 'true');
@@ -156,7 +151,9 @@ try {
   assert(result.demoFirstReadyMs < 20000, `demo first ready too slow: ${result.demoFirstReadyMs}`);
   await page.waitForSelector('#demo-panel-terminal .xterm', { timeout: 30000 });
   await page.locator('#demo-panel-terminal .vm-terminal').click();
-  await sleep(300);
+  await page.waitForFunction(() => document.querySelector('#demo-panel-terminal .xterm-rows')?.textContent?.includes('Connect a provider'));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelector('#demo-panel-terminal .xterm-rows')?.textContent?.includes('composer'));
 
   // Shell view command through the real xterm/PTY/browser Worker path.
   await page.locator('#demo-tab-shell').click();
@@ -184,10 +181,18 @@ try {
 
   // Save button creates a checkpoint generation.
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.vm-hint')?.textContent?.includes('Checkpoint'), null, { timeout: 30000 });
+  await page.waitForFunction(() => document.querySelector('#vm-save-status')?.textContent?.startsWith('Saved · '), null, { timeout: 30000 });
   result.flags.saveButton = true;
 
   // Trusted nxa Web client in the Web view talks to the guest server via the parent bridge.
+  // A blocked window-level handshake must not strand the Web client.
+  await page.evaluate(() => {
+    window.addEventListener('message', (event) => {
+      if (event.source === document.querySelector('#demo-panel-web iframe')?.contentWindow) {
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  });
   await page.locator('#demo-tab-web').click();
   await page.waitForSelector('#demo-panel-web iframe.vm-web-frame', { timeout: 30000 });
   let frame = null;
@@ -218,6 +223,14 @@ try {
   result.demoReloadReadyMs = Date.now() - reloadStarted;
   assert(result.demoReloadReadyMs < result.demoFirstReadyMs, `reload was not faster than first boot (${result.demoReloadReadyMs} vs ${result.demoFirstReadyMs})`);
   result.flags.reloadRestore = true;
+  // The guest retains its previous frame; a fresh xterm needs the whole TUI painted again.
+  await page.waitForFunction(() => document.querySelector('#demo-panel-terminal .xterm-rows')?.textContent?.includes('composer'), null, { timeout: 10000 });
+  await page.locator('#demo-tab-web').click();
+  await page.waitForFunction(() => {
+    const shell = document.querySelector('#demo-panel-web iframe')?.contentDocument;
+    return shell?.querySelector('#connection-status')?.dataset.state === 'ok'
+      && shell.querySelector('#message')?.disabled === false;
+  }, null, { timeout: 45000 });
   console.log(`P5: reload restored guest in ${result.demoReloadReadyMs} ms (first boot ${result.demoFirstReadyMs} ms)`);
 
   // No default server proxy: all requests observed by the page are same-origin.

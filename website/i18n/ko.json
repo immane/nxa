@@ -76,7 +76,7 @@
   "trust.item6": "Windows 데스크톱은 Beta입니다. WebView2 Evergreen과 검증된 MXC 구성 요소가 필요합니다. 터미널에는 필요하지 않습니다.",
   "trust.item7": "Beta: 기록된 M0–M4 게이트는 완료되었습니다. 프로덕션 및 보안 준비 완료를 주장하지 않습니다.",
   "trust.policy": "보안 정책 →",
-  "install.kicker": "06 / 설치",
+  "install.kicker": "02 / 설치",
   "install.title": "시작하기",
   "install.macos.title": "macOS · Apple Silicon",
   "install.macos.body": "App, 터미널, Server, 내장 웹을 담은 하나의 DMG. nxa를 '응용 프로그램'으로 드래그합니다.",
@@ -97,7 +97,7 @@
   "footer.releases": "릴리스",
   "footer.docs": "문서",
   "nav.demo": "체험하기",
-  "demo.kicker": "00 / 라이브 데모",
+  "demo.kicker": "01 / 라이브 데모",
   "demo.title": "브라우저에서 nxa를 실행하세요.",
   "demo.lede": "실제 32비트 Linux 게스트가 이 탭에서 로컬로 부팅됩니다. 터미널이나 셸에서 파일을 편집하며 서버에서는 실행되지 않습니다.",
   "demo.terminal": "터미널",
@@ -127,5 +127,8 @@
   "demo.webTitle": "nxa Web · 신뢰할 수 있는 데모 셸",
   "demo.webAria": "게스트 서버에 연결된 nxa Web 클라이언트",
   "demo.webLoading": "신뢰할 수 있는 nxa Web 클라이언트 연결 중…",
+  "demo.webFailed": "가상 머신의 nxa Web에 연결할 수 없습니다.",
+  "demo.webRetry": "다시 연결",
+  "demo.saveRequiresHttps": "체크포인트를 저장하려면 HTTPS 또는 localhost를 사용하세요.",
   "demo.keyboardHint": "터미널을 클릭해 포커스하세요. Tab으로 컨트롤 이동, Escape로 전체 화면 종료."
 }

@@ -49,7 +49,7 @@ async function prepareNxaWebShell() {
   index = index.replaceAll('/assets/', '/nxa-web/assets/');
   index = index.replace(
     '<script type="module" src="/nxa-web/assets/app.js"></script>',
-    '<script src="/nxa-web/transport-shim.js"></script>\n  <script type="module" src="/nxa-web/assets/app.js"></script>',
+    '<script src="/nxa-web/transport-shim.js?bridge=2"></script>\n  <script type="module" src="/nxa-web/assets/app.js"></script>',
   );
   await fs.writeFile(path.join(target, 'index.html'), index);
   let app = await fs.readFile(path.join(source, 'app.js'), 'utf8');

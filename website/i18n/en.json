@@ -76,7 +76,7 @@
   "trust.item6": "Windows desktop is Beta: it needs WebView2 Evergreen and a verified MXC component. The terminal does not.",
   "trust.item7": "Beta: the scoped M0–M4 gates are complete; production and security readiness are not claimed.",
   "trust.policy": "Security policy →",
-  "install.kicker": "06 / install",
+  "install.kicker": "02 / install",
   "install.title": "Get started",
   "install.macos.title": "macOS · Apple Silicon",
   "install.macos.body": "One DMG with the App, terminal, Server and embedded Web. Drag nxa to Applications.",
@@ -97,7 +97,7 @@
   "footer.releases": "releases",
   "footer.docs": "docs",
   "nav.demo": "try it",
-  "demo.kicker": "00 / live demo",
+  "demo.kicker": "01 / live demo",
   "demo.title": "Run nxa in your browser.",
   "demo.lede": "A real 32-bit Linux guest boots locally in this tab. Edit files in the terminal or shell; nothing runs on a server.",
   "demo.terminal": "Terminal",
@@ -127,5 +127,8 @@
   "demo.webTitle": "nxa Web · trusted demo shell",
   "demo.webAria": "nxa Web client running against the guest server",
   "demo.webLoading": "Connecting trusted nxa Web client…",
+  "demo.webFailed": "Could not connect to nxa Web in the virtual machine.",
+  "demo.webRetry": "Reconnect",
+  "demo.saveRequiresHttps": "Use HTTPS or localhost to save checkpoints.",
   "demo.keyboardHint": "Click a terminal to focus. Tab cycles controls; Escape leaves fullscreen."
 }
