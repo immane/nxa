@@ -3,24 +3,27 @@
 Status: **P0–P2 passed on 2026-12-20; P3 in progress (Provider Bridge
 transport, controlled guest-port proxy and a live zero-key Kilo browser
 completion/tool path verified; keyed provider matrix and browser-memory user
-keys remain).** A real i686 Linux guest runs under QEMU and v86 in headless
-Chromium; the P1 image has a private virtio-console installer and Bubblewrap
-0.13.1 profile A verified; P2 adds persistent TUI/Shell PTYs and an
-authenticated loopback Web proxy on private virtio-console channels, with real
-model-driven `host_exec`/`host_read` and stream cancellation verified using a
-deterministic fixture; P3 groundwork adds allowlisted loopback guest-port
-HTTP/SSE forwarding, a Worker/MessageChannel VM transport, an isolated
-sandboxed preview shell, build-generated provider origins and the Kilo
-zero-key Free route. Evidence is in
+keys remain); P4 checkpoint generations passed in headless Chromium.** A real
+i686 Linux guest runs under QEMU and v86 in headless Chromium; the P1 image
+has a private virtio-console installer and Bubblewrap 0.13.1 profile A
+verified; P2 adds persistent TUI/Shell PTYs and an authenticated loopback Web
+proxy on private virtio-console channels, with real model-driven
+`host_exec`/`host_read` and stream cancellation verified using a deterministic
+fixture; P3 groundwork adds allowlisted loopback guest-port HTTP/SSE
+forwarding, a Worker/MessageChannel VM transport, an isolated sandboxed
+preview shell, build-generated provider origins and the Kilo zero-key Free
+route; P4 adds browser-local checkpoint generations, workspace export/recovery
+and single-writer locking. Evidence is in
 [webvm-p0.json](../tasks/evidence/webvm-p0.json),
 [webvm-p1.json](../tasks/evidence/webvm-p1.json),
 [webvm-p2.json](../tasks/evidence/webvm-p2.json),
 [webvm-guest-port-proxy.json](../tasks/evidence/webvm-guest-port-proxy.json),
 [webvm-p3-provider-bridge.json](../tasks/evidence/webvm-p3-provider-bridge.json),
-[webvm-p3-kilo-free-router.json](../tasks/evidence/webvm-p3-kilo-free-router.json)
+[webvm-p3-kilo-free-router.json](../tasks/evidence/webvm-p3-kilo-free-router.json),
+[webvm-p4-checkpoint.json](../tasks/evidence/webvm-p4-checkpoint.json)
 and [webvm-progress.md](../tasks/webvm-progress.md). Keyed live provider
-compatibility, checkpoint recovery and production deployment are still
-unverified. No sandbox exception is established by this document.
+compatibility, Firefox/Safari/mobile measurements and production deployment
+are still unverified. No sandbox exception is established by this document.
 
 ## 1. User experience and release criteria
 
@@ -371,6 +374,31 @@ Treat snapshots as sensitive: RAM can contain prompts, terminal history,
 session tokens and manually typed secrets. Keep them local, exclude them
 from telemetry, and provide a non-persistent session option. Verify that a
 restored guest cannot reuse old browser capabilities or duplicate a live run.
+
+**P4 implementation.** `website/lib/storage/checkpoint-store.js` keeps
+namespace metadata and the committed pointer in IndexedDB and writes large
+state/workspace blobs to an OPFS namespace directory with an IndexedDB blob
+fallback. A generation records SHA-256 and byte lengths for both blobs;
+staging writes and reads them back before atomically committing the pointer.
+Restore verifies identity and checksums, tries the previous generation when
+the current one is corrupt, and promotes the recovered generation. A changed
+identity boots clean while retaining the old checkpoint and exposing its
+verified workspace tar for explicit recovery. Exclusive Web Locks per
+namespace prevent a second tab from writing or resetting shared state.
+The Worker rejects new HTTP/PTY input during capture, exports `/workspace` over
+hvc3 NXW1 workspace frames (tar, 16 MiB cap, `webProtocol: 2`), briefly pauses
+v86 for `save_state()`, resumes once an immutable buffer exists, then persists
+and verifies the generation. Periodic dirty-activity saves and
+`visibilitychange` request best-effort automatic saves; unload is never used.
+`checkpoint.enabled=false` provides a non-persistent session. A first clean
+boot automatically saves the installed/ready state before reporting ready
+(`checkpoint.saveInitial`, default true), so a return visit restores the clean
+guest directly and skips the boot/install window; corrupted or incompatible
+existing checkpoints are not overwritten automatically. The guest root
+is tmpfs, so the v86 snapshot is authoritative for matching restores; the
+workspace archive is the separately recoverable upgrade/export path. Full
+Chromium reload during unsaved `vi`, interrupted-save cleanup, two tabs, quota
+failure, corrupt data, upgrade recovery and reset passed in P4 evidence.
 
 ## 9. Delivery sequence and acceptance evidence
 

@@ -28,7 +28,8 @@ another model can resume without reading the whole session.
   [webvm-guest-port-proxy.json](evidence/webvm-guest-port-proxy.json), P3
   provider bridge [webvm-p3-provider-bridge.json](evidence/webvm-p3-provider-bridge.json),
   P3 decoupled origins + Kilo zero-key route
-  [webvm-p3-kilo-free-router.json](evidence/webvm-p3-kilo-free-router.json).
+  [webvm-p3-kilo-free-router.json](evidence/webvm-p3-kilo-free-router.json),
+  P4 checkpoint generations [webvm-p4-checkpoint.json](evidence/webvm-p4-checkpoint.json).
 
 ## P0 — complete (2026-12-20)
 
@@ -428,6 +429,89 @@ keyed provider matrix and user-key browser hardening. Evidence:
    user keys.
 3. Keep the optional relay unadvertised until a compatible deployment exists.
 
+## P4 — complete (2026-12-20)
+
+Deliverable: browser-local checkpoint generations with OPFS blobs, IndexedDB
+pointer/metadata and IndexedDB blob fallback; single-writer locking; explicit,
+periodic-dirty and visibility automatic saves; verified restore; corrupt-data
+fallback; incompatible-upgrade workspace recovery; quota failure handling and
+namespace-scoped reset. Evidence:
+[webvm-p4-checkpoint.json](evidence/webvm-p4-checkpoint.json).
+
+- [x] Storage module (`website/lib/storage/checkpoint-store.js`): namespace
+      records in IndexedDB store generation metadata and one atomic pointer;
+      state/workspace blobs use OPFS namespace directories with IndexedDB
+      fallback. Stage computes SHA-256/length, writes and reads back both
+      blobs, then commits the pointer; restore verifies identity, lengths and
+      digests. Current + previous generations are retained; abandoned staged
+      blobs are cleaned on next startup. `navigator.storage.estimate()` checks
+      quota before stage and `QuotaExceededError` maps to a typed quota result.
+- [x] Single-writer ownership: exclusive Web Lock per checkpoint namespace;
+      a second tab boots non-writable with state `locked` and cannot save or
+      reset; first tab state is unchanged.
+- [x] Workspace export/import: hvc3 NXW1 workspace frames (export=5,import=6,
+      data=7,end=8; `webProtocol` manifest 2); guest agent runs BusyBox tar of
+      `/workspace` (max 16 MiB), extracts and chowns to 1000:1000. Client and
+      Worker expose workspace export/import/recovery RPCs.
+- [x] Worker lifecycle (`website/lib/vm/worker.js`, `client.js`): checkpoint
+      identity covers format, build id, protocol, emulator/firmware/kernel/
+      initrd URLs, optional kernel/initrd hashes, cmdline, memory/VGA sizes and
+      package identity. A first clean boot with no pointer automatically saves
+      the installed/ready state before `ready` (`checkpoint.saveInitial`,
+      default true); return visits restore it directly without guest boot or
+      nxa install. Save rejects new HTTP/PTY input during capture, exports
+      workspace, pauses v86 within a bound, captures `save_state()`, resumes
+      immediately, then stages/commits storage. Restore uses identical device
+      options with `autostart:false`, restores state, runs, and confirms guest
+      `/health`; corrupt current falls back to previous and promotes it;
+      incompatible identity boots clean and retains the old checkpoint plus
+      explicit recovered workspace. Non-persistent mode is
+      `checkpoint.enabled=false`.
+- [x] P4 browser smoke passed (`spike-v86-checkpoint.mjs`, 24.8 s):
+      - first clean boot completed guest install and automatically saved the
+        clean checkpoint in 3.4 s; a return page reload restored it in 0.19 s
+        and skipped boot/install;
+      - real guest PTY created `/workspace/checkpoint.txt` and an unsaved `vi`
+        buffer; manual save (18,699,240 B state, 2,560 B workspace, 65 ms VM
+        pause, 203 ms wall) and page reload restored in 0.13 s; live `vi`
+        returned from the restored state, `:wq` persisted `unsaved-buffer-text`
+        and the workspace file was present;
+      - second generation retained; corrupting current state blob restored the
+        previous valid generation and promoted it (21 ms second pause);
+      - staged-but-uncommitted save left the prior pointer intact and orphan
+        blobs were removed on reopen; simulated QuotaExceededError returned
+        quota and left the pointer empty; namespace reset preserved an
+        unrelated namespace;
+      - second tab detected the writer lock and could not save/reset;
+      - changed `kernelSha256` caused a clean boot that retained the old
+        checkpoint pointer and recovered `/workspace/upgrade.txt` via explicit
+        `recoverWorkspace`;
+      - reset stopped the worker, cleared only that namespace and next boot was
+        fresh; non-persistent mode rejected saves; dirty periodic autosave and
+        `visibilitychange` autosave both created generations.
+- [x] Final artifacts (`manifest.json`): kernel 1,597,952 B `e8d1dfa1...`
+      (cache reuse); rootfs 672,015 B `b2980796...`; base image
+      **2,269,967 B**; agent 74,748 B `aab52389...`; package 5,016,380 B
+      `c43f0786...`; manifest adds `channels.workspaceExport`, `checkpoint`
+      metadata and `webProtocol: 2`.
+- [x] Regressions passed: QEMU production (boot 8.5 s, total 29.2 s), fixture
+      (boot 8.3 s, total 32.0 s), corrupt package fresh/sentinel; Worker
+      provider-bridge fixture (4.0 s), guest-port proxy production (3.1 s) and
+      fixture (4.0 s) rerun after automatic initial save; P2 v86 (25.0 s);
+      installer protocol 4/4; website bridge tests 18/18.
+
+### P4 notes / limits
+
+1. The guest root is tmpfs/initramfs with no block disk; the v86 snapshot is
+   the authoritative CPU/RAM/device/tmpfs state. Workspace tar is the separate
+   recoverable export for incompatible upgrades (max 16 MiB), not a disk delta.
+2. Workspace export runs before the brief VM pause; background guest writes
+   racing the export are not filesystem-frozen. Matching restores use the VM
+   snapshot; the tar covers upgrade/export recovery.
+3. P4 was verified in headless Chromium on macOS arm64 only. Firefox/Safari,
+   mobile devices, browser peak memory/RSS and production-like timing remain
+   P5/P6. No production deployment or relay was added.
+
 ## Open decisions / limits
 
 - Sandbox Profile A (Bubblewrap 0.13.1) is selected; native nxa policy is
@@ -446,4 +530,6 @@ keyed provider matrix and user-key browser hardening. Evidence:
   state, but Shell and Web server currently share guest uid 1000, so a
   same-uid guest process could inspect the server environment; revisit
   cross-uid isolation in the P6 security review if needed.
-- Browser peak memory, Firefox/Safari, snapshots and persistence remain P4–P6.
+- Browser peak memory/RSS, Firefox/Safari, mobile-device measurements and
+  production deployment remain P5–P6. P4 checkpoint generations pass in
+  headless Chromium.
