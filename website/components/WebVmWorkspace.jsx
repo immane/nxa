@@ -1,0 +1,594 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createGuestVmClient } from "../lib/vm/client.js";
+import { useI18n } from "./I18n";
+
+const VIEWS = [
+  { id: "terminal", labelKey: "demo.terminal", fallback: "Terminal", channel: 1 },
+  { id: "web", labelKey: "demo.web", fallback: "Web" },
+  { id: "shell", labelKey: "demo.shell", fallback: "Shell", channel: 2 },
+];
+
+function statusText(state, status, t) {
+  switch (state) {
+    case "loading":
+    case "starting": return t("demo.starting", "starting VM…");
+    case "booting": return t("demo.boot", "booting Linux…");
+    case "installing": return t("demo.install", "installing nxa…");
+    case "restoring": return t("demo.restore", "restoring checkpoint…");
+    case "ready": return t("demo.ready", "guest ready");
+    case "unavailable": return t("demo.unavailable", "WebVM assets are not published on this preview.");
+    case "error": return status?.message || t("demo.saveFailed", "VM could not start");
+    default: return status?.message || state || t("demo.starting", "starting VM…");
+  }
+}
+
+function TerminalPanel({ client, ready, channel, active, ariaLabel, t }) {
+  const containerRef = useRef(null);
+  const termRef = useRef(null);
+  const fitRef = useRef(null);
+  const ptyRef = useRef(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!client || !ready) return undefined;
+    let cancelled = false;
+    let term = null;
+    let fit = null;
+    let observer = null;
+    let pty = null;
+    (async () => {
+      try {
+        const xtermModule = await import("@xterm/xterm");
+        const fitModule = await import("@xterm/addon-fit");
+        if (cancelled || !containerRef.current) return;
+        const Terminal = xtermModule.Terminal ?? xtermModule.default?.Terminal;
+        const FitAddon = fitModule.FitAddon ?? fitModule.default?.FitAddon;
+        const style = getComputedStyle(containerRef.current);
+        term = new Terminal({
+          cursorBlink: true,
+          convertEol: false,
+          scrollback: 2000,
+          fontFamily: style.fontFamily,
+          fontSize: parseFloat(style.fontSize),
+          lineHeight: 1.15,
+          theme: {
+            background: "#050706",
+            foreground: "#e7efe9",
+            cursor: "#39ff88",
+            selectionBackground: "rgba(57,255,136,0.25)",
+            black: "#07080a",
+            red: "#ff6b6b",
+            green: "#39ff88",
+            yellow: "#ffd166",
+            blue: "#7aa2ff",
+            magenta: "#d58bff",
+            cyan: "#6fe7e7",
+            white: "#e7efe9",
+          },
+        });
+        fit = new FitAddon();
+        term.loadAddon(fit);
+        term.open(containerRef.current);
+        try { fit.fit(); } catch {}
+        pty = await client.attachPty(channel);
+        if (cancelled) {
+          pty.detach().catch(() => {});
+          term.dispose();
+          return;
+        }
+        termRef.current = term;
+        fitRef.current = fit;
+        ptyRef.current = pty;
+        if (containerRef.current) containerRef.current.__xterm = term;
+        if (pty.text) term.write(pty.text);
+        pty.onOutput = (text) => term?.write(text);
+        term.onData((data) => {
+          pty.send(data).catch((sendError) => {
+            if (!cancelled) setError(sendError instanceof Error ? sendError.message : String(sendError));
+          });
+        });
+        observer = new ResizeObserver(() => {
+          if (!containerRef.current?.clientWidth || !termRef.current || !fitRef.current) return;
+          try {
+            fitRef.current.fit();
+            ptyRef.current?.resize(termRef.current.rows, termRef.current.cols).catch(() => {});
+          } catch {}
+        });
+        observer.observe(containerRef.current);
+        pty.resize(term.rows, term.cols).catch(() => {});
+      } catch (attachError) {
+        if (!cancelled) setError(attachError instanceof Error ? attachError.message : String(attachError));
+      }
+    })();
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+      if (term) {
+        try { term.dispose(); } catch {}
+      }
+      if (pty) pty.detach().catch(() => {});
+      termRef.current = null;
+      fitRef.current = null;
+      ptyRef.current = null;
+      if (containerRef.current) delete containerRef.current.__xterm;
+    };
+  }, [client, ready, channel]);
+
+  useEffect(() => {
+    if (!active || !fitRef.current) return;
+    const timer = setTimeout(() => {
+      try {
+        fitRef.current?.fit();
+        const term = termRef.current;
+        if (term && ptyRef.current) ptyRef.current.resize(term.rows, term.cols).catch(() => {});
+      } catch {}
+    }, 40);
+    return () => clearTimeout(timer);
+  }, [active]);
+
+  return (
+    <>
+      <div ref={containerRef} className="vm-terminal" role="application" aria-label={ariaLabel} />
+      {error ? <div className="vm-notice" role="alert">{error}</div> : null}
+    </>
+  );
+}
+
+function WebPanel({ client, ready, active, t }) {
+  const [activated, setActivated] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [failureStage, setFailureStage] = useState("");
+
+  useEffect(() => {
+    if (!ready) {
+      setActivated(false);
+      setAttempt(0);
+    } else if (active) {
+      setActivated(true);
+    }
+  }, [active, ready]);
+
+  const retry = useCallback((stage) => {
+    setFailureStage(stage);
+    setAttempt((value) => value + 1);
+  }, []);
+  if (!ready || !activated) {
+    return <div className="vm-notice" role="status">{t("demo.webLoading")}</div>;
+  }
+  if (attempt >= 2) {
+    return (
+      <div className="vm-notice" role="alert">
+        <div>
+          <p>{t("demo.webFailed")} <code>{failureStage}</code></p>
+          <button type="button" className="btn" onClick={() => setAttempt(0)}>{t("demo.webRetry")}</button>
+        </div>
+      </div>
+    );
+  }
+  return <WebFrame key={attempt} client={client} onFailure={retry} t={t} />;
+}
+
+function WebFrame({ client, onFailure, t }) {
+  const bindFrame = useRef(null);
+  const [listening, setListening] = useState(false);
+  const [connected, setConnected] = useState(false);
+
+  useEffect(() => {
+    // Every iframe starts request IDs at 1. Keep replies and cancellation local to this attempt.
+    const pending = new Map();
+    let disposed = false;
+    let starting = true;
+    let channel;
+    let stage = "VM /health";
+    const failStartup = () => {
+      if (disposed || !starting) return;
+      starting = false;
+      onFailure(stage);
+    };
+    let timer = setTimeout(failStartup, 16000);
+    const postToFrame = (message) => {
+      if (!disposed) channel.postMessage(message);
+    };
+    const onMessage = (event) => {
+      if (disposed) return;
+      const message = event.data;
+      if (!message || typeof message !== "object") return;
+      if (message.type === "nxa-web-connection") {
+        if (message.state === "ok") {
+          starting = false;
+          clearTimeout(timer);
+          setConnected(true);
+        } else if (message.state === "error") {
+          failStartup();
+        }
+        return;
+      }
+      if (message.type === "nxa-web-abort") {
+        const entry = pending.get(message.id);
+        if (entry) {
+          entry.cancelled = true;
+          entry.stream?.cancel().catch(() => {});
+          pending.delete(message.id);
+        }
+        return;
+      }
+      if (message.type !== "nxa-web-fetch") return;
+      const id = message.id;
+      const path = typeof message.path === "string" ? message.path : "";
+      if (starting && ["/health", "/config", "/projects"].includes(path)) stage = `Web ${path}`;
+      if (!path.startsWith("/") || path.length > 2048 || path.includes("\r") || path.includes("\n")) {
+        postToFrame({ type: "nxa-web-error", id, message: "invalid guest Web path" });
+        return;
+      }
+      const method = typeof message.method === "string" ? message.method.toUpperCase() : "GET";
+      const headers = {};
+      for (const [name, value] of Object.entries(message.headers || {})) headers[name] = String(value);
+      let body = new Uint8Array(0);
+      if (message.body) {
+        try {
+          body = message.body instanceof Uint8Array
+            ? message.body
+            : message.body instanceof ArrayBuffer
+              ? new Uint8Array(message.body)
+              : new Uint8Array(message.body);
+        } catch {
+          postToFrame({ type: "nxa-web-error", id, message: "invalid guest Web body" });
+          return;
+        }
+      }
+      const entry = { stream: null, cancelled: false };
+      pending.set(id, entry);
+      (async () => {
+        try {
+          const stream = await client.openStream({ method, path, headers, body });
+          if (disposed || entry.cancelled) {
+            await stream.cancel();
+            return;
+          }
+          entry.stream = stream;
+          postToFrame({ type: "nxa-web-response", id, status: stream.status, headers: stream.headers });
+          for (;;) {
+            if (entry.cancelled) break;
+            const chunk = await stream.read();
+            if (chunk === null) break;
+            if (entry.cancelled) break;
+            const copy = chunk.slice();
+            postToFrame({ type: "nxa-web-chunk", id, data: copy });
+          }
+          if (!entry.cancelled) postToFrame({ type: "nxa-web-end", id });
+        } catch (error) {
+          if (disposed || entry.cancelled) return;
+          postToFrame({
+            type: "nxa-web-error",
+            id,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        } finally {
+          pending.delete(id);
+        }
+      })();
+    };
+    bindFrame.current = (frame) => {
+      if (disposed || channel) return;
+      const doc = frame.contentDocument;
+      if (!doc || doc.location.origin !== window.location.origin || doc.location.pathname !== "/nxa-web/index.html") {
+        stage = "Web frame";
+        return failStartup();
+      }
+      const source = doc.defaultView;
+      if (!source?.nxaWebPort) {
+        stage = "Web transport";
+        return failStartup();
+      }
+      channel = source.nxaWebPort;
+      delete source.nxaWebPort;
+      stage = "Web client";
+      channel.onmessage = onMessage;
+    };
+    // A guest boot marker alone does not guarantee the HTTP channel is responding.
+    client.request({ method: "GET", path: "/health" }, { timeoutMs: 15000 }).then((response) => {
+      if (disposed || !starting) return;
+      if (response.status !== 200) {
+        stage = `VM /health · HTTP ${response.status}`;
+        return failStartup();
+      }
+      stage = "Web bridge";
+      clearTimeout(timer);
+      timer = setTimeout(failStartup, 15000);
+      setListening(true);
+    }).catch(failStartup);
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      bindFrame.current = null;
+      channel?.close();
+      for (const entry of pending.values()) entry.stream?.cancel().catch(() => {});
+      pending.clear();
+    };
+  }, [client, onFailure]);
+
+  if (!listening) {
+    return <div className="vm-notice">{t("demo.webLoading", "Connecting trusted nxa Web client…")}</div>;
+  }
+  return (
+    <div className="vm-web-shell">
+      <iframe
+        onLoad={(event) => bindFrame.current?.(event.currentTarget)}
+        className="vm-web-frame"
+        src="/nxa-web/index.html?bridge=2"
+        title={t("demo.webTitle", "nxa Web · trusted demo shell")}
+        aria-label={t("demo.webAria", "nxa Web client running against the guest server")}
+      />
+      {!connected ? (
+        <div className="vm-notice vm-web-connecting" role="status">
+          {t("demo.webLoading", "Connecting trusted nxa Web client…")}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export default function WebVmWorkspace() {
+  const { t } = useI18n();
+  const workspaceRef = useRef(null);
+  const [bootKey, setBootKey] = useState(0);
+  const [client, setClient] = useState(null);
+  const [readyInfo, setReadyInfo] = useState(null);
+  const [status, setStatus] = useState({ state: "loading", message: "" });
+  const [checkpoint, setCheckpoint] = useState(null);
+  const [saveMessage, setSaveMessage] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [view, setView] = useState("web");
+  const [fullscreen, setFullscreen] = useState(false);
+  const tabRefs = useRef({});
+  const translateRef = useRef(t);
+  useEffect(() => {
+    translateRef.current = t;
+  }, [t]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let vm = null;
+    setStatus({ state: "loading", message: "" });
+    setClient(null);
+    setReadyInfo(null);
+    setCheckpoint(null);
+    setSaveMessage("");
+    (async () => {
+      let config;
+      try {
+        const response = await fetch("/webvm/config.json", { cache: "no-store" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        config = await response.json();
+      } catch {
+        if (!cancelled) setStatus({ state: "unavailable", message: "" });
+        return;
+      }
+      try {
+        if (!cancelled) setStatus({ state: "starting", message: "" });
+        vm = await createGuestVmClient({
+          config,
+          workerUrl: "/webvm/lib/vm/worker.js",
+          onStatus: (entry) => {
+            if (cancelled) return;
+            if (entry.state === "ready") {
+              setReadyInfo(entry);
+              setStatus({ state: "ready", message: "" });
+            } else if (entry.state === "error") {
+              setStatus({ state: "error", message: entry.message || "" });
+            } else {
+              setStatus({ state: entry.state, message: "" });
+            }
+            if (entry.checkpoint) setCheckpoint(entry.checkpoint);
+          },
+          onCheckpoint: (entry) => {
+            if (cancelled) return;
+            if (entry.state === "saved" && entry.generationId) {
+              setCheckpoint((current) => ({
+                ...(current || {}),
+                pointer: { current: entry.generationId, previous: current?.pointer?.previous ?? null },
+                state: current?.state || "saved",
+              }));
+              if (entry.automatic) setSaveMessage(translateRef.current("demo.saved", "Saved"));
+            } else if (entry.state === "error") {
+              setSaveMessage(entry.message || translateRef.current("demo.saveFailed", "Save failed"));
+            }
+          },
+        });
+        if (cancelled) {
+          vm.close();
+          return;
+        }
+        setClient(vm);
+        const info = await vm.waitReady(120000);
+        if (cancelled) return;
+        setReadyInfo(info);
+        setStatus({ state: "ready", message: "" });
+        if (info.checkpoint) setCheckpoint(info.checkpoint);
+        try {
+          const current = await vm.checkpointStatus();
+          if (!cancelled) setCheckpoint(current);
+        } catch {}
+      } catch (error) {
+        if (!cancelled) {
+          setStatus({ state: "error", message: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (vm) {
+        try { vm.close(); } catch {}
+      }
+    };
+  }, [bootKey]);
+
+  useEffect(() => {
+    const onFullscreen = () => setFullscreen(document.fullscreenElement === workspaceRef.current);
+    document.addEventListener("fullscreenchange", onFullscreen);
+    return () => document.removeEventListener("fullscreenchange", onFullscreen);
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      if (document.fullscreenElement === workspaceRef.current) await document.exitFullscreen();
+      else await workspaceRef.current?.requestFullscreen?.();
+    } catch {}
+  }, []);
+
+  const save = useCallback(async () => {
+    if (!client || !readyInfo || saving) return;
+    setSaving(true);
+    setSaveMessage(t("demo.saving", "Saving…"));
+    try {
+      const result = await client.saveCheckpoint({ automatic: false });
+      if (result?.ok) {
+        const kb = Math.round((result.copyBytes || result.stateBytes || 0) / 1024);
+        setSaveMessage(`${t("demo.saved", "Saved")} · ${kb} KiB · ${result.pausedMs ?? 0} ms`);
+      } else {
+        setSaveMessage(result?.message || t("demo.saveFailed", "Save failed"));
+      }
+      try { setCheckpoint(await client.checkpointStatus()); } catch {}
+    } catch (error) {
+      setSaveMessage(error instanceof Error ? error.message : t("demo.saveFailed", "Save failed"));
+    } finally {
+      setSaving(false);
+    }
+  }, [client, readyInfo, saving, t]);
+
+  const reset = useCallback(async () => {
+    if (!client || resetting) return;
+    if (!window.confirm(t("demo.resetConfirm", "Reset this browser demo and delete its local checkpoint?"))) return;
+    setResetting(true);
+    try {
+      await client.reset();
+      setClient(null);
+      setReadyInfo(null);
+      setBootKey((value) => value + 1);
+    } catch (error) {
+      setStatus({ state: "error", message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setResetting(false);
+    }
+  }, [client, resetting, t]);
+
+  const onTabKeyDown = (event, index) => {
+    const keys = { ArrowRight: 1, ArrowLeft: -1, Home: -index, End: VIEWS.length - 1 - index };
+    if (!(event.key in keys)) return;
+    event.preventDefault();
+    const next = VIEWS[(index + keys[event.key] + VIEWS.length) % VIEWS.length];
+    setView(next.id);
+    tabRefs.current[next.id]?.focus();
+  };
+
+  const configured = status.state !== "unavailable";
+  const ready = Boolean(readyInfo && client);
+  const writable = checkpoint?.writable !== false;
+  const saveLabel = saving ? t("demo.saving", "Saving…") : t("demo.save", "Save");
+  const saveStatus = checkpoint?.state === "disabled"
+    ? t("demo.saveRequiresHttps")
+    : writable ? saveMessage : t("demo.locked", "Another tab owns this workspace checkpoint.");
+  const resetLabel = t("demo.reset", "Reset");
+  const fullscreenLabel = fullscreen ? t("demo.exitFullscreen", "Exit fullscreen") : t("demo.fullscreen", "Fullscreen");
+
+  return (
+    <section id="demo" className="workspace-wrap section" aria-labelledby="demo-title">
+      <div className="section-head">
+        <p className="kicker">{t("demo.kicker", "01 / try it now")}</p>
+        <h2 id="demo-title">{t("demo.title", "Run nxa in your browser.")}</h2>
+        <p className="section-intro">{t("demo.lede", "A real 32-bit Linux guest boots locally in this tab. Edit files in the terminal or shell; nothing runs on a server.")}</p>
+      </div>
+      <div
+        ref={workspaceRef}
+        className={`vm-workspace${configured ? "" : " is-unavailable"}`}
+        role="region"
+        aria-label={t("demo.workspaceAria", "Interactive nxa browser demo")}
+        aria-describedby="vm-keyboard-hint"
+      >
+        <div className="vm-head">
+          <span className="vm-status" data-state={status.state} role="status" aria-live="polite">
+            {statusText(status.state, status, t)}
+          </span>
+          <span className="vm-title">nxa / WebVM</span>
+          <div className="vm-tabs" hidden={!configured} role="tablist" aria-label={t("demo.viewsAria", "Demo views")}>
+            {VIEWS.map((item, index) => (
+              <button
+                key={item.id}
+                ref={(element) => { tabRefs.current[item.id] = element; }}
+                type="button"
+                role="tab"
+                id={`demo-tab-${item.id}`}
+                aria-controls={`demo-panel-${item.id}`}
+                aria-selected={view === item.id}
+                tabIndex={view === item.id ? 0 : -1}
+                onClick={() => setView(item.id)}
+                onKeyDown={(event) => onTabKeyDown(event, index)}
+              >
+                {t(item.labelKey, item.fallback)}
+              </button>
+            ))}
+          </div>
+          <div className="vm-head-actions" hidden={!configured}>
+            <button type="button" onClick={save} disabled={!ready || saving || !writable} aria-label={saveLabel}
+              title={saveStatus && !saving ? `${saveLabel} · ${saveStatus}` : saveLabel} aria-describedby="vm-save-status vm-checkpoint">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 3v6h9V3M7 21v-8h10v8" />
+              </svg>
+            </button>
+            <button type="button" onClick={reset} disabled={!client || resetting || !writable} aria-label={resetLabel} title={resetLabel}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 4v6h6M3 10a9 9 0 1 1 1.2 7" />
+              </svg>
+            </button>
+            <button type="button" onClick={toggleFullscreen} aria-pressed={fullscreen} aria-label={fullscreenLabel} title={fullscreenLabel}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d={fullscreen
+                  ? "M9 3v6H3m12-6v6h6M3 15h6v6m6 0v-6h6"
+                  : "M9 3H3v6m12-6h6v6M3 15v6h6m6 0h6v-6"} />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div className="vm-tab-panels">
+          {!configured ? (
+            <div className="vm-panel">
+              <div className="vm-notice">
+                <div className="vm-downloads">
+                  <a className="btn" href="https://github.com/immane/nxa/releases">{t("demo.download", "Install nxa locally")}</a>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="vm-panel" role="tabpanel" id="demo-panel-terminal" aria-labelledby="demo-tab-terminal" hidden={view !== "terminal"}>
+                {ready ? (
+                  <TerminalPanel client={client} ready={ready} channel={1} active={view === "terminal"} ariaLabel={t("demo.terminalAria", "nxa TUI terminal")} t={t} />
+                ) : (
+                  <div className="vm-notice">{statusText(status.state, status, t)}</div>
+                )}
+              </div>
+              <div className="vm-panel" role="tabpanel" id="demo-panel-web" aria-labelledby="demo-tab-web" hidden={view !== "web"}>
+                <WebPanel client={client} ready={ready} active={view === "web"} t={t} />
+              </div>
+              <div className="vm-panel" role="tabpanel" id="demo-panel-shell" aria-labelledby="demo-tab-shell" hidden={view !== "shell"}>
+                {ready ? (
+                  <TerminalPanel client={client} ready={ready} channel={2} active={view === "shell"} ariaLabel={t("demo.shellAria", "guest shell terminal")} t={t} />
+                ) : (
+                  <div className="vm-notice">{statusText(status.state, status, t)}</div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+        <span id="vm-save-status" className="vm-sr" role="status">{saveStatus}</span>
+        <span id="vm-keyboard-hint" hidden>{t("demo.keyboardHint")}</span>
+        <span id="vm-checkpoint" hidden>
+          {checkpoint?.pointer?.current && t("demo.savedAt").replace("{selection}", checkpoint.pointer.current)}
+        </span>
+      </div>
+    </section>
+  );
+}

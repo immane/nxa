@@ -1,0 +1,227 @@
+{
+  "phase": "P3 provider transport (in progress)",
+  "date": "2026-12-20",
+  "status": "transport-passed; live zero-key completion blocked",
+  "guestBuildId": "nxa-webvm-guest-1-i686-linux6.18.7",
+  "artifacts": {
+    "manifest": {
+      "path": "dist/webvm/manifest.json",
+      "schema": 1,
+      "artifactVersion": 1
+    },
+    "kernel": {
+      "path": "nxa-webvm-bzImage",
+      "bytes": 1597952,
+      "sha256": "e8d1dfa1ef2da98a24cda306347b63d98e4816a2a7713c359149aae4bd69fa28",
+      "note": "reused from verified kernel cache"
+    },
+    "rootfs": {
+      "path": "nxa-webvm-rootfs.cpio.gz",
+      "bytes": 670576,
+      "sha256": "531ecb042e0d0bee529885efe1f06f43c23ff0ea1e18f402410c3f561fd2e1fa"
+    },
+    "baseLinuxBytes": 2268528,
+    "baseLinuxLimitBytes": 10000000,
+    "package": {
+      "path": "nxa-i686-linux-musl",
+      "bytes": 5016380,
+      "sha256": "3e0198ebf83e8b996a3c9bc6e5fe29c1686c80769b5862daa16ef54c4f371a1f"
+    },
+    "installer": {
+      "path": "nxa-webvm-install",
+      "bytes": 37884,
+      "sha256": "df98fb57beecd97319fbc4e88d2b2a35a2752c03dc394267d74d13308fb4df2f"
+    },
+    "agent": {
+      "path": "nxa-webvm-agent",
+      "bytes": 70652,
+      "sha256": "0dcebab07be8299ca7610c5a66c6bc1fdcbab516617a8324fb7d9c74fe023393"
+    },
+    "productionRootfsChecks": [
+      "contains /etc/nxa-webvm/guest-ports with no allowed ports",
+      "profile exports NXA_WEBVM_PROVIDER_SOCKET",
+      "no fixture binaries/config in production rootfs"
+    ]
+  },
+  "providerBridge": {
+    "transport": "hvc0 reused after installer exits; NXB1 12-byte frames, <=4000 payload, metadata <=16 KiB, request body <=8 MiB",
+    "guestSocket": {
+      "path": "/run/nxa-webvm/provider.sock",
+      "owner": "nxa:1000, mode 0600",
+      "directory": "/run/nxa-webvm (root 0755)",
+      "env": "NXA_WEBVM_PROVIDER_SOCKET"
+    },
+    "rustTransport": {
+      "file": "crates/nxa-openai/src/provider/bridge_transport.rs",
+      "activation": "opt-in when NXA_WEBVM_PROVIDER_SOCKET is set or with_webvm_bridge_socket is used; native nxa keeps direct TLS",
+      "request": "structured JSON metadata (method, HTTPS URL, headers) plus body stream",
+      "response": "status/headers rebuilt into HTTP bytes for existing stream_response parser; Rust retains provider selection, request encoding, SSE parsing, tool validation, usage, retry rules",
+      "errors": "browser bridge failures map to static terminal categories with DoNotRetry; uncertain fetch failures never replay POST",
+      "metadataDiscovery": "read_metadata_response routes through the same bridge for HTTPS model catalog/context discovery"
+    },
+    "workerHost": {
+      "files": [
+        "website/lib/vm/provider-bridge-protocol.js",
+        "website/lib/vm/provider-bridge-host.js",
+        "website/lib/vm/worker.js"
+      ],
+      "bridgeModes": ["direct", "offline"],
+      "validation": [
+        "generation-bound Worker/MessageChannel handshake",
+        "DirectBridge validates HTTPS URL, origin allowlist, methods, headers, body size, redirects and response limits",
+        "Worker caps active bridge streams (8), metadata (16 KiB) and body (8 MiB)",
+        "cancellation sends guest BRIDGE_CANCEL, aborts the browser fetch signal and aborts stream readers"
+      ]
+    },
+    "manifestAllowedOrigins": [
+      "https://vireonix.ai",
+      "https://oai.endpoints.kepler.ai.cloud.ovh.net",
+      "https://api.deepseek.com",
+      "https://opencode.ai",
+      "https://api.openai.com",
+      "https://api.anthropic.com",
+      "https://openrouter.ai",
+      "https://models.dev"
+    ]
+  },
+  "fixtures": {
+    "files": [
+      "scripts/webvm/fixtures/mock-config.json",
+      "scripts/webvm/fixtures/server.env",
+      "scripts/webvm/fixtures/nxa-guest-http.c",
+      "scripts/webvm/fixtures/guest-ports",
+      "scripts/webvm/fixtures/nxa-mock-model.c"
+    ],
+    "deterministicHttpsProvider": {
+      "port": 18443,
+      "tls": "runtime self-signed cert accepted only by test browser context (ignoreHTTPSErrors)",
+      "cors": "access-control-allow-origin * with explicit content-type, authorization request headers",
+      "testRootfs": {
+        "path": "fixture variant of final production rootfs",
+        "sha256": "69022da9f306b57848ee2db771c7c42845f68737b741c180c435e60cc4e1292f"
+      },
+      "sentinelRootfs": {
+        "sha256": "73e0e5e1ce67cc21ac9ede5f1910101be532021dec2e9d69f7d20f992e61b6db"
+      }
+    }
+  },
+  "tests": {
+    "rust": {
+      "command": "cargo test -p nxa-openai",
+      "unit": "51 passed, 1 ignored (live models.dev discovery), 0 failed",
+      "providerOpenai": "68 passed, 0 failed",
+      "runtimeConversation": "10 passed, 0 failed",
+      "webvmBridgeTests": [
+        "bridge_transport_streams_structured_https_request_and_response",
+        "bridge_transport_does_not_replay_uncertain_fetch_failures",
+        "bridge_transport_serves_metadata_discovery",
+        "bridge_transport_cancellation_terminates_the_stream"
+      ]
+    },
+    "workerDeterministicFixture": {
+      "script": "scripts/webvm/spike-v86-provider-bridge.mjs",
+      "workerReadyMs": 3031,
+      "totalMs": 4031,
+      "preflights": 6,
+      "chatRequests": 6,
+      "networkFailureAttempts": 1,
+      "slowAborted": true,
+      "passed": [
+        "worker boots fixture rootfs and installs nxa over hvc0, then reuses hvc0 for Provider Bridge",
+        "Rust SSE BRIDGE_HELLO request reached browser fetch with Authorization: Bearer fixture-bridge-key and browser Origin; one POST",
+        "BRIDGE_TOOL two-turn host_exec tool call/result returned 'browser-bridge-tool' (2 POSTs)",
+        "BRIDGE_SLOW first text arrived, cancel API canceled the run, browser fetch aborted, 1 POST",
+        "cross-origin fetch failure (response missing CORS headers) terminated run with one POST (no replay)",
+        "401 authentication failure terminated run with one POST (no replay)"
+      ],
+      "result": {
+        "workerReady": true,
+        "session": true,
+        "hello": true,
+        "tool": true,
+        "cancel": true,
+        "noDuplicateFailedFetch": true,
+        "authFailure": true
+      }
+    },
+    "workerLiveProbe": {
+      "script": "scripts/webvm/spike-v86-provider-bridge.mjs --live-probe",
+      "workerReadyMs": 2678,
+      "totalMs": 6215,
+      "freeCatalog": {
+        "status": 200,
+        "models": [
+          "free/OVHcloud/Qwen3.6-27B",
+          "free/OVHcloud/Qwen3.5-397B-A17B",
+          "free/OVHcloud/gpt-oss-120b",
+          "free/OVHcloud/gpt-oss-20b",
+          "free/OVHcloud/Qwen3.5-9B"
+        ],
+        "note": "Vireonix catalog fetch failed browser CORS and was skipped by existing free_catalog fallback"
+      },
+      "ovhcloudPost": {
+        "outcome": "failed",
+        "category": "RateLimited",
+        "http_status": 429,
+        "message": "provider rate limit reached",
+        "retry": "DoNotRetry",
+        "elapsedMs": 848
+      },
+      "vireonixPost": {
+        "outcome": "failed",
+        "category": "Protocol",
+        "message": "provider network request failed",
+        "retry": "DoNotRetry",
+        "elapsedMs": 386
+      },
+      "upstreamRateLimit": {
+        "observedWithCurl": "HTTP/2 429, x-ratelimit-limit-year: 1, x-ratelimit-remaining-year: 0, retry-after: 996693",
+        "impact": "OVHcloud anonymous annual quota exhausted for this host; zero-key interactive completion could not be verified in browser"
+      }
+    },
+    "qemuFinal": {
+      "production": {
+        "bootMarkerSeconds": 9.1,
+        "totalSeconds": 30.3,
+        "passed": "P1/P2 checks + production guest-port allowlist denial"
+      },
+      "fixture": {
+        "bootMarkerSeconds": 8.0,
+        "totalSeconds": 31.7,
+        "passed": "P1/P2 + guest-port proxy fixture + mock provider runs with new provider agent active"
+      },
+      "corruptPackage": {
+        "fresh": "5.1 s failed marker, no nxa",
+        "sentinel": "5.3 s failed marker, sentinel preserved"
+      }
+    },
+    "regressions": {
+      "workerGuestPortProxyProduction": {
+        "workerReadyMs": 2688,
+        "totalMs": 3048,
+        "passed": true
+      },
+      "workerGuestPortProxyFixture": {
+        "workerReadyMs": 3152,
+        "totalMs": 3961,
+        "passed": true
+      },
+      "v86P2Production": {
+        "installMs": 7979,
+        "bootMs": 8224,
+        "totalMs": 25402,
+        "passed": true
+      },
+      "installerProtocolTests": "4/4 passed",
+      "websiteBridgeTests": "18/18 passed"
+    }
+  },
+  "blockersAndLimits": [
+    "P3 exit check still lacks a verified zero-key interactive AI completion from the browser origin: OVHcloud returned 429 with annual quota remaining 0 and retry-after 996693; Vireonix lacks CORS headers and was rejected without fallback; no relay deployed.",
+    "Provider matrix with user keys (DeepSeek, OpenAI, Anthropic, OpenRouter, OpenCode Go) not run; deterministic fixture currently covers Chat Completions transport only.",
+    "During fixture development Chromium made two POST connections 2 ms apart when the test server reset the socket before any response bytes; nxa bridge errors are non-retryable and the deterministic CORS-rejection test records one POST, but browser/network-layer POST retry behavior needs review before absolute at-most-once claims.",
+    "Deterministic fixture credential still resolves from guest env, not browser memory; user keys in browser memory, route-level credential binding and TUI/Web key-entry audit remain before real user keys are enabled.",
+    "DirectBridge currently binds credentials to exact origins; route-level binding and separate preview/production origin verification remain P3/P5 work.",
+    "Native nxa behavior is unchanged when NXA_WEBVM_PROVIDER_SOCKET is unset; WebVM sets it only in guest init/profile."
+  ]
+}

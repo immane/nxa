@@ -1,0 +1,54 @@
+#!/bin/sh
+
+/bin/mount -t proc proc /proc
+/bin/mount -t sysfs sysfs /sys
+/bin/mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+/bin/mkdir -p /dev/pts /dev/shm /tmp /run /workspace /root /home/nxa /etc/nxa-webvm
+/bin/mount -t devpts devpts /dev/pts
+/bin/mount -t tmpfs tmpfs /tmp
+/bin/mount -t tmpfs tmpfs /run
+/bin/chmod 1777 /tmp /run /dev/shm
+/bin/hostname nxa
+/sbin/ifconfig lo 127.0.0.1 netmask 255.0.0.0 up
+/bin/ln -sf /proc/self/fd /dev/fd
+/bin/ln -sf /proc/self/fd/0 /dev/stdin
+/bin/ln -sf /proc/self/fd/1 /dev/stdout
+/bin/ln -sf /proc/self/fd/2 /dev/stderr
+
+# The installer holds the only privileged channel open until the package is
+# validated and installed. The shell/getty is started by init only after this
+# script returns, so no user command runs while the installer is listening.
+install_result=skipped
+if [ -x /usr/libexec/nxa-webvm-install ]; then
+    if /usr/libexec/nxa-webvm-install \
+        --channel /dev/hvc0 \
+        --dest /usr/bin/nxa \
+        --build-id-file /etc/nxa-webvm/build-id \
+        --timeout 45; then
+        install_result=installed
+    else
+        install_result=failed
+    fi
+fi
+if [ "$install_result" = installed ]; then
+    /bin/chown 1000:1000 /home/nxa /workspace
+    /bin/mkdir -p /home/nxa/.config/nxa
+    if [ -f /etc/nxa-webvm/config.json ] && [ ! -f /home/nxa/.config/nxa/config.json ]; then
+        /bin/cp /etc/nxa-webvm/config.json /home/nxa/.config/nxa/config.json
+    fi
+    /bin/chown -R 1000:1000 /home/nxa /workspace
+    /usr/libexec/nxa-webvm-agent pty --channel /dev/hvc1 --mode tui >/dev/null 2>&1 &
+    /usr/libexec/nxa-webvm-agent pty --channel /dev/hvc2 --mode shell >/dev/null 2>&1 &
+    /usr/libexec/nxa-webvm-agent web --channel /dev/hvc3 >/dev/null 2>&1 &
+    /usr/libexec/nxa-webvm-agent provider --channel /dev/hvc0 --socket /run/nxa-webvm/provider.sock >/dev/null 2>&1 &
+    ready_tries=0
+    while [ "$ready_tries" -lt 30 ]; do
+        if [ -f /run/nxa-webvm-tui.ready ] && [ -f /run/nxa-webvm-shell.ready ] \
+            && [ -f /run/nxa-webvm-web.ready ] && [ -f /run/nxa-webvm/provider.ready ]; then
+            break
+        fi
+        /bin/sleep 0.1
+        ready_tries=$((ready_tries + 1))
+    done
+fi
+printf '\nNXA_WEBVM_READY %s\n' "$install_result" >/dev/console

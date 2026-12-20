@@ -22,6 +22,9 @@ pub const FREE: ProviderPreset = ProviderPreset {
     recommended: &["auto"],
 };
 
+/// Public model-metadata catalog used only for context-window discovery.
+pub const METADATA_CATALOG_ENDPOINT: &str = "https://models.dev";
+
 pub const FREE_SOURCES: &[ProviderPreset] = &[
     ProviderPreset {
         name: "Kilo",
@@ -46,6 +49,35 @@ pub const FREE_SOURCES: &[ProviderPreset] = &[
         ..FREE
     },
 ];
+
+/// Every browser-direct HTTPS origin needed by built-in provider presets.
+///
+/// Native nxa still uses these endpoints directly; the WebVM manifest consumes
+/// this list so browser allowlists cannot drift from the provider definitions.
+#[must_use]
+pub fn provider_bridge_origins() -> Vec<&'static str> {
+    fn origin(endpoint: &'static str) -> Option<&'static str> {
+        let rest = endpoint.strip_prefix("https://")?;
+        let authority = rest.split('/').next()?;
+        if authority.is_empty() {
+            return None;
+        }
+        Some(&endpoint[.."https://".len() + authority.len()])
+    }
+
+    let mut origins = Vec::new();
+    for preset in std::iter::once(&FREE).chain(FREE_SOURCES).chain(PRESETS) {
+        if let Some(origin) = origin(preset.endpoint) {
+            origins.push(origin);
+        }
+    }
+    if let Some(origin) = origin(METADATA_CATALOG_ENDPOINT) {
+        origins.push(origin);
+    }
+    origins.sort_unstable();
+    origins.dedup();
+    origins
+}
 
 /// Only reviewed chat models may cross the anonymous inference boundary.
 pub fn free_model(id: &str) -> Option<(ProviderPreset, &str)> {
@@ -178,6 +210,26 @@ pub fn available_id(name: &str, occupied: impl Fn(&str) -> bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_bridge_origins_match_every_builtin_https_endpoint() {
+        let origins = provider_bridge_origins();
+        for preset in std::iter::once(&FREE).chain(FREE_SOURCES).chain(PRESETS) {
+            if let Some(rest) = preset.endpoint.strip_prefix("https://") {
+                let authority = rest.split('/').next().unwrap();
+                let expected = format!("https://{authority}");
+                assert!(
+                    origins.contains(&expected.as_str()),
+                    "missing origin for {}",
+                    preset.name
+                );
+            }
+        }
+        assert!(origins.contains(&"https://ai-gateway.kilo.ai"));
+        assert!(origins.contains(&"https://models.dev"));
+        assert!(!origins.iter().any(|origin| origin.contains("127.0.0.1")));
+        assert!(origins.windows(2).all(|pair| pair[0] < pair[1]));
+    }
 
     #[test]
     fn kilo_free_model_is_reviewed_and_available_by_route() {

@@ -1,0 +1,116 @@
+{
+  "phase": "P1",
+  "date": "2026-12-20",
+  "status": "passed",
+  "guestBuildId": "nxa-webvm-guest-1-i686-linux6.18.7",
+  "builder": {
+    "image": "nxa-webvm-builder:p1",
+    "dockerfile": "packaging/webvm/builder.Dockerfile",
+    "host": "macOS arm64, Docker linux/amd64 emulation",
+    "rust": "1.99.0",
+    "cargoProfile": "release-linux-package",
+    "target": "i686-unknown-linux-musl",
+    "toolchain": "musl.cc i686-linux-musl-cross, gcc 11.2.1",
+    "toolchainArchiveSha256": "93bd5504d5d0349258c43d7a668b506acbd627d31c0843a96e4b4c47b27a0180"
+  },
+  "pinnedSources": {
+    "linux": {"version": "6.18.7", "sha256": "b726a4d15cf9ae06219b56d87820776e34d89fbc137e55fb54a9b9c3015b8f1e"},
+    "busybox": {"version": "1.38.0", "sha256": "34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2"},
+    "libcap": {"version": "2.78", "sha256": "0d621e562fd932ccf67b9660fb018e468a683d7b827541df27813228c996bb11"},
+    "bubblewrap": {"version": "0.13.1", "sha256": "0e85c8702248b8dd64144f594147553650cdd0e4c951690345faace79c217c4d"}
+  },
+  "artifacts": {
+    "manifest": {"path": "dist/webvm/manifest.json", "schema": 1, "artifactVersion": 1},
+    "kernel": {"path": "nxa-webvm-bzImage", "bytes": 1597952, "sha256": "e8d1dfa1ef2da98a24cda306347b63d98e4816a2a7713c359149aae4bd69fa28"},
+    "rootfs": {"path": "nxa-webvm-rootfs.cpio.gz", "bytes": 628875, "sha256": "30807f036e2797ab78baf28bed338c3e471ea00bfa2f805bdb62d975dccaaebd"},
+    "baseLinuxBytes": 2226827,
+    "baseLinuxLimitBytes": 10000000,
+    "package": {"path": "nxa-i686-linux-musl", "bytes": 4995900, "sha256": "b5c8935b740bce211a02bc0b06ea6b70f86f0e1cc9855c4eb28c658e74553a85"},
+    "installer": {"path": "nxa-webvm-install", "bytes": 37884, "sha256": "df98fb57beecd97319fbc4e88d2b2a35a2752c03dc394267d74d13308fb4df2f"},
+    "cmdline": "console=ttyS0,115200 rdinit=/init panic=-1",
+    "bwrap": "i686 static-pie, stripped"
+  },
+  "installer": {
+    "protocol": 1,
+    "transport": "virtio-console /dev/hvc0",
+    "maxChunkBytes": 4000,
+    "maxPackageBytes": 16777216,
+    "ptyStateMachineTests": {
+      "command": "python3 -B scripts/webvm/test-installer.py --installer /out/nxa-install-native",
+      "passed": ["valid atomic replacement", "corrupt digest rejected and old binary preserved", "wrong build id rejected before staging", "timeout exits cleanly"]
+    },
+    "qemuCorruptPackage": [
+      "fresh rootfs: digest rejected, boot continues as install_failed, no /usr/bin/nxa",
+      "rootfs with sentinel /usr/bin/nxa: digest rejected, sentinel unchanged, no staging file remains"
+    ]
+  },
+  "qemu": {
+    "options": "qemu-system-i386 -nographic -monitor none -no-reboot -m 64M + virtio-serial-pci/virtconsole",
+    "finalSuccess": {
+      "bootMarkerSeconds": 8.8,
+      "totalSeconds": 21.2,
+      "passed": [
+        "virtio console private installer accepted 4995900 bytes",
+        "uname -m = i686 and nxa 0.5.1-beta.2",
+        "vi insert and :wq save",
+        "nxa server --tools fake on loopback, /health ok, web page 57550 bytes",
+        "bubblewrap profile A: workspace write, /etc read-only, private /tmp, unshare-all network denied, share-net allowed, process teardown",
+        "TUI rendered and Ctrl-C returned to shell"
+      ]
+    }
+  },
+  "v86": {
+    "browser": "headless Chromium 160.0.8195.19 via Playwright",
+    "v86": "0.5.494",
+    "finalSuccess": {
+      "installMs": 8448,
+      "bootMarkerMs": 8460,
+      "totalMs": 18657,
+      "installerBytes": 4995900,
+      "pageBytes": 57550,
+      "passed": [
+        "virtio-console installer accepted 4995900 bytes",
+        "i686 nxa CLI",
+        "vi edit and save",
+        "server /health and embedded web page",
+        "bubblewrap profile A isolation and teardown checks",
+        "TUI rendering and return to shell"
+      ]
+    }
+  },
+  "sandbox": {
+    "profile": "A",
+    "decision": "bubblewrap",
+    "version": "0.13.1",
+    "libcap": "2.78 static",
+    "kernelRequirements": ["CONFIG_USER_NS", "CONFIG_PID_NS", "CONFIG_NET_NS", "CONFIG_UTS_NS", "CONFIG_IPC_NS", "CONFIG_SYSVIPC", "CONFIG_CGROUPS", "tmpfs root after switch_root"],
+    "checks": [
+      "unshare-all runs /bin/sh as non-privileged sandbox",
+      "bind-mounted /workspace is writable",
+      "/etc is read-only",
+      "/tmp is private tmpfs",
+      "network namespace denies loopback to host service; --share-net allows it",
+      "die-with-parent + TERM removes child sleep process from outer ps"
+    ],
+    "scope": "Bubblewrap invoked directly with the same flags nxa's Linux executor passes; a full model-driven nxa host_exec round trip is still P2/P3 work"
+  },
+  "reproducibility": {
+    "kernel": "same sha256 e8d1df... produced by two clean builds with the final kernel config",
+    "rootfs": "pre-init/chunk-size inputs produced identical sha256 08d22a... across two clean builds; final rootfs 30807f... includes the intentional /init, 4000-byte chunk, and installer changes",
+    "metadata": "manifest.json contains all artifact hashes and pinned source hashes; SOURCE_DATE_EPOCH=1797494600 and KBUILD_BUILD_TIMESTAMP fixed"
+  },
+  "blockersResolved": [
+    "Buildroot 2026.08 unconditionally selects host-kmod -> host-meson -> host-cmake; direct pinned-source build used instead",
+    "musl-cross defaults to static PIE; BusyBox hardware SHA needed -no-pie and Bubblewrap required libcap static (SHARED=no)",
+    "installer needed an initial ACK after BEGIN and a copied expected digest before reusing the payload buffer",
+    "virtio-console Linux RX buffers are PAGE_SIZE (4096); installer chunk was reduced from 16384 to 4000 bytes for v86",
+    "pivot_root fails on initramfs rootfs; /init now copies root to tmpfs and switch_roots before /sbin/init",
+    "unshare(CLONE_NEWIPC) failed until CONFIG_SYSVIPC enabled CONFIG_IPC_NS"
+  ],
+  "notYetVerified": [
+    "real model-driven nxa host_exec tool execution through the UI (bubblewrap itself and matching flags tested)",
+    "guest WAN/DNS/TLS and AI provider traffic through the bridge",
+    "PTY channels, Web inner transport, snapshots and persistence (P2-P4)",
+    "second clean build of the exact final rootfs inputs after /init/chunk changes"
+  ]
+}

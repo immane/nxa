@@ -1,0 +1,5 @@
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME="${HOME:-/root}"
+export TERM="${TERM:-xterm-256color}"
+export NXA_WEBVM_PROVIDER_SOCKET=/run/nxa-webvm/provider.sock
+[ -d /workspace ] && cd /workspace

@@ -1,0 +1,214 @@
+{
+  "phase": "P3 preparation - controlled guest-port proxy",
+  "date": "2026-12-20",
+  "status": "passed",
+  "guestBuildId": "nxa-webvm-guest-1-i686-linux6.18.7",
+  "artifacts": {
+    "manifest": {
+      "path": "dist/webvm/manifest.json",
+      "schema": 1,
+      "artifactVersion": 1
+    },
+    "kernel": {
+      "path": "nxa-webvm-bzImage",
+      "bytes": 1597952,
+      "sha256": "e8d1dfa1ef2da98a24cda306347b63d98e4816a2a7713c359149aae4bd69fa28",
+      "note": "reused from verified kernel cache"
+    },
+    "rootfs": {
+      "path": "nxa-webvm-rootfs.cpio.gz",
+      "bytes": 668427,
+      "sha256": "74634f7c1fc6cde6d1fd443efd3d18d888ae36e1190ba15ecb777fc15ddeddd8"
+    },
+    "baseLinuxBytes": 2266379,
+    "baseLinuxLimitBytes": 10000000,
+    "package": {
+      "path": "nxa-i686-linux-musl",
+      "bytes": 4995900,
+      "sha256": "b5c8935b740bce211a02bc0b06ea6b70f86f0e1cc9855c4eb28c658e74553a85"
+    },
+    "installer": {
+      "path": "nxa-webvm-install",
+      "bytes": 37884,
+      "sha256": "df98fb57beecd97319fbc4e88d2b2a35a2752c03dc394267d74d13308fb4df2f"
+    },
+    "agent": {
+      "path": "nxa-webvm-agent",
+      "bytes": 66556,
+      "sha256": "f1b77763b8c77e4de66c1139ebabd8a80cce4bb89825e2f39b85e228a35af4cc"
+    },
+    "productionRootfsChecks": [
+      "contains /etc/nxa-webvm/guest-ports with no allowlisted ports",
+      "no nxa-guest-http, nxa-mock-model or /etc/nxa-webvm/config.json"
+    ]
+  },
+  "guestPortProxy": {
+    "transport": "hvc3 NXW1 OPEN optional 2-byte BE guest port payload; empty payload still selects the managed nxa server",
+    "targetHost": "127.0.0.1",
+    "allowlist": {
+      "path": "/etc/nxa-webvm/guest-ports",
+      "owner": "rootfs/root-owned; baked into image and manifest",
+      "productionPorts": [],
+      "fixturePorts": [18080],
+      "maxPorts": 16
+    },
+    "limits": {
+      "allowedMethods": ["GET", "HEAD", "POST"],
+      "maxRequestBytes": 65536,
+      "maxResponseBytes": 1048576,
+      "maxConcurrentGuestStreams": 4,
+      "maxTotalStreams": 8,
+      "requestValidation": [
+        "METHOD + origin-form target + HTTP/1.1 request line required",
+        "Transfer-Encoding and Upgrade rejected",
+        "Host/Connection/Proxy-Connection/Keep-Alive/Proxy-Authorization stripped; Host rewritten to 127.0.0.1:<port>",
+        "header names/values validated in the guest agent and browser worker"
+      ]
+    },
+    "authentication": {
+      "managedNxaTarget": "guest proxy strips caller Host/Authorization/Proxy-Authorization and injects per-boot bearer plus Host 127.0.0.1:<ephemeral>; native nxa Origin checks and framing headers remain in force",
+      "allowlistedGuestPorts": "guest proxy preserves caller Authorization/Cookie and other end-to-end headers, rewrites Host, and never injects the nxa bearer",
+      "verified": [
+        "guest fixture received Authorization: Bearer guest-secret and Host 127.0.0.1:18080",
+        "guest fixture received no Authorization when caller omitted it (no nxa token leak)",
+        "managed nxa path still injects authority and rejects Origin mismatch with 403"
+      ]
+    }
+  },
+  "browserWorker": {
+    "files": [
+      "website/lib/vm/worker.js",
+      "website/lib/vm/client.js",
+      "website/lib/vm/guest-channels.js",
+      "website/lib/vm/installer-protocol.js",
+      "website/lib/vm/guest-port-limits.js",
+      "website/lib/vm/sandbox.js"
+    ],
+    "architecture": [
+      "v86, package verification, private installer and hvc3 WebChannel run inside a module Worker",
+      "main thread uses a dedicated MessageChannel; worker sends generation-bound hello with capabilities before boot",
+      "worker validates port allowlist, method, path, forbidden headers, request size, header limits, total/guest concurrency and response byte/header caps independently of guest",
+      "requests stream response.head/chunk/end/cancelled/error messages; request.cancel maps to guest WEB_CANCEL",
+      "package sha256/size verified before installer transfer"
+    ]
+  },
+  "isolatedDisplay": {
+    "demoShell": ["website/demo/index.html", "website/demo/shell.js"],
+    "marketingPageChanged": false,
+    "htmlRendering": [
+      "guest HTML only rendered inside an iframe with sandbox=allow-scripts (no allow-same-origin/top-navigation/forms/popups) and referrerpolicy=no-referrer",
+      "sandbox srcdoc prepends an inline-CSP meta: default-src 'none', script-src/style-src 'unsafe-inline', img-src data: blob:, connect-src 'none', frame-src 'none', form-action 'none', base-uri 'none'",
+      "guest CSP meta tags are retained (multiple policies combine); meta refresh and base elements are removed",
+      "responses carrying X-Frame-Options or CSP frame-ancestors are refused with a notice; nxa native headers are never weakened or stripped"
+    ],
+    "verified": [
+      "fixture /hello script ran (data-script=ran) with document origin 'null'",
+      "fixture script attempted parent.document mutation; parent DOM stayed clean and had no guest-ok element",
+      "sandboxed frame carried sandbox=allow-scripts and referrerpolicy=no-referrer",
+      "nxa / page and fixture /forbid (X-Frame-Options DENY + frame-ancestors none) were blocked by the preview instead of framed"
+    ]
+  },
+  "fixture": {
+    "files": [
+      "scripts/webvm/fixtures/nxa-guest-http.c",
+      "scripts/webvm/fixtures/guest-ports",
+      "scripts/webvm/fixtures/nxa-mock-model.c",
+      "scripts/webvm/fixtures/mock-config.json",
+      "scripts/webvm/fixtures/server.env"
+    ],
+    "testRootfsVariants": {
+      "fixture": {
+        "derivedFrom": "final production rootfs",
+        "sha256": "056e427a9168566d37f4f6b5af779e778cda58361bd810c8f80df75c0cbdbdf3",
+        "note": "adds nxa-guest-http, guest-ports=18080, nxa-mock-model config/env, and rcS starts nxa-guest-http 18080"
+      },
+      "sentinel": {
+        "derivedFrom": "final production rootfs",
+        "sha256": "80ad7899db6b540f1f04112a18a91a7bc1e225da48af07e2f297ca5dba93bb38",
+        "note": "adds sentinel /usr/bin/nxa for corrupt-package preservation check"
+      }
+    }
+  },
+  "qemu": {
+    "production": {
+      "bootMarkerSeconds": 9.2,
+      "totalSeconds": 30.0,
+      "passed": [
+        "P1 and P2 serial/PTY/TUI/Web/Bubblewrap checks",
+        "production guest-ports allowlist denies explicit port 18080"
+      ]
+    },
+    "fixture": {
+      "bootMarkerSeconds": 8.2,
+      "totalSeconds": 32.3,
+      "passed": [
+        "P1 and P2 checks including deterministic model host_exec/host_read/cancel",
+        "guest port GET /hello returns HTML",
+        "Authorization/Host preservation for allowlisted port; no nxa token injection",
+        "POST body/header forwarding",
+        "unlisted port 18081 rejected",
+        "DELETE rejected method not allowed",
+        "70 KB request rejected request too large",
+        "2+ MB response rejected response too large",
+        "guest X-Frame-Options/CSP framing headers preserved",
+        "SSE events streamed and parsed",
+        "4 concurrent hold streams allowed, 5th rejected; cancel closes stream status 1 and frees slot"
+      ]
+    },
+    "corruptPackage": {
+      "fresh": "digest rejected, boot marker failed after 5.4 s, no nxa installed",
+      "sentinel": "digest rejected, boot marker failed after 5.9 s, sentinel preserved"
+    }
+  },
+  "v86Worker": {
+    "browser": "headless Chromium 160 via Playwright; VM runs in module Worker",
+    "production": {
+      "workerReadyMs": 2952,
+      "totalMs": 3186,
+      "passed": [
+        "Worker/MessageChannel hello generation handshake and streaming RPC",
+        "managed nxa /, /config, Origin 403 and wrong caller Authorization rewrite",
+        "X-Frame-Options DENY and CSP frame-ancestors 'none' preserved",
+        "Host header rejected; 70 KB request rejected",
+        "nxa / blocked by sandbox renderer",
+        "production allowlist denies port 18080"
+      ]
+    },
+    "fixture": {
+      "workerReadyMs": 3632,
+      "totalMs": 4532,
+      "passed": [
+        "all production Worker checks",
+        "guest port GET/POST, auth preservation, no nxa token leak",
+        "guest allowlist rejects 18081; DELETE rejected; oversized response rejected",
+        "SSE streamed; /hold cancellation through worker; 4 stream concurrency + reuse after cancel",
+        "isolated sandbox iframe executes fixture script in origin null with parent DOM untouched",
+        "fixture /forbid with native framing headers blocked"
+      ]
+    }
+  },
+  "regressions": {
+    "p2V86Production": {
+      "installMs": 6963,
+      "bootMarkerMs": 7179,
+      "totalMs": 24468,
+      "passed": true
+    },
+    "p2V86Fixture": {
+      "installMs": 8644,
+      "bootMarkerMs": 8956,
+      "totalMs": 27515,
+      "passed": true
+    },
+    "installerProtocolTests": "4/4 passed",
+    "websiteBridgeTests": "18/18 passed"
+  },
+  "notYetVerified": [
+    "P3 provider transport (browser provider HTTP/SSE path and zero-key interactive AI route) is still pending",
+    "allowlist changes require rebuilding guest rootfs and manifest; no runtime host-to-guest allowlist mutation is offered",
+    "WebSocket Upgrade and non-HTTP guest protocols are rejected by design",
+    "demo shell is a dedicated local preview page, not yet migrated into Next.js/Tailwind production site (P5)",
+    "second clean build of this P3 rootfs hash was not repeated; kernel was cache-reused",
+    "real guest app relative assets/API calls requiring a dedicated trusted origin adapter remain P5 work"
+  ]
+}

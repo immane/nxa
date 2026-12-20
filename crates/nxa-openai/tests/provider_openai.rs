@@ -2240,3 +2240,304 @@ fn sse_accepts_duplicate_empty_terminal_chunk_with_usage() {
         Usage::new(Some(5), Some(7), UsageFinality::Final)
     );
 }
+
+#[cfg(unix)]
+mod webvm_bridge_tests {
+    use super::*;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::thread::JoinHandle;
+
+    const MAGIC: &[u8; 4] = b"NXB1";
+
+    struct Exchange {
+        metadata: Value,
+        body: Vec<u8>,
+    }
+
+    struct FakeBridge {
+        path: PathBuf,
+        hits: Arc<AtomicUsize>,
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Drop for FakeBridge {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    fn read_frame(stream: &mut UnixStream) -> std::io::Result<(u8, Vec<u8>)> {
+        let mut header = [0u8; 12];
+        stream.read_exact(&mut header)?;
+        if &header[..4] != MAGIC {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "bad bridge magic",
+            ));
+        }
+        let length = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
+        let mut payload = vec![0u8; length];
+        stream.read_exact(&mut payload)?;
+        Ok((header[4], payload))
+    }
+
+    fn write_frame(stream: &mut UnixStream, frame_type: u8, payload: &[u8]) {
+        let mut frame = Vec::with_capacity(12 + payload.len());
+        frame.extend_from_slice(MAGIC);
+        frame.push(frame_type);
+        frame.push(0);
+        frame.extend_from_slice(&[0, 0]);
+        frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        frame.extend_from_slice(payload);
+        let _ = stream.write_all(&frame);
+    }
+
+    fn read_request(stream: &mut UnixStream) -> Option<Exchange> {
+        let mut meta_len = None;
+        let mut meta = Vec::new();
+        let mut body = Vec::new();
+        loop {
+            let (frame_type, payload) = read_frame(stream).ok()?;
+            match frame_type {
+                1 => {
+                    if payload.len() < 4 {
+                        return None;
+                    }
+                    meta_len =
+                        Some(
+                            u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]])
+                                as usize,
+                        );
+                    meta.extend_from_slice(&payload[4..]);
+                }
+                2 => meta.extend_from_slice(&payload),
+                3 => body.extend_from_slice(&payload),
+                4 => break,
+                _ => return None,
+            }
+        }
+        if Some(meta.len()) != meta_len {
+            return None;
+        }
+        let metadata = serde_json::from_slice(&meta).ok()?;
+        Some(Exchange { metadata, body })
+    }
+
+    fn send_response(
+        stream: &mut UnixStream,
+        status: u16,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        split_head: bool,
+    ) {
+        let metadata = serde_json::to_vec(&serde_json::json!({
+            "status": status,
+            "headers": headers
+                .iter()
+                .map(|(name, value)| serde_json::json!([name, value]))
+                .collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        if split_head && metadata.len() > 8 {
+            let cut = metadata.len() / 2;
+            let mut head = Vec::with_capacity(4 + cut);
+            head.extend_from_slice(&(metadata.len() as u32).to_be_bytes());
+            head.extend_from_slice(&metadata[..cut]);
+            write_frame(stream, 0x81, &head);
+            write_frame(stream, 0x82, &metadata[cut..]);
+        } else {
+            let mut head = Vec::with_capacity(4 + metadata.len());
+            head.extend_from_slice(&(metadata.len() as u32).to_be_bytes());
+            head.extend_from_slice(&metadata);
+            write_frame(stream, 0x81, &head);
+        }
+        for chunk in body.chunks(7) {
+            write_frame(stream, 0x83, chunk);
+        }
+        write_frame(stream, 0x84, &[]);
+    }
+
+    fn start(handler: impl Fn(&Exchange, &mut UnixStream) + Send + Sync + 'static) -> FakeBridge {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let suffix = NEXT.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!(
+            "nxa-webvm-bridge-{}-{suffix}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).expect("socket binds");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let hits = Arc::clone(&hits);
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+                            if let Some(exchange) = read_request(&mut stream) {
+                                hits.fetch_add(1, Ordering::SeqCst);
+                                handler(&exchange, &mut stream);
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+        };
+        FakeBridge {
+            path,
+            hits,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    #[test]
+    fn bridge_transport_streams_structured_https_request_and_response() {
+        let bridge = start(|exchange, stream| {
+            assert_eq!(exchange.metadata["method"], "POST");
+            let url = exchange.metadata["url"].as_str().expect("url");
+            assert!(url.starts_with("https://bridge.invalid"), "{url}");
+            assert!(url.ends_with("/v1/chat/completions"), "{url}");
+            let headers = exchange.metadata["headers"].as_object().expect("headers");
+            assert!(
+                headers["authorization"]
+                    .as_str()
+                    .is_some_and(|value| value.starts_with("Bearer "))
+            );
+            assert_eq!(headers["content-type"], "application/json");
+            assert!(!headers.contains_key("host"));
+            assert!(!headers.contains_key("content-length"));
+            let body: Value = serde_json::from_slice(&exchange.body).expect("JSON body");
+            assert_eq!(body["model"], "test-model");
+            assert_eq!(body["stream"], true);
+            assert_eq!(body["messages"][0]["content"], "hi");
+            let response = stop_body("bridge-ok");
+            send_response(
+                stream,
+                200,
+                &[("content-type", "application/json")],
+                response.as_bytes(),
+                true,
+            );
+        });
+        let provider = OpenAiProvider::new(
+            "https://bridge.invalid/v1",
+            present_credential(),
+            "test-model",
+        )
+        .expect("provider builds")
+        .with_webvm_bridge_socket(&bridge.path);
+        let request = base_request()
+            .with_conversation(vec![ModelContextItem::user_text("hi").expect("valid")])
+            .expect("conversation");
+        let events = provider.stream(&request, &live_context());
+        assert_eq!(bridge.hits.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            &events[0],
+            ProviderEvent::TextDelta { item_key, text }
+                if item_key == "item-0" && text == "bridge-ok"
+        ));
+        let terminal = finished(&events);
+        assert_eq!(terminal.reason(), FinishReason::Stop);
+        assert_eq!(
+            terminal.usage(),
+            Usage::new(Some(10), Some(3), UsageFinality::Final)
+        );
+    }
+
+    #[test]
+    fn bridge_transport_does_not_replay_uncertain_fetch_failures() {
+        let bridge = start(|_exchange, stream| {
+            write_frame(
+                stream,
+                0x85,
+                br#"{"code":"network","message":"CORS blocked"}"#,
+            );
+        });
+        let provider = OpenAiProvider::new(
+            "https://bridge.invalid/v1",
+            present_credential(),
+            "test-model",
+        )
+        .expect("provider builds")
+        .with_webvm_bridge_socket(&bridge.path);
+        let (category, retry) = failed(provider.stream(&base_request(), &live_context()));
+        assert_eq!(category, ErrorCategory::Protocol);
+        assert_eq!(retry, RetryGuidance::DoNotRetry);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(
+            bridge.hits.load(Ordering::SeqCst),
+            1,
+            "a failed browser fetch must not replay the POST"
+        );
+    }
+
+    #[test]
+    fn bridge_transport_serves_metadata_discovery() {
+        let bridge = start(|exchange, stream| {
+            assert_eq!(exchange.metadata["method"], "GET");
+            let url = exchange.metadata["url"].as_str().expect("url");
+            assert!(url.ends_with("/v1/models"), "{url}");
+            let headers = exchange.metadata["headers"].as_object().expect("headers");
+            assert_eq!(headers["authorization"], "Bearer discover-key");
+            assert!(exchange.body.is_empty());
+            send_response(
+                stream,
+                200,
+                &[("content-type", "application/json")],
+                br#"{"data":[{"id":"m1"},{"id":"m2"}]}"#,
+                false,
+            );
+        });
+        let provider = OpenAiProvider::new("https://bridge.invalid/v1", present_credential(), "m1")
+            .expect("provider builds")
+            .with_webvm_bridge_socket(&bridge.path);
+        let models = provider.list_models("discover-key").expect("catalog");
+        assert_eq!(models, ["m1", "m2"]);
+        assert_eq!(bridge.hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn bridge_transport_cancellation_terminates_the_stream() {
+        let bridge = start(|_exchange, stream| {
+            std::thread::sleep(Duration::from_millis(250));
+            write_frame(stream, 0x84, &[]);
+        });
+        let provider = OpenAiProvider::new(
+            "https://bridge.invalid/v1",
+            present_credential(),
+            "test-model",
+        )
+        .expect("provider builds")
+        .with_webvm_bridge_socket(&bridge.path);
+        let token = CancellationToken::new();
+        let context = ProviderContext::new(Duration::from_secs(5), false, None)
+            .with_control(token.clone(), Instant::now() + Duration::from_secs(5));
+        let cancel = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            token.cancel();
+        });
+        let (category, retry) = failed(provider.stream(&base_request(), &context));
+        cancel.join().unwrap();
+        assert_eq!(category, ErrorCategory::Cancelled);
+        assert_eq!(retry, RetryGuidance::DoNotRetry);
+        assert_eq!(bridge.hits.load(Ordering::SeqCst), 1);
+    }
+}

@@ -1,0 +1,82 @@
+{
+  "phase": "P0",
+  "date": "2026-12-20",
+  "status": "passed",
+  "environment": {
+    "host": "macOS arm64, 16 GiB RAM",
+    "docker": "29.10.1, linux/amd64 emulated",
+    "rust": "1.99.0",
+    "cargo_profile": "release-linux-package",
+    "cross_gcc": "12.2.0 (gcc-i686-linux-gnu, glibc 2.36 cross sysroot)",
+    "buildroot": "2026.08.3 (configuration only; internal toolchain did not finish in 30 minutes under emulation)",
+    "linux": "6.18.7",
+    "busybox": "1.38.0, static glibc i386",
+    "qemu": "7.2 (linux/amd64 container)",
+    "node": "22.23.1",
+    "v86": "0.5.494",
+    "chromium": "160.0.8195.19 (Playwright chromium-1259 headless)"
+  },
+  "bridge": {
+    "command": "npm run test:bridge --prefix website",
+    "tests": 18,
+    "passed": 18,
+    "modes": ["direct", "offline", "fake-relay"],
+    "relay_deployed": false
+  },
+  "builds": {
+    "nxa-i686-musl": {
+      "bytes": 4995900,
+      "sha256": "a901bcdfa953f5c24a0e32295f451a0bab494ee8822d2aa2cb6aba0d9c0b5be9",
+      "elf": "32-bit i386 static, stripped",
+      "runtime": "tested inside the guest"
+    },
+    "nxa-i686-gnu": {
+      "bytes": 5262520,
+      "sha256": "ba1ee0844fcf454aa1c6c7a9da10c69be26c7c65bce5aae413094477d5b4cfd5",
+      "elf": "32-bit i386 PIE, stripped",
+      "runtime": "not exercised in the minimal guest; needs libc, libm, libgcc_s"
+    }
+  },
+  "sizes": {
+    "kernel_bzImage": {"bytes": 1569280, "sha256": "40fdeac5b835776ff624d36887408ee05ba47c681ab7e2d2100df7734ae731bf"},
+    "rootfs_without_nxa_cpio_gz": {"bytes": 1051555, "sha256": "a8051c63df5a724654c26d03f414b941e70bc58976cb672314ae246059243742"},
+    "rootfs_with_nxa_cpio_gz": {"bytes": 3433602, "sha256": "2f8fe6ea2090434f4c2414d351fb8984090d35956b41d1e0fa2fdcafe125b677"},
+    "base_linux_bytes": 2620835,
+    "base_linux_limit_bytes": 10000000,
+    "with_spike_nxa_bytes": 5002882,
+    "note": "Base is bzImage plus cpio.gz excluding /usr/bin/nxa. The spike included nxa directly; P1 moves installation to the versioned guest channel."
+  },
+  "firmware": {
+    "seabios_sha256": "73e3f359102e3a9982c35fce98eb7cd08f18303ac7f1ba6ebfbe6cdc1c244d98",
+    "vgabios_sha256": "a4bc0d80cc3ca028c73dafa8fee396b8d054ce87ebd8abfbd31b06b437607880",
+    "source": "https://copy.sh/v86/bios/"
+  },
+  "qemu": {
+    "command": "python3 scripts/webvm/smoke-guest.py --kernel ... --initrd ... --log ...",
+    "options": "qemu-system-i386 -nographic -monitor none -no-reboot -m 64M",
+    "boot_marker_seconds": 4.2,
+    "total_seconds": 12.6,
+    "passed": ["i686 uname", "nxa 0.5.1-beta.2 --version and --help", "vi insert and :wq save", "server /health", "embedded web page 57550 bytes", "TUI onboarding frame and Ctrl-C return to shell"]
+  },
+  "v86": {
+    "browser": "Playwright Chromium headless on macOS arm64",
+    "memory_size_bytes": 134217728,
+    "boot_marker_ms": 1788,
+    "total_ms": 9339,
+    "embedded_web_page_bytes": 57550,
+    "serial_chars": 11051,
+    "passed": ["i686 uname", "nxa 0.5.1-beta.2 --version and --help", "vi insert and :wq save", "server /health", "embedded web page 57550 bytes", "TUI onboarding frame and Ctrl-C return to shell"]
+  },
+  "findings": [
+    "The minimal kernel must enable CONFIG_POSIX_TIMERS and CONFIG_COMPAT_32BIT_TIME. Otherwise the static i686 musl time calls, including clock_nanosleep used by Rust std::thread::sleep, return ENOSYS and the TUI panics.",
+    "v86's bzImage loader needs more than 64 MiB memory for this separate initrd placement; 128 MiB works.",
+    "BusyBox vi queries cursor position when the serial tty has no window size; set stty rows/cols as a real terminal would, or answer ESC[6n."
+  ],
+  "not_yet_verified": [
+    "bubblewrap or an alternative sandbox inside the guest; profile A/B decision is still open",
+    "guest WAN networking, DNS, HTTP/TLS and provider traffic; only loopback and the local bridge fixture were tested",
+    "browser peak process memory, guest RSS, key-to-echo latency and browser matrices beyond headless Chromium",
+    "automatic secure installation, checkpoint persistence, Web channel and real TUI interaction beyond onboarding",
+    "GNU i686 runtime inside the guest"
+  ]
+}

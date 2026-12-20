@@ -1,0 +1,144 @@
+{
+  "phase": "P5 Next.js and Tailwind migration with WebVM demo preview",
+  "date": "2026-12-20",
+  "status": "Chromium preview passed; Firefox/Safari/mobile-device measurements and real Vercel preview pending",
+  "stack": {
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwindcss": "4.3.5",
+    "tailwindPostcss": "@tailwindcss/postcss 4.3.5",
+    "xterm": "@xterm/xterm 6.0.0",
+    "xtermFit": "@xterm/addon-fit 0.11.0",
+    "lockfile": "website/package-lock.json"
+  },
+  "implementation": {
+    "app": {
+      "layout": "website/app/layout.jsx",
+      "page": "website/app/page.jsx",
+      "styles": "website/app/globals.css",
+      "nextConfig": "website/next.config.mjs",
+      "landing": "website/components/LandingPage.jsx",
+      "demo": "website/components/WebVmWorkspace.jsx",
+      "i18n": "website/components/I18n.jsx"
+    },
+    "landing": [
+      "Next App Router static page migrated from the legacy static landing content with Tailwind CSS v4 and preserved terminal visual identity",
+      "all ten locales in website/i18n/*.json (132 keys each), ?lang= URL sync, saved nxa.locale preference, localized title/meta and alternate hreflang links in layout metadata",
+      "responsive hero with divider-separated single-column feature list (00 / what to build, personal and review items removed) instead of boxed cards in the former hero slot; full-width resizable WebVM workspace (01 / live demo) in the former features position; install (02 / install) and copy buttons retained; surfaces/numbers/architecture/trust sections removed",
+      "keyboard-accessible WAI-ARIA tabs, language selector and skip link; Tailwind utilities used for layout/responsive details"
+    ],
+    "demo": {
+      "worker": "client-side VM Worker from /webvm/lib/vm/worker.js with /webvm/config.json from the WebVM manifest",
+      "terminal": "xterm.js 6.0.0 attached to guest nxa TUI hvc1 via ClientPty",
+      "shell": "xterm.js attached to guest shell hvc2; real command execution verified",
+      "web": "trusted copy of crates/nxa-server/web under /nxa-web/ with a same-origin MessageChannel transport shim; guest API fetches are forwarded through the parent Worker hvc3 authenticated proxy; guest server native X-Frame-Options/CSP are never weakened",
+      "controls": "Save, Reset (confirmation + namespace delete), Fullscreen toggle, resizable workspace with aria labels and keyboard hint",
+      "checkpoint": "uses P4 browser-local checkpoint store/config (initial clean checkpoint, save and reload restore)"
+    },
+    "assets": {
+      "prepare": "website/scripts/prepare-site.mjs copies lib/{vm,bridge,storage}, assets, trusted nxa-web shell and generated public webvm config; output is gitignored",
+      "manifestSource": "dist/webvm/manifest.json",
+      "stagedConfig": {
+        "guestBuildId": "nxa-webvm-guest-1-i686-linux6.18.7",
+        "kernelSha256": "e8d1dfa1ef2da98a24cda306347b63d98e4816a2a7713c359149aae4bd69fa28",
+        "initrdSha256": "b29807963a5afa71098ad9d9ab9ded51b7d26b12b41be9d748e5c70f47be50e2",
+        "packageSha256": "c43f0786c4a52fe37cd5f65705cc0faa602dce96107802ab2e89e06fb57877fe",
+        "providerBridgeOriginsFromManifest": true,
+        "checkpointNamespace": "nxa-webvm-demo",
+        "saveInitial": true
+      },
+      "cacheHeaders": {
+        "/webvm-assets/*": "public, max-age=31536000, immutable",
+        "/webvm/lib/*": "public, max-age=0, must-revalidate"
+      },
+      "unavailableBehavior": "when assets/config are absent the site builds and downloads remain usable; the demo shows an explicit unavailable notice"
+    },
+    "security": {
+      "x-powered-by": "disabled",
+      "x-frame-options": "SAMEORIGIN",
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:",
+        "worker-src": "'self' blob:",
+        "connect-src": "'self' https:",
+        "frame-src": "'self' blob: data:",
+        "frame-ancestors": "'self'",
+        "object-src": "'none'"
+      },
+      "note": "CSP permits wasm/nested blob workers for v86; DirectBridge still enforces the exact provider origin allowlist. Same-origin framing is limited to the trusted nxa Web demo shell."
+    },
+    "ci": {
+      "workflow": ".github/workflows/ci.yml",
+      "websiteJob": "npm ci --prefix website; npm run build --prefix website; npm run test:bridge --prefix website",
+      "i18nChecker": "scripts/check-website-i18n.py scans Next source + legacy keys and validates ten locale dictionaries"
+    }
+  },
+  "tests": {
+    "build": {
+      "command": "NXA_WEBVM_V86_DIR=... NXA_WEBVM_FIRMWARE_DIR=... npm run build --prefix website",
+      "result": "Next.js 16.5.3 (webpack) production build passed; / statically prerendered",
+      "packagesInstalled": 48
+    },
+    "i18n": {
+      "command": "python3 -B scripts/check-website-i18n.py",
+      "result": "Next+legacy sources: 10 locales, 132 keys each, markup balanced"
+    },
+    "bridge": {
+      "command": "npm run test:bridge --prefix website",
+      "result": "18/18 passed"
+    },
+    "browserChromium": {
+      "script": "scripts/webvm/spike-next-site.mjs",
+      "outDirScreenshots": ["desktop.png", "mobile.png"],
+      "totalMs": 5787,
+      "demoFirstReadyMs": 3676,
+      "demoReloadReadyMs": 141,
+      "requests": {"total": 174, "foreign": 0},
+      "headers": {
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https:; worker-src 'self' blob:; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
+        "x-frame-options": "SAMEORIGIN",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=()"
+      },
+      "flags": {
+        "securityHeaders": true,
+        "ssrAndAlternates": true,
+        "noDefaultProxy": true,
+        "responsiveDesktop": true,
+        "localization": true,
+        "keyboardAccess": true,
+        "shellView": true,
+        "saveButton": true,
+        "webView": true,
+        "fullscreen": false,
+        "reloadRestore": true,
+        "noExternalRequests": true,
+        "responsiveMobile": true
+      },
+      "passed": [
+        "production-like headers and absent X-Powered-By",
+        "SSR hero/install command, ten locale options and >=10 hreflang alternates",
+        "/api/health returns 404 (no default proxy route)",
+        "desktop 1440x900 and mobile 390x844 viewport have no horizontal overflow",
+        "?lang=zh-CN translation/title, ja selector switch + ?lang=ja sync, saved locale survives navigation to /",
+        "WAI-ARIA surface tabs and workspace tabs respond to Arrow keys; fresh Tab focuses skip link",
+        "real xterm Shell view ran printf + marker through guest PTY in 3.7s first ready",
+        "trusted nxa Web iframe connected to guest server (Connected; config/projects/health via shim/Worker)",
+        "Save button created a checkpoint generation visible in workspace hint",
+        "page reload restored the guest in 141 ms vs 3.68 s first boot",
+        "174 browser requests were same-origin; no provider/vercel/external requests during the run"
+      ],
+      "fullscreenNote": "Fullscreen command is wired to requestFullscreen/exitFullscreen; headless Chromium did not enter fullscreen so the flag remains false and native fullscreen behavior remains unverified."
+    }
+  },
+  "limits": [
+    "Firefox and Safari/WebKit were not installed in this environment and were not tested; only headless Chromium desktop and a mobile viewport were verified. Named desktop/mobile device matrix remains P5/P6.",
+    "No real Vercel preview or production deployment was made; the legacy website/index.html and GitHub Pages workflow remain as rollback until cutover is coordinated.",
+    "The Web view uses a same-origin trusted shell iframe for preview; a dedicated origin restricted to the parent remains the production hardening choice. Marketing headers use X-Frame-Options SAMEORIGIN so the trusted shell can be framed without weakening native nxa server DENY headers.",
+    "CSP connect-src currently allows https: because provider origins are dynamically admitted by DirectBridge; the exact origin policy stays in the manifest/DirectBridge allowlist.",
+    "WebVM assets are staged locally from dist/webvm plus pinned v86/firmware; deploying on Vercel still requires publishing immutable assets/config (or building with the artifacts available) before referencing them.",
+    "P3 keyed provider matrix / browser-memory user keys, P4 cross-browser measurements and P6 parity review remain."
+  ]
+}

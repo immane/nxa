@@ -1,0 +1,235 @@
+{
+  "phase": "P2",
+  "date": "2026-12-20",
+  "status": "passed",
+  "guestBuildId": "nxa-webvm-guest-1-i686-linux6.18.7",
+  "artifacts": {
+    "manifest": {
+      "path": "dist/webvm/manifest.json",
+      "schema": 1,
+      "artifactVersion": 1
+    },
+    "kernel": {
+      "path": "nxa-webvm-bzImage",
+      "bytes": 1597952,
+      "sha256": "e8d1dfa1ef2da98a24cda306347b63d98e4816a2a7713c359149aae4bd69fa28"
+    },
+    "rootfs": {
+      "path": "nxa-webvm-rootfs.cpio.gz",
+      "bytes": 667068,
+      "sha256": "35f84f8d5c6be6756d8f97fdf58d4ad02c00c3baa0e31c2ff14104856c13f6f1"
+    },
+    "baseLinuxBytes": 2265020,
+    "baseLinuxLimitBytes": 10000000,
+    "package": {
+      "path": "nxa-i686-linux-musl",
+      "bytes": 4995900,
+      "sha256": "b5c8935b740bce211a02bc0b06ea6b70f86f0e1cc9855c4eb28c658e74553a85"
+    },
+    "installer": {
+      "path": "nxa-webvm-install",
+      "bytes": 37884,
+      "sha256": "df98fb57beecd97319fbc4e88d2b2a35a2752c03dc394267d74d13308fb4df2f"
+    },
+    "agent": {
+      "path": "nxa-webvm-agent",
+      "bytes": 66556,
+      "sha256": "fa94d844f165b464e4e1743decc0da0aa7d267f4c1be25a0a9a92ea81f182ad1"
+    },
+    "cmdline": "console=ttyS0,115200 rdinit=/init panic=-1",
+    "productionRootfsChecks": [
+      "no /usr/bin/nxa",
+      "no nxa-mock-model",
+      "no /etc/nxa-webvm/config.json",
+      "contains /usr/libexec/nxa-webvm-agent and /usr/bin/true -> busybox"
+    ]
+  },
+  "channels": {
+    "transport": "private virtio-console ports; no shell/network installation or web iframe",
+    "mapping": {
+      "installer": "hvc0",
+      "tui": "hvc1",
+      "shell": "hvc2",
+      "web": "hvc3"
+    },
+    "framing": {
+      "headerBytes": 12,
+      "header": "magic[4], type, status, stream/reserved BE16, length BE32",
+      "magic": {
+        "pty": "NXP1",
+        "web": "NXW1"
+      },
+      "maxPayloadBytes": 4000,
+      "ptyTypes": {
+        "host": ["ATTACH=1", "INPUT=2", "RESIZE=3", "DETACH=4", "RESTART=5"],
+        "guest": ["READY=0x81", "OUTPUT=0x82", "EXIT=0x83", "ERROR=0x84"]
+      },
+      "webTypes": {
+        "host": ["OPEN=1", "REQUEST=2", "END=3", "CANCEL=4"],
+        "guest": ["RESPONSE=0x81", "CLOSE=0x82", "ERROR=0x83"]
+      }
+    },
+    "pty": {
+      "runtimeUser": {"name": "nxa", "uid": 1000, "gid": 1000},
+      "workspace": "/workspace",
+      "home": "/home/nxa",
+      "tuiCommand": "/usr/bin/nxa tui",
+      "shellCommand": "/bin/sh -l",
+      "limits": {
+        "detachedOutputBufferBytes": 65536,
+        "inputQueueBytes": 131072
+      },
+      "semantics": [
+        "DETACH keeps process running and buffers bounded output",
+        "ATTACH sends READY with current rows/cols then buffered output",
+        "RESIZE updates master winsize and preserves dimensions across RESTART",
+        "RESTART allowed after EXIT; lingering background slave holders still yield EXIT"
+      ]
+    },
+    "web": {
+      "localServer": "nxa server --port 0 --tools real --tools-root /workspace --auth-token-env NXA_WEBVM_SERVER_TOKEN",
+      "serverUser": "nxa",
+      "token": "32 random bytes (64 hex) per boot from getrandom; injected only by guest proxy; no URL/host/log exposure",
+      "proxyRewrites": [
+        "Host: 127.0.0.1:<ephemeral port>",
+        "Authorization: Bearer <per-boot token>",
+        "Connection: close",
+        "strips caller Host, Authorization, Connection, Proxy-Connection, Keep-Alive"
+      ],
+      "limits": {
+        "maxConcurrentStreams": 8,
+        "maxRequestBytes": 1048576,
+        "maxResponseChunkBytes": 3800
+      },
+      "preservedNativeChecks": [
+        "X-Frame-Options: DENY",
+        "Content-Security-Policy frame-ancestors 'none'",
+        "Origin mismatch returns 403",
+        "missing/wrong bearer rejected by nxa server before proxy injection"
+      ]
+    }
+  },
+  "hostClients": {
+    "python": "scripts/webvm/guest_channels.py",
+    "browserEsm": "scripts/webvm/guest-channels.mjs",
+    "renderer": "renderer-agnostic; xterm.js 6.0.0 evaluated for P5"
+  },
+  "fixture": {
+    "path": "scripts/webvm/fixtures/",
+    "files": ["nxa-mock-model.c", "mock-config.json", "server.env"],
+    "purpose": "test-only deterministic OpenAI-compatible Chat Completions SSE provider",
+    "productionImageContainsFixture": false,
+    "testRootfsVariants": {
+      "mock": {
+        "derivedFrom": "final production rootfs",
+        "sha256": "93f7740b189d8464aa70e721f6cba8a635e4fa29eaeb40d0d5f766cd5a039fe0",
+        "note": "adds nxa-mock-model binary and /etc/nxa-webvm config/env only"
+      },
+      "sentinel": {
+        "derivedFrom": "final production rootfs",
+        "sha256": "f9061a8aed419a080c8bb206831a227583f151086b9969f3147aba0dd43949a1",
+        "note": "adds sentinel /usr/bin/nxa for corrupt-package preservation check"
+      }
+    }
+  },
+  "qemu": {
+    "options": "qemu-system-i386 -nographic -monitor none -no-reboot -m 64M + virtio-serial-pci with 4 virtconsole devices (hvc0..hvc3)",
+    "production": {
+      "bootMarkerSeconds": 9.8,
+      "totalSeconds": 30.7,
+      "passed": [
+        "private installer accepted 4,995,900 bytes, sha256 b5c8935b...",
+        "Shell PTY attach/READY(24x80)/Ctrl-C/UTF-8/6000-byte multi-frame paste/sha256 match",
+        "vi edit + :wq + cat verification through Shell PTY",
+        "Shell detach mid-command, re-attach buffered output, resize, exit and restart",
+        "TUI PTY render (ANSI), resize 30x100, detach/re-attach dimensions",
+        "Web proxy authenticated GET /health and /config; native X-Frame-Options/CSP; Origin 403; Host/Auth rewrite 200",
+        "serial P1 regression: i686 CLI, vi, nxa server + 57,550-byte web page, Bubblewrap Profile A isolation/teardown, TUI render/quit"
+      ]
+    },
+    "fixture": {
+      "bootMarkerSeconds": 8.6,
+      "totalSeconds": 32.8,
+      "passed": [
+        "all production channel and P1 checks",
+        "model-driven host_exec wrote /workspace/host-exec.txt inside guest Bubblewrap",
+        "model host_read read the Shell-PTY vi-edited pty.txt (nxa-read: pty-works)",
+        "SSE stream of MOCK_SLOW, cancel API returned 200, terminal run-finished contained cancel",
+        "transport WEB_CANCEL closed the proxied SSE stream (close status 1)"
+      ]
+    },
+    "corruptPackage": {
+      "freshRootfs": "digest rejected, boot marker failed after 5.2 s, no /usr/bin/nxa or staging file",
+      "sentinelRootfs": "digest rejected, boot marker failed after 4.9 s, sentinel-p1 preserved, no staging file"
+    }
+  },
+  "v86": {
+    "browser": "headless Chromium 160 via Playwright",
+    "v86": "0.5.494",
+    "production": {
+      "installMs": 7977,
+      "bootMarkerMs": 8298,
+      "totalMs": 25573,
+      "installerBytes": 4995900,
+      "installerSha256": "b5c8935b740bce211a02bc0b06ea6b70f86f0e1cc9855c4eb28c658e74553a85",
+      "pageBytes": 57550,
+      "passed": [
+        "private virtio-console installer",
+        "Shell PTY Ctrl-C, UTF-8, 6000-byte multi-frame paste, vi save, detach/re-attach persistence",
+        "TUI PTY render, resize, detach/re-attach",
+        "Web channel authenticated /health and /config, native framing headers, Origin 403, header rewrite",
+        "Shell exit/restart/resize",
+        "all P1 serial checks: CLI, vi, server/Web, Bubblewrap Profile A, TUI"
+      ]
+    },
+    "fixture": {
+      "installMs": 8470,
+      "bootMarkerMs": 8702,
+      "totalMs": 27676,
+      "installerBytes": 4995900,
+      "passed": [
+        "all production channel and P1 checks",
+        "model-driven host_exec inside guest Bubblewrap",
+        "model host_read read the Shell-PTY vi-edited file",
+        "streaming SSE + cancel terminal event",
+        "transport WEB_CANCEL close status 1"
+      ]
+    }
+  },
+  "p1Regressions": {
+    "installerProtocolTests": {
+      "passed": [
+        "valid package atomically replaced destination",
+        "corrupt package rejected, prior binary intact, staging file removed",
+        "wrong build id rejected before staging file creation",
+        "timeout exited without installing"
+      ]
+    },
+    "websiteBridgeTests": "18/18 passed",
+    "bubblewrapProfileA": "passed in final QEMU and v86 production/fixture runs"
+  },
+  "reproducibility": {
+    "kernel": "e8d1dfa1... matched the P1 clean build; build-p1-inner.sh now pins this bzImage hash and caches it under dist/webvm/cache/kernel/<inputs-sha256>/bzImage",
+    "kernelCache": {
+      "keyInputs": ["kernel version", "source sha256", "linux.config sha256", "toolchain sha256", "pinned bzImage sha256", "SOURCE_DATE_EPOCH"],
+      "cacheHitTest": "full build reused cached kernel in 263 s and reproduced identical kernel, rootfs, agent, package and manifest hashes"
+    },
+    "rootfs": "built from pinned sources with SOURCE_DATE_EPOCH=1797494600, normalized mtimes, cpio --reproducible, sorted entries, gzip -n -9",
+    "manifest": "includes agent hash, channel mapping, frame header/payload sizes and runtime user"
+  },
+  "blockersResolved": [
+    "v86 0.5.494 supports four virtio-console ports via virtio-console{0..3}-output-bytes/input-bytes; each input consumes one 4096-byte guest RX buffer",
+    "rcS background jobs caused SIGINT/SIGQUIT SIG_IGN inheritance; spawned children now reset dispositions/mask (Ctrl-C in Shell PTY works)",
+    "PTY child closes inherited master; lingering background slave holders do not prevent EXIT after draining output",
+    "mock fixture parsed lowercase Content-Length case-sensitively, failing when v86 delivered headers/body in separate recv calls; now case-insensitive",
+    "Bubblewrap host_exec probe requires /usr/bin/true; added busybox symlink to rootfs",
+    "TUI without configured provider shows onboarding screen; PTY checks assert ANSI + nxa rather than version footer"
+  ],
+  "notYetVerified": [
+    "second clean build of the complete P2 image for byte-identical rootfs hash",
+    "xterm.js rendering, CJK widths, IME and paste UX in the website renderer (P5)",
+    "real provider/network traffic from browser (P3) and optional relay",
+    "snapshots/persistence and cross-browser/mobile checks (P4-P6)",
+    "cross-uid isolation between Shell PTY and local nxa server (both uid 1000; per-boot token is not exposed to host/page/URLs/logs)"
+  ]
+}

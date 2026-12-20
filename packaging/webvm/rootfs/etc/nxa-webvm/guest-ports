@@ -1,0 +1,3 @@
+# Loopback guest ports allowed through the hvc3 guest-port proxy.
+# One port per line. This file is root-owned and baked into the image;
+# changes require rebuilding the image and updating manifest.json.

@@ -1,0 +1,267 @@
+{
+  "phase": "P3 decoupled provider origins and Kilo zero-key Free route",
+  "date": "2026-12-20",
+  "status": "zero-key browser completion passed; keyed provider matrix and browser-side user-key hardening remain",
+  "guestBuildId": "nxa-webvm-guest-1-i686-linux6.18.7",
+  "artifacts": {
+    "manifest": {
+      "path": "dist/webvm/manifest.json",
+      "schema": 1,
+      "artifactVersion": 1
+    },
+    "kernel": {
+      "path": "nxa-webvm-bzImage",
+      "bytes": 1597952,
+      "sha256": "e8d1dfa1ef2da98a24cda306347b63d98e4816a2a7713c359149aae4bd69fa28",
+      "note": "reused from verified kernel cache"
+    },
+    "rootfs": {
+      "path": "nxa-webvm-rootfs.cpio.gz",
+      "bytes": 670576,
+      "sha256": "531ecb042e0d0bee529885efe1f06f43c23ff0ea1e18f402410c3f561fd2e1fa",
+      "note": "byte-identical to the previous build; no agent/init/rootfs source changed"
+    },
+    "baseLinuxBytes": 2268528,
+    "baseLinuxLimitBytes": 10000000,
+    "package": {
+      "path": "nxa-i686-linux-musl",
+      "bytes": 5016380,
+      "sha256": "c43f0786c4a52fe37cd5f65705cc0faa602dce96107802ab2e89e06fb57877fe"
+    },
+    "installer": {
+      "path": "nxa-webvm-install",
+      "bytes": 37884,
+      "sha256": "df98fb57beecd97319fbc4e88d2b2a35a2752c03dc394267d74d13308fb4df2f"
+    },
+    "agent": {
+      "path": "nxa-webvm-agent",
+      "bytes": 70652,
+      "sha256": "0dcebab07be8299ca7610c5a66c6bc1fdcbab516617a8324fb7d9c74fe023393"
+    },
+    "testRootfs": {
+      "fixtureSha256": "69022da9f306b57848ee2db771c7c42845f68737b741c180c435e60cc4e1292f",
+      "sentinelSha256": "73e0e5e1ce67cc21ac9ede5f1910101be532021dec2e9d69f7d20f992e61b6db"
+    }
+  },
+  "manifestOriginDecoupling": {
+    "singleSource": {
+      "file": "crates/nxa-config/src/presets.rs",
+      "function": "provider_bridge_origins",
+      "sources": [
+        "FREE",
+        "FREE_SOURCES",
+        "PRESETS (HTTPS endpoints only)",
+        "METADATA_CATALOG_ENDPOINT"
+      ],
+      "exporter": "crates/nxa-config/examples/provider-origins.rs"
+    },
+    "build": [
+      "scripts/webvm/build-p1-inner.sh runs cargo run -p nxa-config --example provider-origins --locked",
+      "scripts/webvm/write-manifest.py reads --provider-origins-file and validates HTTPS origin shape, duplicates, nonempty list and the 32-origin Worker cap",
+      "build-p1-inner.sh fails if manifest providerBridge.allowedOrigins is missing any exported origin or differs from the sorted exported list",
+      "scripts/webvm/spike-v86-provider-bridge.mjs reads live provider origins from manifest.json and selects models from Free discovery or repeatable --live-model flags"
+    ],
+    "allowedOrigins": [
+      "https://ai-gateway.kilo.ai",
+      "https://api.anthropic.com",
+      "https://api.deepseek.com",
+      "https://api.openai.com",
+      "https://models.dev",
+      "https://oai.endpoints.kepler.ai.cloud.ovh.net",
+      "https://opencode.ai",
+      "https://openrouter.ai",
+      "https://vireonix.ai"
+    ],
+    "websiteSourceChanged": false,
+    "notes": "Normal nxa provider/model/consent changes now require only nxa changes plus rebuilding the i686 package and manifest data. website/lib/vm and website/lib/bridge still own browser capabilities and the NXB1 protocol contract; new browser capabilities or protocol changes still require website/Worker work."
+  },
+  "kiloFreeRoute": {
+    "sourceName": "Kilo",
+    "endpoint": "https://ai-gateway.kilo.ai/api/v1",
+    "model": "kilo-auto/free",
+    "ordering": "first in FREE_SOURCES so Free discovery selects it before OVHcloud/Vireonix when available",
+    "catalog": {
+      "status": 200,
+      "models": [
+        "free/Kilo/kilo-auto/free",
+        "free/OVHcloud/Qwen3.6-27B",
+        "free/OVHcloud/Qwen3.5-397B-A17B",
+        "free/OVHcloud/gpt-oss-120b",
+        "free/OVHcloud/gpt-oss-20b",
+        "free/OVHcloud/Qwen3.5-9B"
+      ],
+      "note": "Vireonix catalog fetch still fails browser CORS and is skipped by existing Free discovery fallback"
+    },
+    "streamingCompatibility": {
+      "observation": "Kilo repeats the terminal finish_reason on a usage-only final chunk with an empty delta",
+      "fix": "crates/nxa-openai/src/provider.rs accepts only an empty-delta duplicate of the same finish_reason; any late content, reasoning or tool fragment remains a Protocol failure",
+      "tests": [
+        "sse_accepts_duplicate_empty_terminal_chunk_with_usage",
+        "sse_rejects_choice_payload_after_finish_and_unindexed_tool_fragments"
+      ]
+    },
+    "consentAndDocs": [
+      "TUI and Web Free notice/copy updated to include Kilo and free-provider training/logging warning",
+      "Web zh-CN catalog updated",
+      "README, QUICKSTART and localized READMEs updated",
+      "design and progress docs updated"
+    ],
+    "liveBrowserPolicy": {
+      "kiloDocs": "https://kilo.ai/docs/gateway/models-and-providers",
+      "anonymousAccess": "unauthenticated requests are limited to free models and rate limited per IP",
+      "dataWarning": "kilo-auto/free may route to providers that log prompts/outputs and use them to improve services, including NVIDIA trial endpoints; do not send confidential data"
+    }
+  },
+  "tests": {
+    "rust": {
+      "nxaConfig": "cargo test -p nxa-config passed (unit 50, config_paths 8, config_store 21, context_management 12, task_reasoning_effort 10)",
+      "nxaOpenai": {
+        "command": "cargo test -p nxa-openai --locked --offline",
+        "unit": "51 passed, 1 ignored (live models.dev discovery), 0 failed",
+        "providerOpenai": "69 passed, 0 failed",
+        "runtimeConversation": "10 passed, 0 failed",
+        "newBridgeParserTests": [
+          "sse_accepts_duplicate_empty_terminal_chunk_with_usage",
+          "sse_rejects_choice_payload_after_finish_and_unindexed_tool_fragments (extended with duplicate-finish late-content case)"
+        ]
+      },
+      "nxaTui": "cargo test -p nxa-tui passed",
+      "nxaServer": "cargo test -p nxa-server passed"
+    },
+    "webNode": {
+      "websiteBridge": "18/18 passed",
+      "webI18nAndInbox": "19/19 passed"
+    },
+    "workerDeterministicFixture": {
+      "script": "scripts/webvm/spike-v86-provider-bridge.mjs",
+      "workerReadyMs": 3528,
+      "totalMs": 4718,
+      "preflights": 6,
+      "chatRequests": 6,
+      "networkFailureAttempts": 1,
+      "slowAborted": true,
+      "flags": {
+        "workerReady": true,
+        "session": true,
+        "hello": true,
+        "tool": true,
+        "cancel": true,
+        "noDuplicateFailedFetch": true,
+        "authFailure": true
+      }
+    },
+    "workerLiveFree": {
+      "script": "scripts/webvm/spike-v86-provider-bridge.mjs --live-free --manifest dist/webvm/manifest.json",
+      "workerReadyMs": 2887,
+      "totalMs": 13772,
+      "selectedModel": "free/Kilo/kilo-auto/free",
+      "kilo": {
+        "run": "re89f2011c9f831e5-1",
+        "completed": true,
+        "outcome": "completed",
+        "text": "pong",
+        "elapsedMs": 1781
+      },
+      "ovhcloud": {
+        "allRecommendedModels": "failed with RateLimited 429 DoNotRetry (annual anonymous quota remains exhausted)"
+      },
+      "flags": {
+        "workerReady": true,
+        "freeCatalog": true,
+        "liveCompleted": true,
+        "liveFailed": true
+      },
+      "note": "Real i686 nxa server inside v86 -> Rust provider adapter -> guest Unix socket -> hvc0 -> Worker -> browser DirectBridge fetch -> Kilo Gateway SSE completion, with no provider API key"
+    },
+    "workerLiveProbe": {
+      "script": "scripts/webvm/spike-v86-provider-bridge.mjs --live-probe --live-tool --live-model free/Kilo/kilo-auto/free --live-model free/OVHcloud/gpt-oss-20b --live-model free/Vireonix/auto --manifest dist/webvm/manifest.json",
+      "workerReadyMs": 4769,
+      "totalMs": 15610,
+      "kilo": {
+        "completed": true,
+        "text": "pong",
+        "elapsedMs": 1108
+      },
+      "kiloTool": {
+        "completed": true,
+        "text": "webvm-live-tool",
+        "toolStarted": true,
+        "toolFinished": true,
+        "elapsedMs": 3989,
+        "note": "live zero-key model-driven host_exec call wrote and read /workspace/webvm-live-tool.txt"
+      },
+      "ovhcloud": {
+        "outcome": "failed",
+        "error": {
+          "category": "RateLimited",
+          "http_status": 429,
+          "message": "provider rate limit reached",
+          "retry": "DoNotRetry"
+        },
+        "elapsedMs": 757
+      },
+      "vireonix": {
+        "outcome": "failed",
+        "error": {
+          "category": "Protocol",
+          "message": "provider network request failed",
+          "retry": "DoNotRetry"
+        },
+        "elapsedMs": 413,
+        "note": "browser fetch rejected by missing CORS; no provider switch or relay"
+      },
+      "flags": {
+        "workerReady": true,
+        "freeCatalog": true,
+        "liveCompleted": true,
+        "liveFailed": true,
+        "liveTool": true
+      }
+    },
+    "qemuFinal": {
+      "production": {
+        "bootMarkerSeconds": 15.5,
+        "totalSeconds": 37.2,
+        "installedPackageSha256": "c43f0786c4a52fe37cd5f65705cc0faa602dce96107802ab2e89e06fb57877fe",
+        "passed": "P1/P2 checks + production guest-port allowlist denial"
+      },
+      "fixture": {
+        "bootMarkerSeconds": 8.7,
+        "totalSeconds": 33.1,
+        "passed": "P1/P2 + guest-port proxy fixture + mock provider runs with provider bridge agent active"
+      },
+      "corruptPackage": {
+        "fresh": "boot marker 5.3 s, rejected digest mismatch, no nxa installed",
+        "sentinel": "boot marker 5.8 s, rejected digest mismatch, prior nxa preserved"
+      }
+    },
+    "regressions": {
+      "workerGuestPortProxyProduction": {
+        "workerReadyMs": 3429,
+        "totalMs": 3720,
+        "passed": true
+      },
+      "workerGuestPortProxyFixture": {
+        "workerReadyMs": 2931,
+        "totalMs": 3725,
+        "passed": true
+      },
+      "v86P2Production": {
+        "installMs": 8034,
+        "bootMs": 8306,
+        "totalMs": 25543,
+        "passed": true
+      },
+      "installerProtocolTests": "4/4 passed",
+      "manifestOriginValidation": "manual unit probes passed for sorted valid origins and rejection of http, path, userinfo, duplicate and empty origin lists"
+    }
+  },
+  "blockersAndLimits": [
+    "P3 zero-key interactive completion from the browser origin is now verified through the real guest nxa -> Provider Bridge -> browser DirectBridge -> Kilo route, including a live model-driven host_exec round trip.",
+    "The keyed provider matrix (DeepSeek, OpenAI, Anthropic, OpenRouter, OpenCode Go) and deterministic Responses/Anthropic transport fixtures remain unverified; only Free zero-key paths and the Chat Completions deterministic fixture have run.",
+    "Before enabling real user API keys: move keys into browser memory outside VM snapshots, bind credentials to exact origin + permitted routes, audit TUI/Web key-entry paths, and test separate preview/production origins.",
+    "Browser/network-layer POST retry behaviour still needs explicit review before absolute at-most-once claims; nxa bridge errors are terminal DoNotRetry and deterministic tests assert one POST for CORS/auth failures.",
+    "Kilo free models are per-IP rate limited and kilo-auto/free may route to providers that log prompts/outputs for training or improvement; OVHcloud anonymous quota remains exhausted (429, retry-after ~996693 s); Vireonix browser fetch remains CORS-blocked; no relay is deployed.",
+    "website/lib/vm and website/lib/bridge still require changes for new browser capabilities (NXB1 protocol changes, checkpoints/OPFS, relay/TCP/DNS/TLS, browser-memory key injection); ordinary nxa providers/models/SSE/tool/usage/consent changes no longer require website edits or hand-maintained manifest origins."
+  ]
+}

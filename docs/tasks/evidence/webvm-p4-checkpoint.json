@@ -1,0 +1,228 @@
+{
+  "phase": "P4 checkpoint generations",
+  "date": "2026-12-20",
+  "status": "passed in headless Chromium; Firefox/Safari and mobile measurements remain P5/P6",
+  "guestBuildId": "nxa-webvm-guest-1-i686-linux6.18.7",
+  "artifacts": {
+    "manifest": {
+      "path": "dist/webvm/manifest.json",
+      "schema": 1,
+      "artifactVersion": 1
+    },
+    "kernel": {
+      "path": "nxa-webvm-bzImage",
+      "bytes": 1597952,
+      "sha256": "e8d1dfa1ef2da98a24cda306347b63d98e4816a2a7713c359149aae4bd69fa28",
+      "note": "reused from verified kernel cache"
+    },
+    "rootfs": {
+      "path": "nxa-webvm-rootfs.cpio.gz",
+      "bytes": 672015,
+      "sha256": "b29807963a5afa71098ad9d9ab9ded51b7d26b12b41be9d748e5c70f47be50e2"
+    },
+    "baseLinuxBytes": 2269967,
+    "baseLinuxLimitBytes": 10000000,
+    "package": {
+      "path": "nxa-i686-linux-musl",
+      "bytes": 5016380,
+      "sha256": "c43f0786c4a52fe37cd5f65705cc0faa602dce96107802ab2e89e06fb57877fe"
+    },
+    "installer": {
+      "path": "nxa-webvm-install",
+      "bytes": 37884,
+      "sha256": "df98fb57beecd97319fbc4e88d2b2a35a2752c03dc394267d74d13308fb4df2f"
+    },
+    "agent": {
+      "path": "nxa-webvm-agent",
+      "bytes": 74748,
+      "sha256": "aab52389db6245e12d03de6577566032b6270cbb7f743c54a5c921ba41ed97a6"
+    },
+    "testRootfs": {
+      "fixtureSha256": "ee7234fcc6ece4cfbf4d4f01250637ad4430c13047ae01976710e66b5f7eef2e",
+      "sentinelSha256": "e8fd934df501aa6774d9526af644d556b3acc0f1dde3149c899c6b8840726be9"
+    }
+  },
+  "implementation": {
+    "storage": {
+      "module": "website/lib/storage/checkpoint-store.js",
+      "index": "IndexedDB namespace record with pointer and generation metadata; atomic pointer writes",
+      "blobs": "OPFS namespace directory; IndexedDB blob store fallback when OPFS is unavailable",
+      "integrity": "SHA-256 and length recorded at stage; blob read-back verification before pointer commit; verified again before restore",
+      "generations": "current + previous retained (configurable 2-4); old blobs deleted only after pointer commit; orphan/temp blobs cleaned at next startup",
+      "quota": "navigator.storage.estimate checked before staging; QuotaExceededError mapped to typed quota failure; previous generation untouched",
+      "locks": "navigator.locks exclusive Web Lock per namespace; second tab boots non-writable with state locked and cannot save/reset",
+      "reset": "namespace-only metadata/blob deletion; unrelated namespaces preserved"
+    },
+    "identity": "checkpoint format, guest build id, protocol version, emulator/firmware/kernel/initrd URLs, optional kernel/initrd SHA-256, cmdline, memory/VGA sizes, package bytes/SHA-256",
+    "workspaceExport": {
+      "channel": "hvc3 NXW1 WebChannel",
+      "protocolChanges": "webProtocol 2; workspace frames export=5, import=6, data=7, end=8; archive bytes use RESPONSE/CLOSE/ERROR",
+      "format": "tar of /workspace; max 16 MiB; extracted as root then chown -R 1000:1000",
+      "implementation": "packaging/webvm/agent/nxa-webvm-agent.c and website/lib/vm/guest-channels.js"
+    },
+    "worker": {
+      "file": "website/lib/vm/worker.js",
+      "saveFlow": "reject new HTTP/PTY input during capture -> export workspace -> bounded VM pause -> v86 save_state -> resume immediately -> stage/verify/commit blob generation -> mark clean",
+      "initialCheckpoint": "first clean writable boot with no pointer saves the installed/ready guest automatically before posting ready (config checkpoint.saveInitial, default true); later visits restore it directly without boot/install",
+      "restoreFlow": "acquire writer lock -> validate pointer/identity/checksums -> create same V86 device layout with autostart disabled -> restore_state -> run -> /health probe; corrupt current falls back to previous and promotes it; incompatible identity boots clean and retains workspace archive for explicit recovery",
+      "autosave": "periodic interval saves only dirty activity; visibilitychange requests best-effort automatic save; no unload handler",
+      "nonPersistent": "checkpoint.enabled=false disables storage and save"
+    },
+    "client": {
+      "file": "website/lib/vm/client.js",
+      "methods": [
+        "checkpointStatus",
+        "saveCheckpoint",
+        "reset",
+        "exportWorkspace",
+        "importWorkspace",
+        "recoverWorkspace",
+        "attachPty"
+      ]
+    },
+    "manifest": {
+      "webProtocol": 2,
+      "workspaceExport": {
+        "protocol": 1,
+        "format": "tar",
+        "root": "/workspace",
+        "maxBytes": 16777216,
+        "owner": {"uid": 1000, "gid": 1000},
+        "frames": {"export": 5, "import": 6, "data": 7, "end": 8}
+      },
+      "checkpoint": {
+        "format": 1,
+        "index": "IndexedDB",
+        "blobStorage": ["OPFS", "IndexedDB"],
+        "state": "v86 save_state/restore_state",
+        "locks": "Web Locks exclusive per namespace",
+        "maxGenerations": 4
+      }
+    }
+  },
+  "tests": {
+    "browserP4": {
+      "script": "scripts/webvm/spike-v86-checkpoint.mjs",
+      "worker": "VM Worker + real v86 + real guest PTY/workspace + browser OPFS/IndexedDB",
+      "totalMs": 24831,
+      "freshBootMs": 3358,
+      "initialRestoreMs": 189,
+      "reloadRestoreMs": 133,
+      "initialCheckpoint": {
+        "generationId": "g-mxvw2zbu-6d2a9eb04b60",
+        "stateBytes": 18441184,
+        "workspaceBytes": 1536,
+        "note": "clean post-install ready state saved automatically on first boot; return visit restored it directly without boot/install"
+      },
+      "firstSave": {
+        "generationId": "g-mxvw30y4-57593cecc0ae",
+        "stateBytes": 18699240,
+        "workspaceBytes": 2560,
+        "copyBytes": 18701800,
+        "pausedMs": 65,
+        "totalMs": 203,
+        "storage": "opfs"
+      },
+      "secondSave": {
+        "generationId": "g-mxvw31l9-a278e172b15a",
+        "stateBytes": 18707432,
+        "workspaceBytes": 3584,
+        "copyBytes": 18711016,
+        "pausedMs": 21,
+        "totalMs": 100
+      },
+      "autosave": {
+        "generationId": "g-mxvw3fsk-eb5f084c9d75",
+        "stateBytes": 18445288,
+        "automatic": true
+      },
+      "flags": {
+        "freshBoot": true,
+        "initialCheckpoint": true,
+        "initialRestore": true,
+        "unsavedVi": true,
+        "manualSave": true,
+        "workspaceExport": true,
+        "reloadRestore": true,
+        "unsavedViRestored": true,
+        "corruptFallback": true,
+        "interruptedSave": true,
+        "quotaFailure": true,
+        "resetIsolation": true,
+        "twoTabs": true,
+        "upgradeWorkspaceRecovery": true,
+        "reset": true,
+        "nonPersistent": true,
+        "periodicSave": true,
+        "visibilitySave": true
+      },
+      "scenarios": [
+        "fresh boot creates writable OPFS/IndexedDB checkpoint store and automatically saves the clean installed ready state (18,441,184 B state, 1,536 B workspace) before ready",
+        "return visit reloads the page, restores the initial checkpoint in 0.19 s and skips guest boot/install",
+        "shell PTY creates /workspace/checkpoint.txt and vi /workspace/unsaved.txt with unsaved buffer",
+        "manual save paused v86 for 65 ms and captured 18.7 MB state + 2.5 KB workspace tar",
+        "page reload restored v86 state in 0.15 s; live vi buffer remained editable and :wq wrote unsaved-buffer-text; workspace file persisted",
+        "second save retained current+previous generations",
+        "corrupting current state blob caused restore to fall back to previous valid generation and promote it",
+        "store-level interrupted save left previous pointer intact and cleanupOrphans removed staged blobs at reopen",
+        "simulated QuotaExceededError returned typed quota error and left pointer empty",
+        "store reset of one namespace preserved an unrelated namespace's generation",
+        "second tab in same origin detected Web Lock, reported locked, and rejected save/reset without changing first-tab state",
+        "changed identity (kernelSha256) booted clean, retained old checkpoint pointer, and explicit recoverWorkspace restored upgrade.txt from the saved workspace archive",
+        "reset stopped the VM Worker, cleared only the demo namespace, and subsequent boot was fresh",
+        "non-persistent checkpoint.enabled=false rejected saves; periodic dirty autosave and visibilitychange autosave both created generations"
+      ]
+    },
+    "regressions": {
+      "packagingC": "i686-linux-musl-gcc -std=c11 -Os -Wall -Wextra -Werror agent build passed",
+      "qemuProduction": {
+        "bootMarkerSeconds": 8.5,
+        "totalSeconds": 29.2,
+        "passed": "P1/P2 + production allowlist denial with new workspace-capable agent"
+      },
+      "qemuFixture": {
+        "bootMarkerSeconds": 8.3,
+        "totalSeconds": 32.0,
+        "passed": "P1/P2 + guest-port fixture + mock provider runs"
+      },
+      "qemuCorruptPackage": {
+        "fresh": "boot marker 5.1 s, digest rejected, no nxa installed",
+        "sentinel": "boot marker 5.6 s, digest rejected, prior nxa preserved"
+      },
+      "workerProviderBridgeFixture": {
+        "workerReadyMs": 3100,
+        "totalMs": 4000,
+        "passed": true,
+        "note": "rerun after automatic initial checkpoint save"
+      },
+      "workerGuestPortProxyProduction": {
+        "workerReadyMs": 3000,
+        "totalMs": 3100,
+        "passed": true,
+        "note": "rerun after automatic initial checkpoint save"
+      },
+      "workerGuestPortProxyFixture": {
+        "workerReadyMs": 3300,
+        "totalMs": 4000,
+        "passed": true,
+        "note": "rerun after automatic initial checkpoint save"
+      },
+      "v86P2": {
+        "installMs": 7391,
+        "bootMs": 7632,
+        "totalMs": 24971,
+        "passed": true
+      },
+      "installerProtocolTests": "4/4 passed",
+      "websiteBridgeTests": "18/18 passed"
+    }
+  },
+  "limitations": [
+    "P4 was verified in headless Chromium on macOS arm64 only; Firefox/Safari, mobile devices, browser peak memory and production-network asset timing remain P5/P6. The 3.36 s first boot -> 0.19 s return restore measurement uses local assets and includes automatic initial save.",
+    "Automatic initial save is skipped when an existing pointer is corrupt or incompatible; explicit save/workspace recovery remains required so old checkpoints are not silently overwritten.",
+    "The guest root is initramfs/tmpfs (no block disk), so the v86 machine snapshot includes CPU, RAM, devices and tmpfs state; workspace export is the separate recoverable tar archive (max 16 MiB). No disk delta exists.",
+    "Workspace export runs while the guest is running before the brief VM pause; concurrent background file writes during that window are not locked by a guest filesystem freeze. The captured VM state is the authoritative state for matching restores; the tar is the upgrade/export recovery path.",
+    "P3 keyed provider matrix, browser-memory user keys and browser/network POST retry review remain open before real user keys are enabled.",
+    "No production deployment, relay deployment or native sandbox-policy change was made."
+  ]
+}
