@@ -534,7 +534,7 @@ mod tests {
         dialog.discover(|preset, token| {
             assert_eq!(preset.id, "deepseek");
             assert_eq!(token, "synthetic-key");
-            Ok(vec!["other".into(), "deepseek-chat".into()])
+            Ok(vec!["other".into(), "deepseek-flash".into()])
         });
         let Page::Loading(rx) = &mut dialog.page else {
             panic!("expected discovery")
