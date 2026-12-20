@@ -136,12 +136,19 @@ try {
   result.flags.localization = true;
   console.log('P5: localization, URL sync and saved preference passed');
 
-  // Keyboard accessibility: workspace tabs + skip link.
-  await page.locator('#demo-tab-terminal').focus();
-  await page.keyboard.press('ArrowRight');
-  await page.waitForFunction(() => document.querySelector('#demo-tab-web')?.getAttribute('aria-selected') === 'true');
-  await page.keyboard.press('ArrowLeft');
+  // Keyboard accessibility: tab clicks move focus into the panel and arrow keys do not switch tabs.
+  await page.locator('#demo-tab-terminal').click();
   await page.waitForFunction(() => document.querySelector('#demo-tab-terminal')?.getAttribute('aria-selected') === 'true');
+  await page.waitForFunction(() => document.querySelector('#demo-panel-terminal') === document.activeElement);
+  await page.keyboard.press('ArrowRight');
+  assert(await page.locator('#demo-tab-terminal').getAttribute('aria-selected') === 'true',
+    'Arrow keys should not switch workspace tabs');
+  await page.locator('#demo-tab-web').focus();
+  await page.keyboard.press('ArrowRight');
+  assert(await page.locator('#demo-tab-web').getAttribute('aria-selected') === 'true',
+    'Focused workspace tabs should not switch with Arrow keys');
+  await page.locator('#demo-tab-web').click();
+  await page.waitForFunction(() => document.querySelector('#demo-panel-web') === document.activeElement);
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
   await page.keyboard.press('Tab');
   const firstFocus = await page.evaluate(() => ({
@@ -251,7 +258,7 @@ try {
 
   await page.locator('#demo-tab-terminal').click();
   await page.waitForSelector('#demo-panel-terminal .xterm', { timeout: 30000 });
-  await page.locator('#demo-panel-terminal .vm-terminal').click();
+  await page.waitForFunction(() => document.activeElement?.matches('#demo-panel-terminal textarea.xterm-helper-textarea'));
   await page.waitForFunction(() => document.querySelector('#demo-panel-terminal .xterm-rows')?.textContent?.includes('Connect a provider'));
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => document.querySelector('#demo-panel-terminal .xterm-rows')?.textContent?.includes('composer'));

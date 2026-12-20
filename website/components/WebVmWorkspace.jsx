@@ -312,7 +312,9 @@ function TerminalPanel({ client, channel, active, ariaLabel }) {
   }, [client, channel]);
 
   useEffect(() => {
-    if (!active || !fitRef.current) return;
+    if (!active) return;
+    termRef.current?.focus();
+    if (!fitRef.current) return;
     const timer = setTimeout(() => {
       try {
         fitRef.current?.fit();
@@ -321,7 +323,7 @@ function TerminalPanel({ client, channel, active, ariaLabel }) {
       } catch {}
     }, 40);
     return () => clearTimeout(timer);
-  }, [active]);
+  }, [active, attached]);
 
   return (
     <>
@@ -542,7 +544,7 @@ export default function WebVmWorkspace() {
   const [resetting, setResetting] = useState(false);
   const [view, setView] = useState("web");
   const [fullscreen, setFullscreen] = useState(false);
-  const tabRefs = useRef({});
+  const panelRefs = useRef({});
   const translateRef = useRef(t);
   useEffect(() => {
     translateRef.current = t;
@@ -676,13 +678,23 @@ export default function WebVmWorkspace() {
     }
   }, [client, resetting, t]);
 
-  const onTabKeyDown = (event, index) => {
-    const keys = { ArrowRight: 1, ArrowLeft: -1, Home: -index, End: VIEWS.length - 1 - index };
-    if (!(event.key in keys)) return;
-    event.preventDefault();
-    const next = VIEWS[(index + keys[event.key] + VIEWS.length) % VIEWS.length];
-    setView(next.id);
-    tabRefs.current[next.id]?.focus();
+  const selectView = (id) => {
+    setView(id);
+    requestAnimationFrame(() => {
+      const panel = panelRefs.current[id];
+      if (!panel) return;
+      let target = panel;
+      if (id === "terminal" || id === "shell") {
+        target = panel.querySelector("textarea.xterm-helper-textarea") ?? panel;
+      } else if (id === "web") {
+        target = panel.querySelector("iframe.vm-web-frame") ?? panel;
+      } else if (id === "browser") {
+        target = panel.querySelector("iframe.vm-browser-frame")
+          ?? panel.querySelector(".vm-browser-bar input")
+          ?? panel;
+      }
+      target.focus({ preventScroll: true });
+    });
   };
 
   const configured = status.state !== "unavailable";
@@ -716,18 +728,15 @@ export default function WebVmWorkspace() {
           </span>
           <span className="vm-title">nxa / WebVM</span>
           <div className="vm-tabs" hidden={!configured} role="tablist" aria-label={t("demo.viewsAria", "Demo views")}>
-            {VIEWS.map((item, index) => (
+            {VIEWS.map((item) => (
               <button
                 key={item.id}
-                ref={(element) => { tabRefs.current[item.id] = element; }}
                 type="button"
                 role="tab"
                 id={`demo-tab-${item.id}`}
                 aria-controls={`demo-panel-${item.id}`}
                 aria-selected={view === item.id}
-                tabIndex={view === item.id ? 0 : -1}
-                onClick={() => setView(item.id)}
-                onKeyDown={(event) => onTabKeyDown(event, index)}
+                onClick={() => selectView(item.id)}
               >
                 {t(item.labelKey, item.fallback)}
               </button>
@@ -765,8 +774,14 @@ export default function WebVmWorkspace() {
             </div>
           ) : (
             VIEWS.map(({ id, channel }) => (
-              <div key={id} className="vm-panel" role="tabpanel" id={`demo-panel-${id}`}
-                aria-labelledby={`demo-tab-${id}`} hidden={view !== id}>
+              <div key={id}
+                ref={(element) => { panelRefs.current[id] = element; }}
+                className="vm-panel"
+                role="tabpanel"
+                id={`demo-panel-${id}`}
+                aria-labelledby={`demo-tab-${id}`}
+                hidden={view !== id}
+                tabIndex={-1}>
                 {!ready && status.state === "error" ? (
                   <div className="vm-notice">{statusText(status.state, status, t)}</div>
                 ) : !ready ? (

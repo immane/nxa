@@ -684,19 +684,24 @@ h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -0.01e
 }
 .vm-head-actions button:enabled:is(:hover, :focus-visible) { color: var(--green); background: rgba(57, 255, 136, 0.09); }
 .vm-tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font: inherit;
   font-size: 13px;
+  line-height: 20px;
   min-height: 36px;
   color: var(--text);
   background: rgba(57, 255, 136, 0.05);
   border: 1px solid var(--line);
   border-radius: 7px;
   padding: 5px 9px;
+  text-align: center;
   cursor: pointer;
 }
 .vm-tabs button:hover { color: var(--green); }
 .vm-head-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
-.vm-tabs:not([hidden]) { display: flex; align-items: stretch; margin-left: 12px; padding: 0; }
+.vm-tabs:not([hidden]) { display: flex; align-items: center; margin-left: 12px; padding: 0; }
 .vm-tabs button { padding: 0 14px; color: var(--muted); border: none; background: transparent; border-radius: 8px; }
 .vm-tabs button[aria-selected="true"] { color: var(--green); background: rgba(57, 255, 136, 0.06); box-shadow: inset 0 -2px var(--green); }
 .vm-workspace.is-unavailable { height: auto; min-height: 0; max-height: none; resize: none; }
