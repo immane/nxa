@@ -82,6 +82,7 @@ npm run start -- -H 127.0.0.1 -p 3000
 | `npm run build` | Prepare assets and create the production build. |
 | `npm run start` | Serve the production build. |
 | `npm run test:bridge` | Run the provider bridge Node tests. |
+| `npm run test:vm` | Run the VM preview Node tests. |
 | `npm run check:i18n` | Validate locale keys and markup coverage. |
 
 ## Project structure
@@ -193,8 +194,11 @@ flowchart TB
   ES module imports, workers, frames, WebSockets and host-origin requests are
   not available. Responses carrying `X-Frame-Options` or CSP
   `frame-ancestors` are refused rather than weakened. Per-page limits are 32
-  inlined assets / 8 MiB total alongside the proxy's 64 KiB request, 1 MiB
-  response and 4 concurrent-stream limits.
+  fetched assets / 8 MiB downloaded, 128 inline references / 12 MiB cumulative
+  inline bytes and a 16 MiB transformed document alongside the proxy's 64 KiB
+  request, 1 MiB response and 4 concurrent-stream limits. Cyclic CSS imports
+  are skipped. The preview queue holds up to 48 requests, and time spent
+  waiting in that queue counts toward each request's timeout.
 - **Guest instructions**: `/workspace/AGENTS.md` is baked into the image and
   loaded automatically as bounded workspace instructions by nxa server, TUI
   and headless sessions. It tells the guest's nxa that it is in a restricted

@@ -146,7 +146,6 @@ function BrowserPanel({ client, active, t }) {
       if (!cancelled) setLoading(false);
     }).catch((loadError) => {
       if (cancelled) return;
-      if (loadError && typeof loadError === "object" && loadError.name === "AbortError") return;
       setLoading(false);
       setError(loadError instanceof Error ? loadError.message : String(loadError));
     });

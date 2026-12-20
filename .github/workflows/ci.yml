@@ -133,6 +133,9 @@ jobs:
       - name: Website bridge tests
         run: npm run test:bridge --prefix website
 
+      - name: Website VM preview tests
+        run: npm run test:vm --prefix website
+
   doc:
     timeout-minutes: 15
     runs-on: ubuntu-latest

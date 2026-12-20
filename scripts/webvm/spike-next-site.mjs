@@ -145,7 +145,7 @@ try {
     'Arrow keys should not switch workspace tabs');
   await page.locator('#demo-tab-web').focus();
   await page.keyboard.press('ArrowRight');
-  assert(await page.locator('#demo-tab-web').getAttribute('aria-selected') === 'true',
+  assert(await page.locator('#demo-tab-terminal').getAttribute('aria-selected') === 'true',
     'Focused workspace tabs should not switch with Arrow keys');
   await page.locator('#demo-tab-web').click();
   await page.waitForFunction(() => document.querySelector('#demo-panel-web') === document.activeElement);

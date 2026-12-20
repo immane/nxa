@@ -19,7 +19,11 @@ export const PREVIEW_LIMITS = Object.freeze({
   MAX_HEADER_VALUE_BYTES: 8 * 1024,
   MAX_ASSETS: 32,
   MAX_TOTAL_ASSET_BYTES: 8 * 1024 * 1024,
+  MAX_INLINE_REFERENCES: 128,
+  MAX_INLINE_BYTES: 12 * 1024 * 1024,
+  MAX_DOCUMENT_BYTES: 16 * 1024 * 1024,
   MAX_PENDING_RUNTIME_REQUESTS: 16,
+  MAX_QUEUED_REQUESTS: 48,
   MAX_CSS_DEPTH: 4,
   REQUEST_TIMEOUT_MS: 20000,
   LOAD_TIMEOUT_MS: 30000,
@@ -103,6 +107,29 @@ function concatBytes(chunks, totalLength) {
   return out;
 }
 
+function utf8ByteLength(text) {
+  let bytes = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 /**
  * Resolve a path or relative URL against the active guest port.
  * Returns `/path?query` or null for external origins and malformed input.
@@ -137,7 +164,7 @@ export function resolvePreviewPath(port, reference, basePath = "/") {
   return path;
 }
 
-class GuestRequestPool {
+export class GuestRequestPool {
   constructor(client, maxConcurrent = PREVIEW_LIMITS.MAX_CONCURRENT_REQUESTS) {
     this.client = client;
     this.maxConcurrent = Math.max(1, maxConcurrent);
@@ -149,17 +176,17 @@ class GuestRequestPool {
 
   run(request, { signal, timeoutMs = PREVIEW_LIMITS.REQUEST_TIMEOUT_MS } = {}) {
     if (this.disposed) return Promise.reject(abortError("guest preview is closed"));
+    if (signal?.aborted) return Promise.reject(abortError());
+    if (this.queue.length >= PREVIEW_LIMITS.MAX_QUEUED_REQUESTS) {
+      return Promise.reject(new Error("guest preview request queue is full"));
+    }
     return new Promise((resolve, reject) => {
       const entry = {
         request,
         signal,
-        timeoutMs,
-        resolve,
-        reject,
+        deadline: performance.now() + timeoutMs,
         active: false,
         stream: null,
-        aborted: false,
-        abortReason: null,
         settled: false,
         timer: null,
         onAbort: null,
@@ -168,17 +195,16 @@ class GuestRequestPool {
         if (entry.settled) return;
         entry.settled = true;
         this.#cleanup(entry);
+        if (entry.active) this.active -= 1;
         if (error) reject(error);
         else resolve(result);
+        this.#pump();
       };
       entry.onAbort = () => this.#abort(entry, abortError());
-      if (signal) {
-        if (signal.aborted) {
-          entry.finish(abortError());
-          return;
-        }
-        signal.addEventListener("abort", entry.onAbort, { once: true });
-      }
+      signal?.addEventListener("abort", entry.onAbort, { once: true });
+      entry.timer = setTimeout(() => {
+        this.#abort(entry, abortError("guest preview request timed out"));
+      }, timeoutMs);
       this.entries.add(entry);
       this.queue.push(entry);
       this.#pump();
@@ -189,21 +215,8 @@ class GuestRequestPool {
     if (this.disposed) return;
     this.disposed = true;
     for (const entry of [...this.entries]) {
-      if (entry.active) {
-        entry.aborted = true;
-        entry.abortReason = abortError("guest preview closed");
-        try {
-          entry.stream?.cancel();
-        } catch {}
-      } else {
-        const index = this.queue.indexOf(entry);
-        if (index >= 0) this.queue.splice(index, 1);
-        entry.aborted = true;
-        entry.abortReason = abortError("guest preview closed");
-        entry.finish(entry.abortReason);
-      }
+      this.#abort(entry, abortError("guest preview closed"));
     }
-    this.queue.length = 0;
   }
 
   #cleanup(entry) {
@@ -218,18 +231,13 @@ class GuestRequestPool {
   }
 
   #abort(entry, error) {
-    if (entry.settled || entry.aborted) return;
-    entry.aborted = true;
-    entry.abortReason = error;
+    if (entry.settled) return;
     if (!entry.active) {
       const index = this.queue.indexOf(entry);
       if (index >= 0) this.queue.splice(index, 1);
-      entry.finish(error);
-      return;
     }
-    try {
-      entry.stream?.cancel();
-    } catch {}
+    void entry.stream?.cancel().catch(() => {});
+    entry.finish(error);
   }
 
   #pump() {
@@ -239,7 +247,6 @@ class GuestRequestPool {
       && this.queue.length > 0
     ) {
       const entry = this.queue.shift();
-      if (entry.aborted || entry.settled) continue;
       entry.active = true;
       this.active += 1;
       void this.#start(entry);
@@ -247,49 +254,35 @@ class GuestRequestPool {
   }
 
   async #start(entry) {
-    entry.timer = setTimeout(() => {
-      this.#abort(entry, abortError("guest preview request timed out"));
-    }, entry.timeoutMs);
     try {
-      if (entry.signal?.aborted) throw abortError();
-      const stream = await this.client.openStream(entry.request, {
-        timeoutMs: entry.timeoutMs,
-      });
-      entry.stream = stream;
-      if (entry.aborted) {
-        await stream.cancel().catch(() => {});
-        throw entry.abortReason;
+      const timeoutMs = Math.ceil(entry.deadline - performance.now());
+      if (timeoutMs <= 0) throw abortError("guest preview request timed out");
+      const stream = await this.client.openStream(entry.request, { timeoutMs });
+      if (entry.settled) {
+        void stream.cancel().catch(() => {});
+        return;
       }
+      entry.stream = stream;
       const chunks = [];
       let total = 0;
       for (;;) {
-        if (entry.aborted) await stream.cancel().catch(() => {});
-        let chunk;
-        try {
-          chunk = await stream.read();
-        } catch (error) {
-          if (entry.aborted) throw entry.abortReason;
-          throw error;
-        }
+        const chunk = await stream.read();
+        if (entry.settled) return;
         if (chunk === null) break;
         total += chunk.length;
         if (total > PREVIEW_LIMITS.MAX_RESPONSE_BYTES) {
-          await stream.cancel().catch(() => {});
-          throw new Error("guest preview response is too large");
+          this.#abort(entry, new Error("guest preview response is too large"));
+          return;
         }
         chunks.push(chunk);
       }
-      if (entry.aborted) throw entry.abortReason;
       entry.finish(null, {
         status: stream.status,
         headers: stream.headers ?? {},
         body: concatBytes(chunks, total),
       });
     } catch (error) {
-      entry.finish(entry.aborted ? entry.abortReason : error);
-    } finally {
-      this.active -= 1;
-      this.#pump();
+      entry.finish(error);
     }
   }
 }
@@ -364,10 +357,6 @@ function toBase64(bytes) {
   return btoa(parts.join(""));
 }
 
-function dataUrl(mime, bytes) {
-  return `data:${mime};base64,${toBase64(bytes)}`;
-}
-
 function escapeStyleText(text) {
   return text.replace(/<\/style/gi, "<\\/style");
 }
@@ -388,18 +377,35 @@ async function replaceAsync(text, regex, replacer) {
   return text.replace(new RegExp(regex.source, regex.flags), () => replacements[index++]);
 }
 
-class PreviewAssets {
+export class PreviewAssets {
   constructor({ pool, port, signal }) {
     this.pool = pool;
     this.port = port;
     this.signal = signal;
     this.count = 0;
     this.totalBytes = 0;
+    this.inlineReferences = 0;
+    this.inlineBytes = 0;
     this.cache = new Map();
+    this.dataUrls = new Map();
   }
 
   resolve(reference, basePath = "/") {
     return resolvePreviewPath(this.port, reference, basePath);
+  }
+
+  #claimReference() {
+    if (this.inlineReferences >= PREVIEW_LIMITS.MAX_INLINE_REFERENCES) {
+      throw new Error("guest preview inline reference limit reached");
+    }
+    this.inlineReferences += 1;
+  }
+
+  #claimBytes(bytes) {
+    if (this.inlineBytes + bytes > PREVIEW_LIMITS.MAX_INLINE_BYTES) {
+      throw new Error("guest preview inline size limit reached");
+    }
+    this.inlineBytes += bytes;
   }
 
   async load(path, accept = "*/*") {
@@ -433,27 +439,49 @@ class PreviewAssets {
   }
 
   async loadText(path, accept) {
+    this.#claimReference();
     const response = await this.load(path, accept);
-    return decodeText(response.body, response.headers);
+    const text = decodeText(response.body, response.headers);
+    // Charge each copy before expansion; nested imports charge their own source.
+    this.#claimBytes(utf8ByteLength(text));
+    return text;
   }
 
   async loadDataUrl(path) {
-    const response = await this.load(path, "*/*");
-    return dataUrl(mimeType(response.headers, path), response.body);
+    this.#claimReference();
+    const response = await this.load(path);
+    const prefix = `data:${mimeType(response.headers, path)};base64,`;
+    this.#claimBytes(prefix.length + 4 * Math.ceil(response.body.length / 3));
+    // The download is shared via load(). Check and fill this cache without
+    // yielding so concurrent references also share the encoded string.
+    const cached = this.dataUrls.get(path);
+    if (cached !== undefined) return cached;
+    const url = prefix + toBase64(response.body);
+    this.dataUrls.set(path, url);
+    return url;
   }
 }
 
-async function processCss(cssText, cssPath, assets, depth, allowImports) {
+export async function processCss(
+  cssText,
+  cssPath,
+  assets,
+  depth,
+  allowImports,
+  importStack = new Set(),
+) {
+  const stack = new Set(importStack);
+  if (cssPath) stack.add(cssPath);
   let text = cssText;
   if (allowImports && depth < PREVIEW_LIMITS.MAX_CSS_DEPTH) {
     text = await replaceAsync(text, IMPORT_RE, async (match, dq, sq, bare, dq2, sq2, mediaRaw) => {
       const reference = dq ?? sq ?? bare ?? dq2 ?? sq2 ?? "";
       const media = String(mediaRaw || "").trim();
       const importPath = assets.resolve(reference, cssPath);
-      if (!importPath) return "";
+      if (!importPath || stack.has(importPath)) return "";
       try {
         const imported = await assets.loadText(importPath, "text/css,*/*;q=0.1");
-        const processed = await processCss(imported, importPath, assets, depth + 1, true);
+        const processed = await processCss(imported, importPath, assets, depth + 1, true, stack);
         if (!processed.trim()) return "";
         if (media && media.toLowerCase() !== "all") return `@media ${media} {\n${processed}\n}`;
         return processed;
@@ -510,6 +538,7 @@ async function transformHtml(html, { port, path, assets, token }) {
   for (const element of documentNode.querySelectorAll("[ping]")) element.removeAttribute("ping");
 
   const tasks = [];
+  const deferredScripts = [];
 
   for (const link of [...documentNode.querySelectorAll("link")]) {
     const rel = (link.getAttribute("rel") || "").toLowerCase().split(/\s+/);
@@ -634,8 +663,11 @@ async function transformHtml(html, { port, path, assets, token }) {
       script.remove();
       continue;
     }
-    const moveToBody = script.parentNode === head
-      && (script.hasAttribute("defer") || script.hasAttribute("async"));
+    const isDefer = script.hasAttribute("defer");
+    const isAsync = script.hasAttribute("async");
+    const moveToBody = script.parentNode === head && (isDefer || isAsync);
+    const deferEntry = moveToBody && isDefer && !isAsync ? { script, loaded: false } : null;
+    if (deferEntry) deferredScripts.push(deferEntry);
     tasks.push((async () => {
       try {
         const code = await assets.loadText(scriptPath, "application/javascript,text/javascript,*/*;q=0.1");
@@ -646,7 +678,8 @@ async function transformHtml(html, { port, path, assets, token }) {
         script.removeAttribute("defer");
         script.removeAttribute("async");
         script.textContent = escapeScriptText(code);
-        if (moveToBody) body.appendChild(script);
+        if (deferEntry) deferEntry.loaded = true;
+        else if (moveToBody) body.appendChild(script);
       } catch (error) {
         if (isAbortError(error)) throw error;
         script.remove();
@@ -655,6 +688,9 @@ async function transformHtml(html, { port, path, assets, token }) {
   }
 
   await Promise.all(tasks);
+  for (const entry of deferredScripts) {
+    if (entry.loaded) body.appendChild(entry.script);
+  }
 
   const csp = documentNode.createElement("meta");
   csp.setAttribute("http-equiv", "Content-Security-Policy");
@@ -664,8 +700,12 @@ async function transformHtml(html, { port, path, assets, token }) {
   runtime.textContent = buildRuntimeScript({ port, path, token });
   head.insertBefore(runtime, head.firstChild);
   head.insertBefore(csp, head.firstChild);
+  const transformedHtml = `<!doctype html>\n${root.outerHTML}`;
+  if (utf8ByteLength(transformedHtml) > PREVIEW_LIMITS.MAX_DOCUMENT_BYTES) {
+    throw new Error("guest preview document is too large");
+  }
   return {
-    html: `<!doctype html>\n${root.outerHTML}`,
+    html: transformedHtml,
     assets: assets.count,
   };
 }
@@ -843,6 +883,10 @@ export class GuestPreviewSession {
       );
     };
     const fail = (text) => reply({ ok: false, message: text });
+    if (this.runtime.has(id)) {
+      fail("duplicate pending guest preview request id");
+      return;
+    }
     if (this.runtime.size >= PREVIEW_LIMITS.MAX_PENDING_RUNTIME_REQUESTS) {
       fail("too many pending guest preview requests");
       return;
