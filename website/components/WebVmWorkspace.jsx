@@ -2,12 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createGuestVmClient } from "../lib/vm/client.js";
+import { GuestPreviewSession, resolvePreviewPath } from "../lib/vm/preview.js";
 import { useI18n } from "./I18n";
 import { containWheel, guardEmbeddedView } from "./inputGuards";
 
 const VIEWS = [
   { id: "terminal", labelKey: "demo.terminal", fallback: "Terminal", channel: 1 },
   { id: "web", labelKey: "demo.web", fallback: "Web" },
+  { id: "browser", labelKey: "demo.browser", fallback: "Browser" },
   { id: "shell", labelKey: "demo.shell", fallback: "Shell", channel: 2 },
 ];
 
@@ -46,6 +48,138 @@ function PanelLoader({ web = false, children }) {
       </svg>
       <span>{children}</span>
       <div className="vm-loader-track" aria-hidden="true" />
+    </div>
+  );
+}
+
+function normalizePreviewPath(value) {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return "/";
+  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+}
+
+function BrowserPanel({ client, active, t }) {
+  const allowedPorts = Array.isArray(client.config?.allowedPorts)
+    ? client.config.allowedPorts.filter((port) => Number.isInteger(port) && port > 0 && port < 65536)
+    : [];
+  const defaultPort = allowedPorts.includes(8000) ? 8000 : (allowedPorts[0] ?? 8000);
+  const [activated, setActivated] = useState(active);
+  const [port, setPort] = useState(defaultPort);
+  const [path, setPath] = useState("/");
+  const [applied, setApplied] = useState({ port: defaultPort, path: "/", nonce: 0 });
+  const [session, setSession] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const containerRef = useRef(null);
+  const hasPorts = allowedPorts.length > 0;
+
+  useEffect(() => {
+    if (active) setActivated(true);
+  }, [active]);
+
+  useEffect(() => {
+    if (!activated || !hasPorts) return undefined;
+    const container = containerRef.current;
+    if (!container) return undefined;
+    const title = `${t("demo.browser", "Browser")} · 127.0.0.1:${applied.port}`;
+    let next;
+    try {
+      next = new GuestPreviewSession({
+        client,
+        container,
+        port: applied.port,
+        title,
+        onNavigate: (nextPath) => {
+          setPath(nextPath);
+          setApplied((current) => ({
+            ...current,
+            path: nextPath,
+            nonce: current.nonce + 1,
+          }));
+        },
+      });
+    } catch (sessionError) {
+      setError(sessionError instanceof Error ? sessionError.message : String(sessionError));
+      return undefined;
+    }
+    setError("");
+    setSession(next);
+    return () => {
+      next.dispose();
+      setSession((current) => (current === next ? null : current));
+    };
+    // Locale switches should not reload an already-mounted preview.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activated, hasPorts, client, applied.port]);
+
+  useEffect(() => {
+    if (!session || session.disposed) return undefined;
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    session.load(applied.path).then(() => {
+      if (!cancelled) setLoading(false);
+    }).catch((loadError) => {
+      if (cancelled) return;
+      if (loadError && typeof loadError === "object" && loadError.name === "AbortError") return;
+      setLoading(false);
+      setError(loadError instanceof Error ? loadError.message : String(loadError));
+    });
+    return () => { cancelled = true; };
+  }, [session, applied.path, applied.nonce]);
+
+  if (!hasPorts) {
+    return (
+      <div className="vm-notice" role="status">
+        {t("demo.browserUnavailable", "Browser preview requires a guest image with allowed preview ports.")}
+      </div>
+    );
+  }
+
+  const submit = (event) => {
+    event.preventDefault();
+    const nextPort = Number(port);
+    if (!allowedPorts.includes(nextPort)) return;
+    const candidate = resolvePreviewPath(nextPort, normalizePreviewPath(path), "/");
+    if (!candidate) {
+      setError(t("demo.browserInvalidPath", "Enter a path on the selected guest port, starting with /."));
+      return;
+    }
+    setPath(candidate);
+    setError("");
+    setApplied((current) => ({ port: nextPort, path: candidate, nonce: current.nonce + 1 }));
+  };
+
+  return (
+    <div className="vm-browser-shell">
+      <form className="vm-browser-bar" onSubmit={submit}>
+        <label>
+          <span>{t("demo.browserPort", "Port")}</span>
+          <select value={port} onChange={(event) => setPort(Number(event.target.value))}>
+            {allowedPorts.map((allowed) => (
+              <option key={allowed} value={allowed}>{allowed}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>{t("demo.browserPath", "Path")}</span>
+          <input
+            value={path}
+            onChange={(event) => setPath(event.target.value)}
+            spellCheck={false}
+            autoComplete="off"
+            aria-label={t("demo.browserPath", "Path")}
+          />
+        </label>
+        <button type="submit">{t("demo.browserOpen", "Open")}</button>
+      </form>
+      <div className="vm-browser-stage">
+        <div ref={containerRef} className="vm-browser-content" />
+        {loading && !error && (
+          <PanelLoader web>{t("demo.browserLoading", "Loading guest preview…")}</PanelLoader>
+        )}
+        {error && <div className="vm-browser-status" role="alert">{error}</div>}
+      </div>
     </div>
   );
 }
@@ -605,6 +739,8 @@ export default function WebVmWorkspace() {
                   <PanelLoader web={id === "web"}>{statusText(status.state, status, t)}</PanelLoader>
                 ) : id === "web" ? (
                   <WebPanel client={client} active={view === id} t={t} />
+                ) : id === "browser" ? (
+                  <BrowserPanel client={client} active={view === id} t={t} />
                 ) : (
                   <TerminalPanel client={client} channel={channel} active={view === id}
                     ariaLabel={id === "shell" ? t("demo.shellAria") : t("demo.terminalAria")} />

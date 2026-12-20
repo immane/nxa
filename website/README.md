@@ -12,8 +12,8 @@ No server executes user tasks or proxies model traffic for the demo.
 
 - Retro terminal landing page with hero, collapsible feature list, live demo,
   install commands and copy buttons.
-- Live WebVM workspace with Terminal, Web and Shell views, Save, Reset,
-  Fullscreen and a resizable panel.
+- Live WebVM workspace with Terminal, Web, Browser and Shell views, Save,
+  Reset, Fullscreen and a resizable panel.
 - Trusted same-origin nxa Web client connected to the guest server through a
   dedicated `MessageChannel` bridge.
 - Browser-local checkpoints in OPFS/IndexedDB with automatic initial save,
@@ -178,6 +178,26 @@ flowchart TB
   without resetting the VM. The guest server remains behind the Worker's
   authenticated hvc3 channel.
 - **Shell**: xterm.js attached to the guest shell PTY (hvc2).
+- **Browser**: static HTTP preview of fixed allowlisted guest loopback ports
+  (`3000`, `4173`, `5173`, `8000`, `8080`, `8888`; default `8000`). The image's
+  BusyBox `httpd` already serves `/workspace/site` on port 8000, so writing
+  `/workspace/site/index.html` and reloading the tab previews it without
+  starting a server. The parent fetches the entry HTML and same-port CSS,
+  classic scripts, images, fonts and media through the VM client, inlines them
+  into a self-contained document, and mounts it only inside an opaque-origin
+  sandboxed iframe (`sandbox="allow-scripts"` plus a restrictive inline CSP).
+  Relative links, GET forms and `fetch`/`XMLHttpRequest` calls to the active
+  port are bridged over a token-checked `postMessage` channel; external URLs,
+  ES module imports, workers, frames, WebSockets and host-origin requests are
+  not available. Responses carrying `X-Frame-Options` or CSP
+  `frame-ancestors` are refused rather than weakened. Per-page limits are 32
+  inlined assets / 8 MiB total alongside the proxy's 64 KiB request, 1 MiB
+  response and 4 concurrent-stream limits.
+- **Guest instructions**: `/workspace/AGENTS.md` is baked into the image and
+  loaded automatically as bounded workspace instructions by nxa server, TUI
+  and headless sessions. It tells the guest's nxa that it is in a restricted
+  browser-hosted Linux environment, how to use the Browser tab, and the
+  provider/CORS and persistence limits.
 - **Input containment**: Page zoom is disabled (non-scalable viewport,
   `touch-action`, and blocked pinch, Ctrl/Cmd+wheel and zoom-key gestures,
   including inside the Web iframe). Wheel input inside `.vm-tab-panels` scrolls
@@ -209,7 +229,11 @@ SAMEORIGIN` (the trusted same-origin nxa Web demo shell is framed in the Web
 tab; the guest server's native `X-Frame-Options: DENY` / `frame-ancestors
 'none'` headers are never weakened), `X-Content-Type-Options: nosniff`,
 `Referrer-Policy`, `Permissions-Policy`, and disables `X-Powered-By`.
-`/webvm-assets/*` is served immutable; `/webvm/lib/*` revalidates.
+Guest HTML from the Browser tab is never served from the website origin or
+executed in the host document: it is transformed into a self-contained
+sandboxed `srcdoc` document with its own restrictive CSP and communicates only
+through the controlled VM client. `/webvm-assets/*` is served immutable;
+`/webvm/lib/*` revalidates.
 
 ## Deployment
 

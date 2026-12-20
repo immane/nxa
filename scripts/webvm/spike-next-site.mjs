@@ -100,7 +100,9 @@ try {
   const page = await context.newPage();
   await page.addInitScript(() => {
     window.addEventListener('message', (event) => {
-      if (event.source && event.source !== window) event.stopImmediatePropagation();
+      if (event.source && event.source !== window && event.data?.__nxaPreview !== true) {
+        event.stopImmediatePropagation();
+      }
     }, true);
   });
   page.setDefaultTimeout(timeout);
@@ -330,6 +332,43 @@ try {
       && shell.querySelector('#message')?.disabled === false;
   }, null, { timeout: 45000 });
   console.log(`P5: reload restored guest in ${result.demoReloadReadyMs} ms (first boot ${result.demoFirstReadyMs} ms)`);
+
+  // Browser tab previews fixed guest loopback HTTP ports in an opaque sandboxed iframe.
+  await page.locator('#demo-tab-browser').click();
+  const browserPanel = page.locator('#demo-panel-browser');
+  await page.waitForSelector('#demo-panel-browser iframe.vm-browser-frame', { timeout: 30000 });
+  const previewPorts = await browserPanel.locator('.vm-browser-bar select option').evaluateAll(
+    (options) => options.map((option) => Number(option.value)),
+  );
+  assert(JSON.stringify(previewPorts) === JSON.stringify([3000, 4173, 5173, 8000, 8080, 8888]),
+    `unexpected allowed preview ports: ${JSON.stringify(previewPorts)}`);
+  assert(await browserPanel.locator('.vm-browser-bar select').inputValue() === '8000',
+    'Browser preview did not default to port 8000');
+  assert(await browserPanel.locator('iframe.vm-browser-frame').getAttribute('sandbox') === 'allow-scripts',
+    'Browser preview sandbox is not opaque-origin allow-scripts');
+  let previewFrame = null;
+  for (let attempt = 0; attempt < 80 && !previewFrame; attempt += 1) {
+    for (const candidate of page.frames()) {
+      if (candidate === page.mainFrame()) continue;
+      try {
+        if (await candidate.evaluate(() => document.querySelector('h1')?.textContent === 'nxa guest preview is ready')) {
+          previewFrame = candidate;
+          break;
+        }
+      } catch {}
+    }
+    if (!previewFrame) await sleep(100);
+  }
+  assert(previewFrame, 'Browser preview guest iframe did not render the default /workspace/site/index.html');
+  const previewState = await previewFrame.evaluate(() => ({
+    origin: window.origin,
+    csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content || '',
+  }));
+  assert(previewState.origin === 'null', `Browser preview iframe is not opaque-origin: ${previewState.origin}`);
+  assert(previewState.csp.includes("default-src 'none'") && previewState.csp.includes("connect-src 'none'"),
+    `Browser preview CSP missing restrictions: ${previewState.csp}`);
+  result.flags.browserView = true;
+  console.log('P5: Browser tab previewed guest HTTP in an opaque sandboxed iframe');
 
   // No default server proxy: all requests observed by the page are same-origin.
   const origin = new URL(base).origin;
