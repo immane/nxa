@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Write the immutable browser-guest manifest for immutable publishing."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+MAX_BASE_IMAGE_BYTES = 10_000_000
+
+
+def file_record(path: Path) -> dict:
+    data = path.read_bytes()
+    return {
+        "path": path.name,
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--kernel", type=Path, required=True)
+    parser.add_argument("--rootfs", type=Path, required=True)
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--installer", type=Path, required=True)
+    parser.add_argument("--build-id", required=True)
+    parser.add_argument("--nxa-version", required=True)
+    parser.add_argument("--toolchain-url", required=True)
+    parser.add_argument("--toolchain-sha256", required=True)
+    parser.add_argument("--linux-source-sha256", required=True)
+    parser.add_argument("--busybox-source-sha256", required=True)
+    parser.add_argument("--libcap-version", required=True)
+    parser.add_argument("--libcap-sha256", required=True)
+    parser.add_argument("--bubblewrap-version", required=True)
+    parser.add_argument("--bubblewrap-sha256", required=True)
+    args = parser.parse_args()
+
+    kernel = file_record(args.kernel)
+    rootfs = file_record(args.rootfs)
+    package = file_record(args.package)
+    installer = file_record(args.installer)
+    base_bytes = kernel["bytes"] + rootfs["bytes"]
+    if base_bytes > MAX_BASE_IMAGE_BYTES:
+        raise SystemExit(f"base Linux image is {base_bytes} bytes, over {MAX_BASE_IMAGE_BYTES}")
+    if not args.build_id or len(args.build_id) > 63:
+        raise SystemExit("invalid build id")
+
+    manifest = {
+        "schema": 1,
+        "artifactVersion": 1,
+        "guestBuildId": args.build_id,
+        "nxaVersion": args.nxa_version,
+        "target": "i686-unknown-linux-musl",
+        "buildProfile": "release-linux-package",
+        "rust": "1.99.0",
+        "linux": {
+            "version": "6.18.7",
+            "sourceSha256": args.linux_source_sha256,
+            "kernel": kernel,
+        },
+        "busybox": {
+            "version": "1.38.0",
+            "sourceSha256": args.busybox_source_sha256,
+        },
+        "execution": {
+            "profile": "A",
+            "sandbox": "bubblewrap",
+            "bubblewrapVersion": args.bubblewrap_version,
+            "bubblewrapSourceSha256": args.bubblewrap_sha256,
+            "libcapVersion": args.libcap_version,
+            "libcapSourceSha256": args.libcap_sha256,
+        },
+        "toolchain": {
+            "name": "musl.cc i686-linux-musl-cross, gcc 11.2.1",
+            "url": args.toolchain_url,
+            "archiveSha256": args.toolchain_sha256,
+        },
+        "image": {
+            "kernel": kernel,
+            "rootfs": rootfs,
+            "baseBytes": base_bytes,
+            "baseLimitBytes": MAX_BASE_IMAGE_BYTES,
+            "memoryBytes": 128 * 1024 * 1024,
+            "cmdline": "console=ttyS0,115200 rdinit=/init panic=-1",
+        },
+        "package": {
+            **package,
+            "installer": installer,
+            "installerProtocol": 1,
+            "maxPackageBytes": 16 * 1024 * 1024,
+            "maxChunkBytes": 4000,
+        },
+    }
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    print(json.dumps({"out": str(args.out), "baseBytes": base_bytes, "packageBytes": package["bytes"]}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

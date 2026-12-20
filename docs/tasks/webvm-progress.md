@@ -8,108 +8,131 @@ another model can resume without reading the whole session.
 ## Environment
 
 - Host: macOS arm64, Docker 29.10.1 with linux/amd64 and linux/386 execution.
-- Builder image: `packaging/webvm/builder.Dockerfile`
-  (`nxa-webvm-builder:p0` for builds, `nxa-webvm-tools:p0` adds QEMU).
+- Builder image: `packaging/webvm/builder.Dockerfile` (`nxa-webvm-builder:p1`).
 - Rust: 1.99.0, profile `release-linux-package`, locked dependencies.
-- Linux: Buildroot 2026.08.3 configuration in `packaging/webvm/`; Linux
-  6.18.7, BusyBox 1.38.0 static i386 for the P0 spike.
-- Browser check: v86 0.5.494, Playwright Chromium 160 on macOS arm64.
-- Evidence: [webvm-p0.json](evidence/webvm-p0.json).
+- Direct pinned build (Buildroot rejected for emulated builder, see P1 notes):
+  musl.cc i686-linux-musl cross gcc 11.2.1, Linux 6.18.7, BusyBox 1.38.0,
+  libcap 2.78, Bubblewrap 0.13.1.
+- Browser check: v86 0.5.494, headless Chromium 160 via Playwright.
+- Evidence: P0 [webvm-p0.json](evidence/webvm-p0.json), P1
+  [webvm-p1.json](evidence/webvm-p1.json).
 
 ## P0 — complete (2026-12-20)
 
 - [x] Bridge contract in `website/lib/bridge/`: versioned handshake, bounded
       frames, error codes, Direct provider path, Offline mode and a fake relay.
       `npm run test:bridge --prefix website` passes 18 fixtures.
-- [x] Cross-compile the complete `nxa` CLI on Linux for
-      `i686-unknown-linux-gnu` and `i686-unknown-linux-musl`.
-  - musl: ELF 32-bit static, 4,995,900 bytes, runs in the guest.
-  - gnu: ELF 32-bit PIE, 5,262,520 bytes, compiles; runtime not tested in the
-    minimal guest because it needs libc, libm and libgcc_s.
-- [x] Boot a real i686 Linux guest under QEMU and verify CLI, `vi`, server,
+- [x] Cross-compile complete `nxa` CLI for i686 GNU and musl; musl static
+      binary runs in the guest.
+- [x] Boot a real i686 guest in QEMU and v86/Chromium; verify CLI, `vi`, server,
       embedded Web client and TUI.
-- [x] Verify the same image and commands in v86 under headless Chromium.
-- [x] Record image sizes, hashes, findings and P0 limitations.
+- [x] Record P0 sizes, hashes and findings in [webvm-p0.json](evidence/webvm-p0.json).
 
-### P0 measurements
+## P1 — complete (2026-12-20)
 
-| Artifact | Bytes | Notes |
-| --- | ---: | --- |
-| `bzImage` | 1,569,280 | Linux 6.18.7, `release-linux-package`-like size config |
-| `rootfs-base.cpio.gz` | 1,051,555 | BusyBox + overlay, no nxa |
-| Base Linux image | **2,620,835** | 2.50 MiB, below the 10,000,000-byte gate |
-| `rootfs.cpio.gz` with nxa | 3,433,602 | spike installed nxa directly |
-| Base + nxa spike | 5,002,882 | P1 will install nxa separately |
-| `nxa-i686-musl` | 4,995,900 | static, stripped |
-| `nxa-i686-gnu` | 5,262,520 | dynamic, not run in guest |
+Deliverable: reproducible guest image, boot-time private installer, and
+sandbox Profile A validation. Evidence: [webvm-p1.json](evidence/webvm-p1.json).
 
-P0 test results:
+- [x] Reproducible build script: `scripts/webvm/build-p1.sh` (Docker wrapper)
+      and `scripts/webvm/build-p1-inner.sh` (Linux direct build).
+      - All source archives are pinned by version and SHA-256, cached under
+        `dist/webvm/cache/downloads` (ignored).
+      - `write-manifest.py` emits `dist/webvm/manifest.json` with artifact
+        sizes, hashes and protocol constants.
+      - Fixed `SOURCE_DATE_EPOCH=1797494600`, `KBUILD_BUILD_TIMESTAMP`,
+        deterministic BusyBox config, normalized rootfs mtimes, cpio
+        `--reproducible`, `gzip -n -9`.
+      - Buildroot 2026.08 was tested and dropped: `linux/Config.in` selects
+        host-kmod -> host-meson -> from-source host-cmake; in emulated Docker
+        this exceeded 30 minutes. No Buildroot files remain in the tree.
+- [x] Private boot installer: `packaging/webvm/installer/nxa-webvm-install.c`
+      + `sha256.c`, cross-compiled static. Protocol v1 over virtio-console
+      `/dev/hvc0`: READY/BEGIN/DATA/ACK/COMMIT/INSTALLED/ERROR, 4000-byte
+      chunks, stop-and-wait ACK flow control, SHA-256, build-ID check,
+      mkstemp staging, fsync + fchmod + rename, directory fsync, cleanup on
+      failure, 45 s host deadline. Host helpers are
+      `scripts/webvm/installer_protocol.py` and `installer-protocol.mjs`.
+- [x] Rootfs bootstrap: `packaging/webvm/rootfs/init` mounts tmpfs `/newroot`,
+      copies rootfs and `switch_root`s into it (so Bubblewrap's `pivot_root`
+      works), then `/etc/init.d/rcS` brings up loopback, runs the installer
+      synchronously before getty, and prints `NXA_WEBVM_READY installed|failed`.
+- [x] Sandbox Profile A: static Bubblewrap 0.13.1 + static libcap 2.78,
+      kernel config includes POSIX timers, 32-bit compat time, virtio-console,
+      namespaces (USER/PID/NET/UTS/IPC), SYSVIPC, cgroups.
+- [x] Final sizes (manifest):
+      - `nxa-webvm-bzImage`: 1,597,952 bytes, sha256 `e8d1dfa1...`
+      - `nxa-webvm-rootfs.cpio.gz`: 628,875 bytes, sha256 `30807f03...`
+      - **Base Linux image: 2,226,827 bytes** (limit 10,000,000)
+      - `nxa-i686-linux-musl`: 4,995,900 bytes, sha256 `b5c8935b...`
+      - `nxa-webvm-install`: 37,884 bytes
+- [x] QEMU final run passed in 21.2 s (boot marker 8.8 s): installer accepted
+      4,995,900 bytes, CLI, `vi`, server `/health`, 57,550-byte Web page,
+      Bubblewrap isolation checks (writable workspace, read-only `/etc`,
+      private `/tmp`, unshare-all network denial, `--share-net` success,
+      process teardown), TUI render/return.
+- [x] v86 final run passed in 18.7 s (install 8.4 s, boot marker 8.5 s):
+      same installer + CLI + vi + Web + Bubblewrap checks + TUI.
+- [x] Corrupt package tests passed:
+      - PTY state machine tests: valid install, corrupt digest rejected with
+        prior binary intact, wrong build ID rejected before staging, timeout.
+      - QEMU fresh rootfs + corrupt package: rejected, no `/usr/bin/nxa`.
+      - QEMU rootfs with sentinel `/usr/bin/nxa` + corrupt package: rejected,
+        sentinel preserved, no staging file remains.
+- [x] Reproducibility observations: kernel `e8d1df...` matched across two clean
+      builds of the final kernel config; rootfs `08d22a...` matched across two
+      clean builds before the intentional `/init` + chunk-size changes; the
+      final rootfs `30807f...` was rebuilt once after those input changes.
 
-- QEMU: boot marker 4.2 s; full scripted check 12.6 s.
-- v86 in Playwright Chromium: boot marker 1.8 s; full scripted check 9.3 s.
-- Both passed `uname -m` = `i686`, `nxa -V` = `0.5.1-beta.2`,
-  `nxa --help`, `vi` insert + `:wq` save, `nxa server --port 0 --tools fake`
-  on loopback, `GET /health` = `ok`, embedded page 57,550 bytes, TUI
-  onboarding frame rendered and Ctrl-C returned to the shell.
+### P1 pitfalls / implementation notes
 
-### P0 findings / pitfalls
-
-1. **Kernel config:** `CONFIG_POSIX_TIMERS=y` and
-   `CONFIG_COMPAT_32BIT_TIME=y` are required. With tinyconfig defaults, the
-   static i686 musl time syscalls return `ENOSYS`; `std::thread::sleep` then
-   panics in Rust std (`clock_nanosleep` assertion) and the TUI aborts.
-   Loopback also needs `ifconfig lo ... up` in `/etc/init.d/rcS`.
-2. **v86 memory:** 64 MiB fails with `RangeError: offset is out of bounds` in
-   v86's bzImage loader; 128 MiB works. The 64 MiB QEMU run works because it
-   does not use v86's loader placement.
-3. **Serial terminal:** BusyBox `vi` queries cursor position if the tty has no
-   window size. Set `stty rows 24 cols 80`; tests that strip ANSI and emulate
-   DSR (`ESC[6n` → `ESC[1;1R`) work reliably.
-4. **Buildroot under amd64 emulation:** its internal GCC toolchain did not
-   finish in 30 minutes; the P0 image was built with the cross compiler
-   already in the builder (kernel `make O=... ARCH=x86 CROSS_COMPILE=i686-linux-gnu-`
-   and static BusyBox). `packaging/webvm/nxa_x86_defconfig` still describes
-   the full Buildroot route for P1; do not assume it has completed. Use an
-   external prebuilt i686 musl toolchain or a native x86_64 builder and record
-   the selected toolchain.
-5. **Reproducibility gap:** the kernel/BusyBox Bash commands used to build the
-   P0 image are not yet packaged in one script. `scripts/webvm/assemble-rootfs.sh`
-   assembles a given BusyBox build and nxa binary into a gzipped initramfs;
-   P1 must add pinned downloads/checksums and an installer.
+1. **Buildroot:** selecting `BR2_LINUX_KERNEL` unconditionally selects
+   `BR2_PACKAGE_HOST_KMOD`; Buildroot 2026.08 kmod uses host-meson + host-cmake.
+   On emulated amd64 Docker this stalls for 20-30+ minutes. Direct pinned build
+   avoids host-cmake entirely and is what `build-p1.sh` runs.
+2. **musl-cross defaults:** toolchain is static-PIE by default. BusyBox needs
+   `CONFIG_EXTRA_CFLAGS/LDFLAGS="-no-pie"` (hardware SHA text relocations).
+   Bubblewrap static link needs libcap built with `SHARED=no` and `-static`
+   in the Meson cross file.
+3. **virtio-console RX:** Linux allocates `PAGE_SIZE` (4096) RX buffers.
+   Installer DATA chunks are 4000 bytes so a 12-byte frame header + payload
+   fits one v86 buffer. 16 KB chunks caused v86 timeout while QEMU worked.
+4. **initramfs root:** Bubblewrap `pivot_root` fails with `EINVAL` on rootfs.
+   `/init` copies the rootfs to a tmpfs mount and `switch_root`s before running
+   `/sbin/init`; boot cmdline must use `rdinit=/init`.
+5. **IPC namespace:** `CONFIG_IPC_NS` is dropped unless `CONFIG_SYSVIPC=y`;
+   `bwrap --unshare-all` then fails with EINVAL.
+6. **Installer bugs fixed during tests:** send ACK 0 after BEGIN; copy the
+   32-byte expected digest out of the reusable payload buffer before reading
+   DATA frames; gate chunk size to 4000.
 
 ### Current files
 
-- `packaging/webvm/`: builder Dockerfile, Buildroot defconfig, kernel config,
-  BusyBox fragment, rootfs overlay (`etc/init.d/rcS` sets loopback and mounts
-  tmpfs/devpts), assembly script.
-- `scripts/webvm/smoke-guest.py`: QEMU serial harness with ANSI stripping,
-  DSR reply and real command assertions.
-- `scripts/webvm/spike-v86.mjs`: local HTTP fixture serving v86, firmware and
-  the image; drives the browser and records serial output.
-- `website/lib/bridge/`: protocol, direct, offline, fake relay and tests.
+- `packaging/webvm/`: `builder.Dockerfile`, `linux.config`, `busybox.config`,
+  `patches/busybox/`, `rootfs/` (`init`, rcS, inittab, profile, passwd/group,
+  hostname, motd, build-id), `installer/` C sources.
+- `scripts/webvm/`: `build-p1.sh`, `build-p1-inner.sh`, `write-manifest.py`,
+  `installer_protocol.py`, `installer-protocol.mjs`, `test-installer.py`,
+  `smoke-guest.py` (QEMU), `spike-v86.mjs` (browser).
+- `website/lib/bridge/`: Direct/Offline/fake-relay contracts + 18 tests.
 
-Generated files (ignored): `dist/webvm/nxa-i686-{musl,gnu}`. Temp build tree
-used for P0: `/var/folders/.../T/nxa-webvm-build/` (kbuild2, busybox-1.38.0,
-v86 package, firmware, rootfs, image, qemu.log, v86-out). Recreate it from the
-configs; do not rely on the temp path surviving.
+Generated ignored artifacts: `dist/webvm/` (`manifest.json`,
+`nxa-webvm-bzImage`, `nxa-webvm-rootfs.cpio.gz`, `nxa-i686-linux-musl`,
+`nxa-webvm-install`, `cache/`).
 
-## P1 — next
+## P2 — next
 
-1. Turn the P0 build into a reproducible script with pinned toolchain/kernel/
-   BusyBox downloads, checksums and a manifest; make Buildroot finish or use a
-   documented external toolchain.
-2. Add the boot-time install channel: verified package transfer to `/usr/bin/nxa`,
-   atomic replacement, build-id check, no network installer shell.
-3. Measure `bwrap` profile A size and functionality; only if it fails, assess
-   the WebVM-only profile B without changing native policy.
-4. Repeat QEMU and v86 smoke after installing nxa through the new path.
-5. Record image size, checksums and failure cases in evidence.
+1. Replace the serial console-only interaction with dedicated TUI/Shell PTYs
+   and a typed channel; evaluate xterm.js; preserve PTYs across view switches.
+2. Add the local authenticated nxa Web inner channel for the trusted Web client
+   shell without weakening native `X-Frame-Options: DENY` / `frame-ancestors`.
+3. Verify real nxa model-driven tool execution and `host_exec` inside the guest
+   (Bubblewrap direct tests already pass).
+4. Repeat P1 checks after adding PTY/Web channels; extend evidence.
 
 ## Open decisions / limits
 
-- Sandbox profile A vs B remains **undecided**; do not add an unsandboxed native
-  fallback.
-- Network Bridge has only Direct/Offline/fake-relay contracts; no real relay or
-  guest WAN/DNS/TLS path yet. No provider tests have been run from a browser.
-- Browser peak memory, guest RSS, key echo latency, Firefox/Safari, snapshots,
-  Web inner channel and multi-view PTYs remain for P2–P6.
+- Sandbox Profile A (Bubblewrap 0.13.1) is selected; native nxa policy is
+  unchanged.
+- Network Bridge has Direct/Offline/fake-relay contracts; no real relay or
+  guest WAN/DNS/TLS path yet; no provider tests from a browser.
+- Browser peak memory, Firefox/Safari, snapshots and persistence remain P4–P6.

@@ -3,7 +3,7 @@
 /bin/mount -t proc proc /proc
 /bin/mount -t sysfs sysfs /sys
 /bin/mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
-/bin/mkdir -p /dev/pts /dev/shm /tmp /run /workspace /root
+/bin/mkdir -p /dev/pts /dev/shm /tmp /run /workspace /root /etc/nxa-webvm
 /bin/mount -t devpts devpts /dev/pts
 /bin/mount -t tmpfs tmpfs /tmp
 /bin/mount -t tmpfs tmpfs /run
@@ -14,4 +14,20 @@
 /bin/ln -sf /proc/self/fd/0 /dev/stdin
 /bin/ln -sf /proc/self/fd/1 /dev/stdout
 /bin/ln -sf /proc/self/fd/2 /dev/stderr
-printf '\nNXA_WEBVM_READY\n' >/dev/console
+
+# The installer holds the only privileged channel open until the package is
+# validated and installed. The shell/getty is started by init only after this
+# script returns, so no user command runs while the installer is listening.
+install_result=skipped
+if [ -x /usr/libexec/nxa-webvm-install ]; then
+    if /usr/libexec/nxa-webvm-install \
+        --channel /dev/hvc0 \
+        --dest /usr/bin/nxa \
+        --build-id-file /etc/nxa-webvm/build-id \
+        --timeout 45; then
+        install_result=installed
+    else
+        install_result=failed
+    fi
+fi
+printf '\nNXA_WEBVM_READY %s\n' "$install_result" >/dev/console

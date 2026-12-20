@@ -1,0 +1,16 @@
+#!/bin/sh
+# Bootstrap initramfs init: move to a tmpfs root so tools that need pivot_root
+# (Bubblewrap) do not operate directly on the kernel's rootfs ramfs.
+/bin/mount -t proc proc /proc
+/bin/mount -t sysfs sysfs /sys
+/bin/mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+/bin/mkdir -p /newroot
+/bin/mount -t tmpfs -o mode=0755 tmpfs /newroot
+for directory in bin sbin usr etc lib root workspace; do
+    if [ -e "/$directory" ]; then
+        /bin/cp -a "/$directory" /newroot/
+    fi
+done
+/bin/mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/tmp \
+    /newroot/run /newroot/workspace
+exec /bin/busybox switch_root /newroot /sbin/init

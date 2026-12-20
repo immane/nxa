@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive a real i686 guest over ttyS0 and verify the P0 commands.
+"""Drive a real i686 guest over ttyS0 and verify the P1 install/boot checks.
 
 This script runs QEMU (use a Linux builder on hosts that cannot run it
 natively). It does not emulate command results: each assertion waits for
@@ -9,13 +9,17 @@ bytes produced by the guest. ANSI escapes are stripped only for matching.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import select
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+from installer_protocol import InstallerError, install_socket
 
 ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[()][A-Z0-9])")
 
@@ -102,11 +106,20 @@ def main() -> int:
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--initrd", type=Path, required=True)
     parser.add_argument("--log", type=Path, required=True)
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--build-id", required=True)
+    parser.add_argument("--expect", choices=("success", "corrupt-package"), default="success")
+    parser.add_argument("--preserve-marker")
     parser.add_argument("--memory", default="64M")
     parser.add_argument("--timeout", type=float, default=90)
     args = parser.parse_args()
 
     args.log.parent.mkdir(parents=True, exist_ok=True)
+    control_socket = f"/tmp/nxa-webvm-ctl-{os.getpid()}.sock"
+    try:
+        os.unlink(control_socket)
+    except FileNotFoundError:
+        pass
     argv = [
         args.qemu,
         "-nographic",
@@ -115,12 +128,46 @@ def main() -> int:
         "-m", args.memory,
         "-kernel", str(args.kernel),
         "-initrd", str(args.initrd),
-        "-append", "console=ttyS0,115200 rdinit=/sbin/init panic=-1",
+        "-append", "console=ttyS0,115200 rdinit=/init panic=-1",
+        "-device", "virtio-serial-pci",
+        "-chardev", f"socket,id=nxactl,path={control_socket},server=on,wait=off",
+        "-device", "virtconsole,chardev=nxactl",
     ]
     guest = Guest(argv, args.log)
+    control = None
     started = time.monotonic()
     try:
-        boot = guest.wait("NXA_WEBVM_READY", args.timeout)
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                control = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                control.connect(control_socket)
+                break
+            except OSError:
+                control.close()
+                control = None
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("QEMU control socket did not appear")
+                time.sleep(0.05)
+
+        package = args.package.read_bytes()
+        digest = hashlib.sha256(package).digest()
+        if args.expect == "corrupt-package":
+            corrupted = bytearray(package)
+            corrupted[len(corrupted) // 2] ^= 0xFF
+            try:
+                install_socket(control, bytes(corrupted), args.build_id, timeout=args.timeout, digest=digest)
+            except InstallerError as error:
+                assert "digest" in str(error), str(error)
+                print(f"installer rejected corrupted package: {error}")
+            else:
+                raise AssertionError("installer accepted a corrupted package")
+        else:
+            result = install_socket(control, package, args.build_id, timeout=args.timeout)
+            print(f"installer accepted {result['bytes']} bytes sha256={result['sha256']}")
+
+        marker = "NXA_WEBVM_READY installed" if args.expect == "success" else "NXA_WEBVM_READY failed"
+        boot = guest.wait(marker, args.timeout)
         print(f"boot marker after {time.monotonic() - started:.1f}s")
         assert "\n" in boot
         guest.wait("~ # ", 15, 0)
@@ -129,12 +176,26 @@ def main() -> int:
         guest.send(b"stty -echo rows 24 cols 80\r")
         guest.wait("~ # ", 5, since)
 
-        out = guest.line("echo P0_SHELL_READY", "P0_SHELL_READY")
-        assert "P0_SHELL_READY" in out
+        if args.expect != "success":
+            out = guest.line("ls -a /usr/bin; echo P1_BIN_LIST", "P1_BIN_LIST", 15)
+            assert ".nxa-install-" not in out, out
+            if args.preserve_marker:
+                out = guest.line("cat /usr/bin/nxa; echo P1_PRESERVED", "P1_PRESERVED", 15)
+                assert args.preserve_marker in out, out
+                print("prior nxa preserved after rejected package")
+            else:
+                out = guest.line("test ! -e /usr/bin/nxa && echo P1_NO_NXA", "P1_NO_NXA", 15)
+                assert "P1_NO_NXA" in out, out
+                print("no nxa installed after rejected package")
+            guest.line("echo P1_FAIL_PATH_DONE", "P1_FAIL_PATH_DONE", 15)
+            return 0
+
+        out = guest.line("echo P1_SHELL_READY", "P1_SHELL_READY")
+        assert "P1_SHELL_READY" in out
 
         out = guest.line(
-            "uname -m; nxa -V; nxa --help | head -1; echo P0_CLI_DONE",
-            "P0_CLI_DONE",
+            "uname -m; nxa -V; nxa --help | head -1; echo P1_CLI_DONE",
+            "P1_CLI_DONE",
         )
         assert "i686" in out, out
         assert "nxa 0.5.1-beta.2" in out, out
@@ -184,6 +245,65 @@ def main() -> int:
         assert count and int(count.group(1)) > 1000, out
         print(f"Web: server on {port}, health ok, embedded page {count.group(1)} bytes")
 
+        out = guest.line(
+            "test -x /usr/bin/bwrap && bwrap --version; echo P1_BWRAP_DONE",
+            "P1_BWRAP_DONE",
+            15,
+        )
+        assert "bubblewrap" in out, out
+        bwrap = (
+            "bwrap --die-with-parent --new-session --unshare-all "
+            "--proc /proc --dev /dev --ro-bind / / --bind /workspace /workspace "
+            "--tmpfs /tmp --chdir /workspace"
+        )
+        out = guest.line(
+            f"{bwrap} /bin/sh -c 'echo sandbox > /workspace/sandbox.txt; "
+            "echo private > /tmp/bwrap-tmp.txt; test -f /tmp/bwrap-tmp.txt && echo BWRAP_WRITE_OK'; "
+            "echo P1_BWRAP_WRITE_DONE",
+            "P1_BWRAP_WRITE_DONE",
+            20,
+        )
+        assert "BWRAP_WRITE_OK" in out, out
+        out = guest.line(
+            "test ! -e /tmp/bwrap-tmp.txt && echo BWRAP_TMP_PRIVATE_OK; echo P1_BWRAP_TMP_DONE",
+            "P1_BWRAP_TMP_DONE",
+            15,
+        )
+        assert "BWRAP_TMP_PRIVATE_OK" in out, out
+        out = guest.line(
+            f"{bwrap} /bin/sh -c 'touch /etc/nxa-denied 2>/dev/null; "
+            "test ! -e /etc/nxa-denied && echo BWRAP_RO_OK'; echo P1_BWRAP_RO_DONE",
+            "P1_BWRAP_RO_DONE",
+            20,
+        )
+        assert "BWRAP_RO_OK" in out, out
+        out = guest.line(
+            f"{bwrap} /bin/sh -c 'wget -T 1 -qO- http://127.0.0.1:{port}/health "
+            ">/dev/null 2>&1; test $? -ne 0 && echo BWRAP_NET_DENIED_OK'; echo P1_BWRAP_NET_DONE",
+            "P1_BWRAP_NET_DONE",
+            20,
+        )
+        assert "BWRAP_NET_DENIED_OK" in out, out
+        out = guest.line(
+            "bwrap --die-with-parent --new-session --unshare-all --share-net "
+            "--proc /proc --dev /dev --ro-bind / / "
+            f"/bin/sh -c 'wget -qO- http://127.0.0.1:{port}/health' "
+            "| grep -q '\"status\":\"ok\"' && echo BWRAP_SHARED_NET_OK; echo P1_BWRAP_SHARED_DONE",
+            "P1_BWRAP_SHARED_DONE",
+            20,
+        )
+        assert "BWRAP_SHARED_NET_OK" in out, out
+        out = guest.line(
+            f"({bwrap} /bin/sh -c 'sleep 29 & wait' & child=$!; sleep 1; "
+            "kill -TERM \"$child\" 2>/dev/null; sleep 1; "
+            "if ps | grep -q '[s]leep 29'; then echo BWRAP_TEARDOWN_FAIL; "
+            "else echo BWRAP_TEARDOWN_OK; fi); echo P1_BWRAP_TEARDOWN_DONE",
+            "P1_BWRAP_TEARDOWN_DONE",
+            20,
+        )
+        assert "BWRAP_TEARDOWN_OK" in out, out
+        print("Sandbox: bubblewrap userns/mount/tmp/net/teardown isolation checks passed")
+
         raw_since = len(guest.raw)
         only_since = guest.mark()
         guest.send(b"nxa tui\r")
@@ -201,14 +321,20 @@ def main() -> int:
         assert "P0_TUI_RETURNED" in out
         print(f"TUI: rendered {len(tui_bytes)} serial bytes and returned to shell")
 
-        guest.line("echo P0_ALL_DONE", "P0_ALL_DONE")
-        print(f"P0 guest smoke passed in {time.monotonic() - started:.1f}s")
+        guest.line("echo P1_ALL_DONE", "P1_ALL_DONE")
+        print(f"P1 guest smoke passed in {time.monotonic() - started:.1f}s")
         return 0
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
     finally:
+        if control is not None:
+            control.close()
         guest.close()
+        try:
+            os.unlink(control_socket)
+        except FileNotFoundError:
+            pass
 
 
 if __name__ == "__main__":

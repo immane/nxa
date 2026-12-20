@@ -1,11 +1,13 @@
 # Browser Linux demo: implementation plan
 
-Status: **P0 feasibility spike passed on 2026-12-20; P1+ pending.** A real
-i686 Linux guest ran under QEMU and v86 in headless Chromium; evidence and
-measurements are in [webvm-p0.json](../tasks/evidence/webvm-p0.json) and
+Status: **P0 and P1 passed on 2026-12-20; P2+ pending.** A real i686 Linux
+guest runs under QEMU and v86 in headless Chromium; the P1 image has a private
+virtio-console installer and Bubblewrap 0.13.1 profile A verified. Evidence is
+in [webvm-p0.json](../tasks/evidence/webvm-p0.json),
+[webvm-p1.json](../tasks/evidence/webvm-p1.json) and
 [webvm-progress.md](../tasks/webvm-progress.md). Provider compatibility,
-checkpoint recovery, the sandbox decision and production deployment are still
-unverified. No sandbox exception is established by this document.
+checkpoint recovery and production deployment are still unverified. No sandbox
+exception is established by this document.
 
 ## 1. User experience and release criteria
 

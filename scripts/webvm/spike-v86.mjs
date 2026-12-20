@@ -1,13 +1,15 @@
 #!/usr/bin/env node
-// P0 browser feasibility spike. Uses a caller-provided v86 installation and
+// P1 browser feasibility and boot-installer check. Uses a caller-provided v86 installation and
 // Playwright core so this script adds no website dependencies before P5.
 // Everything asserted here comes from serial bytes produced by the real guest.
 
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { Decoder, installOverChannel } from './installer-protocol.mjs';
 
 function option(name) {
   const index = process.argv.indexOf(`--${name}`);
@@ -20,6 +22,8 @@ const initrd = path.resolve(option('initrd'));
 const v86Dir = path.resolve(option('v86-dir'));
 const firmwareDir = path.resolve(option('firmware-dir'));
 const outDir = path.resolve(option('out-dir'));
+const packagePath = path.resolve(option('package'));
+const buildId = option('build-id');
 const playwrightDir = path.resolve(option('playwright-dir'));
 const chromiumPath = process.argv.includes('--chromium')
   ? path.resolve(process.argv[process.argv.indexOf('--chromium') + 1]) : undefined;
@@ -43,11 +47,12 @@ const routes = new Map([
 ]);
 
 const pageHtml = `<!doctype html>
-<meta charset="utf-8"><title>P0 v86 spike</title>
+<meta charset="utf-8"><title>P1 v86 spike</title>
 <script type="module">
 import { V86 } from '/v86/libv86.mjs';
 window.__serialText = '';
 window.__serialCount = 0;
+window.__controlBytes = [];
 window.__errors = [];
 const append = (value) => {
   if (window.__serialText.length > 4_000_000) window.__serialText = window.__serialText.slice(-2_000_000);
@@ -66,20 +71,29 @@ try {
     vga_bios: { url: '/firmware/vgabios.bin' },
     bzimage: { url: '/image/bzImage' },
     initrd: { url: '/image/rootfs.cpio.gz' },
-    cmdline: 'console=ttyS0,115200 rdinit=/sbin/init panic=-1',
+    cmdline: 'console=ttyS0,115200 rdinit=/init panic=-1',
     memory_size: 128 * 1024 * 1024,
     vga_memory_size: 2 * 1024 * 1024,
     autostart: true,
     serial_console: { type: 'none' },
+    virtio_console: { type: 'none' },
   });
   window.__vm = vm;
   vm.add_listener('serial0-output-byte', (byte) => {
     window.__serialCount += 1;
     append(String.fromCharCode(byte));
   });
+  vm.add_listener('virtio-console0-output-bytes', (bytes) => {
+    const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    for (const byte of data) window.__controlBytes.push(byte);
+    if (window.__controlBytes.length > 2_000_000) {
+      window.__errors.push('virtio control inbox overflow');
+      window.__controlBytes.length = 0;
+    }
+  });
 } catch (error) {
   window.__errors.push(error?.stack || String(error));
-  append('P0_INIT_ERROR ' + String(error) + '\\n');
+  append('P1_INIT_ERROR ' + String(error) + '\\n');
 }
 </script>`;
 
@@ -132,11 +146,57 @@ async function command(text, marker, waitMs = timeout) {
   return (await serial()).slice(since);
 }
 
+const packageBytes = new Uint8Array(await fs.readFile(packagePath));
+const packageDigest = new Uint8Array(crypto.createHash('sha256').update(packageBytes).digest());
+const controlDecoder = new Decoder();
+let controlFrames = [];
+let controlError = null;
+
+async function sendControl(bytes) {
+  await page.evaluate(
+    (values) => window.__vm.bus.send('virtio-console0-input-bytes', Uint8Array.from(values)),
+    Array.from(bytes),
+  );
+}
+async function readControlFrame(waitMs) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    if (controlFrames.length > 0) return controlFrames.shift();
+    if (controlError) throw controlError;
+    const incoming = await page.evaluate(() => {
+      const bytes = window.__controlBytes;
+      window.__controlBytes = [];
+      return bytes;
+    });
+    if (incoming.length > 0) {
+      try {
+        controlFrames.push(...controlDecoder.feed(Uint8Array.from(incoming)));
+      } catch (error) {
+        controlError = error;
+        throw error;
+      }
+      if (controlFrames.length > 0) return controlFrames.shift();
+    }
+    if (Date.now() >= deadline) throw new Error('timed out waiting for installer control frame');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 const started = Date.now();
 let passed = false;
 try {
   await page.goto(base, { waitUntil: 'domcontentloaded' });
-  await waitFor('NXA_WEBVM_READY', 0, timeout);
+  const install = await installOverChannel({
+    send: sendControl,
+    readFrame: readControlFrame,
+    packageBytes,
+    buildId,
+    digest: packageDigest,
+    timeoutMs: timeout,
+  });
+  const installMs = Date.now() - started;
+  console.log(`v86 installer accepted ${install.bytes} bytes after ${(installMs / 1000).toFixed(1)}s`);
+  await waitFor('NXA_WEBVM_READY installed', 0, timeout);
   const bootMs = Date.now() - started;
   console.log(`v86 boot marker after ${(bootMs / 1000).toFixed(1)}s`);
   await waitFor('~ # ', 0, 15000);
@@ -190,6 +250,44 @@ try {
   if (!pageBytes || Number(pageBytes[1]) < 1000) throw new Error('web assertion failed: ' + web.slice(-1000));
   console.log(`Web: server on ${port}, health ok, embedded page ${pageBytes[1]} bytes`);
 
+  const bwrapCheck = await command('test -x /usr/bin/bwrap && bwrap --version; echo P1_BWRAP_DONE', 'P1_BWRAP_DONE');
+  if (!bwrapCheck.includes('bubblewrap')) throw new Error('bwrap missing: ' + bwrapCheck.slice(-1000));
+  const bwrap = 'bwrap --die-with-parent --new-session --unshare-all --proc /proc --dev /dev '
+    + '--ro-bind / / --bind /workspace /workspace --tmpfs /tmp --chdir /workspace';
+  const bwrapWrite = await command(
+    `${bwrap} /bin/sh -c 'echo sandbox > /workspace/sandbox.txt; echo private > /tmp/bwrap-tmp.txt; test -f /tmp/bwrap-tmp.txt && echo BWRAP_WRITE_OK'; echo P1_BWRAP_WRITE_DONE`,
+    'P1_BWRAP_WRITE_DONE',
+  );
+  if (!bwrapWrite.includes('BWRAP_WRITE_OK')) throw new Error('bwrap write failed: ' + bwrapWrite.slice(-1000));
+  const bwrapTmp = await command(
+    'test ! -e /tmp/bwrap-tmp.txt && echo BWRAP_TMP_PRIVATE_OK; echo P1_BWRAP_TMP_DONE',
+    'P1_BWRAP_TMP_DONE',
+  );
+  if (!bwrapTmp.includes('BWRAP_TMP_PRIVATE_OK')) throw new Error('bwrap private tmp failed: ' + bwrapTmp.slice(-1000));
+  const bwrapRo = await command(
+    `${bwrap} /bin/sh -c 'touch /etc/nxa-denied 2>/dev/null; test ! -e /etc/nxa-denied && echo BWRAP_RO_OK'; echo P1_BWRAP_RO_DONE`,
+    'P1_BWRAP_RO_DONE',
+  );
+  if (!bwrapRo.includes('BWRAP_RO_OK')) throw new Error('bwrap ro failed: ' + bwrapRo.slice(-1000));
+  const bwrapNet = await command(
+    `${bwrap} /bin/sh -c 'wget -T 1 -qO- http://127.0.0.1:${port}/health >/dev/null 2>&1; test $? -ne 0 && echo BWRAP_NET_DENIED_OK'; echo P1_BWRAP_NET_DONE`,
+    'P1_BWRAP_NET_DONE',
+  );
+  if (!bwrapNet.includes('BWRAP_NET_DENIED_OK')) throw new Error('bwrap net isolation failed: ' + bwrapNet.slice(-1000));
+  const bwrapShared = await command(
+    "bwrap --die-with-parent --new-session --unshare-all --share-net --proc /proc --dev /dev --ro-bind / / "
+      + `/bin/sh -c 'wget -qO- http://127.0.0.1:${port}/health' | grep -q '"status":"ok"' && echo BWRAP_SHARED_NET_OK; echo P1_BWRAP_SHARED_DONE`,
+    'P1_BWRAP_SHARED_DONE',
+  );
+  if (!bwrapShared.includes('BWRAP_SHARED_NET_OK')) throw new Error('bwrap shared net failed: ' + bwrapShared.slice(-1000));
+  const bwrapTeardown = await command(
+    `(${bwrap} /bin/sh -c 'sleep 29 & wait' & child=$!; sleep 1; kill -TERM "$child" 2>/dev/null; sleep 1; `
+      + "if ps | grep -q '[s]leep 29'; then echo BWRAP_TEARDOWN_FAIL; else echo BWRAP_TEARDOWN_OK; fi); echo P1_BWRAP_TEARDOWN_DONE",
+    'P1_BWRAP_TEARDOWN_DONE',
+  );
+  if (!bwrapTeardown.includes('BWRAP_TEARDOWN_OK')) throw new Error('bwrap teardown failed: ' + bwrapTeardown.slice(-1000));
+  console.log('Sandbox: bubblewrap userns/mount/tmp/net/teardown isolation checks passed');
+
   const sinceTui = (await serial()).length;
   await send('nxa tui\r');
   await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -214,10 +312,11 @@ try {
   if (pageErrors.length || errors.length) throw new Error('browser errors: ' + JSON.stringify([pageErrors, errors]));
   await fs.writeFile(path.join(outDir, 'serial.log'), finalSerial);
   await fs.writeFile(path.join(outDir, 'result.json'), JSON.stringify({
-    bootMs, totalMs: Date.now() - started, v86BootToReady: true, vi: true,
-    cli: true, web: true, tui: true, pageBytes: Number(pageBytes[1]),
+    installMs, bootMs, totalMs: Date.now() - started, installerBytes: install.bytes,
+    installerSha256: install.digestHex, vi: true, cli: true, web: true, tui: true,
+    bubblewrapProfileA: true, pageBytes: Number(pageBytes[1]),
   }, null, 2));
-  console.log(`P0 v86 browser smoke passed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+  console.log(`P1 v86 browser smoke passed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
   passed = true;
 } catch (error) {
   const text = await serial().catch(() => '');
