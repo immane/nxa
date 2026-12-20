@@ -1808,6 +1808,15 @@ impl Server {
             all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
         )))]
         let instructions = nxa_core::ModelInstructions::default();
+        let instructions = match &self.tools_mode {
+            ToolsMode::Development { root } | ToolsMode::RealFiles { root } => {
+                nxa_bootstrap::instructions::with_workspace_instructions(
+                    Some(project_root.as_deref().unwrap_or(root)),
+                    instructions,
+                )
+            }
+            _ => instructions,
+        };
         let config = RuntimeConfig {
             limits: self.limits,
             policy,

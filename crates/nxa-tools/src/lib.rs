@@ -57,6 +57,13 @@ mod exec;
 #[cfg(unix)]
 mod fs_access;
 #[cfg(unix)]
+pub use fs_access::open_workspace_instructions;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+/// Open the root instruction file through the same NTFS jail as project reads.
+pub fn open_workspace_instructions(root: &std::path::Path) -> std::io::Result<impl std::io::Read> {
+    nxa_windows::ntfs::BoundRoot::open(root)?.open_file(std::path::Path::new("AGENTS.md"))
+}
+#[cfg(unix)]
 mod ownership;
 pub mod project_complete;
 #[cfg(unix)]

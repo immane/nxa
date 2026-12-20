@@ -2715,6 +2715,62 @@ fn model_less_restore_limits_the_frame_but_keeps_history_for_large_window_submit
 }
 
 #[test]
+fn workspace_rules_reach_the_provider_without_history_or_helpers() {
+    let mock = MockChat::spawn();
+    let workspace = TempDir::new("rules-workspace");
+    let project = TempDir::new("rules-project");
+    std::fs::write(workspace.path.join("AGENTS.md"), "default-workspace-rule").unwrap();
+    let config_dir = TempDir::new("rules-config");
+    let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let mut child = StdioChild::spawn(
+        "rules",
+        &[
+            "--config",
+            config.to_str().unwrap(),
+            "--tools-root",
+            workspace.path.to_str().unwrap(),
+        ],
+        &[("NXA_STDIO_TEST_KEY", "test-key")],
+    );
+    child.handshake();
+    for (index, params) in [
+        json!({"model": "model-a"}),
+        json!({"model": "model-a", "project_root": project.path}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let created = send_reply(
+            &mut child,
+            &format!("create-{index}"),
+            "session.create",
+            params,
+        );
+        let reply = submit_with_model(
+            &mut child,
+            &format!("run-{index}"),
+            &session_of(&created),
+            None,
+        );
+        finish_run(&mut child, reply["result"]["run"].as_str().unwrap());
+    }
+    let requests = mock.requests.lock().unwrap();
+    assert!(
+        requests[0]["messages"]
+            .to_string()
+            .contains("default-workspace-rule")
+    );
+    assert!(
+        !requests[1]["messages"]
+            .to_string()
+            .contains("default-workspace-rule")
+    );
+    drop(requests);
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
 fn helpers_run_read_only_over_stdio_with_explicit_collection() {
     let mock = MockChat::spawn_scripted(helper_script);
     let workspace = TempDir::new("helpers-workspace");
