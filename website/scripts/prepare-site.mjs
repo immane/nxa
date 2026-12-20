@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Prepare generated public assets for the Next.js site:
 // - copy the browser VM modules, marketing assets and the trusted nxa Web shell
-// - optionally stage dist/webvm artifacts + a runtime /webvm/config.json
+// - stage local or bundled WebVM artifacts and generate /webvm/config.json
 // Generated files live under website/public/* (gitignored).
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { downloadWebVmPackage } from './webvm-release.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const websiteRoot = path.resolve(here, '..');
@@ -65,40 +66,46 @@ async function prepareNxaWebShell() {
 }
 
 async function prepareWebVmAssets() {
-  const dist = path.join(repoRoot, 'dist', 'webvm');
+  const bundled = path.join(websiteRoot, 'vendor', 'webvm');
+  const local = path.join(repoRoot, 'dist', 'webvm');
+  const dist = await exists(path.join(local, 'manifest.json')) ? local : bundled;
   const manifestPath = path.join(dist, 'manifest.json');
   const outConfig = path.join(publicRoot, 'webvm', 'config.json');
-  if (!(await exists(manifestPath))) {
-    await fs.rm(outConfig, { force: true });
-    console.warn('prepare-site: dist/webvm/manifest.json absent; WebVM demo stays unavailable on this build');
-    return;
-  }
   const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
   const assetDir = path.join(publicRoot, 'webvm-assets');
+  await fs.rm(outConfig, { force: true });
+  await fs.rm(assetDir, { recursive: true, force: true });
   await fs.mkdir(assetDir, { recursive: true });
-  for (const name of ['nxa-webvm-bzImage', 'nxa-webvm-rootfs.cpio.gz', 'nxa-i686-linux-musl', 'manifest.json']) {
+  if (dist === bundled) {
+    const pkg = await downloadWebVmPackage(manifest.package.maxPackageBytes);
+    if (!pkg) {
+      console.warn('prepare-site: no WebVM package published yet; demo unavailable');
+      return;
+    }
+    manifest.nxaVersion = pkg.version;
+    manifest.package.bytes = pkg.data.length;
+    manifest.package.sha256 = pkg.sha256;
+    manifest.package.path = `nxa-i686-linux-musl-${pkg.sha256}`;
+    await fs.writeFile(path.join(assetDir, manifest.package.path), pkg.data);
+    console.log(`prepare-site: verified WebVM nxa ${pkg.version}`);
+  } else {
+    await fs.copyFile(path.join(dist, 'nxa-i686-linux-musl'), path.join(assetDir, 'nxa-i686-linux-musl'));
+  }
+  await fs.writeFile(path.join(assetDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  for (const name of ['nxa-webvm-bzImage', 'nxa-webvm-rootfs.cpio.gz']) {
     await fs.copyFile(path.join(dist, name), path.join(assetDir, name));
   }
-  const v86Source = process.env.NXA_WEBVM_V86_DIR;
-  const firmwareSource = process.env.NXA_WEBVM_FIRMWARE_DIR;
-  if (v86Source) {
-    await fs.mkdir(path.join(publicRoot, 'webvm', 'v86'), { recursive: true });
-    await fs.copyFile(path.join(v86Source, 'build', 'libv86.mjs'), path.join(publicRoot, 'webvm', 'v86', 'libv86.mjs'));
-    await fs.copyFile(path.join(v86Source, 'build', 'v86.wasm'), path.join(publicRoot, 'webvm', 'v86', 'v86.wasm'));
+  const v86Source = process.env.NXA_WEBVM_V86_DIR || path.join(bundled, 'v86');
+  const firmwareSource = process.env.NXA_WEBVM_FIRMWARE_DIR || path.join(bundled, 'firmware');
+  const v86Dir = path.join(publicRoot, 'webvm', 'v86');
+  const firmwareDir = path.join(publicRoot, 'webvm', 'firmware');
+  await fs.mkdir(v86Dir, { recursive: true });
+  await fs.mkdir(firmwareDir, { recursive: true });
+  for (const name of ['libv86.mjs', 'v86.wasm']) {
+    await fs.copyFile(path.join(v86Source, 'build', name), path.join(v86Dir, name));
   }
-  if (firmwareSource) {
-    await fs.mkdir(path.join(publicRoot, 'webvm', 'firmware'), { recursive: true });
-    await fs.copyFile(path.join(firmwareSource, 'seabios.bin'), path.join(publicRoot, 'webvm', 'firmware', 'seabios.bin'));
-    await fs.copyFile(path.join(firmwareSource, 'vgabios.bin'), path.join(publicRoot, 'webvm', 'firmware', 'vgabios.bin'));
-  }
-  const haveV86 = await exists(path.join(publicRoot, 'webvm', 'v86', 'libv86.mjs'))
-    && await exists(path.join(publicRoot, 'webvm', 'v86', 'v86.wasm'))
-    && await exists(path.join(publicRoot, 'webvm', 'firmware', 'seabios.bin'))
-    && await exists(path.join(publicRoot, 'webvm', 'firmware', 'vgabios.bin'));
-  if (!haveV86) {
-    await fs.rm(outConfig, { force: true });
-    console.warn('prepare-site: v86 assets absent (set NXA_WEBVM_V86_DIR/NXA_WEBVM_FIRMWARE_DIR); WebVM demo stays unavailable on this build');
-    return;
+  for (const name of ['seabios.bin', 'vgabios.bin']) {
+    await fs.copyFile(path.join(firmwareSource, name), path.join(firmwareDir, name));
   }
   const config = {
     protocolVersion: 1,
@@ -114,7 +121,7 @@ async function prepareWebVmAssets() {
     kernelSha256: manifest.image.kernel.sha256,
     initrdSha256: manifest.image.rootfs.sha256,
     package: {
-      url: '/webvm-assets/nxa-i686-linux-musl',
+      url: `/webvm-assets/${manifest.package.path}`,
       bytes: manifest.package.bytes,
       sha256: manifest.package.sha256,
     },

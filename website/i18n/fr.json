@@ -97,7 +97,7 @@
   "footer.releases": "versions",
   "footer.docs": "docs",
   "nav.demo": "essayer",
-  "demo.kicker": "01 / démo en direct",
+  "demo.kicker": "01 / version en ligne",
   "demo.title": "Exécutez nxa dans votre navigateur.",
   "demo.lede": "Un véritable invité Linux 32 bits démarre localement dans cet onglet. Modifiez des fichiers dans le terminal ou le shell ; rien ne s’exécute sur un serveur.",
   "demo.terminal": "Terminal",

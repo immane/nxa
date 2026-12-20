@@ -97,7 +97,7 @@
   "footer.releases": "版本發佈",
   "footer.docs": "文件",
   "nav.demo": "立即體驗",
-  "demo.kicker": "01 / 線上展示",
+  "demo.kicker": "01 / 線上版",
   "demo.title": "在瀏覽器中執行 nxa。",
   "demo.lede": "真實的 32 位元 Linux 客體會在此分頁本機啟動。可在終端機或 Shell 中編輯檔案；沒有任何伺服器端執行。",
   "demo.terminal": "終端機",

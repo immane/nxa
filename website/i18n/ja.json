@@ -97,7 +97,7 @@
   "footer.releases": "リリース",
   "footer.docs": "ドキュメント",
   "nav.demo": "試してみる",
-  "demo.kicker": "01 / ライブデモ",
+  "demo.kicker": "01 / オンライン版",
   "demo.title": "ブラウザで nxa を実行。",
   "demo.lede": "実際の 32 ビット Linux ゲストがこのタブ内でローカルに起動します。ターミナルやシェルでファイルを編集でき、サーバーでは実行されません。",
   "demo.terminal": "ターミナル",

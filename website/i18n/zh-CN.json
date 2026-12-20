@@ -97,7 +97,7 @@
   "footer.releases": "版本发布",
   "footer.docs": "文档",
   "nav.demo": "立即体验",
-  "demo.kicker": "01 / 在线演示",
+  "demo.kicker": "01 / 在线版",
   "demo.title": "在浏览器中运行 nxa。",
   "demo.lede": "真实的 32 位 Linux 客户机在此标签页本地启动。可在终端或 Shell 中编辑文件；没有服务端执行。",
   "demo.terminal": "终端",

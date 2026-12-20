@@ -92,6 +92,39 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  webvm:
+    name: WebVM i686 musl
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-unknown-linux-musl
+      - name: Build the WebVM CLI
+        env:
+          CARGO_TARGET_I686_UNKNOWN_LINUX_MUSL_LINKER: i686-linux-gnu-gcc
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-i686-linux-gnu libc6-dev-i386-cross
+          cargo build --locked -p nxa-cli --profile release-linux-package --target i686-unknown-linux-musl
+          mkdir -p dist
+          cp target/i686-unknown-linux-musl/release-linux-package/nxa dist/nxa-i686-linux-musl
+          cd dist
+          test "$(wc -c < nxa-i686-linux-musl)" -le 16777216
+          file nxa-i686-linux-musl | grep 'ELF 32-bit.*Intel 80386'
+          sha256sum nxa-i686-linux-musl > nxa-i686-linux-musl.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webvm-i686
+          path: dist/nxa-i686-linux-musl*
+          if-no-files-found: error
+          retention-days: 7
+
   windows:
     name: windows-x64
     timeout-minutes: 40
@@ -133,7 +166,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [unix, windows]
+    needs: [unix, windows, webvm]
     if: github.event_name == 'push' || inputs.tag != ''
     permissions:
       contents: write
@@ -150,11 +183,11 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Verify and publish the three platform packages
+      - name: Verify and publish native and WebVM packages
         shell: bash
         run: |
           set -euo pipefail
-          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 12
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 14
           assets=()
           for suffix in aarch64-apple-darwin.dmg x86_64-unknown-linux-gnu.tar.gz x86_64-pc-windows-msvc.zip; do
             path="dist/nxa-${TAG#v}-${suffix}"
@@ -162,7 +195,7 @@ jobs:
             test -s "$path.sha256"
             assets+=("$path")
           done
-          for asset in nxa-darwin-arm64.tgz nxa-linux-x64.tgz nxa-windows-x64.exe; do
+          for asset in nxa-darwin-arm64.tgz nxa-linux-x64.tgz nxa-windows-x64.exe nxa-i686-linux-musl; do
             test -s "dist/$asset"
             test -s "dist/$asset.sha256"
             assets+=("dist/$asset" "dist/$asset.sha256")
@@ -183,3 +216,10 @@ jobs:
             --title "nxa $TAG" --notes-file "$notes"
           gh release view "$TAG" --json isPrerelease,assets \
             --jq '{isPrerelease, assets: [.assets[] | {name, size}]}'
+      - name: Request website rebuild
+        env:
+          DEPLOY_HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$DEPLOY_HOOK" ]; then
+            curl --fail --silent --show-error --max-time 30 --request POST --output /dev/null "$DEPLOY_HOOK"
+          fi

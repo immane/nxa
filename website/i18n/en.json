@@ -97,7 +97,7 @@
   "footer.releases": "releases",
   "footer.docs": "docs",
   "nav.demo": "try it",
-  "demo.kicker": "01 / live demo",
+  "demo.kicker": "01 / live version",
   "demo.title": "Run nxa in your browser.",
   "demo.lede": "A real 32-bit Linux guest boots locally in this tab. Edit files in the terminal or shell; nothing runs on a server.",
   "demo.terminal": "Terminal",
