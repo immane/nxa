@@ -1,0 +1,8 @@
+{
+  "name": "nxa-website",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:bridge": "node --test lib/bridge/tests/*.test.js"
+  }
+}
