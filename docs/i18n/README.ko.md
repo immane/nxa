@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="라이선스: MIT" /></a>
-  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.2-orange.svg" alt="단계: 베타" /></a>
+  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.3-orange.svg" alt="단계: 베타" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -272,7 +272,7 @@ Goal 예제는 명시적으로 검토된 복구와 컨텍스트 회전을 갖춘
 
 ## 프로젝트 상태
 
-**0.5.1-beta.2.** 범위 지정된 M0–M4 게이트는 기록된 참조 환경에서 완료되었습니다. 수요 기반 M5 확장성 슬라이스는 실험적이며 옵트인입니다. 호스트 설치 범위 지정 확장 제어, 프로토콜/SDK 픽스처, TypeScript Goal 파일럿 및 Python SDK가 구현되어 로컬에서 검증되었지만, 서드파티 확장 마켓플레이스나 격리 보장은 아닙니다. 프로덕션 및 보안 준비 완료는 주장하지 않습니다.
+**0.5.1-beta.3.** 범위 지정된 M0–M4 게이트는 기록된 참조 환경에서 완료되었습니다. 수요 기반 M5 확장성 슬라이스는 실험적이며 옵트인입니다. 호스트 설치 범위 지정 확장 제어, 프로토콜/SDK 픽스처, TypeScript Goal 파일럿 및 Python SDK가 구현되어 로컬에서 검증되었지만, 서드파티 확장 마켓플레이스나 격리 보장은 아닙니다. 프로덕션 및 보안 준비 완료는 주장하지 않습니다.
 [마이그레이션 상태](../tasks/08-architecture-migration.md) · [기여하기](../../CONTRIBUTING.md)
 
 ### 비전

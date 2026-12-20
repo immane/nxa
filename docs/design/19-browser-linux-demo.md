@@ -252,19 +252,26 @@ machine. Instead:
 
 The hvc3 Web channel accepts an optional BE16 guest port on OPEN. Explicit
 ports come only from the root-owned `/etc/nxa-webvm/guest-ports` allowlist
-(empty in production, baked into the image and manifest), always target
-`127.0.0.1:<port>`, allow only `GET`/`HEAD`/`POST`, and bound request (64 KiB),
-response (1 MiB) and concurrency (4 guest streams). The managed nxa target
-keeps hidden per-boot bearer injection and origin checks; allowlisted ports
-preserve caller authentication and never receive the nxa bearer. v86,
-package verification, the private installer and channel clients run in a
-module Worker behind a generation-bound MessageChannel RPC that independently
-validates ports, methods, routes, headers, sizes and concurrency. A dedicated
-preview shell renders guest HTML/JS only inside an opaque-origin sandboxed
-iframe (`sandbox="allow-scripts"` plus a restrictive inline CSP), refuses
-responses carrying `X-Frame-Options` or CSP `frame-ancestors`, and never
-executes guest HTML in the marketing page; native nxa headers remain
-untouched. The trusted nxa Web client still needs its dedicated adapter (P5).
+(baked into the image and manifest; the current preview image admits `3000`,
+`4173`, `5173`, `8000`, `8080`, `8888`), always target `127.0.0.1:<port>`,
+allow only `GET`/`HEAD`/`POST`, and bound request (64 KiB), response (1 MiB)
+and concurrency (4 guest streams). The managed nxa target keeps hidden
+per-boot bearer injection and origin checks; allowlisted ports preserve caller
+authentication and never receive the nxa bearer. v86, package verification,
+the private installer and channel clients run in a module Worker behind a
+generation-bound MessageChannel RPC that independently validates ports,
+methods, routes, headers, sizes and concurrency. The website Browser tab
+renders guest HTML/JS only inside an opaque-origin sandboxed iframe
+(`sandbox="allow-scripts"` plus a restrictive inline CSP) after the parent
+fetches and inlines same-port static resources through the VM client; dynamic
+requests use a token-checked postMessage bridge, never host-origin network
+access. Responses carrying `X-Frame-Options` or CSP `frame-ancestors` are
+refused rather than weakened, and guest HTML is never executed in the
+marketing page; native nxa headers remain untouched. The standalone
+`website/demo` preview shell and `website/lib/vm/sandbox.js` carry the earlier
+P3 isolated renderer. BusyBox `httpd` serves `/workspace/site` on port 8000,
+and the baked `/workspace/AGENTS.md` is automatically loaded into session
+instructions by the nxa runtime so guest agents know the environment limits.
 
 ## 7. Network bridge: implement the boundary first
 
@@ -450,15 +457,16 @@ cutover or native sandbox-policy change is authorized by this plan.
 
 **P5 preview implementation.** `website/app/` and `website/components/`
 contain the Next.js 16.5.3 App Router landing page with Tailwind CSS 4.3.5,
-xterm.js 6.0.0 Terminal/Shell views and a trusted copied nxa Web shell
-(`/nxa-web/`) whose same-origin fetch calls are forwarded over postMessage to
-the parent Worker's authenticated hvc3 channel; native guest framing headers
-remain untouched. `website/scripts/prepare-site.mjs` stages browser VM
-modules, assets, trusted Web shell and (when available) manifest-verified
-WebVM artifacts/config; generated `public/*` output is gitignored. All ten
-locales (129 keys) remain with `?lang=`, stored preference, localized
-metadata and alternate links; `scripts/check-website-i18n.py` scans the Next
-source and legacy keys while the old static site remains as Pages rollback.
+xterm.js 6.0.0 Terminal/Shell views, a Browser preview tab and a trusted copied
+nxa Web shell (`/nxa-web/`) whose same-origin fetch calls are forwarded over
+postMessage to the parent Worker's authenticated hvc3 channel; native guest
+framing headers remain untouched. `website/scripts/prepare-site.mjs` stages
+browser VM modules, assets, trusted Web shell and (when available)
+manifest-verified WebVM artifacts/config; generated `public/*` output is
+gitignored. All ten locales (140 keys) remain with `?lang=`, stored preference,
+localized metadata and alternate links; `scripts/check-website-i18n.py` scans
+the Next source and legacy keys while the old static site remains as Pages
+rollback.
 `next.config.mjs` provides CSP (`worker-src 'self' blob:`,
 `wasm-unsafe-eval`, `frame-ancestors 'self'`), `X-Frame-Options: SAMEORIGIN`
 for the same-origin trusted shell, nosniff/referrer/permissions policies and

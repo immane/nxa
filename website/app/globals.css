@@ -129,13 +129,19 @@ pre code { background: none; border: 0; padding: 0; color: inherit; }
 .nav nav a[aria-current="true"] { box-shadow: 0 2px var(--green); padding-bottom: 5px; }
 
 .nav-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
   font-size: 13px;
   color: var(--text);
   border: 1px solid var(--line-strong);
-  padding: 6px 12px;
   border-radius: 999px;
 }
 .nav-cta:hover { background: rgba(57, 255, 136, 0.08); text-decoration: none; }
+.nav-cta svg { display: block; }
 
 .nav-tools { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .nav-tools .nav-cta { flex: none; }
@@ -684,19 +690,24 @@ h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -0.01e
 }
 .vm-head-actions button:enabled:is(:hover, :focus-visible) { color: var(--green); background: rgba(57, 255, 136, 0.09); }
 .vm-tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font: inherit;
   font-size: 13px;
+  line-height: 20px;
   min-height: 36px;
   color: var(--text);
   background: rgba(57, 255, 136, 0.05);
   border: 1px solid var(--line);
   border-radius: 7px;
   padding: 5px 9px;
+  text-align: center;
   cursor: pointer;
 }
 .vm-tabs button:hover { color: var(--green); }
 .vm-head-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
-.vm-tabs:not([hidden]) { display: flex; align-items: stretch; margin-left: 12px; padding: 0; }
+.vm-tabs:not([hidden]) { display: flex; align-items: center; margin-left: 12px; padding: 0; }
 .vm-tabs button { padding: 0 14px; color: var(--muted); border: none; background: transparent; border-radius: 8px; }
 .vm-tabs button[aria-selected="true"] { color: var(--green); background: rgba(57, 255, 136, 0.06); box-shadow: inset 0 -2px var(--green); }
 .vm-workspace.is-unavailable { height: auto; min-height: 0; max-height: none; resize: none; }
@@ -719,6 +730,64 @@ h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -0.01e
 .vm-terminal .xterm-viewport { overflow-y: auto; background-color: #050706; }
 .vm-web-frame { width: 100%; height: 100%; border: 0; background: #080808; display: block; touch-action: pan-x pan-y; }
 .vm-web-shell { position: relative; width: 100%; height: 100%; }
+.vm-browser-shell { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: #080808; }
+.vm-browser-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  background: #050706;
+  font: 12px/1.4 var(--mono);
+}
+.vm-browser-bar input, .vm-browser-bar button {
+  min-height: 30px;
+  color: var(--text);
+  background: #0c1410;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+}
+.vm-browser-bar input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 12px;
+  border-radius: 999px;
+}
+.vm-browser-bar button { color: var(--green); cursor: pointer; }
+.vm-browser-bar button:hover { border-color: var(--green); background: rgba(57, 255, 136, 0.09); }
+.vm-browser-refresh { display: grid; place-items: center; flex: none; width: 30px; padding: 0; }
+.vm-browser-refresh svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.vm-browser-stage { position: relative; flex: 1; min-height: 0; background: #080808; overflow: hidden; }
+.vm-browser-content { position: absolute; inset: 0; overflow: auto; background: #080808; color: #d7f5e2; font: 12.5px/1.6 var(--mono); }
+.vm-browser-content .guest-notice { padding: 18px; color: #ffd9a0; overflow-wrap: anywhere; }
+.vm-browser-content .guest-text { padding: 16px; }
+.vm-browser-content .guest-meta { margin-bottom: 10px; color: #9ab8a6; overflow-wrap: anywhere; }
+.vm-browser-content pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.vm-browser-status {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  overflow: auto;
+  color: #ffd9a0;
+  text-align: center;
+  background: #050706;
+  font: 13px/1.6 var(--mono);
+  overflow-wrap: anywhere;
+}
+.vm-browser-frame { width: 100%; height: 100%; border: 0; background: #fff; display: block; touch-action: pan-x pan-y; }
 .vm-loader {
   position: absolute;
   inset: 0;

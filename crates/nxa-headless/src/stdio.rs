@@ -1546,6 +1546,7 @@ async fn assemble_session(
         mut tools,
         writable,
         delegation_root,
+        instructions,
         helpers,
     } = built;
     let mut config = RuntimeConfig {
@@ -1553,7 +1554,6 @@ async fn assemble_session(
         policy,
         has_approval_handler: true,
     };
-    let mut instructions = ModelInstructions::default();
     let controls = if helpers {
         let root = delegation_root
             .as_deref()
@@ -1570,8 +1570,6 @@ async fn assemble_session(
         let controls = nxa_bootstrap::delegation::Controls::new(handle, models, reads);
         tools.extend(controls.registrations());
         config.policy = config.policy.with_exploration();
-        instructions = ModelInstructions::new("", nxa_bootstrap::delegation::DELEGATION_NOTE)
-            .map_err(|_| CreateFailure::internal("helper instructions are invalid"))?;
         Some(controls)
     } else {
         None
@@ -1584,10 +1582,7 @@ async fn assemble_session(
             instructions,
             store.clone(),
         ),
-        None if controls.is_some() => {
-            Runtime::try_new_with_instructions(config, provider, tools, instructions)
-        }
-        None => Runtime::try_new(config, provider, tools),
+        None => Runtime::try_new_with_instructions(config, provider, tools, instructions),
     };
     let (runtime, streams) =
         runtime.map_err(|_| CreateFailure::internal("runtime registration failed"))?;
@@ -1648,6 +1643,7 @@ struct BuiltSession {
     writable: bool,
     /// Canonical project root available to read-only Helpers, when any.
     delegation_root: Option<PathBuf>,
+    instructions: ModelInstructions,
     helpers: bool,
 }
 
@@ -2239,6 +2235,16 @@ impl CreatePlan {
             tools.extend(nxa_fakes::session_tools());
             tools.push(ToolRegistration::new(Arc::new(BlockingTestTool::new())));
         }
+        let instructions = if helpers {
+            ModelInstructions::new("", nxa_bootstrap::delegation::DELEGATION_NOTE)
+                .map_err(|_| CreateFailure::internal("helper instructions are invalid"))?
+        } else {
+            ModelInstructions::default()
+        };
+        let instructions = nxa_bootstrap::instructions::with_workspace_instructions(
+            delegation_root.as_deref(),
+            instructions,
+        );
         Ok(BuiltSession {
             provider,
             live,
@@ -2246,6 +2252,7 @@ impl CreatePlan {
             tools,
             writable,
             delegation_root,
+            instructions,
             helpers,
         })
     }

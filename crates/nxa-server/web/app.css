@@ -3520,7 +3520,8 @@ dialog .theme-card {
   padding-bottom: 28px;
 }
 
-.settings-panel > h3 {
+.settings-panel > h3,
+.about-heading h3 {
   margin: 0 0 12px;
   font-size: 21px;
   font-weight: 550;
@@ -3546,8 +3547,48 @@ dialog .theme-card {
   overflow-wrap: anywhere;
 }
 
+.about-header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 22px;
+}
+
+.about-logo {
+  flex: none;
+  width: 60px;
+  height: 60px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 22%);
+}
+
+.about-heading {
+  min-width: 0;
+}
+
+.about-heading h3 {
+  margin-bottom: 4px;
+}
+
+.about-heading .settings-version {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+}
+
 .settings-version strong {
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  border-radius: 999px;
+  background: var(--accent-soft);
   color: var(--accent);
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 .install-block {
@@ -3763,6 +3804,17 @@ dialog .theme-card {
 
 .info-box p {
   margin-bottom: 0;
+}
+
+.about-limits strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+.about-limits p {
+  max-width: 68ch;
+  line-height: 1.65;
 }
 
 /* Responsive */
@@ -4157,14 +4209,11 @@ body[data-backdrop="image"] .composer {
   font-size: 12px;
 }
 
+.language-settings,
 .interface-settings {
   display: grid;
   gap: 14px;
   margin: 22px 0 30px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel);
 }
 
 .interface-grid {

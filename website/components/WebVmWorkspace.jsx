@@ -2,12 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createGuestVmClient } from "../lib/vm/client.js";
+import { GuestPreviewSession, resolvePreviewPath } from "../lib/vm/preview.js";
 import { useI18n } from "./I18n";
 import { containWheel, guardEmbeddedView } from "./inputGuards";
 
 const VIEWS = [
   { id: "terminal", labelKey: "demo.terminal", fallback: "Terminal", channel: 1 },
-  { id: "web", labelKey: "demo.web", fallback: "Web" },
+  { id: "web", labelKey: "demo.web", fallback: "App" },
+  { id: "browser", labelKey: "demo.browser", fallback: "Preview" },
   { id: "shell", labelKey: "demo.shell", fallback: "Shell", channel: 2 },
 ];
 
@@ -46,6 +48,171 @@ function PanelLoader({ web = false, children }) {
       </svg>
       <span>{children}</span>
       <div className="vm-loader-track" aria-hidden="true" />
+    </div>
+  );
+}
+
+function normalizePreviewPath(value) {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return "/";
+  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+}
+
+function previewAddress(port, path) {
+  return `http://localhost:${port}${normalizePreviewPath(path)}`;
+}
+
+function parsePreviewAddress(value, allowedPorts) {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return null;
+  const input = /^[a-z][a-z\d+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  let url;
+  try {
+    url = new URL(input);
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== "http:"
+    || (url.hostname !== "localhost" && url.hostname !== "127.0.0.1")
+    || url.username
+    || url.password
+  ) return null;
+  const port = url.port ? Number(url.port) : 80;
+  if (!allowedPorts.includes(port)) return null;
+  return { port, path: `${url.pathname || "/"}${url.search}` };
+}
+
+function BrowserPanel({ client, active, t }) {
+  const allowedPorts = Array.isArray(client.config?.allowedPorts)
+    ? client.config.allowedPorts.filter((port) => Number.isInteger(port) && port > 0 && port < 65536)
+    : [];
+  const defaultPort = allowedPorts.includes(8000) ? 8000 : (allowedPorts[0] ?? 8000);
+  const [activated, setActivated] = useState(active);
+  const [address, setAddress] = useState(() => previewAddress(defaultPort, "/"));
+  const [applied, setApplied] = useState({ port: defaultPort, path: "/", nonce: 0 });
+  const [session, setSession] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const containerRef = useRef(null);
+  const hasPorts = allowedPorts.length > 0;
+
+  useEffect(() => {
+    if (active) setActivated(true);
+  }, [active]);
+
+  useEffect(() => {
+    if (!activated || !hasPorts) return undefined;
+    const container = containerRef.current;
+    if (!container) return undefined;
+    const title = `${t("demo.browser", "Preview")} · ${previewAddress(applied.port, "/")}`;
+    let next;
+    try {
+      next = new GuestPreviewSession({
+        client,
+        container,
+        port: applied.port,
+        title,
+        onNavigate: (nextPath) => {
+          const path = normalizePreviewPath(nextPath);
+          setAddress(previewAddress(applied.port, path));
+          setApplied((current) => ({
+            ...current,
+            path,
+            nonce: current.nonce + 1,
+          }));
+        },
+      });
+    } catch (sessionError) {
+      setError(sessionError instanceof Error ? sessionError.message : String(sessionError));
+      return undefined;
+    }
+    setError("");
+    setSession(next);
+    return () => {
+      next.dispose();
+      setSession((current) => (current === next ? null : current));
+    };
+    // Locale switches should not reload an already-mounted preview.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activated, hasPorts, client, applied.port]);
+
+  useEffect(() => {
+    if (!session || session.disposed) return undefined;
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    session.load(applied.path).then(() => {
+      if (!cancelled) setLoading(false);
+    }).catch((loadError) => {
+      if (cancelled) return;
+      setLoading(false);
+      setError(loadError instanceof Error ? loadError.message : String(loadError));
+    });
+    return () => { cancelled = true; };
+  }, [session, applied.path, applied.nonce]);
+
+  if (!hasPorts) {
+    return (
+      <div className="vm-notice" role="status">
+        {t("demo.browserUnavailable", "Browser preview requires a guest image with allowed preview ports.")}
+      </div>
+    );
+  }
+
+  const submit = (event) => {
+    event.preventDefault();
+    const next = parsePreviewAddress(address, allowedPorts);
+    const candidate = next && resolvePreviewPath(next.port, next.path, "/");
+    if (!next || !candidate) {
+      setError(t(
+        "demo.browserInvalidAddress",
+        "Enter an http://localhost URL on an allowed preview port.",
+      ));
+      return;
+    }
+    setAddress(previewAddress(next.port, candidate));
+    setError("");
+    setApplied((current) => ({ port: next.port, path: candidate, nonce: current.nonce + 1 }));
+  };
+
+  const refresh = () => {
+    setAddress(previewAddress(applied.port, applied.path));
+    setError("");
+    setApplied((current) => ({ ...current, nonce: current.nonce + 1 }));
+  };
+
+  return (
+    <div className="vm-browser-shell">
+      <form className="vm-browser-bar" onSubmit={submit}>
+        <button
+          type="button"
+          className="vm-browser-refresh"
+          onClick={refresh}
+          aria-label={t("demo.browserRefresh", "Refresh")}
+          title={t("demo.browserRefresh", "Refresh")}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7" />
+          </svg>
+        </button>
+        <input
+          type="text"
+          inputMode="url"
+          value={address}
+          onChange={(event) => setAddress(event.target.value)}
+          spellCheck={false}
+          autoComplete="off"
+          aria-label={t("demo.browserAddress", "Address")}
+        />
+      </form>
+      <div className="vm-browser-stage">
+        <div ref={containerRef} className="vm-browser-content" />
+        {loading && !error && (
+          <PanelLoader web>{t("demo.browserLoading", "Loading guest preview…")}</PanelLoader>
+        )}
+        {error && <div className="vm-browser-status" role="alert">{error}</div>}
+      </div>
     </div>
   );
 }
@@ -144,7 +311,9 @@ function TerminalPanel({ client, channel, active, ariaLabel }) {
   }, [client, channel]);
 
   useEffect(() => {
-    if (!active || !fitRef.current) return;
+    if (!active) return;
+    termRef.current?.focus();
+    if (!fitRef.current) return;
     const timer = setTimeout(() => {
       try {
         fitRef.current?.fit();
@@ -153,7 +322,7 @@ function TerminalPanel({ client, channel, active, ariaLabel }) {
       } catch {}
     }, 40);
     return () => clearTimeout(timer);
-  }, [active]);
+  }, [active, attached]);
 
   return (
     <>
@@ -374,7 +543,7 @@ export default function WebVmWorkspace() {
   const [resetting, setResetting] = useState(false);
   const [view, setView] = useState("web");
   const [fullscreen, setFullscreen] = useState(false);
-  const tabRefs = useRef({});
+  const panelRefs = useRef({});
   const translateRef = useRef(t);
   useEffect(() => {
     translateRef.current = t;
@@ -508,13 +677,23 @@ export default function WebVmWorkspace() {
     }
   }, [client, resetting, t]);
 
-  const onTabKeyDown = (event, index) => {
-    const keys = { ArrowRight: 1, ArrowLeft: -1, Home: -index, End: VIEWS.length - 1 - index };
-    if (!(event.key in keys)) return;
-    event.preventDefault();
-    const next = VIEWS[(index + keys[event.key] + VIEWS.length) % VIEWS.length];
-    setView(next.id);
-    tabRefs.current[next.id]?.focus();
+  const selectView = (id) => {
+    setView(id);
+    requestAnimationFrame(() => {
+      const panel = panelRefs.current[id];
+      if (!panel) return;
+      let target = panel;
+      if (id === "terminal" || id === "shell") {
+        target = panel.querySelector("textarea.xterm-helper-textarea") ?? panel;
+      } else if (id === "web") {
+        target = panel.querySelector("iframe.vm-web-frame") ?? panel;
+      } else if (id === "browser") {
+        target = panel.querySelector("iframe.vm-browser-frame")
+          ?? panel.querySelector(".vm-browser-bar input")
+          ?? panel;
+      }
+      target.focus({ preventScroll: true });
+    });
   };
 
   const configured = status.state !== "unavailable";
@@ -548,18 +727,15 @@ export default function WebVmWorkspace() {
           </span>
           <span className="vm-title">nxa / WebVM</span>
           <div className="vm-tabs" hidden={!configured} role="tablist" aria-label={t("demo.viewsAria", "Demo views")}>
-            {VIEWS.map((item, index) => (
+            {VIEWS.map((item) => (
               <button
                 key={item.id}
-                ref={(element) => { tabRefs.current[item.id] = element; }}
                 type="button"
                 role="tab"
                 id={`demo-tab-${item.id}`}
                 aria-controls={`demo-panel-${item.id}`}
                 aria-selected={view === item.id}
-                tabIndex={view === item.id ? 0 : -1}
-                onClick={() => setView(item.id)}
-                onKeyDown={(event) => onTabKeyDown(event, index)}
+                onClick={() => selectView(item.id)}
               >
                 {t(item.labelKey, item.fallback)}
               </button>
@@ -597,14 +773,22 @@ export default function WebVmWorkspace() {
             </div>
           ) : (
             VIEWS.map(({ id, channel }) => (
-              <div key={id} className="vm-panel" role="tabpanel" id={`demo-panel-${id}`}
-                aria-labelledby={`demo-tab-${id}`} hidden={view !== id}>
+              <div key={id}
+                ref={(element) => { panelRefs.current[id] = element; }}
+                className="vm-panel"
+                role="tabpanel"
+                id={`demo-panel-${id}`}
+                aria-labelledby={`demo-tab-${id}`}
+                hidden={view !== id}
+                tabIndex={-1}>
                 {!ready && status.state === "error" ? (
                   <div className="vm-notice">{statusText(status.state, status, t)}</div>
                 ) : !ready ? (
                   <PanelLoader web={id === "web"}>{statusText(status.state, status, t)}</PanelLoader>
                 ) : id === "web" ? (
                   <WebPanel client={client} active={view === id} t={t} />
+                ) : id === "browser" ? (
+                  <BrowserPanel client={client} active={view === id} t={t} />
                 ) : (
                   <TerminalPanel client={client} channel={channel} active={view === id}
                     ariaLabel={id === "shell" ? t("demo.shellAria") : t("demo.terminalAria")} />

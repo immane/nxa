@@ -920,6 +920,8 @@ fn runtime_with_tools(
     } else {
         None
     };
+    let instructions =
+        nxa_bootstrap::instructions::with_workspace_instructions(delegation_root, instructions);
     let provider = Arc::new(PerRunProvider::live_with_bindings(
         Arc::clone(&binding),
         run_bindings,
@@ -928,10 +930,7 @@ fn runtime_with_tools(
         Some(store) => {
             Runtime::try_new_with_session_store_handle(config, provider, tools, instructions, store)
         }
-        None if controls.is_some() => {
-            Runtime::try_new_with_instructions(config, provider, tools, instructions)
-        }
-        None => Runtime::try_new(config, provider, tools),
+        None => Runtime::try_new_with_instructions(config, provider, tools, instructions),
     }
     .map_err(io::Error::other)?;
     if let Some(controls) = controls {

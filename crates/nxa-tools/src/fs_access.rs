@@ -726,6 +726,12 @@ fn preserve_metadata(
     ))
 }
 
+/// Bind the workspace like other local tools and never follow an `AGENTS.md` link.
+pub fn open_workspace_instructions(root: &Path) -> io::Result<File> {
+    let root = BoundRoot::open(root)?;
+    open_patch_source(&root.directory, OsStr::new("AGENTS.md"))
+}
+
 fn open_absolute_directory(path: &Path) -> io::Result<File> {
     let root_fd = open(
         "/",

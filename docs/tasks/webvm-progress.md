@@ -320,13 +320,16 @@ Evidence: [webvm-guest-port-proxy.json](evidence/webvm-guest-port-proxy.json).
 
 1. `guest-ports` is root-owned and baked into the image; changing it requires
    a rebuild and manifest update. Tests use a fixture-only rootfs variant
-   (hash in evidence) with port 18080; production file has no ports.
+   (hash in evidence) with port 18080; at P3 the production file had no ports,
+   while the current preview image bakes `3000`, `4173`, `5173`, `8000`,
+   `8080`, `8888` (see the 2026-12-21 section below).
 2. Request bodies are unbuffered into memory up to 64 KiB in the guest agent;
    responses stream up to 1 MiB. WebSocket/Upgrade, arbitrary hostnames,
    arbitrary ports and methods outside GET/HEAD/POST are rejected.
 3. The generic sandbox deliberately refuses responses with `X-Frame-Options`
-   or `frame-ancestors`; the trusted nxa Web client must use its dedicated
-   shell/transport adapter in P5 rather than bypassing those headers.
+   or `frame-ancestors`; the current Browser tab preserves that refusal inside
+   an opaque-origin sandboxed iframe, and the trusted nxa Web client uses its
+   dedicated shell/transport adapter in P5 rather than bypassing those headers.
 4. Worker v86 needs nested blob workers for its yield timer; deploy an
    appropriate worker/CSP policy in P5 and test cross-origin isolation there.
 5. Demo shell fetches a runtime `/webvm/config.json`; the local spike server
@@ -596,6 +599,87 @@ publishing on the preview origin.
 3. `prepare-site.mjs` output under `website/public/{assets,nxa-web,webvm,
    webvm-assets}` and `website/.next`/`node_modules` are gitignored; clean
    rebuild with `npm ci && npm run build`.
+
+## Browser preview tab and automatic workspace rules (2026-12-21)
+
+Deliverable: fixed guest loopback preview ports, a BusyBox static preview
+server, an opaque-origin website Browser tab, and automatic AGENTS.md
+instruction loading for nxa inside the guest. The user approved rebuilding
+the WebVM rootfs/image for this feature.
+
+- [x] Production guest allowlist (`packaging/webvm/rootfs/etc/nxa-webvm/guest-ports`):
+      fixed preview ports `3000`, `4173`, `5173`, `8000`, `8080`, `8888`;
+      manifest `channels.guestPortProxy.allowedPorts` matches the rootfs file.
+- [x] BusyBox `httpd` enabled (`CONFIG_HTTPD=y`, default port `8000`,
+      ranges/ETag/Last-Modified/Date/SetUID features enabled); `rcS` starts it
+      as `nxa` on `127.0.0.1:8000` serving `/workspace/site`, which contains a
+      default `index.html`. `/etc/httpd.conf` adds JSON, module, font, media,
+      webp/avif/ico and wasm MIME types missing from BusyBox's built-in table.
+- [x] Guest rules (`packaging/webvm/rootfs/workspace/AGENTS.md`): documents
+      the restricted browser Linux environment, fixed ports and preview
+      limits, static-site workflow, provider bridge/CORS behavior, no
+      persistent background processes from `host_exec`, and checkpoint limits.
+- [x] Automatic workspace instructions (`crates/nxa-bootstrap/src/instructions.rs`):
+      Local sessions read only `AGENTS.md` from the selected workspace root
+      through the jailed file reader. The UTF-8 prefix that fits the remaining
+      16 KiB `ModelInstructions` budget is appended to environment instructions.
+      Server, local TUI and headless sessions include it independently of
+      history and Helpers. Tests cover missing, invalid and linked files,
+      rules above 8 KiB and truncation at UTF-8 boundaries.
+- [x] Website Browser tab (`website/components/WebVmWorkspace.jsx`,
+      `website/lib/vm/preview.js`, `website/i18n/*.json`, `globals.css`):
+      - Browser-style address bar (default `http://localhost:8000/`) constrained
+        by `client.config.allowedPorts`, Enter to navigate, and an icon refresh
+        button; loading/error states.
+      - Parent fetches entry HTML and same-port stylesheets (including
+        `@import`/`url()`), classic scripts, images/srcset, fonts, audio,
+        video, poster and tracks through the VM client with a 4-request pool,
+        32-resource / 8 MiB per-page budget and response/framing-header checks.
+        HTML is rewritten into a self-contained `srcdoc` document (blocked
+        frames/objects/base/meta refresh/CSP meta removed, framing headers
+        refused) and mounted only in `sandbox="allow-scripts"` with a
+        restrictive CSP (`default-src 'none'`, inline script/style, data/blob
+        media, `connect-src 'none'`, `frame-src 'none'`, `base-uri 'none'`).
+      - Token-checked `postMessage` bridge supplies runtime `fetch` and
+        `XMLHttpRequest` to the active guest port plus same-port link/GET-form
+        navigation; external URLs are rejected, native host requests never
+        occur and the sandboxed iframe remains opaque-origin.
+      - All ten locales include the new Browser keys (`check:i18n`: 10
+        locales, 140 keys each, markup balanced).
+- [x] Image rebuilt (`scripts/webvm/build-p1.sh`):
+      kernel `e8d1dfa1...` (cached, 1,597,952 B); rootfs 678,541 B
+      `f23cfe001ea266b5e59b87b317f3bb0cf7628078f0445b907a854059113a257c`;
+      base image 2,276,493 B; package 5,016,380 B
+      `4dbc37de359a2082f3ff7d225a86a2b243180ddb082cfd3a4d4d16c719e07135`;
+      agent 74,748 B `aab52389db6245e12d03de6577566032b6270cbb7f743c54a5c921ba41ed97a6`;
+      build verifies rootfs contains `workspace/AGENTS.md`,
+      `workspace/site/index.html`, `etc/httpd.conf`. Refreshed
+      `website/vendor/webvm/{manifest.json,nxa-webvm-rootfs.cpio.gz}` (kernel
+      unchanged; the vendor manifest keeps the release-filled package fields
+      omitted). Publishing the new `nxa-i686-linux-musl` release asset and
+      Vercel deployment were not performed here.
+- [x] Validation:
+      - `cargo fmt --all --check`; `cargo check -p nxa-server -p nxa-tui-local
+        -p nxa-headless --locked --offline`; `cargo test -p nxa-bootstrap
+        --locked --offline` (28/28).
+      - `npm run check:i18n`; `npm run build` (Next 16.5.3 production static
+        prerender); `npm run test:bridge` (18/18).
+      - Chromium E2E against the rebuilt image verified default
+        `/workspace/site/index.html` in the Browser tab (`window.origin ===
+        "null"`, CSP meta, sandbox attr), then wrote a custom static page via
+        the guest shell with linked CSS/classic JS/image and data JSON:
+        computed CSS applied, linked script executed, `fetch` and XHR responses
+        bridged (`application/json`), external fetch blocked, image inlined as
+        data URL, meta refresh/CSP and external script stripped, link
+        navigation to `/page2.html` updated the path field, zero host requests
+        for guest asset paths and zero foreign requests, no page errors.
+      - `scripts/webvm/spike-next-site.mjs` updated with Browser-tab
+        assertions and passed all functional checks (security headers, SSR,
+        locales, tabs, real WebVM, Web view, Settings scroll, Shell PTY, Save,
+        reload, Browser preview, mobile overflow). The local run still reports
+        the pre-existing `/_vercel/insights/script.js` 404 console errors from
+        `@vercel/analytics` in non-Vercel previews, which trips its final
+        pageErrors assertion.
 
 ## Open decisions / limits
 

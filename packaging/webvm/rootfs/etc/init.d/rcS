@@ -37,6 +37,10 @@ if [ "$install_result" = installed ]; then
         /bin/cp /etc/nxa-webvm/config.json /home/nxa/.config/nxa/config.json
     fi
     /bin/chown -R 1000:1000 /home/nxa /workspace
+    # Static site preview for the website Browser tab on the first allowlisted port.
+    /bin/mkdir -p /workspace/site
+    /bin/chown -R 1000:1000 /workspace/site
+    /bin/busybox httpd -p 8000 -h /workspace/site -u nxa >/dev/null 2>&1 || true
     /usr/libexec/nxa-webvm-agent pty --channel /dev/hvc1 --mode tui >/dev/null 2>&1 &
     /usr/libexec/nxa-webvm-agent pty --channel /dev/hvc2 --mode shell >/dev/null 2>&1 &
     /usr/libexec/nxa-webvm-agent web --channel /dev/hvc3 >/dev/null 2>&1 &

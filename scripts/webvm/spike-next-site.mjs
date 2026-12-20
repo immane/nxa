@@ -100,7 +100,9 @@ try {
   const page = await context.newPage();
   await page.addInitScript(() => {
     window.addEventListener('message', (event) => {
-      if (event.source && event.source !== window) event.stopImmediatePropagation();
+      if (event.source && event.source !== window && event.data?.__nxaPreview !== true) {
+        event.stopImmediatePropagation();
+      }
     }, true);
   });
   page.setDefaultTimeout(timeout);
@@ -134,12 +136,19 @@ try {
   result.flags.localization = true;
   console.log('P5: localization, URL sync and saved preference passed');
 
-  // Keyboard accessibility: workspace tabs + skip link.
-  await page.locator('#demo-tab-terminal').focus();
-  await page.keyboard.press('ArrowRight');
-  await page.waitForFunction(() => document.querySelector('#demo-tab-web')?.getAttribute('aria-selected') === 'true');
-  await page.keyboard.press('ArrowLeft');
+  // Keyboard accessibility: tab clicks move focus into the panel and arrow keys do not switch tabs.
+  await page.locator('#demo-tab-terminal').click();
   await page.waitForFunction(() => document.querySelector('#demo-tab-terminal')?.getAttribute('aria-selected') === 'true');
+  await page.waitForFunction(() => document.querySelector('#demo-panel-terminal') === document.activeElement);
+  await page.keyboard.press('ArrowRight');
+  assert(await page.locator('#demo-tab-terminal').getAttribute('aria-selected') === 'true',
+    'Arrow keys should not switch workspace tabs');
+  await page.locator('#demo-tab-web').focus();
+  await page.keyboard.press('ArrowRight');
+  assert(await page.locator('#demo-tab-terminal').getAttribute('aria-selected') === 'true',
+    'Focused workspace tabs should not switch with Arrow keys');
+  await page.locator('#demo-tab-web').click();
+  await page.waitForFunction(() => document.querySelector('#demo-panel-web') === document.activeElement);
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
   await page.keyboard.press('Tab');
   const firstFocus = await page.evaluate(() => ({
@@ -196,6 +205,8 @@ try {
   // Settings dialog scrolls its content from both the content area and non-scrollable chrome.
   await frame.locator('#open-settings').click();
   await frame.waitForSelector('#settings[open]');
+  await frame.locator('[data-settings-section="theme-panel"]').click();
+  await frame.waitForFunction(() => !document.querySelector('#theme-panel')?.hidden);
   const webFrameBox = await page.locator('#demo-panel-web iframe.vm-web-frame').boundingBox();
   const framePoint = async (selector) => {
     const point = await frame.evaluate((sel) => {
@@ -249,7 +260,7 @@ try {
 
   await page.locator('#demo-tab-terminal').click();
   await page.waitForSelector('#demo-panel-terminal .xterm', { timeout: 30000 });
-  await page.locator('#demo-panel-terminal .vm-terminal').click();
+  await page.waitForFunction(() => document.activeElement?.matches('#demo-panel-terminal textarea.xterm-helper-textarea'));
   await page.waitForFunction(() => document.querySelector('#demo-panel-terminal .xterm-rows')?.textContent?.includes('Connect a provider'));
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => document.querySelector('#demo-panel-terminal .xterm-rows')?.textContent?.includes('composer'));
@@ -330,6 +341,42 @@ try {
       && shell.querySelector('#message')?.disabled === false;
   }, null, { timeout: 45000 });
   console.log(`P5: reload restored guest in ${result.demoReloadReadyMs} ms (first boot ${result.demoFirstReadyMs} ms)`);
+
+  // Browser tab previews fixed guest loopback HTTP ports in an opaque sandboxed iframe.
+  await page.locator('#demo-tab-browser').click();
+  const browserPanel = page.locator('#demo-panel-browser');
+  await page.waitForSelector('#demo-panel-browser iframe.vm-browser-frame', { timeout: 30000 });
+  const addressInput = browserPanel.locator('.vm-browser-bar input');
+  assert(await addressInput.inputValue() === 'http://localhost:8000/',
+    'Browser preview did not default to http://localhost:8000/');
+  const refreshButton = browserPanel.locator('button.vm-browser-refresh');
+  assert(await refreshButton.getAttribute('aria-label') === 'Refresh',
+    'Browser preview is missing its refresh button');
+  assert(await browserPanel.locator('iframe.vm-browser-frame').getAttribute('sandbox') === 'allow-scripts',
+    'Browser preview sandbox is not opaque-origin allow-scripts');
+  let previewFrame = null;
+  for (let attempt = 0; attempt < 80 && !previewFrame; attempt += 1) {
+    for (const candidate of page.frames()) {
+      if (candidate === page.mainFrame()) continue;
+      try {
+        if (await candidate.evaluate(() => document.querySelector('h1')?.textContent === 'nxa guest preview is ready')) {
+          previewFrame = candidate;
+          break;
+        }
+      } catch {}
+    }
+    if (!previewFrame) await sleep(100);
+  }
+  assert(previewFrame, 'Browser preview guest iframe did not render the default /workspace/site/index.html');
+  const previewState = await previewFrame.evaluate(() => ({
+    origin: window.origin,
+    csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content || '',
+  }));
+  assert(previewState.origin === 'null', `Browser preview iframe is not opaque-origin: ${previewState.origin}`);
+  assert(previewState.csp.includes("default-src 'none'") && previewState.csp.includes("connect-src 'none'"),
+    `Browser preview CSP missing restrictions: ${previewState.csp}`);
+  result.flags.browserView = true;
+  console.log('P5: Browser tab previewed guest HTTP in an opaque sandboxed iframe');
 
   // No default server proxy: all requests observed by the page are same-origin.
   const origin = new URL(base).origin;

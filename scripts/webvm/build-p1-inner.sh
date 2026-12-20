@@ -219,7 +219,7 @@ else
 fi
 cp "$KERNEL_CACHED" "$OUT/nxa-webvm-bzImage"
 
-# --- BusyBox 1.38.0 static (including vi and script) ------------------------
+# --- BusyBox 1.38.0 static (including vi, script and httpd) -----------------
 rm -rf "$WORK/busybox"
 mkdir -p "$WORK/busybox"
 tar -xjf "$BUSYBOX_TARBALL" --strip-components=1 -C "$WORK/busybox"
@@ -231,6 +231,7 @@ make -C "$WORK/busybox" ARCH=i386 CROSS_COMPILE="$CROSS" oldconfig </dev/null >/
 grep -q '^CONFIG_STATIC=y$' "$WORK/busybox/.config"
 grep -q '^CONFIG_SCRIPT=y$' "$WORK/busybox/.config"
 grep -q '^CONFIG_VI=y$' "$WORK/busybox/.config"
+grep -q '^CONFIG_HTTPD=y$' "$WORK/busybox/.config"
 if ! make -C "$WORK/busybox" ARCH=i386 CROSS_COMPILE="$CROSS" -j4 \
     >"$CACHE/busybox-build.log" 2>&1; then
     tail -40 "$CACHE/busybox-build.log" >&2
@@ -272,6 +273,9 @@ grep -qx 'usr/libexec/nxa-webvm-install' "$ROOTFS_LIST"
 grep -qx 'usr/libexec/nxa-webvm-agent' "$ROOTFS_LIST"
 grep -qx 'etc/nxa-webvm/build-id' "$ROOTFS_LIST"
 grep -qx 'etc/nxa-webvm/guest-ports' "$ROOTFS_LIST"
+grep -qx 'workspace/AGENTS.md' "$ROOTFS_LIST"
+grep -qx 'workspace/site/index.html' "$ROOTFS_LIST"
+grep -qx 'etc/httpd.conf' "$ROOTFS_LIST"
 grep -qx 'bin/vi' "$ROOTFS_LIST"
 grep -qx 'usr/bin/bwrap' "$ROOTFS_LIST"
 grep -qx 'usr/bin/true' "$ROOTFS_LIST"

@@ -81,7 +81,7 @@ export function renderGuestResponse(container, response, { title = 'Guest port p
     notice(
       container,
       'guest-blocked',
-      'This response forbids framing via X-Frame-Options or Content-Security-Policy frame-ancestors. Native guest security headers are preserved; use the dedicated nxa Web shell for the trusted client instead.',
+      'This response forbids framing via X-Frame-Options or Content-Security-Policy frame-ancestors. Native guest security headers are preserved.',
     );
     return { rendered: false, blocked: true };
   }

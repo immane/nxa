@@ -9,6 +9,7 @@
     "build": "node scripts/prepare-site.mjs && next build --webpack",
     "start": "next start",
     "test:bridge": "node --test lib/bridge/tests/*.test.js",
+    "test:vm": "node --test lib/vm/tests/*.test.js",
     "check:i18n": "python3 -B ../scripts/check-website-i18n.py"
   },
   "dependencies": {
