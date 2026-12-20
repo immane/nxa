@@ -129,13 +129,19 @@ pre code { background: none; border: 0; padding: 0; color: inherit; }
 .nav nav a[aria-current="true"] { box-shadow: 0 2px var(--green); padding-bottom: 5px; }
 
 .nav-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
   font-size: 13px;
   color: var(--text);
   border: 1px solid var(--line-strong);
-  padding: 6px 12px;
   border-radius: 999px;
 }
 .nav-cta:hover { background: rgba(57, 255, 136, 0.08); text-decoration: none; }
+.nav-cta svg { display: block; }
 
 .nav-tools { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .nav-tools .nav-cta { flex: none; }
