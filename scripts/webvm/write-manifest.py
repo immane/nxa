@@ -27,6 +27,7 @@ def main() -> int:
     parser.add_argument("--rootfs", type=Path, required=True)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--installer", type=Path, required=True)
+    parser.add_argument("--agent", type=Path, required=True)
     parser.add_argument("--build-id", required=True)
     parser.add_argument("--nxa-version", required=True)
     parser.add_argument("--toolchain-url", required=True)
@@ -43,6 +44,7 @@ def main() -> int:
     rootfs = file_record(args.rootfs)
     package = file_record(args.package)
     installer = file_record(args.installer)
+    agent = file_record(args.agent)
     base_bytes = kernel["bytes"] + rootfs["bytes"]
     if base_bytes > MAX_BASE_IMAGE_BYTES:
         raise SystemExit(f"base Linux image is {base_bytes} bytes, over {MAX_BASE_IMAGE_BYTES}")
@@ -93,6 +95,15 @@ def main() -> int:
             "installerProtocol": 1,
             "maxPackageBytes": 16 * 1024 * 1024,
             "maxChunkBytes": 4000,
+        },
+        "channels": {
+            "agent": agent,
+            "ptyProtocol": 1,
+            "webProtocol": 1,
+            "frameHeaderBytes": 12,
+            "maxPayloadBytes": 4000,
+            "channels": {"installer": "hvc0", "tui": "hvc1", "shell": "hvc2", "web": "hvc3"},
+            "runtimeUser": {"name": "nxa", "uid": 1000, "gid": 1000},
         },
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)

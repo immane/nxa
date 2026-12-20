@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive a real i686 guest over ttyS0 and verify the P1 install/boot checks.
+"""Drive a real i686 guest over ttyS0 and verify P1 install/boot and P2 channels.
 
 This script runs QEMU (use a Linux builder on hosts that cannot run it
 natively). It does not emulate command results: each assertion waits for
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import select
@@ -20,6 +21,7 @@ import time
 from pathlib import Path
 
 from installer_protocol import InstallerError, install_socket
+from guest_channels import FrameSocket, PtyChannel, WebChannel
 
 ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[()][A-Z0-9])")
 
@@ -100,6 +102,135 @@ class Guest:
                 self.process.wait(timeout=5)
 
 
+def exercise_mock_provider(shell: PtyChannel, web: WebChannel) -> None:
+    # Deterministic fixture provider (test rootfs only) for real Web runs.
+    shell.line("nxa-mock-model 9999 >/tmp/mock.log 2>&1 &")
+    time.sleep(0.3)
+    shell.line('echo MOCK_"UP"')
+    shell.wait_for(b"MOCK_UP", 5)
+    # Pad the request beyond one 4000-byte frame to exercise streaming
+    # request assembly across multiple WEB_REQUEST frames.
+    status, body = web.request(
+        "POST", "/sessions", b'{"provider":"mock","model":"mock"}' + b" " * 9000,
+        {"Content-Type": "application/json"}, timeout=20,
+    )
+    assert status == 201, (status, body)
+    session = json.loads(body)["session"]
+
+    def run_start(prompt: str, retry_busy: bool = False) -> str:
+        deadline = time.monotonic() + 10
+        while True:
+            status, response = web.request(
+                "POST", f"/sessions/{session}/runs", json.dumps({"input": prompt}).encode(),
+                {"Content-Type": "application/json"}, timeout=20,
+            )
+            if status == 201:
+                return json.loads(response)["run"]
+            if not retry_busy or status != 409 or b'"busy"' not in response:
+                assert False, (status, response)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("run start remained busy")
+            time.sleep(0.2)
+
+    def collect_events(run_id: str, timeout: float = 25.0) -> list[dict]:
+        stream = web.stream("GET", f"/sessions/{session}/runs/{run_id}/events")
+        assert stream.status(10) == 200
+        events = []
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            event = stream.read_sse_event(max(0.1, deadline - time.monotonic()))
+            if event is None:
+                break
+            events.append(event)
+            if event.get("kind") == "approval-required":
+                detail = event.get("detail", {})
+                status, reply = web.request(
+                    "POST", f"/sessions/{session}/runs/{run_id}/approve",
+                    json.dumps({"approval": detail["approval"], "call": detail["call"]}).encode(),
+                    {"Content-Type": "application/json"}, timeout=20,
+                )
+                assert status == 200 and json.loads(reply).get("reply") == "accepted", (status, reply)
+            if event.get("terminal") is True:
+                return events
+        raise TimeoutError(f"run did not reach terminal event: {events[-3:]}")
+
+    # Real nxa model-driven host_exec inside the guest Bubblewrap sandbox.
+    run = run_start("MOCK_TOOL")
+    tool_events = collect_events(run)
+    assert any(event.get("terminal") for event in tool_events), tool_events
+    shell.line('cat /workspace/host-exec.txt; echo TOOL_FILE_"DONE"')
+    tool_file = shell.wait_for(b"TOOL_FILE_DONE", 10)
+    assert b"host-exec-ok" in tool_file, (tool_file, [event for event in tool_events if str(event.get("kind", "")).startswith("tool")])
+    print("Web run: model-driven host_exec executed inside guest sandbox")
+
+    # Read the file edited by vi in the Shell PTY through a model host_read.
+    run = run_start("MOCK_READ pty.txt")
+    read_events = collect_events(run)
+    serialized = json.dumps(read_events)
+    assert "nxa-read: pty-works" in serialized, [event for event in read_events if str(event.get("kind", "")).startswith(("tool", "assistant"))]
+    print("Web run: nxa host_read saw the file edited in the Shell PTY")
+
+    # Stream a slow model response, cancel it, and observe terminal event.
+    run = run_start("MOCK_SLOW")
+    slow_stream = web.stream("GET", f"/sessions/{session}/runs/{run}/events")
+    assert slow_stream.status(10) == 200
+    seen_text = ""
+    cancel_deadline = time.monotonic() + 20
+    while time.monotonic() < cancel_deadline:
+        event = slow_stream.read_sse_event(max(0.1, cancel_deadline - time.monotonic()))
+        if event is None:
+            break
+        seen_text += json.dumps(event)
+        if "mock slow start" in seen_text:
+            break
+    assert "mock slow start" in seen_text, seen_text[-1000:]
+    status, cancel_reply = web.request(
+        "POST", f"/sessions/{session}/runs/{run}/cancel", b"{}",
+        {"Content-Type": "application/json"}, timeout=20,
+    )
+    assert status == 200, (status, cancel_reply)
+    terminal = None
+    while time.monotonic() < cancel_deadline:
+        event = slow_stream.read_sse_event(max(0.1, cancel_deadline - time.monotonic()))
+        if event is None:
+            break
+        if event.get("terminal") is True:
+            terminal = event
+            break
+    assert terminal is not None and terminal.get("kind") == "run-finished", terminal
+    assert "cancel" in json.dumps(terminal).lower(), terminal
+    print("Web run: streaming and cancellation passed")
+
+    # Transport-level WEB_CANCEL closes the proxied SSE stream with status 1.
+    run = run_start("MOCK_SLOW", retry_busy=True)
+    stream = web.stream("GET", f"/sessions/{session}/runs/{run}/events")
+    assert stream.status(10) == 200
+    seen = ""
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        event = stream.read_sse_event(max(0.1, deadline - time.monotonic()))
+        if event is None:
+            break
+        seen += json.dumps(event)
+        if "mock slow start" in seen:
+            break
+    assert "mock slow start" in seen, seen[-500:]
+    web.cancel(stream.stream)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if stream.read_sse_event(max(0.1, deadline - time.monotonic())) is None:
+            break
+    else:
+        raise TimeoutError("transport cancel did not close SSE stream")
+    assert web.closed.get(stream.stream) == 1, (stream.stream, web.closed)
+    status, reply = web.request(
+        "POST", f"/sessions/{session}/runs/{run}/cancel", b"{}",
+        {"Content-Type": "application/json"}, timeout=20,
+    )
+    assert status in (200, 409), (status, reply)
+    print("Web channel: transport WEB_CANCEL closed the stream")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--qemu", default="qemu-system-i386")
@@ -110,16 +241,18 @@ def main() -> int:
     parser.add_argument("--build-id", required=True)
     parser.add_argument("--expect", choices=("success", "corrupt-package"), default="success")
     parser.add_argument("--preserve-marker")
+    parser.add_argument("--with-mock", action="store_true")
     parser.add_argument("--memory", default="64M")
     parser.add_argument("--timeout", type=float, default=90)
     args = parser.parse_args()
 
     args.log.parent.mkdir(parents=True, exist_ok=True)
-    control_socket = f"/tmp/nxa-webvm-ctl-{os.getpid()}.sock"
-    try:
-        os.unlink(control_socket)
-    except FileNotFoundError:
-        pass
+    channel_sockets = [f"/tmp/nxa-webvm-ctl-{os.getpid()}-{index}.sock" for index in range(4)]
+    for channel_socket in channel_sockets:
+        try:
+            os.unlink(channel_socket)
+        except FileNotFoundError:
+            pass
     argv = [
         args.qemu,
         "-nographic",
@@ -130,18 +263,22 @@ def main() -> int:
         "-initrd", str(args.initrd),
         "-append", "console=ttyS0,115200 rdinit=/init panic=-1",
         "-device", "virtio-serial-pci",
-        "-chardev", f"socket,id=nxactl,path={control_socket},server=on,wait=off",
-        "-device", "virtconsole,chardev=nxactl",
     ]
+    for index, channel_socket in enumerate(channel_sockets):
+        argv.extend([
+            "-chardev", f"socket,id=nxactl{index},path={channel_socket},server=on,wait=off",
+            "-device", f"virtconsole,chardev=nxactl{index}",
+        ])
     guest = Guest(argv, args.log)
     control = None
+    extra_channels: list[FrameSocket] = []
     started = time.monotonic()
     try:
         deadline = time.monotonic() + 15
         while True:
             try:
                 control = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                control.connect(control_socket)
+                control.connect(channel_sockets[0])
                 break
             except OSError:
                 control.close()
@@ -149,6 +286,8 @@ def main() -> int:
                 if time.monotonic() >= deadline:
                     raise TimeoutError("QEMU control socket did not appear")
                 time.sleep(0.05)
+        for channel_socket in channel_sockets[1:]:
+            extra_channels.append(FrameSocket.connect(channel_socket))
 
         package = args.package.read_bytes()
         digest = hashlib.sha256(package).digest()
@@ -189,6 +328,123 @@ def main() -> int:
                 print("no nxa installed after rejected package")
             guest.line("echo P1_FAIL_PATH_DONE", "P1_FAIL_PATH_DONE", 15)
             return 0
+
+        # P2 channels: TUI on hvc1, Shell on hvc2, Web proxy on hvc3.
+        shell = PtyChannel(channel=extra_channels[1])
+        rows, cols = shell.attach()
+        assert (rows, cols) == (24, 80), (rows, cols)
+        shell.line('echo PTY_SHELL_"OK"')
+        assert b"PTY_SHELL_OK" in shell.wait_for(b"PTY_SHELL_OK", 10)
+        shell.line('uname -m; id -un; pwd; echo PTY_INFO_"DONE"')
+        shell_info = shell.wait_for(b"PTY_INFO_DONE", 10)
+        assert b"i686" in shell_info and b"nxa" in shell_info and b"/workspace" in shell_info, shell_info
+        shell.line(
+            "bwrap --die-with-parent --new-session --unshare-all --proc /proc --dev /dev "
+            "--ro-bind / / /bin/sh -c 'echo NXA_BWRAP_OK' 2>&1; echo NXA_BWRAP_\"EXIT\"=$?"
+        )
+        bwrap_as_nxa = shell.wait_for(b"NXA_BWRAP_EXIT=", 10)
+        assert b"NXA_BWRAP_OK" in bwrap_as_nxa and b"NXA_BWRAP_EXIT=0" in bwrap_as_nxa, bwrap_as_nxa
+        # Ctrl-C, UTF-8 and a 6000-byte paste split across channel frames.
+        shell.line('echo SLEEP_"READY"; sleep 30')
+        shell.wait_for(b"SLEEP_READY", 10)
+        time.sleep(0.3)
+        shell.send(b"\x03")
+        time.sleep(0.3)
+        shell.line('echo PTY_CTRL_"C"')
+        assert b"PTY_CTRL_C" in shell.wait_for(b"PTY_CTRL_C", 10)
+        shell.line('printf "héllo 世界\\n"; echo PTY_UTF8_"DONE"')
+        utf8_output = shell.wait_for(b"PTY_UTF8_DONE", 5)
+        assert "héllo 世界".encode() in utf8_output, utf8_output
+        shell.line('stty -icanon -echo; echo PTY_STTY_"RAW"')
+        shell.wait_for(b"PTY_STTY_RAW", 5)
+        shell.line('head -c 6000 > /tmp/paste.bin; echo PTY_PASTE_"DONE"')
+        time.sleep(0.15)
+        shell.send(b"A" * 6000)
+        shell.wait_for(b"PTY_PASTE_DONE", 10)
+        shell.line('stty icanon echo; echo PTY_STTY_"BACK"')
+        shell.wait_for(b"PTY_STTY_BACK", 5)
+        shell.line('sha256sum /tmp/paste.bin; echo PTY_PASTE_"SUM"')
+        paste_sum = shell.wait_for(b"PTY_PASTE_SUM", 5)
+        assert hashlib.sha256(b"A" * 6000).hexdigest().encode() in paste_sum, paste_sum
+        print("PTY Shell: Ctrl-C, UTF-8 and 6000-byte multi-frame paste passed")
+        # vi in the Shell PTY, then read the file back through the same PTY.
+        shell.resize(24, 80)
+        shell.line("vi /workspace/pty.txt")
+        shell.wait_for(b"pty.txt", 10)
+        time.sleep(0.2)
+        for keys in (b"i", b"pty-works", b"\x1b"):
+            shell.send(keys)
+            time.sleep(0.3)
+        shell.send(b":wq\r")
+        shell.wait_for(b"/workspace $ ", 10)
+        time.sleep(0.2)
+        shell.read_available(0.2)
+        shell.line('cat /workspace/pty.txt; echo PTY_VI_"DONE"')
+        vi_output = shell.wait_for(b"PTY_VI_DONE", 10)
+        assert b"pty-works" in vi_output, vi_output
+        # A process keeps running while detached (view hidden); output written
+        # during the detached interval is buffered and delivered on re-attach.
+        shell.line("(sleep 1; echo PTY_MID_\"OUTPUT\"; sleep 2; echo PTY_PERSIST_\"OK\") &")
+        shell.detach()
+        time.sleep(3.5)
+        assert shell.attach() == (24, 80)
+        persisted = shell.wait_for(b"PTY_PERSIST_OK", 10)
+        assert b"PTY_MID_OUTPUT" in persisted and b"PTY_PERSIST_OK" in persisted, persisted
+        print("PTY Shell: attach, vi, resize, detach/re-attach persistence passed")
+
+        tui = PtyChannel(channel=extra_channels[0])
+        tui.attach()
+        tui_output = bytearray()
+        tui_deadline = time.monotonic() + 15
+        while time.monotonic() < tui_deadline:
+            tui_output.extend(tui.read_available(0.2))
+            if b"\x1b[" in tui_output and b"nxa" in tui_output:
+                break
+        assert b"\x1b[" in tui_output and b"nxa" in tui_output, bytes(tui_output[-500:])
+        tui.resize(30, 100)
+        resized = tui.read_available(1.0)
+        tui.detach()
+        assert tui.attach() == (30, 100)
+        after_attach = tui.read_available(0.5)
+        assert len(resized) + len(after_attach) > 0
+        print("PTY TUI: render, resize, detach/re-attach passed")
+
+        web = WebChannel(channel=extra_channels[2])
+        status, health_body = web.request("GET", "/health", timeout=20)
+        assert status == 200 and b'"status":"ok"' in health_body.replace(b" ", b""), (status, health_body)
+        status, config_body = web.request("GET", "/config", timeout=20)
+        assert status == 200 and config_body.startswith(b"{"), (status, config_body[:300])
+        # Native server framing/auth/origin protections must still apply when
+        # requests travel through the local proxy channel.
+        page = web.stream("GET", "/")
+        assert page.status(10) == 200
+        assert page.headers.get("x-frame-options", "").upper() == "DENY", page.headers
+        assert "frame-ancestors 'none'" in page.headers.get("content-security-policy", ""), page.headers
+        assert len(page.read_all(15)) > 1000
+        status, denied = web.request("GET", "/config", headers={"Origin": "http://evil.example"}, timeout=20)
+        assert status == 403, (status, denied)
+        status, spoofed = web.request(
+            "GET", "/config",
+            headers={"Authorization": "Bearer " + "00" * 32, "Host": "evil.test"},
+            timeout=20,
+        )
+        assert status == 200, (status, spoofed)
+        print("Web channel: authenticated API, native headers, origin check and header rewrite passed")
+
+        if args.with_mock:
+            exercise_mock_provider(shell, web)
+
+        # Shell exit + restart on the same persistent channel.
+        shell.line("exit")
+        exit_code = shell.wait_exit(10)
+        assert exit_code == 0, exit_code
+        assert shell.restart() == (24, 80)
+        shell.line('echo PTY_RESTAR"TED"')
+        assert b"PTY_RESTARTED" in shell.wait_for(b"PTY_RESTARTED", 10)
+        shell.detach()
+        assert shell.attach() == (24, 80)
+        shell.detach()
+        print("PTY Shell: exit and restart passed")
 
         out = guest.line("echo P1_SHELL_READY", "P1_SHELL_READY")
         assert "P1_SHELL_READY" in out
@@ -328,13 +584,16 @@ def main() -> int:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
     finally:
+        for channel in extra_channels:
+            channel.close()
         if control is not None:
             control.close()
         guest.close()
-        try:
-            os.unlink(control_socket)
-        except FileNotFoundError:
-            pass
+        for channel_socket in channel_sockets:
+            try:
+                os.unlink(channel_socket)
+            except FileNotFoundError:
+                pass
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@
 /bin/mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
 /bin/mkdir -p /newroot
 /bin/mount -t tmpfs -o mode=0755 tmpfs /newroot
-for directory in bin sbin usr etc lib root workspace; do
+for directory in bin sbin usr etc lib root home workspace; do
     if [ -e "/$directory" ]; then
         /bin/cp -a "/$directory" /newroot/
     fi

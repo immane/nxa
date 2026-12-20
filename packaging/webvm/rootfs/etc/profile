@@ -1,4 +1,4 @@
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-export HOME=/root
+export HOME="${HOME:-/root}"
 export TERM="${TERM:-xterm-256color}"
 [ -d /workspace ] && cd /workspace

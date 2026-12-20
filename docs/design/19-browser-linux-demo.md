@@ -1,10 +1,14 @@
 # Browser Linux demo: implementation plan
 
-Status: **P0 and P1 passed on 2026-12-20; P2+ pending.** A real i686 Linux
+Status: **P0, P1 and P2 passed on 2026-12-20; P3+ pending.** A real i686 Linux
 guest runs under QEMU and v86 in headless Chromium; the P1 image has a private
-virtio-console installer and Bubblewrap 0.13.1 profile A verified. Evidence is
-in [webvm-p0.json](../tasks/evidence/webvm-p0.json),
-[webvm-p1.json](../tasks/evidence/webvm-p1.json) and
+virtio-console installer and Bubblewrap 0.13.1 profile A verified; P2 adds
+persistent TUI/Shell PTYs and an authenticated loopback Web proxy on private
+virtio-console channels, with real model-driven `host_exec`/`host_read` and
+stream cancellation verified using a deterministic fixture. Evidence is in
+[webvm-p0.json](../tasks/evidence/webvm-p0.json),
+[webvm-p1.json](../tasks/evidence/webvm-p1.json),
+[webvm-p2.json](../tasks/evidence/webvm-p2.json) and
 [webvm-progress.md](../tasks/webvm-progress.md). Provider compatibility,
 checkpoint recovery and production deployment are still unverified. No sandbox
 exception is established by this document.

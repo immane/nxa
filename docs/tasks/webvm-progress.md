@@ -14,8 +14,17 @@ another model can resume without reading the whole session.
   musl.cc i686-linux-musl cross gcc 11.2.1, Linux 6.18.7, BusyBox 1.38.0,
   libcap 2.78, Bubblewrap 0.13.1.
 - Browser check: v86 0.5.494, headless Chromium 160 via Playwright.
+- Kernel build cache: `build-p1-inner.sh` pins `KERNEL_BZIMAGE_SHA256`
+  (`e8d1dfa1...`) and reuses
+  `dist/webvm/cache/kernel/<inputs-sha256>/bzImage` after verifying its hash.
+  Cache key covers kernel version/source hash, `linux.config` hash, toolchain
+  hash, pinned bzImage hash and `SOURCE_DATE_EPOCH`. A cache-hit rebuild took
+  263 s and reproduced identical kernel, rootfs, agent, package and manifest
+  hashes; delete the cache directory to force a clean kernel rebuild. Rebuild
+  only when kernel inputs change (and refresh the pinned hash deliberately).
 - Evidence: P0 [webvm-p0.json](evidence/webvm-p0.json), P1
-  [webvm-p1.json](evidence/webvm-p1.json).
+  [webvm-p1.json](evidence/webvm-p1.json), P2
+  [webvm-p2.json](evidence/webvm-p2.json).
 
 ## P0 — complete (2026-12-20)
 
@@ -109,25 +118,129 @@ sandbox Profile A validation. Evidence: [webvm-p1.json](evidence/webvm-p1.json).
 
 - `packaging/webvm/`: `builder.Dockerfile`, `linux.config`, `busybox.config`,
   `patches/busybox/`, `rootfs/` (`init`, rcS, inittab, profile, passwd/group,
-  hostname, motd, build-id), `installer/` C sources.
+  hostname, motd, build-id), `installer/` C sources,
+  `agent/nxa-webvm-agent.c`.
 - `scripts/webvm/`: `build-p1.sh`, `build-p1-inner.sh`, `write-manifest.py`,
   `installer_protocol.py`, `installer-protocol.mjs`, `test-installer.py`,
-  `smoke-guest.py` (QEMU), `spike-v86.mjs` (browser).
+  `guest_channels.py`, `guest-channels.mjs`, `smoke-guest.py` (QEMU),
+  `spike-v86.mjs` (browser), `fixtures/` (test-only mock model).
 - `website/lib/bridge/`: Direct/Offline/fake-relay contracts + 18 tests.
 
 Generated ignored artifacts: `dist/webvm/` (`manifest.json`,
 `nxa-webvm-bzImage`, `nxa-webvm-rootfs.cpio.gz`, `nxa-i686-linux-musl`,
-`nxa-webvm-install`, `cache/`).
+`nxa-webvm-install`, `nxa-webvm-agent`, `cache/`).
 
-## P2 — next
+## P2 — complete (2026-12-20)
 
-1. Replace the serial console-only interaction with dedicated TUI/Shell PTYs
-   and a typed channel; evaluate xterm.js; preserve PTYs across view switches.
-2. Add the local authenticated nxa Web inner channel for the trusted Web client
-   shell without weakening native `X-Frame-Options: DENY` / `frame-ancestors`.
-3. Verify real nxa model-driven tool execution and `host_exec` inside the guest
-   (Bubblewrap direct tests already pass).
-4. Repeat P1 checks after adding PTY/Web channels; extend evidence.
+Deliverable: persistent TUI/Shell PTYs and an authenticated local Web proxy
+over private virtio-console channels. Evidence:
+[webvm-p2.json](evidence/webvm-p2.json).
+
+- [x] Guest agent `packaging/webvm/agent/nxa-webvm-agent.c` (static i686,
+      `/usr/libexec/nxa-webvm-agent`):
+      - `pty --channel /dev/hvc1 --mode tui` and `--channel /dev/hvc2 --mode shell`.
+        Owns a PTY for `/usr/bin/nxa tui` or `/bin/sh -l` as user `nxa`
+        (uid/gid 1000), cwd `/workspace`. Frames magic `NXP1`:
+        ATTACH/INPUT/RESIZE/DETACH/RESTART + READY/OUTPUT/EXIT/ERROR,
+        12-byte header, payload <= 4000 bytes. Detached output is buffered in
+        a bounded 64 KiB ring; a nonblocking 128 KiB input queue accepts pastes.
+        DETACH only stops forwarding (process keeps running); RESTART is allowed
+        after exit; current rows/cols are preserved. If background jobs linger
+        after the managed shell exits, the agent drains buffered output, closes
+        the master and still reports EXIT.
+      - `web --channel /dev/hvc3`: starts `nxa server --port 0 --tools real
+        --tools-root /workspace --auth-token-env NXA_WEBVM_SERVER_TOKEN` as
+        `nxa`; generates a per-boot 64-hex token from `getrandom`, keeps it in
+        guest memory, rewrites `Host: 127.0.0.1:<port>` and `Authorization:
+        Bearer <token>` on every proxied request, and strips caller
+        Host/Authorization/Connection headers. Frames magic `NXW1`:
+        OPEN/REQUEST/END/CANCEL + RESPONSE/CLOSE/ERROR; 8 concurrent streams,
+        1 MiB request cap, streaming response frames <= 3800 bytes; server
+        logs drained, server crash fails open streams, server killed on close.
+      - Spawned PTY/server children reset signal dispositions and mask. rcS
+        launches agents as shell background jobs, which left SIGINT/SIGQUIT
+        ignored across exec and silently broke Ctrl-C and traps in the Shell
+        PTY.
+- [x] Rootfs: `nxa` uid/gid 1000 in passwd/group, `/home/nxa` owned by nxa,
+      `/init` copies `/home`, rcS chowns `/workspace` + `/home/nxa`, copies an
+      optional test config `/etc/nxa-webvm/config.json` only if present,
+      launches the three channel agents after a successful install, and waits
+      for their ready markers before printing `NXA_WEBVM_READY installed`.
+      `/usr/bin/true -> busybox` added for nxa's Bubblewrap initialization
+      probe.
+- [x] Host clients: `scripts/webvm/guest_channels.py` (QEMU smoke) and
+      `scripts/webvm/guest-channels.mjs` (pure ESM used by browser tests:
+      frame codec, PtyChannel, WebChannel, HttpStream headers/SSE/cancel).
+- [x] Test-only fixture under `scripts/webvm/fixtures/`: deterministic
+      OpenAI-compatible `nxa-mock-model.c`, revision-2 `mock-config.json`, and
+      `server.env`. Only test rootfs variants install them; the production
+      rootfs contains no config, provider, or mock binary.
+- [x] QEMU production and fixture rootfs runs passed: installer, Shell PTY
+      attach/Ctrl-C/UTF-8/6000-byte multi-frame paste/`vi`/resize/detach-reattach/
+      exit-restart, TUI render/resize/detach-reattach, Web channel `/health` and
+      authenticated `/config`, native `X-Frame-Options: DENY` and CSP
+      `frame-ancestors 'none'`, Origin 403 and Host/Authorization rewrite 200,
+      plus fixture real runs: model-driven `host_exec` writing
+      `/workspace/host-exec.txt` inside Bubblewrap, model `host_read` reading
+      the `vi`-edited `pty.txt`, SSE streaming + cancel terminal event, and
+      transport WEB_CANCEL close status 1; P1 serial CLI/vi/server/bwrap/TUI
+      checks still pass.
+- [x] v86/Chromium production and fixture rootfs runs passed the same P2
+      channel checks and P1 checks; v86's four virtio-console ports map
+      hvc0..hvc3 as designed.
+- [x] P1 regressions rerun: installer PTY state-machine tests 4/4, corrupt
+      package QEMU fresh + sentinel rejection, website bridge tests 18/18.
+- [x] Final P2 artifacts from the clean build (`manifest.json`):
+      - `nxa-webvm-bzImage`: 1,597,952 bytes, sha256 `e8d1dfa1...` (matches P1)
+      - `nxa-webvm-rootfs.cpio.gz`: 667,068 bytes, sha256 `35f84f8d...`
+      - **Base Linux image: 2,265,020 bytes** (limit 10,000,000)
+      - `nxa-webvm-agent`: 66,556 bytes, sha256 `fa94d844...`
+      - `nxa-i686-linux-musl`: 4,995,900 bytes, sha256 `b5c8935b...`
+      - `nxa-webvm-install`: 37,884 bytes, sha256 `df98fb57...`
+      - manifest includes channel mapping (`hvc0`..`hvc3`), 12-byte frame
+        header, 4000-byte payload cap and runtime user `nxa` (1000:1000).
+
+### P2 pitfalls / implementation notes
+
+1. **rcS background signals:** BusyBox ash sets SIGINT/SIGQUIT to SIG_IGN for
+   asynchronous jobs; agents inherited that across exec and passed it to PTY
+   shells, so `^C` echoed but never interrupted jobs. `reset_child_signals()`
+   fixes both PTY and server children.
+2. **PTY cleanup:** the child must close its inherited master fd; after a shell
+   exits with background jobs still holding the slave, drain remaining output
+   and close master on EAGAIN before emitting EXIT.
+3. **v86 multiport:** v86 0.5.494 implements 4 virtio-console ports with bus
+   events `virtio-console{0..3}-output-bytes` and `...-input-bytes`. Each host
+   input call consumes one 4096-byte guest RX buffer (16 queued); frames stay
+   <= 4000-byte payloads and browser sends pace frames with eval/yield.
+4. **Mock fixture header case:** nxa's HTTP client emits lowercase
+   `content-length:`. The fixture's case-sensitive header search worked in QEMU
+   when headers+body coalesced in one recv, but failed in v86 when body arrived
+   separately; parse headers case-insensitively.
+5. **Cancel then submit:** immediately after a canceled run's terminal event,
+   the next `POST /sessions/{id}/runs` can return 409 `{"reply":"busy"}` until
+   the runtime snapshot settles; clients retry only on that rejected response
+   (409 creates no run, so no duplicate prompt).
+6. **Production TUI:** with no configured provider, `nxa tui` shows the
+   onboarding screen (`Connect a provider`), not the version footer; channel
+   checks assert ANSI output + `nxa`, while fixture rootfs also verifies real
+   model runs.
+7. **Renderer decision:** xterm.js 6.0.0 is suitable for the P5 renderer; the
+   P2 channel client is renderer-agnostic and no website dependency was added
+   yet. CJK width/IME/xterm.js rendering tests remain P5.
+
+## P3 — next
+
+1. Implement the provider transport boundary below Rust provider logic so
+   request encoding, SSE parsing, tool calls, usage and retries stay in nxa;
+   browser Direct path carries approved HTTP requests/SSE; Offline path rejects
+   external calls explicitly.
+2. Verify browser-origin policy and at least one zero-key interactive AI route
+   from the real preview origin; ensure failed/uncertain POSTs are never
+   replayed and credentials stay out of URLs, logs and snapshots.
+3. Record the provider matrix (Vireonix, OVHcloud, DeepSeek, OpenAI, Anthropic,
+   OpenRouter, OpenCode Go) with deterministic fixtures in CI and opt-in live
+   calls; keep the optional relay interface unadvertised until deployed.
 
 ## Open decisions / limits
 
@@ -135,4 +248,8 @@ Generated ignored artifacts: `dist/webvm/` (`manifest.json`,
   unchanged.
 - Network Bridge has Direct/Offline/fake-relay contracts; no real relay or
   guest WAN/DNS/TLS path yet; no provider tests from a browser.
+- P2 Web authority is per-boot and never placed in URLs, logs, or host page
+  state, but Shell and Web server currently share guest uid 1000, so a
+  same-uid guest process could inspect the server environment; revisit
+  cross-uid isolation in the P6 security review if needed.
 - Browser peak memory, Firefox/Safari, snapshots and persistence remain P4–P6.

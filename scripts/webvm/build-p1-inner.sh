@@ -20,6 +20,7 @@ TOOLCHAIN_SHA256=93bd5504d5d0349258c43d7a668b506acbd627d31c0843a96e4b4c47b27a018
 LINUX_VERSION=6.18.7
 LINUX_URL=https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.7.tar.xz
 LINUX_SOURCE_SHA256=b726a4d15cf9ae06219b56d87820776e34d89fbc137e55fb54a9b9c3015b8f1e
+KERNEL_BZIMAGE_SHA256=e8d1dfa1ef2da98a24cda306347b63d98e4816a2a7713c359149aae4bd69fa28
 BUSYBOX_VERSION=1.38.0
 BUSYBOX_URL=https://busybox.net/downloads/busybox-1.38.0.tar.bz2
 BUSYBOX_SOURCE_SHA256=34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2
@@ -85,6 +86,11 @@ INSTALLER="$CACHE/installer/nxa-webvm-install"
     "$SRC/packaging/webvm/installer/sha256.c"
 file "$INSTALLER"
 cp "$INSTALLER" "$OUT/nxa-webvm-install"
+AGENT="$CACHE/installer/nxa-webvm-agent"
+"${CROSS}gcc" -std=c11 -Os -static -no-pie -s -Wall -Wextra -Werror \
+    -o "$AGENT" "$SRC/packaging/webvm/agent/nxa-webvm-agent.c"
+file "$AGENT"
+cp "$AGENT" "$OUT/nxa-webvm-agent"
 
 # --- nxa package (installed by the guest installer, not baked in) ----------
 export RUSTUP_TOOLCHAIN=1.99.0
@@ -153,27 +159,59 @@ chmod 0755 "$BWRAP_BINARY"
 file "$BWRAP_BINARY" | grep -Eq 'statically linked|static-pie linked'
 
 # --- Linux kernel -----------------------------------------------------------
-rm -rf "$WORK/linux" "$WORK/kbuild"
-mkdir -p "$WORK/linux" "$WORK/kbuild"
-tar -xJf "$LINUX_TARBALL" --strip-components=1 -C "$WORK/linux"
-cp "$SRC/packaging/webvm/linux.config" "$WORK/kbuild/.config"
-make -C "$WORK/linux" O="$WORK/kbuild" ARCH=x86 CROSS_COMPILE="$CROSS" \
-    olddefconfig >/dev/null
-# Several syscall/config requirements found in P0 are made explicit here:
-# POSIX timers + compat 32-bit time for musl/Rust, virtio console for the
-# installer, and namespaces/cgroups for Bubblewrap.
-grep -q '^CONFIG_POSIX_TIMERS=y$' "$WORK/kbuild/.config"
-grep -q '^CONFIG_COMPAT_32BIT_TIME=y$' "$WORK/kbuild/.config"
-grep -q '^CONFIG_VIRTIO_CONSOLE=y$' "$WORK/kbuild/.config"
-grep -q '^CONFIG_USER_NS=y$' "$WORK/kbuild/.config"
-grep -q '^CONFIG_IPC_NS=y$' "$WORK/kbuild/.config"
-grep -q '^CONFIG_NET_NS=y$' "$WORK/kbuild/.config"
-grep -q '^CONFIG_PID_NS=y$' "$WORK/kbuild/.config"
-KBUILD_BUILD_USER=build KBUILD_BUILD_HOST=webvm \
-KBUILD_BUILD_TIMESTAMP="@$SOURCE_DATE_EPOCH" \
+# The kernel bytes depend only on these inputs. Cache a verified bzImage under
+# dist/webvm/cache/kernel/<key>/ and rebuild only when an input changes; the
+# pinned hash rejects corrupted cache entries or accidental toolchain/config
+# drift. Update KERNEL_BZIMAGE_SHA256 deliberately after a reviewed rebuild.
+KERNEL_CACHE_KEY=$(
+    printf '%s\n' \
+        webvm-kernel-cache-v1 \
+        "$LINUX_VERSION" \
+        "$LINUX_SOURCE_SHA256" \
+        "$(sha256_of "$SRC/packaging/webvm/linux.config")" \
+        "$TOOLCHAIN_SHA256" \
+        "$KERNEL_BZIMAGE_SHA256" \
+        "$SOURCE_DATE_EPOCH" \
+        | sha256sum | awk '{print $1}'
+)
+KERNEL_CACHE_DIR="$CACHE/kernel/$KERNEL_CACHE_KEY"
+KERNEL_CACHED="$KERNEL_CACHE_DIR/bzImage"
+if [ -f "$KERNEL_CACHED" ] && [ "$(sha256_of "$KERNEL_CACHED")" = "$KERNEL_BZIMAGE_SHA256" ]; then
+    echo "reusing cached kernel $KERNEL_CACHE_KEY (sha256 $KERNEL_BZIMAGE_SHA256)"
+else
+    echo "building kernel $LINUX_VERSION (cache miss for $KERNEL_CACHE_KEY)"
+    rm -rf "$WORK/linux" "$WORK/kbuild"
+    mkdir -p "$WORK/linux" "$WORK/kbuild"
+    tar -xJf "$LINUX_TARBALL" --strip-components=1 -C "$WORK/linux"
+    cp "$SRC/packaging/webvm/linux.config" "$WORK/kbuild/.config"
     make -C "$WORK/linux" O="$WORK/kbuild" ARCH=x86 CROSS_COMPILE="$CROSS" \
-    -j"$(nproc)" bzImage >/dev/null
-test -f "$WORK/kbuild/arch/x86/boot/bzImage"
+        olddefconfig >/dev/null
+    # Several syscall/config requirements found in P0 are made explicit here:
+    # POSIX timers + compat 32-bit time for musl/Rust, virtio console for the
+    # installer, and namespaces/cgroups for Bubblewrap.
+    grep -q '^CONFIG_POSIX_TIMERS=y$' "$WORK/kbuild/.config"
+    grep -q '^CONFIG_COMPAT_32BIT_TIME=y$' "$WORK/kbuild/.config"
+    grep -q '^CONFIG_VIRTIO_CONSOLE=y$' "$WORK/kbuild/.config"
+    grep -q '^CONFIG_USER_NS=y$' "$WORK/kbuild/.config"
+    grep -q '^CONFIG_IPC_NS=y$' "$WORK/kbuild/.config"
+    grep -q '^CONFIG_NET_NS=y$' "$WORK/kbuild/.config"
+    grep -q '^CONFIG_PID_NS=y$' "$WORK/kbuild/.config"
+    KBUILD_BUILD_USER=build KBUILD_BUILD_HOST=webvm \
+    KBUILD_BUILD_TIMESTAMP="@$SOURCE_DATE_EPOCH" \
+        make -C "$WORK/linux" O="$WORK/kbuild" ARCH=x86 CROSS_COMPILE="$CROSS" \
+        -j"$(nproc)" bzImage >/dev/null
+    test -f "$WORK/kbuild/arch/x86/boot/bzImage"
+    BUILT_SHA256=$(sha256_of "$WORK/kbuild/arch/x86/boot/bzImage")
+    if [ "$BUILT_SHA256" != "$KERNEL_BZIMAGE_SHA256" ]; then
+        echo "kernel sha256 $BUILT_SHA256 does not match pinned $KERNEL_BZIMAGE_SHA256" >&2
+        echo "review the input change, then update KERNEL_BZIMAGE_SHA256 intentionally" >&2
+        exit 1
+    fi
+    mkdir -p "$KERNEL_CACHE_DIR"
+    cp "$WORK/kbuild/arch/x86/boot/bzImage" "$KERNEL_CACHED.tmp"
+    mv "$KERNEL_CACHED.tmp" "$KERNEL_CACHED"
+fi
+cp "$KERNEL_CACHED" "$OUT/nxa-webvm-bzImage"
 
 # --- BusyBox 1.38.0 static (including vi and script) ------------------------
 rm -rf "$WORK/busybox"
@@ -201,17 +239,20 @@ make -C "$WORK/busybox" ARCH=i386 CROSS_COMPILE="$CROSS" \
     CONFIG_PREFIX="$ROOTFS" install >/dev/null
 cp -R "$SRC/packaging/webvm/rootfs/." "$ROOTFS/"
 install -D -m 0755 "$INSTALLER" "$ROOTFS/usr/libexec/nxa-webvm-install"
+install -D -m 0755 "$AGENT" "$ROOTFS/usr/libexec/nxa-webvm-agent"
 install -D -m 0755 "$BWRAP_BINARY" "$ROOTFS/usr/bin/bwrap"
+# nxa's Linux sandbox probe executes /usr/bin/true inside Bubblewrap.
+ln -sf ../../bin/busybox "$ROOTFS/usr/bin/true"
 chmod 0755 "$ROOTFS/init" "$ROOTFS/etc/init.d/rcS"
 mkdir -p "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/tmp" \
-    "$ROOTFS/run" "$ROOTFS/workspace" "$ROOTFS/root"
+    "$ROOTFS/run" "$ROOTFS/workspace" "$ROOTFS/root" "$ROOTFS/home/nxa"
 chmod 1777 "$ROOTFS/tmp" "$ROOTFS/run"
+chown 1000:1000 "$ROOTFS/home/nxa"
 test ! -e "$ROOTFS/usr/bin/nxa"
 test "$(cat "$ROOTFS/etc/nxa-webvm/build-id" | tr -d '\r\n')" = "$BUILD_ID"
 
 # Normalize metadata and archive deterministically.
 find "$ROOTFS" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
-cp "$WORK/kbuild/arch/x86/boot/bzImage" "$OUT/nxa-webvm-bzImage"
 (
     cd "$ROOTFS"
     find . -print0 | LC_ALL=C sort -z | cpio --reproducible --null -o -H newc --quiet | gzip -n -9 >"$OUT/nxa-webvm-rootfs.cpio.gz"
@@ -222,9 +263,13 @@ ROOTFS_LIST="$CACHE/rootfs.list"
 gzip -dc "$OUT/nxa-webvm-rootfs.cpio.gz" | cpio -it --quiet >"$ROOTFS_LIST"
 grep -qx '^init$' "$ROOTFS_LIST"
 grep -qx 'usr/libexec/nxa-webvm-install' "$ROOTFS_LIST"
+grep -qx 'usr/libexec/nxa-webvm-agent' "$ROOTFS_LIST"
 grep -qx 'etc/nxa-webvm/build-id' "$ROOTFS_LIST"
 grep -qx 'bin/vi' "$ROOTFS_LIST"
 grep -qx 'usr/bin/bwrap' "$ROOTFS_LIST"
+grep -qx 'usr/bin/true' "$ROOTFS_LIST"
+grep -q '^nxa:x:1000:1000:' "$ROOTFS/etc/passwd"
+grep -q '^nxa:x:1000:' "$ROOTFS/etc/group"
 if grep -q '^usr/bin/nxa$' "$ROOTFS_LIST"; then
     echo "base image unexpectedly contains /usr/bin/nxa" >&2
     exit 1
@@ -237,6 +282,7 @@ python3 -B "$SRC/scripts/webvm/write-manifest.py" \
     --rootfs "$OUT/nxa-webvm-rootfs.cpio.gz" \
     --package "$OUT/nxa-i686-linux-musl" \
     --installer "$OUT/nxa-webvm-install" \
+    --agent "$OUT/nxa-webvm-agent" \
     --build-id "$BUILD_ID" \
     --nxa-version "$NXA_VERSION" \
     --toolchain-url "$TOOLCHAIN_URL" \
@@ -248,4 +294,4 @@ python3 -B "$SRC/scripts/webvm/write-manifest.py" \
     --bubblewrap-version "$BUBBLEWRAP_VERSION" \
     --bubblewrap-sha256 "$BUBBLEWRAP_SOURCE_SHA256"
 
-echo "P1 image and manifest written to $OUT"
+echo "WebVM image and manifest written to $OUT"
