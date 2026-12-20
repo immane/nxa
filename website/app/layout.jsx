@@ -1,6 +1,7 @@
 import "@xterm/xterm/css/xterm.css";
 import "./globals.css";
 import { I18nProvider } from "../components/I18n";
+import { Analytics } from "@vercel/analytics/next";
 
 export const metadata = {
   metadataBase: new URL("https://nxa.lam.wiki"),
@@ -42,6 +43,7 @@ export default function RootLayout({ children }) {
     <html lang="en">
       <body>
         <I18nProvider>{children}</I18nProvider>
+        <Analytics />
       </body>
     </html>
   );
