@@ -19,6 +19,15 @@ lcov.info/
 # macOS metadata.
 .DS_Store
 
+# Website build/dependency artifacts. Source assets and i18n stay tracked.
+/website/node_modules
+/website/.next/
+/website/out/
+/website/public/assets/
+/website/public/nxa-web/
+/website/public/webvm/
+/website/public/webvm-assets/
+
 # Playwright browser artifacts.
 /.playwright-mcp/
 

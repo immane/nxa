@@ -1,8 +1,23 @@
 {
   "name": "nxa-website",
+  "version": "0.0.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "test:bridge": "node --test lib/bridge/tests/*.test.js"
+    "prepare:site": "node scripts/prepare-site.mjs",
+    "dev": "node scripts/prepare-site.mjs && next dev --webpack",
+    "build": "node scripts/prepare-site.mjs && next build --webpack",
+    "start": "next start",
+    "test:bridge": "node --test lib/bridge/tests/*.test.js",
+    "check:i18n": "python3 -B ../scripts/check-website-i18n.py"
+  },
+  "dependencies": {
+    "@tailwindcss/postcss": "4.3.5",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwindcss": "4.3.5"
   }
 }

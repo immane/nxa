@@ -1,56 +1,112 @@
 # nxa website
 
-Static product site: plain HTML, CSS and JavaScript with no build step and no
-external requests. Content follows the repository [README](../README.md) and
-[measurements](../docs/measurements.md); update both when the facts change.
+Next.js (App Router) + Tailwind CSS product site with a client-side WebVM
+demo. The legacy static files (`index.html`, `styles.css`, `i18n.js`,
+`main.js`, `demo/`) remain in this directory while the existing GitHub Pages
+deployment stays available for rollback. The Next.js app is the new source of
+truth for pages and translations; `scripts/check-website-i18n.py` checks both
+trees while the legacy page remains.
 
-Preview locally:
+## Preview locally
+
+```sh
+cd website
+npm ci
+NXA_WEBVM_V86_DIR=/path/to/v86/package \
+NXA_WEBVM_FIRMWARE_DIR=/path/to/v86-firmware \
+npm run dev
+```
+
+`npm run dev` and `npm run build` run `scripts/prepare-site.mjs` first. It
+copies the browser VM modules (`lib/vm`, `lib/bridge`, `lib/storage`), the
+marketing assets and the trusted nxa Web shell into `public/` (generated files
+are gitignored). When `dist/webvm/manifest.json` exists it also copies the
+kernel/rootfs/package into `public/webvm-assets/`; when the v86/firmware
+environment variables point at the pinned v86 package and firmware, it copies
+those into `public/webvm/{v86,firmware}` and writes
+`public/webvm/config.json` from the manifest. Without those assets the site
+still builds and the demo shows an explicit unavailable notice with download
+links instead of failing.
+
+Build and run the production preview:
+
+```sh
+cd website
+NXA_WEBVM_V86_DIR=/path/to/v86/package \
+NXA_WEBVM_FIRMWARE_DIR=/path/to/v86-firmware \
+npm run build
+npm run start -- -H 127.0.0.1 -p 3000
+```
+
+The WebVM assets are published before they are referenced. For a Vercel
+preview, upload the immutable `dist/webvm` artifacts (or copy them into the
+build's `public/webvm-assets/` during asset staging) and publish
+`/webvm/config.json` with the pinned manifest hashes/origins. No Vercel
+serverless function proxies inference or guest traffic; the browser Worker
+performs direct HTTPS requests only to the admitted origins from the manifest.
+
+## Security headers
+
+`next.config.mjs` sets a CSP with `worker-src 'self' blob:` and
+`wasm-unsafe-eval` for v86, `frame-ancestors 'self'`, `X-Frame-Options:
+SAMEORIGIN` (the trusted same-origin nxa Web demo shell is framed in the Web
+tab; the guest server's native `X-Frame-Options: DENY` / `frame-ancestors
+'none'` headers are never weakened), `X-Content-Type-Options: nosniff`,
+`Referrer-Policy`, `Permissions-Policy`, and disables `X-Powered-By`.
+`/webvm-assets/*` is served immutable; `/webvm/lib/*` revalidates.
+
+## Languages
+
+Ten locales share `i18n/*.json`: `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `de`,
+`fr`, `es`, `ru`, `pt-BR`. The Next app imports the same dictionaries for
+static English SSR and client-side switching. Locale resolution follows
+`?lang=`, saved `nxa.locale`, browser language, then English; switching updates
+`<html lang>`, title/meta, the URL and saved preference. Alternate `hreflang`
+links are emitted in `app/layout.jsx`.
+
+```sh
+python3 -B ../scripts/check-website-i18n.py
+npm run test:bridge
+```
+
+Commands, terminal samples, product names and code identifiers stay in English
+on purpose.
+
+## WebVM demo views
+
+- **Terminal**: xterm.js attached to the guest nxa TUI (hvc1).
+- **Web**: the trusted nxa Web client assets copied from
+  `crates/nxa-server/web/` and served under `/nxa-web/`. Its transport shim
+  forwards same-origin API fetches over `postMessage` to the parent page's VM
+  Worker; the guest server remains behind the worker's authenticated hvc3
+  channel. The dummy browser token is replaced by the guest agent's per-boot
+  authority and is never exposed to the marketing page.
+- **Shell**: xterm.js attached to the guest shell PTY (hvc2).
+- Controls: Save (manual checkpoint), Reset (confirm; deletes only this demo
+  namespace), Fullscreen, keyboard-accessible tabs and resizable workspace.
+  The first clean boot saves an initial checkpoint; later visits restore it
+  directly. Checkpoints stay in browser OPFS/IndexedDB, are local and
+  sensitive, and never enter telemetry. Use `checkpoint.enabled=false` in the
+  runtime config for a non-persistent session.
+
+## Recovery and rollback
+
+- Delete `website/.next`, `website/node_modules` and generated `website/public`
+  subdirectories (`assets/`, `nxa-web/`, `webvm/`, `webvm-assets/`) and rerun
+  `npm ci && npm run build` to rebuild from source.
+- To recover a browser demo after an interrupted save/corrupt generation, the
+  P4 store keeps the previous generation; for an incompatible upgrade use the
+  workspace recovery path/export from the demo. Reset removes only the
+  `nxa-webvm-demo` namespace in the current origin.
+- Keep the legacy `website/index.html` and GitHub Pages workflow until the
+  Vercel preview passes responsive/localization/headers/demo checks and the
+  cutover is coordinated. The production domain change does not migrate browser
+  storage.
+
+## Legacy static preview (rollback)
 
 ```sh
 python3 -m http.server 8000 --bind 127.0.0.1 --directory website
 ```
 
-Use an HTTP server rather than opening `index.html` directly: translations are
-fetched from `i18n/`, so `file://` pages stay in English.
-
-Deployment: `.github/workflows/pages.yml` publishes this directory to GitHub
-Pages on every push to `main` that changes `website/`. The repository's Pages
-source must be set to **GitHub Actions**.
-
-## Languages
-
-English is the source text in `index.html`, so the page still renders without
-JavaScript. Ten locales ship initially: `en`, `zh-CN`, `zh-TW`, `ja`, `ko`,
-`de`, `fr`, `es`, `ru` and `pt-BR`.
-
-`i18n.js` picks a locale from `?lang=`, then `localStorage`, then the browser
-language, falling back to English. Switching updates `<html lang>`, the page
-title, the meta description and the `?lang=` parameter, and stores the choice.
-`index.html` declares `hreflang` alternates for every locale.
-
-Commands, terminal samples, the ASCII architecture diagram, product names and
-code identifiers stay in English on purpose.
-
-The home page and CLI tab summarize the same recorded `Hello, world!` run,
-produced with `nxa run` in the `v0.4.1-beta.2` build. The
-[raw CLI transcript](assets/hello-world-cli.txt) keeps stdout and the redacted
-stderr diagnostics; it omits configuration and machine-local details.
-
-## Editing text
-
-1. Add `data-i18n="section.key"` to the English element, or
-   `data-i18n-attr="alt:section.key"` for a translated attribute. Keys applied
-   by script (`meta.title`, `meta.description`, `nav.language`, `ui.copy`,
-   `ui.copied`, `ui.select`) do not need an attribute.
-2. Add the key to `i18n/en.json`, then to every other locale file. Values keep
-   the same inline markup (`<b>`, `<code>`, `<a href='...'>`) as the English
-   source.
-3. Run the offline check:
-
-   ```sh
-   python3 -B scripts/check-website-i18n.py
-   ```
-
-The check fails on missing, unused or extra keys, empty values, unbalanced
-markup, or a language selector that does not match the available files. CI
-runs it with the other offline packaging tests.
+Legacy content still uses `i18n/*.json` fetched relative to the site root.

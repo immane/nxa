@@ -3,7 +3,9 @@
 Status: **P0–P2 passed on 2026-12-20; P3 in progress (Provider Bridge
 transport, controlled guest-port proxy and a live zero-key Kilo browser
 completion/tool path verified; keyed provider matrix and browser-memory user
-keys remain); P4 checkpoint generations passed in headless Chromium.** A real
+keys remain); P4 checkpoint generations passed in headless Chromium; P5
+Next.js/Tailwind migration and Chromium preview passed (Firefox/Safari,
+Vercel preview deployment and cross-device measurements remain).** A real
 i686 Linux guest runs under QEMU and v86 in headless Chromium; the P1 image
 has a private virtio-console installer and Bubblewrap 0.13.1 profile A
 verified; P2 adds persistent TUI/Shell PTYs and an authenticated loopback Web
@@ -13,14 +15,17 @@ fixture; P3 groundwork adds allowlisted loopback guest-port HTTP/SSE
 forwarding, a Worker/MessageChannel VM transport, an isolated sandboxed
 preview shell, build-generated provider origins and the Kilo zero-key Free
 route; P4 adds browser-local checkpoint generations, workspace export/recovery
-and single-writer locking. Evidence is in
+and single-writer locking; P5 migrates the landing site to Next.js + Tailwind,
+integrates xterm/WebVM views and adds production-like headers/locale checks
+in Chromium. Evidence is in
 [webvm-p0.json](../tasks/evidence/webvm-p0.json),
 [webvm-p1.json](../tasks/evidence/webvm-p1.json),
 [webvm-p2.json](../tasks/evidence/webvm-p2.json),
 [webvm-guest-port-proxy.json](../tasks/evidence/webvm-guest-port-proxy.json),
 [webvm-p3-provider-bridge.json](../tasks/evidence/webvm-p3-provider-bridge.json),
 [webvm-p3-kilo-free-router.json](../tasks/evidence/webvm-p3-kilo-free-router.json),
-[webvm-p4-checkpoint.json](../tasks/evidence/webvm-p4-checkpoint.json)
+[webvm-p4-checkpoint.json](../tasks/evidence/webvm-p4-checkpoint.json),
+[webvm-p5-next-site.json](../tasks/evidence/webvm-p5-next-site.json)
 and [webvm-progress.md](../tasks/webvm-progress.md). Keyed live provider
 compatibility, Firefox/Safari/mobile measurements and production deployment
 are still unverified. No sandbox exception is established by this document.
@@ -442,3 +447,25 @@ raw source. Retain the prior site and matching immutable assets for rollback.
 Use a stable production origin for snapshots; a domain change does not
 automatically migrate browser storage. No relay deployment, production
 cutover or native sandbox-policy change is authorized by this plan.
+
+**P5 preview implementation.** `website/app/` and `website/components/`
+contain the Next.js 16.5.3 App Router landing page with Tailwind CSS 4.3.5,
+xterm.js 6.0.0 Terminal/Shell views and a trusted copied nxa Web shell
+(`/nxa-web/`) whose same-origin fetch calls are forwarded over postMessage to
+the parent Worker's authenticated hvc3 channel; native guest framing headers
+remain untouched. `website/scripts/prepare-site.mjs` stages browser VM
+modules, assets, trusted Web shell and (when available) manifest-verified
+WebVM artifacts/config; generated `public/*` output is gitignored. All ten
+locales (129 keys) remain with `?lang=`, stored preference, localized
+metadata and alternate links; `scripts/check-website-i18n.py` scans the Next
+source and legacy keys while the old static site remains as Pages rollback.
+`next.config.mjs` provides CSP (`worker-src 'self' blob:`,
+`wasm-unsafe-eval`, `frame-ancestors 'self'`), `X-Frame-Options: SAMEORIGIN`
+for the same-origin trusted shell, nosniff/referrer/permissions policies and
+no `X-Powered-By`; `/api/health` has no route and remains 404. A CI website job
+runs `npm ci`, build and bridge tests. Chromium preview evidence records
+desktop 1440x900 and mobile 390x844 overflow checks, locale switching,
+keyboard tabs/skip link, real WebVM first-ready/restore timings, xterm Shell
+command, connected trusted nxa Web iframe, Save/reload and zero foreign
+requests. Firefox/Safari, named physical devices, real Vercel preview/cutover,
+native fullscreen behavior and dedicated-origin hardening remain P5/P6.

@@ -29,7 +29,8 @@ another model can resume without reading the whole session.
   provider bridge [webvm-p3-provider-bridge.json](evidence/webvm-p3-provider-bridge.json),
   P3 decoupled origins + Kilo zero-key route
   [webvm-p3-kilo-free-router.json](evidence/webvm-p3-kilo-free-router.json),
-  P4 checkpoint generations [webvm-p4-checkpoint.json](evidence/webvm-p4-checkpoint.json).
+  P4 checkpoint generations [webvm-p4-checkpoint.json](evidence/webvm-p4-checkpoint.json),
+  P5 Next.js preview [webvm-p5-next-site.json](evidence/webvm-p5-next-site.json).
 
 ## P0 — complete (2026-12-20)
 
@@ -512,6 +513,87 @@ namespace-scoped reset. Evidence:
    mobile devices, browser peak memory/RSS and production-like timing remain
    P5/P6. No production deployment or relay was added.
 
+## P5 — in progress (2026-12-20)
+
+Deliverable: Next.js 16.5.3 + React 19.3.1 + Tailwind CSS 4.3.5 site with
+the client-side WebVM workspace integrated and a production-like Chromium
+preview. Evidence: [webvm-p5-next-site.json](evidence/webvm-p5-next-site.json).
+Remaining P5 exit work: Firefox/Safari/named mobile devices, real Vercel
+preview deployment/cutover, native fullscreen/device checks and final asset
+publishing on the preview origin.
+
+- [x] Dependencies pinned in `website/package.json`/`package-lock.json`:
+      Next 16.5.3, React 19.3.1, Tailwind 4.3.5, `@tailwindcss/postcss`
+      4.3.5, `@xterm/xterm` 6.0.0, `@xterm/addon-fit` 0.11.0 (48 packages).
+      `npm run build --prefix website` uses Next production build with
+      webpack; `/` is statically prerendered. CI adds a website job
+      (`npm ci`, build, bridge tests).
+- [x] Landing page migrated to `website/app` + `website/components` with all
+      sections, visual identity, install commands, copy controls, responsive
+      layout, Tailwind CSS integration, ten locales (129 keys each), `?lang=`
+      sync, saved `nxa.locale`, localized metadata and alternate hreflang
+      links. `scripts/check-website-i18n.py` now scans Next source plus legacy
+      keys and passes `10 locales, 129 keys each`.
+- [x] WebVM workspace (`WebVmWorkspace.jsx`): real client-side Worker via the
+      staged `/webvm/config.json` from `dist/webvm/manifest.json`; xterm.js
+      Terminal attached to hvc1 nxa TUI; xterm.js Shell attached to hvc2;
+      Web view renders the trusted copied nxa Web shell from
+      `crates/nxa-server/web` under `/nxa-web/` with a postMessage transport
+      shim forwarding API fetch streams through the parent Worker hvc3
+      authenticated proxy. Save, Reset (confirm), Fullscreen, resizable
+      workspace, WAI-ARIA tabs and skip link are wired. First clean boot
+      automatically saves the initial checkpoint; reload restores it.
+- [x] Asset staging (`website/scripts/prepare-site.mjs`, generated `public/*`
+      gitignored): copies `website/lib/{vm,bridge,storage}`, marketing assets,
+      rewritten trusted nxa-web shell; copies `dist/webvm` artifacts and
+      pinned v86/firmware when provided and writes `/webvm/config.json`
+      including manifest kernel/rootfs/package hashes and DirectBridge
+      provider origins. Missing assets build cleanly and show an explicit
+      unavailable notice with download links.
+- [x] Security headers (`next.config.mjs`): CSP with `worker-src 'self'
+      blob:`, `wasm-unsafe-eval`, `frame-ancestors 'self'`;
+      `X-Frame-Options: SAMEORIGIN` (same-origin trusted Web shell; native
+      guest server headers untouched); `X-Content-Type-Options: nosniff`,
+      `Referrer-Policy`, `Permissions-Policy`, no `X-Powered-By`; immutable
+      cache for `/webvm-assets/*`, revalidate `/webvm/lib/*`; `/api/health`
+      404 and no default proxy.
+- [x] `scripts/webvm/spike-next-site.mjs` Chromium preview passed in 5.8 s:
+      - headers, SSR content/install command, 10 locale options and hreflang
+        alternates, `/api/health` 404;
+      - desktop 1440x900 and mobile 390x844 overflow checks passed;
+      - zh-CN URL locale/title, ja selector + URL sync, saved locale across
+        navigation;
+      - surface/workspace Arrow-key tabs and skip-link first Tab focus passed;
+      - real WebVM first ready in 3.68 s (first clean checkpoint saved);
+      - xterm Shell command executed through real guest PTY;
+      - trusted nxa Web iframe reached `Connected` against the guest server;
+      - Save button created a checkpoint; reload restored in 141 ms;
+      - 174 page requests were same-origin (zero foreign requests); no
+        default server proxy.
+      - Screenshots generated in test out-dir (`desktop.png`, `mobile.png`).
+- [x] `website/README.md` documents Next dev/build/preview, asset staging,
+      security headers, i18n check, WebVM views and rebuild/recovery/rollback.
+- [ ] Firefox/Safari/WebKit and named physical desktop/mobile device matrix
+      (only Playwright Chromium was installed); real Vercel preview deploy and
+      production cutover; native fullscreen API behavior in headless Chromium
+      remained unverified (button wired; flag false).
+- [ ] P5/P6 production hardening decisions: dedicated origin for the trusted
+      Web shell instead of same-origin iframe; narrower CSP `connect-src`
+      strategy; P3 keyed provider matrix/browser key handling.
+
+### P5 notes / limits
+
+1. The legacy `website/index.html`, static assets, i18n and `demo/` remain so
+   the GitHub Pages workflow continues to publish a working rollback site.
+   Cutover to Next.js/Vercel must be coordinated before removing the legacy
+   page; a production domain change does not migrate browser checkpoints.
+2. No Vercel deployment was performed. Vercel/CI without local `dist/webvm` or
+   v86/firmware still builds; the demo shows unavailable until immutable assets
+   and `/webvm/config.json` are published.
+3. `prepare-site.mjs` output under `website/public/{assets,nxa-web,webvm,
+   webvm-assets}` and `website/.next`/`node_modules` are gitignored; clean
+   rebuild with `npm ci && npm run build`.
+
 ## Open decisions / limits
 
 - Sandbox Profile A (Bubblewrap 0.13.1) is selected; native nxa policy is
@@ -530,6 +612,7 @@ namespace-scoped reset. Evidence:
   state, but Shell and Web server currently share guest uid 1000, so a
   same-uid guest process could inspect the server environment; revisit
   cross-uid isolation in the P6 security review if needed.
-- Browser peak memory/RSS, Firefox/Safari, mobile-device measurements and
-  production deployment remain P5–P6. P4 checkpoint generations pass in
-  headless Chromium.
+- Browser peak memory/RSS, Firefox/Safari, mobile-device measurements,
+  Vercel preview deployment and production cutover remain P5–P6. P4
+  checkpoint generations pass in headless Chromium; P5 Next.js migration and
+  Chromium preview pass (see P5 section).
