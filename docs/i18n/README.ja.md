@@ -56,7 +56,7 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-プロジェクトで `nxa` を実行します。プロバイダーを選び、API キーを貼り付けて Enter を押してください。ローカルの Ollama ではキーは不要です。別のプロバイダーを追加するには `/connect`、モデルを切り替えるには `:model` を使います。[インストーラーの詳細とベータ版のフォールバック](../../QUICKSTART.md#install-the-terminal)。
+プロジェクトで `nxa` を実行します。[Free (Auto)](../../QUICKSTART.md#free-auto) では API キーなしでオンラインモデルを使えます。コンテキストは Kilo、Vireonix、または OVHcloud に送信され、無料プロバイダーは内容を記録し、学習に利用する場合があります。独自のプロバイダーを選ぶ場合は API キーを貼り付けて Enter を押してください。ローカルの Ollama ではキーは不要です。別のプロバイダーを追加するには `/connect`、モデルを切り替えるには `:model` を使います。[インストーラーの詳細とベータ版のフォールバック](../../QUICKSTART.md#install-the-terminal)。
 
 > Git レビュー、プロジェクトチェック、ドキュメント取得、多言語コードナビゲーション、MCP ブリッジ用のオプションのスタンドアロンコマンドツールは [`plugins/`](../../plugins/README.md) にあります。実験的なアプリケーションレベルの拡張機能サポート、Goal リファレンスホスト、TypeScript/Python SDK は [`extensions/`](../../extensions/README.md) にあります。
 
@@ -115,7 +115,7 @@ irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 
 1 つのエンジンが 2 つのトランスポートにサービスを提供します。`nxa-bootstrap` は設定、認証情報、ツール、ポリシー、選択されたセッションストアを解決し、その後セッションを組み立ててその `nxa-runtime` ハンドルを返します。ループバック HTTP/SSE Server アダプターがブラウザーとデスクトップアプリにサービスを提供します。パッケージ化された TUI ビルドは `nxa-wire` の stdio プロトコルを介してプライベートな Headless 子プロセスを駆動します。通常の Cargo ビルドでは開発用にインプロセスバックエンドを維持します。
 
-コアは型と契約を定義します。ランタイムは実行とポリシーを所有し、トランスポート、プロバイダー、ツール、ストレージは狭いインターフェースを通じて接続されます。オプションの `nxa-extensions` クレートはトランスポート中立な拡張ドメインを所有します。ホストが発行するスコープ付きグラントとレシート、有界なイベント投影、照合（リコンシリエーション）、閉じたプロトコルヘルパーです。その HTTP/SSE アダプターは Server 内に分離されており、明示的なホスト API を通じてのみ有効になります。`nxa-headless` は独自の v1 stdio プロファイルを維持し、その制御プレーンをインストールすることはありません。現在のマルチコールリリースは、ライブでツールを使わない [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line) を公開していますが、古いパッケージは公開していません。以前の `nxa headless TASK` エントリーはスクリプト化されたテストランナーとして残っています。[共有エンジンのタスク](../tasks/17-shared-engine-bootstrap.md)にトランスポート分割とパッケージ化の段階が記録されています。
+コアは型と契約を定義します。ランタイムは実行とポリシーを所有し、トランスポート、プロバイダー、ツール、ストレージは狭いインターフェースを通じて接続されます。オプションの `nxa-extensions` クレートはトランスポート中立な拡張ドメインを所有します。ホストが発行するスコープ付きグラントとレシート、有界なイベント投影、照合（リコンシリエーション）、閉じたプロトコルヘルパーです。その HTTP/SSE アダプターは Server 内に分離されており、明示的なホスト API を通じてのみ有効になります。`nxa-headless` は独自の v1 stdio プロファイルを維持し、その制御プレーンをインストールすることはありません。現在のマルチコールリリースは、ライブでツールを使わない [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line) を公開していますが、古いパッケージは公開していません。[共有エンジンのタスク](../tasks/17-shared-engine-bootstrap.md)にトランスポート分割とパッケージ化の段階が記録されています。
 
 ```mermaid
 flowchart TB

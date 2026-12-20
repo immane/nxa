@@ -198,7 +198,7 @@ pub struct OpenAiProvider {
     host: String,
     port: u16,
     base_path: String,
-    credential: CredentialRef,
+    credential: Option<CredentialRef>,
     credential_value: Option<String>,
     discovered_window: Option<std::sync::Arc<Mutex<Option<nxa_core::ContextWindow>>>>,
     model: String,
@@ -264,7 +264,15 @@ impl OpenAiProvider {
         model: impl Into<String>,
         protocol: ProtocolKind,
     ) -> Result<Self, AgentError> {
-        let model = model.into();
+        Self::build(endpoint, Some(credential), model.into(), protocol)
+    }
+
+    fn build(
+        endpoint: &str,
+        credential: Option<CredentialRef>,
+        model: String,
+        protocol: ProtocolKind,
+    ) -> Result<Self, AgentError> {
         if model.is_empty() || model.len() > MAX_MODEL_LEN {
             return Err(provider_error_inner(
                 ErrorCategory::InvalidInput,
@@ -491,9 +499,10 @@ impl OpenAiProvider {
     }
 
     fn resolved_credential(&self) -> Option<String> {
+        let reference = self.credential.as_ref()?;
         self.credential_value
             .clone()
-            .or_else(|| nxa_config::resolve_credential(&self.credential).ok())
+            .or_else(|| nxa_config::resolve_credential(reference).ok())
     }
 
     /// Binds validated host settings. This does not perform discovery or enable
@@ -651,6 +660,39 @@ impl OpenAiProvider {
         }
     }
 
+    /// An anonymous adapter is pinned to one origin and cannot resolve a key.
+    pub fn free(id: &str) -> Result<Self, AgentError> {
+        let (preset, model) = nxa_config::presets::free_model(id).ok_or_else(|| {
+            provider_error_inner(ErrorCategory::InvalidInput, "unknown Free model")
+        })?;
+        Self::build(preset.endpoint, None, model.to_owned(), preset.protocol)
+    }
+
+    pub(crate) fn free_catalog() -> Result<Vec<String>, AgentError> {
+        let mut models = Vec::new();
+        for preset in nxa_config::presets::FREE_SOURCES {
+            let adapter = Self::build(preset.endpoint, None, "catalog".into(), preset.protocol)?;
+            // One unavailable directory must not disable the other source.
+            let Ok(available) = adapter.list_models("") else {
+                continue;
+            };
+            models.extend(
+                preset
+                    .recommended
+                    .iter()
+                    .filter(|name| available.iter().any(|id| id == **name))
+                    .map(|name| format!("free/{}/{name}", preset.name)),
+            );
+        }
+        if models.is_empty() {
+            return Err(provider_error_inner(
+                ErrorCategory::Protocol,
+                "Free unavailable. Retry later or connect a provider.",
+            ));
+        }
+        Ok(models)
+    }
+
     /// Lists vendor model IDs without starting inference or following redirects.
     /// The host must first choose a preset or an explicitly configured origin.
     pub fn list_models(&self, token: &str) -> Result<Vec<String>, AgentError> {
@@ -664,7 +706,10 @@ impl OpenAiProvider {
                 "model discovery needs HTTPS or local Ollama/loopback HTTP",
             ));
         }
-        if (!ollama && token.is_empty()) || token.bytes().any(|byte| byte.is_ascii_control()) {
+        if (!ollama && self.credential.is_some() && token.is_empty())
+            || (self.credential.is_none() && !token.is_empty())
+            || token.bytes().any(|byte| byte.is_ascii_control())
+        {
             return Err(provider_error_inner(
                 ErrorCategory::Authentication,
                 "provide a valid API key to load models",
@@ -766,9 +811,13 @@ impl OpenAiProvider {
     }
 
     fn discover_opencode_go_context_window(&self) -> ContextDiscovery {
-        let Ok(catalog) = Self::new("https://models.dev", self.credential.clone(), &self.model)
-            .and_then(|catalog| catalog.with_operational_settings(&self.operational_settings))
-        else {
+        let Ok(catalog) = Self::build(
+            "https://models.dev",
+            self.credential.clone(),
+            self.model.clone(),
+            ProtocolKind::ChatCompletions,
+        )
+        .and_then(|catalog| catalog.with_operational_settings(&self.operational_settings)) else {
             return ContextDiscovery::unknown();
         };
         self.discover_opencode_go_from(&catalog)
@@ -893,6 +942,15 @@ impl OpenAiProvider {
             "stream_options": {"include_usage": true},
             "max_tokens": output_token_limit(request),
         });
+        // Vireonix Auto can emit an additional choice after the terminal SSE
+        // chunk. Request a single validated response instead of accepting
+        // ambiguous tool calls or relaxing the streaming parser.
+        if self.credential.is_none() && self.host == "vireonix.ai" {
+            body["stream"] = Value::Bool(false);
+            body.as_object_mut()
+                .expect("chat request")
+                .remove("stream_options");
+        }
         if self.is_ollama_endpoint()
             && let Some(effort) = request.reasoning_effort().or(self.task_reasoning_effort)
         {
@@ -944,6 +1002,7 @@ impl OpenAiProvider {
         };
         let token = match self.resolved_credential() {
             Some(token) => token,
+            None if self.credential.is_none() => String::new(),
             None => {
                 return vec![provider_error(
                     ErrorCategory::Authentication,
@@ -964,6 +1023,7 @@ impl OpenAiProvider {
         );
         let address = join_host_port(&self.host, self.port);
         let auth = match self.protocol {
+            ProtocolKind::ChatCompletions if self.credential.is_none() => String::new(),
             ProtocolKind::AnthropicMessages => {
                 format!("x-api-key: {token}\r\nanthropic-version: 2023-06-01\r\n")
             }
@@ -2593,10 +2653,30 @@ fn apply_sse_data(acc: &mut SseAccum, payload: &str) -> Result<SseApplied, Vec<P
         return Ok(applied);
     };
     if !acc.reason.is_empty() {
-        return Err(vec![provider_error(
-            ErrorCategory::Protocol,
-            "provider choice follows its finish reason",
-        )]);
+        // Some OpenAI-compatible gateways (for example Kilo) repeat the
+        // terminal finish_reason on a usage-only chunk with an empty delta.
+        // Accept that exact no-payload shape; any content, reasoning or tool
+        // fragment after completion remains a protocol failure.
+        let duplicate_terminal = choice.get("finish_reason").and_then(Value::as_str)
+            == Some(acc.reason.as_str())
+            && choice.get("delta").is_none_or(|delta| {
+                delta.as_object().is_some_and(|fields| {
+                    fields.iter().all(|(key, value)| match key.as_str() {
+                        "role" => value.as_str() == Some("assistant"),
+                        "content" | "reasoning" | "reasoning_content" => {
+                            value.is_null() || value.as_str() == Some("")
+                        }
+                        _ => false,
+                    })
+                })
+            });
+        if !duplicate_terminal {
+            return Err(vec![provider_error(
+                ErrorCategory::Protocol,
+                "provider choice follows its finish reason",
+            )]);
+        }
+        return Ok(applied);
     }
     if let Some(next) = choice.get("finish_reason").and_then(Value::as_str)
         && !next.is_empty()
@@ -4686,6 +4766,31 @@ mod saved_key_tests {
     use super::*;
 
     #[test]
+    fn free_pins_the_origin_and_never_resolves_credentials() {
+        for id in [
+            "auto",
+            "free/Vireonix/paid",
+            "free/example.org/auto",
+            "free/OVHcloud/auto",
+            "free/Kilo/auto",
+        ] {
+            assert!(OpenAiProvider::free(id).is_err());
+        }
+        let adapter = OpenAiProvider::free("free/Vireonix/auto")
+            .unwrap()
+            .with_resolved_credential("must-not-leave-host");
+        assert!(adapter.use_tls);
+        assert_eq!(adapter.host, "vireonix.ai");
+        assert_eq!(adapter.model(), "auto");
+        assert!(adapter.resolved_credential().is_none());
+        assert!(adapter.list_models("must-not-leave-host").is_err());
+        let kilo = OpenAiProvider::free("free/Kilo/kilo-auto/free").unwrap();
+        assert_eq!(kilo.host, "ai-gateway.kilo.ai");
+        assert_eq!(kilo.model(), "kilo-auto/free");
+        assert!(kilo.resolved_credential().is_none());
+    }
+
+    #[test]
     fn saved_keys_allow_verified_https_and_literal_loopback_only() {
         for (endpoint, allowed) in [
             ("https://example.invalid/v1", true),
@@ -4735,6 +4840,22 @@ mod opencode_go_tests {
             protocol,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn free_auto_uses_one_complete_response_without_affecting_other_routes() {
+        let request = request(Some("test"), "run");
+        let auto = OpenAiProvider::free("free/Vireonix/auto").unwrap();
+        let body = auto.request_body(&request).unwrap();
+        assert_eq!(body["stream"], false);
+        assert!(body.get("stream_options").is_none());
+        let other = OpenAiProvider::free("free/OVHcloud/Qwen3.6-27B").unwrap();
+        assert_eq!(other.request_body(&request).unwrap()["stream"], true);
+        let kilo = OpenAiProvider::free("free/Kilo/kilo-auto/free").unwrap();
+        let kilo_body = kilo.request_body(&request).unwrap();
+        assert_eq!(kilo_body["model"], "kilo-auto/free");
+        assert_eq!(kilo_body["stream"], true);
+        assert_eq!(kilo_body["stream_options"]["include_usage"], true);
     }
 
     #[test]

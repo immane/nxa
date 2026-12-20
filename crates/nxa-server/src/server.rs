@@ -10,24 +10,18 @@
 //!
 //! [`Server::set_config`] installs one [`UserConfig`] plus the file it is
 //! persisted to. A server built by [`Server::new`] alone holds
-//! [`UserConfig::default_config`] with no path: sessions can only be
-//! unbound (live selections fail as unknown identities), favourites are
-//! refused, and recent-model recording stays in memory, so the existing
-//! demo wiring is unchanged.
+//! [`UserConfig::default_config`] with no path.
 //!
 //! A session's provider and model IDs are fixed when it is created
-//! (`POST /sessions` with an optional `"provider"`/`"model"`). Both must
-//! name configured identities (`400` otherwise), the pair must agree about
-//! which provider owns the model, and the provider's credential must
-//! resolve from the configured credential store or environment (`503`
-//! otherwise). A session created without a selection is
-//! unbound and serves the scripted demo wiring.
+//! (`POST /sessions` with a required `"provider"` and optional `"model"`).
+//! Free requires a reviewed model ID. Configured providers require a matching
+//! model and a resolvable credential. Missing providers are rejected before
+//! tool assembly.
 //!
 //! `submit` may repeat the session's own `"provider"`/`"model"` or omit
 //! both. An omitted field uses the session binding, and any other value is
 //! refused (`400`) before the runtime is touched, so a request can never
-//! invoke one model while recording another. A demo session refuses any
-//! live selection rather than recording a model that never ran. Each new run
+//! invoke one model while recording another. Each new run
 //! snapshots the current settings for the bound IDs. An accepted
 //! run is remembered in a run-to-model map keyed by the session's bound
 //! model, and the SSE terminal event records the use in the configuration
@@ -56,10 +50,12 @@ use nxa_config::{
 #[cfg(unix)]
 use nxa_core::ModelInstructions;
 use nxa_core::{
-    ApproveCommand, Command, CommandReply, DenyCommand, GetSnapshotCommand, Limits, ModelRequest,
-    ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort, RequestId,
-    RestoreSessionCommand, RunId, SessionId, SubmitCommand, ToolRegistration,
+    ApproveCommand, Command, CommandReply, DenyCommand, GetSnapshotCommand, Limits, ProviderPort,
+    RequestId, RestoreSessionCommand, RunId, SessionId, SubmitCommand, ToolRegistration,
 };
+#[cfg(any(test, feature = "testing"))]
+use nxa_core::{ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent};
+#[cfg(any(test, feature = "testing"))]
 use nxa_fakes::FakeProvider;
 #[cfg(all(test, unix))]
 use nxa_fakes::FakeTool;
@@ -178,10 +174,8 @@ fn new_session_identity() -> Result<(String, SessionId), SessionError> {
 /// session assembly so transports use one definition.
 pub use nxa_bootstrap::session::ToolsMode;
 
-/// Test-only demo provider: serves a fresh scripted demo script for every
-/// run. The shared [`FakeProvider`] consumes its script queue across calls,
-/// so without a reset the second task in one session would observe an
-/// exhausted script and fail instantly. Real adapters never replay.
+/// Reset the offline fixture for each test run.
+#[cfg(any(test, feature = "testing"))]
 struct PerRunProvider {
     capabilities: ProviderCapabilities,
     adapter_label: String,
@@ -189,11 +183,13 @@ struct PerRunProvider {
     current: Mutex<PerRunState>,
 }
 
+#[cfg(any(test, feature = "testing"))]
 struct PerRunState {
     run: Option<RunId>,
     provider: FakeProvider,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl PerRunProvider {
     fn new() -> Self {
         let probe = FakeProvider::demo_two_turn();
@@ -209,6 +205,7 @@ impl PerRunProvider {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl ProviderPort for PerRunProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         self.capabilities.clone()
@@ -240,10 +237,10 @@ pub struct Session {
     inbox_changed: Arc<tokio::sync::Notify>,
     session: SessionId,
     /// Configured provider id this session was bound to at creation, or
-    /// `None` for the demo wiring. Fixed for the session's lifetime.
+    /// `None` for test fixtures. Fixed for the session's lifetime.
     provider: Option<String>,
     /// Configured model id bound at creation. `None` means the provider
-    /// default (or the demo wiring).
+    /// default or a test fixture.
     model: Option<String>,
     /// Last selection's bounded metadata-discovery cache, not a run binding.
     discovery_adapter: Mutex<Option<Arc<nxa_openai::OpenAiProvider>>>,
@@ -901,6 +898,8 @@ impl Drop for Session {
 /// Shared server state: runtime ports, live sessions, user configuration,
 /// and the HTTP caller credential.
 pub struct Server {
+    #[cfg(any(test, feature = "testing"))]
+    scripted: bool,
     handle: tokio::runtime::Handle,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     pending_sessions: AtomicUsize,
@@ -1030,6 +1029,7 @@ impl SessionError {
     }
 
     /// Maps back to a domain error for the legacy constructor path.
+    #[cfg(any(test, feature = "testing"))]
     fn into_agent_error(self) -> nxa_core::AgentError {
         nxa_core::AgentError::new(
             nxa_core::ErrorCategory::InvalidInput,
@@ -1099,13 +1099,15 @@ impl Server {
     /// Creates shared state around the Tokio handle used for `block_on`.
     ///
     /// The server starts with [`UserConfig::default_config`], no
-    /// configuration path, and scripted fake tools. Call
+    /// configuration path, and no workspace tools. Call
     /// [`Server::set_config`] and [`Server::set_tools_mode`] before serving
     /// to enable submit selection, favourites, persisted recents, and real
     /// jailed file tools.
     #[must_use]
     pub fn new(handle: tokio::runtime::Handle) -> Self {
         Self {
+            #[cfg(any(test, feature = "testing"))]
+            scripted: false,
             handle,
             sessions: Mutex::new(HashMap::new()),
             pending_sessions: AtomicUsize::new(0),
@@ -1470,7 +1472,15 @@ impl Server {
         self.extension_control = Some(control);
     }
 
-    /// Marks the authenticated desktop composition. A demo server can
+    /// Opt into deterministic, unbound sessions for integration tests.
+    #[cfg(feature = "testing")]
+    pub fn scripted_for_tests(handle: tokio::runtime::Handle) -> Self {
+        let mut server = Self::new(handle);
+        server.scripted = true;
+        server
+    }
+
+    /// Marks the authenticated desktop composition. A standalone server can
     /// advertise the native folder chooser; Windows Beta gets workspace
     /// file creation and MXC PowerShell without the standalone strict
     /// server's prompts.
@@ -1514,16 +1524,15 @@ impl Server {
         Some(logins.remove(index).token)
     }
 
-    /// Creates a session with a fresh demo-wired runtime and returns its
+    #[cfg(any(test, feature = "testing"))]
+    /// Creates an unbound test session and returns its
     /// token. Wiring failures are startup-class errors, never hung runs.
     pub fn create_session(&self) -> Result<String, nxa_core::AgentError> {
         self.create_session_with(None, None)
             .map_err(|error| error.into_agent_error())
     }
 
-    /// Creates a session, optionally bound to a configured provider and
-    /// model. Without a selection the session serves the demo script;
-    /// with one it serves the real OpenAI-compatible adapter while tools
+    /// Creates a session bound to a provider and optional model. Tools
     /// follow the server tool mode. Unknown identities fail before any
     /// run is minted; a missing credential fails without network touch.
     pub fn create_session_with(
@@ -1710,7 +1719,14 @@ impl Server {
         let bound_provider = provider.map(str::to_owned);
         let bound_model = model.map(str::to_owned);
         let provider = match provider {
-            None => None,
+            #[cfg(any(test, feature = "testing"))]
+            None if self.scripted => None,
+            None => {
+                return Err(SessionError::new(
+                    400,
+                    "select Free or a configured provider",
+                ));
+            }
             Some(id) => Some(self.select_provider(id, model)?),
         };
         let token = session.as_str().to_owned();
@@ -1724,6 +1740,7 @@ impl Server {
                     Some(_),
                     ToolsMode::Development { root } | ToolsMode::RealFiles { root },
                 ) if delegation
+                    && bound_provider.as_deref() != Some(nxa_config::presets::FREE.id)
                     && adapter.capabilities().text
                     && adapter.capabilities().tool_calls
                     && (binding.is_some()
@@ -1799,7 +1816,10 @@ impl Server {
         let discovery_adapter = provider.map(|(adapter, _)| Arc::new(adapter));
         let provider: Arc<dyn ProviderPort + Send + Sync> = match &discovery_adapter {
             Some(adapter) => adapter.clone(),
+            #[cfg(any(test, feature = "testing"))]
             None => Arc::new(PerRunProvider::new()),
+            #[cfg(not(any(test, feature = "testing")))]
+            None => return Err(SessionError::new(400, "provider required")),
         };
         let (runtime, streams): (Runtime, EventStreams) = match &self.session_store {
             Some(store) => Runtime::try_new_with_session_store_handle(
@@ -1811,7 +1831,7 @@ impl Server {
             ),
             None => Runtime::try_new_with_instructions(config, provider, tools, instructions),
         }
-        .map_err(|_| SessionError::new(500, "demo wiring is invalid"))?;
+        .map_err(|_| SessionError::new(500, "session wiring is invalid"))?;
         #[cfg(unix)]
         let runtime = if let Some(spec) = exploration
             .as_ref()
@@ -1985,6 +2005,12 @@ impl Server {
             },
         )
         .map_err(SessionError::from)?;
+        #[cfg(any(test, feature = "testing"))]
+        let tools = if self.scripted && matches!(self.tools_mode, ToolsMode::Fakes) {
+            nxa_fakes::session_tools()
+        } else {
+            tools
+        };
         #[cfg(unix)]
         let tools = {
             let mut tools = tools;
@@ -2015,6 +2041,21 @@ impl Server {
         ),
         SessionError,
     > {
+        if id == nxa_config::presets::FREE.id {
+            if self.auth_token.is_none() {
+                return Err(SessionError::new(
+                    403,
+                    "Free requires local server authentication",
+                ));
+            }
+            let adapter = nxa_bootstrap::session::free_provider(
+                model.unwrap_or_default(),
+                &self.provider_settings,
+                &self.limits,
+            )
+            .map_err(SessionError::from)?;
+            return Ok((adapter, None));
+        }
         let selection = {
             let config = self.config.lock().expect("config lockable");
             nxa_bootstrap::session::select_provider(
@@ -3882,6 +3923,12 @@ impl Server {
             );
         }
         let catalog = match (body_str(body, "preset"), body_str(body, "provider")) {
+            (Some(id), None) if id == nxa_config::presets::FREE.id => {
+                if body.get("api_token").is_some() {
+                    return json_response(400, &json::error_body("Free does not accept API keys"));
+                }
+                nxa_openai::preset_models(nxa_config::presets::FREE, "")
+            }
             (Some(id), None) => {
                 let Some(preset) = provider_preset(id) else {
                     return json_response(400, &json::error_body("unknown provider preset"));
@@ -5507,6 +5554,9 @@ impl Server {
         let Some(model) = run_models.remove(run) else {
             return;
         };
+        if nxa_config::presets::free_model(&model).is_some() {
+            return;
+        }
         let mut config = self.config.lock().expect("config lockable");
         match self.apply_config_edit(&mut config, |next| next.record_use(&model)) {
             Ok(()) => {}
@@ -5966,8 +6016,7 @@ fn optional_text<'a>(body: &'a Value, key: &str) -> Result<Option<&'a str>, Resp
 /// unbound or bound to a provider default). Any field that names something
 /// other than the binding is refused (`400`): the session's adapter is fixed
 /// at creation, so accepting a different value could only misattribute the
-/// run. A demo session therefore refuses every live selection rather than
-/// recording a model that never executed.
+/// run.
 fn resolve_selection(
     bound_provider: Option<&str>,
     bound_model: Option<&str>,
@@ -6349,7 +6398,7 @@ mod tests {
             .enable_time()
             .build()
             .unwrap();
-        let mut server = Server::new(executor.handle().clone());
+        let mut server = Server::scripted_for_tests(executor.handle().clone());
         assert_eq!(server.provider_settings, ProviderSettings::default());
         let settings = ProviderSettings {
             connect_timeout_seconds: 4,
@@ -6622,7 +6671,7 @@ mod tests {
             .enable_time()
             .build()
             .unwrap();
-        let mut server = Server::new(executor.handle().clone());
+        let mut server = Server::scripted_for_tests(executor.handle().clone());
         server.set_session_store(SessionStoreHandle::new(Box::new(
             nxa_session::FileSessionStore::open(&directory).unwrap(),
         )));
@@ -6733,7 +6782,7 @@ mod tests {
             .enable_time()
             .build()
             .unwrap();
-        let mut server = Server::new(executor.handle().clone());
+        let mut server = Server::scripted_for_tests(executor.handle().clone());
         server.set_session_store(SessionStoreHandle::new(Box::new(
             nxa_session::FileSessionStore::open(directory.join("store")).unwrap(),
         )));
@@ -6842,7 +6891,7 @@ mod tests {
             .enable_time()
             .build()
             .unwrap();
-        let mut server = Server::new(executor.handle().clone());
+        let mut server = Server::scripted_for_tests(executor.handle().clone());
         server.set_session_store(SessionStoreHandle::new(Box::new(store)));
         let token = server.create_session().unwrap();
         let entry = server.session(&token).unwrap();
@@ -6879,7 +6928,7 @@ mod tests {
             .unwrap();
         let mut identities = std::collections::HashSet::new();
         for _ in 0..2 {
-            let server = Server::new(executor.handle().clone());
+            let server = Server::scripted_for_tests(executor.handle().clone());
             for _ in 0..32 {
                 let token = server.create_session().unwrap();
                 assert!(SessionId::new(&token).is_ok());
@@ -6916,7 +6965,7 @@ mod tests {
                 .enable_time()
                 .build()
                 .unwrap();
-            let mut server = Server::new(executor.handle().clone());
+            let mut server = Server::scripted_for_tests(executor.handle().clone());
             server.set_session_store(SessionStoreHandle::new(Box::new(store)));
             for input in inputs {
                 let token = server.create_session().unwrap();
@@ -7391,7 +7440,7 @@ mod tests {
             .enable_time()
             .build()
             .expect("unit executor builds");
-        let mut server = Server::new(runtime.handle().clone());
+        let mut server = Server::scripted_for_tests(runtime.handle().clone());
         server.set_config(gated_config(), None);
         (server, runtime)
     }
@@ -7407,6 +7456,25 @@ mod tests {
             body.insert("model".to_owned(), serde_json::json!(model));
         }
         Value::Object(body)
+    }
+
+    #[test]
+    fn free_sessions_require_local_auth_and_a_known_anonymous_binding() {
+        let (mut server, _runtime) = server_with_gated_config();
+        let provider = Some("@free");
+        let model = "free/Vireonix/auto";
+        assert!(server.create_session_with(provider, Some(model)).is_err());
+        server.set_auth_token(&"a".repeat(64)).unwrap();
+        assert!(server.create_session_with(provider, None).is_err());
+        assert!(
+            server
+                .create_session_with(provider, Some("free/Vireonix/other"))
+                .is_err()
+        );
+        assert!(server.create_session_with(provider, Some(model)).is_ok());
+        let config = server.config.lock().unwrap();
+        assert!(config.provider("@free").is_none());
+        assert!(config.model(model).is_none());
     }
 
     #[test]
@@ -7569,7 +7637,7 @@ mod tests {
         let mut catalog = ProjectCatalog::default();
         let project = catalog.add("Original", &folder).unwrap();
         catalog.save(&catalog_path).unwrap();
-        let mut server = Server::new(executor.handle().clone());
+        let mut server = Server::scripted_for_tests(executor.handle().clone());
         server
             .set_tools_mode(ToolsMode::Development {
                 root: startup.clone(),
@@ -7628,7 +7696,7 @@ mod tests {
             .enable_time()
             .build()
             .unwrap();
-        let mut server = Server::new(runtime.handle().clone());
+        let mut server = Server::scripted_for_tests(runtime.handle().clone());
         assert_eq!(server.local_skills(None).status, 403);
         server.set_auth_token(&"a".repeat(64)).unwrap();
         let nonce = std::time::SystemTime::now()
@@ -7731,7 +7799,7 @@ mod tests {
                 .to_string(),
             )
             .unwrap();
-            let mut server = Server::new(runtime.handle().clone());
+            let mut server = Server::scripted_for_tests(runtime.handle().clone());
             server.set_config(config, None);
             let defaults = server
                 .select_provider("configured", None)
@@ -7820,7 +7888,7 @@ mod tests {
             .enable_time()
             .build()
             .expect("unit executor builds");
-        let mut server = Server::new(runtime.handle().clone());
+        let mut server = Server::scripted_for_tests(runtime.handle().clone());
         server.set_config(config, None);
 
         let error = server
@@ -8652,7 +8720,7 @@ mod tests {
             .add_favourite("gated-fast")
             .expect("favourite admits");
         nxa_config::save(&config, &path).expect("document saves");
-        let mut server = Server::new(runtime.handle().clone());
+        let mut server = Server::scripted_for_tests(runtime.handle().clone());
         server.set_config(config, Some(path.clone()));
 
         assert_eq!(server.remove_favourite("gated-fast").status, 200);
@@ -8916,7 +8984,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let mut server = Server::new(runtime.handle().clone());
+        let mut server = Server::scripted_for_tests(runtime.handle().clone());
         server.set_extension_control(Arc::clone(&control));
         let server = Arc::new(server);
         let request = extension_test_request("POST", path, &token, Some("replay-1"), body);
@@ -9006,7 +9074,7 @@ mod tests {
         config
             .add_model(ModelEntry::new("m", "mock", "mock-model").expect("model"))
             .expect("model admits");
-        let mut server = Server::new(runtime.handle().clone());
+        let mut server = Server::scripted_for_tests(runtime.handle().clone());
         server.set_config(config, None);
         server
             .set_tools_mode(ToolsMode::RealFiles { root: root.clone() })
@@ -9202,7 +9270,7 @@ mod tests {
         config
             .add_model(ModelEntry::new("m", "mock", "mock-model").expect("model"))
             .expect("model admits");
-        let mut server = Server::new(runtime.handle().clone());
+        let mut server = Server::scripted_for_tests(runtime.handle().clone());
         server.set_config(config, None);
         server
             .set_tools_mode(ToolsMode::RealFiles { root })

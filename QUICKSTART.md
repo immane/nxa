@@ -23,7 +23,8 @@ or run `~/.local/bin/nxa` immediately. Windows installs under
 `%LOCALAPPDATA%\Programs\nxa\bin` and updates your user PATH.
 
 Run `nxa` in a project. With no model, the TUI opens **Connect a provider**.
-Pick a service and press Enter, then paste a key and press Enter. A detected
+Choose **Free (Auto)** for keyless online access, or pick a service and
+press Enter, then paste a key and press Enter. A detected
 environment variable can be used by pressing Enter without pasting; only its
 name is saved. Local Ollama needs no key. Connecting requests the model
 directory, not a chat completion. A recommended available model is selected
@@ -61,8 +62,7 @@ optional Unix `nxa config` wizard (Python 3).
   macOS-only development is not cross-platform security acceptance.
 - Responses and Messages are covered by offline fixtures, not universal live
   compatibility evidence. The TUI, server, and the explicit `nxa run` one-shot
-  use configured live providers; the legacy `nxa headless TASK` entry remains
-  scripted. See [Testing](docs/testing.md) for routine checks and the optional
+  use live providers. See [Testing](docs/testing.md) for routine checks and the optional
   suite. CI's Ubuntu/macOS jobs do not replace the outstanding platform-specific
   security evidence.
 
@@ -82,15 +82,13 @@ optional Unix `nxa config` wizard (Python 3).
 ## Start from source
 
 ```sh
-cargo run -p nxa-headless --locked --offline -- "hello"
 cargo run -p nxa-cli --locked --offline -- run 'Reply with exactly Hello, world!'
 # Interactive terminal; configure a provider/model below before submitting:
 cargo run -p nxa-tui --locked --offline
 ```
 
 The `nxa-cli` line is the live one-shot: it uses the configured startup model
-and may incur provider charges. The `nxa-headless` line is the scripted test
-runner.
+and may incur provider charges.
 
 ### Build integrated platform packages
 
@@ -175,7 +173,7 @@ nxa --help
 nxa config
 nxa tui
 nxa server --port 8471
-nxa headless "hello"  # Scripted test runner, not a live-model client
+nxa run "hello"  # Uses the configured startup model
 ```
 
 ### Run one prompt from the command line
@@ -193,7 +191,7 @@ provider charges. It does not open a TUI, register tools, read project content,
 or save a session. On success stdout contains only the completed reply, with
 a final newline. Errors go to stderr and exit nonzero; missing or invalid
 arguments give exit code `2`. Use `nxa run -- "-prompt"` if the prompt starts
-with `-`. The older `nxa headless TASK` remains a test-only scripted runner.
+with `-`.
 
 In an interactive terminal, `nxa` alone opens the TUI. Otherwise it prints help.
 Only `nxa` is installed in the command directory. Its private programs are
@@ -329,26 +327,41 @@ the full optional suite is documented in [Testing](docs/testing.md).
 | `crates/nxa-openai` | Streaming Chat Completions, Responses, and Messages adapters over HTTP/HTTPS |
 | `crates/nxa-runtime` | Single-active-run loop: policy, cancellation, quarantine, ordered events |
 | `crates/nxa-server` | Loopback HTTP frontend: sessions, SSE streams, config-gated selection |
-| `crates/nxa-tui` | TUI with configured live providers and opt-in scripted demo wiring |
-| `crates/nxa-headless` | One-shot machine-output runner over scripted fakes |
+| `crates/nxa-tui` | Interactive terminal with Free and configured providers |
+| `crates/nxa-headless` | Interactive stdio transport and live one-shot execution |
 | `crates/nxa-integration` | Cross-crate behavior and regression tests |
 | `tools/perf` | stdlib-only startup/readiness measurement harnesses + their tests |
 | `docs/` | Design, contracts, task gates; start at `docs/index.md` |
 
-## Scripted runs and demo fallback
+## Free (Auto)
 
-```sh
-cargo run -p nxa-headless --locked --offline -- "hello"
-cargo run -p nxa-tui --features demo --locked --offline -- --demo
-```
+In the integrated terminal, select **Free (Auto)** in `/connect` and confirm
+the data notice. Web and desktop offer Free when there is no selectable
+model and ask before the first send. A standalone Web server still requires
+local `--auth-token-env` authentication for live inference. This local
+credential is never sent to a model service.
 
-Headless uses scripted provider/tools, has no approval handler, and emits
-percent-encoded `key=value` records, not JSON. A leading `--mode plan` selects
-read-only mode; the default is `build`. If runtime event delivery or report
-retention truncates presentation data, headless reports the limitation on
-stderr. If the finalized runtime snapshot cannot establish completeness, it
-returns an operation error instead of presenting a complete report.
-The TUI also warns when the finalized runtime snapshot reports potentially
+Free checks the public model directories of [Kilo](https://kilo.ai/docs/gateway/models-and-providers),
+[Vireonix](https://vireonix.ai/docs) and
+[OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-getting-started).
+It uses only built-in anonymous routes, without provider keys, registration
+or changes to your provider list. Kilo `kilo-auto/free` and Vireonix `auto`
+route requests internally; the underlying model may vary. Kilo free models
+are rate limited per IP address and may route to providers that log prompts
+or use them to improve their services. **Chat history, code and tool results
+can leave your machine. Free providers may log or use them for training.**
+Use a trusted provider for private work.
+
+Availability and quotas vary. After rate limits or an unavailable model,
+the terminal and persistent Web sessions can switch for the next message;
+start a new chat for a nonpersistent Web session. Failed tasks are not
+replayed automatically. If no eligible model is available, retry later or
+connect a provider. Services requiring keys, even with free quotas, belong
+in your own provider configuration.
+
+## Interactive runs
+
+The TUI warns when the finalized runtime snapshot reports potentially
 incomplete content, or when completeness cannot be confirmed. A new submission
 is deferred until the preceding run's terminal event and snapshot check have
 been handled; the draft is retained. If the event stream closes before a run
@@ -357,20 +370,10 @@ complete transcript. An incomplete or unconfirmed run is also summarized on
 stderr after terminal restoration, even if its earlier notice was scrolled out
 of view.
 
-The TUI `demo` Cargo feature is disabled by default, including in release builds;
-without it `--demo` is rejected. For performance measurements it can also be
-enabled in a release build with `cargo build -p nxa-tui --release --features demo`.
-
-The TUI uses real development tools rooted at the working directory, even with
-`--demo`: project/temp operations apply for real. Demo fallback is available
-only when no configured model is selected; `--demo` does not override a live
-model or guarantee a side-effect-free run. Without `--demo`, an unconfigured
-interactive submission opens setup in the integrated terminal. Interactive live
-TUI sessions use private local history storage; demo sessions are ephemeral.
-Startup does not resolve provider credentials; the selected provider is validated
-when a run is submitted. The interactive canned demo runs automatically only
-when no model is selected. A selected model is never submitted automatically,
-even if its credential is missing; manually submitting it can use the network.
+The TUI uses real development tools rooted at the working directory and private
+local history. Without a model, the integrated terminal opens setup: choose
+Free after reviewing the consent prompt, or use `:connect` to add a provider.
+Startup never submits a prompt. Provider credentials are resolved at submission.
 
 ## Use a configured model in the TUI
 
@@ -515,9 +518,8 @@ Only `tui` and `server` profiles belong in the shared `base.jsonc`.
 [`config/benchmark.jsonc`](config/benchmark.jsonc) is an ordinary settings file
 with the same schema, provided as an example for benchmark budgets. Use it with
 `--benchmark-pilot --base-config config/benchmark.jsonc`; the benchmark profile
-and ordinary TUI, server, and scripted headless runs also use these runtime
-limits by default. TUI and server base files and overlays can override them;
-headless remains fake-only. Snapshot summaries retain at most 512 tool
+and ordinary TUI, server, and stdio runs also use these runtime limits by
+default. Base files and overlays can override them. Snapshot summaries retain at most 512 tool
 outcomes even though the run budget allows 4096 calls, and report truncation
 when that bound is exceeded. This file does **not** select
 container execution, real tools, images, or credentials. A benchmark pilot
@@ -606,8 +608,7 @@ session, `d` denies). `host_exec` takes an `argv` array with no shell, reads
 broadly except protected credential paths, writes only the project/temp
 roots or a declared approved directory, and enables networking by default.
 `--strict-tools` restores the strict policy: project-jailed reads with
-per-call confirmation for writes and exec. `--demo` only affects provider
-wiring and transcript fallback, not tool mode. File tools now bind access to
+per-call confirmation for writes and exec. File tools now bind access to
 descriptors and stage same-directory replacements: new-file creation is
 no-clobber, multi-hardlink mutations are refused, and supported metadata must
 be preserved or replacement fails closed. Atomic visibility is not crash
@@ -794,7 +795,7 @@ do not replace the task estimate.
 
 ### TUI diagnostics
 
-Interactive non-demo runs automatically retain metadata-only runtime diagnostics:
+Interactive runs automatically retain metadata-only runtime diagnostics:
 
 - macOS: `~/Library/Application Support/nxa/logs/tui-runtime.log`
 - Linux/other Unix: `${XDG_STATE_HOME:-$HOME/.local/state}/nxa/logs/tui-runtime.log`
@@ -816,8 +817,7 @@ They do **not** contain prompts, response/reasoning text, tool arguments/results
 provider payloads, credentials, or error-message text. Logging does not change
 retry policy or budgets. Logs are not conversation archives or saved terminal
 checkpoints: “source history saved” in the completion line refers only to source
-history, not a saved terminal outcome. `--demo` does not open the user's logs;
-redirect stderr to retain its diagnostics. Noninteractive behavior is unchanged.
+history, not a saved terminal outcome.
 
 ### Automatic context management
 
@@ -981,14 +981,15 @@ or copy it into your chosen persistent config location. Live calls require
 Ollama running locally. The server listens only on `127.0.0.1`; configured
 providers or real tools require the 64-hex-character bearer token. This token
 grants server-wide route access, including approvals; session IDs are not
-credentials. Only the fake-only server demo may run without authentication.
+credentials. Free also requires local server authentication. `POST /sessions`
+without a provider returns `400` and never initiates inference.
 
 Open `http://127.0.0.1:8471/` for the embedded web client (no separate
 frontend install or build). It connects to `/health`, `/config`, and `/projects`
 on load, lets you choose a configured model and project, creates a session on
 the first message, and then uses the loopback HTTP and SSE APIs for the live
 transcript, tool activity, approvals, cancellation, usage, and terminal outcome.
-If no provider is configured, the model menu offers the test-only demo script.
+If no model is selectable, the model menu offers [Free (Auto)](#free-auto).
 
 Start a message with `/` to open composer commands. In a local project, type
 `@` to browse its files and folders. Use the arrow keys to select a suggestion,
@@ -1030,7 +1031,7 @@ default labels and rules. Changing the badge affects new submissions only,
 not active or already queued runs.
 
 Real local tools remain an explicit startup choice; the web page cannot switch
-the server out of fake mode. Use, for example:
+on tools at runtime. Use, for example:
 
 ```sh
 nxa server --tools real --tools-root /absolute/project \
@@ -1110,7 +1111,7 @@ read -s NXA_SERVER_TOKEN
 export NXA_SERVER_TOKEN
 ```
 
-Session tools stay scripted fakes unless `--tools real` is also passed. This
+Workspace tools stay disabled unless `--tools real` is also passed. This
 creates a private, temporary curl config so the expanded credential is not
 present in curl's command-line arguments. The trap removes the file on exit:
 

@@ -146,17 +146,23 @@ fn server_validation_and_authentication_keep_their_contract() {
 }
 
 #[test]
-fn headless_preserves_scripted_exit_codes_and_stdio_framing() {
+fn headless_rejects_scripted_tasks_and_preserves_stdio_framing() {
     let install = Installation::new();
     let one_shot = install
         .command()
         .args(["headless", "deny: multicall fixture"])
         .output()
         .unwrap();
-    assert_eq!(one_shot.status.code(), Some(3), "{one_shot:?}");
-    let out = String::from_utf8(one_shot.stdout).unwrap();
-    assert!(!out.is_empty() && out.lines().all(|line| line.starts_with("rev=m0-test-1 ")));
-    assert!(String::from_utf8_lossy(&one_shot.stderr).contains("FAKE"));
+    assert_eq!(one_shot.status.code(), Some(2), "{one_shot:?}");
+    assert!(one_shot.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&one_shot.stderr).contains("nxa run"));
+    let scripted = install
+        .command()
+        .args(["headless", "--stdio", "--scripted-provider"])
+        .output()
+        .unwrap();
+    assert_eq!(scripted.status.code(), Some(2));
+    assert!(scripted.stdout.is_empty());
 
     let mut child = install
         .command()

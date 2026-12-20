@@ -63,7 +63,7 @@ function fixture() {
     session: null,
     sessionTitle: '',
     sessionProjectId: null,
-    selection: { label: 'Demo script' },
+    selection: { label: 'No model selected' },
     projects: { enabled: true },
     projectChoices: [
       { id: 'proj-a', label: 'Alpha', path: '/alpha' },

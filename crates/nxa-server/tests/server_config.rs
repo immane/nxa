@@ -441,7 +441,7 @@ fn spawn_server(config: UserConfig, path: Option<PathBuf>) -> u16 {
         .enable_time()
         .build()
         .expect("test executor builds");
-    let mut server = nxa_server::Server::new(runtime.handle().clone());
+    let mut server = nxa_server::Server::scripted_for_tests(runtime.handle().clone());
     server.set_config(config, path);
     server
         .set_auth_token(&"a".repeat(64))

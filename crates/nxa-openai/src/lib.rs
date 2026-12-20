@@ -71,6 +71,9 @@ pub fn preset_models(
     preset: nxa_config::presets::ProviderPreset,
     token: &str,
 ) -> Result<Vec<String>, nxa_core::AgentError> {
+    if preset.id == nxa_config::presets::FREE.id {
+        return OpenAiProvider::free_catalog();
+    }
     OpenAiProvider::new_for_protocol(
         preset.endpoint,
         nxa_config::CredentialRef::env_var("NXA_UNUSED").expect("static credential reference"),

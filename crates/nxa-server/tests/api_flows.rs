@@ -359,7 +359,9 @@ fn spawn_server() -> u16 {
         .enable_time()
         .build()
         .expect("test executor builds");
-    let server = std::sync::Arc::new(nxa_server::Server::new(runtime.handle().clone()));
+    let server = std::sync::Arc::new(nxa_server::Server::scripted_for_tests(
+        runtime.handle().clone(),
+    ));
     std::thread::spawn(move || {
         // The executor outlives the test: it is reclaimed at process exit,
         // after the last assertion runs.

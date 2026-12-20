@@ -11,7 +11,6 @@ Usage: nxa [tui|server|headless|run] [ARGS...]
   tui                 Start the terminal UI (default in an interactive terminal)
   server              Serve HTTP and the embedded Web client on loopback
   run PROMPT          Submit one prompt to the configured model (no tools)
-  headless TASK       Run a scripted one-shot task
   headless --stdio    Serve the interactive protocol over stdin/stdout
   -h, --help          Print this help
   -V, --version       Print the version";

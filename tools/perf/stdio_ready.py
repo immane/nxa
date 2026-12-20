@@ -11,7 +11,7 @@ Usage:
     python3 tools/perf/stdio_ready.py target/release/nxa-headless -n 20
     python3 tools/perf/stdio_ready.py target/release/nxa-headless -n 20 \\
         --home /tmp/nxa-perf-home --warmup 1 --json results.json
-    python3 tools/perf/stdio_ready.py target/release/nxa-headless -- --scripted-provider
+    # Offline scripted sessions require a separate --features testing build.
 
 Without --json the JSON document goes to stdout and the human summary to
 stderr; with --json PATH the document is written there and the summary goes to

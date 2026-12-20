@@ -21,6 +21,16 @@ pub use provider::{
 pub use store::EphemeralStore;
 pub use tool::{FakeTool, FakeToolCallRecord};
 
+/// Offline tool registrations for the two-turn provider fixture.
+pub fn session_tools() -> Vec<nxa_core::ToolRegistration> {
+    use nxa_core::ToolRegistration;
+    use std::sync::Arc;
+    vec![
+        ToolRegistration::read(Arc::new(FakeTool::read_only())),
+        ToolRegistration::mutation(Arc::new(FakeTool::mutation())),
+    ]
+}
+
 #[cfg(test)]
 mod cov_lib_private {
     //! Crate-private coverage for the fakes surface.

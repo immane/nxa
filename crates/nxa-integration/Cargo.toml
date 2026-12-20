@@ -19,7 +19,7 @@ nxa-openai = { path = "../nxa-openai" }
 serde_json = "1"
 nxa-fakes = { path = "../nxa-fakes" }
 nxa-tui = { path = "../nxa-tui" }
-nxa-headless = { path = "../nxa-headless" }
+nxa-headless = { path = "../nxa-headless", features = ["testing"] }
 # tokio solely to drive the async runtime APIs under test (block_on,
 # timeouts, select over the two event channels). This is the exact minimal
 # feature set already used by nxa-runtime and nxa-headless

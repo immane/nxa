@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Headless binary: one argv task, fake-wired runtime, sequenced stdout.
+//! Headless stdio transport. Standalone test builds also support scripted tasks.
 //!
 //! The entry point is deliberately panic-free on the trust boundary: argv is
 //! decoded with [`std::env::args_os`] so non-UTF-8 arguments never panic and
@@ -13,9 +13,11 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use crate as nxa_headless;
+use nxa_headless::HeadlessError;
+#[cfg(any(test, feature = "testing"))]
 use nxa_headless::{
-    EXIT_STDOUT_CLOSED, FAKE_BANNER, HeadlessError, HeadlessMode, USAGE, outcome_name,
-    run_task_with_mode, write_report_lines,
+    EXIT_STDOUT_CLOSED, FAKE_BANNER, HeadlessMode, USAGE, outcome_name, run_task_with_mode,
+    write_report_lines,
 };
 
 /// Static diagnostic for argv that cannot be decoded as UTF-8. Argument
@@ -24,6 +26,7 @@ use nxa_headless::{
 const INVALID_ARGV: &str = "nxa-headless: error: arguments must be valid UTF-8";
 
 /// Static diagnostic for runtime or report-retention truncation.
+#[cfg(any(test, feature = "testing"))]
 const TRUNCATED_REPORT: &str =
     "nxa-headless: note: report may be incomplete (runtime or retention truncated content)";
 
@@ -31,6 +34,7 @@ const TRUNCATED_REPORT: &str =
 /// resolve, customs resolve through user configuration. Unknown ids and
 /// unreadable configuration are usage errors with static diagnostics (the
 /// id itself is never echoed: it is caller text).
+#[cfg(any(test, feature = "testing"))]
 fn resolve_mode(id: &str) -> Result<HeadlessMode, HeadlessError> {
     match id {
         "plan" => Ok(HeadlessMode::plan()),
@@ -52,6 +56,17 @@ fn resolve_mode(id: &str) -> Result<HeadlessMode, HeadlessError> {
 
 /// Runs the Headless CLI with arguments after the executable or subcommand.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
+    dispatch(args, false)
+}
+
+/// Standalone test binary only. Feature unification must not enable fixtures
+/// in the multicall executable.
+#[cfg(feature = "testing")]
+pub fn run_fixture(args: impl IntoIterator<Item = OsString>) -> ExitCode {
+    dispatch(args, true)
+}
+
+fn dispatch(args: impl IntoIterator<Item = OsString>, fixtures: bool) -> ExitCode {
     let mut raw_args = args.into_iter().peekable();
     let stdio = raw_args
         .peek()
@@ -70,8 +85,21 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
                 }
             }
         }
-        return ExitCode::from(exit_code_u8(nxa_headless::stdio::run(&parts)));
+        return ExitCode::from(exit_code_u8(nxa_headless::stdio::run_with_options(
+            &parts, fixtures,
+        )));
     }
+    #[cfg(feature = "testing")]
+    if fixtures {
+        return scripted_task(raw_args);
+    }
+    write_stderr_line(nxa_headless::stdio::USAGE);
+    write_stderr_line("For a single prompt use nxa run.");
+    ExitCode::from(2)
+}
+
+#[cfg(feature = "testing")]
+fn scripted_task(mut raw_args: std::iter::Peekable<impl Iterator<Item = OsString>>) -> ExitCode {
     write_stderr_line(FAKE_BANNER);
     if raw_args.peek().is_none() {
         write_stderr_line(USAGE);

@@ -50,7 +50,10 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-Führe `nxa` in deinem Projekt aus. Wähle einen Anbieter, füge deinen API-Schlüssel
+Mit [Free (Auto)](../../QUICKSTART.md#free-auto) kannst du Online-Modelle ohne API-Schlüssel nutzen.
+Der Kontext geht an Kilo, Vireonix oder OVHcloud. Kostenlose Anbieter können ihn protokollieren oder zum Training verwenden.
+
+Führe `nxa` in deinem Projekt aus. Wenn du einen eigenen Anbieter nutzen möchtest, wähle ihn aus, füge deinen API-Schlüssel
 ein und drücke die Eingabetaste. Lokales Ollama benötigt keinen Schlüssel. Mit
 `/connect` fügst du einen weiteren Anbieter hinzu, mit `:model` wechselst du das
 Modell. [Details zum Installer und Beta-Fallback](../../QUICKSTART.md#install-the-terminal).
@@ -169,8 +172,7 @@ Protokollhelfer. Sein HTTP/SSE-Adapter ist im Server isoliert und nur über eine
 explizite Host-API aktiviert; `nxa-headless` behält sein separates
 v1-stdio-Profil und installiert diese Kontrollfläche niemals. Aktuelle
 Multicall-Releases bieten ein Live-[`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line)
-ohne Tools; ältere Pakete nicht. Der ältere Einstieg `nxa headless TASK` bleibt
-ein skriptgesteuerter Testläufer. Die [Shared-Engine-Aufgabe](../tasks/17-shared-engine-bootstrap.md)
+ohne Tools; ältere Pakete nicht. Die [Shared-Engine-Aufgabe](../tasks/17-shared-engine-bootstrap.md)
 dokumentiert die Transportaufteilung und die Paketierungsstufen.
 
 ```mermaid

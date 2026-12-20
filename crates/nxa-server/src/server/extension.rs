@@ -1270,7 +1270,7 @@ mod tests {
             .enable_time()
             .build()
             .expect("unit executor builds");
-        let server = Arc::new(Server::new(runtime.handle().clone()));
+        let server = Arc::new(Server::scripted_for_tests(runtime.handle().clone()));
         let session_id = SessionId::new("drain-session").expect("session id");
         let token = match server.build_session(
             session_id.clone(),
@@ -1444,7 +1444,7 @@ mod tests {
                 expires_ms: 10_000,
             })
             .unwrap();
-        let mut server = Server::new(runtime.handle().clone());
+        let mut server = Server::scripted_for_tests(runtime.handle().clone());
         server.set_extension_control(Arc::clone(&control));
         let session_id = SessionId::new("receipt-session").expect("session id");
         control

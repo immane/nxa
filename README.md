@@ -49,8 +49,11 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-Run `nxa` in your project. Choose a provider, paste your API key and press
-Enter. Local Ollama skips the key. Use `/connect` to add another provider
+Run `nxa` in your project. Choose [Free (Auto)](QUICKSTART.md#free-auto)
+for anonymous online inference, or choose a provider and paste your API key.
+Free sends context to Kilo, Vireonix, or OVHcloud; free providers may log prompts
+or use them for training.
+Local Ollama skips the key. Use `/connect` to add another provider
 and `:model` to switch models. [Installer details and beta fallback](QUICKSTART.md#install-the-terminal).
 
 > Optional standalone command tools for Git review, project checks, documentation
@@ -157,8 +160,7 @@ in the Server and enabled only through an explicit host API; `nxa-headless`
 keeps its separate v1 stdio profile and never installs that control plane.
 Current multicall releases expose a live, tool-free
 [`nxa run`](QUICKSTART.md#run-one-prompt-from-the-command-line); older
-packages do not. The older `nxa headless TASK` entry remains a scripted test
-runner. The [shared engine task](docs/tasks/17-shared-engine-bootstrap.md)
+packages do not. The [shared engine task](docs/tasks/17-shared-engine-bootstrap.md)
 records the transport split and packaging stages.
 
 ```mermaid

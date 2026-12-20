@@ -73,8 +73,10 @@ def check(binary, width, height, config):
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
-        env = dict(os.environ, NXA_CONFIG=config)
-        proc = subprocess.Popen([binary, "--demo"], stdin=slave, stdout=slave,
+        home = os.path.dirname(config)
+        env = dict(os.environ, NXA_CONFIG=config, HOME=home,
+                   XDG_CONFIG_HOME=home, XDG_DATA_HOME=home, XDG_STATE_HOME=home)
+        proc = subprocess.Popen([binary], stdin=slave, stdout=slave,
                                 stderr=slave, env=env)
     finally:
         os.close(slave)
@@ -116,6 +118,7 @@ def check(binary, width, height, config):
         # Discard the pre-TUI banner on the primary screen.
         alternate = initial.index(b"\x1b[?1049h")
         feed(initial[alternate:])
+        step(b"\x1b", "dismiss provider setup")
         step(b"\x1b", "viewport")
         step(b":", "commands popup")
         assert ":▊" in row(height - 1), row(height - 1)

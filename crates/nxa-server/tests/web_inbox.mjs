@@ -5,6 +5,48 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 
+test('Free discovers only after consent and never replaces a configured choice', async () => {
+  const calls = [];
+  const state = { session: 's', sessionProvider: '@free', sessionModel: 'free/Vireonix/auto' };
+  const context = vm.createContext({
+    state, ApiError: Error, updateModelDisplay() {},
+    api: async (path, options) => {
+      calls.push([path, JSON.stringify(options.body)]);
+      return { models: ['free/Vireonix/auto'] };
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf('function freeChoice('), source.indexOf('function buildProjectChoices(')), context);
+  vm.runInContext(source.slice(source.indexOf('async function resolveFreeChoice('), source.indexOf('/* Sending */')), context);
+  assert.equal(context.buildChoices({ models: [{ id: 'm', provider: 'p' }] })[0].provider, 'p');
+  state.selection = context.buildChoices({})[0];
+  assert.equal(state.selection.label, 'Free (Auto)');
+  await assert.rejects(context.ensureSession());
+  assert.equal(calls.length, 0);
+  state.freeConsent = true;
+  await context.ensureSession();
+  assert.deepEqual(calls, [['/config/model-catalog', '{"preset":"@free"}']]);
+  assert.equal(state.selection.model, state.sessionModel);
+  assert.ok(!('demo' in state.selection));
+  state.savedPersistence = true;
+  state.freeUnavailable = new Set([state.sessionModel]);
+  await assert.rejects(context.ensureSession());
+  assert.equal(calls.length, 2);
+  assert.equal(state.sessionModel, 'free/Vireonix/auto');
+  assert.equal(calls[1][0], '/config/model-catalog');
+});
+
+test('declining Free keeps the draft and sends nothing', async () => {
+  const f = fixture();
+  f.state.credential = 'local';
+  f.state.selection = { provider: '@free', model: null };
+  f.run("globalThis.window = { confirm: () => false }; globalThis.t = text => text;");
+  f.run(source.slice(source.indexOf('function confirmFree('), source.indexOf('async function resolveFreeChoice(')));
+  await f.run('sendMessage()');
+  assert.equal(f.state.freeConsent, false);
+  assert.equal(f.dom.message.value, 'second task');
+  assert.equal(f.submitted.length, 0);
+});
+
 function fixture() {
   const functions = source.slice(source.indexOf('async function refreshPromptInbox('), source.indexOf('function appendUserMessage('));
   const submitted = [];

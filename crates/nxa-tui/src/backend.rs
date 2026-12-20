@@ -24,7 +24,7 @@ use nxa_wire::{
 };
 use tokio::sync::mpsc;
 
-#[cfg(all(any(test, feature = "demo"), feature = "in-process"))]
+#[cfg(all(test, feature = "in-process"))]
 pub(crate) use nxa_tui_local::demo_session;
 
 /// Bounded wait for one backend command.

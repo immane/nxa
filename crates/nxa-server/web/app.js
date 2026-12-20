@@ -232,6 +232,8 @@ const state = {
   connected: false,
   connecting: false,
   credential: '',
+  freeConsent: false,
+  freeUnavailable: new Set(),
   config: null,
   thinkingSaving: false,
   configSaving: false,
@@ -808,6 +810,14 @@ async function markServerReachable() {
 
 /* Configuration and model choices */
 
+function freeChoice(model = null) {
+  return {
+    provider: '@free', model,
+    label: model ? `Free · ${model.slice(5)}` : 'Free (Auto)',
+    detail: 'Kilo / Vireonix / OVHcloud · no API key · rate limited',
+  };
+}
+
 function buildChoices(config) {
   const models = Array.isArray(config?.models) ? config.models : [];
   const disabledProviders = new Set(
@@ -815,15 +825,6 @@ function buildChoices(config) {
       .filter((provider) => provider && provider.enabled === false)
       .map((provider) => provider.id),
   );
-  if (!models.length) {
-    return [{
-      demo: true,
-      provider: null,
-      model: null,
-      label: 'Demo script',
-      detail: 'test-only · no provider configured',
-    }];
-  }
   const byId = new Map();
   for (const entry of models) {
     if (!entry || typeof entry.id !== 'string' || typeof entry.provider !== 'string') continue;
@@ -839,11 +840,11 @@ function buildChoices(config) {
     seen.add(id);
     ordered.push(entry);
   };
-  if (Array.isArray(config.favourites)) config.favourites.forEach(add);
-  if (Array.isArray(config.recent)) config.recent.forEach(add);
+  if (Array.isArray(config?.favourites)) config.favourites.forEach(add);
+  if (Array.isArray(config?.recent)) config.recent.forEach(add);
   for (const id of byId.keys()) add(id);
+  if (!ordered.length) return [freeChoice()];
   return ordered.map((entry) => ({
-    demo: false,
     provider: entry.provider,
     model: entry.id,
     label: entry.name || entry.id,
@@ -852,7 +853,7 @@ function buildChoices(config) {
 }
 
 function choiceKey(choice) {
-  return choice?.demo ? 'demo' : `${choice?.provider}\u0000${choice?.model}`;
+  return `${choice?.provider}\u0000${choice?.model}`;
 }
 
 function buildProjectChoices(projects) {
@@ -860,7 +861,6 @@ function buildProjectChoices(projects) {
   const choices = [];
   if (projects.default && typeof projects.default.id === 'string') {
     choices.push({
-      demo: false,
       id: projects.default.id,
       label: projects.default.name || 'Startup workspace',
       path: typeof projects.default.path === 'string' ? projects.default.path : '',
@@ -870,7 +870,6 @@ function buildProjectChoices(projects) {
     for (const project of projects.projects) {
       if (!project || typeof project.id !== 'string') continue;
       choices.push({
-        demo: false,
         id: project.id,
         label: typeof project.name === 'string' ? project.name : project.id,
         path: typeof project.path === 'string' ? project.path : '',
@@ -1515,7 +1514,7 @@ function updateConnectionDetail() {
   const models = Array.isArray(state.config?.models) ? state.config.models.length : 0;
   dom.connectionDetail.textContent = models
     ? `Connected. ${providers} provider${providers === 1 ? '' : 's'} and ${models} model${models === 1 ? '' : 's'} available.`
-    : 'Connected. No selectable models are configured; the demo script remains available.';
+    : 'Connected. Free uses Kilo, Vireonix or OVHcloud without a provider API key.';
 }
 
 function configModeLabel(mode) {
@@ -1531,7 +1530,7 @@ function configModeLabel(mode) {
     case 'container':
       return 'Container tools';
     case 'fakes':
-      return 'Scripted demo tools';
+      return 'Tools disabled';
     default:
       return 'Unknown tool mode';
   }
@@ -1813,7 +1812,7 @@ function renderProviderList() {
   dom.providerList.replaceChildren();
   const providers = Array.isArray(state.config?.providers) ? state.config.providers : [];
   if (!providers.length) {
-    dom.providerList.append(label(node('p', 'config-empty'), 'No providers configured. The demo script is still available.'));
+    dom.providerList.append(label(node('p', 'config-empty'), 'No providers configured. Free uses Kilo, Vireonix or OVHcloud without an API key.'));
   }
   for (const provider of providers) {
     const item = node('div', 'config-item');
@@ -2299,17 +2298,18 @@ function renderConfigEditors({ hydrateThinking = false } = {}) {
 function populateModels(preferred) {
   const previous = state.selection ? choiceKey(state.selection) : '';
   state.choices = buildChoices(state.config);
+  if (state.sessionProvider === '@free' && state.sessionModel) {
+    state.choices = state.choices.filter(choice => choice.provider !== '@free');
+    state.choices.push(freeChoice(state.sessionModel));
+  }
   const sessionChoice = state.session
     ? state.choices.find((choice) =>
-        choice.demo
-          ? !state.sessionProvider
-          : choice.provider === state.sessionProvider && choice.model === state.sessionModel)
+        choice.provider === state.sessionProvider && choice.model === state.sessionModel)
     : null;
   let selected = (!state.session && preferred && state.choices.find(choice => choice.model === preferred))
     || state.choices.find((choice) => choiceKey(choice) === previous) || sessionChoice;
   if (state.session && !selected) {
     selected = {
-      demo: !state.sessionProvider,
       provider: state.sessionProvider,
       model: state.sessionModel,
       label: state.sessionModel || 'Unknown model',
@@ -2461,6 +2461,8 @@ async function connect(candidate) {
 
     state.connected = true;
     state.credential = candidate;
+    state.freeConsent = false;
+    state.freeUnavailable.clear();
     state.config = config;
     dom.serverVersion.textContent = typeof config.version === 'string' ? config.version : 'Not reported';
     state.projects = projects;
@@ -3089,21 +3091,29 @@ async function openSavedSession(id) {
   let choice = state.selection;
   let needsModel = false;
   if (meta.provider && meta.model) {
-    choice = state.choices.find((entry) => !entry.demo
-      && entry.provider === meta.provider && entry.model === meta.model) || choice;
+    choice = state.choices.find((entry) => entry.provider === meta.provider && entry.model === meta.model) || choice;
   }
   const nativeHistory = state.projects?.mode === 'windows-beta';
   if (nativeHistory) {
     const binding = listed && Object.hasOwn(listed, 'provider') ? listed : meta;
     choice = state.choices.find((entry) => entry.provider === binding.provider && entry.model === binding.model);
-    if (!choice && listed === binding) {
+    if (!choice && listed === binding && binding.provider) {
       // Reattach to an existing runtime even if its model was edited or
       // deleted. No new provider binding or tool grant is created.
-      choice = { provider: binding.provider, model: binding.model, demo: !binding.provider };
+      choice = { provider: binding.provider, model: binding.model };
     }
     needsModel = !choice;
   }
   const serverBound = listed && Object.hasOwn(listed, 'project');
+  const savedBinding = listed && Object.hasOwn(listed, 'provider') ? listed : meta;
+  if (savedBinding.provider === '@free' && savedBinding.model?.startsWith('free/')) {
+    choice = freeChoice(savedBinding.model);
+    needsModel = false;
+  } else if (choice?.provider === '@free') {
+    // Opening history must not discover models or silently reroute old chats.
+    choice = null;
+    needsModel = true;
+  }
   const storedProject = serverBound ? listed.project : state.embedded ? null : meta.project;
   let project = null;
   if (state.projects?.enabled) {
@@ -3116,7 +3126,7 @@ async function openSavedSession(id) {
     }
   }
   const body = {};
-  if (choice && !choice.demo) {
+  if (choice?.provider) {
     body.provider = choice.provider;
     body.model = choice.model;
   }
@@ -3175,7 +3185,7 @@ function updateControls() {
   dom.newSessionMobile.disabled = !canNewSession;
   dom.message.disabled = !connected || blocked;
   if (dom.attachFile) {
-    dom.attachFile.disabled = dom.message.disabled || state.submitting || !state.selection || state.selection.demo;
+    dom.attachFile.disabled = dom.message.disabled || state.submitting || !state.selection;
   }
   dom.send.disabled = !connected || state.submitting || state.connecting || state.projectSaving
     || blocked || (!state.session && !state.selection)
@@ -3457,11 +3467,41 @@ function setSessionTitleFromInput(text) {
   if (state.session) rememberSession(state.session, { title: state.sessionTitle });
 }
 
+function confirmFree() {
+  if (!state.credential) {
+    addNotice('warning', 'Free requires an authenticated local server. Use the desktop app or start nxa server with --auth-token-env.', 'free-auth');
+    return false;
+  }
+  if (!state.freeConsent) {
+    state.freeConsent = window.confirm(t('Free sends chat history, code and tool results to Kilo, Vireonix or OVHcloud. Free providers may log or use them for training. Avoid private data. Continue?'));
+  }
+  return state.freeConsent;
+}
+
+async function resolveFreeChoice() {
+  if (!state.freeConsent) throw new ApiError(409, 'Confirm Free before sending.');
+  const selection = state.selection;
+  const generation = state.connectGeneration;
+  const result = await api('/config/model-catalog', { method: 'POST', body: { preset: '@free' } });
+  if (selection !== state.selection || generation !== state.connectGeneration) {
+    throw new ApiError(409, 'Connection or model changed during Free discovery.');
+  }
+  const model = result?.models?.find(id => !state.freeUnavailable?.has(id));
+  if (!model) state.freeUnavailable?.clear();
+  if (!model?.startsWith('free/')) throw new ApiError(503, 'Free unavailable. Retry later or connect a provider.');
+  Object.assign(selection, freeChoice(model));
+  updateModelDisplay();
+}
+
 async function ensureSession({ restore = false } = {}) {
-  if (!state.selection) throw new ApiError(400, 'Select a model before sending.');
+  if (!state.selection?.provider) throw new ApiError(400, 'Select a model before sending.');
+  if (state.selection.provider === '@free' && (!state.selection.model ||
+      (state.savedPersistence && state.freeUnavailable?.has(state.selection.model)))) {
+    await resolveFreeChoice();
+  }
   if (state.session) {
-    const provider = state.selection.demo ? null : state.selection.provider;
-    const model = state.selection.demo ? null : state.selection.model;
+    const provider = state.selection.provider;
+    const model = state.selection.model;
     const delegation = state.teamwork !== false;
     if (!restore && provider === state.sessionProvider && model === state.sessionModel
         && delegation === (state.sessionDelegation ?? true)) return;
@@ -3469,8 +3509,7 @@ async function ensureSession({ restore = false } = {}) {
       if (restore) throw new ApiError(409, 'This session has expired and was not saved. Copy your draft before starting a new session.');
       throw new ApiError(409, 'Switching models or teamwork in an existing session requires --session-store. Start a new session to apply it.');
     }
-    const body = {};
-    if (provider) Object.assign(body, { provider, model });
+    const body = { provider, model };
     if (state.sessionProjectId) body.project = state.sessionProjectId;
     if (!delegation) body.delegation = false;
     const restored = await api(`/sessions/${encodeURIComponent(state.session)}/restore`, { method: 'POST', body });
@@ -3481,11 +3520,7 @@ async function ensureSession({ restore = false } = {}) {
     rememberSession(state.session, { provider, model, delegation });
     return;
   }
-  const body = {};
-  if (!state.selection.demo) {
-    body.provider = state.selection.provider;
-    body.model = state.selection.model;
-  }
+  const body = { provider: state.selection.provider, model: state.selection.model };
   if (state.projects?.enabled && state.projectSelection) {
     body.project = state.projectSelection.id;
   }
@@ -3495,8 +3530,8 @@ async function ensureSession({ restore = false } = {}) {
     throw new ApiError(200, 'Server did not return a session identity.');
   }
   state.session = reply.session;
-  state.sessionProvider = state.selection.demo ? null : state.selection.provider;
-  state.sessionModel = state.selection.demo ? null : state.selection.model;
+  state.sessionProvider = state.selection.provider;
+  state.sessionModel = state.selection.model;
   state.sessionProjectId = state.projects?.enabled && state.projectSelection
     ? state.projectSelection.id
     : null;
@@ -3752,8 +3787,12 @@ async function sendMessage({ steer = false } = {}) {
   }
   if (!savedSessionCanSend()) return;
   if (steer && (!state.active || !state.run || state.cancelRequested)) return;
+  if (state.selection?.provider === '@free' ||
+      (state.sessionProvider === '@free' && /^\/btw(?:\s|$)/.test(text))) {
+    if (!confirmFree()) return;
+  }
   const skill = state.skillDraft;
-  if (skill && (steer || /^\/btw(?:\s|$)/.test(text) || !state.selection || state.selection.demo)) {
+  if (skill && (steer || /^\/btw(?:\s|$)/.test(text) || !state.selection)) {
     setAttachmentStatus('Use Send or Queue with a configured model to use a skill.');
     return;
   }
@@ -3798,7 +3837,7 @@ async function sendMessage({ steer = false } = {}) {
     };
     let upload;
     if (files.length) {
-      if (!state.selection || state.selection.demo) throw new ApiError(409, 'Select a configured model to send attachments.');
+      if (!state.selection) throw new ApiError(409, 'Select a configured model to send attachments.');
       const payload = await readDraftAttachments(textFiles);
       upload = { id: attachmentId || crypto.randomUUID(), files: payload };
       if (imageFiles.length) {
@@ -6759,6 +6798,13 @@ function finishRun(detail, { fromSnapshot = false } = {}) {
   scrollToBottomSoon();
   updateJumpLatest();
   if (!state.replayingSession) {
+    if (state.sessionProvider === '@free' && (detail.error?.category === 'RateLimited'
+        || [404, 503].includes(detail.error?.http_status))) {
+      state.freeUnavailable?.add(state.sessionModel);
+      addNotice('warning', state.savedPersistence
+        ? 'Free model unavailable. Your next message will try another Free model.'
+        : 'Free model unavailable. Start a new chat to try another Free model.', 'free-unavailable');
+    }
     void refreshSavedSessions();
     void verifyTerminalSnapshot(session, run, lastSeq, fromSnapshot);
     if (fromSnapshot) void refreshPromptInbox(session, { adopt: true, follow: true });
@@ -7766,7 +7812,7 @@ function sessionProviderEntry() {
 
 // Effective task effort for the selected model: model, provider, then global.
 function effectiveEffort() {
-  if (!state.selection || state.selection.demo) return 'inherit';
+  if (!state.selection) return 'inherit';
   const model = state.config?.models?.find((entry) => entry.id === state.selection.model);
   const provider = state.config?.providers?.find((entry) => entry.id === state.selection.provider);
   return model?.task_reasoning_effort || provider?.task_reasoning_effort
@@ -7777,7 +7823,7 @@ function effectiveEffort() {
 // makes the final decision and reports it when the session is created.
 function teamworkEligibility() {
   if (!state.connected) return 'Connect to use agent teamwork.';
-  if (!state.selection || state.selection.demo) return 'Needs a configured model; the demo script cannot start helpers.';
+  if (!state.selection || state.selection.provider === '@free') return 'Helpers need a configured model.';
   if (!state.projects?.enabled) return 'Needs local project tools (start the server with --tools real).';
   const project = state.session ? state.sessionProjectId : state.projectSelection?.id;
   if (!project) return 'Needs a project for this session.';
@@ -7803,7 +7849,7 @@ function updateModelTrigger() {
   const label = state.selection ? state.selection.label : 'No model';
   dom.modelTriggerName.textContent = label;
   const effort = EFFORT_LABELS[effectiveEffort()] || 'Default';
-  dom.modelTriggerEffort.textContent = state.selection && !state.selection.demo ? effort : '';
+  dom.modelTriggerEffort.textContent = state.selection && state.selection.provider !== '@free' ? effort : '';
   dom.modelTrigger.title = state.selection ? `${state.selection.label} — ${state.selection.detail}` : 'No model';
   dom.menuModelValue.textContent = label;
   dom.menuEffortValue.textContent = effort;
@@ -7811,7 +7857,7 @@ function updateModelTrigger() {
   dom.teamworkSwitch.setAttribute('aria-checked', String(!blocked && state.teamwork !== false));
   dom.teamworkSwitch.disabled = Boolean(blocked);
   dom.teamworkHelp.textContent = teamworkHelpText();
-  dom.menuEffort.disabled = !state.selection || state.selection.demo;
+  dom.menuEffort.disabled = !state.selection || state.selection.provider === '@free';
   updateToolsModeChip();
   renderContextMeter();
   renderHelperStatus();
@@ -7831,7 +7877,7 @@ function updateToolsModeChip() {
     'windows-beta': state.projects?.automatic_creation === true
       ? ['Auto in project · Windows Beta', `Project reads and new files run automatically. ${state.projects?.automatic_commands === true ? 'PowerShell commands run automatically through MXC.' : 'PowerShell commands require approval.'} Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.`]
       : ['Ask first · Windows Beta', 'New files and PowerShell commands require approval. Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.'],
-    fakes: ['Demo tools', 'Scripted test tools; nothing touches your files.'],
+    fakes: ['Tools disabled', 'No workspace access.'],
     container: ['Build', 'Container Build: project edits and commands run in the managed container. Plan uses a separate read-only workload, so it does not stop Build.'],
   };
   const entry = labels[mode];
@@ -8084,7 +8130,7 @@ function usageChip(detail) {
   const rows = [];
   const model = selectedModelEntry();
   if (state.sessionProvider) rows.push(['Provider / model', `${state.sessionProvider}/${model?.name || state.sessionModel || 'default'}`]);
-  else rows.push(['Model', 'Demo script']);
+  else rows.push(['Model', 'No model selected']);
   const tokens = (value) => value === null ? 'Not reported' : `${value.toLocaleString()} tok`;
   if (breakdown) {
     if (breakdown.hitRate !== null) rows.push(['Cache hit', `${Math.round(breakdown.hitRate * 1000) / 10}%`]);
@@ -8602,21 +8648,25 @@ dom.connectionForm.addEventListener('submit', (event) => {
 });
 dom.disconnect.addEventListener('click', disconnect);
 
-dom.model.addEventListener('change', () => {
+dom.model.addEventListener('change', async () => {
   const index = Number(dom.model.value);
   state.selection = state.choices[index] || null;
   const view = state.savedView;
-  if (view && state.projects?.mode === 'windows-beta'
-      && (view.needsModel || view.restoreState === 'failed')
+  if (view && (view.needsModel || (state.projects?.mode === 'windows-beta' && view.restoreState === 'failed'))
       && currentSavedView(view) && state.selection) {
-    view.needsModel = false;
-    if (state.selection.demo) {
-      delete view.body.provider;
-      delete view.body.model;
-    } else {
-      view.body.provider = state.selection.provider;
-      view.body.model = state.selection.model;
+    if (state.selection.provider === '@free' && !state.selection.model) {
+      if (!confirmFree()) return;
+      try {
+        await resolveFreeChoice();
+      } catch (error) {
+        if (currentSavedView(view)) addNotice('warning', error.message, 'free-unavailable');
+        return;
+      }
+      if (!currentSavedView(view)) return;
     }
+    view.needsModel = false;
+    view.body.provider = state.selection.provider;
+    view.body.model = state.selection.model;
     state.sessionProvider = view.body.provider || null;
     state.sessionModel = view.body.model || null;
     scheduleSavedRestore(view);

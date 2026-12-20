@@ -39,16 +39,21 @@ use nxa_config::{
     TUI_SESSION_SOURCE_ENV, TUI_SHARED_DEFAULT_PROJECT_ENV, TUI_SHARED_PROJECTS_ENV,
     TUI_SHARED_STORE_ENV, ToolsSettings, UpdateError, UserConfig, parse_tool_network,
 };
+#[cfg(any(test, feature = "testing"))]
 use nxa_core::provider::ModelContextItem;
 use nxa_core::{
     AgentError, CancelCommand, Command, CommandReply, ContextManagementSettings, ContextWindow,
-    ContextWindowDiscovery, EffectState, ErrorCategory, Evidence, ExecutionStatus, FinishReason,
-    Limits, ListSessionsCommand, M0_REVISION, ModelInstructions, ModelRequest,
-    ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort, RequestId,
-    RestoreSessionCommand, RetryGuidance, RunEvent, RunId, SessionId, SubmitCommand, ToolCall,
-    ToolContext, ToolId, ToolOutcome, ToolPort, ToolRegistration, ToolSpec, TurnFinished, Usage,
-    UsageFinality,
+    ContextWindowDiscovery, ErrorCategory, Limits, ListSessionsCommand, ModelInstructions,
+    ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort, RequestId,
+    RestoreSessionCommand, RetryGuidance, RunEvent, RunId, SessionId, SubmitCommand,
+    ToolRegistration,
 };
+#[cfg(any(test, feature = "testing"))]
+use nxa_core::{
+    EffectState, Evidence, ExecutionStatus, FinishReason, M0_REVISION, ToolCall, ToolContext,
+    ToolId, ToolOutcome, ToolPort, ToolSpec, TurnFinished, Usage, UsageFinality,
+};
+#[cfg(any(test, feature = "testing"))]
 use nxa_fakes::{FakeProvider, candidate, tool_turn};
 use nxa_openai::OpenAiProvider;
 use nxa_runtime::transport::{
@@ -62,7 +67,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 /// Static usage text for interactive-mode argument failures.
-pub const USAGE: &str = "usage: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--execution local|container] [--gateway-image REF] [--workload-image REF] [--network enabled|disabled] [--history DIR|--history-default] [--local-reasoning] [--diagnostics-log FILE|--diagnostics-default] [--scripted-provider]";
+pub const USAGE: &str = "usage: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--execution local|container] [--gateway-image REF] [--workload-image REF] [--network enabled|disabled] [--history DIR|--history-default] [--local-reasoning] [--diagnostics-log FILE|--diagnostics-default]";
 
 /// Maximum live sessions advertised by `ready`.
 pub const MAX_SESSIONS: usize = 8;
@@ -78,13 +83,14 @@ pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Test-only bound for the `NXA_STDIO_TEST_HOLD_REQUESTS` release wait.
 const TEST_HOLD_TIMEOUT: Duration = Duration::from_secs(10);
 /// Test-only bound for the `eof-block` scripted tool's cancellation wait.
+#[cfg(any(test, feature = "testing"))]
 const TEST_TOOL_BLOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
 const INBOUND_CAPACITY: usize = 16;
 const CONTROL_CAPACITY: usize = 64;
 const DATA_CAPACITY: usize = 64;
 /// Static diagnostic for a session created without a model. It matches the
-/// in-process TUI's non-demo message so both transports fail the same way.
+/// in-process TUI's message so both transports fail the same way.
 const NO_MODEL_MESSAGE: &str = "no model configured: add a model";
 
 /// Parsed `--stdio` options.
@@ -112,7 +118,11 @@ struct Options {
 /// Runs interactive mode and returns the process exit code.
 #[must_use]
 pub fn run(args: &[String]) -> i32 {
-    let mut options = match parse_args(args) {
+    run_with_options(args, false)
+}
+
+pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
+    let mut options = match parse_args(args, fixtures) {
         Ok(options) => options,
         Err(()) => {
             write_stderr_line(USAGE);
@@ -271,7 +281,7 @@ pub fn run(args: &[String]) -> i32 {
     code
 }
 
-fn parse_args(args: &[String]) -> Result<Options, ()> {
+fn parse_args(args: &[String], fixtures: bool) -> Result<Options, ()> {
     let mut options = Options::default();
     let mut index = 0;
     while index < args.len() {
@@ -368,7 +378,7 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
                 options.diagnostics_default = true;
                 index += 1;
             }
-            "--scripted-provider" => {
+            "--scripted-provider" if fixtures => {
                 if options.scripted_provider {
                     return Err(());
                 }
@@ -384,8 +394,7 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
 /// Static startup diagnostics shared with the in-process TUI launch rules.
 const CONTAINER_WORKSPACE_REQUIRED: &str =
     "container execution requires an available workspace directory";
-const CONTAINER_STRICT_REFUSED: &str =
-    "container execution cannot be combined with --strict-tools or --demo";
+const CONTAINER_STRICT_REFUSED: &str = "container execution cannot be combined with --strict-tools";
 const CONTAINER_IMAGES_REQUIRED: &str = "container execution requires gateway and workload images; configure them in user config or pass --gateway-image and --container-image";
 const CONTAINER_IMAGES_LOCAL_ONLY: &str = "container images require --execution container";
 #[cfg(all(unix, feature = "container"))]
@@ -1743,35 +1752,43 @@ fn prepare_live_run(
     limits: &Limits,
     model: &str,
 ) -> Result<PreparedRun, WireError> {
-    let entry = config.model(model).cloned().ok_or_else(|| {
-        static_error(
-            ErrorCategory::InvalidInput,
-            "model-unavailable",
-            "selected model is unknown",
-            RetryGuidance::DoNotRetry,
+    let (adapter, binding) = if nxa_config::presets::free_model(model).is_some() {
+        (
+            nxa_bootstrap::session::free_provider(model, provider_settings, limits)
+                .map_err(submit_model_error)?,
+            None,
         )
-    })?;
-    let provider = entry.provider.clone();
-    let selected = select_provider(
-        config,
-        &provider,
-        Some(model),
-        provider_settings,
-        limits,
-        |config, credential| {
-            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            if config_path.is_none()
-                && let Some(root) = _project
-                && let nxa_config::CredentialRef::Stored { provider } = credential
-            {
-                return nxa_config::WindowsConfigStore::open_for_project(root)?
-                    .resolve_stored(config, provider);
-            }
-            crate::resolve_credential(config, config_path, credential)
-        },
-    )
-    .map_err(submit_model_error)?;
-    let (adapter, binding) = selected.into_parts();
+    } else {
+        let entry = config.model(model).cloned().ok_or_else(|| {
+            static_error(
+                ErrorCategory::InvalidInput,
+                "model-unavailable",
+                "selected model is unknown",
+                RetryGuidance::DoNotRetry,
+            )
+        })?;
+        let provider = entry.provider.clone();
+        let selected = select_provider(
+            config,
+            &provider,
+            Some(model),
+            provider_settings,
+            limits,
+            |config, credential| {
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                if config_path.is_none()
+                    && let Some(root) = _project
+                    && let nxa_config::CredentialRef::Stored { provider } = credential
+                {
+                    return nxa_config::WindowsConfigStore::open_for_project(root)?
+                        .resolve_stored(config, provider);
+                }
+                crate::resolve_credential(config, config_path, credential)
+            },
+        )
+        .map_err(submit_model_error)?;
+        selected.into_parts()
+    };
     let settings = adapter.context_management();
     let protocol = binding
         .as_ref()
@@ -2128,7 +2145,14 @@ impl CreatePlan {
             let live = Arc::new(LiveRunProvider::new(self.exploration_models.clone()));
             (live.clone(), Some(live))
         } else if self.scripted_provider {
-            (Arc::new(PerRunProvider::new()), None)
+            #[cfg(any(test, feature = "testing"))]
+            {
+                (Arc::new(PerRunProvider::new()), None)
+            }
+            #[cfg(not(any(test, feature = "testing")))]
+            {
+                return Err(CreateFailure::invalid("scripted provider unavailable"));
+            }
         } else {
             (Arc::new(NoModelProvider::new()), None)
         };
@@ -2168,9 +2192,7 @@ impl CreatePlan {
                 },
                 None if self.scripted_provider || !self.live_provider => ToolsMode::Fakes,
                 None => {
-                    return Err(CreateFailure::invalid(
-                        "session tools require --tools-root unless --scripted-provider is set",
-                    ));
+                    return Err(CreateFailure::invalid("session tools require --tools-root"));
                 }
             },
         };
@@ -2191,7 +2213,7 @@ impl CreatePlan {
             && !self.scripted_provider
             && self.live_provider
             && delegation_root.is_some();
-        let (policy, mut tools) = session_tools(SessionToolsRequest {
+        let (policy, tools) = session_tools(SessionToolsRequest {
             mode: &mode,
             project_root: self.project_root.as_deref().map(Path::new),
             settings: &self.tools_settings,
@@ -2206,11 +2228,15 @@ impl CreatePlan {
             windows_beta: None,
             desktop_launcher: false,
         })?;
+        #[cfg(any(test, feature = "testing"))]
+        let mut tools = tools;
         // Test-only hook, active only with `--scripted-provider` in fake mode:
         // the `eof-block` script calls this tool so a test can observe EOF
         // while a tool is still executing. Production configurations never
         // register it.
+        #[cfg(any(test, feature = "testing"))]
         if self.scripted_provider && !self.live_provider && matches!(mode, ToolsMode::Fakes) {
+            tools.extend(nxa_fakes::session_tools());
             tools.push(ToolRegistration::new(Arc::new(BlockingTestTool::new())));
         }
         Ok(BuiltSession {
@@ -3240,6 +3266,7 @@ impl ProviderPort for NoModelProvider {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 struct PerRunProvider {
     capabilities: ProviderCapabilities,
     adapter_label: String,
@@ -3247,11 +3274,13 @@ struct PerRunProvider {
     current: Mutex<PerRunState>,
 }
 
+#[cfg(any(test, feature = "testing"))]
 struct PerRunState {
     run: Option<RunId>,
     provider: FakeProvider,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl PerRunProvider {
     fn new() -> Self {
         // Match the Server's scripted provider for ordinary input. The
@@ -3270,6 +3299,7 @@ impl PerRunProvider {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl ProviderPort for PerRunProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         self.capabilities.clone()
@@ -3297,6 +3327,7 @@ impl ProviderPort for PerRunProvider {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn provider_for(request: &nxa_core::ModelRequest) -> FakeProvider {
     let input = request
         .conversation()
@@ -3333,6 +3364,7 @@ fn provider_for(request: &nxa_core::ModelRequest) -> FakeProvider {
 
 /// Test-only script: one container `host_exec` call used by the opt-in Docker
 /// session test.
+#[cfg(any(test, feature = "testing"))]
 fn container_exec_script() -> Vec<Vec<ProviderEvent>> {
     vec![
         tool_turn(vec![candidate(
@@ -3345,6 +3377,7 @@ fn container_exec_script() -> Vec<Vec<ProviderEvent>> {
     ]
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn approval_script() -> Vec<Vec<ProviderEvent>> {
     vec![
         tool_turn(vec![
@@ -3356,6 +3389,7 @@ fn approval_script() -> Vec<Vec<ProviderEvent>> {
 }
 
 /// Test-only script: one call to the cancellation-blocking `host_hold` tool.
+#[cfg(any(test, feature = "testing"))]
 fn blocking_script() -> Vec<Vec<ProviderEvent>> {
     vec![
         tool_turn(vec![candidate(
@@ -3368,6 +3402,7 @@ fn blocking_script() -> Vec<Vec<ProviderEvent>> {
     ]
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn stop_only() -> Vec<ProviderEvent> {
     vec![ProviderEvent::TurnFinished(TurnFinished::new(
         FinishReason::Stop,
@@ -3378,6 +3413,7 @@ fn stop_only() -> Vec<ProviderEvent> {
 
 /// Test-only script: one sensitive reasoning fragment then a stop turn. The
 /// runtime publishes it only when the child enabled local reasoning.
+#[cfg(any(test, feature = "testing"))]
 fn reasoning_script() -> Vec<Vec<ProviderEvent>> {
     vec![vec![
         ProviderEvent::ReasoningDelta {
@@ -3391,6 +3427,7 @@ fn reasoning_script() -> Vec<Vec<ProviderEvent>> {
     ]]
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn flood_script() -> Vec<Vec<ProviderEvent>> {
     // Stay below the effective 256 KiB model-output budget while producing
     // enough bytes to saturate a pipe whose reader has stopped.
@@ -3411,10 +3448,12 @@ fn flood_script() -> Vec<Vec<ProviderEvent>> {
 /// per-tool deadline elapses, whichever comes first, with a static ten-second
 /// upper bound of its own. This lets the EOF test close stdin while a tool is
 /// still executing and observe the runtime's cancellation reconciliation.
+#[cfg(any(test, feature = "testing"))]
 struct BlockingTestTool {
     spec: ToolSpec,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl BlockingTestTool {
     fn new() -> Self {
         Self {
@@ -3428,6 +3467,7 @@ impl BlockingTestTool {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl ToolPort for BlockingTestTool {
     fn describe(&self) -> ToolSpec {
         self.spec.clone()

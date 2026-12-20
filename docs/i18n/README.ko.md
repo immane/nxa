@@ -56,7 +56,7 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-프로젝트에서 `nxa`를 실행하세요. 프로바이더를 선택하고 API 키를 붙여 넣은 뒤 Enter를 누릅니다. 로컬 Ollama는 키가 필요 없습니다. 다른 프로바이더를 추가하려면 `/connect`를, 모델을 전환하려면 `:model`을 사용하세요. [설치 프로그램 세부 정보 및 베타 폴백](../../QUICKSTART.md#install-the-terminal).
+프로젝트에서 `nxa`를 실행하세요. [Free (Auto)](../../QUICKSTART.md#free-auto)를 선택하면 API 키 없이 온라인 모델을 사용할 수 있습니다. 컨텍스트는 Kilo, Vireonix 또는 OVHcloud로 전송되며 무료 프로바이더는 이를 기록하거나 학습에 사용할 수 있습니다. 직접 프로바이더를 선택하려면 API 키를 붙여 넣고 Enter를 누릅니다. 로컬 Ollama는 키가 필요 없습니다. 다른 프로바이더를 추가하려면 `/connect`를, 모델을 전환하려면 `:model`을 사용하세요. [설치 프로그램 세부 정보 및 베타 폴백](../../QUICKSTART.md#install-the-terminal).
 
 > Git 리뷰, 프로젝트 검사, 문서 가져오기, 다국어 코드 탐색, MCP 브리지를 위한 선택적 독립형 명령 도구는 [`plugins/`](../../plugins/README.md)에 있습니다. 실험적인 애플리케이션 수준 확장 지원, Goal 참조 호스트, TypeScript/Python SDK는 [`extensions/`](../../extensions/README.md)에 있습니다.
 
@@ -115,7 +115,7 @@ irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 
 하나의 엔진이 두 개의 전송 계층을 제공합니다. `nxa-bootstrap`은 구성, 자격 증명, 도구, 정책, 선택된 세션 저장소를 확인한 다음 세션을 조립하고 `nxa-runtime` 핸들을 반환합니다. 루프백 HTTP/SSE Server 어댑터는 브라우저와 데스크톱 앱을 제공합니다. 패키지된 TUI 빌드는 `nxa-wire`의 stdio 프로토콜을 통해 비공개 Headless 자식 프로세스를 구동합니다. 일반 Cargo 빌드는 개발용으로 인프로세스 백엔드를 유지합니다.
 
-코어는 타입과 계약을 정의합니다. 런타임은 실행과 정책을 소유하며, 전송 계층, 프로바이더, 도구, 저장소는 좁은 인터페이스를 통해 연결됩니다. 선택적 `nxa-extensions` 크레이트는 전송 중립적인 확장 도메인을 소유합니다. 호스트가 발급한 범위 지정 권한 부여와 영수증, 제한된 이벤트 투영, 조정(reconciliation), 닫힌 프로토콜 헬퍼입니다. 해당 HTTP/SSE 어댑터는 Server 내에 격리되어 있으며 명시적 호스트 API를 통해서만 활성화됩니다. `nxa-headless`는 별도의 v1 stdio 프로필을 유지하며 해당 제어 플레인을 설치하지 않습니다. 현재 멀티콜 릴리스는 라이브 상태이며 도구가 없는 [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line)을 노출하지만 이전 패키지는 그렇지 않습니다. 이전 `nxa headless TASK` 진입점은 스크립트 기반 테스트 러너로 남아 있습니다. [공유 엔진 작업](../tasks/17-shared-engine-bootstrap.md)에 전송 계층 분리와 패키징 단계가 기록되어 있습니다.
+코어는 타입과 계약을 정의합니다. 런타임은 실행과 정책을 소유하며, 전송 계층, 프로바이더, 도구, 저장소는 좁은 인터페이스를 통해 연결됩니다. 선택적 `nxa-extensions` 크레이트는 전송 중립적인 확장 도메인을 소유합니다. 호스트가 발급한 범위 지정 권한 부여와 영수증, 제한된 이벤트 투영, 조정(reconciliation), 닫힌 프로토콜 헬퍼입니다. 해당 HTTP/SSE 어댑터는 Server 내에 격리되어 있으며 명시적 호스트 API를 통해서만 활성화됩니다. `nxa-headless`는 별도의 v1 stdio 프로필을 유지하며 해당 제어 플레인을 설치하지 않습니다. 현재 멀티콜 릴리스는 라이브 상태이며 도구가 없는 [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line)을 노출하지만 이전 패키지는 그렇지 않습니다. [공유 엔진 작업](../tasks/17-shared-engine-bootstrap.md)에 전송 계층 분리와 패키징 단계가 기록되어 있습니다.
 
 ```mermaid
 flowchart TB

@@ -277,7 +277,7 @@ warm caches. Report these as user-prepared observations, not proven cold runs.
 For an initially focused composer, the no-fixed-delay probe is:
 
 ```sh
-python3 tools/perf/readiness.py /path/to/nxa-tui --mode ready --runs 20 --require composer --probe-composer --json readiness.json -- --demo
+python3 tools/perf/readiness.py /path/to/nxa-tui --mode ready --runs 20 --require composer --probe-composer --json readiness.json
 ```
 
 After the required frame output, it samples PTY `ECHO`, sends a fresh random

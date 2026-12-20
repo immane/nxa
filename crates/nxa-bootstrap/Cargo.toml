@@ -30,8 +30,6 @@ nxa-core = { path = "../nxa-core" }
 nxa-openai = { path = "../nxa-openai" }
 # Real built-in tool compositions for local and native Windows sessions.
 nxa-tools = { path = "../nxa-tools" }
-# Scripted doubles for the demo tool mode.
-nxa-fakes = { path = "../nxa-fakes" }
 serde_json = "1"
 # Delegation controls spawn bounded waits on the transport's executor; no
 # timer, I/O, or second runtime is added here.

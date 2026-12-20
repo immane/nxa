@@ -118,7 +118,7 @@ fn spawn_tools(mode: nxa_server::ToolsMode) -> u16 {
         .enable_time()
         .build()
         .expect("test executor builds");
-    let mut server = nxa_server::Server::new(runtime.handle().clone());
+    let mut server = nxa_server::Server::scripted_for_tests(runtime.handle().clone());
     server.set_tools_mode(mode).expect("temp root binds");
     server
         .set_auth_token(&"a".repeat(64))
@@ -275,7 +275,7 @@ fn unreadable_roots_are_rejected_before_serving() {
         .enable_time()
         .build()
         .expect("test executor builds");
-    let mut server = nxa_server::Server::new(runtime.handle().clone());
+    let mut server = nxa_server::Server::scripted_for_tests(runtime.handle().clone());
     assert!(
         server
             .set_tools_mode(nxa_server::ToolsMode::RealFiles {
@@ -352,7 +352,7 @@ fn configured_tool_bounds_execute_in_strict_and_development_sessions() {
             .enable_time()
             .build()
             .unwrap();
-        let mut server = nxa_server::Server::new(executor.handle().clone());
+        let mut server = nxa_server::Server::scripted_for_tests(executor.handle().clone());
         server
             .set_limits(nxa_core::Limits {
                 run_duration: Duration::from_secs(5),
@@ -594,7 +594,7 @@ fn exploration_delivery_fixture(queue: bool) {
         .enable_time()
         .build()
         .unwrap();
-    let mut server = nxa_server::Server::new(executor.handle().clone());
+    let mut server = nxa_server::Server::scripted_for_tests(executor.handle().clone());
     let mut config = UserConfig::default_config();
     config
         .add_provider(
@@ -760,7 +760,7 @@ fn delegation_can_be_turned_off_for_one_session() {
         .enable_time()
         .build()
         .unwrap();
-    let mut server = nxa_server::Server::new(executor.handle().clone());
+    let mut server = nxa_server::Server::scripted_for_tests(executor.handle().clone());
     let mut config = UserConfig::default_config();
     config
         .add_provider(
@@ -943,7 +943,7 @@ fn proposal_fixture(matches: bool) {
         .enable_time()
         .build()
         .unwrap();
-    let mut server = nxa_server::Server::new(executor.handle().clone());
+    let mut server = nxa_server::Server::scripted_for_tests(executor.handle().clone());
     let mut config = UserConfig::default_config();
     config
         .add_provider(

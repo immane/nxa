@@ -9,7 +9,6 @@ default = ["in-process"]
 # Link the in-process backend implementation. Without it the client offers
 # only `--backend stdio`, which is the shipped Stage 3 transport split.
 in-process = ["dep:nxa-tui-local"]
-demo = ["in-process", "nxa-tui-local/demo"]
 # Redundant coverage of the test-only keymap, not the binary's real keymap.
 low-value-tests = []
 container = ["in-process", "nxa-tui-local/container"]
@@ -82,7 +81,7 @@ tokio = { version = "1", features = ["net"] }
 rustix = { version = "1", features = ["fs", "event", "termios"] }
 
 [dev-dependencies]
-# Test-only access to the scripted fakes regardless of the `demo` feature.
+# Test-only access to the scripted fakes.
 nxa-fakes = { path = "../nxa-fakes" }
 # Test-only in-process helpers.
 nxa-tui-local = { path = "../nxa-tui-local", features = ["testing"] }

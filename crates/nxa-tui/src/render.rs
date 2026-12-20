@@ -680,10 +680,7 @@ fn help_lines(state: &AppState) -> Vec<Line<'static>> {
         &format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH),
     ));
     lines.push(help_row("Terminal UI", "Ratatui 0.26.3 · Crossterm 0.27.0"));
-    lines.push(help_row(
-        "Runtime",
-        "Bounded runs · local history (ephemeral in --demo)",
-    ));
+    lines.push(help_row("Runtime", "Bounded runs · local history"));
     lines.push(help_row("Model", model));
     lines.push(help_row("Session", session));
     lines.push(Line::default());

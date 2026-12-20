@@ -11,10 +11,10 @@ use nxa_core::{
 };
 use serde_json::{Value, json};
 
-/// Lowercase wire name for a terminal execution outcome.
+/// Public liveness response.
 #[must_use]
 pub fn health_json() -> Value {
-    serde_json::json!({ "status": "ok", "scope": "loopback test-only demo" })
+    serde_json::json!({ "status": "ok", "scope": "loopback" })
 }
 
 /// Lowercase wire name for a terminal execution outcome.

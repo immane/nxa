@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
 
-//! M0 headless composition root: fake-wired, test-only.
+//! Headless transports and test fixtures.
 //!
 //! [`stdio`] is the production interactive mode; [`one_shot`] is the explicit
 //! production single-task command. This file implements the legacy test runner.
 //!
-//! The binary owns the M0 composition root for headless mode: it builds the
-//! runtime with a scripted [`FakeProvider`] plus [`FakeTool`] set, submits one task taken from
+//! With the `testing` feature the standalone fixture runner builds the
+//! runtime with a scripted `FakeProvider` plus `FakeTool` set, submits one task taken from
 //! argv, drains both event channels to the terminal [`RunOutcome`], and
 //! exits. No approval handler is configured, so confirmation-required calls
 //! exercise the denial path (denied, never executed, never hung).
@@ -23,7 +23,7 @@
 //! the value. Encoding is reversible for any UTF-8 text; malformed escapes
 //! and non-UTF-8 byte sequences are rejected by the decoder. No `Debug`
 //! formatting is used. Event lines are sorted by per-run sequence before
-//! printing. Diagnostics and [`FAKE_BANNER`] go to stderr only.
+//! printing. Diagnostics and `FAKE_BANNER` go to stderr only.
 //!
 //! Report retention separates mandatory control records (`RunStarted`, model
 //! request lifecycle, committed context reductions, approvals, tool lifecycle,
@@ -81,22 +81,34 @@ pub mod one_shot;
 pub mod stdio;
 pub use nxa_openai::preset_models;
 
+#[cfg(any(test, feature = "testing"))]
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
 use std::io::Write;
+#[cfg(any(test, feature = "testing"))]
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(test, feature = "testing"))]
+use std::time::Instant;
 
+#[cfg(any(test, feature = "testing"))]
 use nxa_core::commands::EventSequence;
 use nxa_core::{
-    CancelCommand, CommandReply, CorrelationData, EventPayload, GetSnapshotCommand, Limits,
-    RequestId, RunEvent, RunFinished, RunId, RunLifecycle, RunOutcome, SessionId, SubmitCommand,
+    CancelCommand, CommandReply, GetSnapshotCommand, RequestId, RunId, RunLifecycle, RunOutcome,
+};
+#[cfg(any(test, feature = "testing"))]
+use nxa_core::{
+    CorrelationData, EventPayload, Limits, RunEvent, RunFinished, SessionId, SubmitCommand,
     ToolRegistration,
 };
+#[cfg(any(test, feature = "testing"))]
 use nxa_fakes::{FakeProvider, FakeTool, candidate, stop_turn, tool_turn};
+use nxa_runtime::Runtime;
+#[cfg(any(test, feature = "testing"))]
 use nxa_runtime::transport::{ORDERED_EVENT_BUFFER_CAPACITY, OrderedEventConsumer};
-use nxa_runtime::{EventStreams, Policy, Runtime, RuntimeConfig};
+#[cfg(any(test, feature = "testing"))]
+use nxa_runtime::{EventStreams, Policy, RuntimeConfig};
 
 pub(crate) fn resolve_credential(
     config: &nxa_config::UserConfig,
@@ -115,9 +127,11 @@ pub const OUTPUT_REV: &str = "m0-test-1";
 
 /// Self-identifying banner, printed to stderr (never stdout). A missing real
 /// configuration must never look like a real successful task.
+#[cfg(any(test, feature = "testing"))]
 pub const FAKE_BANNER: &str = "nxa-headless: FAKE TEST-ONLY wiring rev m0-test-1 (scripted FakeProvider + FakeTool, ephemeral, NO approval handler; confirmation-required calls are denied). This is never a real task run.";
 
 /// Usage hint for stderr diagnostics.
+#[cfg(any(test, feature = "testing"))]
 pub const USAGE: &str = "usage: nxa-headless [--mode plan|build|<custom>] <task>; prefix with 'deny:' to exercise headless denial, 'refuse:' for refusal; interactive: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--network enabled|disabled] [--history DIR|--history-default] [--scripted-provider]";
 
 /// Exit code for a stdout consumer that closed early (broken pipe). The
@@ -425,6 +439,7 @@ impl HeadlessMode {
 /// builds the stdout lines plus exit code. Invalid input returns
 /// [`HeadlessError::Usage`]; operational failures return
 /// [`HeadlessError::Operation`].
+#[cfg(any(test, feature = "testing"))]
 pub fn run_task(task: &str) -> Result<HeadlessReport, HeadlessError> {
     run_task_with_mode(task, &HeadlessMode::build())
 }
@@ -432,6 +447,7 @@ pub fn run_task(task: &str) -> Result<HeadlessReport, HeadlessError> {
 /// [`run_task`] in an explicit agent mode. The mode's `read_only` bit rides
 /// the submit into the runtime, which denies confirmation-required tools
 /// without prompting; automatic reads still execute.
+#[cfg(any(test, feature = "testing"))]
 pub fn run_task_with_mode(
     task: &str,
     mode: &HeadlessMode,
@@ -460,6 +476,7 @@ fn block_on_with_shutdown<F: Future>(
 
 /// Counts every observed event and retains a bounded, exactly-sized subset
 /// of formatted lines for the report.
+#[cfg(any(test, feature = "testing"))]
 struct RunConsumer {
     ordering: OrderedEventConsumer,
     transport_over_limit: bool,
@@ -470,6 +487,7 @@ struct RunConsumer {
     denied_calls: usize,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl RunConsumer {
     fn new() -> Self {
         Self {
@@ -539,6 +557,7 @@ impl RunConsumer {
 }
 
 /// One formatted stdout record with its per-run sequence for final ordering.
+#[cfg(any(test, feature = "testing"))]
 struct RetainedLine {
     seq: EventSequence,
     line: String,
@@ -556,6 +575,7 @@ struct RetainedLine {
 /// when mandatory lines need the space. Formatting happens on receipt, so
 /// memory is exactly the sum of the retained encoded lines, including
 /// approval args previews and error correlation diagnostics.
+#[cfg(any(test, feature = "testing"))]
 struct Retention {
     mandatory: Vec<RetainedLine>,
     mandatory_bytes: usize,
@@ -565,6 +585,7 @@ struct Retention {
     truncated: bool,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl Retention {
     fn new() -> Self {
         Self {
@@ -633,6 +654,7 @@ impl Retention {
 
 /// Mirrors the runtime transport's control classification: these records are
 /// mandatory report content and must never be lost to presentation pressure.
+#[cfg(any(test, feature = "testing"))]
 fn is_mandatory(payload: &EventPayload) -> bool {
     matches!(
         payload,
@@ -661,6 +683,7 @@ fn watchdog_budget(remaining: Duration) -> Duration {
 /// Builds the M0-test tool set; [`Runtime::try_new`] validates every
 /// registration (revision, duplicate names, schema) before a run can start.
 /// Each category is assigned here by the host composition boundary.
+#[cfg(any(test, feature = "testing"))]
 fn m0_tools() -> Vec<ToolRegistration> {
     vec![
         ToolRegistration::read(Arc::new(FakeTool::read_only())),
@@ -671,6 +694,7 @@ fn m0_tools() -> Vec<ToolRegistration> {
 
 /// Builds the runtime through the fallible constructor so invalid
 /// registration is a normal [`HeadlessError::Operation`], never a panic.
+#[cfg(any(test, feature = "testing"))]
 fn build_runtime(
     limits: Limits,
     provider: Arc<dyn nxa_core::ProviderPort + Send + Sync>,
@@ -688,6 +712,7 @@ fn build_runtime(
     .map_err(|error| HeadlessError::Operation(format!("runtime registration failed: {error}")))
 }
 
+#[cfg(any(test, feature = "testing"))]
 async fn run_task_async(task: &str, mode: &HeadlessMode) -> Result<HeadlessReport, HeadlessError> {
     let limits = nxa_config::SettingsProfile::Benchmark.default_limits();
     let provider: Arc<dyn nxa_core::ProviderPort + Send + Sync> =
@@ -720,6 +745,7 @@ async fn run_task_async(task: &str, mode: &HeadlessMode) -> Result<HeadlessRepor
     finish_run(&runtime, &mut streams, &run, watchdog).await
 }
 
+#[cfg(any(test, feature = "testing"))]
 async fn finish_run(
     runtime: &Runtime,
     streams: &mut EventStreams,
@@ -836,6 +862,7 @@ async fn finalized_snapshot_truncated(
 /// Drains both channels until the terminal record arrives or the control
 /// channel closes. Every observed event is counted and retained subject to
 /// the retention policy.
+#[cfg(any(test, feature = "testing"))]
 async fn consume_until_terminal(
     streams: &mut EventStreams,
     consumer: &mut RunConsumer,
@@ -884,6 +911,7 @@ async fn request_cancel(runtime: &Runtime, run: &RunId, budget: Duration) {
 /// Bounded post-cancel reconciliation: drain both channels until the
 /// terminal record arrives or `budget` expires. Returns true when a terminal
 /// record was observed.
+#[cfg(any(test, feature = "testing"))]
 async fn reconcile(
     streams: &mut EventStreams,
     consumer: &mut RunConsumer,
@@ -916,6 +944,7 @@ async fn reconcile(
     .is_ok()
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn script_for(task: &str) -> Vec<Vec<nxa_core::ProviderEvent>> {
     if let Some(_rest) = task.strip_prefix("deny:") {
         vec![
@@ -948,6 +977,7 @@ fn script_for(task: &str) -> Vec<Vec<nxa_core::ProviderEvent>> {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn format_event(event: &RunEvent) -> String {
     let head = format!(
         "rev={OUTPUT_REV} type=event seq={} run={} kind=",
@@ -1098,6 +1128,7 @@ fn format_event(event: &RunEvent) -> String {
 /// Encodes safe pre-redacted correlation pairs as one reversible token:
 /// `key=value` pairs joined with `,`, then percent-encoded so the field
 /// stays a single `key=value` token. Empty correlation is `none`.
+#[cfg(any(test, feature = "testing"))]
 fn correlation_name(correlation: &CorrelationData) -> String {
     if correlation.is_empty() {
         return "none".to_owned();
@@ -1110,6 +1141,7 @@ fn correlation_name(correlation: &CorrelationData) -> String {
     sanitize(&joined)
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn execution_name(status: nxa_core::ExecutionStatus) -> &'static str {
     match status {
         nxa_core::ExecutionStatus::Succeeded => "succeeded",
@@ -1121,6 +1153,7 @@ fn execution_name(status: nxa_core::ExecutionStatus) -> &'static str {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn effect_name(effect: nxa_core::EffectState) -> &'static str {
     match effect {
         nxa_core::EffectState::NotStarted => "not-started",
@@ -1130,6 +1163,7 @@ fn effect_name(effect: nxa_core::EffectState) -> &'static str {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn evidence_name(evidence: nxa_core::Evidence) -> &'static str {
     match evidence {
         nxa_core::Evidence::HostObserved => "host-observed",
@@ -1138,6 +1172,7 @@ fn evidence_name(evidence: nxa_core::Evidence) -> &'static str {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn usage_tokens(tokens: Option<u64>) -> String {
     tokens.map_or_else(|| "unknown".to_owned(), |value| value.to_string())
 }

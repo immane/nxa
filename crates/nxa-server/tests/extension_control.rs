@@ -241,7 +241,7 @@ fn spawn_configured(
         .enable_time()
         .build()
         .expect("runtime");
-    let mut server = Server::new(runtime.handle().clone());
+    let mut server = Server::scripted_for_tests(runtime.handle().clone());
     server.set_config(configured(endpoint), None);
     if let Some(limits) = limits {
         server.set_limits(limits).expect("limits");

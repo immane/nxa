@@ -12,7 +12,7 @@ fn embedded_assets_keep_host_origin_and_api_authentication_checks() {
         .enable_time()
         .build()
         .unwrap();
-    let mut server = nxa_server::Server::new(runtime.handle().clone());
+    let mut server = nxa_server::Server::scripted_for_tests(runtime.handle().clone());
     server.set_auth_token(&"a".repeat(64)).unwrap();
     let server = Arc::new(server);
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();

@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [features]
 default = []
+testing = ["dep:nxa-fakes"]
 # Container-backed sessions over `--stdio`. Forwards to the shared bootstrap,
 # which enables the same nxa-container worker/keeper features and tool wiring
 # the in-process TUI uses.
@@ -31,8 +32,8 @@ getrandom = "0.4"
 nxa-core = { path = "../nxa-core" }
 # Single-run execution loop + policy boundary (path dep, no new capability).
 nxa-runtime = { path = "../nxa-runtime" }
-# Deterministic scripted provider/tools; the only model/tool wiring in M0.
-nxa-fakes = { path = "../nxa-fakes" }
+# Deterministic provider and tools for offline fixtures.
+nxa-fakes = { path = "../nxa-fakes", optional = true }
 # Typed user configuration, used ONLY to resolve custom `--mode` ids to
 # their tool policy. Built-in `plan`/`build` never touch the filesystem.
 nxa-config = { path = "../nxa-config" }
@@ -54,9 +55,10 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
 
 [dev-dependencies]
+nxa-headless = { path = ".", features = ["testing"] }
 # The real-child client tests enable the optional client feature in the test
 # graph without linking the client into the production `--stdio` child.
 nxa-wire = { path = "../nxa-wire", features = ["client"] }
 # The cross-transport parity test drives the in-process loopback HTTP server
 # beside a real `--stdio` child.
-nxa-server = { path = "../nxa-server" }
+nxa-server = { path = "../nxa-server", features = ["testing"] }

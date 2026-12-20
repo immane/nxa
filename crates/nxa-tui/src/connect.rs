@@ -1,7 +1,7 @@
 //! Private input surface: credentials never pass through the composer or wire.
 use super::Frontend;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use nxa_config::presets::{PRESETS, ProviderPreset, add_default_model};
+use nxa_config::presets::{FREE, PRESETS, ProviderPreset, add_default_model};
 use nxa_config::{AdapterKind, CredentialRef, ProviderProfile, UserConfig};
 use ratatui::{
     Frame,
@@ -17,6 +17,8 @@ pub type Catalog = fn(ProviderPreset, &str) -> Models;
 enum Page {
     #[default]
     Providers,
+    FreeNotice,
+    FreeLoading(oneshot::Receiver<Models>),
     Key,
     Loading(oneshot::Receiver<Models>),
     Models(Vec<String>),
@@ -70,6 +72,7 @@ pub(super) fn open(front: &mut Frontend) {
             .map(|p| p.id.clone())
             .collect();
         front.connect = Some(Dialog {
+            provider: usize::from(config.boot_model_id().is_some()),
             saved,
             ..Dialog::default()
         });
@@ -77,6 +80,10 @@ pub(super) fn open(front: &mut Frontend) {
 }
 
 impl Dialog {
+    fn preset(&self) -> ProviderPreset {
+        PRESETS[self.provider.saturating_sub(self.saved.len() + 1)]
+    }
+
     pub(super) fn paste(&mut self, input: &str) {
         if !matches!(self.page, Page::Key) {
             return;
@@ -93,7 +100,7 @@ impl Dialog {
     }
 
     pub(super) fn draw(&self, frame: &mut Frame<'_>) {
-        let preset = PRESETS[self.provider.saturating_sub(self.saved.len())];
+        let preset = self.preset();
         let area = frame.size();
         let mut lines = vec!["nxa  /  Connect a provider".to_owned()];
         let mut highlight = None;
@@ -106,6 +113,7 @@ impl Dialog {
                     .saved
                     .iter()
                     .map(|id| (id.as_str(), "use saved default"))
+                    .chain([(FREE.name, "No API key · Kilo / Vireonix / OVHcloud")])
                     .chain(PRESETS.iter().map(|p| {
                         (
                             p.name,
@@ -119,6 +127,20 @@ impl Dialog {
                     ));
                 }
                 "↑↓ Choose   Enter Select   Esc Skip"
+            }
+            Page::FreeNotice => {
+                lines.push(
+                    "Free sends history, code and tool results to Kilo, Vireonix or OVHcloud."
+                        .into(),
+                );
+                lines.push(
+                    "Free providers may log or use them for training. Avoid private data.".into(),
+                );
+                "Enter Allow and find a model   Esc Back"
+            }
+            Page::FreeLoading(_) => {
+                lines.push("Checking Free models on Kilo, Vireonix and OVHcloud…".into());
+                "Esc Cancel"
             }
             Page::Key => {
                 lines.push(format!("{}  ·  {}", preset.name, preset.endpoint));
@@ -180,7 +202,7 @@ impl Dialog {
     }
 
     fn discover(&mut self, catalog: Catalog) {
-        let preset = PRESETS[self.provider - self.saved.len()];
+        let preset = self.preset();
         self.env = if self.token.is_empty() {
             detected(preset)
         } else {
@@ -227,7 +249,7 @@ pub(super) fn key(front: &mut Frontend, key: KeyEvent) -> bool {
         }
         KeyCode::Up | KeyCode::Down => {
             let (index, count) = match &dialog.page {
-                Page::Providers => (&mut dialog.provider, PRESETS.len() + dialog.saved.len()),
+                Page::Providers => (&mut dialog.provider, PRESETS.len() + dialog.saved.len() + 1),
                 Page::Models(models) => (&mut dialog.selected, models.len()),
                 _ => return false,
             };
@@ -242,7 +264,19 @@ pub(super) fn key(front: &mut Frontend, key: KeyEvent) -> bool {
         }
         KeyCode::Enter => match &dialog.page {
             Page::Providers if dialog.provider < dialog.saved.len() => finish(front, String::new()),
-            Page::Providers if PRESETS[dialog.provider - dialog.saved.len()].env.is_some() => {
+            Page::Providers if dialog.provider == dialog.saved.len() => {
+                dialog.page = Page::FreeNotice;
+                dialog.error = "";
+            }
+            Page::FreeNotice => {
+                let catalog = front.catalog.expect("enabled");
+                let (tx, rx) = oneshot::channel();
+                dialog.page = Page::FreeLoading(rx);
+                tokio::task::spawn_blocking(move || {
+                    let _ = tx.send(catalog(FREE, ""));
+                });
+            }
+            Page::Providers if dialog.preset().env.is_some() => {
                 dialog.page = Page::Key;
                 dialog.error = "";
             }
@@ -298,6 +332,37 @@ pub(super) fn poll(front: &mut Frontend) -> bool {
     let Some(dialog) = front.connect.as_mut() else {
         return false;
     };
+    if let Page::FreeLoading(rx) = &mut dialog.page {
+        let models = match rx.try_recv() {
+            Err(oneshot::error::TryRecvError::Empty) => return false,
+            Ok(Ok(models)) => models,
+            _ => Vec::new(),
+        };
+        let mut available = models
+            .into_iter()
+            .filter(|id| nxa_config::presets::free_model(id).is_some());
+        let Some(first) = available.next() else {
+            dialog.page = Page::Providers;
+            dialog.error = "Free unavailable. Retry later or connect a provider.";
+            return true;
+        };
+        let mut id = first;
+        front.free_alternatives = available.rev().collect();
+        if front.active_model.as_ref() == Some(&id)
+            && let Some(next) = front.free_alternatives.pop()
+        {
+            id = next;
+        }
+        front.connect = None;
+        front.active_model = Some(id);
+        front.sync_model_display();
+        front.sync_live_binding();
+        front.focus = super::Focus::Composer;
+        front
+            .state
+            .notice("Free model selected. Use :connect to switch.");
+        return true;
+    }
     let Page::Loading(rx) = &mut dialog.page else {
         return false;
     };
@@ -305,7 +370,7 @@ pub(super) fn poll(front: &mut Frontend) -> bool {
     if matches!(result, Err(oneshot::error::TryRecvError::Empty)) {
         return false;
     }
-    let preset = PRESETS[dialog.provider - dialog.saved.len()];
+    let preset = dialog.preset();
     dialog.page = if preset.env.is_none() {
         Page::Providers
     } else {
@@ -391,7 +456,7 @@ fn save(
     let (provider, new_profile, token) = match dialog.saved.get(dialog.provider) {
         Some(id) => (id.clone(), None, None),
         None => {
-            let preset = PRESETS[dialog.provider - dialog.saved.len()];
+            let preset = dialog.preset();
             let provider = preset.provider_id(&config);
             let credential = match dialog.env {
                 Some(name) => CredentialRef::env_var(name),

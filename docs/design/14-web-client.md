@@ -10,8 +10,8 @@ The client supports:
 
 - same-origin connection to the loopback server and model discovery from
   `GET /config`;
-- selecting a configured provider/model, or the test-only demo script when no
-  provider is configured;
+- selecting a configured provider/model, or [Free (Auto)](../../QUICKSTART.md#free-auto)
+  when no model is selectable;
 - selecting an admitted local project root when real local tools are enabled;
 - adding and removing project roots through the authenticated API;
 - adding a provider from a service preset or a custom connection; discovering its
@@ -299,7 +299,7 @@ History previews show the current file, not a saved snapshot of its bytes.
 
 The operator must start the server with local real tools
 (`--tools real --tools-root PATH`, plus `--auth-token-env`). The web client cannot
-turn the scripted demo into real tools. `GET /projects` reports the mode:
+enable tools at runtime. `GET /projects` reports the mode:
 
 - `development`: project/temp file operations and sandboxed commands are
   automatic; external file paths still require approval;
@@ -370,8 +370,8 @@ field in `GET /config`; it is not the configuration schema's `revision`.
 
 The Settings dialog can add or replace entries through
 `POST /config/providers` and `POST /config/models`. These writes require a
-configured server bearer token even when tools are scripted; an unauthenticated
-demo server refuses them. Provider credentials are references: an
+configured server bearer token even when tools are disabled; an unauthenticated
+server refuses them. Provider credentials are references: an
 environment-variable name or a stored-entry name. The configuration document
 itself has no field for a secret value.
 
@@ -417,6 +417,12 @@ remain listed and configured, but their models are omitted from new-session
 choices and the server refuses a direct selection with a static error. The
 summary reports the effective flag. A disabled or deleted provider cannot
 start another run in a bound session; an accepted run is not interrupted.
+
+Free is a runtime binding, not a saved preset. After consent the authenticated
+client posts `{"preset":"@free"}` to `/config/model-catalog`. It binds a
+returned `free/<source>/<model>` ID with provider `@free`. The server checks
+the source/model pair against a fixed list and sends no credential. The
+server rejects unbound sessions with `400` rather than selecting a fallback.
 
 Updates retain optional context limits when the form leaves them untouched.
 Model defaults and provider ownership are validated by `nxa-config`; an
@@ -529,7 +535,7 @@ submission; the server's existing runtime check denies mutations, commands, and
 approval-gated tools for that run. Switching the chip affects new submissions only: active
 runs and queued prompts keep the mode recorded when they were submitted, and
 Steer rejects mode changes. Strict, fake, and container wiring keeps its
-static `Ask first`, `Demo tools`, or `Container` label.
+static `Ask first`, `Tools disabled`, or `Container` label.
 
 In **Auto in project**, eligible teamwork-enabled local tasks can use Edit
 Helpers automatically; the menu exposes only the task modes. Choosing a mode
@@ -691,8 +697,6 @@ Older builds cannot read a store containing newer multi-image records.
   highlighting are not rendered.
 - Very long assistant items switch to plain text while streaming and may take a
   noticeable moment to format when the final Markdown pass runs.
-- The demo wiring is test-only; no provider behavior is simulated beyond what
-  `nxa-server` serves.
 - Assets are served uncompressed. Release-size and transfer-size claims require
   a separate measured compression step.
 - Browser support targets current evergreen engines; no compatibility matrix or

@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-在项目中运行 `nxa`。选择提供商，粘贴 API 密钥并按 Enter。本地 Ollama 无需密钥。使用 `/connect` 添加其他提供商，使用 `:model` 切换模型。[安装程序详情与 Beta 回退方案](../../QUICKSTART.md#install-the-terminal)。
+在项目中运行 `nxa`。选择 [Free (Auto)](../../QUICKSTART.md#free-auto) 即可免密钥使用在线模型。上下文会发送给 Kilo、Vireonix 或 OVHcloud，免费提供商可能记录这些内容或将其用于训练。也可以选择自己的提供商，粘贴 API 密钥并按 Enter。本地 Ollama 无需密钥。使用 `/connect` 添加其他提供商，使用 `:model` 切换模型。[安装程序详情与 Beta 回退方案](../../QUICKSTART.md#install-the-terminal)。
 
 > 可选的独立命令工具（用于 Git 审查、项目检查、文档获取、多语言代码导航和 MCP 桥接）位于 [`plugins/`](../../plugins/README.md)。实验性的应用级扩展支持、Goal 参考宿主以及 TypeScript/Python SDK 位于 [`extensions/`](../../extensions/README.md)。
 
@@ -104,7 +104,7 @@ irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 
 一个引擎服务两种传输。`nxa-bootstrap` 解析配置、凭据、工具、策略和选定的会话存储，然后组装会话并返回其 `nxa-runtime` 句柄。回环 HTTP/SSE Server 适配器为浏览器和桌面应用提供服务。打包的 TUI 构建通过 `nxa-wire` 中的 stdio 协议驱动私有的 Headless 子进程；普通 Cargo 构建在开发时保留进程内后端。
 
-核心定义类型与契约。运行时负责执行与策略；传输层、提供商、工具和存储通过窄接口连接。可选的 `nxa-extensions` crate 负责与传输无关的扩展领域：宿主签发的限定范围授权与回执、有界事件投影、核对，以及封闭的协议辅助函数。其 HTTP/SSE 适配器隔离在 Server 中，仅能通过显式的宿主 API 启用；`nxa-headless` 保留其独立的 v1 stdio 配置，且绝不安装该控制平面。当前的 multicall 发布版本提供现成可用、无需工具的 [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line)；较旧的软件包则不提供。较早的 `nxa headless TASK` 入口仍是一个脚本化测试运行器。[共享引擎任务](../tasks/17-shared-engine-bootstrap.md)记录了传输拆分和打包阶段。
+核心定义类型与契约。运行时负责执行与策略；传输层、提供商、工具和存储通过窄接口连接。可选的 `nxa-extensions` crate 负责与传输无关的扩展领域：宿主签发的限定范围授权与回执、有界事件投影、核对，以及封闭的协议辅助函数。其 HTTP/SSE 适配器隔离在 Server 中，仅能通过显式的宿主 API 启用；`nxa-headless` 保留其独立的 v1 stdio 配置，且绝不安装该控制平面。当前的 multicall 发布版本提供现成可用、无需工具的 [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line)；较旧的软件包则不提供。[共享引擎任务](../tasks/17-shared-engine-bootstrap.md)记录了传输拆分和打包阶段。
 
 ```mermaid
 flowchart TB

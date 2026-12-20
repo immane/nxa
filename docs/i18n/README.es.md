@@ -50,7 +50,10 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-Ejecuta `nxa` en tu proyecto. Elige un proveedor, pega tu clave de API y pulsa
+[Free (Auto)](../../QUICKSTART.md#free-auto) permite usar modelos en línea sin clave.
+El contexto se envía a Kilo, Vireonix u OVHcloud. Los proveedores gratuitos pueden registrarlo o usarlo para entrenar modelos.
+
+Ejecuta `nxa` en tu proyecto. Si prefieres tu propio proveedor, selecciónalo, pega tu clave de API y pulsa
 Intro. Ollama local no requiere clave. Usa `/connect` para añadir otro proveedor
 y `:model` para cambiar de modelo. [Detalles del instalador y alternativa para la beta](../../QUICKSTART.md#install-the-terminal).
 
@@ -168,8 +171,7 @@ de protocolo cerrados. Su adaptador HTTP/SSE está aislado en Server y se
 habilita solo mediante una API explícita del host; `nxa-headless` conserva su
 perfil stdio v1 independiente y nunca instala ese plano de control. Las versiones
 multicall actuales exponen un [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line)
-en vivo y sin herramientas; los paquetes anteriores no. La entrada anterior
-`nxa headless TASK` sigue siendo un ejecutor de pruebas con scripts. La
+en vivo y sin herramientas; los paquetes anteriores no. La
 [tarea del motor compartido](../tasks/17-shared-engine-bootstrap.md) registra la
 división de transportes y las etapas de empaquetado.
 

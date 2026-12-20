@@ -9,11 +9,6 @@ fn interactive_startup_defers_credential_file_and_never_auto_calls_selected_mode
             "/tests/credential_startup.py"
         ))
         .arg(env!("CARGO_BIN_EXE_nxa-tui"))
-        .arg(if cfg!(feature = "demo") {
-            "demo"
-        } else {
-            "default"
-        })
         .status()
         .expect("python3 is required for the credential startup regression");
     assert!(status.success());
