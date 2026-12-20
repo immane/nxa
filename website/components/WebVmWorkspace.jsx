@@ -8,8 +8,8 @@ import { containWheel, guardEmbeddedView } from "./inputGuards";
 
 const VIEWS = [
   { id: "terminal", labelKey: "demo.terminal", fallback: "Terminal", channel: 1 },
-  { id: "web", labelKey: "demo.web", fallback: "Web" },
-  { id: "browser", labelKey: "demo.browser", fallback: "Browser" },
+  { id: "web", labelKey: "demo.web", fallback: "App" },
+  { id: "browser", labelKey: "demo.browser", fallback: "Preview" },
   { id: "shell", labelKey: "demo.shell", fallback: "Shell", channel: 2 },
 ];
 
@@ -58,14 +58,38 @@ function normalizePreviewPath(value) {
   return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
 }
 
+function previewAddress(port, path) {
+  return `http://localhost:${port}${normalizePreviewPath(path)}`;
+}
+
+function parsePreviewAddress(value, allowedPorts) {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return null;
+  const input = /^[a-z][a-z\d+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  let url;
+  try {
+    url = new URL(input);
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== "http:"
+    || (url.hostname !== "localhost" && url.hostname !== "127.0.0.1")
+    || url.username
+    || url.password
+  ) return null;
+  const port = url.port ? Number(url.port) : 80;
+  if (!allowedPorts.includes(port)) return null;
+  return { port, path: `${url.pathname || "/"}${url.search}` };
+}
+
 function BrowserPanel({ client, active, t }) {
   const allowedPorts = Array.isArray(client.config?.allowedPorts)
     ? client.config.allowedPorts.filter((port) => Number.isInteger(port) && port > 0 && port < 65536)
     : [];
   const defaultPort = allowedPorts.includes(8000) ? 8000 : (allowedPorts[0] ?? 8000);
   const [activated, setActivated] = useState(active);
-  const [port, setPort] = useState(defaultPort);
-  const [path, setPath] = useState("/");
+  const [address, setAddress] = useState(() => previewAddress(defaultPort, "/"));
   const [applied, setApplied] = useState({ port: defaultPort, path: "/", nonce: 0 });
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -81,7 +105,7 @@ function BrowserPanel({ client, active, t }) {
     if (!activated || !hasPorts) return undefined;
     const container = containerRef.current;
     if (!container) return undefined;
-    const title = `${t("demo.browser", "Browser")} · 127.0.0.1:${applied.port}`;
+    const title = `${t("demo.browser", "Preview")} · ${previewAddress(applied.port, "/")}`;
     let next;
     try {
       next = new GuestPreviewSession({
@@ -90,10 +114,11 @@ function BrowserPanel({ client, active, t }) {
         port: applied.port,
         title,
         onNavigate: (nextPath) => {
-          setPath(nextPath);
+          const path = normalizePreviewPath(nextPath);
+          setAddress(previewAddress(applied.port, path));
           setApplied((current) => ({
             ...current,
-            path: nextPath,
+            path,
             nonce: current.nonce + 1,
           }));
         },
@@ -138,40 +163,49 @@ function BrowserPanel({ client, active, t }) {
 
   const submit = (event) => {
     event.preventDefault();
-    const nextPort = Number(port);
-    if (!allowedPorts.includes(nextPort)) return;
-    const candidate = resolvePreviewPath(nextPort, normalizePreviewPath(path), "/");
-    if (!candidate) {
-      setError(t("demo.browserInvalidPath", "Enter a path on the selected guest port, starting with /."));
+    const next = parsePreviewAddress(address, allowedPorts);
+    const candidate = next && resolvePreviewPath(next.port, next.path, "/");
+    if (!next || !candidate) {
+      setError(t(
+        "demo.browserInvalidAddress",
+        "Enter an http://localhost URL on an allowed preview port.",
+      ));
       return;
     }
-    setPath(candidate);
+    setAddress(previewAddress(next.port, candidate));
     setError("");
-    setApplied((current) => ({ port: nextPort, path: candidate, nonce: current.nonce + 1 }));
+    setApplied((current) => ({ port: next.port, path: candidate, nonce: current.nonce + 1 }));
+  };
+
+  const refresh = () => {
+    setAddress(previewAddress(applied.port, applied.path));
+    setError("");
+    setApplied((current) => ({ ...current, nonce: current.nonce + 1 }));
   };
 
   return (
     <div className="vm-browser-shell">
       <form className="vm-browser-bar" onSubmit={submit}>
-        <label>
-          <span>{t("demo.browserPort", "Port")}</span>
-          <select value={port} onChange={(event) => setPort(Number(event.target.value))}>
-            {allowedPorts.map((allowed) => (
-              <option key={allowed} value={allowed}>{allowed}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          <span>{t("demo.browserPath", "Path")}</span>
-          <input
-            value={path}
-            onChange={(event) => setPath(event.target.value)}
-            spellCheck={false}
-            autoComplete="off"
-            aria-label={t("demo.browserPath", "Path")}
-          />
-        </label>
-        <button type="submit">{t("demo.browserOpen", "Open")}</button>
+        <button
+          type="button"
+          className="vm-browser-refresh"
+          onClick={refresh}
+          aria-label={t("demo.browserRefresh", "Refresh")}
+          title={t("demo.browserRefresh", "Refresh")}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7" />
+          </svg>
+        </button>
+        <input
+          type="text"
+          inputMode="url"
+          value={address}
+          onChange={(event) => setAddress(event.target.value)}
+          spellCheck={false}
+          autoComplete="off"
+          aria-label={t("demo.browserAddress", "Address")}
+        />
       </form>
       <div className="vm-browser-stage">
         <div ref={containerRef} className="vm-browser-content" />

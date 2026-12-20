@@ -725,24 +725,37 @@ h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -0.01e
   flex: none;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
+  padding: 7px 10px;
   border-bottom: 1px solid var(--line);
   background: #050706;
   font: 12px/1.4 var(--mono);
 }
-.vm-browser-bar label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
-.vm-browser-bar select, .vm-browser-bar input, .vm-browser-bar button {
-  min-height: 28px;
-  padding: 3px 7px;
+.vm-browser-bar input, .vm-browser-bar button {
+  min-height: 30px;
   color: var(--text);
   background: #0c1410;
   border: 1px solid var(--line);
   border-radius: 6px;
   font: inherit;
 }
-.vm-browser-bar input { width: min(28ch, 30vw); }
+.vm-browser-bar input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 12px;
+  border-radius: 999px;
+}
 .vm-browser-bar button { color: var(--green); cursor: pointer; }
 .vm-browser-bar button:hover { border-color: var(--green); background: rgba(57, 255, 136, 0.09); }
+.vm-browser-refresh { display: grid; place-items: center; flex: none; width: 30px; padding: 0; }
+.vm-browser-refresh svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .vm-browser-stage { position: relative; flex: 1; min-height: 0; background: #080808; overflow: hidden; }
 .vm-browser-content { position: absolute; inset: 0; overflow: auto; background: #080808; color: #d7f5e2; font: 12.5px/1.6 var(--mono); }
 .vm-browser-content .guest-notice { padding: 18px; color: #ffd9a0; overflow-wrap: anywhere; }

@@ -628,8 +628,9 @@ the WebVM rootfs/image for this feature.
       rules above 8 KiB and truncation at UTF-8 boundaries.
 - [x] Website Browser tab (`website/components/WebVmWorkspace.jsx`,
       `website/lib/vm/preview.js`, `website/i18n/*.json`, `globals.css`):
-      - Port selector from `client.config.allowedPorts`, default `8000`;
-        path input; reload via Open; loading/error states.
+      - Browser-style address bar (default `http://localhost:8000/`) constrained
+        by `client.config.allowedPorts`, Enter to navigate, and an icon refresh
+        button; loading/error states.
       - Parent fetches entry HTML and same-port stylesheets (including
         `@import`/`url()`), classic scripts, images/srcset, fonts, audio,
         video, poster and tracks through the VM client with a 4-request pool,

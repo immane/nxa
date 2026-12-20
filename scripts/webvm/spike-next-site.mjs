@@ -337,13 +337,12 @@ try {
   await page.locator('#demo-tab-browser').click();
   const browserPanel = page.locator('#demo-panel-browser');
   await page.waitForSelector('#demo-panel-browser iframe.vm-browser-frame', { timeout: 30000 });
-  const previewPorts = await browserPanel.locator('.vm-browser-bar select option').evaluateAll(
-    (options) => options.map((option) => Number(option.value)),
-  );
-  assert(JSON.stringify(previewPorts) === JSON.stringify([3000, 4173, 5173, 8000, 8080, 8888]),
-    `unexpected allowed preview ports: ${JSON.stringify(previewPorts)}`);
-  assert(await browserPanel.locator('.vm-browser-bar select').inputValue() === '8000',
-    'Browser preview did not default to port 8000');
+  const addressInput = browserPanel.locator('.vm-browser-bar input');
+  assert(await addressInput.inputValue() === 'http://localhost:8000/',
+    'Browser preview did not default to http://localhost:8000/');
+  const refreshButton = browserPanel.locator('button.vm-browser-refresh');
+  assert(await refreshButton.getAttribute('aria-label') === 'Refresh',
+    'Browser preview is missing its refresh button');
   assert(await browserPanel.locator('iframe.vm-browser-frame').getAttribute('sandbox') === 'allow-scripts',
     'Browser preview sandbox is not opaque-origin allow-scripts');
   let previewFrame = null;
