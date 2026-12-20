@@ -24,7 +24,14 @@
         "HEAD",
         "POST"
       ],
-      "allowedPorts": [],
+      "allowedPorts": [
+        3000,
+        4173,
+        5173,
+        8000,
+        8080,
+        8888
+      ],
       "allowlistFile": "/etc/nxa-webvm/guest-ports",
       "authentication": "managed nxa target injects the per-boot bearer and strips caller Host/Authorization; allowlisted guest ports preserve caller Authorization/Cookie and never receive the nxa bearer",
       "maxConcurrentStreams": 4,
@@ -85,7 +92,7 @@
   },
   "guestBuildId": "nxa-webvm-guest-1-i686-linux6.18.7",
   "image": {
-    "baseBytes": 2269967,
+    "baseBytes": 2276493,
     "baseLimitBytes": 10000000,
     "cmdline": "console=ttyS0,115200 rdinit=/init panic=-1",
     "kernel": {
@@ -95,9 +102,9 @@
     },
     "memoryBytes": 134217728,
     "rootfs": {
-      "bytes": 672015,
+      "bytes": 678541,
       "path": "nxa-webvm-rootfs.cpio.gz",
-      "sha256": "b29807963a5afa71098ad9d9ab9ded51b7d26b12b41be9d748e5c70f47be50e2"
+      "sha256": "f23cfe001ea266b5e59b87b317f3bb0cf7628078f0445b907a854059113a257c"
     }
   },
   "linux": {
