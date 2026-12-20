@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 from installer_protocol import InstallerError, install_socket
-from guest_channels import FrameSocket, PtyChannel, WebChannel
+from guest_channels import ChannelError, FrameSocket, PtyChannel, WebChannel
 
 ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[()][A-Z0-9])")
 
@@ -100,6 +100,72 @@ class Guest:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=5)
+
+
+def expect_channel_error(callable_fn, needle: str) -> str:
+    try:
+        callable_fn()
+    except ChannelError as error:
+        assert needle in str(error), str(error)
+        return str(error)
+    raise AssertionError(f"expected channel error containing {needle!r}")
+
+
+def exercise_guest_port_proxy(web: WebChannel) -> None:
+    status, body = web.request("GET", "/hello", timeout=20, port=18080)
+    assert status == 200 and b"guest-hello" in body, (status, body[:300])
+    status, auth_body = web.request(
+        "GET", "/auth", headers={"Authorization": "Bearer guest-secret"}, timeout=20, port=18080,
+    )
+    text = auth_body.decode("utf-8", "replace")
+    assert status == 200 and "authorization=Bearer guest-secret" in text, text
+    assert "host=127.0.0.1:18080" in text, text
+    status, no_auth = web.request("GET", "/auth", timeout=20, port=18080)
+    no_auth_text = no_auth.decode("utf-8", "replace")
+    assert status == 200 and "authorization=\n" in no_auth_text, no_auth_text
+    assert "authorization=Bearer" not in no_auth_text, no_auth_text
+    status, post_auth = web.request(
+        "POST", "/auth", b"hello-body",
+        {"Authorization": "Bearer guest-secret", "Content-Type": "text/plain"},
+        timeout=20, port=18080,
+    )
+    post_text = post_auth.decode("utf-8", "replace")
+    assert status == 200 and "method=POST" in post_text and "body=hello-body" in post_text, post_text
+    expect_channel_error(lambda: web.request("GET", "/hello", timeout=20, port=18081), "guest port not allowed")
+    expect_channel_error(lambda: web.request("DELETE", "/hello", timeout=20, port=18080), "method not allowed")
+    expect_channel_error(
+        lambda: web.request("POST", "/auth", b"A" * 70000, {"Content-Type": "text/plain"}, timeout=30, port=18080),
+        "request too large",
+    )
+    expect_channel_error(
+        lambda: web.request("GET", "/big", timeout=30, port=18080),
+        "response too large",
+    )
+    forbid = web.stream("GET", "/forbid", port=18080)
+    assert forbid.status(10) == 200
+    assert forbid.headers.get("x-frame-options", "").upper() == "DENY", forbid.headers
+    assert "frame-ancestors 'none'" in forbid.headers.get("content-security-policy", ""), forbid.headers
+    forbid.read_all(5)
+    sse = web.stream("GET", "/sse", port=18080)
+    assert sse.status(10) == 200
+    assert sse.read_sse_event(10) == {"seq": 1}
+    assert sse.read_sse_event(10) == {"seq": 2}
+    assert sse.read_sse_event(10) is None
+    sse.read_all(5)
+    streams = []
+    for index in range(4):
+        stream = web.stream("GET", "/hold", port=18080)
+        assert stream.status(10) == 200, index
+        streams.append(stream)
+    expect_channel_error(lambda: web.request("GET", "/hello", timeout=20, port=18080), "too many guest streams")
+    web.cancel(streams[0].stream)
+    streams[0].read_all(5)
+    assert web.closed.get(streams[0].stream) == 1, web.closed.get(streams[0].stream)
+    status, body = web.request("GET", "/hello", timeout=20, port=18080)
+    assert status == 200 and b"guest-hello" in body
+    for stream in streams[1:]:
+        web.cancel(stream.stream)
+    print("Guest port proxy: allowlist, auth preservation, limits, headers, SSE and concurrency passed")
 
 
 def exercise_mock_provider(shell: PtyChannel, web: WebChannel) -> None:
@@ -242,6 +308,7 @@ def main() -> int:
     parser.add_argument("--expect", choices=("success", "corrupt-package"), default="success")
     parser.add_argument("--preserve-marker")
     parser.add_argument("--with-mock", action="store_true")
+    parser.add_argument("--with-guest-port", action="store_true")
     parser.add_argument("--memory", default="64M")
     parser.add_argument("--timeout", type=float, default=90)
     args = parser.parse_args()
@@ -430,6 +497,15 @@ def main() -> int:
         )
         assert status == 200, (status, spoofed)
         print("Web channel: authenticated API, native headers, origin check and header rewrite passed")
+
+        if args.with_guest_port:
+            exercise_guest_port_proxy(web)
+        else:
+            expect_channel_error(
+                lambda: web.request("GET", "/hello", timeout=20, port=18080),
+                "guest port not allowed",
+            )
+            print("Guest port proxy: production allowlist defaults to denying port 18080")
 
         if args.with_mock:
             exercise_mock_provider(shell, web)

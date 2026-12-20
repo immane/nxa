@@ -265,6 +265,7 @@ grep -qx '^init$' "$ROOTFS_LIST"
 grep -qx 'usr/libexec/nxa-webvm-install' "$ROOTFS_LIST"
 grep -qx 'usr/libexec/nxa-webvm-agent' "$ROOTFS_LIST"
 grep -qx 'etc/nxa-webvm/build-id' "$ROOTFS_LIST"
+grep -qx 'etc/nxa-webvm/guest-ports' "$ROOTFS_LIST"
 grep -qx 'bin/vi' "$ROOTFS_LIST"
 grep -qx 'usr/bin/bwrap' "$ROOTFS_LIST"
 grep -qx 'usr/bin/true' "$ROOTFS_LIST"
@@ -283,6 +284,7 @@ python3 -B "$SRC/scripts/webvm/write-manifest.py" \
     --package "$OUT/nxa-i686-linux-musl" \
     --installer "$OUT/nxa-webvm-install" \
     --agent "$OUT/nxa-webvm-agent" \
+    --guest-ports-file "$ROOTFS/etc/nxa-webvm/guest-ports" \
     --build-id "$BUILD_ID" \
     --nxa-version "$NXA_VERSION" \
     --toolchain-url "$TOOLCHAIN_URL" \

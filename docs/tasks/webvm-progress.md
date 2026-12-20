@@ -24,7 +24,8 @@ another model can resume without reading the whole session.
   only when kernel inputs change (and refresh the pinned hash deliberately).
 - Evidence: P0 [webvm-p0.json](evidence/webvm-p0.json), P1
   [webvm-p1.json](evidence/webvm-p1.json), P2
-  [webvm-p2.json](evidence/webvm-p2.json).
+  [webvm-p2.json](evidence/webvm-p2.json), P3 guest-port proxy
+  [webvm-guest-port-proxy.json](evidence/webvm-guest-port-proxy.json).
 
 ## P0 — complete (2026-12-20)
 
@@ -121,10 +122,16 @@ sandbox Profile A validation. Evidence: [webvm-p1.json](evidence/webvm-p1.json).
   hostname, motd, build-id), `installer/` C sources,
   `agent/nxa-webvm-agent.c`.
 - `scripts/webvm/`: `build-p1.sh`, `build-p1-inner.sh`, `write-manifest.py`,
-  `installer_protocol.py`, `installer-protocol.mjs`, `test-installer.py`,
-  `guest_channels.py`, `guest-channels.mjs`, `smoke-guest.py` (QEMU),
-  `spike-v86.mjs` (browser), `fixtures/` (test-only mock model).
+  `installer_protocol.py`, `installer-protocol.mjs` (re-export shim),
+  `test-installer.py`, `guest_channels.py`, `guest-channels.mjs`
+  (re-export shim), `smoke-guest.py` (QEMU), `spike-v86.mjs` (P2 browser),
+  `spike-v86-guest-proxy.mjs` (Worker/port-proxy browser smoke),
+  `fixtures/` (test-only mock model/HTTP app/ports).
 - `website/lib/bridge/`: Direct/Offline/fake-relay contracts + 18 tests.
+- `website/lib/vm/`: canonical `guest-channels.js`, `installer-protocol.js`,
+  `worker.js`, `client.js`, `sandbox.js`, `guest-port-limits.js`.
+- `website/demo/`: dedicated isolated guest-port preview shell (not the
+  marketing page).
 
 Generated ignored artifacts: `dist/webvm/` (`manifest.json`,
 `nxa-webvm-bzImage`, `nxa-webvm-rootfs.cpio.gz`, `nxa-i686-linux-musl`,
@@ -228,6 +235,92 @@ over private virtio-console channels. Evidence:
 7. **Renderer decision:** xterm.js 6.0.0 is suitable for the P5 renderer; the
    P2 channel client is renderer-agnostic and no website dependency was added
    yet. CJK width/IME/xterm.js rendering tests remain P5.
+
+## P3 preparation — controlled guest-port proxy (2026-12-20)
+
+Deliverable: allowlisted loopback guest-port HTTP/SSE forwarding over hvc3, a
+Worker/MessageChannel browser transport, and an isolated preview shell that
+never injects guest HTML into the marketing page or weakens nxa headers.
+Evidence: [webvm-guest-port-proxy.json](evidence/webvm-guest-port-proxy.json).
+
+- [x] Guest agent hvc3 extension (`packaging/webvm/agent/nxa-webvm-agent.c`):
+      `WEB_OPEN` accepts an optional 2-byte BE guest port; empty payload keeps
+      the managed nxa server target. Explicit ports must be in
+      `/etc/nxa-webvm/guest-ports` (root-owned, production empty/default
+      deny, max 16) and never include the managed ephemeral nxa port.
+      Generic proxy enforces `127.0.0.1:<port>`, methods GET/HEAD/POST,
+      64 KiB request cap, 1 MiB response cap, 4 concurrent guest streams
+      (8 total streams), origin-form HTTP/1.1 validation, rejects
+      Transfer-Encoding/Upgrade, rewrites Host, and strips hop-by-hop headers.
+      Managed nxa target keeps hidden per-boot bearer injection and Origin
+      checks; allowlisted ports preserve caller `Authorization`/`Cookie` and
+      never receive the nxa bearer.
+- [x] Browser Worker + MessageChannel transport (`website/lib/vm/worker.js`,
+      `client.js`, `guest-port-limits.js`; canonical `guest-channels.js` and
+      `installer-protocol.js` moved under `website/lib/vm/` with scripts
+      re-export shims):
+      - Worker runs v86, verifies the package SHA-256, installs nxa over
+        hvc0 and owns hvc3; dedicated MessagePort carries generation-bound
+        hello + streaming request RPC (`request.start`, `request.cancel`,
+        `response.head/chunk/end/cancelled/error`).
+      - Worker independently validates allowed ports, methods, paths,
+        forbidden headers, request size, header count/bytes, total/guest
+        concurrency, response header/body caps and package identity.
+      - Official client exposes `openStream`/`request`; streaming backpressure
+        is bounded by the response cap; cancellation maps to guest
+        `WEB_CANCEL`.
+- [x] Isolated presentation (`website/demo/index.html`, `shell.js`,
+      `website/lib/vm/sandbox.js`): guest HTML/JS only runs in a sandboxed
+      iframe (`sandbox="allow-scripts"`, no `allow-same-origin`, no top
+      navigation/forms/popups, `referrerpolicy=no-referrer`) with an inline
+      CSP meta. Responses carrying `X-Frame-Options` or CSP `frame-ancestors`
+      are refused with a notice rather than weakening native nxa headers;
+      marketing `website/index.html`/`main.js` are untouched.
+- [x] Test-only fixture (`fixtures/nxa-guest-http.c`, `fixtures/guest-ports`)
+      starts a fork-per-client loopback app on 18080 for QEMU and v86 Worker
+      tests; production rootfs remains free of fixture binary/config and its
+      guest-ports allowlist is empty.
+- [x] Tests passed:
+      - QEMU final production (boot 9.2 s, total 30.0 s): P1/P2 checks and
+        production allowlist default-deny port 18080.
+      - QEMU final fixture (boot 8.2 s, total 32.3 s): allowlist/auth
+        preservation/no token leak/POST/method/size/response-cap/native
+        headers/SSE/concurrency/cancel plus P2 mock runs and P1 checks.
+      - v86 Worker production (ready 2.95 s, total 3.19 s): nxa native
+        headers/auth/origin, host limits, sandbox native-header block,
+        production port denial.
+      - v86 Worker fixture (ready 3.63 s, total 4.53 s): guest proxy,
+        auth preservation, SSE, cancel, concurrency, sandbox HTML script
+        isolated with origin `null` and parent DOM untouched, `/forbid`
+        framing headers blocked.
+      - Regressions: corrupt package fresh/sentinel QEMU passed; P2 v86
+        production/fixture spikes passed; installer PTY tests 4/4; website
+        bridge tests 18/18.
+- [x] Final artifacts (`manifest.json`): kernel 1,597,952 B
+      `e8d1dfa1...` (cache reuse); rootfs 668,427 B `74634f7c...`;
+      base image **2,266,379 B**; agent 66,556 B `f1b77763...`; manifest
+      `channels.guestPortProxy` records allowlist/methods/limits/auth and
+      production `allowedPorts: []`.
+- [ ] Next P3 provider transport work (browser provider HTTP/SSE path and at
+      least one verified zero-key interactive AI route).
+
+### Guest-port proxy notes / limits
+
+1. `guest-ports` is root-owned and baked into the image; changing it requires
+   a rebuild and manifest update. Tests use a fixture-only rootfs variant
+   (hash in evidence) with port 18080; production file has no ports.
+2. Request bodies are unbuffered into memory up to 64 KiB in the guest agent;
+   responses stream up to 1 MiB. WebSocket/Upgrade, arbitrary hostnames,
+   arbitrary ports and methods outside GET/HEAD/POST are rejected.
+3. The generic sandbox deliberately refuses responses with `X-Frame-Options`
+   or `frame-ancestors`; the trusted nxa Web client must use its dedicated
+   shell/transport adapter in P5 rather than bypassing those headers.
+4. Worker v86 needs nested blob workers for its yield timer; deploy an
+   appropriate worker/CSP policy in P5 and test cross-origin isolation there.
+5. Demo shell fetches a runtime `/webvm/config.json`; the local spike server
+   provides it. P5 must publish the manifest/asset config at the final site
+   origin and keep the isolated demo shell separate from the marketing page
+   and its security headers.
 
 ## P3 — next
 

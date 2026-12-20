@@ -28,6 +28,7 @@ def main() -> int:
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--installer", type=Path, required=True)
     parser.add_argument("--agent", type=Path, required=True)
+    parser.add_argument("--guest-ports-file", type=Path, required=True)
     parser.add_argument("--build-id", required=True)
     parser.add_argument("--nxa-version", required=True)
     parser.add_argument("--toolchain-url", required=True)
@@ -45,6 +46,18 @@ def main() -> int:
     package = file_record(args.package)
     installer = file_record(args.installer)
     agent = file_record(args.agent)
+    allowed_ports: list[int] = []
+    for raw_line in args.guest_ports_file.read_text().splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if not line.isdigit():
+            raise SystemExit(f"invalid guest port entry: {raw_line!r}")
+        port = int(line, 10)
+        if port < 1 or port > 65535 or port in allowed_ports or len(allowed_ports) >= 16:
+            raise SystemExit(f"invalid or duplicate guest port: {port}")
+        allowed_ports.append(port)
+    allowed_ports.sort()
     base_bytes = kernel["bytes"] + rootfs["bytes"]
     if base_bytes > MAX_BASE_IMAGE_BYTES:
         raise SystemExit(f"base Linux image is {base_bytes} bytes, over {MAX_BASE_IMAGE_BYTES}")
@@ -104,6 +117,18 @@ def main() -> int:
             "maxPayloadBytes": 4000,
             "channels": {"installer": "hvc0", "tui": "hvc1", "shell": "hvc2", "web": "hvc3"},
             "runtimeUser": {"name": "nxa", "uid": 1000, "gid": 1000},
+            "guestPortProxy": {
+                "protocol": 1,
+                "targetHost": "127.0.0.1",
+                "allowlistFile": "/etc/nxa-webvm/guest-ports",
+                "allowedPorts": allowed_ports,
+                "allowedMethods": ["GET", "HEAD", "POST"],
+                "maxConcurrentStreams": 4,
+                "maxRequestBytes": 65536,
+                "maxResponseBytes": 1048576,
+                "openPort": "optional BE16 payload on WEB_OPEN; empty selects the managed nxa server",
+                "authentication": "managed nxa target injects the per-boot bearer and strips caller Host/Authorization; allowlisted guest ports preserve caller Authorization/Cookie and never receive the nxa bearer",
+            },
         },
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)

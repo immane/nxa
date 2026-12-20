@@ -218,11 +218,14 @@ class WebChannel:
     def close(self) -> None:
         self.channel.close()
 
-    def open_request(self, raw_request: bytes) -> int:
+    def open_request(self, raw_request: bytes, port: int | None = None) -> int:
+        if port is not None and (isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535):
+            raise ValueError("guest port must be an integer between 1 and 65535")
         stream = self.next_stream
         self.next_stream = (self.next_stream + 1) & 0xFFFF or 1
         self.streams[stream] = bytearray()
-        self.channel.send(WEB_MAGIC, WEB_OPEN, stream=stream)
+        open_payload = struct.pack(">H", port) if port is not None else b""
+        self.channel.send(WEB_MAGIC, WEB_OPEN, stream=stream, payload=open_payload)
         for offset in range(0, len(raw_request), MAX_PAYLOAD):
             self.channel.send(WEB_MAGIC, WEB_REQUEST, stream=stream, payload=raw_request[offset:offset + MAX_PAYLOAD])
         self.channel.send(WEB_MAGIC, WEB_END, stream=stream)
@@ -271,8 +274,8 @@ class WebChannel:
             data.extend(chunk)
 
     def request(self, method: str, path: str, body: bytes = b"", headers: dict[str, str] | None = None,
-                timeout: float = 15.0) -> tuple[int, bytes]:
-        stream = self.open_stream(method, path, body, headers)
+                timeout: float = 15.0, port: int | None = None) -> tuple[int, bytes]:
+        stream = self.open_stream(method, path, body, headers, port)
         raw = self.collect_stream(stream, timeout)
         head, _, response_body = raw.partition(b"\r\n\r\n")
         status_line = head.split(b"\r\n", 1)[0].decode("ascii", "replace")
@@ -280,17 +283,19 @@ class WebChannel:
         status_code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
         return status_code, response_body
 
-    def open_stream(self, method: str, path: str, body: bytes = b"", headers: dict[str, str] | None = None) -> int:
+    def open_stream(self, method: str, path: str, body: bytes = b"", headers: dict[str, str] | None = None,
+                    port: int | None = None) -> int:
         lines = [f"{method} {path} HTTP/1.1"]
         if headers:
             lines.extend(f"{name}: {value}" for name, value in headers.items())
         if body:
             lines.append(f"Content-Length: {len(body)}")
         raw = ("\r\n".join(lines) + "\r\n\r\n").encode() + body
-        return self.open_request(raw)
+        return self.open_request(raw, port=port)
 
-    def stream(self, method: str, path: str, body: bytes = b"", headers: dict[str, str] | None = None) -> "HttpStream":
-        return HttpStream(self, self.open_stream(method, path, body, headers))
+    def stream(self, method: str, path: str, body: bytes = b"", headers: dict[str, str] | None = None,
+               port: int | None = None) -> "HttpStream":
+        return HttpStream(self, self.open_stream(method, path, body, headers, port))
 
 
 class HttpStream:

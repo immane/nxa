@@ -45,6 +45,11 @@
 #define MAX_PTY_OUTPUT_BYTES (64 * 1024)
 #define MAX_REQUEST_BYTES (1024 * 1024)
 #define MAX_WEB_STREAMS 8
+#define MAX_GUEST_STREAMS 4
+#define MAX_GUEST_REQUEST_BYTES (64 * 1024)
+#define MAX_GUEST_RESPONSE_BYTES (1024 * 1024)
+#define MAX_GUEST_PORTS 16
+#define GUEST_PORTS_FILE "/etc/nxa-webvm/guest-ports"
 #define NXA_UID 1000
 #define NXA_GID 1000
 
@@ -597,11 +602,19 @@ static int run_pty_agent(const char *channel_path, const char *mode) {
 typedef struct {
     bool used;
     uint16_t id;
+    uint16_t port;
+    bool guest_port;
     int sock;
+    size_t response_bytes;
     uint8_t *request;
     size_t request_len;
     size_t request_cap;
 } web_stream;
+
+typedef struct {
+    uint16_t ports[MAX_GUEST_PORTS];
+    size_t count;
+} guest_port_allowlist;
 
 static void free_stream(web_stream *stream) {
     if (stream->sock >= 0) close(stream->sock);
@@ -615,6 +628,53 @@ static web_stream *find_stream(web_stream streams[MAX_WEB_STREAMS], uint16_t id)
         if (streams[i].used && streams[i].id == id) return &streams[i];
     }
     return NULL;
+}
+
+static size_t guest_stream_count(const web_stream streams[MAX_WEB_STREAMS]) {
+    size_t active = 0;
+    for (size_t i = 0; i < MAX_WEB_STREAMS; i++) {
+        if (streams[i].used && streams[i].guest_port) active++;
+    }
+    return active;
+}
+
+static bool guest_port_allowed(const guest_port_allowlist *allowed, uint16_t port) {
+    for (size_t i = 0; i < allowed->count; i++) {
+        if (allowed->ports[i] == port) return true;
+    }
+    return false;
+}
+
+static int load_guest_ports(const char *path, guest_port_allowlist *allowed) {
+    memset(allowed, 0, sizeof(*allowed));
+    FILE *file = fopen(path, "r");
+    if (!file) return errno == ENOENT ? 0 : -1;
+    char line[256];
+    while (fgets(line, sizeof(line), file)) {
+        char *cursor = line;
+        while (*cursor && isspace((unsigned char)*cursor)) cursor++;
+        if (*cursor == '\0' || *cursor == '#') continue;
+        errno = 0;
+        char *end = NULL;
+        unsigned long value = strtoul(cursor, &end, 10);
+        if (errno != 0 || end == cursor || value == 0 || value > 65535) {
+            fclose(file);
+            return -1;
+        }
+        while (*end && isspace((unsigned char)*end)) end++;
+        if (*end != '\0' && *end != '#') {
+            fclose(file);
+            return -1;
+        }
+        if (guest_port_allowed(allowed, (uint16_t)value)) continue;
+        if (allowed->count >= MAX_GUEST_PORTS) {
+            fclose(file);
+            return -1;
+        }
+        allowed->ports[allowed->count++] = (uint16_t)value;
+    }
+    fclose(file);
+    return 0;
 }
 
 static int hex_token(char output[65]) {
@@ -754,77 +814,153 @@ static pid_t spawn_server(const char token[65], uint16_t *port, int *log_fd) {
     return pid;
 }
 
-static uint8_t *build_proxy_request(const web_stream *stream, uint16_t port, const char token[65],
-                                    size_t *output_length) {
+static bool header_name_char(unsigned char value) {
+    return isalnum(value) || (value != '\0' && strchr("!#$%&'*+-.^_`|~", value) != NULL);
+}
+
+static bool guest_method_allowed(const uint8_t *method, size_t length) {
+    return (length == 3 && memcmp(method, "GET", 3) == 0)
+        || (length == 4 && (memcmp(method, "HEAD", 4) == 0 || memcmp(method, "POST", 4) == 0));
+}
+
+static uint8_t *build_proxy_request(const web_stream *stream, uint16_t nxa_port, const char token[65],
+                                    size_t *output_length, const char **error_message) {
     const uint8_t *data = stream->request;
     size_t length = stream->request_len;
-    const char *separator = NULL;
+    *error_message = "invalid HTTP request";
+    size_t separator = 0;
+    bool found_separator = false;
     for (size_t i = 0; i + 3 < length; i++) {
         if (data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n') {
-            separator = (const char *)data + i;
+            separator = i;
+            found_separator = true;
             break;
         }
     }
-    if (!separator) return NULL;
-    size_t head_length = (size_t)((const uint8_t *)separator - data);
+    if (!found_separator) return NULL;
+    size_t head_length = separator;
     size_t body_offset = head_length + 4;
+
+    /* Validate the request line: METHOD SP origin-form-target SP HTTP/1.1. */
+    size_t line_end = 0;
+    while (line_end < head_length
+           && !(line_end + 1 < head_length && data[line_end] == '\r' && data[line_end + 1] == '\n')) {
+        line_end++;
+    }
+    size_t method_end = 0;
+    while (method_end < line_end && data[method_end] != ' ') method_end++;
+    if (method_end == 0 || method_end >= 16 || method_end == line_end) return NULL;
+    for (size_t i = 0; i < method_end; i++) {
+        if (data[i] < 'A' || data[i] > 'Z') return NULL;
+    }
+    if (stream->guest_port && !guest_method_allowed(data, method_end)) {
+        *error_message = "method not allowed";
+        return NULL;
+    }
+    size_t target_start = method_end + 1;
+    size_t target_end = target_start;
+    while (target_end < line_end && data[target_end] != ' ') target_end++;
+    if (target_end == target_start || target_end == line_end) return NULL;
+    if (data[target_start] != '/') return NULL;
+    size_t target_length = target_end - target_start;
+    if (target_length > 4096) return NULL;
+    for (size_t i = target_start; i < target_end; i++) {
+        if (data[i] <= 0x20 || data[i] == 0x7f) return NULL;
+    }
+    size_t version_start = target_end + 1;
+    if (line_end - version_start != 8 || memcmp(data + version_start, "HTTP/1.1", 8) != 0) return NULL;
+
     size_t capacity = length + 512 + 128;
     uint8_t *out = malloc(capacity);
     if (!out) return NULL;
     size_t used = 0;
-    size_t position = 0;
-    bool first = true;
+    memcpy(out + used, data, line_end);
+    used += line_end;
+    out[used++] = '\r';
+    out[used++] = '\n';
+    char extra[160];
+    int extra_length;
+    if (stream->guest_port) {
+        extra_length = snprintf(extra, sizeof(extra),
+            "Host: 127.0.0.1:%u\r\nConnection: close\r\n", stream->port);
+    } else {
+        extra_length = snprintf(extra, sizeof(extra),
+            "Host: 127.0.0.1:%u\r\nAuthorization: Bearer %s\r\nConnection: close\r\n",
+            nxa_port, token);
+    }
+    if (extra_length < 0 || used + (size_t)extra_length >= capacity) {
+        free(out);
+        return NULL;
+    }
+    memcpy(out + used, extra, (size_t)extra_length);
+    used += (size_t)extra_length;
+
+    size_t position = line_end + 2;
     while (position < head_length) {
         size_t end = position;
-        while (end < head_length && !(end + 1 < head_length && data[end] == '\r' && data[end + 1] == '\n')) end++;
+        while (end < head_length
+               && !(end + 1 < head_length && data[end] == '\r' && data[end + 1] == '\n')) {
+            end++;
+        }
         size_t line_length = end - position;
-        const char *line = (const char *)data + position;
-        bool skip = false;
-        if (!first) {
-            const char *colon = memchr(line, ':', line_length);
-            if (colon) {
-                size_t name_length = (size_t)(colon - line);
-                char name[64];
-                if (name_length < sizeof(name)) {
-                    for (size_t i = 0; i < name_length; i++) name[i] = (char)tolower((unsigned char)line[i]);
-                    name[name_length] = '\0';
-                    if (strcmp(name, "host") == 0 || strcmp(name, "authorization") == 0
-                        || strcmp(name, "connection") == 0 || strcmp(name, "proxy-connection") == 0
-                        || strcmp(name, "keep-alive") == 0) {
-                        skip = true;
-                    }
-                }
+        if (line_length == 0) {
+            free(out);
+            return NULL;
+        }
+        const uint8_t *line = data + position;
+        const uint8_t *colon = memchr(line, ':', line_length);
+        if (!colon || colon == line) {
+            free(out);
+            return NULL;
+        }
+        size_t name_length = (size_t)(colon - line);
+        if (name_length >= 64) {
+            free(out);
+            return NULL;
+        }
+        char name[64];
+        for (size_t i = 0; i < name_length; i++) {
+            if (!header_name_char(line[i])) {
+                free(out);
+                return NULL;
+            }
+            name[i] = (char)tolower(line[i]);
+        }
+        name[name_length] = '\0';
+        for (const uint8_t *value = colon + 1; value < line + line_length; value++) {
+            if (*value == '\0' || *value == '\r' || *value == '\n') {
+                free(out);
+                return NULL;
             }
         }
+        if (strcmp(name, "transfer-encoding") == 0 || strcmp(name, "upgrade") == 0) {
+            free(out);
+            return NULL;
+        }
+        bool skip = strcmp(name, "host") == 0 || strcmp(name, "connection") == 0
+            || strcmp(name, "proxy-connection") == 0 || strcmp(name, "keep-alive") == 0
+            || strcmp(name, "proxy-authorization") == 0;
+        if (!stream->guest_port && strcmp(name, "authorization") == 0) skip = true;
         if (!skip) {
+            if (used + line_length + 2 > capacity) {
+                free(out);
+                return NULL;
+            }
             memcpy(out + used, line, line_length);
             used += line_length;
             out[used++] = '\r';
             out[used++] = '\n';
-            if (first) {
-                char extra[160];
-                int extra_length = snprintf(extra, sizeof(extra),
-                    "Host: 127.0.0.1:%u\r\nAuthorization: Bearer %s\r\nConnection: close\r\n",
-                    port, token);
-                if (extra_length < 0 || used + (size_t)extra_length >= capacity) {
-                    free(out);
-                    return NULL;
-                }
-                memcpy(out + used, extra, (size_t)extra_length);
-                used += (size_t)extra_length;
-            }
         }
-        first = false;
         position = end + 2;
     }
     out[used++] = '\r';
     out[used++] = '\n';
     size_t body_length = length - body_offset;
-    if (used + body_length >= capacity) {
+    if (used + body_length > capacity) {
         free(out);
         return NULL;
     }
-    memcpy(out + used, data + body_offset, body_length);
+    if (body_length > 0) memcpy(out + used, data + body_offset, body_length);
     used += body_length;
     *output_length = used;
     return out;
@@ -859,6 +995,11 @@ static void stop_server(pid_t server) {
 }
 
 static int run_web_agent(const char *channel_path) {
+    guest_port_allowlist allowed;
+    if (load_guest_ports(GUEST_PORTS_FILE, &allowed) != 0) {
+        fprintf(stderr, "nxa-webvm-agent: cannot parse %s\n", GUEST_PORTS_FILE);
+        return 1;
+    }
     char token[65];
     if (hex_token(token) != 0) {
         fprintf(stderr, "nxa-webvm-agent: cannot generate token\n");
@@ -945,34 +1086,57 @@ static int run_web_agent(const char *channel_path) {
             if (type == WEB_OPEN) {
                 if (find_stream(streams, stream_id)) {
                     send_error_frame(channel, WEB_MAGIC, stream_id, "duplicate stream");
+                } else if (length != 0 && length != 2) {
+                    send_error_frame(channel, WEB_MAGIC, stream_id, "invalid open frame");
                 } else {
-                    web_stream *target = NULL;
-                    for (size_t i = 0; i < MAX_WEB_STREAMS; i++) {
-                        if (!streams[i].used) {
-                            target = &streams[i];
-                            break;
+                    bool guest_port = false;
+                    uint16_t requested_port = 0;
+                    const char *open_error = NULL;
+                    if (length == 2) {
+                        requested_port = get_be16(payload);
+                        if (requested_port == 0 || requested_port == port) {
+                            open_error = "guest port is reserved";
+                        } else if (!guest_port_allowed(&allowed, requested_port)) {
+                            open_error = "guest port not allowed";
+                        } else if (guest_stream_count(streams) >= MAX_GUEST_STREAMS) {
+                            open_error = "too many guest streams";
+                        } else {
+                            guest_port = true;
                         }
                     }
-                    if (!target) {
-                        send_error_frame(channel, WEB_MAGIC, stream_id, "too many streams");
+                    web_stream *target = NULL;
+                    if (!open_error) {
+                        for (size_t i = 0; i < MAX_WEB_STREAMS; i++) {
+                            if (!streams[i].used) {
+                                target = &streams[i];
+                                break;
+                            }
+                        }
+                        if (!target) open_error = "too many streams";
+                    }
+                    if (open_error) {
+                        send_error_frame(channel, WEB_MAGIC, stream_id, open_error);
                     } else {
                         memset(target, 0, sizeof(*target));
                         target->used = true;
                         target->id = stream_id;
+                        target->guest_port = guest_port;
+                        target->port = guest_port ? requested_port : port;
                         target->sock = -1;
                     }
                 }
             } else if (type == WEB_REQUEST) {
                 web_stream *target = find_stream(streams, stream_id);
                 if (target && target->sock < 0) {
-                    if (target->request_len + length > MAX_REQUEST_BYTES) {
+                    size_t request_limit = target->guest_port ? MAX_GUEST_REQUEST_BYTES : MAX_REQUEST_BYTES;
+                    if (length > request_limit || target->request_len > request_limit - length) {
                         send_error_frame(channel, WEB_MAGIC, stream_id, "request too large");
                         free_stream(target);
                     } else {
                         if (target->request_len + length > target->request_cap) {
                             size_t new_cap = target->request_cap ? target->request_cap * 2 : 4096;
                             while (new_cap < target->request_len + length) new_cap *= 2;
-                            if (new_cap > MAX_REQUEST_BYTES) new_cap = MAX_REQUEST_BYTES;
+                            if (new_cap > request_limit) new_cap = request_limit;
                             uint8_t *grown = realloc(target->request, new_cap);
                             if (!grown) {
                                 send_error_frame(channel, WEB_MAGIC, stream_id, "out of memory");
@@ -993,15 +1157,17 @@ static int run_web_agent(const char *channel_path) {
                 web_stream *target = find_stream(streams, stream_id);
                 if (target && target->sock < 0) {
                     size_t proxy_length = 0;
-                    uint8_t *proxy = build_proxy_request(target, port, token, &proxy_length);
+                    const char *request_error = NULL;
+                    uint8_t *proxy = build_proxy_request(target, port, token, &proxy_length, &request_error);
                     if (!proxy) {
-                        send_error_frame(channel, WEB_MAGIC, stream_id, "invalid HTTP request");
+                        send_error_frame(channel, WEB_MAGIC, stream_id, request_error ? request_error : "invalid HTTP request");
                         free_stream(target);
                     } else {
-                        int sock = connect_local(port);
+                        int sock = connect_local(target->port);
                         if (sock < 0) {
                             free(proxy);
-                            send_error_frame(channel, WEB_MAGIC, stream_id, "cannot reach local nxa server");
+                            send_error_frame(channel, WEB_MAGIC, stream_id,
+                                target->guest_port ? "cannot reach guest port" : "cannot reach local nxa server");
                             free_stream(target);
                         } else if (write_all(sock, proxy, proxy_length) != 0) {
                             free(proxy);
@@ -1033,6 +1199,13 @@ static int run_web_agent(const char *channel_path) {
                 uint8_t buffer[3800];
                 ssize_t got = read(streams[index].sock, buffer, sizeof(buffer));
                 if (got > 0) {
+                    if (streams[index].guest_port
+                        && (size_t)got > MAX_GUEST_RESPONSE_BYTES - streams[index].response_bytes) {
+                        send_error_frame(channel, WEB_MAGIC, streams[index].id, "response too large");
+                        free_stream(&streams[index]);
+                        continue;
+                    }
+                    streams[index].response_bytes += (size_t)got;
                     if (send_frame(channel, WEB_MAGIC, WEB_RESPONSE, 0, streams[index].id,
                                    buffer, (uint32_t)got) != 0) {
                         channel_ok = false;

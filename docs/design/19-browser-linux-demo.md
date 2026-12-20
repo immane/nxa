@@ -1,15 +1,19 @@
 # Browser Linux demo: implementation plan
 
-Status: **P0, P1 and P2 passed on 2026-12-20; P3+ pending.** A real i686 Linux
-guest runs under QEMU and v86 in headless Chromium; the P1 image has a private
+Status: **P0–P2 passed on 2026-12-20; P3 in progress (controlled guest-port
+proxy verified; provider transport pending).** A real i686 Linux guest runs
+under QEMU and v86 in headless Chromium; the P1 image has a private
 virtio-console installer and Bubblewrap 0.13.1 profile A verified; P2 adds
 persistent TUI/Shell PTYs and an authenticated loopback Web proxy on private
 virtio-console channels, with real model-driven `host_exec`/`host_read` and
-stream cancellation verified using a deterministic fixture. Evidence is in
+stream cancellation verified using a deterministic fixture; P3 groundwork adds
+allowlisted loopback guest-port HTTP/SSE forwarding, a Worker/MessageChannel
+VM transport and an isolated sandboxed preview shell. Evidence is in
 [webvm-p0.json](../tasks/evidence/webvm-p0.json),
 [webvm-p1.json](../tasks/evidence/webvm-p1.json),
-[webvm-p2.json](../tasks/evidence/webvm-p2.json) and
-[webvm-progress.md](../tasks/webvm-progress.md). Provider compatibility,
+[webvm-p2.json](../tasks/evidence/webvm-p2.json),
+[webvm-guest-port-proxy.json](../tasks/evidence/webvm-guest-port-proxy.json)
+and [webvm-progress.md](../tasks/webvm-progress.md). Provider compatibility,
 checkpoint recovery and production deployment are still unverified. No sandbox
 exception is established by this document.
 
@@ -230,6 +234,24 @@ machine. Instead:
    sessions as independent until concurrent session ownership is verified.
    Test file visibility and conflicting writes. Do not promise automatic
    transfer of an in-flight conversation between frontends.
+
+### Guest-port proxy and isolated preview
+
+The hvc3 Web channel accepts an optional BE16 guest port on OPEN. Explicit
+ports come only from the root-owned `/etc/nxa-webvm/guest-ports` allowlist
+(empty in production, baked into the image and manifest), always target
+`127.0.0.1:<port>`, allow only `GET`/`HEAD`/`POST`, and bound request (64 KiB),
+response (1 MiB) and concurrency (4 guest streams). The managed nxa target
+keeps hidden per-boot bearer injection and origin checks; allowlisted ports
+preserve caller authentication and never receive the nxa bearer. v86,
+package verification, the private installer and channel clients run in a
+module Worker behind a generation-bound MessageChannel RPC that independently
+validates ports, methods, routes, headers, sizes and concurrency. A dedicated
+preview shell renders guest HTML/JS only inside an opaque-origin sandboxed
+iframe (`sandbox="allow-scripts"` plus a restrictive inline CSP), refuses
+responses carrying `X-Frame-Options` or CSP `frame-ancestors`, and never
+executes guest HTML in the marketing page; native nxa headers remain
+untouched. The trusted nxa Web client still needs its dedicated adapter (P5).
 
 ## 7. Network bridge: implement the boundary first
 

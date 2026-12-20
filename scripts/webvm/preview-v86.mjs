@@ -16,7 +16,7 @@ const root = path.resolve(import.meta.dirname, '../..');
 const artifacts = path.resolve(option('artifacts', path.join(root, 'dist/webvm')));
 const v86Dir = path.resolve(option('v86-dir'));
 const firmwareDir = path.resolve(option('firmware-dir'));
-const protocolFile = path.join(root, 'scripts/webvm/installer-protocol.mjs');
+const protocolFile = path.join(root, 'website/lib/vm/installer-protocol.js');
 const port = Number(option('port', '8787'));
 
 const files = new Map([
