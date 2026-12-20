@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createGuestVmClient } from "../lib/vm/client.js";
 import { useI18n } from "./I18n";
+import { containWheel, guardEmbeddedView } from "./inputGuards";
 
 const VIEWS = [
   { id: "terminal", labelKey: "demo.terminal", fallback: "Terminal", channel: 1 },
@@ -194,8 +195,14 @@ function WebPanel({ client, active, t }) {
 
 function WebFrame({ client, onFailure, t }) {
   const bindFrame = useRef(null);
+  const frameGuard = useRef(null);
   const [listening, setListening] = useState(false);
   const [connected, setConnected] = useState(false);
+
+  useEffect(() => () => {
+    frameGuard.current?.();
+    frameGuard.current = null;
+  }, []);
 
   useEffect(() => {
     // Every iframe starts request IDs at 1. Keep replies and cancellation local to this attempt.
@@ -337,7 +344,12 @@ function WebFrame({ client, onFailure, t }) {
   return (
     <div className="vm-web-shell">
       <iframe
-        onLoad={(event) => bindFrame.current?.(event.currentTarget)}
+        onLoad={(event) => {
+          const frame = event.currentTarget;
+          frameGuard.current?.();
+          frameGuard.current = guardEmbeddedView(frame);
+          bindFrame.current?.(frame);
+        }}
         className="vm-web-frame"
         src="/nxa-web/index.html?bridge=2"
         title={t("demo.webTitle", "nxa Web · trusted demo shell")}
@@ -351,6 +363,7 @@ function WebFrame({ client, onFailure, t }) {
 export default function WebVmWorkspace() {
   const { t } = useI18n();
   const workspaceRef = useRef(null);
+  const panelsRef = useRef(null);
   const [bootKey, setBootKey] = useState(0);
   const [client, setClient] = useState(null);
   const [readyInfo, setReadyInfo] = useState(null);
@@ -443,6 +456,8 @@ export default function WebVmWorkspace() {
       }
     };
   }, [bootKey]);
+
+  useEffect(() => containWheel(panelsRef.current), []);
 
   useEffect(() => {
     const onFullscreen = () => setFullscreen(document.fullscreenElement === workspaceRef.current);
@@ -570,7 +585,7 @@ export default function WebVmWorkspace() {
             </button>
           </div>
         </div>
-        <div className="vm-tab-panels">
+        <div ref={panelsRef} className="vm-tab-panels">
           {!configured ? (
             <div className="vm-panel">
               <div className="vm-notice">

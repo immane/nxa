@@ -84,6 +84,7 @@ try {
   assert(html.includes('Nano eXecution Agent'), 'SSR hero title missing');
   assert(html.includes('curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh'), 'install command missing from SSR');
   assert((html.match(/hreflang=/gi) || []).length >= 10, 'alternate hreflang links missing from SSR');
+  assert(html.includes('maximum-scale=1') && html.includes('user-scalable=no'), 'viewport zoom lock missing from SSR');
   const options = [...html.matchAll(/<option[^>]*value="([^"]+)"/g)].map((match) => match[1]);
   for (const locale of ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'de', 'fr', 'es', 'ru', 'pt-BR']) {
     assert(options.includes(locale), `language option ${locale} missing`);
@@ -167,12 +168,103 @@ try {
   assert(await frame.locator('#message').isEnabled(), 'Web composer is disabled');
   console.log('P5: default Web view connected with Ink theme');
 
+  // Zoom is locked and wheel input inside vm-tab-panels never scrolls the page.
+  const zoomLocked = await page.evaluate(() => {
+    const wheel = new WheelEvent('wheel', { deltaY: -100, ctrlKey: true, cancelable: true, bubbles: true });
+    const key = new KeyboardEvent('keydown', { key: '+', ctrlKey: true, cancelable: true, bubbles: true });
+    document.body.dispatchEvent(wheel);
+    document.body.dispatchEvent(key);
+    return wheel.defaultPrevented && key.defaultPrevented;
+  });
+  assert(zoomLocked, 'page zoom wheel/key gestures were not blocked');
+  await page.evaluate(() => {
+    document.documentElement.style.scrollBehavior = 'auto';
+    const rect = document.querySelector('.vm-workspace').getBoundingClientRect();
+    window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - 90), behavior: 'instant' });
+  });
+  const webPanels = await page.locator('.vm-tab-panels').boundingBox();
+  const beforeWebWheel = await page.evaluate(() => window.scrollY);
+  await page.mouse.move(webPanels.x + webPanels.width / 2, webPanels.y + webPanels.height / 2);
+  for (const delta of [500, -500, 500]) {
+    await page.mouse.wheel(0, delta);
+    await sleep(100);
+  }
+  assert(await page.evaluate(() => window.scrollY) === beforeWebWheel, 'wheel inside Web vm-tab-panels scrolled the page');
+  result.flags.wheelContainment = true;
+  console.log('P5: zoom lock and inner wheel containment passed');
+
+  // Settings dialog scrolls its content from both the content area and non-scrollable chrome.
+  await frame.locator('#open-settings').click();
+  await frame.waitForSelector('#settings[open]');
+  const webFrameBox = await page.locator('#demo-panel-web iframe.vm-web-frame').boundingBox();
+  const framePoint = async (selector) => {
+    const point = await frame.evaluate((sel) => {
+      const rect = document.querySelector(sel).getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    }, selector);
+    return { x: webFrameBox.x + point.x, y: webFrameBox.y + point.y };
+  };
+  const settingsContentPoint = await framePoint('.settings-content');
+  await page.mouse.move(settingsContentPoint.x, settingsContentPoint.y);
+  const beforeSettingsScroll = await frame.evaluate(() => document.querySelector('.settings-content').scrollTop);
+  await page.mouse.wheel(0, 240);
+  await sleep(150);
+  const afterContentScroll = await frame.evaluate(() => document.querySelector('.settings-content').scrollTop);
+  assert(afterContentScroll > beforeSettingsScroll, `wheel in settings content did not scroll (${beforeSettingsScroll} -> ${afterContentScroll})`);
+  const dialogHeadingPoint = await framePoint('#settings > .dialog-heading');
+  await page.mouse.move(dialogHeadingPoint.x, dialogHeadingPoint.y);
+  await page.mouse.wheel(0, 240);
+  await sleep(150);
+  const afterHeadingScroll = await frame.evaluate(() => document.querySelector('.settings-content').scrollTop);
+  assert(afterHeadingScroll > afterContentScroll, `wheel over settings dialog chrome did not scroll content (${afterContentScroll} -> ${afterHeadingScroll})`);
+  const pointInSettings = async (selector) => {
+    await frame.evaluate((sel) => {
+      const content = document.querySelector('.settings-content');
+      const target = document.querySelector(sel);
+      const contentRect = content.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      content.scrollTop += targetRect.top - contentRect.top - 120;
+    }, selector);
+    return framePoint(selector);
+  };
+  const themePreviewPoint = await pointInSettings('.theme-preview');
+  const beforeThemePreview = await frame.evaluate(() => document.querySelector('.settings-content').scrollTop);
+  await page.mouse.move(themePreviewPoint.x, themePreviewPoint.y);
+  await page.mouse.wheel(0, 120);
+  await sleep(120);
+  const afterThemePreview = await frame.evaluate(() => document.querySelector('.settings-content').scrollTop);
+  assert(afterThemePreview > beforeThemePreview, `wheel over theme preview did not scroll settings (${beforeThemePreview} -> ${afterThemePreview})`);
+  const backgroundPreviewPoint = await pointInSettings('.background-preview');
+  const beforeBackgroundPreview = await frame.evaluate(() => document.querySelector('.settings-content').scrollTop);
+  await page.mouse.move(backgroundPreviewPoint.x, backgroundPreviewPoint.y);
+  await page.mouse.wheel(0, -120);
+  await sleep(120);
+  const afterBackgroundPreview = await frame.evaluate(() => document.querySelector('.settings-content').scrollTop);
+  assert(afterBackgroundPreview < beforeBackgroundPreview, `wheel over background preview did not scroll settings (${beforeBackgroundPreview} -> ${afterBackgroundPreview})`);
+  assert(await page.evaluate(() => window.scrollY) === beforeWebWheel, 'settings dialog scrolling scrolled the page');
+  await frame.locator('#close-settings').click();
+  await frame.waitForFunction(() => !document.querySelector('#settings[open]'));
+  result.flags.settingsScroll = true;
+  console.log('P5: settings dialog content scrolling passed');
+
   await page.locator('#demo-tab-terminal').click();
   await page.waitForSelector('#demo-panel-terminal .xterm', { timeout: 30000 });
   await page.locator('#demo-panel-terminal .vm-terminal').click();
   await page.waitForFunction(() => document.querySelector('#demo-panel-terminal .xterm-rows')?.textContent?.includes('Connect a provider'));
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => document.querySelector('#demo-panel-terminal .xterm-rows')?.textContent?.includes('composer'));
+  await page.evaluate(() => {
+    const rect = document.querySelector('.vm-workspace').getBoundingClientRect();
+    window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - 90), behavior: 'instant' });
+  });
+  const termPanels = await page.locator('.vm-tab-panels').boundingBox();
+  const beforeTermWheel = await page.evaluate(() => window.scrollY);
+  await page.mouse.move(termPanels.x + termPanels.width / 2, termPanels.y + termPanels.height / 2);
+  for (const delta of [500, -500, 500]) {
+    await page.mouse.wheel(0, delta);
+    await sleep(100);
+  }
+  assert(await page.evaluate(() => window.scrollY) === beforeTermWheel, 'wheel inside Terminal vm-tab-panels scrolled the page');
 
   // Shell view command through the real xterm/PTY/browser Worker path.
   await page.locator('#demo-tab-shell').click();

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useI18n, LOCALES } from "./I18n";
 import WebVmWorkspace from "./WebVmWorkspace";
+import { lockZoom } from "./inputGuards";
 
 function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", selectKey = "ui.select", className = "copy" }) {
   const { t } = useI18n();
@@ -27,6 +28,8 @@ function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", sel
 
 export default function LandingPage() {
   const { locale, setLocale, t } = useI18n();
+
+  useEffect(() => lockZoom(window), []);
 
   useEffect(() => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return undefined;
