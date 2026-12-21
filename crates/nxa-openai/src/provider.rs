@@ -4929,7 +4929,7 @@ mod saved_key_tests {
             "auto",
             "free/Vireonix/paid",
             "free/example.org/auto",
-            "free/OVHcloud/auto",
+            "free/OVHcloud/Qwen3.6-27B",
             "free/Kilo/auto",
         ] {
             assert!(OpenAiProvider::free(id).is_err());
@@ -5007,8 +5007,6 @@ mod opencode_go_tests {
         let body = auto.request_body(&request).unwrap();
         assert_eq!(body["stream"], false);
         assert!(body.get("stream_options").is_none());
-        let other = OpenAiProvider::free("free/OVHcloud/Qwen3.6-27B").unwrap();
-        assert_eq!(other.request_body(&request).unwrap()["stream"], true);
         let kilo = OpenAiProvider::free("free/Kilo/kilo-auto/free").unwrap();
         let kilo_body = kilo.request_body(&request).unwrap();
         assert_eq!(kilo_body["model"], "kilo-auto/free");

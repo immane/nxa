@@ -56,7 +56,7 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-プロジェクトで `nxa` を実行します。[Free (Auto)](../../QUICKSTART.md#free-auto) では API キーなしでオンラインモデルを使えます。コンテキストは Kilo、Vireonix、または OVHcloud に送信され、無料プロバイダーは内容を記録し、学習に利用する場合があります。独自のプロバイダーを選ぶ場合は API キーを貼り付けて Enter を押してください。ローカルの Ollama ではキーは不要です。別のプロバイダーを追加するには `/connect`、モデルを切り替えるには `:model` を使います。[インストーラーの詳細とベータ版のフォールバック](../../QUICKSTART.md#install-the-terminal)。
+プロジェクトで `nxa` を実行します。[Free (Auto)](../../QUICKSTART.md#free-auto) では API キーなしでオンラインモデルを使えます。コンテキストは Kilo または Vireonix に送信され、無料プロバイダーは内容を記録し、学習に利用する場合があります。独自のプロバイダーを選ぶ場合は API キーを貼り付けて Enter を押してください。ローカルの Ollama ではキーは不要です。別のプロバイダーを追加するには `/connect`、モデルを切り替えるには `:model` を使います。[インストーラーの詳細とベータ版のフォールバック](../../QUICKSTART.md#install-the-terminal)。
 
 > Git レビュー、プロジェクトチェック、ドキュメント取得、多言語コードナビゲーション、MCP ブリッジ用のオプションのスタンドアロンコマンドツールは [`plugins/`](../../plugins/README.md) にあります。実験的なアプリケーションレベルの拡張機能サポート、Goal リファレンスホスト、TypeScript/Python SDK は [`extensions/`](../../extensions/README.md) にあります。
 

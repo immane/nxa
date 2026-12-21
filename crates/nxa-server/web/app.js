@@ -814,8 +814,12 @@ function freeChoice(model = null) {
   return {
     provider: '@free', model,
     label: model ? `Free · ${model.slice(5)}` : 'Free (Auto)',
-    detail: 'Kilo / Vireonix / OVHcloud · no API key · rate limited',
+    detail: 'Kilo / Vireonix · no API key · rate limited',
   };
+}
+
+function isRetiredFreeModel(model) {
+  return typeof model === 'string' && model.startsWith('free/OVHcloud/');
 }
 
 function buildChoices(config) {
@@ -1514,7 +1518,7 @@ function updateConnectionDetail() {
   const models = Array.isArray(state.config?.models) ? state.config.models.length : 0;
   dom.connectionDetail.textContent = models
     ? `Connected. ${providers} provider${providers === 1 ? '' : 's'} and ${models} model${models === 1 ? '' : 's'} available.`
-    : 'Connected. Free uses Kilo, Vireonix or OVHcloud without a provider API key.';
+    : 'Connected. Free uses Kilo or Vireonix without a provider API key.';
 }
 
 function configModeLabel(mode) {
@@ -1812,7 +1816,7 @@ function renderProviderList() {
   dom.providerList.replaceChildren();
   const providers = Array.isArray(state.config?.providers) ? state.config.providers : [];
   if (!providers.length) {
-    dom.providerList.append(label(node('p', 'config-empty'), 'No providers configured. Free uses Kilo, Vireonix or OVHcloud without an API key.'));
+    dom.providerList.append(label(node('p', 'config-empty'), 'No providers configured. Free uses Kilo or Vireonix without an API key.'));
   }
   for (const provider of providers) {
     const item = node('div', 'config-item');
@@ -3108,7 +3112,10 @@ async function openSavedSession(id) {
   }
   const serverBound = listed && Object.hasOwn(listed, 'project');
   const savedBinding = listed && Object.hasOwn(listed, 'provider') ? listed : meta;
-  if (savedBinding.provider === '@free' && savedBinding.model?.startsWith('free/')) {
+  if (savedBinding.provider === '@free' && isRetiredFreeModel(savedBinding.model)) {
+    choice = null;
+    needsModel = true;
+  } else if (savedBinding.provider === '@free' && savedBinding.model?.startsWith('free/')) {
     choice = freeChoice(savedBinding.model);
     needsModel = false;
   } else if (choice?.provider === '@free') {
@@ -3476,7 +3483,7 @@ function confirmFree() {
     return false;
   }
   if (!state.freeConsent) {
-    state.freeConsent = window.confirm(t('Free sends chat history, code and tool results to Kilo, Vireonix or OVHcloud. Free providers may log or use them for training. Avoid private data. Continue?'));
+    state.freeConsent = window.confirm(t('Free sends chat history, code and tool results to Kilo or Vireonix. Free providers may log or use them for training. Avoid private data. Continue?'));
   }
   return state.freeConsent;
 }
@@ -3489,7 +3496,8 @@ async function resolveFreeChoice() {
   if (selection !== state.selection || generation !== state.connectGeneration) {
     throw new ApiError(409, 'Connection or model changed during Free discovery.');
   }
-  const model = result?.models?.find(id => !state.freeUnavailable?.has(id));
+  // The Demo can run an older bundled guest that still advertises retired models.
+  const model = result?.models?.find(id => !isRetiredFreeModel(id) && !state.freeUnavailable?.has(id));
   if (!model) state.freeUnavailable?.clear();
   if (!model?.startsWith('free/')) throw new ApiError(503, 'Free unavailable. Retry later or connect a provider.');
   Object.assign(selection, freeChoice(model));

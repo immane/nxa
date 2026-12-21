@@ -180,6 +180,7 @@ function fixture(respond, streams) {
   );
   for (const [start, end] of [
     ['function parkedRunStatus(', 'function setConnectionStatus('],
+    ['function isRetiredFreeModel(', 'function buildChoices('],
     ['function sessionSwitchLocked(', 'function updateProjectTreeState('],
     ['async function loadSessionHistory(', 'function renderHistoricalAssistant('],
     ['function currentSavedView(', 'function setSessionTitleFromInput('],
@@ -512,6 +513,23 @@ test('history is visible before restore and sending early preserves the draft wi
   assert.deepEqual(f.requests.map(r => r.path), [
     '/sessions/saved/history?before=latest&limit=100', '/sessions/saved/restore', '/sessions/saved/inbox',
   ]);
+});
+
+test('a saved OVHcloud session opens history and waits for a new model', async () => {
+  const f = fixture(path => {
+    assert.match(path, /\/history\?/);
+    return { items: [{ sequence: 9 }], next_before: 1 };
+  });
+  f.state.savedSessions = [{
+    session: 'saved', provider: '@free', model: 'free/OVHcloud/Qwen3.6-27B',
+  }];
+  await f.run("openSavedSession('saved')");
+  f.tick();
+  await f.settled();
+  assert.deepEqual(f.rendered, [[9]]);
+  assert.equal(f.state.savedView.needsModel, true);
+  assert.equal(f.state.selection, null);
+  assert.equal(f.requests.length, 1);
 });
 
 test('restore failure stays silent until send and never hides saved history', async () => {

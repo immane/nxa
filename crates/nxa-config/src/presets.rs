@@ -36,18 +36,6 @@ pub const FREE_SOURCES: &[ProviderPreset] = &[
         name: "Vireonix",
         ..FREE
     },
-    ProviderPreset {
-        name: "OVHcloud",
-        endpoint: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
-        recommended: &[
-            "Qwen3.6-27B",
-            "Qwen3.5-397B-A17B",
-            "gpt-oss-120b",
-            "gpt-oss-20b",
-            "Qwen3.5-9B",
-        ],
-        ..FREE
-    },
 ];
 
 /// Every browser-direct HTTPS origin needed by built-in provider presets.
