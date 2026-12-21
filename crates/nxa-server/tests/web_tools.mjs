@@ -74,7 +74,7 @@ function fixture() {
       dom.conversation.append(card);
     }
     ${source.slice(source.indexOf('function node('), source.indexOf('function setRunStatus('))}
-    ${source.slice(source.indexOf('function handleEvent('), source.indexOf('/* Markdown */'))}
+    ${source.slice(source.indexOf('function hasStreamGap('), source.indexOf('/* Markdown */'))}
     ${source.slice(source.indexOf('function toolPresentation('), source.indexOf('/* Approvals */'))}
     ${source.slice(source.indexOf('function showApproval('), source.indexOf('/* Usage */'))}
   `, context);

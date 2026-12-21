@@ -240,7 +240,7 @@ pub struct ProviderProfile {
     pub default_model: String,
     /// Configured context limit of the default model, not all provider models.
     pub context_window_tokens: Option<u32>,
-    /// Optional task-request fallback; currently supported only by Ollama Chat Completions.
+    /// Optional task-request fallback for Ollama and official DeepSeek Chat Completions.
     /// Explicit request hints take precedence; this does not control reasoning visibility.
     pub task_reasoning_effort: Option<ReasoningEffort>,
     /// Whether new sessions may select this provider. Disabled entries remain

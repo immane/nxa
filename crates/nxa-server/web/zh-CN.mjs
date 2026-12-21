@@ -227,7 +227,7 @@ export default {
   "Default (inherit)": "默认（继承）",
   "On (low effort)": "开启（低强度）",
   "Off": "关闭",
-  "Default leaves each provider's behavior unchanged. Model overrides provider, which overrides this global setting. Use Low or Off only if all models you run use a detected Ollama Direct / Chat Completions endpoint. Other providers cannot run with an effective override. Changes apply to the next run and do not change reasoning visibility.": "默认会保持各提供商的行为不变。模型设置会覆盖提供商设置，提供商设置会覆盖此全局设置。仅当你运行的所有模型都使用检测到的 Ollama Direct / Chat Completions 端点时，才使用低强度或关闭。其他提供商无法在有效覆盖下运行。更改会应用于下一次运行，并且不会改变推理内容的可见性。",
+  "Default leaves each provider's behavior unchanged. Model overrides provider, which overrides this global setting. Low and Off require a direct Ollama or official DeepSeek Chat Completions endpoint. Other providers cannot run with an effective override. Changes apply to the next run and do not change reasoning visibility.": "默认会保持各提供商的行为不变。模型设置会覆盖提供商设置，提供商设置会覆盖此全局设置。「低」和「关闭」需要 Ollama 直连或 DeepSeek 官方 Chat Completions 端点。其他提供商无法在有效覆盖下运行。更改会应用于下一次运行，并且不会改变推理内容的可见性。",
   "Save thinking": "保存思考设置",
 
   // Projects
@@ -388,8 +388,9 @@ export default {
   "Loading history…": "正在加载历史记录…",
   "Loading models…": "正在加载模型…",
   "Local key reference": "本地密钥引用",
-  "Low and Off require a detected Ollama Direct / Chat Completions endpoint.": "「低」和「关闭」仅适用于检测到的 Ollama 直连 / Chat Completions 端点。",
-  "Low and Off require a detected Ollama Direct / Chat Completions endpoint. Clear the current model, provider or global override before running.": "「低」和「关闭」仅适用于检测到的 Ollama 直连 / Chat Completions 端点。运行前请恢复当前模型、提供商或全局设置的默认值。",
+  "Global default for the next run. Low and Off require a direct Ollama or official DeepSeek Chat Completions endpoint.": "下一次运行的全局默认设置。「低」和「关闭」需要 Ollama 直连或 DeepSeek 官方 Chat Completions 端点。",
+  "Low and Off require a direct Ollama or official DeepSeek Chat Completions endpoint.": "「低」和「关闭」需要 Ollama 直连或 DeepSeek 官方 Chat Completions 端点。",
+  "Low and Off require a direct Ollama or official DeepSeek Chat Completions endpoint. Clear the current model, provider or global override before running.": "「低」和「关闭」需要 Ollama 直连或 DeepSeek 官方 Chat Completions 端点。运行前请恢复当前模型、提供商或全局设置的默认值。",
   "Max output tokens must be a positive integer.": "最大输出令牌数必须为正整数。",
   "Message or run a task · / commands · @ project files": "输入消息或任务 · / 命令 · @ 项目文件",
   "Model for the next task; active runs keep their current model": "下一个任务使用此模型；运行中的任务不受影响",

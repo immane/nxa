@@ -11137,7 +11137,7 @@ mod cov_live_wiring {
             resolve_live_adapter(&selected, |_, _| Ok("fixture".to_owned())),
             LiveResolve::Failed(
                 ErrorCategory::InvalidInput,
-                "global thinking override requires an Ollama Direct / Chat Completions endpoint; change global thinking to Default"
+                "global thinking override requires a direct Ollama or official DeepSeek Chat Completions endpoint; change global thinking to Default"
             )
         ));
         let mut latest = selected.clone();
@@ -11154,7 +11154,7 @@ mod cov_live_wiring {
             resolve_live_adapter(&snapshot, |_, _| Ok("fixture".to_owned())),
             LiveResolve::Failed(
                 ErrorCategory::InvalidInput,
-                "global thinking override requires an Ollama Direct / Chat Completions endpoint; change global thinking to Default"
+                "global thinking override requires a direct Ollama or official DeepSeek Chat Completions endpoint; change global thinking to Default"
             )
         ));
         assert_eq!(binding.lock().unwrap().config.task_reasoning_effort(), None);

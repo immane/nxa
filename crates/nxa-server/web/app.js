@@ -2033,7 +2033,9 @@ function supportsThinkingOverride(adapter, protocol, endpoint) {
   if (adapter !== 'direct' || protocol !== 'chat_completions') return false;
   try {
     const url = new URL(endpoint);
-    return ['http:', 'https:'].includes(url.protocol) && (url.port === '11434' || url.hostname.toLowerCase().includes('ollama'));
+    const host = url.hostname.toLowerCase();
+    return (url.protocol === 'https:' && !url.port && host === 'api.deepseek.com')
+      || (['http:', 'https:'].includes(url.protocol) && (url.port === '11434' || host.includes('ollama')));
   } catch (_) { return false; }
 }
 
@@ -2045,8 +2047,8 @@ function updateThinkingChoices(scope, adapter, protocol, endpoint, inherited) {
   const hint = dom[`${scope}ThinkingHint`];
   if (supported) label(hint, 'Default inherits higher-level settings. Low may only turn thinking on.');
   else if (effective && effective !== 'inherit') label(hint,
-    'Low and Off require a detected Ollama Direct / Chat Completions endpoint. Clear the current model, provider or global override before running.');
-  else label(hint, 'Low and Off require a detected Ollama Direct / Chat Completions endpoint.');
+    'Low and Off require a direct Ollama or official DeepSeek Chat Completions endpoint. Clear the current model, provider or global override before running.');
+  else label(hint, 'Low and Off require a direct Ollama or official DeepSeek Chat Completions endpoint.');
 }
 
 function updateProviderThinkingChoices() {
@@ -3330,7 +3332,7 @@ function leaveCurrentSession() {
       status: parkedRunStatus(),
       run: state.run, lastSeq: state.lastSeq, approvals, inbox: state.inbox, outcome: state.lastOutcome,
       activity,
-      events: [], eventChars: 0, pendingApprovalEvents: new Map(), transcriptTruncated: false,
+      events: [], eventChars: 0, pendingApprovalEvents: new Map(), transcriptTruncated: false, streamGap: false,
     };
     state.parkedSessions.set(state.session, view);
     // Resetting the foreground must not clear the parked collections.
@@ -3368,10 +3370,11 @@ function showParkedSession(id, view) {
       if (entry.start) {
         startDisplayingRun(entry.start.run, entry.start.input, inboxImageRetry(entry.start));
         if (entry.start.kind === 'child-completion') renderChildCompletion(entry.start);
-      } else handleEvent(entry.event);
+      } else handleEvent(entry.event, false);
     }
-    for (const event of view.pendingApprovalEvents.values()) handleEvent(event);
+    for (const event of view.pendingApprovalEvents.values()) handleEvent(event, false);
     state.lastSeq = view.lastSeq;
+    if (view.streamGap) showStreamGap();
     if (view.transcriptTruncated) {
       addNotice('warning', 'Some transcript content was omitted while this conversation was in the background.',
         'background-transcript-truncated');
@@ -4173,6 +4176,7 @@ function recordParkedEvent(stream, event, length) {
   const seq = Number(event.seq);
   if (Number.isInteger(seq) && seq > 0) {
     if (view.lastSeq !== null && seq <= view.lastSeq) return;
+    if (hasStreamGap(view.lastSeq, seq)) view.streamGap = true;
     view.lastSeq = seq;
   }
   const call = event.detail?.call;
@@ -4213,18 +4217,24 @@ function recordParkedEvent(stream, event, length) {
   }
 }
 
-function handleEvent(event) {
+function hasStreamGap(previous, next) {
+  return next !== (previous ?? 0) + 1;
+}
+
+function showStreamGap() {
+  addNotice(
+    'warning',
+    'Some earlier events were unavailable. This transcript may be incomplete.',
+    'stream-gap',
+  );
+}
+
+function handleEvent(event, checkStreamGap = true) {
   if (!event || typeof event !== 'object') return;
   const seq = Number(event.seq);
   if (Number.isInteger(seq) && seq > 0) {
     if (state.lastSeq !== null && seq <= state.lastSeq) return;
-    if (state.lastSeq === null ? seq !== 1 : seq !== state.lastSeq + 1) {
-      addNotice(
-        'warning',
-        'Some earlier events were unavailable. This transcript may be incomplete.',
-        'stream-gap',
-      );
-    }
+    if (checkStreamGap && hasStreamGap(state.lastSeq, seq)) showStreamGap();
     state.lastSeq = seq;
   }
 
@@ -8237,7 +8247,7 @@ function renderEffortOptions() {
   }
   const effective = effectiveEffort();
   const override = effective !== current ? ` This model resolves to ${EFFORT_LABELS[effective] || effective} through its own or its provider's override.` : '';
-  dom.menuEffortHelp.textContent = `Global default for the next run. Low and Off are only available for detected Ollama Direct / Chat Completions endpoints.${override}`;
+  dom.menuEffortHelp.textContent = `${t('Global default for the next run. Low and Off require a direct Ollama or official DeepSeek Chat Completions endpoint.')}${override}`;
 }
 
 /* Sidebar visibility */

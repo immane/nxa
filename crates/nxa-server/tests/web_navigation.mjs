@@ -452,6 +452,7 @@ test('parked transcript overflow still delivers exact approvals and terminal eve
   assert.equal(approval.call, 'call-pending');
   assert.equal(approval.argumentDetails.children[1].textContent, '{"file":"notes.md"}');
   assert.match(f.notices.at(-1).textContent, /transcript content was omitted/);
+  assert.ok(!f.notices.some(notice => /earlier events were unavailable/.test(notice.textContent)));
 
   await f.run("openSavedSession('saved')");
   for (let seq = 10; seq <= 15; seq += 1) {
@@ -465,6 +466,22 @@ test('parked transcript overflow still delivers exact approvals and terminal eve
   assert.equal(Boolean(f.dom.disconnect.disabled), false);
   await f.run("openSavedSession('old')");
   assert.equal(f.state.lastOutcome, 'completed');
+  assert.ok(!f.notices.some(notice => /earlier events were unavailable/.test(notice.textContent)));
+});
+
+test('a real sequence gap while parked is still reported when returning', async () => {
+  const streams = streamFixture();
+  const f = fixture(path => {
+    if (path.endsWith('/inbox')) return { items: [] };
+    if (path.includes('/history?')) return { items: [], next_before: 1 };
+    assert.fail(`unexpected request: ${path}`);
+  }, streams);
+  f.run("startDisplayingRun('first', 'Original')");
+  await f.run("openSavedSession('saved')");
+  streams.emit('/sessions/old/runs/first/events', 2, 'assistant-text', { text: 'Later text' });
+  await f.settled();
+  await f.run("openSavedSession('old')");
+  assert.ok(f.notices.some(notice => /earlier events were unavailable/.test(notice.textContent)));
 });
 
 test('history is visible before restore and sending early preserves the draft without auto-submission', async () => {

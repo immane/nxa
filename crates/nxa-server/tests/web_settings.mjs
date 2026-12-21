@@ -873,7 +873,7 @@ test('saving freezes editors, prevents duplicate writes, preserves failures and 
 
 test('unsupported thinking choices explain inherited overrides without altering them', () => {
   const f = thinkingFixture({ task_reasoning_effort: 'low' });
-  f.state.config.providers[0].endpoint = 'https://api.deepseek.com';
+  f.state.config.providers[0].endpoint = 'https://api.deepseek.com.example.org';
   for (const scope of ['provider', 'model']) {
     const select = f.dom[`${scope}TaskThinking`];
     select.options = ['inherit', 'low', 'none'].map(value => ({ value }));
@@ -884,6 +884,20 @@ test('unsupported thinking choices explain inherited overrides without altering 
   }
   assert.equal(f.state.config.task_reasoning_effort, 'low');
   assert.equal(f.requests.length, 0);
+});
+
+test('official DeepSeek enables Low and Off at every settings scope', () => {
+  const f = thinkingFixture();
+  f.state.config.providers[0].endpoint = 'https://api.deepseek.com/v1';
+  for (const select of [f.dom.taskThinking, f.dom.providerTaskThinking, f.dom.modelTaskThinking]) {
+    select.options = ['inherit', 'low', 'none'].map(value => ({ value }));
+  }
+  f.run("renderConfigEditors(); editProvider('local'); editModel('fast')");
+  for (const select of [f.dom.taskThinking, f.dom.providerTaskThinking, f.dom.modelTaskThinking]) {
+    assert.deepEqual(select.options.map(option => option.disabled), [false, false, false]);
+  }
+  assert.equal(f.run("supportsThinkingOverride('direct', 'chat_completions', 'http://api.deepseek.com')"), false);
+  assert.equal(f.run("supportsThinkingOverride('relay', 'chat_completions', 'https://api.deepseek.com')"), false);
 });
 
 test('referenced providers explain deletion refusal without sending a request', async () => {

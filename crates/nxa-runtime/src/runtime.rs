@@ -13209,31 +13209,25 @@ mod cov_runtime_topup_private {
             }
         }
 
-        for incremental in [false, true] {
-            for reason in [
+        let failures = [
+            ("transport interrupted", RetryGuidance::RetryAfterBackoff),
+            (
+                "provider reply tool call is missing an id",
+                RetryGuidance::SafeToRetry,
+            ),
+        ]
+        .map(|(message, retry)| {
+            ProviderEvent::Failed(AgentError::new(ErrorCategory::Protocol, message, retry).unwrap())
+        });
+        let finishes = [FinishReason::Incomplete, FinishReason::OutputLimit].map(|reason| {
+            ProviderEvent::TurnFinished(TurnFinished::new(
+                reason,
+                Usage::new(None, None, UsageFinality::Final),
                 None,
-                Some(FinishReason::Incomplete),
-                Some(FinishReason::OutputLimit),
-            ] {
-                let terminal = reason.map_or_else(
-                    || {
-                        ProviderEvent::Failed(
-                            AgentError::new(
-                                ErrorCategory::Protocol,
-                                "transport interrupted",
-                                RetryGuidance::RetryAfterBackoff,
-                            )
-                            .unwrap(),
-                        )
-                    },
-                    |reason| {
-                        ProviderEvent::TurnFinished(TurnFinished::new(
-                            reason,
-                            Usage::new(None, None, UsageFinality::Final),
-                            None,
-                        ))
-                    },
-                );
+            ))
+        });
+        for incremental in [false, true] {
+            for terminal in failures.iter().chain(&finishes).cloned() {
                 let provider = Arc::new(Provider {
                     inner: ScriptedProvider::new(vec![
                         vec![

@@ -205,10 +205,12 @@ affects only that model's new bindings, without changing other providers. Puttin
 the same field at the root supplies a global fallback to all inheriting models.
 Leave it omitted (or `"inherit"`) to keep the current installation unchanged.
 
-Only detected Ollama Chat Completions endpoints currently support this fallback;
-explicit provider/model overrides require `"adapter": "direct"` and
-`"protocol": "chat_completions"`. An effective global override on an unsupported
-selected adapter also fails explicitly, rather than being silently ignored.
+Detected Ollama and official DeepSeek Chat Completions endpoints support this
+fallback. For DeepSeek, `"low"` explicitly enables thinking at low effort and
+`"none"` disables thinking. Explicit provider/model overrides require
+`"adapter": "direct"` and `"protocol": "chat_completions"`. An effective global
+override on an unsupported selected adapter also fails explicitly, rather than
+being silently ignored.
 The adapter enforces endpoint support. The fallback applies only when a request has no
 explicit reasoning hint. Summary requests retain their explicit hint regardless
 of these settings.

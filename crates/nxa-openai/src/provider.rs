@@ -425,11 +425,12 @@ impl OpenAiProvider {
             profile.protocol,
         )?;
         if profile.task_reasoning_effort.is_some()
-            && (profile.adapter != nxa_config::AdapterKind::Direct || !adapter.is_ollama_endpoint())
+            && (profile.adapter != nxa_config::AdapterKind::Direct
+                || !(adapter.is_ollama_endpoint() || adapter.is_deepseek_endpoint()))
         {
             return Err(provider_error_inner(
                 ErrorCategory::UnsupportedCapability,
-                "task reasoning effort requires an Ollama Chat Completions endpoint",
+                "task reasoning effort requires an Ollama or official DeepSeek Chat Completions endpoint",
             ));
         }
         adapter.task_reasoning_effort = profile.task_reasoning_effort;
@@ -651,6 +652,13 @@ impl OpenAiProvider {
     pub fn is_ollama_endpoint(&self) -> bool {
         self.protocol == ProtocolKind::ChatCompletions
             && (self.port == 11_434 || self.host.to_ascii_lowercase().contains("ollama"))
+    }
+
+    fn is_deepseek_endpoint(&self) -> bool {
+        self.protocol == ProtocolKind::ChatCompletions
+            && self.use_tls
+            && self.port == 443
+            && self.host.eq_ignore_ascii_case("api.deepseek.com")
     }
 
     /// Whether this is the official OpenCode Go Chat Completions endpoint.
@@ -983,10 +991,20 @@ impl OpenAiProvider {
                 .expect("chat request")
                 .remove("stream_options");
         }
-        if self.is_ollama_endpoint()
-            && let Some(effort) = request.reasoning_effort().or(self.task_reasoning_effort)
-        {
-            body["reasoning_effort"] = Value::String(effort.as_str().to_owned());
+        if let Some(effort) = request.reasoning_effort().or(self.task_reasoning_effort) {
+            if self.is_deepseek_endpoint() {
+                match effort {
+                    nxa_core::ReasoningEffort::Disabled => {
+                        body["thinking"] = json!({"type": "disabled"});
+                    }
+                    nxa_core::ReasoningEffort::Low => {
+                        body["thinking"] = json!({"type": "enabled"});
+                        body["reasoning_effort"] = json!("low");
+                    }
+                }
+            } else if self.is_ollama_endpoint() {
+                body["reasoning_effort"] = Value::String(effort.as_str().to_owned());
+            }
         }
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools);
@@ -1070,6 +1088,7 @@ impl OpenAiProvider {
         );
         #[cfg(unix)]
         let bridge_socket = self.bridge_socket_path();
+        let recover_missing_tool_id = self.is_deepseek_endpoint();
         retry_exchange(
             &self.operational_settings,
             context,
@@ -1093,6 +1112,7 @@ impl OpenAiProvider {
                                 context,
                                 tracked_sink,
                                 self.protocol,
+                                recover_missing_tool_id,
                             ),
                             Err(failure) => vec![failure],
                         };
@@ -1112,6 +1132,7 @@ impl OpenAiProvider {
                             context,
                             tracked_sink,
                             self.protocol,
+                            recover_missing_tool_id,
                         ),
                         Err(failure) => vec![failure],
                     }
@@ -1138,6 +1159,7 @@ impl OpenAiProvider {
                                 context,
                                 tracked_sink,
                                 self.protocol,
+                                recover_missing_tool_id,
                             )
                         }
                         Err(failure) => vec![failure],
@@ -1274,8 +1296,8 @@ fn has_retryable_terminal(events: &[ProviderEvent]) -> bool {
 }
 
 /// Logs only static provider diagnostics, retry classification, and numeric
-/// HTTP status. Request/response bodies, prompts, and credentials never enter
-/// this diagnostic line.
+/// metadata. Request/response bodies, prompts, and credentials never enter this
+/// diagnostic line.
 fn log_provider_failure(
     error: &AgentError,
     attempt: usize,
@@ -1292,12 +1314,13 @@ fn log_provider_failure(
     };
     let http_status = correlation("http_status");
     let phase = correlation("phase");
+    let tool_index = correlation("tool_index");
     let retry = delay.map_or_else(
         || "not-scheduled".to_owned(),
         |delay| format!("in {delay:?}"),
     );
     diagnostic(format_args!(
-        "nxa-openai: provider attempt {attempt}/{max_attempts} failed: category={:?}, retry={:?} ({retry}), http_status={http_status}, phase={phase}, elapsed_ms={}, message={}",
+        "nxa-openai: provider attempt {attempt}/{max_attempts} failed: category={:?}, retry={:?} ({retry}), http_status={http_status}, phase={phase}, tool_index={tool_index}, elapsed_ms={}, message={}",
         error.category(),
         error.retry(),
         elapsed.as_millis(),
@@ -2502,6 +2525,7 @@ fn stream_response(
     context: &ProviderContext,
     sink: &(dyn Fn(ProviderEvent) + Send + Sync),
     protocol: ProtocolKind,
+    recover_missing_tool_id: bool,
 ) -> Vec<ProviderEvent> {
     let mut head_buf = Vec::new();
     let body_start = loop {
@@ -2576,7 +2600,7 @@ fn stream_response(
             )];
         }
         let body = decode_body(&head, &body);
-        let events = events_for_protocol(status, &head, &body, protocol);
+        let events = events_for_protocol(status, &head, &body, protocol, recover_missing_tool_id);
         if matches!(events.as_slice(), [ProviderEvent::Failed(error)] if error.category() == ErrorCategory::Protocol)
             && serde_json::from_slice::<Value>(&body).is_err_and(|error| error.is_eof())
         {
@@ -2616,7 +2640,7 @@ fn stream_response(
             }
         }
     }
-    let mut live = SseLive::new(chunked);
+    let mut live = SseLive::new(chunked, recover_missing_tool_id);
     if !body_start.is_empty() {
         match live.feed(&body_start, sink) {
             Ok(Some(batch)) => return batch,
@@ -2796,7 +2820,7 @@ fn apply_sse_data(acc: &mut SseAccum, payload: &str) -> Result<SseApplied, Vec<P
 /// Builds the authoritative batch from aggregated SSE state: at most one
 /// text delta at `item-0`, the complete thinking trace (when the vendor
 /// sent one), calls numbered from `item-1`, then exactly one terminal.
-fn finalize_sse(acc: &SseAccum) -> Vec<ProviderEvent> {
+fn finalize_sse(acc: &SseAccum, recover_missing_tool_id: bool) -> Vec<ProviderEvent> {
     if acc.text.len()
         + acc.reasoning.len()
         + acc
@@ -2824,12 +2848,39 @@ fn finalize_sse(acc: &SseAccum) -> Vec<ProviderEvent> {
         });
     }
     let mut ready = Vec::new();
-    for (position, (_, call)) in acc.fragments.iter().enumerate() {
+    for (position, (index, call)) in acc.fragments.iter().enumerate() {
         let item_key = format!("item-{}", position + 1);
         // Shape-only triage before identity validation: an empty id or name
         // means fragments never arrived, which is a different vendor shape
         // problem than a malformed identifier. No values are echoed.
         if call.id.is_empty() {
+            if recover_missing_tool_id && acc.reason == "length" {
+                // The token limit can cut off a tool call before its identity
+                // arrives. Keep the output-limit outcome and discard all calls.
+                ready.clear();
+                break;
+            }
+            // An official DeepSeek turn that finished with a malformed tool
+            // call can be retried by the runtime. No candidates are released,
+            // and SafeToRetry avoids a second schedule in the adapter.
+            if recover_missing_tool_id && acc.reason == "tool_calls" {
+                let mut correlation = CorrelationData::new();
+                correlation
+                    .push("phase", "tool_calls_missing_id")
+                    .expect("static tool-call phase is safe");
+                correlation
+                    .push("tool_index", index.to_string())
+                    .expect("numeric tool index is safe");
+                return vec![ProviderEvent::Failed(
+                    AgentError::with_correlation(
+                        ErrorCategory::Protocol,
+                        "provider reply tool call is missing an id",
+                        correlation,
+                        RetryGuidance::SafeToRetry,
+                    )
+                    .expect("static safe provider message builds"),
+                )];
+            }
             return vec![provider_error(
                 ErrorCategory::Protocol,
                 "provider reply tool call is missing an id",
@@ -3287,6 +3338,7 @@ struct SseLive {
     last_usage: (Option<u64>, Option<u64>, Option<u64>, Option<u64>),
     raw_bytes: usize,
     records: usize,
+    recover_missing_tool_id: bool,
 }
 
 #[cfg(test)]
@@ -3385,7 +3437,7 @@ mod cache_usage_tests {
 
     #[test]
     fn streaming_usage_keeps_earlier_cache_fields_across_later_chunks() {
-        let mut parser = SseLive::new(false);
+        let mut parser = SseLive::new(false, false);
         let seen = std::sync::Mutex::new(Vec::new());
         let sink = |event| seen.lock().unwrap().push(event);
         parser
@@ -3415,7 +3467,7 @@ mod cache_usage_tests {
 
     #[test]
     fn streaming_provisional_usage_carries_cache_observation() {
-        let mut parser = SseLive::new(false);
+        let mut parser = SseLive::new(false, false);
         let seen = std::sync::Mutex::new(Vec::new());
         let sink = |event| seen.lock().unwrap().push(event);
         parser
@@ -3442,7 +3494,7 @@ mod live_reasoning_tests {
 
     #[test]
     fn streams_both_vendor_fields_and_keeps_one_complete_batch_trace() {
-        let mut parser = SseLive::new(false);
+        let mut parser = SseLive::new(false, false);
         let seen = Mutex::new(Vec::new());
         let sink = |event| seen.lock().unwrap().push(event);
         assert!(
@@ -3485,8 +3537,82 @@ mod live_reasoning_tests {
     }
 }
 
+#[cfg(test)]
+mod deepseek_stream_tests {
+    use super::*;
+
+    const CALL_FRAGMENTS: &[u8] = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[",
+        "{\"index\":0,\"id\":\"call_0\",\"function\":{\"name\":\"host_read\",\"arguments\":\"{}\"}},",
+        "{\"index\":1,\"function\":{\"name\":\"host_read\",\"arguments\":\"{}\"}}]}}]}\n\n",
+    )
+    .as_bytes();
+
+    #[test]
+    fn finished_idless_batch_does_not_release_even_the_valid_tool_call() {
+        for (official_deepseek, expected_retry) in [
+            (true, RetryGuidance::SafeToRetry),
+            (false, RetryGuidance::DoNotRetry),
+        ] {
+            let mut parser = SseLive::new(false, official_deepseek);
+            let sink = |event| assert!(matches!(event, ProviderEvent::ReasoningDelta { .. }));
+            assert!(parser.feed(CALL_FRAGMENTS, &sink).unwrap().is_none());
+            let batch = parser
+                .feed(
+                    b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+                    &sink,
+                )
+                .unwrap()
+                .unwrap();
+            assert!(matches!(batch.as_slice(), [ProviderEvent::Failed(error)]
+                if error.category() == ErrorCategory::Protocol && error.retry() == expected_retry));
+        }
+    }
+
+    #[test]
+    fn a_late_id_fragment_completes_the_second_call() {
+        let mut parser = SseLive::new(false, true);
+        let sink = |_| {};
+        assert!(parser.feed(CALL_FRAGMENTS, &sink).unwrap().is_none());
+        let batch = parser
+            .feed(
+                b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_1\"}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+                &sink,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            batch
+                .iter()
+                .filter(|event| matches!(event, ProviderEvent::ToolCallReady(_)))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_truncated_idless_batch_keeps_the_output_limit_outcome() {
+        let mut parser = SseLive::new(false, true);
+        let sink = |_| {};
+        assert!(parser.feed(CALL_FRAGMENTS, &sink).unwrap().is_none());
+        let batch = parser
+            .feed(
+                b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+                &sink,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            batch.as_slice(),
+            [ProviderEvent::ReasoningDelta { .. }, ProviderEvent::TurnFinished(finished)]
+                if finished.reason() == FinishReason::OutputLimit
+        ));
+    }
+}
+
 impl SseLive {
-    fn new(chunked: bool) -> Self {
+    fn new(chunked: bool, recover_missing_tool_id: bool) -> Self {
         Self {
             dechunker: chunked.then(Dechunker::new),
             buf: Vec::new(),
@@ -3494,6 +3620,7 @@ impl SseLive {
             last_usage: (None, None, None, None),
             raw_bytes: 0,
             records: 0,
+            recover_missing_tool_id,
         }
     }
 
@@ -3535,7 +3662,7 @@ impl SseLive {
             };
             let payload = payload.trim();
             if payload == "[DONE]" {
-                return Ok(Some(finalize_sse(&self.acc)));
+                return Ok(Some(finalize_sse(&self.acc, self.recover_missing_tool_id)));
             }
             if payload.is_empty() {
                 continue;
@@ -4105,33 +4232,23 @@ fn unsupported_child_context() -> ProviderEvent {
     )
 }
 
-/// Maps one HTTP exchange to provider events: at most one text delta at
-/// `item-0`, calls numbered from `item-1`, then exactly one terminal.
-///
-/// Servers that honour `stream: true` answer `text/event-stream` (possibly
-/// chunked): `data:` JSON chunks plus `data: [DONE]`. A plain single-JSON
-/// reply is still accepted for servers that ignore the flag.
-fn events_for(status: u16, head: &str, body: &[u8]) -> Vec<ProviderEvent> {
-    if !(200..300).contains(&status) {
-        return vec![status_error(status)];
-    }
-    if is_sse(head, body) {
-        return events_for_sse(body);
-    }
-    events_for_json(body)
-}
-
 fn events_for_protocol(
     status: u16,
     head: &str,
     body: &[u8],
     protocol: ProtocolKind,
+    recover_missing_tool_id: bool,
 ) -> Vec<ProviderEvent> {
-    if protocol == ProtocolKind::ChatCompletions {
-        return events_for(status, head, body);
-    }
     if !(200..300).contains(&status) {
         return vec![status_error(status)];
+    }
+    if protocol == ProtocolKind::ChatCompletions {
+        // Some servers omit the SSE content type or ignore `stream: true`.
+        return if is_sse(head, body) {
+            events_for_sse(body, recover_missing_tool_id)
+        } else {
+            events_for_json(body)
+        };
     }
     if is_sse(head, body) {
         return vec![provider_error(
@@ -4415,7 +4532,7 @@ fn is_sse(head: &str, body: &[u8]) -> bool {
 /// per-index `delta.tool_calls` fragments assemble before any candidate is
 /// built. A strict `[DONE]` terminator is required; its absence is a
 /// `Protocol` truncation, never an implied stop.
-fn events_for_sse(body: &[u8]) -> Vec<ProviderEvent> {
+fn events_for_sse(body: &[u8], recover_missing_tool_id: bool) -> Vec<ProviderEvent> {
     let text = String::from_utf8_lossy(body);
     let mut acc = SseAccum::default();
     let mut done = false;
@@ -4442,7 +4559,7 @@ fn events_for_sse(body: &[u8]) -> Vec<ProviderEvent> {
             "provider stream ended without termination",
         )];
     }
-    finalize_sse(&acc)
+    finalize_sse(&acc, recover_missing_tool_id)
 }
 
 /// One streamed tool-call assembly slot, keyed by chunk index.
@@ -4999,7 +5116,7 @@ mod reasoning_effort_tests {
     }
 
     #[test]
-    fn reasoning_effort_is_sent_only_to_ollama_chat_completions() {
+    fn reasoning_effort_is_sent_to_ollama_but_not_generic_chat_completions() {
         let credential = CredentialRef::env_var("TEST_TOKEN").unwrap();
         let ollama = OpenAiProvider::new(
             "http://ollama:11434/v1",
@@ -5020,6 +5137,37 @@ mod reasoning_effort_tests {
         assert!(body.get("reasoning_effort").is_none());
         let body = ollama.request_body(&request(false)).unwrap();
         assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn official_deepseek_thinking_controls_are_explicit_and_opt_in() {
+        let mut profile = profile("https://api.deepseek.com/v1", ProtocolKind::ChatCompletions);
+        let body = OpenAiProvider::from_profile(&profile, "deepseek-flash")
+            .unwrap()
+            .request_body(&request(false))
+            .unwrap();
+        assert!(body.get("thinking").is_none());
+        assert!(body.get("reasoning_effort").is_none());
+
+        profile.task_reasoning_effort = Some(ReasoningEffort::Low);
+        let body = OpenAiProvider::from_profile(&profile, "deepseek-flash")
+            .unwrap()
+            .request_body(&request(false))
+            .unwrap();
+        assert_eq!(body["thinking"]["type"], "enabled");
+        assert_eq!(body["reasoning_effort"], "low");
+
+        profile.task_reasoning_effort = Some(ReasoningEffort::Disabled);
+        let provider = OpenAiProvider::from_profile(&profile, "deepseek-flash").unwrap();
+        let body = provider.request_body(&request(false)).unwrap();
+        assert_eq!(body["thinking"]["type"], "disabled");
+        assert!(body.get("reasoning_effort").is_none());
+        let summary = provider.request_body(&request(true)).unwrap();
+        assert_eq!(summary["thinking"]["type"], "enabled");
+        assert_eq!(summary["reasoning_effort"], "low");
+
+        profile.endpoint = Some("https://api.deepseek.com.example.org/v1".into());
+        assert!(OpenAiProvider::from_profile(&profile, "deepseek-flash").is_err());
     }
 
     fn profile(endpoint: &str, protocol: ProtocolKind) -> ProviderProfile {
@@ -5137,7 +5285,7 @@ mod reasoning_effort_tests {
             );
             assert_eq!(
                 error.message(),
-                "task reasoning effort requires an Ollama Chat Completions endpoint"
+                "task reasoning effort requires an Ollama or official DeepSeek Chat Completions endpoint"
             );
         }
     }
@@ -5692,6 +5840,45 @@ mod retry_policy_tests {
     }
 
     #[test]
+    fn deepseek_idless_sse_keeps_recovery_without_sse_content_type() {
+        let context = ProviderContext::new(Duration::ZERO, false, None);
+        for reason in ["tool_calls", "length"] {
+            let response = format!(
+                concat!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\n\r\n",
+                    "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[",
+                    "{{\"index\":0,\"function\":{{\"name\":\"host_read\",\"arguments\":\"{{}}\"}}}}",
+                    "]}},\"finish_reason\":\"{}\"}}]}}\n\ndata: [DONE]\n\n",
+                ),
+                reason,
+            );
+            let mut source = ScriptedSource([response.into_bytes()].into());
+            let events = stream_response(
+                &mut source,
+                None,
+                &context,
+                &|_| panic!("buffered SSE must not deliver provisional events"),
+                ProtocolKind::ChatCompletions,
+                true,
+            );
+            if reason == "tool_calls" {
+                assert!(
+                    matches!(events.as_slice(), [ProviderEvent::Failed(error)]
+                    if error.category() == ErrorCategory::Protocol
+                        && error.retry() == RetryGuidance::SafeToRetry),
+                    "{events:?}"
+                );
+            } else {
+                assert!(
+                    matches!(events.as_slice(), [ProviderEvent::TurnFinished(finished)]
+                    if finished.reason() == FinishReason::OutputLimit),
+                    "{events:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn premature_eof_before_delivery_retries_and_can_complete() {
         for first in [
             "",
@@ -5720,6 +5907,7 @@ mod retry_policy_tests {
                         &context,
                         sink,
                         ProtocolKind::ChatCompletions,
+                        false,
                     )
                 },
                 |_, _, _| Ok(()),
@@ -5763,6 +5951,7 @@ mod retry_policy_tests {
                     &context,
                     sink,
                     ProtocolKind::AnthropicMessages,
+                    false,
                 )
             },
             |_, _, _| Ok(()),
@@ -5793,6 +5982,7 @@ mod retry_policy_tests {
                     &context,
                     sink,
                     ProtocolKind::ChatCompletions,
+                    false,
                 )
             },
             |_, _, _| panic!("must not replay provisional text"),

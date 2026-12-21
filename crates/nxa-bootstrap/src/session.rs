@@ -427,11 +427,11 @@ where
         .as_ref()
         .is_some_and(|entry| entry.task_reasoning_effort.is_some())
     {
-        "model thinking override requires an Ollama Direct / Chat Completions endpoint; change model thinking to Default"
+        "model thinking override requires a direct Ollama or official DeepSeek Chat Completions endpoint; change model thinking to Default"
     } else if profile.task_reasoning_effort.is_some() {
-        "provider thinking override requires an Ollama Direct / Chat Completions endpoint; change provider thinking to Default"
+        "provider thinking override requires a direct Ollama or official DeepSeek Chat Completions endpoint; change provider thinking to Default"
     } else {
-        "global thinking override requires an Ollama Direct / Chat Completions endpoint; change global thinking to Default"
+        "global thinking override requires a direct Ollama or official DeepSeek Chat Completions endpoint; change global thinking to Default"
     };
     let mut profile = profile;
     profile.task_reasoning_effort = resolve_task_reasoning_effort(config, id, model)?;
