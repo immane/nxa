@@ -10,9 +10,9 @@ No server executes user tasks or proxies model traffic for the demo.
 
 ## Highlights
 
-- Retro terminal landing page with an on-demand terminal recording (excerpted
-  from `../docs/images/demo.gif`), Web and desktop screenshots, a live demo,
-  and copyable example prompts and install commands.
+- Retro terminal landing page with an animated terminal GIF (excerpted from
+  `../docs/images/demo.gif`), Web and desktop screenshots, a live demo, and
+  copyable example prompts and install commands.
 - Live WebVM workspace with Terminal, Web, Browser and Shell views, Save,
   Reset, Fullscreen and a resizable panel.
 - Trusted same-origin nxa Web client connected to the guest server through a

@@ -5,7 +5,7 @@ import { useI18n, LOCALES } from "./I18n";
 import WebVmWorkspace from "./WebVmWorkspace";
 import { lockZoom } from "./inputGuards";
 
-function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", selectKey = "ui.select", className = "copy" }) {
+function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", selectKey = "ui.select", className = "copy", parens = false }) {
   const { t } = useI18n();
   const [state, setState] = useState("idle");
   const copy = async () => {
@@ -21,7 +21,7 @@ function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", sel
   const text = state === "done" ? t(copiedKey, "copied") : state === "select" ? t(selectKey, "select") : t(labelKey, "copy");
   return (
     <button className={className} type="button" onClick={copy} data-state={state === "done" ? "done" : undefined}>
-      {text}
+      {parens ? "(" : null}<span>{text}</span>{parens ? ")" : null}
     </button>
   );
 }
@@ -47,13 +47,10 @@ function ProductPreview() {
         </div>
       </div>
       <div className="preview-frame" key={view}>
-        {view === "terminal" ? (
-          <video controls muted playsInline preload="none" poster="/assets/terminal.jpg"
-            src="/assets/terminal.mp4" aria-label={t("hero.recording")} />
-        ) : (
-          <img src={view === "web" ? "/assets/web.jpg" : "/assets/appearance.jpg"}
-            alt={view === "web" ? t("surfaces.web.alt") : t("surfaces.desktop.alt")} />
-        )}
+        <img
+          src={view === "terminal" ? "/assets/terminal.gif" : view === "web" ? "/assets/web.png" : "/assets/appearance.png"}
+          alt={view === "terminal" ? t("hero.recording") : view === "web" ? t("surfaces.web.alt") : t("surfaces.desktop.alt")}
+        />
       </div>
       <figcaption className="term-cap">
         {view === "terminal" ? t("hero.recording") : view === "web" ? "nxa / Web" : "nxa / macOS"}
@@ -175,11 +172,12 @@ export default function LandingPage() {
         </section>
 
         <WebVmWorkspace />
+        <p className="examples-hint">{t("demo.examples")}</p>
         <div className="examples">
           {["demo.homepage", "demo.clock"].map((key) => (
             <div className="code" key={key}>
               <span id={key}>{t(key)}</span>
-              <CopyButton target={key} />
+              <CopyButton target={key} parens />
             </div>
           ))}
         </div>
