@@ -131,7 +131,7 @@ impl Controls {
             let (name, description, schema) = if start {
                 (
                     "delegate_start",
-                    "Start a read-only background task. Explore can answer directly or investigate the project. Propose suggests one exact text replacement. Collect the result with delegate_await. Omit thinking to inherit configured settings; use off or low only on supported Ollama Direct / Chat Completions endpoints.",
+                    "Start a read-only background task. Explore can answer directly or investigate the project. Propose suggests one exact text replacement. Collect the result with delegate_await. Omit thinking to inherit configured settings; use off or low only on direct Ollama or official DeepSeek Chat Completions endpoints.",
                     json!({
                         "type": "object",
                         "properties": {

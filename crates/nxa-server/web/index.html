@@ -371,7 +371,7 @@
         <option value="low" data-i18n>On (low effort)</option>
         <option value="none" data-i18n>Off</option>
       </select>
-      <p class="hint" id="thinking-hint" data-i18n>Default leaves each provider's behavior unchanged. Model overrides provider, which overrides this global setting. Use Low or Off only if all models you run use a detected Ollama Direct / Chat Completions endpoint. Other providers cannot run with an effective override. Changes apply to the next run and do not change reasoning visibility.</p>
+      <p class="hint" id="thinking-hint" data-i18n>Default leaves each provider's behavior unchanged. Model overrides provider, which overrides this global setting. Low and Off require a direct Ollama or official DeepSeek Chat Completions endpoint. Other providers cannot run with an effective override. Changes apply to the next run and do not change reasoning visibility.</p>
       <div class="dialog-actions"><button class="primary" id="save-thinking" type="submit" data-i18n>Save thinking</button></div>
       <p class="dialog-status status" id="thinking-status" role="status"></p>
     </form>

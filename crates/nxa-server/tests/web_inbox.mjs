@@ -12,7 +12,7 @@ test('Free discovers only after consent and never replaces a configured choice',
     state, ApiError: Error, updateModelDisplay() {},
     api: async (path, options) => {
       calls.push([path, JSON.stringify(options.body)]);
-      return { models: ['free/Vireonix/auto'] };
+      return { models: ['free/OVHcloud/Qwen3.6-27B', 'free/Vireonix/auto'] };
     },
   });
   vm.runInContext(source.slice(source.indexOf('function freeChoice('), source.indexOf('function buildProjectChoices(')), context);

@@ -55,10 +55,16 @@ Summary generation remains independently capped at 4,096 tokens. These are local
 request budgets, not proof of the model's actual serving limits.
 
 Summary requests also carry an optional `ReasoningEffort::Low` hint. The
-OpenAI-compatible adapter sends `reasoning_effort: "low"` only to detected
-Ollama Chat Completions endpoints; other endpoint types do not receive the
-field. This is a provider-defined effort preference, not a hard reasoning-token
-budget or a guarantee that the model will spend fewer tokens.
+OpenAI-compatible adapter sends `reasoning_effort: "low"` to detected Ollama
+and official DeepSeek Chat Completions endpoints. For DeepSeek it also explicitly
+enables thinking for this hint. This is a provider-defined effort preference,
+not a hard reasoning-token budget or a guarantee that the model will spend
+fewer tokens.
+
+If an official DeepSeek stream finishes with a tool call missing its ID, no call
+from that response is admitted. The runtime may make up to two bounded recovery
+attempts. If the stream reports the output limit instead, the incomplete tool
+calls are discarded and the existing output-limit recovery applies.
 
 When a validated summary turn ends with `OutputLimit`, the runtime discards all
 partial output and may split that source chunk in half, with at most two

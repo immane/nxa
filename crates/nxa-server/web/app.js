@@ -814,8 +814,12 @@ function freeChoice(model = null) {
   return {
     provider: '@free', model,
     label: model ? `Free · ${model.slice(5)}` : 'Free (Auto)',
-    detail: 'Kilo / Vireonix / OVHcloud · no API key · rate limited',
+    detail: 'Kilo / Vireonix · no API key · rate limited',
   };
+}
+
+function isRetiredFreeModel(model) {
+  return typeof model === 'string' && model.startsWith('free/OVHcloud/');
 }
 
 function buildChoices(config) {
@@ -1514,7 +1518,7 @@ function updateConnectionDetail() {
   const models = Array.isArray(state.config?.models) ? state.config.models.length : 0;
   dom.connectionDetail.textContent = models
     ? `Connected. ${providers} provider${providers === 1 ? '' : 's'} and ${models} model${models === 1 ? '' : 's'} available.`
-    : 'Connected. Free uses Kilo, Vireonix or OVHcloud without a provider API key.';
+    : 'Connected. Free uses Kilo or Vireonix without a provider API key.';
 }
 
 function configModeLabel(mode) {
@@ -1812,7 +1816,7 @@ function renderProviderList() {
   dom.providerList.replaceChildren();
   const providers = Array.isArray(state.config?.providers) ? state.config.providers : [];
   if (!providers.length) {
-    dom.providerList.append(label(node('p', 'config-empty'), 'No providers configured. Free uses Kilo, Vireonix or OVHcloud without an API key.'));
+    dom.providerList.append(label(node('p', 'config-empty'), 'No providers configured. Free uses Kilo or Vireonix without an API key.'));
   }
   for (const provider of providers) {
     const item = node('div', 'config-item');
@@ -2033,7 +2037,9 @@ function supportsThinkingOverride(adapter, protocol, endpoint) {
   if (adapter !== 'direct' || protocol !== 'chat_completions') return false;
   try {
     const url = new URL(endpoint);
-    return ['http:', 'https:'].includes(url.protocol) && (url.port === '11434' || url.hostname.toLowerCase().includes('ollama'));
+    const host = url.hostname.toLowerCase();
+    return (url.protocol === 'https:' && !url.port && host === 'api.deepseek.com')
+      || (['http:', 'https:'].includes(url.protocol) && (url.port === '11434' || host.includes('ollama')));
   } catch (_) { return false; }
 }
 
@@ -2045,8 +2051,8 @@ function updateThinkingChoices(scope, adapter, protocol, endpoint, inherited) {
   const hint = dom[`${scope}ThinkingHint`];
   if (supported) label(hint, 'Default inherits higher-level settings. Low may only turn thinking on.');
   else if (effective && effective !== 'inherit') label(hint,
-    'Low and Off require a detected Ollama Direct / Chat Completions endpoint. Clear the current model, provider or global override before running.');
-  else label(hint, 'Low and Off require a detected Ollama Direct / Chat Completions endpoint.');
+    'Low and Off require a direct Ollama or official DeepSeek Chat Completions endpoint. Clear the current model, provider or global override before running.');
+  else label(hint, 'Low and Off require a direct Ollama or official DeepSeek Chat Completions endpoint.');
 }
 
 function updateProviderThinkingChoices() {
@@ -3106,7 +3112,10 @@ async function openSavedSession(id) {
   }
   const serverBound = listed && Object.hasOwn(listed, 'project');
   const savedBinding = listed && Object.hasOwn(listed, 'provider') ? listed : meta;
-  if (savedBinding.provider === '@free' && savedBinding.model?.startsWith('free/')) {
+  if (savedBinding.provider === '@free' && isRetiredFreeModel(savedBinding.model)) {
+    choice = null;
+    needsModel = true;
+  } else if (savedBinding.provider === '@free' && savedBinding.model?.startsWith('free/')) {
     choice = freeChoice(savedBinding.model);
     needsModel = false;
   } else if (choice?.provider === '@free') {
@@ -3330,7 +3339,7 @@ function leaveCurrentSession() {
       status: parkedRunStatus(),
       run: state.run, lastSeq: state.lastSeq, approvals, inbox: state.inbox, outcome: state.lastOutcome,
       activity,
-      events: [], eventChars: 0, pendingApprovalEvents: new Map(), transcriptTruncated: false,
+      events: [], eventChars: 0, pendingApprovalEvents: new Map(), transcriptTruncated: false, streamGap: false,
     };
     state.parkedSessions.set(state.session, view);
     // Resetting the foreground must not clear the parked collections.
@@ -3368,10 +3377,11 @@ function showParkedSession(id, view) {
       if (entry.start) {
         startDisplayingRun(entry.start.run, entry.start.input, inboxImageRetry(entry.start));
         if (entry.start.kind === 'child-completion') renderChildCompletion(entry.start);
-      } else handleEvent(entry.event);
+      } else handleEvent(entry.event, false);
     }
-    for (const event of view.pendingApprovalEvents.values()) handleEvent(event);
+    for (const event of view.pendingApprovalEvents.values()) handleEvent(event, false);
     state.lastSeq = view.lastSeq;
+    if (view.streamGap) showStreamGap();
     if (view.transcriptTruncated) {
       addNotice('warning', 'Some transcript content was omitted while this conversation was in the background.',
         'background-transcript-truncated');
@@ -3473,7 +3483,7 @@ function confirmFree() {
     return false;
   }
   if (!state.freeConsent) {
-    state.freeConsent = window.confirm(t('Free sends chat history, code and tool results to Kilo, Vireonix or OVHcloud. Free providers may log or use them for training. Avoid private data. Continue?'));
+    state.freeConsent = window.confirm(t('Free sends chat history, code and tool results to Kilo or Vireonix. Free providers may log or use them for training. Avoid private data. Continue?'));
   }
   return state.freeConsent;
 }
@@ -3486,7 +3496,8 @@ async function resolveFreeChoice() {
   if (selection !== state.selection || generation !== state.connectGeneration) {
     throw new ApiError(409, 'Connection or model changed during Free discovery.');
   }
-  const model = result?.models?.find(id => !state.freeUnavailable?.has(id));
+  // The Demo can run an older bundled guest that still advertises retired models.
+  const model = result?.models?.find(id => !isRetiredFreeModel(id) && !state.freeUnavailable?.has(id));
   if (!model) state.freeUnavailable?.clear();
   if (!model?.startsWith('free/')) throw new ApiError(503, 'Free unavailable. Retry later or connect a provider.');
   Object.assign(selection, freeChoice(model));
@@ -4173,6 +4184,7 @@ function recordParkedEvent(stream, event, length) {
   const seq = Number(event.seq);
   if (Number.isInteger(seq) && seq > 0) {
     if (view.lastSeq !== null && seq <= view.lastSeq) return;
+    if (hasStreamGap(view.lastSeq, seq)) view.streamGap = true;
     view.lastSeq = seq;
   }
   const call = event.detail?.call;
@@ -4213,18 +4225,24 @@ function recordParkedEvent(stream, event, length) {
   }
 }
 
-function handleEvent(event) {
+function hasStreamGap(previous, next) {
+  return next !== (previous ?? 0) + 1;
+}
+
+function showStreamGap() {
+  addNotice(
+    'warning',
+    'Some earlier events were unavailable. This transcript may be incomplete.',
+    'stream-gap',
+  );
+}
+
+function handleEvent(event, checkStreamGap = true) {
   if (!event || typeof event !== 'object') return;
   const seq = Number(event.seq);
   if (Number.isInteger(seq) && seq > 0) {
     if (state.lastSeq !== null && seq <= state.lastSeq) return;
-    if (state.lastSeq === null ? seq !== 1 : seq !== state.lastSeq + 1) {
-      addNotice(
-        'warning',
-        'Some earlier events were unavailable. This transcript may be incomplete.',
-        'stream-gap',
-      );
-    }
+    if (checkStreamGap && hasStreamGap(state.lastSeq, seq)) showStreamGap();
     state.lastSeq = seq;
   }
 
@@ -8237,7 +8255,7 @@ function renderEffortOptions() {
   }
   const effective = effectiveEffort();
   const override = effective !== current ? ` This model resolves to ${EFFORT_LABELS[effective] || effective} through its own or its provider's override.` : '';
-  dom.menuEffortHelp.textContent = `Global default for the next run. Low and Off are only available for detected Ollama Direct / Chat Completions endpoints.${override}`;
+  dom.menuEffortHelp.textContent = `${t('Global default for the next run. Low and Off require a direct Ollama or official DeepSeek Chat Completions endpoint.')}${override}`;
 }
 
 /* Sidebar visibility */

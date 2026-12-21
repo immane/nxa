@@ -51,7 +51,7 @@ irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 
 Run `nxa` in your project. Choose [Free (Auto)](QUICKSTART.md#free-auto)
 for anonymous online inference, or choose a provider and paste your API key.
-Free sends context to Kilo, Vireonix, or OVHcloud; free providers may log prompts
+Free sends context to Kilo or Vireonix; free providers may log prompts
 or use them for training.
 Local Ollama skips the key. Use `/connect` to add another provider
 and `:model` to switch models. [Installer details and beta fallback](QUICKSTART.md#install-the-terminal).

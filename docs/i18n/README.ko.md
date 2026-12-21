@@ -56,7 +56,7 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-프로젝트에서 `nxa`를 실행하세요. [Free (Auto)](../../QUICKSTART.md#free-auto)를 선택하면 API 키 없이 온라인 모델을 사용할 수 있습니다. 컨텍스트는 Kilo, Vireonix 또는 OVHcloud로 전송되며 무료 프로바이더는 이를 기록하거나 학습에 사용할 수 있습니다. 직접 프로바이더를 선택하려면 API 키를 붙여 넣고 Enter를 누릅니다. 로컬 Ollama는 키가 필요 없습니다. 다른 프로바이더를 추가하려면 `/connect`를, 모델을 전환하려면 `:model`을 사용하세요. [설치 프로그램 세부 정보 및 베타 폴백](../../QUICKSTART.md#install-the-terminal).
+프로젝트에서 `nxa`를 실행하세요. [Free (Auto)](../../QUICKSTART.md#free-auto)를 선택하면 API 키 없이 온라인 모델을 사용할 수 있습니다. 컨텍스트는 Kilo 또는 Vireonix로 전송되며 무료 프로바이더는 이를 기록하거나 학습에 사용할 수 있습니다. 직접 프로바이더를 선택하려면 API 키를 붙여 넣고 Enter를 누릅니다. 로컬 Ollama는 키가 필요 없습니다. 다른 프로바이더를 추가하려면 `/connect`를, 모델을 전환하려면 `:model`을 사용하세요. [설치 프로그램 세부 정보 및 베타 폴백](../../QUICKSTART.md#install-the-terminal).
 
 > Git 리뷰, 프로젝트 검사, 문서 가져오기, 다국어 코드 탐색, MCP 브리지를 위한 선택적 독립형 명령 도구는 [`plugins/`](../../plugins/README.md)에 있습니다. 실험적인 애플리케이션 수준 확장 지원, Goal 참조 호스트, TypeScript/Python SDK는 [`extensions/`](../../extensions/README.md)에 있습니다.
 

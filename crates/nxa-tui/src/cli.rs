@@ -7407,8 +7407,9 @@ mod cov_main_topup {
             assert!(key.is_empty());
             Ok(vec![
                 "free/unknown".into(),
-                "free/Vireonix/auto".into(),
                 "free/OVHcloud/gpt-oss-20b".into(),
+                "free/Kilo/kilo-auto/free".into(),
+                "free/Vireonix/auto".into(),
             ])
         });
         connect::open(&mut front);
@@ -7423,8 +7424,11 @@ mod cov_main_topup {
         })
         .await
         .unwrap();
-        assert_eq!(front.active_model.as_deref(), Some("free/Vireonix/auto"));
-        assert_eq!(front.free_alternatives, ["free/OVHcloud/gpt-oss-20b"]);
+        assert_eq!(
+            front.active_model.as_deref(),
+            Some("free/Kilo/kilo-auto/free")
+        );
+        assert_eq!(front.free_alternatives, ["free/Vireonix/auto"]);
         assert!(front.config_snapshot().providers().is_empty());
         assert!(front.config_snapshot().models().is_empty());
     }
@@ -7432,12 +7436,10 @@ mod cov_main_topup {
     #[test]
     fn free_rate_limit_switches_only_the_next_selection_without_recording_use() {
         let (run, mut front) = frontend_with(defaults_config());
-        let model = "free/Vireonix/auto".to_owned();
+        let model = "free/Kilo/kilo-auto/free".to_owned();
         front.active_model = Some(model.clone());
         front.run_models.insert(run.clone(), model);
-        front
-            .free_alternatives
-            .push("free/OVHcloud/gpt-oss-20b".into());
+        front.free_alternatives.push("free/Vireonix/auto".into());
         let error = nxa_core::AgentError::new(
             nxa_core::ErrorCategory::RateLimited,
             "provider rate limit reached",
@@ -7455,10 +7457,7 @@ mod cov_main_topup {
             ),
         );
         assert!(front.apply_events([started(&run, 0), failed]));
-        assert_eq!(
-            front.active_model.as_deref(),
-            Some("free/OVHcloud/gpt-oss-20b")
-        );
+        assert_eq!(front.active_model.as_deref(), Some("free/Vireonix/auto"));
         assert!(front.config_snapshot().recent().is_empty());
         assert!(front.run_models.is_empty());
     }
@@ -11137,7 +11136,7 @@ mod cov_live_wiring {
             resolve_live_adapter(&selected, |_, _| Ok("fixture".to_owned())),
             LiveResolve::Failed(
                 ErrorCategory::InvalidInput,
-                "global thinking override requires an Ollama Direct / Chat Completions endpoint; change global thinking to Default"
+                "global thinking override requires a direct Ollama or official DeepSeek Chat Completions endpoint; change global thinking to Default"
             )
         ));
         let mut latest = selected.clone();
@@ -11154,7 +11153,7 @@ mod cov_live_wiring {
             resolve_live_adapter(&snapshot, |_, _| Ok("fixture".to_owned())),
             LiveResolve::Failed(
                 ErrorCategory::InvalidInput,
-                "global thinking override requires an Ollama Direct / Chat Completions endpoint; change global thinking to Default"
+                "global thinking override requires a direct Ollama or official DeepSeek Chat Completions endpoint; change global thinking to Default"
             )
         ));
         assert_eq!(binding.lock().unwrap().config.task_reasoning_effort(), None);

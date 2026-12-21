@@ -48,7 +48,7 @@ function fixture() {
     let textFrame = 0;
     ${source.slice(source.indexOf('function node('), source.indexOf('function setRunStatus('))}
     ${source.slice(source.indexOf('function flushText('), source.indexOf('function appendNode('))}
-    ${source.slice(source.indexOf('function handleEvent('), source.indexOf('/* Markdown'))}
+    ${source.slice(source.indexOf('function hasStreamGap('), source.indexOf('/* Markdown'))}
     ${source.slice(source.indexOf('function markStreamingDone('), source.indexOf('function appendAssistantText('))}
     ${source.slice(source.indexOf('function scrollReasoning('), source.indexOf('function appendContextNotice('))}
   `, context);

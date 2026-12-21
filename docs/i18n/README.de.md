@@ -51,7 +51,7 @@ irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
 Mit [Free (Auto)](../../QUICKSTART.md#free-auto) kannst du Online-Modelle ohne API-Schlüssel nutzen.
-Der Kontext geht an Kilo, Vireonix oder OVHcloud. Kostenlose Anbieter können ihn protokollieren oder zum Training verwenden.
+Der Kontext geht an Kilo oder Vireonix. Kostenlose Anbieter können ihn protokollieren oder zum Training verwenden.
 
 Führe `nxa` in deinem Projekt aus. Wenn du einen eigenen Anbieter nutzen möchtest, wähle ihn aus, füge deinen API-Schlüssel
 ein und drücke die Eingabetaste. Lokales Ollama benötigt keinen Schlüssel. Mit

@@ -341,9 +341,8 @@ model and ask before the first send. A standalone Web server still requires
 local `--auth-token-env` authentication for live inference. This local
 credential is never sent to a model service.
 
-Free checks the public model directories of [Kilo](https://kilo.ai/docs/gateway/models-and-providers),
-[Vireonix](https://vireonix.ai/docs) and
-[OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-getting-started).
+Free checks the public model directories of [Kilo](https://kilo.ai/docs/gateway/models-and-providers)
+and [Vireonix](https://vireonix.ai/docs).
 It uses only built-in anonymous routes, without provider keys, registration
 or changes to your provider list. Kilo `kilo-auto/free` and Vireonix `auto`
 route requests internally; the underlying model may vary. Kilo free models
