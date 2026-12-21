@@ -165,7 +165,7 @@ type DispatchSample = (RunId, CallId, StdInstant, StdInstant);
 struct Shared {
     #[cfg(test)]
     dispatch_probe: StdMutex<Option<std::sync::mpsc::Sender<DispatchSample>>>,
-    local_reasoning: AtomicBool,
+    live_reasoning: AtomicBool,
     diagnostic_writer: StdMutex<Option<Box<dyn std::io::Write + Send>>>,
     instructions: ModelInstructions,
     limits: Limits,
@@ -925,7 +925,7 @@ impl Runtime {
         let shared = Arc::new(Shared {
             #[cfg(test)]
             dispatch_probe: StdMutex::new(None),
-            local_reasoning: AtomicBool::new(false),
+            live_reasoning: AtomicBool::new(false),
             diagnostic_writer: StdMutex::new(None),
             instructions,
             limits: config.limits,
@@ -995,7 +995,12 @@ impl Runtime {
     /// Opt in to sensitive reasoning events on this runtime's local data stream.
     /// Call only when that stream is owned by a trusted local presentation.
     pub fn enable_local_reasoning(&self) {
-        self.shared.local_reasoning.store(true, Ordering::SeqCst);
+        self.shared.live_reasoning.store(true, Ordering::SeqCst);
+    }
+
+    /// Opt in for the authenticated Web run stream, never history or diagnostics.
+    pub fn enable_web_reasoning(&self) {
+        self.shared.live_reasoning.store(true, Ordering::SeqCst);
     }
 
     /// Handles one typed frontend command, including explicit bounded history
@@ -3566,7 +3571,7 @@ impl Runtime {
 
     /// Publishes one provisional provider event while its turn is still in
     /// flight. Text, call previews and usage estimates publish immediately;
-    /// sensitive reasoning publishes only with explicit local opt-in.
+    /// sensitive reasoning publishes only with explicit presentation opt-in.
     /// Candidates and terminals are
     /// withheld by contract and arrive through the validated batch, so
     /// nothing streamed can dispatch work or conclude a turn early. Events
@@ -6882,7 +6887,7 @@ fn emit_reasoning(
     turn: &TurnId,
     text: &str,
 ) {
-    if !shared.local_reasoning.load(Ordering::SeqCst) {
+    if !shared.live_reasoning.load(Ordering::SeqCst) {
         return;
     }
     let mut start = 0;

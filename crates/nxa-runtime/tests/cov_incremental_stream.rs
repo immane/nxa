@@ -449,12 +449,21 @@ impl ProviderPort for GatedReasoningProvider {
 
 #[tokio::test]
 async fn reasoning_arrives_before_the_provider_finishes() {
+    check_live_reasoning(true).await;
+    check_live_reasoning(false).await;
+}
+
+async fn check_live_reasoning(local: bool) {
     let (release, gate) = std::sync::mpsc::channel();
     let provider = Arc::new(GatedReasoningProvider {
         release: Mutex::new(gate),
     });
     let (runtime, mut streams) = Runtime::new(config(), provider, Vec::new());
-    runtime.enable_local_reasoning();
+    if local {
+        runtime.enable_local_reasoning();
+    } else {
+        runtime.enable_web_reasoning();
+    }
     assert_eq!(
         runtime.submit(submit_cmd("live-reasoning")).await.reply(),
         CommandReply::Accepted

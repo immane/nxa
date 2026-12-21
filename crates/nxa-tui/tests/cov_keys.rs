@@ -389,27 +389,27 @@ const PUBLISHED_ROWS: &[Row] = &[
         intent: Action::Cancel,
         doc: "Any | Ctrl+C | Clear composer, else cancel or quit",
     },
-    // Any | Ctrl+R | Show/hide all provider reasoning (saved preference)
+    // Any | Ctrl+R | Expand/fold all provider reasoning (saved preference)
     Row {
         focus: Focus::Composer,
         code: KeyCode::Char('r'),
         modifiers: KeyModifiers::CONTROL,
         intent: Action::ToggleReasoning,
-        doc: "Any | Ctrl+R | Show/hide all provider reasoning (saved preference)",
+        doc: "Any | Ctrl+R | Expand/fold all provider reasoning (saved preference)",
     },
     Row {
         focus: Focus::Viewport,
         code: KeyCode::Char('r'),
         modifiers: KeyModifiers::CONTROL,
         intent: Action::ToggleReasoning,
-        doc: "Any | Ctrl+R | Show/hide all provider reasoning (saved preference)",
+        doc: "Any | Ctrl+R | Expand/fold all provider reasoning (saved preference)",
     },
     Row {
         focus: Focus::ApprovalCard,
         code: KeyCode::Char('r'),
         modifiers: KeyModifiers::CONTROL,
         intent: Action::ToggleReasoning,
-        doc: "Any | Ctrl+R | Show/hide all provider reasoning (saved preference)",
+        doc: "Any | Ctrl+R | Expand/fold all provider reasoning (saved preference)",
     },
 ];
 

@@ -271,6 +271,34 @@ fn missing_credentials_fail_without_network_touch() {
 }
 
 #[test]
+fn authenticated_run_stream_includes_provider_reasoning_by_default() {
+    let (base, _) = crate::support::serve_mock_with_first_turn(
+        1_048_576,
+        |_| false,
+        Some(
+            r#"{"choices":[{"message":{"role":"assistant","reasoning_content":"live thought","content":"done"},"finish_reason":"stop"}]}"#,
+        ),
+    );
+    let port = spawn_server(configured(&base, "HOME"));
+    let (status, body) = create_session(port, r#"{"provider":"mock","model":"m"}"#);
+    assert_eq!(status, 201);
+    let session = body["session"].as_str().unwrap();
+    let (status, body) = post(
+        port,
+        &format!("/sessions/{session}/runs"),
+        r#"{"input":"hello"}"#,
+    );
+    assert_eq!(status, 201);
+    let events = events_until_terminal(port, session, body["run"].as_str().unwrap());
+    let reasoning: String = events
+        .iter()
+        .filter(|event| event["kind"] == "assistant-reasoning")
+        .filter_map(|event| event["detail"]["text"].as_str())
+        .collect();
+    assert_eq!(reasoning, "live thought");
+}
+
+#[test]
 fn real_sessions_complete_with_mock_text_and_fake_sessions_coexist() {
     let (base, mock) = serve_mock();
     let port = spawn_server(configured(&base, "HOME"));

@@ -783,7 +783,7 @@ fn help_lines(state: &AppState) -> Vec<Line<'static>> {
         "m  ·  Ctrl+T",
         "Cycle model / cycle model variant",
     ));
-    lines.push(help_row("Ctrl+R", "Show / hide provider reasoning (saved)"));
+    lines.push(help_row("Ctrl+R", "Expand/fold provider reasoning (saved)"));
     lines.push(help_row(":", "Open the editable desktop command line"));
     lines.push(help_row(
         "Tab / Esc",

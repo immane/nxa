@@ -1406,18 +1406,17 @@ fn scoped_observation_preserves_legacy_retained_reconnect_state() {
         "GET {legacy_path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nauthorization: Bearer {BEARER}\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).expect("writes");
+    // Stop inside the first frame. Closing with unread bytes resets the
+    // connection; a clean FIN can let the server write the terminal event
+    // successfully before noticing that the legacy reader has gone away.
     let mut received = Vec::new();
-    let mut chunk = [0u8; 1024];
-    loop {
-        let count = stream.read(&mut chunk).expect("reads legacy stream");
-        assert!(count > 0, "legacy stream closed before run-started");
-        received.extend_from_slice(&chunk[..count]);
-        if String::from_utf8_lossy(&received).contains("run-started") {
-            break;
-        }
+    let mut byte = [0u8; 1];
+    while !received.ends_with(b"run-started") {
+        assert!(received.len() < 4096, "missing run-started in first frame");
+        stream.read_exact(&mut byte).expect("reads legacy stream");
+        received.push(byte[0]);
     }
-    // Drop the legacy client after its first event. The server retains the
-    // remaining events/terminal for the legacy reconnect path.
+    assert_eq!(stream.peek(&mut byte).expect("unread frame suffix"), 1);
     drop(stream);
     release_tx.send(()).expect("release provider");
     let scoped_path = format!("/extensions/v1/sessions/{session}/runs/{run}/events");
