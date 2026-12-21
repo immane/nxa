@@ -62,7 +62,11 @@ Server lifecycle settings use `defaults.server` or `profiles.server.server`: `ma
 `runtime.max_arg_assembly_bytes` defaults to 512 KiB (524,288 bytes) and
 accepts 1–1,048,576 bytes. It bounds individual tool calls, including JSON
 escaping and normalization. The aggregate provider batch is capped at 2 MiB.
-Tool output and plugin-specific limits are independent.
+An otherwise valid tool turn containing an oversized `host_write` or
+`host_patch` within the representation cap is discarded in full. With no
+continuation and sufficient run budget, the runtime can request one smaller
+step, sharing the existing output-limit recovery allowance. No rejected call
+is replayed. Tool output and plugin-specific limits are independent.
 
 `server.exploration_models` is an optional array of additional configured model
 IDs allowed for read-only Explore jobs in bound local Web/desktop projects and

@@ -3799,6 +3799,26 @@ impl Runtime {
         // otherwise recoverable access category.
         let mut effective_limits = self.shared.limits;
         effective_limits.max_tool_output_bytes = self.shared.effective_output_budget;
+        // A complete oversized edit can be discarded and replanned, never
+        // admitted. Still validate the whole batch at the representation cap
+        // so malformed turns cannot opt into recovery.
+        let argument_budget = effective_limits.max_arg_assembly_bytes;
+        let oversized_calls = events.iter().filter_map(|event| match event {
+            ProviderEvent::ToolCallReady(call) if call.arguments_json().len() > argument_budget => {
+                Some(call)
+            }
+            _ => None,
+        });
+        let oversized_edit = events.len() <= crate::protocol::MAX_BATCH_EVENTS
+            && matches!(events.last(), Some(ProviderEvent::TurnFinished(finished))
+                if finished.reason() == FinishReason::ToolCalls)
+            && oversized_calls.clone().next().is_some()
+            && oversized_calls
+                .clone()
+                .all(|call| matches!(call.tool_name(), "host_write" | "host_patch"));
+        if oversized_edit {
+            effective_limits.max_arg_assembly_bytes = Limits::MAX_ARG_ASSEMBLY_BYTES;
+        }
         if let Err(protocol_error) = crate::protocol::validate_batch(&events, &effective_limits) {
             if let Some(ProviderEvent::Failed(error)) = events.last()
                 && !events[..events.len() - 1]
@@ -3813,6 +3833,12 @@ impl Runtime {
                 });
             }
             return Err(Terminal::failed(protocol_error));
+        }
+        if oversized_edit {
+            for call in oversized_calls {
+                nxa_validation::parse_object(call.arguments_json(), Limits::MAX_ARG_ASSEMBLY_BYTES)
+                    .map_err(Terminal::failed)?;
+            }
         }
         let mut state = self.shared.state.lock().await;
         let Some(active) = state.active.as_mut() else {
@@ -3976,7 +4002,11 @@ impl Runtime {
                         );
                     }
                 }
-                ProviderEvent::ToolCallReady(candidate) => candidates.push(candidate.clone()),
+                ProviderEvent::ToolCallReady(candidate) => {
+                    if !oversized_edit {
+                        candidates.push(candidate.clone());
+                    }
+                }
                 ProviderEvent::Usage(usage) => {
                     if usage.finality() == UsageFinality::Provisional
                         && let Some(index) =
@@ -4034,7 +4064,7 @@ impl Runtime {
                 FinishReason::Incomplete | FinishReason::OutputLimit
             ),
         };
-        if discarded {
+        if discarded || oversized_edit {
             // Both the drained streamed prefix and any authoritative batch
             // suffix must precede this marker, even for non-streaming providers.
             let outcome = emit_control(
@@ -4086,7 +4116,7 @@ impl Runtime {
                     let scope = self.provider().continuation_scope(&active.profile);
                     continuation.is_compatible_with(adapter, &scope)
                 });
-                if finished.reason() == FinishReason::OutputLimit {
+                if oversized_edit || finished.reason() == FinishReason::OutputLimit {
                     let recovery_attempted = active.task_output_limit_recovery_attempts < 1
                         && active.continuation.is_none()
                         && finished.continuation().is_none()
@@ -4114,16 +4144,17 @@ impl Runtime {
                         .values()
                         .fold(0usize, |sum, bytes| sum.saturating_add(*bytes));
                     self.shared.diagnostic(format_args!(
-                        "model output limit: run={} turn={} text_bytes={} reasoning_bytes={} candidate_count={} argument_progress_bytes={} recovery_attempted={}",
+                        "model output limit: run={} turn={} text_bytes={} reasoning_bytes={} candidate_count={} argument_progress_bytes={} recovery_attempted={} oversized_edit={}",
                         run.as_str(),
                         turn.as_str(),
                         text_items
                             .iter()
                             .fold(0usize, |sum, (_, text)| sum.saturating_add(text.len())),
                         reasoning.len(),
-                        candidates.len(),
+                        events.iter().filter(|e| matches!(e, ProviderEvent::ToolCallReady(_))).count(),
                         argument_progress_bytes,
                         recovery_attempted,
+                        oversized_edit,
                     ));
                     if !continuation_compatible {
                         return Err(Terminal::failed(runtime_error(
@@ -4141,9 +4172,20 @@ impl Runtime {
                         // Drop the entire response: no candidate identity is allocated,
                         // and no text, reasoning, arguments, or opaque state is replayed.
                         // Request projection owns the bounded host recovery instruction.
-                        active.output_limit_recovery_used = true;
+                        if oversized_edit {
+                            active.response_recovery_note = Some(
+                                "The previous edit exceeded the per-call JSON argument limit. The whole response was discarded; no proposed tool ran. Split the work into smaller files or create a small skeleton and use focused host_patch edits. Do not repeat the full write.",
+                            );
+                        } else {
+                            active.output_limit_recovery_used = true;
+                        }
                         active.task_output_limit_recovery_attempts += 1;
                         return Ok(RunState::CallingModel);
+                    }
+                    if oversized_edit {
+                        return Err(Terminal::limit(
+                            "tool arguments exceed the configured byte limit; split the edit into smaller patches",
+                        ));
                     }
                     return Err(Terminal::limit("model output limit reached"));
                 }
@@ -13946,6 +13988,126 @@ mod cov_runtime_topup_private {
                     assert_limit(result, "run duration exhausted");
                 }
                 assert_eq!(bed.provider.call_count(), 0);
+            });
+        }
+    }
+
+    #[test]
+    fn oversized_edit_discards_the_whole_turn_and_replans_only_once() {
+        let mut limits = Limits::m0_test();
+        limits.max_arg_assembly_bytes = Limits::DEFAULT_ARG_ASSEMBLY_BYTES;
+        let bed = make_bed(limits, true, Vec::new(), None, None);
+        let run = run_id("large-edit");
+        test_rt().block_on(async {
+            let active = active_for(&run);
+            let conversation = active.conversation.clone();
+            install(&bed, active).await;
+            let args = format!(
+                r#"{{"path":"page","content":"{}"}}"#,
+                "x".repeat(limits.max_arg_assembly_bytes)
+            );
+            for attempt in 0..2 {
+                let events = vec![
+                    ProviderEvent::ToolCallReady(
+                        CallCandidate::new("a", "ref-a", "host_read", "{}").unwrap(),
+                    ),
+                    ProviderEvent::ToolCallDelta {
+                        item_key: "b".into(),
+                        assembled_bytes: args.len(),
+                    },
+                    ProviderEvent::ToolCallReady(
+                        CallCandidate::new("b", "ref-b", "host_write", &args).unwrap(),
+                    ),
+                    ProviderEvent::TurnFinished(TurnFinished::new(
+                        FinishReason::ToolCalls,
+                        Usage::new(None, None, UsageFinality::Final),
+                        None,
+                    )),
+                ];
+                let result = bed
+                    .runtime
+                    .ingest_model_batch(
+                        &run,
+                        &turn_id(&format!("edit-{attempt}")),
+                        events,
+                        &mut StreamedPrefix::default(),
+                    )
+                    .await;
+                if attempt == 0 {
+                    assert!(matches!(result, Ok(RunState::CallingModel)));
+                } else {
+                    assert_limit(result, "tool arguments exceed the configured byte limit; split the edit into smaller patches");
+                }
+                let state = bed.shared.state.lock().await;
+                let active = state.active.as_ref().unwrap();
+                assert_eq!(active.call_seq, 0);
+                assert!(active.queue.is_empty());
+                assert_eq!(active.conversation, conversation);
+                assert!(active.response_recovery_note.unwrap().contains("host_patch"));
+            }
+        });
+    }
+
+    #[test]
+    fn oversized_edit_recovery_requires_a_valid_stateless_edit_turn() {
+        for case in ["read", "malformed", "duplicate", "continuation"] {
+            let mut limits = Limits::m0_test();
+            limits.max_arg_assembly_bytes = 8;
+            let bed = make_bed(limits, true, Vec::new(), None, None);
+            let run = run_id(case);
+            test_rt().block_on(async {
+                install(&bed, active_for(&run)).await;
+                let (name, args) = if case == "read" {
+                    ("host_read", r#"{"path":"page"}"#)
+                } else if case == "malformed" {
+                    ("host_write", r#"{"path":"page""#)
+                } else {
+                    (
+                        "host_patch",
+                        r#"{"path":"page","old_text":"a","new_text":"b"}"#,
+                    )
+                };
+                let call = CallCandidate::new("a", "ref-a", name, args).unwrap();
+                let mut events = vec![ProviderEvent::ToolCallReady(call.clone())];
+                if case == "duplicate" {
+                    events.push(ProviderEvent::ToolCallReady(call));
+                }
+                let continuation = (case == "continuation").then(|| {
+                    ContinuationData::new(
+                        nxa_core::DEFAULT_ADAPTER_IDENTITY,
+                        "cov-profile",
+                        vec![1],
+                    )
+                    .unwrap()
+                });
+                events.push(ProviderEvent::TurnFinished(TurnFinished::new(
+                    FinishReason::ToolCalls,
+                    Usage::new(None, None, UsageFinality::Final),
+                    continuation,
+                )));
+                let result = bed
+                    .runtime
+                    .ingest_model_batch(
+                        &run,
+                        &turn_id(case),
+                        events,
+                        &mut StreamedPrefix::default(),
+                    )
+                    .await;
+                let Err(terminal) = result else {
+                    panic!("{case} must not replan");
+                };
+                let category = match case {
+                    "duplicate" => ErrorCategory::Protocol,
+                    "malformed" => ErrorCategory::InvalidInput,
+                    _ => ErrorCategory::ResourceLimit,
+                };
+                assert_eq!(terminal.error.unwrap().category(), category);
+                assert_eq!(
+                    inspect(&bed, |a| a.task_output_limit_recovery_attempts).await,
+                    Some(0)
+                );
+                assert_eq!(inspect(&bed, |a| a.call_seq).await, Some(0));
             });
         }
     }
