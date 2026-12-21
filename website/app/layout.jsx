@@ -2,11 +2,12 @@ import "@xterm/xterm/css/xterm.css";
 import "./globals.css";
 import { I18nProvider } from "../components/I18n";
 import { Analytics } from "@vercel/analytics/next";
+import en from "../i18n/en.json";
 
 export const metadata = {
   metadataBase: new URL("https://nxa.lam.wiki"),
-  title: "nxa — Nano eXecution Agent",
-  description: "One Rust runtime for a native terminal, an embedded Web client, and native macOS and Windows desktop apps. Small by design.",
+  title: en["meta.title"],
+  description: en["meta.description"],
   alternates: {
     canonical: "/",
     languages: {
@@ -25,10 +26,10 @@ export const metadata = {
   },
   icons: { icon: "/assets/nxa-icon.svg" },
   openGraph: {
-    title: "nxa — Nano eXecution Agent",
-    description: "One Rust runtime for a native terminal, an embedded Web client, and native macOS and Windows desktop apps. Small by design.",
+    title: en["meta.title"],
+    description: en["meta.description"],
     type: "website",
-    images: ["/assets/tui.png"],
+    images: ["/assets/terminal.jpg"],
   },
 };
 
