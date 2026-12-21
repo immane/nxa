@@ -561,6 +561,12 @@ profile. Theme colors accept `default`, snake-case ANSI names, `#RRGGBB`, or
 The effective snapshot reports merged settings, not a relaxation of existing
 tool/runtime safety caps (for example, the core 262,144-byte tool-output cap).
 
+`defaults.runtime.max_arg_assembly_bytes` controls one tool call's JSON input
+(default 524,288 bytes, range 1–1,048,576). Paths, JSON syntax and escaping
+count toward this limit. For large files, create a small skeleton with
+`host_write` and apply focused `host_patch` edits. Repeating `host_write`
+replaces the file rather than appending to it.
+
 Server lifecycle settings belong in `defaults.server` or `profiles.server.server`:
 `max_connections` defaults to 64 (range 1–64), `max_sessions` to 128 (1–128),
 `session_idle_seconds` to 1800, and `session_cleanup_interval_seconds` to 60

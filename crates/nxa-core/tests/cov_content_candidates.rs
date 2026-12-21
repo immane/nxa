@@ -175,41 +175,38 @@ fn provider_fields_are_opaque_and_round_trip_verbatim() {
 
 #[test]
 fn arguments_are_bounded_by_the_assembly_budget_exactly() {
-    let at_bound = "x".repeat(Limits::M0_TEST_ARG_ASSEMBLY_BYTES);
+    let at_bound = "x".repeat(Limits::MAX_ARG_ASSEMBLY_BYTES);
     let built = candidate("item-0", "prov-ref-0", "host_read", &at_bound);
-    assert_eq!(
-        built.arguments_json().len(),
-        Limits::M0_TEST_ARG_ASSEMBLY_BYTES
-    );
+    assert_eq!(built.arguments_json().len(), Limits::MAX_ARG_ASSEMBLY_BYTES);
     assert_eq!(
         built.arguments_json(),
         at_bound,
         "accepted arguments are never truncated"
     );
 
-    let oversize = "x".repeat(Limits::M0_TEST_ARG_ASSEMBLY_BYTES + 1);
+    let oversize = "x".repeat(Limits::MAX_ARG_ASSEMBLY_BYTES + 1);
     let error = rejected("item-0", "prov-ref-0", "host_read", &oversize);
     assert_invalid_input(&error, "assembly budget");
 
-    // The budget is bytes, not characters: 32_768 two-byte characters sit
-    // exactly at 65_536 bytes and one extra byte rejects.
-    let multibyte_at_bound = "é".repeat(Limits::M0_TEST_ARG_ASSEMBLY_BYTES / 2);
-    assert_eq!(multibyte_at_bound.len(), Limits::M0_TEST_ARG_ASSEMBLY_BYTES);
+    // The budget counts UTF-8 bytes, not characters.
+    let multibyte_at_bound = "é".repeat(Limits::MAX_ARG_ASSEMBLY_BYTES / 2);
+    assert_eq!(multibyte_at_bound.len(), Limits::MAX_ARG_ASSEMBLY_BYTES);
     let built = candidate("item-0", "prov-ref-0", "host_read", &multibyte_at_bound);
     assert_eq!(built.arguments_json(), multibyte_at_bound);
     let multibyte_over = multibyte_at_bound + "x";
-    assert_eq!(multibyte_over.len(), Limits::M0_TEST_ARG_ASSEMBLY_BYTES + 1);
+    assert_eq!(multibyte_over.len(), Limits::MAX_ARG_ASSEMBLY_BYTES + 1);
     let error = rejected("item-0", "prov-ref-0", "host_read", &multibyte_over);
     assert_invalid_input(&error, "assembly budget");
 
-    // The candidate budget is the assembly budget, not the larger tool-output
-    // budget: a payload that fits tool output still rejects here.
-    const {
-        assert!(Limits::M0_TEST_ARG_ASSEMBLY_BYTES < Limits::M0_TEST_TOOL_OUTPUT_BYTES);
-    }
-    let output_sized = "x".repeat(Limits::M0_TEST_TOOL_OUTPUT_BYTES);
-    let error = rejected("item-0", "prov-ref-0", "host_read", &output_sized);
-    assert_invalid_input(&error, "assembly budget");
+    // The carrier can exceed the output budget, but the M0 profile still
+    // enforces its smaller per-call budget at admission.
+    let larger = "x".repeat(Limits::M0_TEST_TOOL_OUTPUT_BYTES + 1);
+    let built = candidate("item-0", "prov-ref-0", "host_write", &larger);
+    assert!(
+        Limits::m0_test()
+            .check_arg_assembly_bytes(built.arguments_json().len())
+            .is_err()
+    );
 }
 
 #[test]
@@ -342,7 +339,7 @@ fn candidate_has_no_host_identity_and_admission_binds_it_explicitly() {
 fn identity_failure_is_reported_before_oversize_arguments() {
     // The constructor checks provider identity first, so an oversize payload
     // cannot mask an invalid identity.
-    let oversize = "x".repeat(Limits::M0_TEST_ARG_ASSEMBLY_BYTES + 1);
+    let oversize = "x".repeat(Limits::MAX_ARG_ASSEMBLY_BYTES + 1);
     let error = rejected("", "prov-ref-0", "host_read", &oversize);
     assert_invalid_input(&error, "identity is invalid");
 }

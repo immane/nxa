@@ -333,16 +333,17 @@ fn payload_batch(bytes: usize, continuation: Option<ContinuationData>) -> Vec<Pr
     let overhead = continuation
         .as_ref()
         .map_or(0, |c| c.adapter().len() + c.scope().len() + c.bytes().len());
-    let metadata: usize = (0..16)
+    let calls = MAX_BATCH_BYTES.div_ceil(Limits::M0_TEST_ARG_ASSEMBLY_BYTES);
+    let metadata: usize = (0..calls)
         .map(|i| format!("item-{i}").len() + format!("ref-{i}").len() + "host_read".len())
         .sum();
     let arguments = bytes - overhead - metadata;
-    let mut events: Vec<_> = (0..16)
+    let mut events: Vec<_> = (0..calls)
         .map(|i| {
             ready(
                 &format!("item-{i}"),
                 &format!("ref-{i}"),
-                &"x".repeat(arguments / 16 + usize::from(i < arguments % 16)),
+                &"x".repeat(arguments / calls + usize::from(i < arguments % calls)),
             )
         })
         .collect();

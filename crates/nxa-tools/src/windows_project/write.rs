@@ -82,7 +82,7 @@ impl ProjectCreate {
     fn run(&self, call: &ToolCall, context: &ToolContext) -> Result<(), WriteError> {
         context.check_active()?;
         let args =
-            nxa_validation::parse_object(call.args().as_str(), Limits::M0_TEST_ARG_ASSEMBLY_BYTES)
+            nxa_validation::parse_object(call.args().as_str(), Limits::MAX_ARG_ASSEMBLY_BYTES)
                 .map_err(|_| invalid_arguments())?;
         let object = args.as_object().ok_or_else(invalid_arguments)?;
         let path = object

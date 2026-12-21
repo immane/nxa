@@ -1845,6 +1845,19 @@ fn failed_message(events: Vec<ProviderEvent>) -> (ErrorCategory, String) {
 }
 
 #[test]
+fn oversized_write_reports_the_argument_limit_not_an_identity_error() {
+    let arguments = "x".repeat(nxa_core::Limits::MAX_ARG_ASSEMBLY_BYTES + 1);
+    let body = format!(
+        r#"{{"choices":[{{"message":{{"role":"assistant","tool_calls":[{{"id":"c","type":"function","function":{{"name":"host_write","arguments":"{arguments}"}}}}]}},"finish_reason":"tool_calls"}}]}}"#
+    );
+    let (base, _) = serve(200, &body, Duration::ZERO);
+    let (category, message) =
+        failed_message(provider(&base).stream(&base_request(), &live_context()));
+    assert_eq!(category, ErrorCategory::ResourceLimit);
+    assert!(message.contains("1 MiB"));
+}
+
+#[test]
 fn malformed_tool_calls_report_which_shape_failed() {
     for (body, category, message) in [
         (

@@ -1,7 +1,7 @@
 //! Public-boundary hardening for the `Limits` argument-assembly budget.
 //!
 //! Every assertion goes through the `nxa-core` public API. The tests pin
-//! the M0 hard maximum (the exact maximum is accepted, one byte over is
+//! the hard maximum (the exact maximum is accepted, one byte over is
 //! rejected), the rejection of zero budgets, the smallest nonzero budgets,
 //! and the mapping of budget failures to `ErrorCategory::ResourceLimit` with
 //! `RetryGuidance::DoNotRetry`. No clocks, randomness, or I/O are involved,
@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use nxa_core::{AgentError, ErrorCategory, Limits, RetryGuidance};
 
-const M0_ASSEMBLY_MAX: usize = Limits::M0_TEST_ARG_ASSEMBLY_BYTES;
+const ASSEMBLY_MAX: usize = Limits::MAX_ARG_ASSEMBLY_BYTES;
 
 fn assert_resource_limit_without_retry(error: &AgentError) {
     assert_eq!(error.category(), ErrorCategory::ResourceLimit);
@@ -21,20 +21,20 @@ fn assert_resource_limit_without_retry(error: &AgentError) {
 }
 
 #[test]
-fn assembly_budget_accepts_the_m0_maximum_and_rejects_one_over() {
+fn assembly_budget_accepts_the_maximum_and_rejects_one_over() {
     let mut limits = Limits::m0_test();
-    limits.max_arg_assembly_bytes = M0_ASSEMBLY_MAX;
+    limits.max_arg_assembly_bytes = ASSEMBLY_MAX;
     limits
         .validate()
-        .expect("the exact M0 assembly maximum is accepted");
+        .expect("the exact assembly maximum is accepted");
 
-    limits.max_arg_assembly_bytes = M0_ASSEMBLY_MAX + 1;
+    limits.max_arg_assembly_bytes = ASSEMBLY_MAX + 1;
     let error = limits
         .validate()
-        .expect_err("one byte over the M0 assembly maximum is rejected");
+        .expect_err("one byte over the assembly maximum is rejected");
     assert_resource_limit_without_retry(&error);
     assert!(
-        error.message().contains("M0 maximum"),
+        error.message().contains("1 MiB maximum"),
         "unexpected message: {error}"
     );
 }
@@ -84,9 +84,17 @@ fn minimum_nonzero_assembly_budget_is_accepted_and_checked_exactly() {
 fn assembly_exhaustion_maps_to_resource_limit_without_retry() {
     let limits = Limits::m0_test();
     assert!(limits.check_arg_assembly_bytes(0).is_ok());
-    assert!(limits.check_arg_assembly_bytes(M0_ASSEMBLY_MAX).is_ok());
+    assert!(
+        limits
+            .check_arg_assembly_bytes(limits.max_arg_assembly_bytes)
+            .is_ok()
+    );
 
-    for len in [M0_ASSEMBLY_MAX + 1, M0_ASSEMBLY_MAX + 2, usize::MAX] {
+    for len in [
+        limits.max_arg_assembly_bytes + 1,
+        limits.max_arg_assembly_bytes + 2,
+        usize::MAX,
+    ] {
         let error = limits
             .check_arg_assembly_bytes(len)
             .expect_err("over-budget assembly is rejected");

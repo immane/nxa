@@ -144,6 +144,7 @@ fn benchmark_defaults() -> EffectiveSettings {
     limits.run_duration = Limits::M0_TEST_MAX_DURATION;
     limits.per_tool_timeout = Duration::from_secs(60 * 60);
     limits.retained_context_items = 8_192;
+    limits.max_arg_assembly_bytes = Limits::DEFAULT_ARG_ASSEMBLY_BYTES;
     EffectiveSettings {
         limits,
         provider: ProviderSettings::default(),
@@ -1036,6 +1037,26 @@ mod tests {
                 .is_err(),
                 "accepted {text}"
             );
+        }
+    }
+
+    #[test]
+    fn argument_budget_defaults_and_overrides() {
+        for profile in [SettingsProfile::Server, SettingsProfile::Tui] {
+            let mut settings = profile.defaults();
+            assert_eq!(settings.limits.max_arg_assembly_bytes, 524_288);
+            for bytes in [65_536, 1_048_576, 1_048_577] {
+                let layer = serde_json::json!({
+                    "revision": 1, "defaults": {"runtime": {"max_arg_assembly_bytes": bytes}}
+                });
+                let result = apply_layer(&mut settings, &layer.to_string(), profile);
+                if bytes > Limits::MAX_ARG_ASSEMBLY_BYTES {
+                    assert!(result.is_err());
+                } else {
+                    result.unwrap();
+                    assert_eq!(settings.limits.max_arg_assembly_bytes, bytes);
+                }
+            }
         }
     }
 

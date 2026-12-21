@@ -19,8 +19,8 @@
 use nxa_core::{AgentError, ErrorCategory, Limits, RetryGuidance};
 use nxa_validation::{MAX_ARGS_DEPTH, MAX_ARGS_NODES, parse_object};
 
-/// The hard maximum argument byte budget: the core M0 assembly budget.
-const MAX_ARG_BYTES: usize = Limits::M0_TEST_ARG_ASSEMBLY_BYTES;
+/// The hard maximum argument byte budget: the core assembly budget.
+const MAX_ARG_BYTES: usize = Limits::MAX_ARG_ASSEMBLY_BYTES;
 
 fn assert_resource_limit(error: &AgentError, needle: &str) {
     assert_eq!(

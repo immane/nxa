@@ -5,9 +5,9 @@
 //! `nxa-core` category/retry vocabulary; no private items, tools, or I/O are
 //! involved. The tests pin:
 //!
-//! - the hard argument byte maximum as exactly 65,536 bytes, with text at the
+//! - the hard argument byte maximum as exactly 1 MiB, with text at the
 //!   exact boundary accepted and one byte beyond it exhausted;
-//! - `max_bytes == 0` and `max_bytes > Limits::M0_TEST_ARG_ASSEMBLY_BYTES` as
+//! - `max_bytes == 0` and `max_bytes > Limits::MAX_ARG_ASSEMBLY_BYTES` as
 //!   invalid configuration (`InvalidInput` with exact diagnostics), rejected
 //!   before parsing and never clamped to the hard maximum;
 //! - in-range byte exhaustion, UTF-8 byte counting, and canonical-serialization
@@ -24,9 +24,9 @@
 use nxa_core::{AgentError, ErrorCategory, Limits, RetryGuidance};
 use nxa_validation::{CompiledSchema, MAX_ARGS_DEPTH, MAX_ARGS_NODES, parse_object};
 
-/// The core M0 argument-assembly budget, which the validator documents as its
+/// The core argument-assembly budget, which the validator documents as its
 /// hard `max_bytes` maximum.
-const MAX_ARG_BYTES: usize = Limits::M0_TEST_ARG_ASSEMBLY_BYTES;
+const MAX_ARG_BYTES: usize = Limits::MAX_ARG_ASSEMBLY_BYTES;
 
 fn compile(schema: &str) -> CompiledSchema {
     CompiledSchema::compile(schema).expect("schema compiles")
@@ -94,8 +94,8 @@ fn object_args(count: usize) -> String {
 }
 
 #[test]
-fn hard_maximum_is_exactly_65536_bytes() {
-    assert_eq!(MAX_ARG_BYTES, 65_536);
+fn hard_maximum_is_exactly_one_mib() {
+    assert_eq!(MAX_ARG_BYTES, 1_048_576);
 }
 
 #[test]

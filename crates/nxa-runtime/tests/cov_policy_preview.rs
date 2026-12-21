@@ -658,9 +658,9 @@ fn scope_and_preview_bounds_are_exact_and_over_bound_is_refused() {
 
     // Argument text at the whole assembly budget is still refused by the much
     // smaller preview bound, never truncated.
-    let filler = "a".repeat(Limits::M0_TEST_ARG_ASSEMBLY_BYTES - r#"{"a":""}"#.len());
+    let filler = "a".repeat(Limits::MAX_ARG_ASSEMBLY_BYTES - r#"{"a":""}"#.len());
     let args = format!(r#"{{"a":"{filler}"}}"#);
-    assert_eq!(args.len(), Limits::M0_TEST_ARG_ASSEMBLY_BYTES);
+    assert_eq!(args.len(), Limits::MAX_ARG_ASSEMBLY_BYTES);
     assert_refused(
         policy.approval_preview(&call("host_write", &args)),
         ErrorCategory::ResourceLimit,

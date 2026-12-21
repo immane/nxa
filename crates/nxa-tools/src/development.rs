@@ -266,7 +266,7 @@ impl DevelopmentOperation {
             ),
             Self::Write(port) => (
                 port.describe(),
-                "Write a runtime-authorized file path, creating it when missing and replacing its whole content otherwise. Parent directories must already exist. Protected credential paths are unavailable.",
+                "Write a runtime-authorized file path, creating it when missing and replacing its whole content otherwise. Parent directories must already exist. Protected credential paths are unavailable. Large files: use smaller host_patch edits; the JSON argument budget defaults to 512 KiB per call.",
             ),
             Self::Patch(port) => (
                 port.describe(),

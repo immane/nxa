@@ -100,6 +100,24 @@ fn describe_names_the_gated_write_tool_at_m0() {
 }
 
 #[test]
+fn write_preserves_large_utf8_content_at_production_boundaries() {
+    let root = TempRoot::new();
+    let writer = writer_for(&root);
+    for budget in [
+        nxa_core::Limits::DEFAULT_ARG_ASSEMBLY_BYTES,
+        nxa_core::Limits::MAX_ARG_ASSEMBLY_BYTES,
+    ] {
+        let overhead = r#"{"path":"note.txt","content":""}"#.len();
+        let content = "界".repeat((budget - overhead) / 3) + &"x".repeat((budget - overhead) % 3);
+        let args = format!(r#"{{"path":"note.txt","content":"{content}"}}"#);
+        assert_eq!(args.len(), budget);
+        let outcome = writer.execute(&call(&args), &context(4096, false));
+        assert_eq!(outcome.status(), ExecutionStatus::Succeeded);
+        assert_eq!(root.read("note.txt").unwrap(), content.as_bytes());
+    }
+}
+
+#[test]
 fn create_and_overwrite_replace_the_whole_content() {
     let root = TempRoot::new();
     let writer = writer_for(&root);

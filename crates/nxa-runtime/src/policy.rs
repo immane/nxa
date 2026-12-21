@@ -770,7 +770,7 @@ impl Policy {
 /// node, and byte budgets. Diagnostics are static; the rejected text is
 /// never carried.
 fn parse_object_args(call: &ToolCall) -> Result<Map<String, Value>, AgentError> {
-    let value = parse_object(call.args().as_str(), Limits::M0_TEST_ARG_ASSEMBLY_BYTES)?;
+    let value = parse_object(call.args().as_str(), Limits::MAX_ARG_ASSEMBLY_BYTES)?;
     match value {
         Value::Object(map) => Ok(map),
         _ => Err(policy_error(
