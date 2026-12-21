@@ -10,7 +10,7 @@ const contentSecurityPolicy = [
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
-  "frame-ancestors 'self' https://lam.wiki",
+  "frame-ancestors 'self' https://lam.wiki https://www.lam.wiki",
 ].join("; ");
 
 const securityHeaders = [
