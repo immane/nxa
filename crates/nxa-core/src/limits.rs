@@ -46,6 +46,10 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// Default production budget for one complete JSON tool argument object.
+    pub const DEFAULT_ARG_ASSEMBLY_BYTES: usize = 512 * 1024;
+    /// Inclusive ceiling for configured budgets and argument carriers.
+    pub const MAX_ARG_ASSEMBLY_BYTES: usize = 1024 * 1024;
     /// M0-TEST: model turns per run. Not a product default.
     pub const M0_TEST_MODEL_TURNS_PER_RUN: u32 = 8;
     /// M0-TEST: tool calls per run. Not a product default.
@@ -103,8 +107,8 @@ impl Limits {
         }
     }
 
-    /// Rejects zero budgets, an argument-assembly budget above the global M0
-    /// cap ([`Self::M0_TEST_ARG_ASSEMBLY_BYTES`]), and any individual duration
+    /// Rejects zero budgets, an argument-assembly budget above the global
+    /// cap ([`Self::MAX_ARG_ASSEMBLY_BYTES`]), and any individual duration
     /// above the documented practical M0-test ceiling. Durations are
     /// validated independently: a short run budget may legitimately carry the
     /// longer default per-tool timeout or approval expiry, because the
@@ -126,8 +130,10 @@ impl Limits {
         {
             return Err(limit_error("limit budget must be nonzero"));
         }
-        if self.max_arg_assembly_bytes > Self::M0_TEST_ARG_ASSEMBLY_BYTES {
-            return Err(limit_error("argument assembly budget exceeds M0 maximum"));
+        if self.max_arg_assembly_bytes > Self::MAX_ARG_ASSEMBLY_BYTES {
+            return Err(limit_error(
+                "argument assembly budget exceeds 1 MiB maximum",
+            ));
         }
         if self.run_duration.is_zero()
             || self.per_tool_timeout.is_zero()
@@ -274,17 +280,15 @@ mod tests {
     }
 
     #[test]
-    fn arg_assembly_budget_is_capped_at_the_m0_maximum() {
+    fn arg_assembly_budget_is_capped_at_the_maximum() {
         let mut limits = Limits::m0_test();
-        limits.max_arg_assembly_bytes = Limits::M0_TEST_ARG_ASSEMBLY_BYTES;
-        limits
-            .validate()
-            .expect("the M0 assembly maximum is accepted");
+        limits.max_arg_assembly_bytes = Limits::MAX_ARG_ASSEMBLY_BYTES;
+        limits.validate().expect("the assembly maximum is accepted");
 
-        limits.max_arg_assembly_bytes = Limits::M0_TEST_ARG_ASSEMBLY_BYTES + 1;
+        limits.max_arg_assembly_bytes = Limits::MAX_ARG_ASSEMBLY_BYTES + 1;
         let error = limits
             .validate()
-            .expect_err("above the M0 assembly maximum is rejected");
+            .expect_err("above the assembly maximum is rejected");
         assert_eq!(error.category(), ErrorCategory::ResourceLimit);
         assert_eq!(error.retry(), RetryGuidance::DoNotRetry);
     }
@@ -405,23 +409,23 @@ mod cov_limits_private {
     #[test]
     fn assembly_max_boundary_is_inclusive() {
         let mut limits = Limits::m0_test();
-        limits.max_arg_assembly_bytes = Limits::M0_TEST_ARG_ASSEMBLY_BYTES;
+        limits.max_arg_assembly_bytes = Limits::MAX_ARG_ASSEMBLY_BYTES;
         limits
             .validate()
-            .expect("the exact M0 assembly maximum is accepted");
+            .expect("the exact assembly maximum is accepted");
         assert!(
             limits
-                .check_arg_assembly_bytes(Limits::M0_TEST_ARG_ASSEMBLY_BYTES)
+                .check_arg_assembly_bytes(Limits::MAX_ARG_ASSEMBLY_BYTES)
                 .is_ok()
         );
 
-        limits.max_arg_assembly_bytes = Limits::M0_TEST_ARG_ASSEMBLY_BYTES + 1;
+        limits.max_arg_assembly_bytes = Limits::MAX_ARG_ASSEMBLY_BYTES + 1;
         let error = limits
             .validate()
-            .expect_err("one over the M0 assembly maximum is rejected");
+            .expect_err("one over the assembly maximum is rejected");
         assert_eq!(
             error.message(),
-            "argument assembly budget exceeds M0 maximum"
+            "argument assembly budget exceeds 1 MiB maximum"
         );
         assert_eq!(error.category(), ErrorCategory::ResourceLimit);
         assert_eq!(error.retry(), RetryGuidance::DoNotRetry);
@@ -431,7 +435,7 @@ mod cov_limits_private {
     fn zero_budget_is_reported_before_the_cap_violation() {
         let mut limits = Limits::m0_test();
         limits.max_model_turns_per_run = 0;
-        limits.max_arg_assembly_bytes = Limits::M0_TEST_ARG_ASSEMBLY_BYTES + 1;
+        limits.max_arg_assembly_bytes = Limits::MAX_ARG_ASSEMBLY_BYTES + 1;
         let error = limits.validate().expect_err("invalid limits are rejected");
         assert_eq!(error.message(), "limit budget must be nonzero");
         assert_eq!(error.category(), ErrorCategory::ResourceLimit);

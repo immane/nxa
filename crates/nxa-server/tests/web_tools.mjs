@@ -273,6 +273,20 @@ test('only successful edits with a visible diff open automatically', () => {
   assert.equal(cards[4].open, false);
 });
 
+test('failed tool results stay collapsed unless the user opened them', () => {
+  const { cards, run } = fixture();
+  run(`startTool({ call: 'failed', tool: 'host_write', args_preview: '{"path":"a.txt","content":"x"}' });
+    finishTool({ call: 'failed', outcome: { status: 'Failed', content: 'permission denied' } });`);
+  assert.equal(cards[0].open, false);
+  assert.equal(cards[0].dataset.state, 'error');
+  assert.match(cards[0].children[0].textContent, /Failed/);
+  run(`state.run = 'run-2'; startTool({ call: 'opened', tool: 'host_write' });`);
+  cards[1].open = true;
+  cards[1].children[0].listeners.click();
+  run(`finishTool({ call: 'opened', outcome: { status: 'Failed' } });`);
+  assert.equal(cards[1].open, true);
+});
+
 test('withheld write previews explain the limit and show the result instead', () => {
   const { cards, run } = fixture();
   run(`startTool({ call: 'large', tool: 'host_write' });`);

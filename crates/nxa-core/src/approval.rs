@@ -35,7 +35,7 @@ impl NormalizedArgs {
         if value.is_empty() {
             return Err(input_error("tool arguments are empty"));
         }
-        if value.len() > Limits::M0_TEST_ARG_ASSEMBLY_BYTES {
+        if value.len() > Limits::MAX_ARG_ASSEMBLY_BYTES {
             return Err(input_error("tool arguments exceed assembly budget"));
         }
         let trimmed = value.trim();
@@ -352,7 +352,7 @@ mod tests {
     fn normalized_args_reject_non_object_and_oversize() {
         assert!(NormalizedArgs::new(r#"[1,2]"#).is_err());
         assert!(NormalizedArgs::new("").is_err());
-        assert!(NormalizedArgs::new("x".repeat(Limits::M0_TEST_ARG_ASSEMBLY_BYTES + 1)).is_err());
+        assert!(NormalizedArgs::new("x".repeat(Limits::MAX_ARG_ASSEMBLY_BYTES + 1)).is_err());
     }
 }
 
@@ -394,7 +394,7 @@ mod cov_approval_private {
         }
         // The budget check runs before the shape check.
         assert_eq!(
-            NormalizedArgs::new("[".repeat(Limits::M0_TEST_ARG_ASSEMBLY_BYTES + 1))
+            NormalizedArgs::new("[".repeat(Limits::MAX_ARG_ASSEMBLY_BYTES + 1))
                 .unwrap_err()
                 .message(),
             "tool arguments exceed assembly budget"

@@ -6528,7 +6528,11 @@ function finishTool(detail) {
     if (status !== 'Succeeded') record.root.open = false;
     else if (!record.userToggled) record.root.open = record.hasDiff;
   }
-  else if (!record.delegate?.start && (!record.userToggled || tone !== 'ok')) record.root.open = tone !== 'ok';
+  else if (!record.delegate?.start) {
+    const autoOpen = tone !== 'ok' && status !== 'Failed';
+    if (!record.userToggled) record.root.open = autoOpen;
+    else if (autoOpen) record.root.open = true;
+  }
 
   record.meta.replaceChildren();
   if (record.delegate?.role !== 'edit' && !delegated?.editReceipt) {

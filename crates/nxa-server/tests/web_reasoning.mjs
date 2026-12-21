@@ -145,6 +145,7 @@ test('thinking stylesheet retains the single-line preview and bounded expanded p
   assert.match(preview, /white-space:\s*pre-wrap\s*;/);
   assert.match(preview, /overflow-wrap:\s*anywhere\s*;/);
   assert.match(rules.get('.reasoning-card[open] .reasoning-preview') ?? '', /display:\s*none\s*;/);
+  assert.match(rules.get('.reasoning-card > summary::after') ?? '', /content:\s*none\s*;/);
   const body = rules.get('.reasoning-body') ?? '';
   assert.match(body, /max-height:\s*320px\s*;/);
   assert.match(body, /overflow-y:\s*auto\s*;/);

@@ -1793,6 +1793,10 @@ kbd,
   transition: transform 120ms ease;
 }
 
+.reasoning-card > summary::after {
+  content: none;
+}
+
 .tool-card[open] > summary::after,
 .command-group[open] > summary::after {
   transform: rotate(90deg);

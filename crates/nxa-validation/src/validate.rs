@@ -20,7 +20,7 @@ impl crate::CompiledSchema {
     /// canonical immutable arguments.
     ///
     /// `max_bytes` is the caller's argument byte budget and must lie in
-    /// `1..=nxa_core::Limits::M0_TEST_ARG_ASSEMBLY_BYTES`. The core
+    /// `1..=nxa_core::Limits::MAX_ARG_ASSEMBLY_BYTES`. The core
     /// assembly budget is a hard maximum: an out-of-range value is invalid
     /// configuration and is rejected with `ErrorCategory::InvalidInput`,
     /// never silently clamped. Malformed text, duplicate keys, non-object

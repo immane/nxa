@@ -74,6 +74,17 @@ const MAX_SSE_TOOL_IDENTITIES: usize = Limits::M0_TEST_TOOL_CALLS_PER_TURN as us
 /// Leave room for several framing events per output token at the request cap.
 const MAX_SSE_RECORDS: usize = 262_144;
 
+fn candidate_error(argument_bytes: usize) -> ProviderEvent {
+    if argument_bytes > nxa_core::Limits::MAX_ARG_ASSEMBLY_BYTES {
+        provider_error(
+            ErrorCategory::ResourceLimit,
+            "tool arguments exceed 1 MiB; split the operation into smaller calls",
+        )
+    } else {
+        provider_error(ErrorCategory::Protocol, "provider call identity is invalid")
+    }
+}
+
 fn provider_error(category: ErrorCategory, message: &'static str) -> ProviderEvent {
     ProviderEvent::Failed(
         AgentError::new(category, message, RetryGuidance::DoNotRetry)
@@ -2837,12 +2848,7 @@ fn finalize_sse(acc: &SseAccum) -> Vec<ProviderEvent> {
             call.arguments.clone(),
         ) {
             Ok(candidate) => ready.push(ProviderEvent::ToolCallReady(candidate)),
-            Err(_) => {
-                return vec![provider_error(
-                    ErrorCategory::Protocol,
-                    "provider call identity is invalid",
-                )];
-            }
+            Err(_) => return vec![candidate_error(call.arguments.len())],
         }
     }
     events.extend(ready.iter().cloned());
@@ -4232,12 +4238,7 @@ fn events_for_responses(reply: &Value) -> Vec<ProviderEvent> {
                     arguments,
                 ) {
                     Ok(candidate) => candidate,
-                    Err(_) => {
-                        return vec![provider_error(
-                            ErrorCategory::Protocol,
-                            "provider call identity is invalid",
-                        )];
-                    }
+                    Err(_) => return vec![candidate_error(arguments.len())],
                 };
                 call_count += 1;
                 events.push(ProviderEvent::ToolCallReady(candidate));
@@ -4341,6 +4342,7 @@ fn events_for_anthropic(reply: &Value) -> Vec<ProviderEvent> {
                         )];
                     };
                     let arguments = input.to_string();
+                    let argument_bytes = arguments.len();
                     let candidate = match CallCandidate::new(
                         format!("item-{}", call_count + 1),
                         id,
@@ -4348,12 +4350,7 @@ fn events_for_anthropic(reply: &Value) -> Vec<ProviderEvent> {
                         arguments,
                     ) {
                         Ok(candidate) => candidate,
-                        Err(_) => {
-                            return vec![provider_error(
-                                ErrorCategory::Protocol,
-                                "provider call identity is invalid",
-                            )];
-                        }
+                        Err(_) => return vec![candidate_error(argument_bytes)],
                     };
                     call_count += 1;
                     events.push(ProviderEvent::ToolCallReady(candidate));
@@ -4601,12 +4598,7 @@ fn events_for_json(body: &[u8]) -> Vec<ProviderEvent> {
         let item_key = format!("item-{}", index + 1);
         match CallCandidate::new(item_key, id.clone(), name.clone(), arguments.clone()) {
             Ok(candidate) => ready.push(ProviderEvent::ToolCallReady(candidate)),
-            Err(_) => {
-                return vec![provider_error(
-                    ErrorCategory::Protocol,
-                    "provider call identity is invalid",
-                )];
-            }
+            Err(_) => return vec![candidate_error(arguments.len())],
         }
     }
     events.extend(ready.iter().cloned());

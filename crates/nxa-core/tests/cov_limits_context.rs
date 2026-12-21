@@ -246,14 +246,14 @@ fn zero_is_never_infinity_for_any_budget_or_duration() {
 #[test]
 fn argument_assembly_budget_is_clamped_at_validation_time() {
     let mut at_cap = Limits::m0_test();
-    at_cap.max_arg_assembly_bytes = Limits::M0_TEST_ARG_ASSEMBLY_BYTES;
+    at_cap.max_arg_assembly_bytes = Limits::MAX_ARG_ASSEMBLY_BYTES;
     at_cap
         .validate()
-        .expect("the M0 assembly cap itself is accepted");
+        .expect("the assembly cap itself is accepted");
 
     let mut above_cap = Limits::m0_test();
-    above_cap.max_arg_assembly_bytes = Limits::M0_TEST_ARG_ASSEMBLY_BYTES + 1;
-    let error = resource_limit(above_cap.validate(), "assembly above the M0 cap");
+    above_cap.max_arg_assembly_bytes = Limits::MAX_ARG_ASSEMBLY_BYTES + 1;
+    let error = resource_limit(above_cap.validate(), "assembly above the hard cap");
     assert!(
         error.message().contains("assembly"),
         "message {:?}",

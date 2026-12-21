@@ -48,7 +48,7 @@
 //! and [`MAX_KEY_BYTES`]. Argument parsing and validation are bounded by the
 //! caller's `max_bytes` plus [`MAX_ARGS_DEPTH`] and [`MAX_ARGS_NODES`]. The
 //! caller's `max_bytes` must lie in `1..=MAX_ARG_BYTES`, where `MAX_ARG_BYTES`
-//! is the core M0 argument-assembly budget: an out-of-range budget is invalid
+//! is the core argument-assembly budget: an out-of-range budget is invalid
 //! configuration and maps to `ErrorCategory::InvalidInput`, never to a silent
 //! clamp. serde_json's own recursion limit remains a backstop behind these
 //! tighter budgets. Exhaustion maps to `ErrorCategory::ResourceLimit`, never
@@ -129,11 +129,11 @@ pub const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DOCUMENT_DEPTH: usize = 48;
 const MAX_DOCUMENT_NODES: usize = 200_000;
 
-/// Hard maximum argument text in bytes: the core M0 tool-argument assembly
+/// Hard maximum argument text in bytes: the core tool-argument assembly
 /// budget. [`CompiledSchema::validate`] and [`parse_object`] accept caller
 /// byte budgets only in `1..=MAX_ARG_BYTES`; an out-of-range budget is
 /// invalid configuration, never silently narrowed to this maximum.
-const MAX_ARG_BYTES: usize = Limits::M0_TEST_ARG_ASSEMBLY_BYTES;
+const MAX_ARG_BYTES: usize = Limits::MAX_ARG_ASSEMBLY_BYTES;
 
 /// Rejects caller byte budgets outside `1..=MAX_ARG_BYTES` as invalid
 /// configuration.
@@ -228,9 +228,9 @@ mod cov_lib_private {
     use super::{MAX_ARG_BYTES, check_arg_budget, input_error, limit_error};
 
     #[test]
-    fn hard_arg_maximum_equals_the_core_m0_assembly_budget() {
-        assert_eq!(MAX_ARG_BYTES, Limits::M0_TEST_ARG_ASSEMBLY_BYTES);
-        assert_eq!(MAX_ARG_BYTES, 65_536);
+    fn hard_arg_maximum_equals_the_core_assembly_budget() {
+        assert_eq!(MAX_ARG_BYTES, Limits::MAX_ARG_ASSEMBLY_BYTES);
+        assert_eq!(MAX_ARG_BYTES, 1_048_576);
     }
 
     #[test]

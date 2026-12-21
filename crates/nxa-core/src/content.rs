@@ -83,7 +83,7 @@ impl CallCandidate {
         {
             return Err(content_error("tool call candidate identity is invalid"));
         }
-        if arguments_json.len() > Limits::M0_TEST_ARG_ASSEMBLY_BYTES {
+        if arguments_json.len() > Limits::MAX_ARG_ASSEMBLY_BYTES {
             return Err(content_error("tool call candidate exceeds assembly budget"));
         }
         Ok(Self {

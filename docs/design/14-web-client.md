@@ -136,8 +136,9 @@ Unsupported expressions remain text. Footnotes are not implemented. Fenced
 code blocks have their own copy button, which copies only the code, without
 the Markdown fence or language label.
 
-Successful tool cards collapse after completion; failed or interrupted results
-stay expanded. The path-only `host_read` and `host_list` calls are suppressed
+Successful tool cards collapse after completion; `Failed` results also stay
+collapsed unless the user opens them, while other unsuccessful or interrupted
+results stay expanded. The path-only `host_read` and `host_list` calls are suppressed
 from the web transcript to avoid low-value read noise; their results still reach
 the model. Other tools, approvals, usage summaries, context reductions, and
 terminal errors remain visible.

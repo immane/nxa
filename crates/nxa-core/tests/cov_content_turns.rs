@@ -189,7 +189,7 @@ fn candidate_accepts_identity_boundaries_and_rejects_invalid_or_oversize() {
     assert!(CallCandidate::new(&max_item, &over_ref, &max_tool, "{}").is_err());
     assert!(CallCandidate::new(&max_item, &max_ref, &over_tool, "{}").is_err());
 
-    let budget = Limits::M0_TEST_ARG_ASSEMBLY_BYTES;
+    let budget = Limits::MAX_ARG_ASSEMBLY_BYTES;
     let exact_args = "x".repeat(budget);
     let candidate = CallCandidate::new("item-0", "prov-ref-0", "host_read", exact_args.clone())
         .expect("exact assembly budget is accepted");

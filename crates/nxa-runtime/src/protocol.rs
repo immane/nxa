@@ -55,12 +55,9 @@ use nxa_core::{
 /// list, including the terminal event.
 pub const MAX_BATCH_EVENTS: usize = 4_096;
 
-/// Maximum aggregate payload bytes accepted in one provider batch (M0
-/// representation choice, not a product default): item keys, text, candidate
-/// identities and argument text, and terminal continuation/error text. One
-/// MiB comfortably admits a maximal declared-order turn (per-turn call bound
-/// times the per-call assembly budget) while still bounding everything else.
-pub const MAX_BATCH_BYTES: usize = 1_048_576;
+/// Leave room for text, reasoning, identities and framing alongside one
+/// maximum-sized call. Multiple calls still share this aggregate ceiling.
+pub const MAX_BATCH_BYTES: usize = Limits::MAX_ARG_ASSEMBLY_BYTES + 1_048_576;
 
 /// Validates one fully returned provider batch before the runtime publishes
 /// or admits anything from it.

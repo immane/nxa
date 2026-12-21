@@ -259,7 +259,7 @@ fn exact_tuple_round_trips_through_accessors() {
 
 #[test]
 fn normalized_args_object_root_and_assembly_boundaries() {
-    let max = Limits::M0_TEST_ARG_ASSEMBLY_BYTES;
+    let max = Limits::MAX_ARG_ASSEMBLY_BYTES;
 
     assert_eq!(
         NormalizedArgs::new("{}")

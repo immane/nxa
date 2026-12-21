@@ -150,14 +150,14 @@ fn normalized_args_rejects_empty_shape_and_budget_violations() {
     // The budget is checked before the shape: an oversize non-object still
     // reports the assembly budget, not the root-shape diagnostic.
     assert_invalid(
-        NormalizedArgs::new("[".repeat(Limits::M0_TEST_ARG_ASSEMBLY_BYTES + 1)),
+        NormalizedArgs::new("[".repeat(Limits::MAX_ARG_ASSEMBLY_BYTES + 1)),
         "tool arguments exceed assembly budget",
     );
 }
 
 #[test]
 fn normalized_args_accepts_exactly_the_assembly_budget() {
-    let budget = Limits::M0_TEST_ARG_ASSEMBLY_BYTES;
+    let budget = Limits::MAX_ARG_ASSEMBLY_BYTES;
     let filler = "a".repeat(budget - 8);
     let exact = format!(r#"{{"a":"{filler}"}}"#);
     assert_eq!(exact.len(), budget);

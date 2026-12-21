@@ -9,7 +9,7 @@
       "run_timeout_seconds": 86400,
       "tool_timeout_seconds": 3600,
       "retained_context_items": 8192,
-      "max_arg_assembly_bytes": 65536,
+      "max_arg_assembly_bytes": 524288,
       "max_tool_output_bytes": 262144,
       "event_data_capacity": 1024,
       "event_control_capacity": 128,

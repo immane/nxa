@@ -1263,7 +1263,7 @@ impl ScopedWriter {
         .map_err(|_| tool_error(ErrorCategory::InvalidInput, "tool root is invalid"))?;
         let spec = ToolSpec::new(
             ToolId::new(HOST_WRITE_TOOL, M0_REVISION).expect("static tool identity builds"),
-            "Write a file inside the tool root, creating it when missing and replacing its whole content otherwise. Parent directories must already exist. Takes exactly {\"path\": \"notes/todo.txt\", \"content\": \"...\"}.",
+            "Write a file inside the tool root, creating it when missing and replacing its whole content otherwise. Parent directories must already exist. Takes exactly {\"path\": \"notes/todo.txt\", \"content\": \"...\"}. Large files: use smaller host_patch edits; the JSON argument budget defaults to 512 KiB per call.",
             WRITE_SCHEMA,
         )
         .map_err(|_| tool_error(ErrorCategory::Internal, "tool description is invalid"))?;

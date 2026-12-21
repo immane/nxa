@@ -4,7 +4,7 @@
 //! usable without a direct dependency, every `MAX_*` budget constant keeps
 //! its exact value, the `CompiledSchema` and `parse_object` entry points stay
 //! strict and deterministic, and the hard argument-byte maximum stays aligned
-//! with the core M0 assembly budget. No tool, executor, or runtime is
+//! with the core assembly budget. No tool, executor, or runtime is
 //! involved, and every assertion is deterministic.
 
 #![forbid(unsafe_code)]
@@ -16,8 +16,8 @@ use nxa_validation::{
     MAX_SCHEMA_DEPTH, MAX_SCHEMA_NODES, MAX_SCHEMA_PROPERTIES, parse_object,
 };
 
-/// The core M0 tool-argument assembly budget: the validator's hard maximum.
-const HARD_ARG_BYTES: usize = Limits::M0_TEST_ARG_ASSEMBLY_BYTES;
+/// The core tool-argument assembly budget: the validator's hard maximum.
+const HARD_ARG_BYTES: usize = Limits::MAX_ARG_ASSEMBLY_BYTES;
 
 fn compile(schema: &str) -> CompiledSchema {
     CompiledSchema::compile(schema).expect("schema compiles")
@@ -90,8 +90,8 @@ fn schema_byte_budget_matches_the_core_tool_spec_bound() {
 }
 
 #[test]
-fn hard_argument_maximum_matches_the_core_m0_assembly_budget() {
-    assert_eq!(HARD_ARG_BYTES, 65_536);
+fn hard_argument_maximum_matches_the_core_assembly_budget() {
+    assert_eq!(HARD_ARG_BYTES, 1_048_576);
     let schema = compile(r#"{"type":"object"}"#);
     // A one-byte budget is valid configuration but too small for any object
     // text, so the failure must be exhaustion, not invalid configuration.

@@ -15,5 +15,5 @@ fn protocol_bounds_are_public_and_finite() {
     // the adapter's whole list (terminal included) and one aggregate payload
     // byte bound. Changing either is a deliberate contract change.
     assert_eq!(MAX_BATCH_EVENTS, 4_096);
-    assert_eq!(MAX_BATCH_BYTES, 1_048_576);
+    assert_eq!(MAX_BATCH_BYTES, 2_097_152);
 }

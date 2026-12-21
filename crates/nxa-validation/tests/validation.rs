@@ -10,7 +10,7 @@ use nxa_validation::{
     MAX_SCHEMA_DEPTH, MAX_SCHEMA_PROPERTIES, parse_object,
 };
 
-const MAX_ARGS_BYTES: usize = Limits::M0_TEST_ARG_ASSEMBLY_BYTES;
+const MAX_ARGS_BYTES: usize = Limits::MAX_ARG_ASSEMBLY_BYTES;
 
 fn compile(schema: &str) -> CompiledSchema {
     CompiledSchema::compile(schema).expect("schema compiles")

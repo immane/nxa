@@ -5,7 +5,7 @@ import { useI18n, LOCALES } from "./I18n";
 import WebVmWorkspace from "./WebVmWorkspace";
 import { lockZoom } from "./inputGuards";
 
-function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", selectKey = "ui.select", className = "copy" }) {
+function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", selectKey = "ui.select", className = "copy", parens = false }) {
   const { t } = useI18n();
   const [state, setState] = useState("idle");
   const copy = async () => {
@@ -21,8 +21,41 @@ function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", sel
   const text = state === "done" ? t(copiedKey, "copied") : state === "select" ? t(selectKey, "select") : t(labelKey, "copy");
   return (
     <button className={className} type="button" onClick={copy} data-state={state === "done" ? "done" : undefined}>
-      {text}
+      {parens ? "(" : null}<span>{text}</span>{parens ? ")" : null}
     </button>
+  );
+}
+
+function ProductPreview() {
+  const { t } = useI18n();
+  const [view, setView] = useState("terminal");
+  const views = [
+    ["terminal", t("demo.terminal")],
+    ["web", "Web"],
+    ["desktop", t("hero.desktop")],
+  ];
+  return (
+    <figure className="term showcase">
+      <div className="term-bar">
+        <span className="lights" aria-hidden="true"><i /><i /><i /></span>
+        <div role="group" aria-label={t("surfaces.aria")}>
+          {views.map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={view === id} onClick={() => setView(id)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="preview-frame" key={view}>
+        <img
+          src={view === "terminal" ? "/assets/terminal.gif" : view === "web" ? "/assets/web.png" : "/assets/appearance.png"}
+          alt={view === "terminal" ? t("hero.recording") : view === "web" ? t("surfaces.web.alt") : t("surfaces.desktop.alt")}
+        />
+      </div>
+      <figcaption className="term-cap">
+        {view === "terminal" ? t("hero.recording") : view === "web" ? "nxa / Web" : "nxa / macOS"}
+      </figcaption>
+    </figure>
   );
 }
 
@@ -74,9 +107,9 @@ export default function LandingPage() {
         </a>
         <nav aria-label={t("nav.primary", "Primary")}>
           <ul>
-            <li><a href="#features">{t("nav.features", "what to build")}</a></li>
-            <li><a href="#demo">{t("nav.demo", "try it")}</a></li>
+            <li><a href="#demo">{t("nav.demo")}</a></li>
             <li><a href="#install">{t("nav.install", "install")}</a></li>
+            <li><a href="https://github.com/immane/nxa/blob/main/QUICKSTART.md">{t("footer.docs")} ↗</a></li>
           </ul>
         </nav>
         <div className="nav-tools">
@@ -118,27 +151,55 @@ export default function LandingPage() {
       <main id="main">
         <section className="hero" aria-labelledby="hero-title">
           <div className="hero-copy">
-            <p className="eyebrow"><span className="dot" aria-hidden="true" />nxa / {t("hero.preview", "preview")}</p>
+            <p className="eyebrow"><span className="dot" aria-hidden="true" />nxa / Rust · MIT · Beta</p>
             <h1 id="hero-title">
-              <span className="logo" aria-hidden="true"><span className="chev">&gt;</span>nxa</span>
-              <span className="visually-hidden">nxa</span>
-              <span className="title-line">Nano eXecution Agent.</span>
-              <span className="title-line dim">{t("hero.tagline", "Small by design.")}</span>
+              {t("hero.headline")} <span>{t("hero.accent")}</span>
             </h1>
-            <p className="lede" dangerouslySetInnerHTML={{ __html: t("hero.lede", "") }} />
+            <p className="lede">{t("hero.lede")}</p>
             <div className="actions">
               <a className="btn primary" href="#demo">
                 <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m4 5 7 7-7 7m9-1h8" /></svg>
-                {t("nav.demo", "try it")}
+                {t("hero.try")}
               </a>
-              <a className="btn" href="https://github.com/immane/nxa/releases">
+              <a className="btn" href="#install">
                 <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" /></svg>
-                {t("hero.download", "download latest")}
+                {t("hero.install")}
               </a>
-              <a className="btn ghost" href="https://github.com/immane/nxa/blob/main/QUICKSTART.md">{t("hero.quickstart", "quickstart →")}</a>
             </div>
-            <p className="note">{t("hero.note", "macOS arm64 · Linux x86_64 · Windows x64 · MIT licensed")}</p>
+            <p className="note">macOS arm64 · Linux x86_64 · Windows x64</p>
           </div>
+          <ProductPreview />
+        </section>
+
+        <WebVmWorkspace />
+        <p className="examples-hint">{t("demo.examples")}</p>
+        <div className="examples">
+          {["demo.homepage", "demo.clock"].map((key) => (
+            <div className="code" key={key}>
+              <span id={key}>{t(key)}</span>
+              <CopyButton target={key} parens />
+            </div>
+          ))}
+        </div>
+
+        <div className="overview section">
+          <section className="highlights" aria-labelledby="small-title">
+            <p className="kicker">02 / nxa</p>
+            <h2 id="small-title">{t("hero.tagline")}</h2>
+            <a className="package-size" href="https://github.com/immane/nxa/releases/tag/v0.5.1-beta.3">
+              <svg viewBox="0 0 32 32" aria-hidden="true" shapeRendering="crispEdges">
+                <path fill="#278351" d="M2 1h24l5 5v25H2z" />
+                <path fill="currentColor" d="M1 1h24l5 5v23H1z" />
+                <path fill="#12271d" d="M6 1h18v12H6zM5 16h21v13H5zM2 25h2v2H2z" />
+                <path className="shutter" fill="#d3f8e0" fillRule="evenodd" d="M9 1h14v11H9zM17 3v7h4V3z" />
+                <path fill="currentColor" d="m8 19 4 4-4 4v-3l1-1-1-1zM14 25h7v2h-7z" />
+              </svg>
+              <span>1,459,714 B ↗<small>macOS arm64 · DMG · v0.5.1-beta.3</small></span>
+            </a>
+            <p>{t("why.runtime")}</p>
+            <p>{t("why.models")}</p>
+            <p>{t("why.tools")}</p>
+          </section>
 
           <section id="features" className="features-panel" aria-labelledby="features-title">
             <header className="section-head">
@@ -149,7 +210,7 @@ export default function LandingPage() {
                 <path fill="#0b271e" d="M11 10h32v22H11zM31 35h12v2H31zM11 35h3v2h-3zM9 46h4v1H9zm6 0h4v1h-4zm6 0h15v1H21z" />
                 <path fill="currentColor" d="M17 15h3v3h3v3h3v2h-3v3h-3v3h-3v-4h3v-2h2v-2h-2v-2h-3zM27 26h10v3H27zM56 1h2v3h3v2h-3v3h-2V6h-3V4h3zM1 29h2v2H1z" />
               </svg>
-              <p className="kicker">00 / <span>{t("nav.features", "what to build")}</span></p>
+              <p className="kicker">03 / <span>{t("nav.features")}</span></p>
               <h2 id="features-title">{t("features.title", "What could you build with nxa?")}</h2>
               <p className="section-intro text-balance">{t("features.intro", "")}</p>
             </header>
@@ -170,14 +231,13 @@ export default function LandingPage() {
               ))}
             </div>
           </section>
-        </section>
-
-        <WebVmWorkspace />
+        </div>
 
         <section id="install" className="section" aria-labelledby="install-title">
           <header className="section-head">
-            <p className="kicker">{t("install.kicker", "02 / install")}</p>
+            <p className="kicker">04 / {t("nav.install")}</p>
             <h2 id="install-title">{t("install.title", "Get started")}</h2>
+            <p className="section-intro">{t("install.start")}</p>
           </header>
           <p>macOS arm64 · Linux x86_64</p>
           <div className="code">
@@ -189,7 +249,6 @@ export default function LandingPage() {
             <pre><code id="cmd-win">irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex</code></pre>
             <CopyButton target="cmd-win" />
           </div>
-          <p><code>nxa</code> → Provider → API Key → Enter</p>
           <div className="install">
             <div className="step">
               <h3>{t("install.macos.title", "macOS · Apple Silicon")}</h3>

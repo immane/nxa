@@ -6,12 +6,13 @@ use std::io::{self, Read, Write};
 use serde_json::Value;
 
 pub const PROTOCOL_VERSION: u16 = 2;
-pub const MAX_REQUEST_BYTES: usize = 1_048_576;
+// The frame also carries the operation, budgets and protocol metadata.
+pub const MAX_REQUEST_BYTES: usize = MAX_ARGUMENT_BYTES + 1024;
 pub const MAX_OUTPUT_BYTES: usize = nxa_core::MAX_TOOL_OUTPUT_BYTES;
 // A JSON string can expand each input byte to six ASCII bytes (`\\u00XX`).
 // Leave room for the response object and its metadata as well.
 pub const MAX_RESPONSE_BYTES: usize = MAX_OUTPUT_BYTES * 6 + 256;
-pub const MAX_ARGUMENT_BYTES: usize = 65_536;
+pub const MAX_ARGUMENT_BYTES: usize = nxa_core::Limits::MAX_ARG_ASSEMBLY_BYTES;
 
 const OPERATIONS: [&str; 5] = [
     "host_read",
@@ -370,6 +371,19 @@ mod tests {
             r#"{"version":2,"operation":"host_read","arguments":{"path":"a"},"output_limit":1,"tools":{"list_entry_limit":1,"search_file_bytes":1}} {}"#,
         ] {
             assert!(matches!(frame(input), Err(ProtocolError::InvalidRequest)));
+        }
+    }
+
+    #[test]
+    fn write_argument_limit_excludes_frame_metadata() {
+        let overhead = r#"{"path":"a","content":""}"#.len();
+        for bytes in [MAX_ARGUMENT_BYTES, MAX_ARGUMENT_BYTES + 1] {
+            let content = "x".repeat(bytes - overhead);
+            let input = format!(
+                r#"{{"version":2,"operation":"host_write","arguments":{{"path":"a","content":"{content}"}},"output_limit":64,"tools":{{"list_entry_limit":1,"search_file_bytes":1}}}}"#
+            );
+            assert!(input.len() <= MAX_REQUEST_BYTES);
+            assert_eq!(frame(&input).is_ok(), bytes == MAX_ARGUMENT_BYTES);
         }
     }
 

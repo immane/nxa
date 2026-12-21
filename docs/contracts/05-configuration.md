@@ -59,6 +59,15 @@ Every `Limits` field can be overridden: `max_model_turns_per_run`, `max_tool_cal
 
 Server lifecycle settings use `defaults.server` or `profiles.server.server`: `max_connections` defaults to 64 (range 1–64), `max_sessions` to 128 (1–128), `session_idle_seconds` to 1800, and `session_cleanup_interval_seconds` to 60 (durations 1–86,400 seconds). Admission caps may be reduced but cannot exceed the existing hard ceilings. Pending session reservations count toward admission. Settings are installed before session creation and are not hot-reloaded. Idle expiry is rechecked during removal; active work, streams, external owners, and concurrent activity still prevent eviction. Eligible sessions are removed on a subsequent periodic cleanup pass, not exactly at the expiry instant. Bind address, authentication, and tool policy are unchanged.
 
+`runtime.max_arg_assembly_bytes` defaults to 512 KiB (524,288 bytes) and
+accepts 1–1,048,576 bytes. It bounds individual tool calls, including JSON
+escaping and normalization. The aggregate provider batch is capped at 2 MiB.
+An otherwise valid tool turn containing an oversized `host_write` or
+`host_patch` within the representation cap is discarded in full. With no
+continuation and sufficient run budget, the runtime can request one smaller
+step, sharing the existing output-limit recovery allowance. No rejected call
+is replayed. Tool output and plugin-specific limits are independent.
+
 `server.exploration_models` is an optional array of additional configured model
 IDs allowed for read-only Explore jobs in bound local Web/desktop projects and
 live local TUI sessions. The default is empty: only the parent's bound model is
