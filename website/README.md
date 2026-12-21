@@ -231,11 +231,12 @@ on purpose.
 ## Security headers
 
 `next.config.mjs` sets a CSP with `worker-src 'self' blob:` and
-`wasm-unsafe-eval` for v86, `frame-ancestors 'self' https://lam.wiki` (the
-trusted same-origin nxa Web demo shell is framed in the Web tab, and
-`https://lam.wiki` may embed the site; all other origins are blocked. No
-`X-Frame-Options` header is sent. The guest server's native `X-Frame-Options:
-DENY` / `frame-ancestors 'none'` headers are never weakened),
+`wasm-unsafe-eval` for v86, `frame-ancestors 'self' https://lam.wiki
+https://www.lam.wiki` (the trusted same-origin nxa Web demo shell is framed in
+the Web tab, and `https://lam.wiki` / `https://www.lam.wiki` may embed the
+site; all other origins are blocked. No `X-Frame-Options` header is sent. The
+guest server's native `X-Frame-Options: DENY` / `frame-ancestors 'none'`
+headers are never weakened),
 `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, and
 disables `X-Powered-By`.
 Guest HTML from the Browser tab is never served from the website origin or
