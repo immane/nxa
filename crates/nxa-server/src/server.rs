@@ -124,6 +124,7 @@ pub fn validate_auth_token(value: &str) -> Result<(), &'static str> {
 use crate::auth::{self, AuthToken};
 use crate::http::{self, Request, Response};
 use crate::json;
+use crate::logging;
 use crate::projects::{DEFAULT_PROJECT_ID, ProjectCatalog, ProjectErrorKind};
 
 /// Idle SSE window: a `: ping` comment keeps the stream alive.
@@ -1841,6 +1842,11 @@ impl Server {
             None => Runtime::try_new_with_instructions(config, provider, tools, instructions),
         }
         .map_err(|_| SessionError::new(500, "session wiring is invalid"))?;
+        let runtime = if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+            runtime
+        } else {
+            runtime.with_diagnostic_writer(std::io::stderr())
+        };
         if self.auth_token.is_some() && extension_owner.is_none() {
             runtime.enable_web_reasoning();
         }
@@ -1870,6 +1876,19 @@ impl Server {
                 },
             )));
             if reply.reply() != CommandReply::Accepted {
+                logging::event(
+                    "session.restore_failed",
+                    format_args!(
+                        "session={} reply={:?} category={} reason={:?}",
+                        session.as_str(),
+                        reply.reply(),
+                        reply
+                            .error()
+                            .map_or("none", |error| error.category().as_str()),
+                        // Restore errors come from local storage and runtime validation.
+                        reply.error().map_or("none", nxa_core::AgentError::message),
+                    ),
+                );
                 return Err(SessionError::new(
                     409,
                     "saved session could not be restored",
@@ -2257,12 +2276,13 @@ impl Server {
     /// close the stream (except SSE, which closes its own stream at the
     /// terminal event).
     pub fn handle_connection(self: &Arc<Self>, mut stream: TcpStream) {
+        let started = Instant::now();
         let _ = stream.set_write_timeout(Some(http::WRITE_TIMEOUT));
         let port = stream
             .local_addr()
             .map(|address| address.port())
             .unwrap_or(0);
-        let response = match http::read_request(&mut stream) {
+        let (request, response) = match http::read_request(&mut stream) {
             Ok(request) => {
                 if request.route_path().starts_with("/extensions/v1/")
                     && let Some(control) = self.extension_control.as_ref()
@@ -2283,7 +2303,7 @@ impl Server {
                         ))
                     };
                     if let Some(response) = response {
-                        let _ = http::write_response(&mut stream, &response);
+                        write_logged_response(&mut stream, Some(&request), &response, started);
                     }
                     return;
                 }
@@ -2308,7 +2328,7 @@ impl Server {
                 } else {
                     self.auth_token.as_ref()
                 };
-                match auth::authorize(&request, port, token, required) {
+                let response = match auth::authorize(&request, port, token, required) {
                     Ok(()) => self.route(&request, &mut stream),
                     Err(auth::AccessError::Unauthorized) => Some(json_response(
                         401,
@@ -2322,15 +2342,19 @@ impl Server {
                         503,
                         &json::error_body("server authentication is not configured"),
                     )),
-                }
+                };
+                (Some(request), response)
             }
-            Err(error) => Some(json_response(
-                error.status,
-                &json::error_body(error.message),
-            )),
+            Err(error) => (
+                None,
+                Some(json_response(
+                    error.status,
+                    &json::error_body(error.message),
+                )),
+            ),
         };
         if let Some(response) = response {
-            let _ = http::write_response(&mut stream, &response);
+            write_logged_response(&mut stream, request.as_ref(), &response, started);
         }
     }
 
@@ -4673,6 +4697,15 @@ impl Server {
                     server.drain_inbox_locked(&session, &mut inbox);
                 } else {
                     inbox.paused = Some("Previous run did not complete successfully.");
+                    logging::event(
+                        "inbox.paused",
+                        format_args!(
+                            "session={} run={} outcome={outcome:?} waiting={}",
+                            session.session.as_str(),
+                            run.as_str(),
+                            inbox.waiting.len(),
+                        ),
+                    );
                 }
             });
         });
@@ -4861,6 +4894,15 @@ impl Server {
             inbox
                 .paused
                 .get_or_insert("Could not start the next queued prompt.");
+            logging::event(
+                "inbox.start_failed",
+                format_args!(
+                    "session={} status={} waiting={}",
+                    session.session.as_str(),
+                    response.status,
+                    inbox.waiting.len(),
+                ),
+            );
         }
     }
 
@@ -5103,6 +5145,10 @@ impl Server {
         if reply.reply() == CommandReply::Accepted
             && let Some(run) = reply.run()
         {
+            logging::event(
+                "run.accepted",
+                format_args!("session={} run={}", session.session.as_str(), run.as_str()),
+            );
             *session.last_run.lock().expect("last run lockable") = Some(run.clone());
             if let Some(scope) = extension_scope.as_ref() {
                 let mut runs = session
@@ -5423,13 +5469,24 @@ impl Server {
         };
         let delivery = &mut deliveries[index];
         if http::write_sse_headers(stream).is_err() {
+            logging::event(
+                "sse.attach_failed",
+                format_args!("session={} run={}", session.session.as_str(), run.as_str()),
+            );
             return None;
         }
+        logging::event(
+            "sse.attached",
+            format_args!("session={} run={}", session.session.as_str(), run.as_str()),
+        );
         let mut data = session.data.lock().expect("data channel lockable");
         let mut control = session.control.lock().expect("control channel lockable");
-        loop {
-            if delivery.write_ready(stream).is_err() || delivery.ordering.is_finalized() {
-                break;
+        let reason = loop {
+            if delivery.write_ready(stream).is_err() {
+                break "write_failed";
+            }
+            if delivery.ordering.is_finalized() {
+                break "terminal_sent";
             }
             let pending_event = {
                 let mut pending = session.pending.lock().expect("pending lockable");
@@ -5456,7 +5513,7 @@ impl Server {
                             .is_some_and(|(event, _)| event.run() != &run)
                     {
                         Self::write_backpressure_comment(stream);
-                        break;
+                        break "backpressure";
                     }
                     drop(pending);
                     let missing_control = delivery.missing_control();
@@ -5472,10 +5529,10 @@ impl Server {
                     match next {
                         Ok(Some(StreamSide::Data(event)))
                         | Ok(Some(StreamSide::Control(event))) => event,
-                        Ok(None) => break,
+                        Ok(None) => break "channel_closed",
                         Err(_) => {
                             if write!(stream, ": ping\n\n").is_err() || stream.flush().is_err() {
-                                break;
+                                break "write_failed";
                             }
                             continue;
                         }
@@ -5492,7 +5549,7 @@ impl Server {
                     .push(event);
                 if !can_continue {
                     Self::write_backpressure_comment(stream);
-                    break;
+                    break "backpressure";
                 }
                 continue;
             }
@@ -5508,11 +5565,19 @@ impl Server {
             } else {
                 delivery.retain(event);
             }
-        }
+        };
         let delivered = delivery.ordering.is_finalized();
         drop(control);
         drop(data);
         drop(deliveries);
+        logging::event(
+            "sse.closed",
+            format_args!(
+                "session={} run={} reason={reason} terminal_sent={delivered}",
+                session.session.as_str(),
+                run.as_str(),
+            ),
+        );
         if delivered {
             let mut inbox = session.inbox.lock().expect("inbox lockable");
             for receipt in &mut inbox.receipts {
@@ -5787,6 +5852,51 @@ enum Route<'a> {
     },
     /// Anything else.
     NotFound,
+}
+
+fn write_logged_response(
+    stream: &mut TcpStream,
+    request: Option<&Request>,
+    response: &Response,
+    started: Instant,
+) {
+    let sent = http::write_response(stream, response).is_ok();
+    let status = response.status;
+    if status < 400 && sent && request.is_some_and(|request| request.method == "GET") {
+        return;
+    }
+    let (method, endpoint) = request.map_or(("unknown", "invalid_request"), |request| {
+        (
+            request.method.as_str(),
+            diagnostic_endpoint(&request.method, request.route_path()),
+        )
+    });
+    logging::event(
+        "http.response",
+        format_args!(
+            "method={method} endpoint={endpoint} status={status} sent={sent} elapsed_ms={}",
+            started.elapsed().as_millis(),
+        ),
+    );
+}
+
+fn diagnostic_endpoint(method: &str, path: &str) -> &'static str {
+    if path.starts_with("/extensions/v1/") {
+        return "extension";
+    }
+    match route_path(method, path) {
+        Route::RestoreSaved { .. } => "session.restore",
+        Route::CreateSession => "session.create",
+        Route::DeleteSaved { .. } => "session.delete",
+        Route::SavedHistory { .. } => "session.history",
+        Route::Snapshot { .. } => "run.snapshot",
+        Route::SubmitRun { .. } => "run.submit",
+        Route::Cancel { .. } => "run.cancel",
+        Route::Decide { .. } => "run.approval",
+        Route::Events { .. } => "run.events",
+        Route::ListInbox { .. } | Route::RemoveInbox { .. } | Route::StartInbox { .. } => "inbox",
+        _ => "other",
+    }
 }
 
 /// Matches a method plus route path to a [`Route`]. Any `?query` suffix
@@ -6138,6 +6248,19 @@ mod tests {
     use super::*;
     use nxa_config::{AdapterKind, CredentialRef, ModelEntry, ProviderProfile};
     use nxa_core::{ErrorCategory, FinishReason, TurnId};
+
+    #[test]
+    fn diagnostic_endpoints_do_not_include_request_values() {
+        assert_eq!(
+            diagnostic_endpoint("POST", "/sessions/private-session/restore?key=private"),
+            "session.restore",
+        );
+        assert_eq!(
+            diagnostic_endpoint("GET", "/sessions/private-session/runs/private-run/events"),
+            "run.events",
+        );
+        assert_eq!(diagnostic_endpoint("GET", "/private-path"), "other");
+    }
 
     #[test]
     fn desktop_login_codes_are_one_use_and_failed_guesses_do_not_consume_them() {

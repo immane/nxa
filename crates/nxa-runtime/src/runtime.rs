@@ -1186,10 +1186,16 @@ impl Runtime {
                 .0
                 .max_conversation_bytes()
         });
+        let history_items = items.len();
         let Some((items, omitted_items)) =
             bounded_restored_history(items, self.shared.context_items_bound, max_history_bytes)
         else {
             self.shared.state.lock().await.restore_busy = false;
+            self.shared.diagnostic(format_args!(
+                "nxa-runtime: session restore exceeded retention bounds session={} history_items={history_items} max_items={} max_bytes={max_history_bytes}",
+                command.session.as_str(),
+                self.shared.context_items_bound,
+            ));
             return CommandResponse::new(command.request, CommandReply::Rejected, None).with_error(
                 runtime_error(
                     ErrorCategory::ResourceLimit,

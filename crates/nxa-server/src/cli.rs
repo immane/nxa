@@ -593,6 +593,10 @@ pub fn run(argv: &[String]) {
         std::process::exit(1);
     });
     let port = listener.local_addr().map_or(port, |address| address.port());
+    crate::logging::event(
+        "server.starting",
+        format_args!("version={} port={port}", env!("CARGO_PKG_VERSION")),
+    );
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
         .build()

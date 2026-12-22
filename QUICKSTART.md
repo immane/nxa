@@ -824,6 +824,13 @@ retry policy or budgets. Logs are not conversation archives or saved terminal
 checkpoints: “source history saved” in the completion line refers only to source
 history, not a saved terminal outcome.
 
+Server stderr includes timestamped HTTP errors and non-GET response summaries,
+run admission, SSE attach and close reasons, inbox failures, and rejected
+session restores. Restore diagnostics identify the runtime rejection and, for
+retention failures, the effective history limits. Request bodies, headers,
+query strings and raw paths are excluded. On macOS desktop, these events are
+in `~/Library/Logs/nxa/server.log`.
+
 ### Automatic context management
 
 All three provider protocols accept the same optional configuration fields.
