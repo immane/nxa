@@ -656,7 +656,8 @@ h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -0.01e
 }
 .vm-dialog[data-kind="reset"] { --signal: #ff5264; background-color: #190c10; }
 .vm-dialog:is([data-kind="discard"], [data-kind="overwrite"]) { --signal: var(--warn); }
-.vm-dialog::backdrop { background: #020408bd; backdrop-filter: blur(7px); }
+.vm-dialog::backdrop { background: #020408bd; }
+.vm-dialog[data-kind="reset"]::backdrop { backdrop-filter: blur(7px); }
 .vm-dialog-id {
   display: flex;
   align-items: center;
