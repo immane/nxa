@@ -828,7 +828,8 @@ export default function WebVmWorkspace() {
           ?? panel.querySelector(".vm-browser-bar input")
           ?? panel;
       } else if (id === "files") {
-        target = panel.querySelector(".vm-file-row") ?? panel;
+        target = panel.querySelector(".vm-files-explorer:not([hidden]) .vm-file-row")
+          ?? panel.querySelector(".vm-files-bar button:enabled") ?? panel;
       }
       target.focus({ preventScroll: true });
     });

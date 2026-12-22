@@ -13,7 +13,7 @@ No server executes user tasks or proxies model traffic for the demo.
 - Retro terminal landing page with an animated terminal GIF (excerpted from
   `../docs/images/demo.gif`), Web and desktop screenshots, a live demo, and
   copyable example prompts and install commands.
-- Live WebVM workspace with Terminal, Web, Browser and Shell views, Save,
+- Live WebVM workspace with Terminal, Web, Browser, Files and Shell views, Save,
   Reset, Fullscreen and a resizable panel.
 - Trusted same-origin nxa Web client connected to the guest server through a
   dedicated `MessageChannel` bridge.
@@ -228,12 +228,22 @@ flowchart TB
   discards the draft and restores the saved file, while canceling stays in
   Files. Entering the Files tab reloads the workspace automatically, and
   imports and saves notify the Preview tab to reload automatically.
-  Toolbar and preview actions use icon buttons with hover titles; the file
-  tree is a collapsible sidebar (hidden by default on narrow screens) that
-  can be resized by pointer drag, keyboard arrows, or double-click reset.
+  Workspace actions stay at the top of the file tree. The editor toolbar
+  holds file actions and the sidebar toggle, which stays visible when the
+  tree is collapsed. On desktop, drag the divider or use arrow keys to resize
+  the sidebar; double-click to reset. On narrow screens, Files opens with a
+  full-width tree. Tap a file
+  to edit or preview it, and use the sidebar button to return to the tree
+  without discarding the current draft. An amber dot marks unsaved edits.
   It works without a writable checkpoint lock, though changes still need a
   writable tab to be checkpointed; deletion, renaming, moving and paths
   outside `/workspace` remain unsupported until the guest FS protocol lands.
+  Current snapshot limits: every save re-exports the whole workspace, saves do
+  not detect concurrent guest/agent writes, text saves default to mode `0644`
+  instead of preserving executable bits, late refreshes can replace a newer
+  draft, and file saves are independent of the top-level checkpoint Save.
+  The snapshot-hardening and guest FS protocol follow-up is described in
+  [`docs/design/19-browser-linux-demo.md`](../docs/design/19-browser-linux-demo.md#workspace-files-panel).
 - **Guest instructions**: edit [`demo/workspace-instructions.md`](demo/workspace-instructions.md)
   (up to 8 KiB UTF-8) and rebuild the website. `prepare:site` includes the
   text in `/webvm/config.json`. On a fresh boot the worker appends a single
