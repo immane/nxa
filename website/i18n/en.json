@@ -126,6 +126,7 @@
   "demo.dialogCancel": "Cancel",
   "demo.dialogDiscard": "Discard changes",
   "demo.dialogOverwrite": "Overwrite",
+  "demo.dialogConfirm": "Confirm",
   "demo.resetConfirm": "Reset this browser demo and delete its local checkpoint?",
   "demo.fullscreen": "Fullscreen",
   "demo.exitFullscreen": "Exit fullscreen",

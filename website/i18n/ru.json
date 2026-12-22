@@ -127,6 +127,7 @@
   "demo.dialogCancel": "Отмена",
   "demo.dialogDiscard": "Отменить изменения",
   "demo.dialogOverwrite": "Перезаписать",
+  "demo.dialogConfirm": "Подтвердить",
   "demo.fullscreen": "На весь экран",
   "demo.exitFullscreen": "Выйти из полноэкранного режима",
   "demo.savedAt": "Контрольная точка {selection}",

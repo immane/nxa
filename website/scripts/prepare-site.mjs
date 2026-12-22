@@ -8,6 +8,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { downloadWebVmPackage } from './webvm-release.mjs';
+import { patchNxaWebConfirm } from './nxa-web-confirm-patch.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const websiteRoot = path.resolve(here, '..');
@@ -58,6 +59,9 @@ async function prepareNxaWebShell() {
     "if (desktopMode !== 'app' && 'serviceWorker' in navigator) {",
     'if (false) {',
   );
+  // Keep crates/nxa-server/web/app.js untouched; the website copy is patched
+  // at build time. Update scripts/nxa-web-confirm-patch.mjs when upstream moves.
+  app = patchNxaWebConfirm(app);
   await fs.writeFile(path.join(target, 'assets', 'app.js'), app);
   await fs.copyFile(
     path.join(websiteRoot, 'scripts', 'nxa-web-transport-shim.js'),

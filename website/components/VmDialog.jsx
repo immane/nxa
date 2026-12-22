@@ -43,6 +43,7 @@ function VmDialog({ kind, message, t, finish }) {
     directory: t("demo.filesNewFolder"),
     discard: t("demo.dialogDiscard"),
     overwrite: t("demo.dialogOverwrite"),
+    web: t("demo.dialogConfirm"),
   }[kind];
 
   useEffect(() => {
@@ -69,7 +70,7 @@ function VmDialog({ kind, message, t, finish }) {
           <svg viewBox="0 0 24 24">
             <path d={reset ? "M12 3 2 21h20ZM12 10v4m0 3v.3" : "m4 6 6 6-6 6m9 0h7"} />
           </svg>
-          nxa / WebVM
+          nxa / {kind === "web" ? "Web" : "WebVM"}
         </div>
         <h3 id="vm-dialog-title">{action}</h3>
         <p id="vm-dialog-message">{message}</p>

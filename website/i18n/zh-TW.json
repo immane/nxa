@@ -127,6 +127,7 @@
   "demo.dialogCancel": "取消",
   "demo.dialogDiscard": "捨棄變更",
   "demo.dialogOverwrite": "覆寫",
+  "demo.dialogConfirm": "確認",
   "demo.fullscreen": "全螢幕",
   "demo.exitFullscreen": "退出全螢幕",
   "demo.savedAt": "檢查點 {selection}",

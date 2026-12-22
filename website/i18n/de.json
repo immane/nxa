@@ -127,6 +127,7 @@
   "demo.dialogCancel": "Abbrechen",
   "demo.dialogDiscard": "Änderungen verwerfen",
   "demo.dialogOverwrite": "Überschreiben",
+  "demo.dialogConfirm": "Bestätigen",
   "demo.fullscreen": "Vollbild",
   "demo.exitFullscreen": "Vollbild beenden",
   "demo.savedAt": "Checkpoint {selection}",

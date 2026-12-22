@@ -127,6 +127,7 @@
   "demo.dialogCancel": "Cancelar",
   "demo.dialogDiscard": "Descartar alterações",
   "demo.dialogOverwrite": "Sobrescrever",
+  "demo.dialogConfirm": "Confirmar",
   "demo.fullscreen": "Tela cheia",
   "demo.exitFullscreen": "Sair da tela cheia",
   "demo.savedAt": "Checkpoint {selection}",

@@ -272,6 +272,11 @@ marketing page; native nxa headers remain untouched. The standalone
 P3 isolated renderer. BusyBox `httpd` serves `/workspace/site` on port 8000,
 and the baked `/workspace/AGENTS.md` is automatically loaded into session
 instructions by the nxa runtime so guest agents know the environment limits.
+The website build patches the copied nxa Web shell's `app.js` to route
+confirmations through the host modal hook; `crates/nxa-server/web/app.js`
+and released binaries remain unchanged. The anchor-based patch and its test
+must be maintained whenever upstream `app.js` changes; missing anchors fail
+the website build.
 
 ### Workspace Files panel
 

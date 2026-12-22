@@ -65,6 +65,15 @@ For release discovery, CI sets `NXA_WEBVM_GITHUB_TOKEN` to the job's
 read-only token. Only GitHub API metadata requests use it; public asset
 downloads remain anonymous and are checked against the release digest.
 
+`scripts/prepare-site.mjs` also patches the copied
+`public/nxa-web/assets/app.js` with `scripts/nxa-web-confirm-patch.mjs` so
+embedded nxa Web confirmations call the host `nxaConfirm` modal hook while
+the upstream `crates/nxa-server/web/app.js` and released binaries stay
+unchanged. This is a source-anchor patch: whenever
+`crates/nxa-server/web/app.js` changes, update the anchors in
+`scripts/nxa-web-confirm-patch.mjs` and its test. `npm run build` fails if an
+anchor is missing or duplicated.
+
 On a LAN HTTP preview, browsers without Web Crypto must support Fetch integrity
 to verify the install package; the guest installer independently verifies the
 package before installation. Use HTTPS or localhost for persistent checkpoints,

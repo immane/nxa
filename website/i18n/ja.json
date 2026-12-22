@@ -127,6 +127,7 @@
   "demo.dialogCancel": "キャンセル",
   "demo.dialogDiscard": "変更を破棄",
   "demo.dialogOverwrite": "上書き",
+  "demo.dialogConfirm": "確認",
   "demo.fullscreen": "全画面",
   "demo.exitFullscreen": "全画面を終了",
   "demo.savedAt": "チェックポイント {selection}",
