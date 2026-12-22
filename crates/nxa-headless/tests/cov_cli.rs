@@ -33,8 +33,7 @@ use nxa_headless::{
 /// CLI contract.
 #[cfg(unix)]
 const INVALID_ARGV_DIAGNOSTIC: &str = "nxa-headless: error: arguments must be valid UTF-8";
-const RUNTIME_CONTEXT_BUDGET: &str =
-    "nxa-runtime: context budget configured_items=8192 effective_items=8192 max_bytes=1048576";
+const RUNTIME_CONTEXT_BUDGET: &str = "nxa-runtime: context budget configured_items=8192 effective_items=8192 initial_window_tokens=None initial_max_bytes=1048576";
 
 /// Exit codes as the operating system reports them, taken from the public
 /// mapping so a changed constant cannot silently disagree with the assertions.

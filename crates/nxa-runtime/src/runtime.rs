@@ -729,13 +729,19 @@ impl Runtime {
             .diagnostic_writer
             .lock()
             .expect("diagnostic writer lock") = Some(Box::new(writer));
+        self.log_initial_context_budget();
+        self
+    }
+
+    fn log_initial_context_budget(&self) {
+        let settings = self.provider().context_management();
         self.shared.diagnostic(format_args!(
-            "nxa-runtime: context budget configured_items={} effective_items={} max_bytes={}",
+            "nxa-runtime: context budget configured_items={} effective_items={} initial_window_tokens={:?} initial_max_bytes={}",
             self.shared.limits.retained_context_items,
             self.shared.context_items_bound,
-            nxa_core::provider::MAX_CONVERSATION_BYTES,
+            settings.window.map(|window| window.tokens()),
+            settings.max_conversation_bytes(),
         ));
-        self
     }
 
     /// Fallible production constructor: validates limits, provider
@@ -914,12 +920,6 @@ impl Runtime {
                 "provider declares no usable context budget",
             ));
         }
-        diagnostic(format_args!(
-            "nxa-runtime: context budget configured_items={} effective_items={} max_bytes={}",
-            config.limits.retained_context_items,
-            context_items_bound,
-            nxa_core::provider::MAX_CONVERSATION_BYTES,
-        ));
         let (data_tx, data_rx) = mpsc::channel(config.limits.event_data_capacity);
         let (control_tx, control_rx) = mpsc::channel(config.limits.event_control_capacity);
         let shared = Arc::new(Shared {
@@ -968,11 +968,13 @@ impl Runtime {
             side_question_active: AtomicBool::new(false),
             exploration_workers: Default::default(),
         });
+        let runtime = Self {
+            shared,
+            provider_override: None,
+        };
+        runtime.log_initial_context_budget();
         Ok((
-            Self {
-                shared,
-                provider_override: None,
-            },
+            runtime,
             EventStreams {
                 data: data_rx,
                 control: control_rx,
@@ -1076,9 +1078,9 @@ impl Runtime {
         }
     }
 
-    /// Restores before a host has selected a model. Keep up to the store's
-    /// byte bound and the runtime's item limit; submit projects this cache
-    /// against the selected model's actual request budget.
+    /// Restores before a host knows the effective model window. Retain history
+    /// up to the store's byte bound and the runtime's item limit. The run
+    /// projects this cache against the model's request budget after discovery.
     pub async fn restore_before_model_selection(
         &self,
         command: RestoreSessionCommand,
@@ -1186,10 +1188,20 @@ impl Runtime {
                 .0
                 .max_conversation_bytes()
         });
+        let history_items = items.len();
+        let history_bytes = items
+            .iter()
+            .map(ModelContextItem::payload_bytes)
+            .sum::<usize>();
         let Some((items, omitted_items)) =
             bounded_restored_history(items, self.shared.context_items_bound, max_history_bytes)
         else {
             self.shared.state.lock().await.restore_busy = false;
+            self.shared.diagnostic(format_args!(
+                "nxa-runtime: session restore exceeded retention bounds session={} history_items={history_items} history_bytes={history_bytes} max_items={} max_bytes={max_history_bytes}",
+                command.session.as_str(),
+                self.shared.context_items_bound,
+            ));
             return CommandResponse::new(command.request, CommandReply::Rejected, None).with_error(
                 runtime_error(
                     ErrorCategory::ResourceLimit,
