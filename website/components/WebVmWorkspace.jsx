@@ -3,13 +3,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createGuestVmClient } from "../lib/vm/client.js";
 import { GuestPreviewSession, resolvePreviewPath } from "../lib/vm/preview.js";
+import { createPreviewEffects } from "../lib/vm/preview-effects.js";
 import { useI18n } from "./I18n";
 import { containWheel, guardEmbeddedView } from "./inputGuards";
+import VmFilesPanel from "./VmFilesPanel";
+import { useVmDialog } from "./VmDialog";
 
 const VIEWS = [
   { id: "terminal", labelKey: "demo.terminal", fallback: "Terminal", channel: 1 },
   { id: "web", labelKey: "demo.web", fallback: "App" },
   { id: "browser", labelKey: "demo.browser", fallback: "Preview" },
+  { id: "files", labelKey: "demo.files", fallback: "Files" },
   { id: "shell", labelKey: "demo.shell", fallback: "Shell", channel: 2 },
 ];
 
@@ -83,7 +87,7 @@ function parsePreviewAddress(value, allowedPorts) {
   return { port, path: `${url.pathname || "/"}${url.search}` };
 }
 
-function BrowserPanel({ client, active, t }) {
+function BrowserPanel({ client, active, t, refreshKey = 0 }) {
   const allowedPorts = Array.isArray(client.config?.allowedPorts)
     ? client.config.allowedPorts.filter((port) => Number.isInteger(port) && port > 0 && port < 65536)
     : [];
@@ -92,6 +96,8 @@ function BrowserPanel({ client, active, t }) {
   const [address, setAddress] = useState(() => previewAddress(defaultPort, "/"));
   const [applied, setApplied] = useState({ port: defaultPort, path: "/", nonce: 0 });
   const [session, setSession] = useState(null);
+  const [theme, setTheme] = useState(null);
+  const [effectsActive, setEffectsActive] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const containerRef = useRef(null);
@@ -100,6 +106,11 @@ function BrowserPanel({ client, active, t }) {
   useEffect(() => {
     if (active) setActivated(true);
   }, [active]);
+
+  useEffect(() => {
+    if (!refreshKey) return;
+    setApplied((current) => ({ ...current, nonce: current.nonce + 1 }));
+  }, [refreshKey]);
 
   useEffect(() => {
     if (!activated || !hasPorts) return undefined;
@@ -136,6 +147,29 @@ function BrowserPanel({ client, active, t }) {
     // Locale switches should not reload an already-mounted preview.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activated, hasPorts, client, applied.port]);
+
+  useEffect(() => {
+    if (!session || session.disposed) return;
+    session.onTheme = setTheme;
+    session.effects = createPreviewEffects(setEffectsActive);
+    return () => {
+      session.clearVisuals();
+      session.effects.dispose();
+      session.effects = null;
+      session.onTheme = null;
+    };
+  }, [session]);
+
+  useEffect(() => {
+    if (!theme) return;
+    const { dataset, style } = document.body;
+    dataset.previewTheme = "";
+    for (const [key, value] of Object.entries(theme)) style.setProperty(`--preview-${key}`, value);
+    return () => {
+      delete dataset.previewTheme;
+      for (const key of Object.keys(theme)) style.removeProperty(`--preview-${key}`);
+    };
+  }, [theme]);
 
   useEffect(() => {
     if (!session || session.disposed) return undefined;
@@ -205,6 +239,20 @@ function BrowserPanel({ client, active, t }) {
           autoComplete="off"
           aria-label={t("demo.browserAddress", "Address")}
         />
+        {(theme || effectsActive) && (
+          <button
+            type="button"
+            className="vm-browser-reset-fx"
+            aria-label={t("demo.browserResetTheme")}
+            title={t("demo.browserResetTheme")}
+            onClick={() => session.pauseVisuals()}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 11a9 9 0 1 1 9 10 2 2 0 0 1-2-2c0-2 3-4 0-5H6a3 3 0 0 1-3-3Z" />
+              <path d="M7 9h.5M12 6.5h.5M17 9h.5M16 14l4 4m0-4-4 4" />
+            </svg>
+          </button>
+        )}
       </form>
       <div className="vm-browser-stage">
         <div ref={containerRef} className="vm-browser-content" />
@@ -217,15 +265,76 @@ function BrowserPanel({ client, active, t }) {
   );
 }
 
-function TerminalPanel({ client, channel, active, ariaLabel }) {
+function wrapIntroText(text, width) {
+  const lines = [];
+  let line = "";
+  for (const char of String(text)) {
+    if (char === "\n") {
+      lines.push(line);
+      line = "";
+      continue;
+    }
+    if (line.length >= width) {
+      const space = line.lastIndexOf(" ");
+      if (space > width * 0.55) {
+        lines.push(line.slice(0, space));
+        line = `${line.slice(space + 1)}${char}`;
+        continue;
+      }
+      lines.push(line);
+      line = "";
+    }
+    line += char;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function shellIntro(t, cols) {
+  const reset = "\x1b[0m";
+  const width = Math.max(24, Math.min((cols || 80) - 2, 72));
+  const divider = "─".repeat(Math.max(16, Math.min(width, 54)));
+  // Match the five-row wordmark in crates/nxa-tui/src/render.rs.
+  const art = [
+    "██        ████████     ██      ██   ████████",
+    "  ██      ██      ██     ██  ██           ██",
+    "    ██    ██      ██       ██       ████████",
+    "  ██      ██      ██     ██  ██     ██    ██",
+    "██        ██      ██   ██      ██   ████████",
+  ];
+  const compact = cols < art[0].length;
+  const lead = compact ? 3 : 6;
+  const indent = compact || cols >= art[0].length + 2 ? "  " : "";
+  const lines = art.map((row) => {
+    const pixels = compact ? row.replace(/(.)./g, "$1") : row;
+    return `${indent}\x1b[38;2;180;228;158m${pixels.slice(0, lead)}\x1b[38;2;249;249;245m${pixels.slice(lead)}${reset}`;
+  });
+  lines.push(
+    `\x1b[1m\x1b[38;2;141;255;190m  Nano eXecution Agent${reset} \x1b[2m·${reset} \x1b[38;2;255;209;102m${t("hero.tagline")}${reset}`,
+    `\x1b[2m\x1b[38;2;57;255;136m  ${divider}${reset}`,
+    ...wrapIntroText(t("hero.lede"), width).map((line) => `\x1b[38;2;231;239;233m  ${line}${reset}`),
+    ...wrapIntroText(t("demo.shellIntroHint"), width).map((line) => `\x1b[2m\x1b[38;2;164;179;172m  ${line}${reset}`),
+  );
+  return `${lines.join("\r\n")}\r\n\r\n`;
+}
+
+function TerminalPanel({ client, channel, active, ariaLabel, t }) {
   const containerRef = useRef(null);
   const termRef = useRef(null);
   const fitRef = useRef(null);
   const ptyRef = useRef(null);
+  const translateRef = useRef(t);
+  translateRef.current = t;
   const [error, setError] = useState("");
   const [attached, setAttached] = useState(false);
+  const [activated, setActivated] = useState(channel !== 2 || active);
 
   useEffect(() => {
+    if (active) setActivated(true);
+  }, [active]);
+
+  useEffect(() => {
+    if (!activated) return;
     let cancelled = false;
     let term = null;
     let fit = null;
@@ -265,6 +374,7 @@ function TerminalPanel({ client, channel, active, ariaLabel }) {
         term.loadAddon(fit);
         term.open(containerRef.current);
         try { fit.fit(); } catch {}
+        if (channel === 2) term.write(shellIntro(translateRef.current, term.cols));
         pty = await client.attachPty(channel);
         if (cancelled) {
           pty.detach().catch(() => {});
@@ -275,7 +385,13 @@ function TerminalPanel({ client, channel, active, ariaLabel }) {
         fitRef.current = fit;
         ptyRef.current = pty;
         if (containerRef.current) containerRef.current.__xterm = term;
-        if (pty.text) term.write(pty.text);
+        if (pty.text) {
+          // Hide the boot-time `exec /bin/sh -l` echo so the intro sits above the prompt.
+          const output = channel === 2
+            ? pty.text.replace(/^(?:[^\n]*\n)*?[^\n]*exec \/bin\/sh -l\r?\n/, "")
+            : pty.text;
+          if (output) term.write(output);
+        }
         pty.onOutput = (text) => term?.write(text);
         term.onData((data) => {
           pty.send(data).catch((sendError) => {
@@ -308,7 +424,7 @@ function TerminalPanel({ client, channel, active, ariaLabel }) {
       ptyRef.current = null;
       if (containerRef.current) delete containerRef.current.__xterm;
     };
-  }, [client, channel]);
+  }, [activated, client, channel]);
 
   useEffect(() => {
     if (!active) return;
@@ -333,7 +449,7 @@ function TerminalPanel({ client, channel, active, ariaLabel }) {
   );
 }
 
-function WebPanel({ client, active, t }) {
+function WebPanel({ client, active, t, ask }) {
   const [activated, setActivated] = useState(active);
   const [attempt, setAttempt] = useState(0);
   const [failureStage, setFailureStage] = useState("");
@@ -359,10 +475,10 @@ function WebPanel({ client, active, t }) {
       </div>
     );
   }
-  return <WebFrame key={attempt} client={client} onFailure={retry} t={t} />;
+  return <WebFrame key={attempt} client={client} onFailure={retry} t={t} ask={ask} />;
 }
 
-function WebFrame({ client, onFailure, t }) {
+function WebFrame({ client, onFailure, t, ask }) {
   const bindFrame = useRef(null);
   const frameGuard = useRef(null);
   const [listening, setListening] = useState(false);
@@ -515,6 +631,7 @@ function WebFrame({ client, onFailure, t }) {
       <iframe
         onLoad={(event) => {
           const frame = event.currentTarget;
+          frame.contentWindow.nxaConfirm = (message) => ask({ kind: "web", message });
           frameGuard.current?.();
           frameGuard.current = guardEmbeddedView(frame);
           bindFrame.current?.(frame);
@@ -531,6 +648,7 @@ function WebFrame({ client, onFailure, t }) {
 
 export default function WebVmWorkspace() {
   const { t } = useI18n();
+  const { ask, dialog } = useVmDialog(t);
   const workspaceRef = useRef(null);
   const panelsRef = useRef(null);
   const [bootKey, setBootKey] = useState(0);
@@ -542,6 +660,12 @@ export default function WebVmWorkspace() {
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [view, setView] = useState("web");
+  const [filesDirty, setFilesDirty] = useState(false);
+  const [filesDiscardKey, setFilesDiscardKey] = useState(0);
+  const [workspaceRevision, setWorkspaceRevision] = useState(0);
+  const notifyWorkspaceChange = useCallback(() => {
+    setWorkspaceRevision((value) => value + 1);
+  }, []);
   const [fullscreenMode, setFullscreenMode] = useState(null);
   const fullscreen = fullscreenMode !== null;
   const panelRefs = useRef({});
@@ -710,7 +834,7 @@ export default function WebVmWorkspace() {
 
   const reset = useCallback(async () => {
     if (!client || resetting) return;
-    if (!window.confirm(t("demo.resetConfirm", "Reset this browser demo and delete its local checkpoint?"))) return;
+    if (!await ask({ kind: "reset", message: t("demo.resetConfirm") })) return;
     setResetting(true);
     try {
       await client.reset();
@@ -722,9 +846,14 @@ export default function WebVmWorkspace() {
     } finally {
       setResetting(false);
     }
-  }, [client, resetting, t]);
+  }, [ask, client, resetting, t]);
 
-  const selectView = (id) => {
+  const selectView = async (id) => {
+    if (view === "files" && id !== "files" && filesDirty) {
+      if (!await ask({ kind: "discard", message: t("demo.filesDiscard") })) return;
+      setFilesDirty(false);
+      setFilesDiscardKey((value) => value + 1);
+    }
     setView(id);
     requestAnimationFrame(() => {
       const panel = panelRefs.current[id];
@@ -738,6 +867,9 @@ export default function WebVmWorkspace() {
         target = panel.querySelector("iframe.vm-browser-frame")
           ?? panel.querySelector(".vm-browser-bar input")
           ?? panel;
+      } else if (id === "files") {
+        target = panel.querySelector(".vm-files-explorer:not([hidden]) .vm-file-row")
+          ?? panel.querySelector(".vm-files-bar button:enabled") ?? panel;
       }
       target.focus({ preventScroll: true });
     });
@@ -747,9 +879,15 @@ export default function WebVmWorkspace() {
   const ready = Boolean(readyInfo && client);
   const writable = checkpoint?.writable !== false;
   const saveLabel = saving ? t("demo.saving", "Saving…") : t("demo.save", "Save");
-  const saveStatus = checkpoint?.state === "disabled"
+  const checkpointNotice = checkpoint?.state === "disabled"
     ? t("demo.saveRequiresHttps")
-    : writable ? saveMessage : t("demo.locked", "Another tab owns this workspace checkpoint.");
+    : checkpoint?.state === "locked"
+      ? t("demo.locked", "Another tab owns this workspace checkpoint.")
+      : checkpoint?.writable === false
+        ? checkpoint.error || t("demo.locked", "Another tab owns this workspace checkpoint.")
+        : "";
+  const saveStatus = writable ? saveMessage : checkpointNotice;
+  const visibleCheckpointNotice = ready ? checkpointNotice : "";
   const resetLabel = t("demo.reset", "Reset");
   const fullscreenLabel = fullscreen ? t("demo.exitFullscreen", "Exit fullscreen") : t("demo.fullscreen", "Fullscreen");
 
@@ -768,6 +906,7 @@ export default function WebVmWorkspace() {
         aria-label={t("demo.workspaceAria", "Interactive nxa browser demo")}
         aria-describedby="vm-keyboard-hint"
       >
+        {dialog}
         <div className="vm-head">
           <span className="vm-status" data-state={status.state} role="status" aria-live="polite">
             <span>{statusText(status.state, status, t)}</span>
@@ -809,6 +948,7 @@ export default function WebVmWorkspace() {
             </button>
           </div>
         </div>
+        {visibleCheckpointNotice && <p className="vm-checkpoint-note" role="status">{visibleCheckpointNotice}</p>}
         <div ref={panelsRef} className="vm-tab-panels">
           {!configured ? (
             <div className="vm-panel">
@@ -833,11 +973,21 @@ export default function WebVmWorkspace() {
                 ) : !ready ? (
                   <PanelLoader web={id === "web"}>{statusText(status.state, status, t)}</PanelLoader>
                 ) : id === "web" ? (
-                  <WebPanel client={client} active={view === id} t={t} />
+                  <WebPanel client={client} active={view === id} t={t} ask={ask} />
                 ) : id === "browser" ? (
-                  <BrowserPanel client={client} active={view === id} t={t} />
+                  <BrowserPanel client={client} active={view === id} t={t} refreshKey={workspaceRevision} />
+                ) : id === "files" ? (
+                  <VmFilesPanel
+                    ask={ask}
+                    client={client}
+                    active={view === id}
+                    t={t}
+                    onWorkspaceChange={notifyWorkspaceChange}
+                    onDirtyChange={setFilesDirty}
+                    discardKey={filesDiscardKey}
+                  />
                 ) : (
-                  <TerminalPanel client={client} channel={channel} active={view === id}
+                  <TerminalPanel client={client} channel={channel} active={view === id} t={t}
                     ariaLabel={id === "shell" ? t("demo.shellAria") : t("demo.terminalAria")} />
                 )}
               </div>

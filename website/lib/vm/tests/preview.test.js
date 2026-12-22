@@ -192,6 +192,51 @@ test("GuestRequestPool bounds its queue and times out requests before starting t
   await active;
 });
 
+test("preview visuals require the current frame and token, validate colors and respect host pause", async (t) => {
+  const previousWindow = globalThis.window;
+  globalThis.window = { addEventListener() {}, removeEventListener() {} };
+  const session = new GuestPreviewSession({ client: {}, container: { replaceChildren() {} }, port: 8000 });
+  t.after(() => {
+    session.dispose();
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  });
+  const hidden = [];
+  const frame = { postMessage(message) { hidden.push(message); } };
+  session.frame = { contentWindow: frame, remove() {} };
+  session.token = "current";
+  const send = (name, source = frame, token = "current") => session.onMessage({
+    source, data: { __nxaPreview: true, type: "theme", name, token },
+  });
+  const changes = [];
+  session.onTheme = (name) => changes.push(name);
+  const palette = { accent: "#ffaacc", haze: "#123456", edge: "#abcdef" };
+  const other = { ...palette, accent: "#000000" };
+  send(other);
+  send(palette);
+  send(other, {});
+  send(other, frame, "old");
+  send({ ...palette, haze: "url(external)" });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(changes, [palette]);
+  const effects = [];
+  session.effects = { handle: ({ name }) => effects.push(name), reset: () => effects.push("reset") };
+  const effect = (name, source = frame, token = "current") => session.onMessage({
+    source, data: { __nxaPreview: true, type: "effect", name, token },
+  });
+  effect("background", {});
+  effect("background", frame, "stale");
+  effect("effects");
+  send(other);
+  session.pauseVisuals();
+  send(palette);
+  effect("background");
+  assert.deepEqual(effects, ["effects", "reset"]);
+  assert.deepEqual(hidden, [{ type: "nxa-preview-hidden" }]);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(changes, [palette, null]);
+});
+
 test("GuestPreviewSession rejects duplicate pending runtime request ids", async (t) => {
   const previousWindow = globalThis.window;
   let listener = null;

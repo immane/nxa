@@ -13,7 +13,7 @@ No server executes user tasks or proxies model traffic for the demo.
 - Retro terminal landing page with an animated terminal GIF (excerpted from
   `../docs/images/demo.gif`), Web and desktop screenshots, a live demo, and
   copyable example prompts and install commands.
-- Live WebVM workspace with Terminal, Web, Browser and Shell views, Save,
+- Live WebVM workspace with Terminal, Web, Browser, Files and Shell views, Save,
   Reset, Fullscreen and a resizable panel.
 - Trusted same-origin nxa Web client connected to the guest server through a
   dedicated `MessageChannel` bridge.
@@ -64,6 +64,18 @@ optionally override the bundled emulator and firmware.
 For release discovery, CI sets `NXA_WEBVM_GITHUB_TOKEN` to the job's
 read-only token. Only GitHub API metadata requests use it; public asset
 downloads remain anonymous and are checked against the release digest.
+
+`scripts/prepare-site.mjs` also patches the copied
+`public/nxa-web/assets/app.js` with `scripts/nxa-web-confirm-patch.mjs` so
+embedded nxa Web confirmations call the host `nxaConfirm` modal hook while
+the upstream `crates/nxa-server/web/app.js` and released binaries stay
+unchanged. This is a source-anchor patch: whenever
+`crates/nxa-server/web/app.js` changes, update the anchors in
+`scripts/nxa-web-confirm-patch.mjs` and its test. `npm run build` fails if an
+anchor is missing or duplicated. `scripts/nxa-web-matrix-theme.mjs` adds a
+website-only Matrix theme to the copied Web shell (`app.js`, `app.css`,
+`index.html`, `zh-CN.mjs`); upstream files and binaries stay unchanged, and
+its anchors and test need the same maintenance when those files change.
 
 On a LAN HTTP preview, browsers without Web Crypto must support Fetch integrity
 to verify the install package; the guest installer independently verifies the
@@ -177,14 +189,16 @@ flowchart TB
   a checkpoint, the Worker triggers a resize repaint so a fresh xterm does not
   stay blank.
 - **Web** (default): trusted nxa Web assets copied from `crates/nxa-server/web/`
-  and served under `/nxa-web/`, defaulting to the **Ink** (true black) theme
-  until the user selects another theme. The parent page checks guest
+  and served under `/nxa-web/`, defaulting to the website-only **Matrix**
+  (black and green digital rain) theme until the user selects another theme.
+  The parent page checks guest
   `/health`, mounts the iframe on first use and owns a dedicated
   `MessageChannel` bridge. A failed startup retries once, then shows the
   failing stage (`VM /health`, `Web bridge`, `Web client`) with **Reconnect**
   without resetting the VM. The guest server remains behind the Worker's
   authenticated hvc3 channel.
-- **Shell**: xterm.js attached to the guest shell PTY (hvc2).
+- **Shell**: xterm.js attached to the guest shell PTY (hvc2), with a localized
+  ASCII-art project intro on its first screen.
 - **Browser**: static HTTP preview of fixed allowlisted guest loopback ports
   (`3000`, `4173`, `5173`, `8000`, `8080`, `8888`; default `8000`). The image's
   BusyBox `httpd` already serves `/workspace/site` on port 8000, so writing
@@ -211,6 +225,70 @@ flowchart TB
   request, 1 MiB response and 4 concurrent-stream limits. Cyclic CSS imports
   are skipped. The preview queue holds up to 48 requests, and time spent
   waiting in that queue counts toward each request's timeout.
+  To generate an interactive page, copy a prompt below the workspace into
+  nxa Web or Terminal, select Kilo and send it. Once nxa writes
+  `/workspace/site/index.html`, open or refresh **Browser**. The examples
+  are short prompts, not bundled pages; API details live in the guest
+  instructions rather than the prompt text.
+
+  The sandbox exposes `window.nxa` to classic scripts. The generated page
+  owns its UI, game rules, audio analysis and visual code. See the
+  [guest instructions](demo/workspace-instructions.md#effects-outside-the-preview)
+  for a working signal example.
+  - `nxa.background.set({css, js})` creates a full-viewport background;
+    `nxa.effects.set({css, js})` creates a translucent screen-blended overlay.
+    Each replaces that layer. Supply a CSS string, a classic JS string or
+    standalone arrow function, or both CSS and JS (65536 UTF-16 units total).
+    Mount requests within 250 ms of the previous mount are ignored per layer.
+  - Each layer runs in a separate inert `allow-scripts` sandbox with the
+    preview CSP and no preview or host globals. Functions run from source
+    without closures. Neither layer receives the preview token or access to
+    the host DOM.
+  - Use `.emit(number)` on either layer to dispatch a `signal` event on its
+    window with a finite numeric `detail` (latest value per ~33 ms, including
+    during load). Use `.clear()` to remove just that layer.
+  - `nxa.theme.set({accent, haze, edge})` takes three `#RRGGBB` strings;
+    the last palette request in each 250 ms window wins.
+  - `nxa.reset()` clears all visuals. Reloading also clears them; switching
+    views keeps them active. The reset button pauses effects until the next
+    preview load. Reduced motion disables both generated layers.
+
+  Listen for a `message` from `window.parent` with
+  `event.data?.type === "nxa-preview-hidden"` to pause game loops and audio
+  when the visitor pauses effects. The parent checks the sending frame and
+  token and validates layer payloads and theme colors.
+- **Files**: browses the uncompressed workspace tar from `exportWorkspace()`
+  in a client-side tree. UTF-8 text files are editable (up to 512 KiB) in a
+  CodeMirror 6 editor with lazy language highlighting from
+  `@codemirror/language-data` (mainstream web, systems, scripting, config and
+  markup languages), plus Save/Revert, `Ctrl/Cmd+S`, unsaved-change
+  confirmation, and New file/New folder actions; saves build a tar overlay and
+  call `importWorkspace()`. Markdown files can switch between editing and a
+  sanitized rendered preview (`markdown-it` with raw HTML disabled). Images,
+  audio and video preview read-only via object URLs, while unknown binary
+  files show metadata and remain downloadable. The whole workspace
+  can be downloaded, and drag-and-drop (files or folders) or the Import
+  button imports into `/workspace` with overwrite confirmation and a 16 MiB
+  limit. Leaving the Files tab with unsaved edits prompts first; confirming
+  discards the draft and restores the saved file, while canceling stays in
+  Files. Entering the Files tab reloads the workspace automatically, and
+  imports and saves notify the Preview tab to reload automatically.
+  Workspace actions stay at the top of the file tree. The editor toolbar
+  holds file actions and the sidebar toggle, which stays visible when the
+  tree is collapsed. On desktop, drag the divider or use arrow keys to resize
+  the sidebar; double-click to reset. On narrow screens, Files opens with a
+  full-width tree. Tap a file
+  to edit or preview it, and use the sidebar button to return to the tree
+  without discarding the current draft. An amber dot marks unsaved edits.
+  It works without a writable checkpoint lock, though changes still need a
+  writable tab to be checkpointed; deletion, renaming, moving and paths
+  outside `/workspace` remain unsupported until the guest FS protocol lands.
+  Current snapshot limits: every save re-exports the whole workspace, saves do
+  not detect concurrent guest/agent writes, text saves default to mode `0644`
+  instead of preserving executable bits, late refreshes can replace a newer
+  draft, and file saves are independent of the top-level checkpoint Save.
+  The snapshot-hardening and guest FS protocol follow-up is described in
+  [`docs/design/19-browser-linux-demo.md`](../docs/design/19-browser-linux-demo.md#workspace-files-panel).
 - **Guest instructions**: edit [`demo/workspace-instructions.md`](demo/workspace-instructions.md)
   (up to 8 KiB UTF-8) and rebuild the website. `prepare:site` includes the
   text in `/webvm/config.json`. On a fresh boot the worker appends a single
@@ -224,8 +302,9 @@ flowchart TB
   including inside the Web iframe). Wheel input inside `.vm-tab-panels` scrolls
   only the active view's inner content and never chains to the page scrollbar at
   its scroll edges or over non-scrollable areas.
-- **Controls**: Save (manual checkpoint), Reset (confirm; deletes only this demo
-  namespace), Fullscreen, keyboard-accessible tabs and a resizable workspace.
+- **Controls**: Save (manual checkpoint), Reset (type `RESET CHECKPOINT` exactly
+  in the red dialog to delete only this demo namespace), Fullscreen,
+  keyboard-accessible tabs and a resizable workspace.
   Touch devices use in-page fullscreen so opening the keyboard does not end
   fullscreen. This also serves as the fallback when native fullscreen is
   unavailable or denied. Browser controls may remain visible.

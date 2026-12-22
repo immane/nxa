@@ -744,6 +744,11 @@ export class GuestPreviewSession {
     this.port = port;
     this.title = title;
     this.onNavigate = onNavigate;
+    this.onTheme = null;
+    this.effects = null;
+    this.visualsPaused = false;
+    this.themeTimer = null;
+    this.pendingTheme = null;
     this.pool = new GuestRequestPool(client, PREVIEW_LIMITS.MAX_CONCURRENT_REQUESTS);
     this.generation = 0;
     this.frame = null;
@@ -831,6 +836,7 @@ export class GuestPreviewSession {
     iframe.srcdoc = transformed.html;
     this.frame = iframe;
     this.token = token;
+    this.visualsPaused = false;
     this.currentPath = normalized;
     this.container.replaceChildren(iframe);
     return {
@@ -843,6 +849,7 @@ export class GuestPreviewSession {
   }
 
   #cancelRuntime() {
+    this.clearVisuals();
     for (const controller of this.runtime.values()) {
       try {
         controller.abort();
@@ -851,11 +858,47 @@ export class GuestPreviewSession {
     this.runtime.clear();
   }
 
+  pauseVisuals() {
+    this.visualsPaused = true;
+    this.clearVisuals();
+    this.frame?.contentWindow?.postMessage?.({ type: "nxa-preview-hidden" }, "*");
+  }
+
+  clearVisuals() {
+    clearTimeout(this.themeTimer);
+    this.themeTimer = null;
+    this.pendingTheme = null;
+    this.onTheme?.(null);
+    this.effects?.reset();
+  }
+
   #handleMessage(event) {
     if (this.disposed || !this.frame || event.source !== this.frame.contentWindow) return;
     const message = event.data;
     if (!message || typeof message !== "object" || message.__nxaPreview !== true) return;
     if (!this.token || message.token !== this.token) return;
+    if (message.type === "effect") {
+      if (!this.visualsPaused) this.effects?.handle(message);
+      return;
+    }
+    if (message.type === "theme") {
+      if (this.visualsPaused || !this.onTheme) return;
+      if (message.name === null) {
+        this.clearVisuals();
+        return;
+      }
+      const { accent, haze, edge } = message.name ?? {};
+      if (![accent, haze, edge].every((color) => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color))) return;
+      // Coalesce bursts in the parent, including requests sent without the helper.
+      this.pendingTheme = { accent, haze, edge };
+      if (this.themeTimer === null) {
+        this.themeTimer = setTimeout(() => {
+          this.themeTimer = null;
+          this.onTheme?.(this.pendingTheme);
+        }, 250);
+      }
+      return;
+    }
     if (message.type === "navigate") {
       if (typeof message.path !== "string") return;
       const normalized = resolvePreviewPath(this.port, message.path, "/");
@@ -1072,6 +1115,24 @@ function guestRuntime(config) {
       transfer || [],
     );
   }
+
+  function visualLayer(name) {
+    return {
+      set({ css = "", js = "" }) {
+        if (typeof js === "function") js = `(${js.toString()})();`;
+        post({ type: "effect", name, action: "set", css, js });
+      },
+      emit: (value) => post({ type: "effect", name, action: "emit", value }),
+      clear: () => post({ type: "effect", name, action: "clear" }),
+    };
+  }
+
+  window.nxa = {
+    theme: { set: (name) => post({ type: "theme", name }) },
+    background: visualLayer("background"),
+    effects: visualLayer("effects"),
+    reset: () => post({ type: "theme", name: null }),
+  };
 
   window.addEventListener("message", (event) => {
     if (event.source !== window.parent) return;

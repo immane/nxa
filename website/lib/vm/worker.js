@@ -1075,15 +1075,21 @@ async function handleControl(message) {
       if (!ready) throw new CheckpointError('not-ready', 'guest is not ready');
       const pty = ensurePty(message.channel);
       const size = await pty.attach(15000);
-      if (message.channel === 1 && ['restored', 'recovered'].includes(checkpointStatus.state)) {
-        // The guest retains the TUI's previous screen, but a new browser terminal is empty.
-        // Let the TUI paint at a distinct size before restoring it so resizes don't coalesce.
+      if (['restored', 'recovered'].includes(checkpointStatus.state)) {
+        // A new terminal is empty even when the guest still has the same dimensions.
+        // Change the shell's width to redraw its input line without sending keystrokes.
+        const { rows, cols } = size;
         pty.takeAvailable();
-        await pty.resize(size.rows === 1 ? 2 : size.rows - 1, size.cols);
+        if (message.channel === 2) {
+          await pty.resize(rows, cols === 1 ? 2 : cols - 1);
+        } else {
+          await pty.resize(rows === 1 ? 2 : rows - 1, cols);
+        }
         try {
+          // Wait for a repaint so the guest doesn't coalesce the resizes.
           await pty.readAvailable(750);
         } finally {
-          await pty.resize(size.rows, size.cols);
+          await pty.resize(rows, cols);
         }
       }
       value = size;

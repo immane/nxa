@@ -5,14 +5,18 @@
 (() => {
   "use strict";
 
+  // Decline until the parent binds its modal on frame load.
+  window.nxaConfirm = () => false;
+
   const DUMMY_TOKEN = "0".repeat(64);
   try {
     const existing = window.localStorage.getItem("nxa.server-token");
     if (!existing || !/^[a-f0-9]{64}$/i.test(existing)) {
       window.localStorage.setItem("nxa.server-token", DUMMY_TOKEN);
     }
-    if (!window.localStorage.getItem("nxa.theme")) {
-      window.localStorage.setItem("nxa.theme", "ink");
+    const savedTheme = window.localStorage.getItem("nxa.theme");
+    if (!savedTheme || (savedTheme === "ink" && !window.localStorage.getItem("nxa.theme.explicit"))) {
+      window.localStorage.setItem("nxa.theme", "matrix");
     }
   } catch {
     // Storage blocked: the app can still use the injected parent transport.

@@ -8,6 +8,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { downloadWebVmPackage } from './webvm-release.mjs';
+import { patchNxaWebConfirm } from './nxa-web-confirm-patch.mjs';
+import { patchNxaWebMatrixTheme } from './nxa-web-matrix-theme.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const websiteRoot = path.resolve(here, '..');
@@ -52,13 +54,21 @@ async function prepareNxaWebShell() {
     '<script type="module" src="/nxa-web/assets/app.js"></script>',
     '<script src="/nxa-web/transport-shim.js?bridge=2"></script>\n  <script type="module" src="/nxa-web/assets/app.js"></script>',
   );
-  await fs.writeFile(path.join(target, 'index.html'), index);
   let app = await fs.readFile(path.join(source, 'app.js'), 'utf8');
   app = app.replace(
     "if (desktopMode !== 'app' && 'serviceWorker' in navigator) {",
     'if (false) {',
   );
-  await fs.writeFile(path.join(target, 'assets', 'app.js'), app);
+  // Keep crates/nxa-server/web untouched; website-only shell patches are
+  // applied to the copied assets. Update the patch anchors when upstream moves.
+  app = patchNxaWebConfirm(app);
+  const appCss = await fs.readFile(path.join(source, 'app.css'), 'utf8');
+  const zhCn = await fs.readFile(path.join(source, 'zh-CN.mjs'), 'utf8');
+  const shell = patchNxaWebMatrixTheme({ appJs: app, appCss, indexHtml: index, zhCn });
+  await fs.writeFile(path.join(target, 'index.html'), shell.indexHtml);
+  await fs.writeFile(path.join(target, 'assets', 'app.js'), shell.appJs);
+  await fs.writeFile(path.join(target, 'assets', 'app.css'), shell.appCss);
+  await fs.writeFile(path.join(target, 'assets', 'zh-CN.mjs'), shell.zhCn);
   await fs.copyFile(
     path.join(websiteRoot, 'scripts', 'nxa-web-transport-shim.js'),
     path.join(target, 'transport-shim.js'),

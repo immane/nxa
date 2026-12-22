@@ -272,6 +272,48 @@ marketing page; native nxa headers remain untouched. The standalone
 P3 isolated renderer. BusyBox `httpd` serves `/workspace/site` on port 8000,
 and the baked `/workspace/AGENTS.md` is automatically loaded into session
 instructions by the nxa runtime so guest agents know the environment limits.
+The website build patches the copied nxa Web shell's `app.js` to route
+confirmations through the host modal hook and adds a website-only Matrix theme
+to its copied `app.js`, `app.css`, `index.html` and `zh-CN.mjs`;
+`crates/nxa-server/web/` and released binaries remain unchanged. The
+anchor-based patches and their tests must be maintained whenever upstream Web
+shell files change; missing anchors fail the website build.
+
+### Workspace Files panel
+
+The P5 site adds a Files view backed by the existing hvc3 NXW1 workspace tar
+stream rather than a guest rebuild. The browser exports the whole `/workspace`
+archive through `exportWorkspace()` (16 MiB cap), parses it client-side into a
+tree, and presents UTF-8 text files in CodeMirror 6 (512 KiB edit limit),
+sanitized Markdown preview and read-only image, audio and video previews. New
+files and folders, multi-file imports and folder drops build a tar overlay and
+call `importWorkspace()`; overwrite and discard confirmations use the in-page
+dialogs. Saving one file uploads only that file in an overlay archive, then
+re-exports the workspace and notifies the Browser preview to reload. The Files
+view works when checkpoint storage is read-only, but changes still require a
+writable tab to enter a checkpoint.
+
+Current snapshot limits:
+
+- Every save and refresh round-trips the complete workspace archive, so cost
+  scales with total workspace size rather than the edited file.
+- There is no version check against concurrent TUI, Shell or agent writes;
+  saving overwrites the current guest path (last writer wins).
+- Text saves default to mode `0644` instead of preserving the exported mode,
+  so executable scripts can lose their execute bit.
+- Reloads are not guarded by request generations; a late refresh can replace
+  a newer local draft.
+- File save writes the guest filesystem only; the top-level Save action is
+  still required to persist a checkpoint and does not flush the editor draft.
+- Deletion, renaming, moving and access outside `/workspace` are unsupported.
+
+Proposed follow-up (not implemented): first harden the snapshot path with
+request-generation guards, save-time conflict detection, preserved file modes,
+incremental local cache updates and explicit draft/checkpoint coordination.
+Then add a bounded guest FS protocol over the existing authenticated VM channel
+(`list`, `stat`, `read`, versioned atomic `write`, `mkdir`, `rename`, `remove`,
+and later change notification). Keep tar export/import for whole-workspace
+download, bulk import and checkpoint recovery.
 
 ## 7. Network bridge: implement the boundary first
 

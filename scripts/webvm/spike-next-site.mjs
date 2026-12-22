@@ -395,6 +395,8 @@ try {
 
   // Noclobber makes this fail if the image's placeholder still occupies the entry path.
   await page.locator('#demo-tab-shell').click();
+  // The restored shell must redraw its prompt before any keyboard input.
+  await page.waitForFunction(() => document.querySelector('#demo-panel-shell .xterm-rows')?.textContent?.includes('/workspace $'), null, { timeout: 10000 });
   await page.locator('#demo-panel-shell .vm-terminal').click();
   await page.keyboard.insertText(`tail -n 1 /workspace/AGENTS.md | grep -qx custom-rule && echo RULE_''RESTORED`);
   await page.keyboard.press('Enter');

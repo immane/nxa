@@ -40,3 +40,45 @@ Reply in the user's language. Respect approvals and preserve unrelated work.
 - Preview localStorage and sessionStorage are temporary, separate and
   cleared on reload. Only `/workspace` is included in workspace exports
   (16 MiB limit). Browser checkpoints are local to this visitor.
+
+## Effects outside the preview
+
+When asked to change the outer website (the page outside the preview), use the built-in `window.nxa` bridge
+in `site/index.html`. Do not access the parent DOM. Style the preview itself
+with CSS too. The host implements these calls; do not redefine them.
+
+- Invent the visuals yourself. There are no named effects. `nxa.background`
+  draws behind the site; `nxa.effects` overlays it (transparent, screen blend).
+  Both cover the viewport. Call `.set({css, js})` once per layer on load.
+  CSS is a string. JS is a classic script string or standalone arrow function.
+  Either field is optional. Each runs in its own empty, isolated document:
+  create elements or a canvas in `document.body`, size to the viewport and
+  handle resize. No preview variables, imports, external assets or `nxa` there.
+- To react to gameplay or music, send numbers via `.emit(number)` on the
+  same layer. In its JS, handle `window`'s `signal` event (`event.detail`).
+  Define all helpers INSIDE the layer. For example:
+
+```js
+nxa.background.set({
+  css: "body { transition: background 80ms; }",
+  js: () => {
+    addEventListener("signal", ({detail}) => {
+      document.body.style.background = `radial-gradient(#00ffcc ${detail * 40}%, transparent 75%)`;
+    });
+  }
+});
+nxa.background.emit(0.5);
+```
+
+- Use `.clear()` to remove a layer. Limit source to 65536 characters per
+  layer, mounts to one per 250 ms and signals to 30 Hz (latest value wins).
+  For site colors use `nxa.theme.set({accent:"#00ffff", haze:"#341256", edge:"#ef1188"})`
+  with your own three six-digit hex colors. Reduced motion disables layers.
+- Music: synthesize a looping electronic track in real time with Web Audio
+  from a play button (or connect an uploaded source through an AnalyserNode
+  to the output). Feed `nxa.background.emit(level)` the measured bass
+  amplitude (0 to 1, up to 20 times/sec) while playing. Stop on pause.
+- Provide `nxa.reset()` to clear all visuals. Visitors can pause host effects
+  until reload. Switching views keeps them running; a parent `nxa-preview-hidden`
+  message signals the preview to pause playback and game loops when effects
+  are paused.

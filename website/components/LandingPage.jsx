@@ -31,20 +31,24 @@ const simplePrompts = [
   "demo.password", "demo.markdown", "demo.converter", "demo.palette",
 ];
 const interactivePrompts = [
-  "demo.snake", "demo.merge", "demo.memory", "demo.pixelArt", "demo.player",
+  "demo.merge", "demo.memory", "demo.pixelArt",
   "demo.typing", "demo.piano", "demo.reaction",
 ];
 const visualPrompts = [
-  "demo.stars", "demo.particles", "demo.rain", "demo.orbits", "demo.monitor",
+  "demo.stars", "demo.particles", "demo.orbits", "demo.monitor",
   "demo.city", "demo.blackHole",
 ];
-const initialPrompts = [simplePrompts[0], simplePrompts[1], interactivePrompts[0], visualPrompts[0]];
+const previewPrompts = [
+  "demo.cyberpunk", "demo.aurora", "demo.sunset", "demo.vaporwave", "demo.forest", "demo.ocean",
+  "demo.snake", "demo.player", "demo.rain", "demo.victory",
+];
+const promptPools = [simplePrompts, interactivePrompts, visualPrompts, previewPrompts];
+const initialPrompts = promptPools.map((pool) => pool[0]);
 
 function pickPrompts(previous = [], seen = new Set(previous)) {
   const next = [];
   const used = new Set(seen);
-  for (const pool of [simplePrompts, simplePrompts, interactivePrompts, visualPrompts]) {
-    // The simple pool can roll over between the two draws in one group.
+  for (const pool of promptPools) {
     if (pool.every((key) => used.has(key))) {
       for (const key of pool) used.delete(key);
     }
