@@ -212,14 +212,24 @@ flowchart TB
   are skipped. The preview queue holds up to 48 requests, and time spent
   waiting in that queue counts toward each request's timeout.
 - **Files**: browses the uncompressed workspace tar from `exportWorkspace()`
-  in a client-side tree. UTF-8 text files are editable (up to 512 KiB) with
-  Save/Revert, `Ctrl/Cmd+S`, unsaved-change confirmation, and New file/New
-  folder actions; saves build a tar overlay and call `importWorkspace()`.
-  Images, audio and video preview read-only via object URLs, while unknown
-  binary files show metadata and remain downloadable. The whole workspace
+  in a client-side tree. UTF-8 text files are editable (up to 512 KiB) in a
+  CodeMirror 6 editor with lazy language highlighting from
+  `@codemirror/language-data` (mainstream web, systems, scripting, config and
+  markup languages), plus Save/Revert, `Ctrl/Cmd+S`, unsaved-change
+  confirmation, and New file/New folder actions; saves build a tar overlay and
+  call `importWorkspace()`. Markdown files can switch between editing and a
+  sanitized rendered preview (`markdown-it` with raw HTML disabled). Images,
+  audio and video preview read-only via object URLs, while unknown binary
+  files show metadata and remain downloadable. The whole workspace
   can be downloaded, and drag-and-drop (files or folders) or the Import
   button imports into `/workspace` with overwrite confirmation and a 16 MiB
-  limit. Imports and saves notify the Preview tab to reload automatically.
+  limit. Leaving the Files tab with unsaved edits prompts first; confirming
+  discards the draft and restores the saved file, while canceling stays in
+  Files. Entering the Files tab reloads the workspace automatically, and
+  imports and saves notify the Preview tab to reload automatically.
+  Toolbar and preview actions use icon buttons with hover titles; the file
+  tree is a collapsible sidebar (hidden by default on narrow screens) that
+  can be resized by pointer drag, keyboard arrows, or double-click reset.
   It works without a writable checkpoint lock, though changes still need a
   writable tab to be checkpointed; deletion, renaming, moving and paths
   outside `/workspace` remain unsupported until the guest FS protocol lands.

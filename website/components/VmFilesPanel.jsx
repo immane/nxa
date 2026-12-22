@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MAX_WORKSPACE_BYTES } from "../lib/vm/guest-channels.js";
+import { renderMarkdown } from "../lib/markdown.js";
+import VmCodeEditor from "./VmCodeEditor";
 import {
   buildWorkspaceArchive,
   decodeTextFile,
@@ -27,6 +29,30 @@ const MEDIA_TYPES = {
   webm: { kind: "video", mime: "video/webm" },
   mov: { kind: "video", mime: "video/quicktime" },
 };
+
+const DEFAULT_SIDEBAR_WIDTH = 232;
+const MIN_SIDEBAR_WIDTH = 160;
+const MAX_SIDEBAR_WIDTH = 420;
+const ICON_PATHS = {
+  sidebar: "M4 4h16v16H4zM9 4v16",
+  refresh: "M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7",
+  newFile: "M13 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9zM13 3v6h6M12 12v6M9 15h6",
+  newFolder: "M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM12 11v6M9 14h6",
+  imp: "M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4",
+  download: "M12 4v12m-5-5 5 5 5-5M4 16v4h16v-4",
+  revert: "M3 4v6h6M3 10a9 9 0 1 1 1.2 7",
+  save: "M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 3v6h9V3M7 21v-8h10v8",
+  eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  edit: "M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3zM13.5 6.5l3 3",
+};
+
+function ActionIcon({ name }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d={ICON_PATHS[name]} />
+    </svg>
+  );
+}
 
 function mediaTypeForPath(path) {
   const dot = path.lastIndexOf(".");
@@ -206,8 +232,7 @@ function MediaPreview({ entry, media, t }) {
   );
 }
 
-export default function VmFilesPanel({ client, active, t, onWorkspaceChange }) {
-  const [activated, setActivated] = useState(active);
+export default function VmFilesPanel({ client, active, t, onWorkspaceChange, onDirtyChange, discardKey = 0 }) {
   const [entries, setEntries] = useState([]);
   const [archive, setArchive] = useState(null);
   const [selected, setSelected] = useState("");
@@ -218,12 +243,49 @@ export default function VmFilesPanel({ client, active, t, onWorkspaceChange }) {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [draft, setDraft] = useState(null);
+  const [markdownPreview, setMarkdownPreview] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(() => (typeof window === "undefined" ? true : window.innerWidth > 760));
+  const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
   const inputRef = useRef(null);
+  const layoutRef = useRef(null);
+  const resizeRef = useRef(null);
   const dragDepth = useRef(0);
+  const wasActiveRef = useRef(false);
+  const discardKeyRef = useRef(discardKey);
+
+  function sidebarMaxWidth() {
+    const width = layoutRef.current?.getBoundingClientRect().width ?? MAX_SIDEBAR_WIDTH + 280;
+    return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, width - 260));
+  }
+
+  function clampSidebarWidth(value) {
+    return Math.min(Math.max(value, MIN_SIDEBAR_WIDTH), sidebarMaxWidth());
+  }
+
+  function startResize(event) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    resizeRef.current = { startX: event.clientX, startWidth: sidebarWidth };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  }
+
+  function moveResize(event) {
+    if (!resizeRef.current) return;
+    const delta = event.clientX - resizeRef.current.startX;
+    setSidebarWidth(clampSidebarWidth(resizeRef.current.startWidth + delta));
+  }
+
+  function endResize(event) {
+    if (!resizeRef.current) return;
+    resizeRef.current = null;
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+  }
 
   useEffect(() => {
-    if (active) setActivated(true);
-  }, [active]);
+    if (!notice) return undefined;
+    const timer = setTimeout(() => setNotice(null), 2600);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
   const loadWorkspace = useCallback(async ({ initial = false } = {}) => {
     if (!client) return;
@@ -248,10 +310,6 @@ export default function VmFilesPanel({ client, active, t, onWorkspaceChange }) {
     }
   }, [client]);
 
-  useEffect(() => {
-    if (activated) void loadWorkspace({ initial: true });
-  }, [activated, loadWorkspace]);
-
   const tree = useMemo(() => buildTree(entries), [entries]);
   const rows = useMemo(() => flattenTree(tree, expanded), [tree, expanded]);
   const selectedEntry = entries.find((entry) => entry.path === selected) ?? null;
@@ -266,6 +324,43 @@ export default function VmFilesPanel({ client, active, t, onWorkspaceChange }) {
     return text === null ? { binary: true } : { text };
   }, [selectedEntry, media]);
   const hasUnsaved = preview?.text !== undefined && draft !== null && draft !== preview.text;
+  const isMarkdown = selectedEntry?.type === "file" && /\.(md|markdown)$/i.test(selectedEntry.path);
+  const markdownHtml = useMemo(
+    () => (isMarkdown && markdownPreview && preview?.text !== undefined ? renderMarkdown(draft ?? preview.text) : ""),
+    [isMarkdown, markdownPreview, preview, draft],
+  );
+
+  useEffect(() => {
+    setMarkdownPreview(false);
+  }, [selected]);
+
+  useEffect(() => {
+    onDirtyChange?.(hasUnsaved);
+  }, [hasUnsaved, onDirtyChange]);
+
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+
+  useEffect(() => {
+    if (discardKeyRef.current === discardKey) return;
+    discardKeyRef.current = discardKey;
+    setDraft(null);
+    setMarkdownPreview(false);
+  }, [discardKey]);
+
+  useEffect(() => {
+    if (!active) {
+      wasActiveRef.current = false;
+      return;
+    }
+    if (wasActiveRef.current || busy) return;
+    if (hasUnsaved && !window.confirm(t("demo.filesDiscard"))) {
+      wasActiveRef.current = true;
+      return;
+    }
+    wasActiveRef.current = true;
+    setNotice(null);
+    void loadWorkspace({ initial: entries.length === 0 });
+  }, [active, busy, entries.length, hasUnsaved, loadWorkspace, t]);
 
   function confirmDiscard() {
     return !hasUnsaved || window.confirm(t("demo.filesDiscard"));
@@ -281,10 +376,12 @@ export default function VmFilesPanel({ client, active, t, onWorkspaceChange }) {
   }
 
   function selectFile(path) {
-    if (path === selected) return;
-    if (!confirmDiscard()) return;
-    setDraft(null);
-    setSelected(path);
+    if (path !== selected) {
+      if (!confirmDiscard()) return;
+      setDraft(null);
+      setSelected(path);
+    }
+    if (typeof window !== "undefined" && window.innerWidth <= 760) setSidebarOpen(false);
   }
 
   async function saveDraft() {
@@ -462,88 +559,148 @@ export default function VmFilesPanel({ client, active, t, onWorkspaceChange }) {
       onDrop={(event) => { void handleDrop(event); }}
     >
       <div className="vm-files-bar">
+        <button
+          type="button"
+          className="vm-files-icon-button"
+          onClick={() => setSidebarOpen((open) => !open)}
+          aria-label={t("demo.filesSidebar")}
+          title={t("demo.filesSidebar")}
+          aria-pressed={sidebarOpen}
+        >
+          <ActionIcon name="sidebar" />
+        </button>
         <span className="vm-files-root">/workspace</span>
         <div className="vm-files-actions">
           <button
             type="button"
+            className="vm-files-icon-button"
             onClick={refreshWorkspace}
             disabled={loading || busy}
             aria-label={t("demo.filesRefresh")}
             title={t("demo.filesRefresh")}
           >
-            {t("demo.filesRefresh")}
+            <ActionIcon name="refresh" />
           </button>
           <button
             type="button"
+            className="vm-files-icon-button"
             onClick={() => void createEntry("file")}
             disabled={busy || loading}
             aria-label={t("demo.filesNewFile")}
             title={t("demo.filesNewFile")}
           >
-            {t("demo.filesNewFile")}
+            <ActionIcon name="newFile" />
           </button>
           <button
             type="button"
+            className="vm-files-icon-button"
             onClick={() => void createEntry("directory")}
             disabled={busy || loading}
             aria-label={t("demo.filesNewFolder")}
             title={t("demo.filesNewFolder")}
           >
-            {t("demo.filesNewFolder")}
+            <ActionIcon name="newFolder" />
           </button>
           <button
             type="button"
+            className="vm-files-icon-button"
             onClick={() => inputRef.current?.click()}
             disabled={busy || loading}
             aria-label={t("demo.filesImport")}
             title={t("demo.filesImport")}
           >
-            {t("demo.filesImport")}
+            <ActionIcon name="imp" />
           </button>
           <button
             type="button"
+            className="vm-files-icon-button"
             onClick={() => archive && downloadBytes(archive, "workspace.tar")}
             disabled={!archive || loading}
             aria-label={t("demo.filesDownload")}
             title={t("demo.filesDownload")}
           >
-            {t("demo.filesDownload")}
+            <ActionIcon name="download" />
           </button>
         </div>
         <input ref={inputRef} type="file" multiple hidden onChange={handleInput} />
       </div>
-      {(errorText || noticeText) && (
-        <div className={`vm-files-message${errorText ? " is-error" : ""}`} role={errorText ? "alert" : "status"}>
-          {errorText || noticeText}
-        </div>
-      )}
-      <div className="vm-files-layout">
-        <div className="vm-files-sidebar" role="tree" aria-label="/workspace">
-          {loading && !rows.length ? (
-            <p className="vm-files-empty">{t("demo.filesReading")}</p>
-          ) : rows.length ? rows.map((row) => (
+      <div
+        ref={layoutRef}
+        className="vm-files-layout"
+        style={{ "--vm-files-sidebar-width": `${sidebarWidth}px` }}
+      >
+        {(errorText || noticeText) && (
+          <div className={`vm-files-toast${errorText ? " is-error" : ""}`} role={errorText ? "alert" : "status"}>
+            {errorText || noticeText}
+          </div>
+        )}
+        {sidebarOpen && (
+          <>
             <button
-              key={row.path}
               type="button"
-              role="treeitem"
-              aria-level={row.depth + 1}
-              aria-expanded={row.type === "directory" ? expanded.has(row.path) : undefined}
-              aria-selected={selectedPath === row.path ? "true" : undefined}
-              className={`vm-file-row${selectedPath === row.path ? " is-selected" : ""}`}
-              style={{ paddingLeft: `${8 + row.depth * 14}px` }}
-              onClick={() => (row.type === "directory" ? toggleDirectory(row.path) : selectFile(row.path))}
-            >
-              <span className="vm-file-caret" aria-hidden="true">
-                {row.type === "directory" ? (expanded.has(row.path) ? "▾" : "▸") : ""}
-              </span>
-              <span className="vm-file-icon"><FileIcon directory={row.type === "directory"} open={expanded.has(row.path)} link={row.type === "symlink"} /></span>
-              <span className="vm-file-name">{row.name}</span>
-              {row.type !== "directory" && <span className="vm-file-size">{formatWorkspaceSize(row.size)}</span>}
-            </button>
-          )) : (
-            <p className="vm-files-empty">{t("demo.filesEmpty")}</p>
-          )}
-        </div>
+              className="vm-files-sidebar-backdrop"
+              aria-label={t("demo.filesSidebar")}
+              onClick={() => setSidebarOpen(false)}
+            />
+            <div className="vm-files-sidebar" role="tree" aria-label="/workspace">
+              {loading && !rows.length ? (
+                <p className="vm-files-empty">{t("demo.filesReading")}</p>
+              ) : rows.length ? rows.map((row) => (
+                <button
+                  key={row.path}
+                  type="button"
+                  role="treeitem"
+                  aria-level={row.depth + 1}
+                  aria-expanded={row.type === "directory" ? expanded.has(row.path) : undefined}
+                  aria-selected={selectedPath === row.path ? "true" : undefined}
+                  className={`vm-file-row${selectedPath === row.path ? " is-selected" : ""}`}
+                  style={{ paddingLeft: `${8 + row.depth * 14}px` }}
+                  onClick={() => (row.type === "directory" ? toggleDirectory(row.path) : selectFile(row.path))}
+                >
+                  <span className="vm-file-caret" aria-hidden="true">
+                    {row.type === "directory" ? (expanded.has(row.path) ? "▾" : "▸") : ""}
+                  </span>
+                  <span className="vm-file-icon"><FileIcon directory={row.type === "directory"} open={expanded.has(row.path)} link={row.type === "symlink"} /></span>
+                  <span className="vm-file-name">{row.name}</span>
+                  {row.type !== "directory" && <span className="vm-file-size">{formatWorkspaceSize(row.size)}</span>}
+                </button>
+              )) : (
+                <p className="vm-files-empty">{t("demo.filesEmpty")}</p>
+              )}
+            </div>
+            <div
+              className="vm-files-splitter"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t("demo.filesSidebar")}
+              aria-valuemin={MIN_SIDEBAR_WIDTH}
+              aria-valuemax={sidebarMaxWidth()}
+              aria-valuenow={Math.round(sidebarWidth)}
+              tabIndex={0}
+              onPointerDown={startResize}
+              onPointerMove={moveResize}
+              onPointerUp={endResize}
+              onPointerCancel={endResize}
+              onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+              onKeyDown={(event) => {
+                const step = event.shiftKey ? 40 : 16;
+                if (event.key === "ArrowLeft") {
+                  event.preventDefault();
+                  setSidebarWidth((value) => clampSidebarWidth(value - step));
+                } else if (event.key === "ArrowRight") {
+                  event.preventDefault();
+                  setSidebarWidth((value) => clampSidebarWidth(value + step));
+                } else if (event.key === "Home") {
+                  event.preventDefault();
+                  setSidebarWidth(MIN_SIDEBAR_WIDTH);
+                } else if (event.key === "End") {
+                  event.preventDefault();
+                  setSidebarWidth(sidebarMaxWidth());
+                }
+              }}
+            />
+          </>
+        )}
         <div className="vm-files-preview">
           {selectedEntry ? (
             <>
@@ -551,36 +708,51 @@ export default function VmFilesPanel({ client, active, t, onWorkspaceChange }) {
                 <span title={`/workspace/${selectedEntry.path}`}>{selectedEntry.path}</span>
                 <div className="vm-files-preview-actions">
                   {hasUnsaved && <span className="vm-files-unsaved">{t("demo.filesUnsaved")}</span>}
+                  {isMarkdown && preview?.text !== undefined && (
+                    <button
+                      type="button"
+                      className="vm-files-icon-button"
+                      onClick={() => setMarkdownPreview((value) => !value)}
+                      aria-label={markdownPreview ? t("demo.filesMarkdownEdit") : t("demo.filesMarkdownPreview")}
+                      title={markdownPreview ? t("demo.filesMarkdownEdit") : t("demo.filesMarkdownPreview")}
+                      aria-pressed={markdownPreview}
+                    >
+                      <ActionIcon name={markdownPreview ? "edit" : "eye"} />
+                    </button>
+                  )}
                   {preview?.text !== undefined && (
                     <>
                       <button
                         type="button"
+                        className="vm-files-icon-button"
                         onClick={() => setDraft(null)}
                         disabled={!hasUnsaved || busy}
                         aria-label={t("demo.filesRevert")}
                         title={t("demo.filesRevert")}
                       >
-                        {t("demo.filesRevert")}
+                        <ActionIcon name="revert" />
                       </button>
                       <button
                         type="button"
+                        className="vm-files-icon-button"
                         onClick={() => void saveDraft()}
                         disabled={!hasUnsaved || busy}
                         aria-label={t("demo.save")}
                         title={t("demo.save")}
                       >
-                        {busy ? t("demo.saving") : t("demo.save")}
+                        <ActionIcon name="save" />
                       </button>
                     </>
                   )}
                   {selectedEntry.type === "file" && (
                     <button
                       type="button"
+                      className="vm-files-icon-button"
                       onClick={() => downloadBytes(selectedEntry.data, selectedEntry.path.split("/").pop())}
                       aria-label={t("demo.filesDownloadFile")}
                       title={t("demo.filesDownloadFile")}
                     >
-                      {t("demo.filesDownloadFile")}
+                      <ActionIcon name="download" />
                     </button>
                   )}
                 </div>
@@ -590,22 +762,25 @@ export default function VmFilesPanel({ client, active, t, onWorkspaceChange }) {
               ) : media ? (
                 <MediaPreview entry={selectedEntry} media={media} t={t} />
               ) : preview?.text !== undefined ? (
-                <div className="vm-files-preview-body vm-files-editor-wrap">
-                  <textarea
-                    className="vm-files-editor"
-                    value={draft ?? preview.text}
-                    onChange={(event) => setDraft(event.target.value)}
-                    onKeyDown={(event) => {
-                      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-                        event.preventDefault();
-                        if (hasUnsaved) void saveDraft();
-                      }
-                    }}
-                    spellCheck={false}
-                    disabled={busy}
-                    aria-label={selectedEntry.path}
+                isMarkdown && markdownPreview ? (
+                  <div
+                    className="vm-files-preview-body vm-files-markdown"
+                    dangerouslySetInnerHTML={{ __html: markdownHtml }}
                   />
-                </div>
+                ) : (
+                  <div className="vm-files-preview-body vm-files-editor-wrap">
+                    <VmCodeEditor
+                      key={selectedEntry.path}
+                      value={draft ?? preview.text}
+                      filename={selectedEntry.path}
+                      onChange={(nextValue) => setDraft(nextValue)}
+                      onSave={() => {
+                        if (hasUnsaved) void saveDraft();
+                      }}
+                      disabled={busy}
+                    />
+                  </div>
+                )
               ) : preview?.large ? (
                 <div className="vm-files-preview-body"><p className="vm-files-hint">{t("demo.filesPreviewTooLarge")}</p></div>
               ) : preview?.binary ? (

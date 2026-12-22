@@ -549,6 +549,8 @@ export default function WebVmWorkspace() {
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [view, setView] = useState("web");
+  const [filesDirty, setFilesDirty] = useState(false);
+  const [filesDiscardKey, setFilesDiscardKey] = useState(0);
   const [workspaceRevision, setWorkspaceRevision] = useState(0);
   const notifyWorkspaceChange = useCallback(() => {
     setWorkspaceRevision((value) => value + 1);
@@ -736,6 +738,11 @@ export default function WebVmWorkspace() {
   }, [client, resetting, t]);
 
   const selectView = (id) => {
+    if (view === "files" && id !== "files" && filesDirty) {
+      if (!window.confirm(t("demo.filesDiscard"))) return;
+      setFilesDirty(false);
+      setFilesDiscardKey((value) => value + 1);
+    }
     setView(id);
     requestAnimationFrame(() => {
       const panel = panelRefs.current[id];
@@ -857,7 +864,14 @@ export default function WebVmWorkspace() {
                 ) : id === "browser" ? (
                   <BrowserPanel client={client} active={view === id} t={t} refreshKey={workspaceRevision} />
                 ) : id === "files" ? (
-                  <VmFilesPanel client={client} active={view === id} t={t} onWorkspaceChange={notifyWorkspaceChange} />
+                  <VmFilesPanel
+                    client={client}
+                    active={view === id}
+                    t={t}
+                    onWorkspaceChange={notifyWorkspaceChange}
+                    onDirtyChange={setFilesDirty}
+                    discardKey={filesDiscardKey}
+                  />
                 ) : (
                   <TerminalPanel client={client} channel={channel} active={view === id}
                     ariaLabel={id === "shell" ? t("demo.shellAria") : t("demo.terminalAria")} />
