@@ -193,7 +193,7 @@ jobs:
             path="dist/nxa-${TAG#v}-${suffix}"
             test -s "$path"
             test -s "$path.sha256"
-            assets+=("$path")
+            assets+=("$path" "$path.sha256")
           done
           for asset in nxa-darwin-arm64.tgz nxa-linux-x64.tgz nxa-windows-x64.exe nxa-i686-linux-musl; do
             test -s "dist/$asset"
