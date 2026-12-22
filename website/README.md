@@ -72,7 +72,10 @@ the upstream `crates/nxa-server/web/app.js` and released binaries stay
 unchanged. This is a source-anchor patch: whenever
 `crates/nxa-server/web/app.js` changes, update the anchors in
 `scripts/nxa-web-confirm-patch.mjs` and its test. `npm run build` fails if an
-anchor is missing or duplicated.
+anchor is missing or duplicated. `scripts/nxa-web-matrix-theme.mjs` adds a
+website-only Matrix theme to the copied Web shell (`app.js`, `app.css`,
+`index.html`, `zh-CN.mjs`); upstream files and binaries stay unchanged, and
+its anchors and test need the same maintenance when those files change.
 
 On a LAN HTTP preview, browsers without Web Crypto must support Fetch integrity
 to verify the install package; the guest installer independently verifies the
