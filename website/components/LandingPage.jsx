@@ -26,6 +26,46 @@ function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", sel
   );
 }
 
+const simplePrompts = ["demo.homepage", "demo.clock", "demo.pomodoro", "demo.calculator", "demo.todo", "demo.password"];
+const interactivePrompts = ["demo.snake", "demo.merge", "demo.memory", "demo.pixelArt", "demo.player"];
+const visualPrompts = ["demo.stars", "demo.particles", "demo.rain", "demo.orbits", "demo.monitor"];
+
+function DemoExamples() {
+  const { t } = useI18n();
+  const [prompts, setPrompts] = useState([simplePrompts[0], simplePrompts[1], interactivePrompts[0], visualPrompts[0]]);
+
+  function shuffle() {
+    const next = [];
+    for (const pool of [simplePrompts, simplePrompts, interactivePrompts, visualPrompts]) {
+      const available = pool.filter((key) => !prompts.includes(key) && !next.includes(key));
+      next.push(available[Math.floor(Math.random() * available.length)]);
+    }
+    setPrompts(next);
+  }
+
+  return (
+    <>
+      <p className="examples-hint">
+        <span className="examples-prefix">$</span>
+        <span>: {t("demo.examples")}</span>
+      </p>
+      <button className="examples-random" type="button" onClick={shuffle}>
+        <span className="examples-prefix">$</span>
+        <span className="examples-command">random</span>
+        <span>;: {t("demo.shuffle")}</span>
+      </button>
+      <div className="examples" aria-live="polite" aria-atomic="true">
+        {prompts.map((key) => (
+          <div className="example-row" key={key}>
+            <span id={key}>{t(key)}</span>
+            <CopyButton target={key} parens />
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
 function ProductPreview() {
   const { t } = useI18n();
   const [view, setView] = useState("terminal");
@@ -172,15 +212,7 @@ export default function LandingPage() {
         </section>
 
         <WebVmWorkspace />
-        <p className="examples-hint">{t("demo.examples")}</p>
-        <div className="examples">
-          {["demo.homepage", "demo.clock"].map((key) => (
-            <div className="code" key={key}>
-              <span id={key}>{t(key)}</span>
-              <CopyButton target={key} parens />
-            </div>
-          ))}
-        </div>
+        <DemoExamples />
 
         <div className="overview section">
           <section className="highlights" aria-labelledby="small-title">
