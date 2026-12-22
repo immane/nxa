@@ -63,6 +63,22 @@ fn run(config: &Path, base: &Path, extra: &[&str]) -> Output {
     command.output().unwrap()
 }
 
+/// Asserts one timestamped server diagnostic line and returns the message
+/// after the timestamp prefix.
+fn timestamped_message(stderr: &[u8]) -> String {
+    let text = String::from_utf8(stderr.to_vec()).unwrap();
+    let line = text.strip_suffix('\n').unwrap_or(&text);
+    let (timestamp, message) = line.split_once(' ').expect("timestamp prefix");
+    let value = timestamp
+        .strip_prefix("timestamp_unix_s=")
+        .expect("timestamp field");
+    assert!(
+        !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()),
+        "{text}"
+    );
+    message.to_owned()
+}
+
 #[test]
 fn check_config_reports_success_on_stdout() {
     let fixture = Fixture::new("check-valid");
@@ -84,9 +100,9 @@ fn invalid_configuration_reports_the_path_and_exits_one() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
+        timestamped_message(&output.stderr),
         format!(
-            "nxa-server: [config] configuration is invalid ({})\n",
+            "nxa-server: [config] configuration is invalid ({})",
             config.display()
         )
     );
@@ -102,8 +118,8 @@ fn invalid_operational_settings_exit_two() {
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        "nxa-server: invalid operational settings ([config] runtime settings are invalid)\n"
+        timestamped_message(&output.stderr),
+        "nxa-server: invalid operational settings ([config] runtime settings are invalid)"
     );
 }
 
@@ -130,8 +146,8 @@ fn container_image_without_a_sha256_digest_exits_two() {
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        "nxa-server: container images must use immutable sha256 digests\n"
+        timestamped_message(&output.stderr),
+        "nxa-server: container images must use immutable sha256 digests"
     );
 }
 
@@ -151,8 +167,8 @@ fn a_locked_session_store_exits_one() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        "nxa-server: cannot open session store (session store already has a writer)\n"
+        timestamped_message(&output.stderr),
+        "nxa-server: cannot open session store (session store already has a writer)"
     );
 }
 
@@ -168,7 +184,11 @@ fn an_occupied_port_exits_one() {
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.starts_with(&format!("nxa-server: cannot bind 127.0.0.1:{port} (")),
+        stderr.starts_with("timestamp_unix_s="),
+        "timestamped diagnostic: {stderr}"
+    );
+    assert!(
+        stderr.contains(&format!(" nxa-server: cannot bind 127.0.0.1:{port} (")),
         "{stderr}"
     );
     assert!(stderr.ends_with(")\n"), "{stderr}");

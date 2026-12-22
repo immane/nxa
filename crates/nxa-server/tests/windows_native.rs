@@ -441,11 +441,12 @@ impl ServerChild {
         let (ready, wait) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if let Some(port) = line
-                    .strip_prefix("nxa-server: embedded web client at http://127.0.0.1:")
+                let ready_port = line
+                    .split_once("nxa-server: embedded web client at http://127.0.0.1:")
+                    .map(|(_, suffix)| suffix)
                     .and_then(|suffix| suffix.strip_suffix('/'))
-                    .and_then(|port| port.parse::<u16>().ok())
-                {
+                    .and_then(|port| port.parse::<u16>().ok());
+                if let Some(port) = ready_port {
                     let _ = ready.try_send(port);
                 } else {
                     eprintln!("{line}");

@@ -23,5 +23,7 @@ pub use delegation::{
 };
 pub use nxa_permissions::{EditEffect, EditOutcome};
 pub use policy::Policy;
-pub use runtime::{RunState, Runtime, RuntimeConfig, SessionStoreHandle};
+pub use runtime::{
+    RunState, Runtime, RuntimeConfig, SessionStoreHandle, enable_timestamped_diagnostics,
+};
 pub use transport::{CONTROL_CAPACITY, DATA_CAPACITY, EventStreams, event_is_live};

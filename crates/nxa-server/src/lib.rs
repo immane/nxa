@@ -149,11 +149,14 @@ mod auth;
 pub mod cli;
 pub mod http;
 pub mod json;
+mod logging;
 #[cfg(unix)]
 mod project_picker;
 pub use nxa_config::projects;
 pub mod server;
 mod web;
+
+pub(crate) use logging::server_log;
 
 #[cfg(all(unix, feature = "container"))]
 pub use nxa_container::{ContainerAllocation, ContainerManager};

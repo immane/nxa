@@ -64,7 +64,7 @@
 
 pub mod provider;
 
-pub use provider::OpenAiProvider;
+pub use provider::{OpenAiProvider, enable_timestamped_diagnostics};
 
 /// Discover models only at a built-in origin. No inference request is made.
 pub fn preset_models(

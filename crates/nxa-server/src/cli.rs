@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+use crate::server_log;
 use crate::{Server, ToolsMode};
 #[cfg(all(
     target_os = "windows",
@@ -311,78 +312,78 @@ fn print_config_check(
 fn bootstrap_failure(error: BootstrapError) -> ! {
     let code = match error {
         BootstrapError::Configuration { error, path } => {
-            eprintln!("nxa-server: {error} ({})", path.display());
+            server_log!("nxa-server: {error} ({})", path.display());
             1
         }
         BootstrapError::InvalidOperationalSettings { error, notices } => {
             for notice in notices {
-                eprintln!("nxa-server: {notice}");
+                server_log!("nxa-server: {notice}");
             }
-            eprintln!("nxa-server: invalid operational settings ({error})");
+            server_log!("nxa-server: invalid operational settings ({error})");
             2
         }
         BootstrapError::WindowsBetaRequiresStrictStartupProject => {
-            eprintln!(
+            server_log!(
                 "nxa-server: Windows Beta requires --tools real --strict-tools and an explicit startup project"
             );
             2
         }
         BootstrapError::WindowsProviderConfigurationNeedsStartupProject => {
-            eprintln!("nxa-server: Windows provider configuration needs a valid startup project");
+            server_log!("nxa-server: Windows provider configuration needs a valid startup project");
             2
         }
         BootstrapError::WindowsStartupProjectCannotBeBound => {
-            eprintln!(
+            server_log!(
                 "nxa-server: startup project cannot be bound for Windows provider configuration"
             );
             2
         }
         BootstrapError::WindowsConfigurationStore { error }
         | BootstrapError::WindowsProviderDocument { error } => {
-            eprintln!("nxa-server: {error}");
+            server_log!("nxa-server: {error}");
             1
         }
         BootstrapError::WindowsProviderDocumentNotFound => {
-            eprintln!("nxa-server: explicit Windows provider document was not found");
+            server_log!("nxa-server: explicit Windows provider document was not found");
             1
         }
         BootstrapError::WindowsProviderConfigurationRequiresEnvironmentCredentials => {
-            eprintln!(
+            server_log!(
                 "nxa-server: Windows provider configuration requires environment credential references"
             );
             2
         }
         BootstrapError::InvalidLaunchSelection => usage(),
         BootstrapError::WindowsRealToolsRequireStrict => {
-            eprintln!(
+            server_log!(
                 "nxa-server: Windows real tools require --tools real --strict-tools (read/list only)"
             );
             2
         }
         BootstrapError::WindowsSessionStoreUnavailable => {
-            eprintln!("nxa-server: --session-store is unavailable in the Windows native server");
+            server_log!("nxa-server: --session-store is unavailable in the Windows native server");
             2
         }
         BootstrapError::ProjectCatalog { error, path } => {
-            eprintln!("nxa-server: {error} ({})", path.display());
+            server_log!("nxa-server: {error} ({})", path.display());
             1
         }
         BootstrapError::ContainerFeatureDisabled => {
-            eprintln!(
+            server_log!(
                 "nxa-server: container execution is not enabled; rebuild with --features container"
             );
             2
         }
         BootstrapError::ContainerImageDigest => {
-            eprintln!("nxa-server: container images must use immutable sha256 digests");
+            server_log!("nxa-server: container images must use immutable sha256 digests");
             2
         }
         BootstrapError::SessionStoreUnavailable { detail } => {
-            eprintln!("nxa-server: cannot open session store ({detail})");
+            server_log!("nxa-server: cannot open session store ({detail})");
             1
         }
         BootstrapError::DirectorySessionStoreUnavailable { detail } => {
-            eprintln!("nxa-server: cannot open directory session store ({detail})");
+            server_log!("nxa-server: cannot open directory session store ({detail})");
             1
         }
     };
@@ -420,7 +421,7 @@ pub fn run(argv: &[String]) {
             nxa_tools::windows_workspace_read_tools(path, &nxa_config::ToolsSettings::default())
                 .is_ok();
         if !valid {
-            eprintln!("nxa-server: project directory is unavailable or is not an allowed root");
+            server_log!("nxa-server: project directory is unavailable or is not an allowed root");
             std::process::exit(2);
         }
         return;
@@ -503,7 +504,7 @@ pub fn run(argv: &[String]) {
     };
     let mut loaded = load_configuration(&request).unwrap_or_else(|error| bootstrap_failure(error));
     for notice in loaded.take_notices() {
-        eprintln!("nxa-server: {notice}");
+        server_log!("nxa-server: {notice}");
     }
     print_config_check(loaded.settings(), check_config, print_effective_config);
     #[cfg(all(
@@ -528,17 +529,17 @@ pub fn run(argv: &[String]) {
             Ok(value) => match crate::server::validate_auth_token(&value) {
                 Ok(()) => Some(value),
                 Err(error) => {
-                    eprintln!("nxa-server: invalid bearer credential ({error})");
+                    server_log!("nxa-server: invalid bearer credential ({error})");
                     std::process::exit(1);
                 }
             },
             Err(_) => {
-                eprintln!("nxa-server: authentication environment variable is unavailable");
+                server_log!("nxa-server: authentication environment variable is unavailable");
                 std::process::exit(1);
             }
         },
         None if needs_auth => {
-            eprintln!("nxa-server: real tools/providers require --auth-token-env");
+            server_log!("nxa-server: real tools/providers require --auth-token-env");
             std::process::exit(1);
         }
         None => None,
@@ -548,7 +549,7 @@ pub fn run(argv: &[String]) {
         use std::io::Read;
 
         if resolved.port != 0 || resolved.auth_token_env.is_some() {
-            eprintln!(
+            server_log!(
                 "nxa-server: Windows desktop handoff requires an ephemeral port and private stdin credential"
             );
             std::process::exit(2);
@@ -557,7 +558,7 @@ pub fn run(argv: &[String]) {
         if std::io::stdin().lock().read_exact(&mut credential).is_err()
             || !credential.iter().all(u8::is_ascii_hexdigit)
         {
-            eprintln!("nxa-server: Windows desktop handoff credential is missing or invalid");
+            server_log!("nxa-server: Windows desktop handoff credential is missing or invalid");
             std::process::exit(1);
         }
         Some(String::from_utf8(credential.to_vec()).expect("verified ASCII"))
@@ -589,15 +590,16 @@ pub fn run(argv: &[String]) {
     // These are consumed by platform/feature-specific startup branches below.
     let _ = (&gateway_image, &workload_image, windows_beta);
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|error| {
-        eprintln!("nxa-server: cannot bind 127.0.0.1:{port} ({error})");
+        server_log!("nxa-server: cannot bind 127.0.0.1:{port} ({error})");
         std::process::exit(1);
     });
     let port = listener.local_addr().map_or(port, |address| address.port());
+    server_log!("nxa-server: version={}", env!("CARGO_PKG_VERSION"));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
         .build()
         .unwrap_or_else(|error| {
-            eprintln!("nxa-server: executor failed to start ({error})");
+            server_log!("nxa-server: executor failed to start ({error})");
             std::process::exit(1);
         });
     let mut server = Server::new(runtime.handle().clone());
@@ -613,19 +615,19 @@ pub fn run(argv: &[String]) {
         server.set_desktop_launcher();
     }
     if let Err(error) = server.set_limits(settings.limits()) {
-        eprintln!("nxa-server: invalid runtime limits ({error})");
+        server_log!("nxa-server: invalid runtime limits ({error})");
         std::process::exit(2);
     }
     if let Err(error) = server.set_provider_settings(settings.provider()) {
-        eprintln!("nxa-server: invalid provider settings ({error})");
+        server_log!("nxa-server: invalid provider settings ({error})");
         std::process::exit(2);
     }
     if let Err(error) = server.set_server_settings(settings.server()) {
-        eprintln!("nxa-server: invalid server settings ({error})");
+        server_log!("nxa-server: invalid server settings ({error})");
         std::process::exit(2);
     }
     if let Err(error) = server.set_tools_settings(settings.tools()) {
-        eprintln!("nxa-server: invalid tool settings ({error})");
+        server_log!("nxa-server: invalid tool settings ({error})");
         std::process::exit(2);
     }
     if let Some((store, directory)) = session_store {
@@ -634,13 +636,13 @@ pub fn run(argv: &[String]) {
             .load_session_projects(std::path::Path::new(&directory))
             .is_err()
         {
-            eprintln!("nxa-server: cannot open session project bindings");
+            server_log!("nxa-server: cannot open session project bindings");
             std::process::exit(1);
         }
     }
     server.set_projects(project_catalog, projects_path);
     if benchmark_pilot {
-        eprintln!(
+        server_log!(
             "nxa-server: finite benchmark pilot limits enabled ({} turns, {} tool calls, {} seconds, {} seconds per tool)",
             settings.limits().max_model_turns_per_run,
             settings.limits().max_tool_calls_per_run,
@@ -651,7 +653,7 @@ pub fn run(argv: &[String]) {
     if let Some(token) = token.as_deref()
         && let Err(error) = server.set_auth_token(token)
     {
-        eprintln!("nxa-server: invalid bearer credential ({error})");
+        server_log!("nxa-server: invalid bearer credential ({error})");
         std::process::exit(1);
     }
     // Keep provider identities out of the startup banner.
@@ -675,12 +677,12 @@ pub fn run(argv: &[String]) {
     let mut webview_profile = None;
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     if wants_webview_profile && !tools_real {
-        eprintln!("nxa-server: the desktop workspace requires a real project");
+        server_log!("nxa-server: the desktop workspace requires a real project");
         std::process::exit(2);
     }
     if tools_real {
         #[cfg(unix)]
-        eprintln!(
+        server_log!(
             "nxa-server: tool network {} ({execution:?}; filesystem and approvals unchanged)",
             if settings.tools().network_access {
                 "enabled"
@@ -695,7 +697,7 @@ pub fn run(argv: &[String]) {
         let root = if desktop_launcher {
             crate::projects::validate_project_root(std::path::Path::new(&root)).unwrap_or_else(
                 |_| {
-                    eprintln!("nxa-server: desktop project directory is not an allowed root");
+                    server_log!("nxa-server: desktop project directory is not an allowed root");
                     std::process::exit(2);
                 },
             )
@@ -704,7 +706,7 @@ pub fn run(argv: &[String]) {
         };
         #[cfg(not(unix))]
         let root = std::path::absolute(&root).unwrap_or_else(|_| {
-            eprintln!("nxa-server: Windows project directory must be an absolute NTFS path");
+            server_log!("nxa-server: Windows project directory must be an absolute NTFS path");
             std::process::exit(2);
         });
         let mode = match execution {
@@ -715,11 +717,11 @@ pub fn run(argv: &[String]) {
                 {
                     #[cfg(unix)]
                     if let Err(message) = nxa_container::WorkloadLimits::configured() {
-                        eprintln!("nxa-server: {message}");
+                        server_log!("nxa-server: {message}");
                         std::process::exit(1);
                     }
                     let canonical_root = std::fs::canonicalize(&root).unwrap_or_else(|error| {
-                        eprintln!("nxa-server: container workspace is unusable ({error})");
+                        server_log!("nxa-server: container workspace is unusable ({error})");
                         std::process::exit(1);
                     });
                     #[cfg(unix)]
@@ -728,7 +730,7 @@ pub fn run(argv: &[String]) {
                     let fixed_grants = std::env::var_os("NXA_CONTAINER_PROJECTS");
                     #[cfg(unix)]
                     if mounts.is_some() && fixed_grants.is_some() {
-                        eprintln!("nxa-server: cannot combine fixed grants and catalog mounts");
+                        server_log!("nxa-server: cannot combine fixed grants and catalog mounts");
                         std::process::exit(1);
                     }
                     #[cfg(unix)]
@@ -738,20 +740,20 @@ pub fn run(argv: &[String]) {
                                 Some("shared") => nxa_container::ContainerAllocation::Shared,
                                 Some("dedicated") => nxa_container::ContainerAllocation::Dedicated,
                                 _ => {
-                                    eprintln!(
+                                    server_log!(
                                         "nxa-server: NXA_CONTAINER_ALLOCATION must be shared or dedicated"
                                     );
                                     std::process::exit(1);
                                 }
                             };
-                            eprintln!(
+                            server_log!(
                                 "nxa-server: {allocation:?} container; sessions share writable state and processes"
                             );
                             server.set_container_allocation(allocation);
                         }
                         // Catalog mounts attach to the startup workspace's slot.
                         None if mounts.is_some() => {
-                            eprintln!(
+                            server_log!(
                                 "nxa-server: Shared container; mount access comes from NXA_CONTAINER_MOUNTS"
                             );
                             server.set_container_allocation(
@@ -768,7 +770,7 @@ pub fn run(argv: &[String]) {
                         server
                             .set_catalog_mounts(&canonical_root, value.to_str().unwrap_or_default())
                             .unwrap_or_else(|message| {
-                                eprintln!("nxa-server: {message}");
+                                server_log!("nxa-server: {message}");
                                 std::process::exit(1);
                             });
                     } else if let Some(value) = fixed_grants {
@@ -778,10 +780,10 @@ pub fn run(argv: &[String]) {
                                 value.to_str().unwrap_or_default(),
                             )
                             .unwrap_or_else(|message| {
-                                eprintln!("nxa-server: {message}");
+                                server_log!("nxa-server: {message}");
                                 std::process::exit(1);
                             });
-                        eprintln!(
+                        server_log!(
                             "nxa-server: all sessions and shell commands can access the configured project mounts"
                         );
                     }
@@ -798,7 +800,7 @@ pub fn run(argv: &[String]) {
             }
         };
         if let Err(error) = server.set_tools_mode(mode) {
-            eprintln!(
+            server_log!(
                 "nxa-server: real tool root is unusable ({error}): {}",
                 root.display()
             );
@@ -811,23 +813,23 @@ pub fn run(argv: &[String]) {
             feature = "windows-beta"
         ))]
         if windows_beta {
-            eprintln!(
+            server_log!(
                 "nxa-server: Windows Beta commands use path-based isolation; NTFS hard links are not isolated by object."
             );
             if let Err(error) = server.enable_windows_beta() {
-                eprintln!("nxa-server: Windows Beta command setup failed ({error})");
+                server_log!("nxa-server: Windows Beta command setup failed ({error})");
                 std::process::exit(1);
             }
             if windows_desktop_handoff {
                 let store = nxa_session::WindowsSessionStore::open_for_project(&root)
                     .unwrap_or_else(|error| {
-                        eprintln!(
+                        server_log!(
                             "nxa-server: Windows desktop history could not be opened ({error})"
                         );
                         std::process::exit(1);
                     });
                 if let Err(error) = server.set_windows_session_store(store) {
-                    eprintln!("nxa-server: Windows desktop history could not be bound ({error})");
+                    server_log!("nxa-server: Windows desktop history could not be bound ({error})");
                     std::process::exit(1);
                 }
             }
@@ -838,22 +840,22 @@ pub fn run(argv: &[String]) {
                 nxa_windows::app_data::AppData::open_for_project(&root)
                     .and_then(|app| app.open_webview_profile())
                     .unwrap_or_else(|_| {
-                        eprintln!("nxa-server: cannot open the private WebView2 profile");
+                        server_log!("nxa-server: cannot open the private WebView2 profile");
                         std::process::exit(1);
                     }),
             );
         }
         #[cfg(unix)]
         if execution == ExecutionMode::Container {
-            eprintln!(
+            server_log!(
                 "SECURITY WARNING: container isolation is not validated on native Linux; workspace is live-mounted and public egress/host-LAN-metadata denial are unverified."
             );
-            eprintln!(
+            server_log!(
                 "nxa-server loopback API on 127.0.0.1:{port} (container tools at {}, {providers}, authenticated; never expose)",
                 root.display()
             );
         } else {
-            eprintln!(
+            server_log!(
                 "nxa-server loopback API on 127.0.0.1:{port} (real tools at {}, strict={strict_tools}, {providers}, authenticated; never expose)",
                 root.display()
             );
@@ -869,12 +871,12 @@ pub fn run(argv: &[String]) {
             } else {
                 "Windows project read/list only"
             };
-            eprintln!(
+            server_log!(
                 "nxa-server loopback API on 127.0.0.1:{port} ({tool_mode}, {providers}, authenticated; never expose)"
             );
         }
     } else {
-        eprintln!(
+        server_log!(
             "nxa-server loopback API on 127.0.0.1:{port} (workspace tools disabled, {providers}, {}; never expose)",
             if token.is_some() {
                 "authenticated"
@@ -883,7 +885,7 @@ pub fn run(argv: &[String]) {
             }
         );
     }
-    eprintln!("nxa-server: embedded web client at http://127.0.0.1:{port}/");
+    server_log!("nxa-server: embedded web client at http://127.0.0.1:{port}/");
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     if windows_desktop_handoff {
         use std::io::Write;
@@ -897,7 +899,7 @@ pub fn run(argv: &[String]) {
                     format!("NXA_DESKTOP_READY_V2 {port}\n{path}\n")
                 }
                 _ => {
-                    eprintln!("nxa-server: cannot represent the bound WebView2 profile");
+                    server_log!("nxa-server: cannot represent the bound WebView2 profile");
                     std::process::exit(1);
                 }
             },
@@ -909,7 +911,7 @@ pub fn run(argv: &[String]) {
                 .and_then(|()| stdout.flush())
                 .is_err()
         {
-            eprintln!("nxa-server: cannot acknowledge Windows desktop startup");
+            server_log!("nxa-server: cannot acknowledge Windows desktop startup");
             std::process::exit(1);
         }
     }
@@ -946,10 +948,10 @@ pub fn run(argv: &[String]) {
                     })
                 {
                     connections.fetch_sub(1, Ordering::AcqRel);
-                    eprintln!("nxa-server: connection worker could not start ({error})");
+                    server_log!("nxa-server: connection worker could not start ({error})");
                 }
             }
-            Err(error) => eprintln!("nxa-server: accept failed ({error})"),
+            Err(error) => server_log!("nxa-server: accept failed ({error})"),
         }
     }
 }

@@ -672,23 +672,51 @@ fn runtime_error(category: ErrorCategory, message: &'static str) -> AgentError {
         .expect("static safe runtime message builds")
 }
 
-// A terminal may be owned by a full-screen frontend. Uncoordinated writes
-// invalidate its screen buffer; retain diagnostics only for redirected stderr.
-fn diagnostic(message: std::fmt::Arguments<'_>) {
-    diagnostic_to(
-        message,
-        &mut std::io::stderr().lock(),
-        std::io::IsTerminal::is_terminal(&std::io::stderr()),
-    );
+/// A terminal may be owned by a full-screen frontend. Uncoordinated writes
+/// invalidate its screen buffer; retain diagnostics only for redirected stderr.
+static TIMESTAMPED_STDERR_DIAGNOSTICS: AtomicBool = AtomicBool::new(false);
+
+/// Enables `timestamp_unix_s=` prefixes for redirected stderr diagnostics.
+///
+/// The server binary opts in once at startup. TUI, headless, and test hosts
+/// keep their established line formats unless they enable it explicitly.
+pub fn enable_timestamped_diagnostics() {
+    TIMESTAMPED_STDERR_DIAGNOSTICS.store(true, Ordering::Relaxed);
 }
 
+fn diagnostic_line(timestamp: Option<u64>, message: std::fmt::Arguments<'_>) -> String {
+    match timestamp {
+        Some(timestamp) => format!("timestamp_unix_s={timestamp} {message}\n"),
+        None => format!("{message}\n"),
+    }
+}
+
+fn diagnostic(message: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let stderr = std::io::stderr();
+    if std::io::IsTerminal::is_terminal(&stderr) {
+        return;
+    }
+    let timestamp = TIMESTAMPED_STDERR_DIAGNOSTICS
+        .load(Ordering::Relaxed)
+        .then(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        });
+    let line = diagnostic_line(timestamp, message);
+    let _ = stderr.lock().write_all(line.as_bytes());
+}
+
+#[cfg(test)]
 fn diagnostic_to(
     message: std::fmt::Arguments<'_>,
     writer: &mut impl std::io::Write,
     terminal: bool,
 ) {
     if !terminal {
-        let _ = writeln!(writer, "{message}");
+        let _ = writer.write_all(diagnostic_line(None, message).as_bytes());
     }
 }
 
@@ -13639,6 +13667,10 @@ mod cov_runtime_topup_private {
         assert!(bytes.is_empty());
         diagnostic_to(format_args!("metadata"), &mut bytes, false);
         assert_eq!(bytes, b"metadata\n");
+        assert_eq!(
+            diagnostic_line(Some(1), format_args!("metadata")),
+            "timestamp_unix_s=1 metadata\n"
+        );
         diagnostic_to(format_args!("metadata"), &mut std::io::sink(), true);
 
         struct Broken;

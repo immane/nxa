@@ -1328,16 +1328,44 @@ fn log_provider_failure(
     ));
 }
 
+static TIMESTAMPED_STDERR_DIAGNOSTICS: AtomicBool = AtomicBool::new(false);
+
+/// Enables `timestamp_unix_s=` prefixes for redirected stderr diagnostics.
+/// The server binary opts in once; other hosts keep their existing format.
+pub fn enable_timestamped_diagnostics() {
+    TIMESTAMPED_STDERR_DIAGNOSTICS.store(true, Ordering::Relaxed);
+}
+
+fn diagnostic_line(timestamp: Option<u64>, message: std::fmt::Arguments<'_>) -> String {
+    match timestamp {
+        Some(timestamp) => format!("timestamp_unix_s={timestamp} {message}\n"),
+        None => format!("{message}\n"),
+    }
+}
+
 fn diagnostic(message: std::fmt::Arguments<'_>) {
     let stderr = std::io::stderr();
-    diagnostic_to(message, &mut stderr.lock(), stderr.is_terminal());
+    if stderr.is_terminal() {
+        return;
+    }
+    let timestamp = TIMESTAMPED_STDERR_DIAGNOSTICS
+        .load(Ordering::Relaxed)
+        .then(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        });
+    let line = diagnostic_line(timestamp, message);
+    let _ = stderr.lock().write_all(line.as_bytes());
 }
 
 // The full-screen frontend owns terminal output. Only redirected stderr may
 // receive provider diagnostics; run-scoped discovery metadata uses its logger.
+#[cfg(test)]
 fn diagnostic_to(message: std::fmt::Arguments<'_>, writer: &mut impl Write, terminal: bool) {
     if !terminal {
-        let _ = writeln!(writer, "{message}");
+        let _ = writer.write_all(diagnostic_line(None, message).as_bytes());
     }
 }
 
@@ -1361,6 +1389,10 @@ mod diagnostic_tests {
         assert!(output.is_empty());
         diagnostic_to(format_args!("metadata"), &mut output, false);
         assert_eq!(output, b"metadata\n");
+        assert_eq!(
+            diagnostic_line(Some(1), format_args!("metadata")),
+            "timestamp_unix_s=1 metadata\n"
+        );
     }
 }
 

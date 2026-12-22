@@ -824,6 +824,14 @@ retry policy or budgets. Logs are not conversation archives or saved terminal
 checkpoints: “source history saved” in the completion line refers only to source
 history, not a saved terminal outcome.
 
+Server stderr diagnostics use the same `timestamp_unix_s=` prefix. The server
+logs state-changing HTTP responses and all HTTP errors with method, route,
+status, bounded reply/error fields, and session state (stream attachment,
+retained streams, pending events, inbox waiting/paused state, last run and
+lifecycle). Successful static assets, health checks, and inbox polling are not
+logged. SSE attach and close lines identify the session and run and whether the
+terminal event was delivered.
+
 ### Automatic context management
 
 All three provider protocols accept the same optional configuration fields.

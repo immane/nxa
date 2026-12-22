@@ -50,8 +50,9 @@ use nxa_config::{
 #[cfg(unix)]
 use nxa_core::ModelInstructions;
 use nxa_core::{
-    ApproveCommand, Command, CommandReply, DenyCommand, GetSnapshotCommand, Limits, ProviderPort,
-    RequestId, RestoreSessionCommand, RunId, SessionId, SubmitCommand, ToolRegistration,
+    ApproveCommand, Command, CommandReply, DenyCommand, EventPayload, GetSnapshotCommand, Limits,
+    ProviderPort, RequestId, RestoreSessionCommand, RunId, SessionId, SubmitCommand,
+    ToolRegistration,
 };
 #[cfg(any(test, feature = "testing"))]
 use nxa_core::{ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent};
@@ -125,6 +126,7 @@ use crate::auth::{self, AuthToken};
 use crate::http::{self, Request, Response};
 use crate::json;
 use crate::projects::{DEFAULT_PROJECT_ID, ProjectCatalog, ProjectErrorKind};
+use crate::server_log;
 
 /// Idle SSE window: a `: ping` comment keeps the stream alive.
 const SSE_IDLE: Duration = Duration::from_secs(15);
@@ -822,7 +824,7 @@ impl PendingEvents {
             // every encoded event below this ceiling. Treat a contract breach
             // as a transport failure; never let one malformed event bypass
             // the retained-byte bound.
-            eprintln!("nxa-server: runtime event exceeded the SSE event budget");
+            server_log!("nxa-server: runtime event exceeded the SSE event budget");
             return false;
         }
         if self.events.len() < MAX_PENDING_EVENTS
@@ -972,6 +974,112 @@ pub struct Server {
     desktop_login: Mutex<Vec<DesktopLogin>>,
 }
 
+fn sanitize_log_text(value: &str, max: usize) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(max)
+        .collect()
+}
+
+fn sanitize_log_path(path: &str) -> String {
+    path.chars()
+        .map(|character| {
+            if character.is_ascii_graphic() {
+                character
+            } else {
+                '?'
+            }
+        })
+        .take(200)
+        .collect()
+}
+
+fn session_token_from_path(path: &str) -> Option<&str> {
+    let path = path.split('?').next().unwrap_or(path);
+    let rest = path.strip_prefix("/sessions/")?;
+    let token = rest.split('/').next()?;
+    if token.is_empty() || matches!(token, "desktop-selection" | "project-import") {
+        return None;
+    }
+    Some(token)
+}
+
+fn response_log_fields(body: &[u8]) -> String {
+    let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(body) else {
+        return String::new();
+    };
+    let mut fields = String::new();
+    for key in ["reply", "run", "session", "id", "lifecycle", "outcome"] {
+        if let Some(Value::String(value)) = object.get(key) {
+            fields.push_str(&format!(" {key}={}", sanitize_log_text(value, 128)));
+        }
+    }
+    if let Some(Value::Bool(value)) = object.get("cancelled") {
+        fields.push_str(&format!(" cancelled={value}"));
+    }
+    if let Some(Value::String(value)) = object.get("error") {
+        fields.push_str(&format!(" error={:?}", sanitize_log_text(value, 240)));
+    }
+    fields
+}
+
+fn response_json_string(response: &Response, key: &str) -> Option<String> {
+    let Value::Object(object) = serde_json::from_slice::<Value>(&response.body).ok()? else {
+        return None;
+    };
+    object
+        .get(key)
+        .and_then(Value::as_str)
+        .map(|value| sanitize_log_text(value, 128))
+}
+
+fn log_run_terminal(session: &Session, run: &RunId, finished: &nxa_core::RunFinished, via: &str) {
+    let error = finished.error();
+    let retry = error.map(nxa_core::AgentError::retry);
+    let http_status = error
+        .and_then(|error| {
+            error
+                .correlation()
+                .iter()
+                .find(|(key, _)| key == "http_status")
+                .map(|(_, value)| value.as_str())
+        })
+        .unwrap_or("none");
+    let message = sanitize_log_text(error.map_or("none", nxa_core::AgentError::message), 240);
+    server_log!(
+        "nxa-server: run terminal via={via} session={} run={} outcome={:?} error_category={:?} error_retry={retry:?} error_http_status={http_status} error_message={message} persistence={:?}",
+        session.session.as_str(),
+        run.as_str(),
+        finished.outcome(),
+        error.map(nxa_core::AgentError::category),
+        finished.persistence(),
+    );
+}
+
+fn log_http_response(server: &Server, request: &Request, response: &Response) {
+    // Successful GETs include frequent static assets, health checks, and inbox
+    // polling. Log every non-GET state change, snapshot reads, and every error.
+    let snapshot = request.route_path().ends_with("/snapshot");
+    if request.method == "GET" && response.status < 400 && !snapshot {
+        return;
+    }
+    let path = sanitize_log_path(request.route_path());
+    let fields = response_log_fields(&response.body);
+    let state = server.session_log_state(request.route_path());
+    server_log!(
+        "nxa-server: http method={} path={path} status={}{fields}{state}",
+        request.method,
+        response.status,
+    );
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         if let Ok(sessions) = self.sessions.get_mut() {
@@ -1043,7 +1151,7 @@ impl SessionError {
 impl From<nxa_bootstrap::session::SessionBuildError> for SessionError {
     fn from(error: nxa_bootstrap::session::SessionBuildError) -> Self {
         if let Some(detail) = error.detail() {
-            eprintln!("container environment preparation failed: {detail}");
+            server_log!("container environment preparation failed: {detail}");
         }
         let status = match error.kind() {
             nxa_bootstrap::session::SessionBuildErrorKind::InvalidRequest => 400,
@@ -1105,6 +1213,8 @@ impl Server {
     /// jailed file tools.
     #[must_use]
     pub fn new(handle: tokio::runtime::Handle) -> Self {
+        nxa_runtime::enable_timestamped_diagnostics();
+        nxa_openai::enable_timestamped_diagnostics();
         Self {
             #[cfg(any(test, feature = "testing"))]
             scripted: false,
@@ -2256,6 +2366,74 @@ impl Server {
     /// Serves one connection to completion, then returns for the caller to
     /// close the stream (except SSE, which closes its own stream at the
     /// terminal event).
+    fn session_log_state(&self, path: &str) -> String {
+        let Some(token) = session_token_from_path(path) else {
+            return String::new();
+        };
+        let Some(session) = self
+            .sessions
+            .lock()
+            .expect("sessions lockable")
+            .get(token)
+            .cloned()
+        else {
+            return format!(
+                " session={} session_state=unknown",
+                sanitize_log_text(token, 64)
+            );
+        };
+        let streaming = *session.streaming.lock().expect("stream flag lockable");
+        // An attached SSE stream owns the delivery lock for its whole lifetime;
+        // logging must never block request handling behind that stream.
+        let retained_streams = session
+            .delivery
+            .try_lock()
+            .map_or_else(|_| "busy".to_owned(), |delivery| delivery.len().to_string());
+        let pending_events = session.pending.try_lock().map_or_else(
+            |_| "busy".to_owned(),
+            |pending| pending.events.len().to_string(),
+        );
+        let (waiting, ready, paused, watching) = {
+            let inbox = session.inbox.lock().expect("inbox lockable");
+            (
+                inbox.waiting.len(),
+                inbox.ready,
+                inbox.paused,
+                inbox
+                    .watching
+                    .as_ref()
+                    .map(RunId::as_str)
+                    .map(str::to_owned),
+            )
+        };
+        let last_run = session.last_run.lock().expect("last run lockable").clone();
+        let lifecycle = last_run.as_ref().map_or_else(
+            || "none".to_owned(),
+            |run| {
+                let runtime = session.runtime.lock().expect("runtime lockable");
+                let (reply, snapshot) =
+                    self.handle
+                        .block_on(runtime.get_snapshot(GetSnapshotCommand {
+                            request: session.request_id(),
+                            run: run.clone(),
+                        }));
+                if reply.reply() == CommandReply::Accepted {
+                    snapshot.map_or_else(
+                        || "missing".to_owned(),
+                        |snapshot| format!("{:?}", snapshot.lifecycle()),
+                    )
+                } else {
+                    "unknown".to_owned()
+                }
+            },
+        );
+        format!(
+            " session={} streaming={streaming} retained_streams={retained_streams} pending_events={pending_events} inbox_waiting={waiting} inbox_ready={ready} inbox_paused={paused:?} inbox_watching={watching:?} last_run={} last_run_lifecycle={lifecycle}",
+            sanitize_log_text(token, 64),
+            last_run.as_ref().map_or("none", RunId::as_str),
+        )
+    }
+
     pub fn handle_connection(self: &Arc<Self>, mut stream: TcpStream) {
         let _ = stream.set_write_timeout(Some(http::WRITE_TIMEOUT));
         let port = stream
@@ -2283,6 +2461,7 @@ impl Server {
                         ))
                     };
                     if let Some(response) = response {
+                        log_http_response(self, &request, &response);
                         let _ = http::write_response(&mut stream, &response);
                     }
                     return;
@@ -2308,7 +2487,7 @@ impl Server {
                 } else {
                     self.auth_token.as_ref()
                 };
-                match auth::authorize(&request, port, token, required) {
+                let response = match auth::authorize(&request, port, token, required) {
                     Ok(()) => self.route(&request, &mut stream),
                     Err(auth::AccessError::Unauthorized) => Some(json_response(
                         401,
@@ -2322,12 +2501,23 @@ impl Server {
                         503,
                         &json::error_body("server authentication is not configured"),
                     )),
+                };
+                if let Some(response) = &response {
+                    log_http_response(self, &request, response);
                 }
+                response
             }
-            Err(error) => Some(json_response(
-                error.status,
-                &json::error_body(error.message),
-            )),
+            Err(error) => {
+                server_log!(
+                    "nxa-server: http rejected status={} error={:?}",
+                    error.status,
+                    error.message
+                );
+                Some(json_response(
+                    error.status,
+                    &json::error_body(error.message),
+                ))
+            }
         };
         if let Some(response) = response {
             let _ = http::write_response(&mut stream, &response);
@@ -3207,7 +3397,7 @@ impl Server {
                 && bindings.entries.remove(id).is_some()
                 && bindings.save(&bindings.entries).is_err()
             {
-                eprintln!("nxa-server: could not clean up deleted session project");
+                server_log!("nxa-server: could not clean up deleted session project");
             }
         }
         if let Some(run) = last_run {
@@ -4617,7 +4807,7 @@ impl Server {
             session.model.clone(),
             input,
             &mut inbox,
-            Some(id),
+            Some(id.clone()),
             false,
             extension_scope,
         );
@@ -4626,6 +4816,13 @@ impl Server {
             session.inbox_changed.notify_waiters();
             inbox.ready = false;
             inbox.paused = None;
+            server_log!(
+                "nxa-server: inbox started session={} id={} run={} waiting={}",
+                session.session.as_str(),
+                id.as_str(),
+                response_json_string(&response, "run").unwrap_or_else(|| "none".to_owned()),
+                inbox.waiting.len()
+            );
             self.watch_inbox_run(session, &mut inbox);
         }
         response
@@ -4673,6 +4870,13 @@ impl Server {
                     server.drain_inbox_locked(&session, &mut inbox);
                 } else {
                     inbox.paused = Some("Previous run did not complete successfully.");
+                    server_log!(
+                        "nxa-server: inbox paused session={} run={} outcome={:?} waiting={} reason=previous_run_not_completed",
+                        session.session.as_str(),
+                        run.as_str(),
+                        outcome,
+                        inbox.waiting.len()
+                    );
                 }
             });
         });
@@ -4828,7 +5032,15 @@ impl Server {
 
     fn drain_inbox_locked(self: &Arc<Self>, session: &Arc<Session>, inbox: &mut PromptInbox) {
         inbox.expire_children(Instant::now());
-        if !inbox.ready || *session.streaming.lock().expect("stream flag lockable") {
+        let streaming = *session.streaming.lock().expect("stream flag lockable");
+        if !inbox.ready || streaming {
+            if inbox.ready && streaming && !inbox.waiting.is_empty() {
+                server_log!(
+                    "nxa-server: inbox waiting session={} reason=stream_attached waiting={}",
+                    session.session.as_str(),
+                    inbox.waiting.len()
+                );
+            }
             return;
         }
         inbox.ready = false;
@@ -4839,28 +5051,51 @@ impl Server {
             && !self.extension_queue_live(session, &scope)
         {
             if let Some(removed) = inbox.waiting.pop_front() {
+                server_log!(
+                    "nxa-server: inbox removed session={} id={} reason=extension_grant waiting={}",
+                    session.session.as_str(),
+                    removed.id.as_str(),
+                    inbox.waiting.len()
+                );
                 inbox.remember(removed.id, PromptReceiptState::Removed);
             }
             inbox.paused = Some("Extension grant no longer authorizes queued work.");
             return;
         }
+        let id = entry.id.clone();
         let response = self.launch_run(
             session,
             session.model.clone(),
             entry.input.clone(),
             inbox,
-            Some(entry.id.clone()),
+            Some(id.clone()),
             false,
             entry.extension_scope.clone(),
         );
         if response.status == 201 {
             inbox.waiting.pop_front();
             session.inbox_changed.notify_waiters();
+            server_log!(
+                "nxa-server: inbox started session={} id={} run={} waiting={}",
+                session.session.as_str(),
+                id.as_str(),
+                response_json_string(&response, "run").unwrap_or_else(|| "none".to_owned()),
+                inbox.waiting.len()
+            );
             self.watch_inbox_run(session, inbox);
         } else {
-            inbox
+            let paused = inbox
                 .paused
                 .get_or_insert("Could not start the next queued prompt.");
+            server_log!(
+                "nxa-server: inbox start failed session={} id={} status={} error={:?} paused={:?} waiting={}",
+                session.session.as_str(),
+                id.as_str(),
+                response.status,
+                response_json_string(&response, "error"),
+                *paused,
+                inbox.waiting.len()
+            );
         }
     }
 
@@ -5206,7 +5441,7 @@ impl Server {
             watchers.fetch_sub(1, Ordering::AcqRel);
             // The bounded association remains available for SSE or the idle
             // maintenance path to settle; never report fabricated success.
-            eprintln!("nxa-server: usage completion watcher could not start");
+            server_log!("nxa-server: usage completion watcher could not start");
         }
     }
 
@@ -5423,8 +5658,18 @@ impl Server {
         };
         let delivery = &mut deliveries[index];
         if http::write_sse_headers(stream).is_err() {
+            server_log!(
+                "nxa-server: sse attach failed session={} run={} reason=write_headers",
+                session.session.as_str(),
+                run.as_str()
+            );
             return None;
         }
+        server_log!(
+            "nxa-server: sse attach session={} run={}",
+            session.session.as_str(),
+            run.as_str()
+        );
         let mut data = session.data.lock().expect("data channel lockable");
         let mut control = session.control.lock().expect("control channel lockable");
         loop {
@@ -5503,6 +5748,9 @@ impl Server {
             // afterwards; saving afterwards would leave a window in which
             // the run looks finished but its usage is not yet durable.
             if terminal {
+                if let EventPayload::RunFinished(finished) = event.payload() {
+                    log_run_terminal(session, &run, finished, "sse");
+                }
                 self.record_model_use(run.as_str());
                 delivery.terminal = Some(event);
             } else {
@@ -5510,9 +5758,15 @@ impl Server {
             }
         }
         let delivered = delivery.ordering.is_finalized();
+        let terminal_pending = delivery.terminal.is_some();
         drop(control);
         drop(data);
         drop(deliveries);
+        server_log!(
+            "nxa-server: sse closed session={} run={} delivered={delivered} terminal_pending={terminal_pending}",
+            session.session.as_str(),
+            run.as_str()
+        );
         if delivered {
             let mut inbox = session.inbox.lock().expect("inbox lockable");
             for receipt in &mut inbox.receipts {
@@ -5573,10 +5827,10 @@ impl Server {
         match self.apply_config_edit(&mut config, |next| next.record_use(&model)) {
             Ok(()) => {}
             Err(UpdateError::Edit(error)) => {
-                eprintln!("nxa-server: model usage was not recorded ({error})");
+                server_log!("nxa-server: model usage was not recorded ({error})");
             }
             Err(UpdateError::Lock(error) | UpdateError::Load(error) | UpdateError::Save(error)) => {
-                eprintln!("nxa-server: configuration could not be saved ({error})");
+                server_log!("nxa-server: configuration could not be saved ({error})");
             }
         }
     }
@@ -6138,6 +6392,38 @@ mod tests {
     use super::*;
     use nxa_config::{AdapterKind, CredentialRef, ModelEntry, ProviderProfile};
     use nxa_core::{ErrorCategory, FinishReason, TurnId};
+
+    #[test]
+    fn http_log_fields_cover_replies_errors_and_sanitized_paths() {
+        let busy = json_response(409, &json::error_body("session is busy"));
+        assert_eq!(
+            response_log_fields(&busy.body),
+            " error=\"session is busy\""
+        );
+        let queued = json_response(
+            202,
+            &body_json(serde_json::json!({"reply":"queued","id":"sub-1"})),
+        );
+        assert_eq!(response_log_fields(&queued.body), " reply=queued id=sub-1");
+        assert_eq!(
+            sanitize_log_path("/sessions/abc/runs"),
+            "/sessions/abc/runs"
+        );
+        assert_eq!(sanitize_log_path("/bad\npath"), "/bad?path");
+        assert_eq!(session_token_from_path("/sessions/abc/runs"), Some("abc"));
+        assert_eq!(session_token_from_path("/sessions/desktop-selection"), None);
+        assert_eq!(session_token_from_path("/health"), None);
+    }
+
+    #[test]
+    fn session_log_state_reports_unknown_sessions_without_panicking() {
+        let (server, _runtime) = server_with_gated_config();
+        assert_eq!(
+            server.session_log_state("/sessions/missing/runs"),
+            " session=missing session_state=unknown"
+        );
+        assert_eq!(server.session_log_state("/health"), "");
+    }
 
     #[test]
     fn desktop_login_codes_are_one_use_and_failed_guesses_do_not_consume_them() {
