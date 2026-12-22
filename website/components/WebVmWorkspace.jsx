@@ -542,7 +542,8 @@ export default function WebVmWorkspace() {
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [view, setView] = useState("web");
-  const [fullscreen, setFullscreen] = useState(false);
+  const [fullscreenMode, setFullscreenMode] = useState(null);
+  const fullscreen = fullscreenMode !== null;
   const panelRefs = useRef({});
   const translateRef = useRef(t);
   useEffect(() => {
@@ -629,17 +630,63 @@ export default function WebVmWorkspace() {
   useEffect(() => containWheel(panelsRef.current), []);
 
   useEffect(() => {
-    const onFullscreen = () => setFullscreen(document.fullscreenElement === workspaceRef.current);
+    const onFullscreen = () => {
+      if (document.fullscreenElement === workspaceRef.current) setFullscreenMode("native");
+      else setFullscreenMode((mode) => mode === "native" ? null : mode);
+    };
     document.addEventListener("fullscreenchange", onFullscreen);
     return () => document.removeEventListener("fullscreenchange", onFullscreen);
   }, []);
 
-  const toggleFullscreen = useCallback(async () => {
+  useEffect(() => {
+    if (fullscreenMode !== "page") return;
+    const workspace = workspaceRef.current;
+    const viewport = window.visualViewport;
+    const fitViewport = () => {
+      workspace.style.setProperty("--vm-top", `${viewport?.offsetTop ?? 0}px`);
+      workspace.style.setProperty("--vm-height", `${viewport?.height ?? window.innerHeight}px`);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") setFullscreenMode(null);
+    };
+    document.documentElement.classList.add("vm-page-fullscreen");
+    fitViewport();
+    viewport?.addEventListener("resize", fitViewport);
+    viewport?.addEventListener("scroll", fitViewport);
+    window.addEventListener("resize", fitViewport);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.documentElement.classList.remove("vm-page-fullscreen");
+      workspace.style.removeProperty("--vm-top");
+      workspace.style.removeProperty("--vm-height");
+      viewport?.removeEventListener("resize", fitViewport);
+      viewport?.removeEventListener("scroll", fitViewport);
+      window.removeEventListener("resize", fitViewport);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [fullscreenMode]);
+
+  const toggleFullscreen = async () => {
+    const workspace = workspaceRef.current;
+    if (fullscreenMode === "page") {
+      setFullscreenMode(null);
+      return;
+    }
+    if (document.fullscreenElement === workspace) {
+      await document.exitFullscreen();
+      return;
+    }
+    // Mobile browsers can leave native fullscreen when an input receives focus.
+    if (navigator.maxTouchPoints > 0 || !document.fullscreenEnabled || !workspace.requestFullscreen) {
+      setFullscreenMode("page");
+      return;
+    }
     try {
-      if (document.fullscreenElement === workspaceRef.current) await document.exitFullscreen();
-      else await workspaceRef.current?.requestFullscreen?.();
-    } catch {}
-  }, []);
+      await workspace.requestFullscreen();
+    } catch {
+      setFullscreenMode("page");
+    }
+  };
 
   const save = useCallback(async () => {
     if (!client || !readyInfo || saving) return;
@@ -716,14 +763,14 @@ export default function WebVmWorkspace() {
       </div>
       <div
         ref={workspaceRef}
-        className={`vm-workspace${configured ? "" : " is-unavailable"}`}
+        className={`vm-workspace${configured ? "" : " is-unavailable"}${fullscreenMode === "page" ? " is-page-fullscreen" : ""}`}
         role="region"
         aria-label={t("demo.workspaceAria", "Interactive nxa browser demo")}
         aria-describedby="vm-keyboard-hint"
       >
         <div className="vm-head">
           <span className="vm-status" data-state={status.state} role="status" aria-live="polite">
-            {statusText(status.state, status, t)}
+            <span>{statusText(status.state, status, t)}</span>
           </span>
           <span className="vm-title">nxa / WebVM</span>
           <div className="vm-tabs" hidden={!configured} role="tablist" aria-label={t("demo.viewsAria", "Demo views")}>

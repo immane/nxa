@@ -128,12 +128,12 @@ pre code { background: none; border: 0; padding: 0; color: inherit; }
 .nav nav a[aria-current="true"] { color: var(--green); text-decoration: none; }
 .nav nav a[aria-current="true"] { box-shadow: 0 2px var(--green); padding-bottom: 5px; }
 
+.nav-tools > * { height: 36px; }
 .nav-cta {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 36px;
   padding: 0 12px;
   font-size: 13px;
   color: var(--text);
@@ -153,8 +153,7 @@ pre code { background: none; border: 0; padding: 0; color: inherit; }
   position: relative;
   min-width: 0;
   max-width: 12rem;
-  min-height: 36px;
-  padding: 6px 10px;
+  padding: 0 10px;
   font-size: 13px;
   color: var(--text);
   background: var(--bg-raise);
@@ -630,7 +629,8 @@ h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -0.01e
   .step { padding: 18px 14px; }
   .code pre { white-space: pre-wrap; overflow-wrap: anywhere; padding-inline: 10px; }
   body { font-size: 14.5px; }
-  .language-control:not([hidden]) { gap: 6px; min-height: 40px; font-size: 12px; }
+  .nav-tools > * { height: 40px; }
+  .language-control:not([hidden]) { gap: 6px; font-size: 12px; }
   .term-body { font-size: 12.5px; }
   .numbers th, .numbers td { padding: 12px 14px; }
 }
@@ -655,6 +655,20 @@ h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -0.01e
     inset 0 0 80px rgba(57, 255, 136, 0.04);
 }
 .vm-workspace:fullscreen { height: 100vh; max-height: none; min-height: 0; border-radius: 0; resize: none; border: 0; }
+.vm-page-fullscreen, .vm-page-fullscreen body { overflow: hidden; overscroll-behavior: none; }
+.vm-workspace.is-page-fullscreen {
+  position: fixed;
+  z-index: 110;
+  inset: var(--vm-top, 0px) 0 auto;
+  /* Override the inline height left by manual resizing. */
+  height: var(--vm-height, 100vh) !important;
+  min-height: 0;
+  max-height: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  resize: none;
+  border: 0;
+  border-radius: 0;
+}
 .vm-head {
   display: flex;
   align-items: center;
@@ -847,6 +861,8 @@ h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -0.01e
   .vm-workspace { height: 80svh; min-height: 540px; }
   .vm-terminal { inset-inline: 6px; }
   .vm-title { display: none; }
+  .vm-status { flex: 1 1 0; min-width: 0; }
+  .vm-status > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .vm-head-actions button { width: 40px; height: 40px; }
   .vm-tabs:not([hidden]) { order: 3; flex-basis: 100%; margin-left: 0; border-top: 1px solid var(--line); }
   .vm-tabs button { flex: 1 1 auto; min-width: 0; min-height: 40px; padding-inline: 4px; border-radius: 0; font: 500 13px/1.35 var(--sans); overflow-wrap: anywhere; }
