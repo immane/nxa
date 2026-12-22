@@ -1237,7 +1237,7 @@ function editProjectName(project) {
 async function removeSidebarProject(project) {
   if (!state.connected || state.projectSaving || sessionSwitchLocked() || anyRunningSession()
     || state.historyLoading || project.id === 'default') return;
-  if (!await confirmAction(`Remove ${project.label || project.name} from nxa and permanently delete its sessions? The project folder and its files will not be deleted.`)) return;
+  if (!window.confirm(`Remove ${project.label || project.name} from nxa and permanently delete its sessions? The project folder and its files will not be deleted.`)) return;
   try {
     await updateProjectCatalog(project);
   } catch (error) {
@@ -1482,12 +1482,12 @@ function toggleProjectGroup(id) {
   updateControls();
 }
 
-async function startSessionInProject(id) {
+function startSessionInProject(id) {
   if (!state.connected || sessionSwitchLocked()) return;
   const choice = state.projectChoices.find((entry) => entry.id === id);
   if (!choice) return;
   if (state.session) {
-    if (!await confirmAction(`Start a new session in ${choice.label}? The current session remains available in saved history.`)) {
+    if (!window.confirm(`Start a new session in ${choice.label}? The current session remains available in saved history.`)) {
       return;
     }
     state.projectSelection = choice;
@@ -1843,8 +1843,8 @@ function renderProviderList() {
     const addModel = label(node('button'), '＋ Model');
     addModel.type = 'button';
     label(addModel, 'Add model for {name}', { name: provider.display_name || provider.id }, 'aria-label');
-    addModel.addEventListener('click', async () => {
-      if (!await openModelCatalog(provider.id)) return;
+    addModel.addEventListener('click', () => {
+      if (!openModelCatalog(provider.id)) return;
       selectSettingsSection('models-block');
     });
     edit.disabled = addModel.disabled = Boolean(state.configSaving || state.thinkingSaving || !state.connected);
@@ -1999,12 +1999,7 @@ function providerCatalogRequest() {
 }
 
 function applyProviderPreset(key, serviceName = key) {
-  if (dom.providerForm.dataset.original) return;
-  return changeEditor(dom.providerForm, () => showProviderPreset(key, serviceName));
-}
-
-function showProviderPreset(key, serviceName) {
-  resetProviderForm({ open: true });
+  if (dom.providerForm.dataset.original || !resetProviderForm({ open: true })) return;
   dom.providerForm.dataset.preset = key;
   for (const button of dom.providerPresets.querySelectorAll('[data-provider-preset]')) {
     button.setAttribute('aria-pressed', String(button.dataset.providerPreset === key));
@@ -2073,17 +2068,9 @@ function updateModelThinkingChoices() {
   updateThinkingChoices('model', provider?.adapter, provider?.protocol, provider?.endpoint,
     provider?.task_reasoning_effort ?? state.config?.task_reasoning_effort);
 }
-function confirmAction(message) {
-  return globalThis.nxaConfirm ? globalThis.nxaConfirm(message) : globalThis.confirm(message);
-}
-
-async function changeEditor(form, action) {
+function canLeaveEditor(form) {
   if (state.configSaving || state.thinkingSaving) return false;
-  if (form.dataset.dirty === 'true') {
-    if (!await confirmAction(t('Discard unsaved changes in this editor?'))) return false;
-    if (state.configSaving || state.thinkingSaving) return false;
-  }
-  return action();
+  return form.dataset.dirty !== 'true' || globalThis.confirm(t('Discard unsaved changes in this editor?'));
 }
 
 function updateConfigBusy() {
@@ -2103,7 +2090,8 @@ function updateConfigBusy() {
     : dom.modelForm.dataset.original ? 'Save changes' : 'Create model');
 }
 
-function resetProviderForm({ open = false } = {}) {
+function resetProviderForm({ open = false, force = false } = {}) {
+  if (!force && !canLeaveEditor(dom.providerForm)) return false;
   dom.providerForm.hidden = !open;
   dom.providerList.hidden = open;
   dom.providerForm.dataset.dirty = 'false';
@@ -2147,12 +2135,9 @@ function resetProviderForm({ open = false } = {}) {
 }
 
 function editProvider(id) {
-  return changeEditor(dom.providerForm, () => showProvider(id));
-}
-
-function showProvider(id) {
   const provider = state.config?.providers?.find((entry) => entry.id === id);
   if (!provider) return;
+  if (!canLeaveEditor(dom.providerForm)) return;
   dom.providerForm.hidden = false;
   dom.providerList.hidden = true;
   dom.providerForm.dataset.dirty = 'false';
@@ -2208,7 +2193,7 @@ async function deleteProvider(id) {
     setLocalizedFormStatus(dom.providerStatus, 'Reassign this provider’s models before deleting it.', 'error');
     return;
   }
-  if (!await confirmAction(t('Delete provider {id}? Models that still reference it must be removed first.', { id }))) return;
+  if (!globalThis.confirm(t('Delete provider {id}? Models that still reference it must be removed first.', { id }))) return;
   dom.deleteProvider.disabled = true;
   state.configSaving = 'provider';
   updateControls();
@@ -2219,7 +2204,7 @@ async function deleteProvider(id) {
     updateConnectionDetail();
     populateModels();
     renderConfigEditors();
-    resetProviderForm();
+    resetProviderForm({ force: true });
     setLocalizedFormStatus(dom.providerStatus, 'Deleted {id}.', 'ok', { id });
     updateSessionDisplay();
     updateControls();
@@ -2233,7 +2218,8 @@ async function deleteProvider(id) {
   }
 }
 
-function resetModelForm({ open = false } = {}) {
+function resetModelForm({ open = false, force = false } = {}) {
+  if (!force && !canLeaveEditor(dom.modelForm)) return false;
   dom.modelForm.hidden = !open;
   dom.modelList.hidden = open;
   dom.modelForm.dataset.dirty = 'false';
@@ -2260,11 +2246,7 @@ function resetModelForm({ open = false } = {}) {
 }
 
 function openModelCatalog(provider) {
-  return changeEditor(dom.modelForm, () => showModelCatalog(provider));
-}
-
-function showModelCatalog(provider) {
-  resetModelForm({ open: true });
+  if (!resetModelForm({ open: true })) return false;
   const providers = state.config?.providers || [];
   const enabled = providers.filter(entry => entry.enabled !== false);
   dom.modelProvider.value = provider || enabled.find(entry => entry.id === state.selection?.provider)?.id
@@ -2275,12 +2257,9 @@ function showModelCatalog(provider) {
 }
 
 function editModel(id) {
-  return changeEditor(dom.modelForm, () => showModel(id));
-}
-
-function showModel(id) {
   const model = state.config?.models?.find((entry) => entry.id === id);
   if (!model) return;
+  if (!canLeaveEditor(dom.modelForm)) return;
   dom.modelForm.hidden = false;
   dom.modelList.hidden = true;
   dom.modelForm.dataset.dirty = 'false';
@@ -2693,7 +2672,7 @@ async function refreshSavedSessions() {
 
 async function deleteSavedSession(id) {
   if (!state.connected || sessionSwitchLocked() || state.historyLoading || sessionDeleteLocked(id)) return;
-  if (!await confirmAction('Delete this saved session? This cannot be undone.')) return;
+  if (!window.confirm('Delete this saved session? This cannot be undone.')) return;
   try {
     await api(`/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
     const index = readSessionIndex();
@@ -3110,7 +3089,7 @@ async function openSavedSession(id) {
   if (!switching && (!state.savedView || currentSavedView(state.savedView))) return;
   const parked = state.parkedSessions?.get(id);
   if (switching && !canParkCurrentSession() && (state.attachmentDraft?.length || (parked && dom.message.value.trim()))
-    && !await confirmAction('Switch sessions and discard the unsent draft?')) return;
+    && !window.confirm('Switch sessions and discard the unsent draft?')) return;
   if (parked) {
     leaveCurrentSession();
     showParkedSession(id, parked);
@@ -3452,7 +3431,7 @@ function stopStream() {
   state.streaming = false;
 }
 
-async function startNewSession({ force = false } = {}) {
+function startNewSession({ force = false } = {}) {
   if (!state.connected || (sessionSwitchLocked() && !(force && state.inFlightUnknown
     && !state.submitting && !state.connecting && !state.cancelInFlight && !state.deciding && !state.askingAside))) return;
   if (state.inFlightUnknown && !force) {
@@ -3467,7 +3446,7 @@ async function startNewSession({ force = false } = {}) {
     const question = state.attachmentDraft?.length
       ? 'Start a new session and discard unsent attachments?'
       : 'Start a new session? The current session remains available in saved history.';
-    if (!await confirmAction(question)) return;
+    if (!window.confirm(question)) return;
   }
   leaveCurrentSession();
   state.session = null;
@@ -3510,13 +3489,13 @@ function setSessionTitleFromInput(text) {
   if (state.session) rememberSession(state.session, { title: state.sessionTitle });
 }
 
-async function confirmFree() {
+function confirmFree() {
   if (!state.credential) {
     addNotice('warning', 'Free requires an authenticated local server. Use the desktop app or start nxa server with --auth-token-env.', 'free-auth');
     return false;
   }
   if (!state.freeConsent) {
-    state.freeConsent = Boolean(await confirmAction(t('Free sends chat history, code and tool results to Kilo or Vireonix. Free providers may log or use them for training. Avoid private data. Continue?')));
+    state.freeConsent = window.confirm(t('Free sends chat history, code and tool results to Kilo or Vireonix. Free providers may log or use them for training. Avoid private data. Continue?'));
   }
   return state.freeConsent;
 }
@@ -3833,7 +3812,7 @@ async function sendMessage({ steer = false } = {}) {
   if (steer && (!state.active || !state.run || state.cancelRequested)) return;
   if (state.selection?.provider === '@free' ||
       (state.sessionProvider === '@free' && /^\/btw(?:\s|$)/.test(text))) {
-    if (!await confirmFree()) return;
+    if (!confirmFree()) return;
   }
   const skill = state.skillDraft;
   if (skill && (steer || /^\/btw(?:\s|$)/.test(text) || !state.selection)) {
@@ -8786,7 +8765,7 @@ dom.model.addEventListener('change', async () => {
   if (view && (view.needsModel || (state.projects?.mode === 'windows-beta' && view.restoreState === 'failed'))
       && currentSavedView(view) && state.selection) {
     if (state.selection.provider === '@free' && !state.selection.model) {
-      if (!await confirmFree()) return;
+      if (!confirmFree()) return;
       try {
         await resolveFreeChoice();
       } catch (error) {
@@ -8908,22 +8887,22 @@ dom.projectForm.addEventListener('submit', async (event) => {
   }
 });
 
-dom.newProvider.addEventListener('click', () => changeEditor(dom.providerForm, () => resetProviderForm({ open: true })));
+dom.newProvider.addEventListener('click', () => resetProviderForm({ open: true }));
 dom.providerPresets.addEventListener('click', (event) => {
   const button = event.target.closest('[data-provider-preset]');
   if (button) applyProviderPreset(button.dataset.providerPreset, button.textContent);
 });
-dom.providerAddModel.addEventListener('click', async () => {
+dom.providerAddModel.addEventListener('click', () => {
   const provider = state.config?.providers?.find(({ id, enabled }) =>
     id === dom.providerForm.dataset.original && enabled !== false);
-  if (!provider || !await openModelCatalog(provider.id)) return;
+  if (!provider || !openModelCatalog(provider.id)) return;
   selectSettingsSection('models-block');
 });
 dom.newModel.addEventListener('click', () => {
   if (state.config?.providers?.length) openModelCatalog();
 });
-dom.cancelProvider.addEventListener('click', () => changeEditor(dom.providerForm, resetProviderForm));
-dom.cancelModel.addEventListener('click', () => changeEditor(dom.modelForm, resetModelForm));
+dom.cancelProvider.addEventListener('click', () => resetProviderForm());
+dom.cancelModel.addEventListener('click', () => resetModelForm());
 dom.modelAddProvider.addEventListener('click', () => selectSettingsSection('providers-block'));
 for (const form of [dom.providerForm, dom.modelForm]) {
   const markDirty = (event) => {
@@ -8973,7 +8952,7 @@ dom.deleteProvider.addEventListener('click', () => deleteProvider(dom.providerFo
 dom.deleteModel.addEventListener('click', async () => {
   const id = dom.modelForm.dataset.original;
   if (!id || !state.connected || state.configSaving || state.thinkingSaving) return;
-  if (!await confirmAction(t('Delete model {id}? It will be removed from favourites and recent models. Existing conversations are kept.', { id }))) return;
+  if (!globalThis.confirm(t('Delete model {id}? It will be removed from favourites and recent models. Existing conversations are kept.', { id }))) return;
   state.configSaving = 'model';
   updateControls();
   setLocalizedFormStatus(dom.modelStatus, 'Deleting {id}…', 'busy', { id });
@@ -8981,7 +8960,7 @@ dom.deleteModel.addEventListener('click', async () => {
     state.config = await api(`/config/models/${encodeURIComponent(id)}`, { method: 'DELETE' });
     populateModels();
     renderConfigEditors();
-    resetModelForm();
+    resetModelForm({ force: true });
     setLocalizedFormStatus(dom.modelStatus, 'Deleted {id}.', 'ok', { id });
     updateSessionDisplay();
   } catch (error) {
@@ -9121,7 +9100,7 @@ dom.providerForm.addEventListener('submit', async (event) => {
     updateConnectionDetail();
     populateModels(summary.added_model);
     renderConfigEditors();
-    resetProviderForm();
+    resetProviderForm({ force: true });
     updateSessionDisplay();
     updateControls();
   } catch (error) {
@@ -9181,7 +9160,7 @@ dom.modelForm.addEventListener('submit', async (event) => {
     updateConnectionDetail();
     populateModels(summary.added_model);
     renderConfigEditors();
-    resetModelForm();
+    resetModelForm({ force: true });
     updateSessionDisplay();
     updateControls();
   } catch (error) {

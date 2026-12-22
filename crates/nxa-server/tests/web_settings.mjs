@@ -637,7 +637,7 @@ test('provider API tokens save only with a stored reference and clear after succ
   assert.equal(dom.providerTokenField.hidden, true);
 });
 
-test('editors separate list, create and edit modes and protect unsaved drafts', async () => {
+test('editors separate list, create and edit modes and protect unsaved drafts', () => {
   const f = thinkingFixture();
   assert.equal(f.dom.providerForm.hidden, true);
   assert.equal(f.dom.modelForm.hidden, true);
@@ -648,12 +648,12 @@ test('editors separate list, create and edit modes and protect unsaved drafts', 
   f.dom.providerDisplay.value = 'Draft connection';
   f.dom.providerForm.listeners.input({ target: f.dom.providerDisplay });
   f.allowDiscard(false);
-  await f.run("editProvider('local')");
+  f.run("editProvider('local')");
   assert.equal(f.dom.providerDisplay.value, 'Draft connection');
-  await f.dom.cancelProvider.listeners.click();
+  f.dom.cancelProvider.listeners.click();
   assert.equal(f.dom.providerForm.hidden, false);
   f.allowDiscard(true);
-  await f.dom.cancelProvider.listeners.click();
+  f.dom.cancelProvider.listeners.click();
   assert.equal(f.dom.providerForm.hidden, true);
   assert.equal(f.dom.providerForm.dataset.dirty, 'false');
   f.run("editProvider('local')");
@@ -665,10 +665,10 @@ test('editors separate list, create and edit modes and protect unsaved drafts', 
   assert.equal(f.dom.modelAdvanced.open, false);
   f.dom.modelForm.listeners.change({ target: f.dom.modelProvider });
   f.allowDiscard(false);
-  await f.run("editModel('fast')");
+  f.run("editModel('fast')");
   assert.equal(f.dom.modelEditorMode.textContent, 'NEW MODEL');
   f.allowDiscard(true);
-  await f.run("editModel('fast')");
+  f.run("editModel('fast')");
   assert.equal(f.dom.modelEditorMode.textContent, 'EDIT MODEL');
 });
 

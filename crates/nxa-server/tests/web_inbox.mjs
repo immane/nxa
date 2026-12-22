@@ -39,9 +39,8 @@ test('declining Free keeps the draft and sends nothing', async () => {
   const f = fixture();
   f.state.credential = 'local';
   f.state.selection = { provider: '@free', model: null };
-  f.run("globalThis.nxaConfirm = async () => false; globalThis.t = text => text;");
-  f.run(source.slice(source.indexOf('function confirmAction('), source.indexOf('async function changeEditor(')));
-  f.run(source.slice(source.indexOf('async function confirmFree('), source.indexOf('async function resolveFreeChoice(')));
+  f.run("globalThis.window = { confirm: () => false }; globalThis.t = text => text;");
+  f.run(source.slice(source.indexOf('function confirmFree('), source.indexOf('async function resolveFreeChoice(')));
   await f.run('sendMessage()');
   assert.equal(f.state.freeConsent, false);
   assert.equal(f.dom.message.value, 'second task');

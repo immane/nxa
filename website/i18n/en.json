@@ -124,7 +124,6 @@
   "demo.reset": "Reset",
   "demo.resetType": "Type to confirm:",
   "demo.dialogCancel": "Cancel",
-  "demo.dialogConfirm": "Confirm",
   "demo.dialogDiscard": "Discard changes",
   "demo.dialogOverwrite": "Overwrite",
   "demo.resetConfirm": "Reset this browser demo and delete its local checkpoint?",

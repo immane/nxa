@@ -125,7 +125,6 @@
   "demo.resetConfirm": "重設此瀏覽器展示並刪除本機檢查點？",
   "demo.resetType": "請輸入以下內容以確認：",
   "demo.dialogCancel": "取消",
-  "demo.dialogConfirm": "確認",
   "demo.dialogDiscard": "捨棄變更",
   "demo.dialogOverwrite": "覆寫",
   "demo.fullscreen": "全螢幕",

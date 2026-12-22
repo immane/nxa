@@ -125,7 +125,6 @@
   "demo.resetConfirm": "Browser-Demo zurücksetzen und lokalen Checkpoint löschen?",
   "demo.resetType": "Zur Bestätigung eingeben:",
   "demo.dialogCancel": "Abbrechen",
-  "demo.dialogConfirm": "Bestätigen",
   "demo.dialogDiscard": "Änderungen verwerfen",
   "demo.dialogOverwrite": "Überschreiben",
   "demo.fullscreen": "Vollbild",

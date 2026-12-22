@@ -125,7 +125,6 @@
   "demo.resetConfirm": "Сбросить демонстрацию и удалить локальную контрольную точку?",
   "demo.resetType": "Для подтверждения введите:",
   "demo.dialogCancel": "Отмена",
-  "demo.dialogConfirm": "Подтвердить",
   "demo.dialogDiscard": "Отменить изменения",
   "demo.dialogOverwrite": "Перезаписать",
   "demo.fullscreen": "На весь экран",

@@ -125,7 +125,6 @@
   "demo.resetConfirm": "¿Restablecer esta demo del navegador y borrar su checkpoint local?",
   "demo.resetType": "Escribe para confirmar:",
   "demo.dialogCancel": "Cancelar",
-  "demo.dialogConfirm": "Confirmar",
   "demo.dialogDiscard": "Descartar cambios",
   "demo.dialogOverwrite": "Sobrescribir",
   "demo.fullscreen": "Pantalla completa",

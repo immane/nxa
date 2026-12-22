@@ -125,7 +125,6 @@
   "demo.resetConfirm": "このブラウザデモをリセットし、ローカルチェックポイントを削除しますか？",
   "demo.resetType": "確認のため入力してください：",
   "demo.dialogCancel": "キャンセル",
-  "demo.dialogConfirm": "確認",
   "demo.dialogDiscard": "変更を破棄",
   "demo.dialogOverwrite": "上書き",
   "demo.fullscreen": "全画面",

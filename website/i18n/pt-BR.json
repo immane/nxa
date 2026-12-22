@@ -125,7 +125,6 @@
   "demo.resetConfirm": "Redefinir esta demonstração e excluir o checkpoint local?",
   "demo.resetType": "Digite para confirmar:",
   "demo.dialogCancel": "Cancelar",
-  "demo.dialogConfirm": "Confirmar",
   "demo.dialogDiscard": "Descartar alterações",
   "demo.dialogOverwrite": "Sobrescrever",
   "demo.fullscreen": "Tela cheia",

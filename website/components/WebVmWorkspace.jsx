@@ -450,7 +450,7 @@ function TerminalPanel({ client, channel, active, ariaLabel, t }) {
   );
 }
 
-function WebPanel({ client, active, t, ask }) {
+function WebPanel({ client, active, t }) {
   const [activated, setActivated] = useState(active);
   const [attempt, setAttempt] = useState(0);
   const [failureStage, setFailureStage] = useState("");
@@ -476,10 +476,10 @@ function WebPanel({ client, active, t, ask }) {
       </div>
     );
   }
-  return <WebFrame key={attempt} client={client} onFailure={retry} t={t} ask={ask} />;
+  return <WebFrame key={attempt} client={client} onFailure={retry} t={t} />;
 }
 
-function WebFrame({ client, onFailure, t, ask }) {
+function WebFrame({ client, onFailure, t }) {
   const bindFrame = useRef(null);
   const frameGuard = useRef(null);
   const [listening, setListening] = useState(false);
@@ -632,7 +632,6 @@ function WebFrame({ client, onFailure, t, ask }) {
       <iframe
         onLoad={(event) => {
           const frame = event.currentTarget;
-          frame.contentWindow.nxaConfirm = (message) => ask({ kind: "web", message });
           frameGuard.current?.();
           frameGuard.current = guardEmbeddedView(frame);
           bindFrame.current?.(frame);
@@ -974,7 +973,7 @@ export default function WebVmWorkspace() {
                 ) : !ready ? (
                   <PanelLoader web={id === "web"}>{statusText(status.state, status, t)}</PanelLoader>
                 ) : id === "web" ? (
-                  <WebPanel client={client} active={view === id} t={t} ask={ask} />
+                  <WebPanel client={client} active={view === id} t={t} />
                 ) : id === "browser" ? (
                   <BrowserPanel client={client} active={view === id} t={t} refreshKey={workspaceRevision} />
                 ) : id === "files" ? (

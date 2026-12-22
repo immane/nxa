@@ -125,7 +125,6 @@
   "demo.resetConfirm": "重置此浏览器演示并删除本地检查点？",
   "demo.resetType": "请输入以下内容以确认：",
   "demo.dialogCancel": "取消",
-  "demo.dialogConfirm": "确认",
   "demo.dialogDiscard": "放弃更改",
   "demo.dialogOverwrite": "覆盖",
   "demo.fullscreen": "全屏",
