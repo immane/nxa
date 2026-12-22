@@ -20,7 +20,7 @@ TOOLCHAIN_SHA256=93bd5504d5d0349258c43d7a668b506acbd627d31c0843a96e4b4c47b27a018
 LINUX_VERSION=6.18.7
 LINUX_URL=https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.7.tar.xz
 LINUX_SOURCE_SHA256=b726a4d15cf9ae06219b56d87820776e34d89fbc137e55fb54a9b9c3015b8f1e
-KERNEL_BZIMAGE_SHA256=e8d1dfa1ef2da98a24cda306347b63d98e4816a2a7713c359149aae4bd69fa28
+KERNEL_BZIMAGE_SHA256=76cb0e1b505a8fe8de261ba2a775fb4c2f08c541101ab4e53f8ed91d26ceafbe
 BUSYBOX_VERSION=1.38.0
 BUSYBOX_URL=https://busybox.net/downloads/busybox-1.38.0.tar.bz2
 BUSYBOX_SOURCE_SHA256=34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2
@@ -195,6 +195,9 @@ else
     # Several syscall/config requirements found in P0 are made explicit here:
     # POSIX timers + compat 32-bit time for musl/Rust, virtio console for the
     # installer, and namespaces/cgroups for Bubblewrap.
+    # tmpfs must expose fileattr/xattr support so atomic host_write and
+    # host_patch replacements can preserve file metadata on the workspace tmpfs.
+    grep -q '^CONFIG_TMPFS_XATTR=y$' "$WORK/kbuild/.config"
     grep -q '^CONFIG_POSIX_TIMERS=y$' "$WORK/kbuild/.config"
     grep -q '^CONFIG_COMPAT_32BIT_TIME=y$' "$WORK/kbuild/.config"
     grep -q '^CONFIG_VIRTIO_CONSOLE=y$' "$WORK/kbuild/.config"
