@@ -186,10 +186,18 @@ flowchart TB
   (`3000`, `4173`, `5173`, `8000`, `8080`, `8888`; default `8000`). The image's
   BusyBox `httpd` already serves `/workspace/site` on port 8000, so writing
   `/workspace/site/index.html` and reloading the tab previews it without
-  starting a server. The parent fetches the entry HTML and same-port CSS,
+  starting a server. On fresh boots only, before workspace recovery, the
+  website moves the known stock welcome file to `/tmp/nxa-welcome.html`
+  so the first edit can create the entry file. The Browser shows a welcome
+  page for a missing `/` on port 8000. Restored snapshots keep their files.
+  The parent fetches the entry HTML and same-port CSS,
   classic scripts, images, fonts and media through the VM client, inlines them
   into a self-contained document, and mounts it only inside an opaque-origin
   sandboxed iframe (`sandbox="allow-scripts"` plus a restrictive inline CSP).
+  Each preview document has separate in-memory `localStorage` and
+  `sessionStorage` substitutes (4096 entries and 524288 UTF-16 code units
+  per store). Reloading clears them. The first uncaught script error or
+  unhandled rejection appears inside the preview; click it to dismiss.
   Relative links, GET forms and `fetch`/`XMLHttpRequest` calls to the active
   port are bridged over a token-checked `postMessage` channel; external URLs,
   ES module imports, workers, frames, WebSockets and host-origin requests are

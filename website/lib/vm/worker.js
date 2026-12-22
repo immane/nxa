@@ -733,6 +733,31 @@ function stopCheckpointTimer() {
   }
 }
 
+// Only run on a pristine boot, before importing any user workspace. Keep the
+// image's stock welcome page out of the way of create-only file operations.
+async function prepareDemoSite() {
+  const shell = ensurePty(2);
+  const output = shell.onOutput;
+  shell.onOutput = null;
+  try {
+    await shell.attach(15000);
+    const stock = '890ae337f0c8547b2ac73e6b4da11c67e30e320fde94ff367e6b228cd7b18210';
+    await shell.line(
+      `( f=/workspace/site/index.html; if [ -f "$f" ] && [ ! -L "$f" ] && ` +
+      `[ "$(sha256sum < "$f" | cut -d' ' -f1)" = "${stock}" ]; then ` +
+      `mv "$f" /tmp/nxa-welcome.html || exit 1; fi ) && printf '__NXA_SITE_%s__\\n' READY`,
+    );
+    await shell.waitFor('__NXA_SITE_READY__', 10000);
+  } finally {
+    await shell.detach();
+    shell.takeAvailable();
+    shell.clearOutputHistory();
+    shell.onOutput = output;
+  }
+  // Leave a clean interactive prompt buffered for the first Shell attachment.
+  await shell.line('exec /bin/sh -l');
+}
+
 function startCheckpointTimer() {
   stopCheckpointTimer();
   if (!config.checkpoint.enabled || !checkpointStore || config.checkpoint.autoSaveMs <= 0) return;
@@ -1103,6 +1128,7 @@ async function boot(inputConfig) {
   let initialCheckpoint = false;
   if (!restored) {
     await startFreshVm(V86);
+    await prepareDemoSite();
     if (config.checkpoint.recoverWorkspaceOnMismatch && pendingWorkspaceRecovery) {
       try {
         const bytes = pendingWorkspaceRecovery;

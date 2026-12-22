@@ -67,7 +67,7 @@ try {
   const headers = initialResponse.headers;
   for (const [name, required] of [
     ['content-security-policy', ["frame-ancestors 'self'", "worker-src 'self' blob:", 'wasm-unsafe-eval']],
-    ['x-frame-options', ['SAMEORIGIN']],
+    ['cross-origin-opener-policy', ['same-origin']],
     ['x-content-type-options', ['nosniff']],
     ['referrer-policy', ['strict-origin-when-cross-origin']],
     ['permissions-policy', ['camera=()']],
@@ -76,12 +76,19 @@ try {
     assert(required.every((part) => value.includes(part)), `header ${name} missing ${required}: ${value}`);
     result.headers[name] = value;
   }
+  const ancestors = headers.get('content-security-policy').split(';').map((part) => part.trim())
+    .find((part) => part.startsWith('frame-ancestors '));
+  assert(ancestors === "frame-ancestors 'self' https://lam.wiki https://www.lam.wiki",
+    `unexpected framing allowlist: ${ancestors}`);
+  assert(!headers.has('x-frame-options'), 'X-Frame-Options conflicts with the CSP framing allowlist');
   assert(!headers.get('x-powered-by'), 'x-powered-by header should be disabled');
   result.flags.securityHeaders = true;
   console.log('P5: production-like security headers present');
 
   const html = await (await fetch(base + '/')).text();
-  assert(html.includes('Nano eXecution Agent'), 'SSR hero title missing');
+  const [en, zh, ja] = await Promise.all(['en', 'zh-CN', 'ja'].map(async (locale) =>
+    JSON.parse(await fs.readFile(path.join(websiteDir, 'i18n', `${locale}.json`), 'utf8'))));
+  assert(html.includes(en['hero.headline']) && html.includes(en['hero.accent']), 'SSR hero title missing');
   assert(html.includes('curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh'), 'install command missing from SSR');
   assert((html.match(/hreflang=/gi) || []).length >= 10, 'alternate hreflang links missing from SSR');
   assert(html.includes('maximum-scale=1') && html.includes('user-scalable=no'), 'viewport zoom lock missing from SSR');
@@ -97,6 +104,9 @@ try {
   result.flags.noDefaultProxy = true;
 
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
+  // The analytics script is supplied by the deployment platform, not next start.
+  await context.route(`${base}/_vercel/insights/script.js`, (route) =>
+    route.fulfill({ contentType: 'application/javascript', body: '' }));
   const page = await context.newPage();
   await page.addInitScript(() => {
     window.addEventListener('message', (event) => {
@@ -120,17 +130,17 @@ try {
   // Localization: URL locale, selector switch, localStorage persistence and ?lang= sync.
   await page.goto(base + '/?lang=zh-CN', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
-  await page.waitForFunction(() => document.title.includes('微型执行代理'));
+  await page.waitForFunction((title) => document.title === title, zh['meta.title']);
   const zhFeature = await page.locator('#features-title').textContent();
-  assert(zhFeature && !zhFeature.includes('What could you build'), `zh body not translated: ${zhFeature}`);
+  assert(zhFeature === zh['features.title'], `zh body not translated: ${zhFeature}`);
   assert(await page.evaluate(() => localStorage.getItem('nxa.locale')) === 'zh-CN', 'URL locale not persisted');
   await page.locator('#lang-select').selectOption('ja');
   await page.waitForFunction(() => document.documentElement.lang === 'ja');
-  await page.waitForFunction(() => document.title.includes('小さな実行エージェント'));
+  await page.waitForFunction((title) => document.title === title, ja['meta.title']);
   assert(new URL(page.url()).searchParams.get('lang') === 'ja', `language URL not updated: ${page.url()}`);
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.documentElement.lang === 'ja');
-  assert((await page.locator('#features-title').textContent()).includes('nxa'), 'saved locale did not survive navigation');
+  assert(await page.locator('#features-title').textContent() === ja['features.title'], 'saved locale did not survive navigation');
   await page.locator('#lang-select').selectOption('en');
   await page.waitForFunction(() => document.documentElement.lang === 'en');
   result.flags.localization = true;
@@ -367,7 +377,7 @@ try {
     }
     if (!previewFrame) await sleep(100);
   }
-  assert(previewFrame, 'Browser preview guest iframe did not render the default /workspace/site/index.html');
+  assert(previewFrame, 'Browser preview did not render the empty-site welcome page');
   const previewState = await previewFrame.evaluate(() => ({
     origin: window.origin,
     csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content || '',
@@ -377,6 +387,41 @@ try {
     `Browser preview CSP missing restrictions: ${previewState.csp}`);
   result.flags.browserView = true;
   console.log('P5: Browser tab previewed guest HTTP in an opaque sandboxed iframe');
+
+  // Noclobber makes this fail if the image's placeholder still occupies the entry path.
+  await page.locator('#demo-tab-shell').click();
+  await page.locator('#demo-panel-shell .vm-terminal').click();
+  const clock = `<h1 id="clock"></h1><button>Night</button><script>
+    const face = document.querySelector("#clock");
+    document.body.className = localStorage.getItem("theme") || "day";
+    sessionStorage.theme = "session";
+    document.querySelector("button").onclick = () => {
+      localStorage.setItem("theme", "night");
+      document.body.className = localStorage.theme;
+    };
+    function tick() { face.textContent = new Date().toISOString().slice(11, 19); }
+    tick(); setInterval(tick, 1000);
+  </script>`.replace(/\s+/g, ' ');
+  await page.keyboard.insertText(`(set -C; echo '${clock}' > /workspace/site/index.html) && echo CLOCK_''CREATED`);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('#demo-panel-shell .xterm-rows')?.textContent?.includes('CLOCK_CREATED'), null, { timeout: 10000 });
+  await page.locator('#demo-tab-browser').click();
+  await refreshButton.click();
+  const preview = page.frameLocator('#demo-panel-browser iframe.vm-browser-frame');
+  await preview.locator('#clock').waitFor({ timeout: 15000 });
+  const first = await preview.locator('#clock').textContent();
+  assert(/^\d\d:\d\d:\d\d$/.test(first), 'clock did not initialize');
+  await preview.locator('button').click();
+  assert(await preview.locator('body').getAttribute('class') === 'night', 'night mode failed');
+  await preview.locator('#clock').evaluate(() => {
+    if (sessionStorage.getItem('theme') !== 'session') throw new Error('preview stores are not isolated');
+    if (localStorage.getItem('nxa.locale') !== null) throw new Error('host storage exposed in preview');
+  });
+  await preview.getByText(first, { exact: true }).waitFor({ state: 'hidden', timeout: 5000 });
+  const second = await preview.locator('#clock').textContent();
+  assert(second !== first && /^\d\d:\d\d:\d\d$/.test(second), 'clock did not tick');
+  result.flags.clock = true;
+  console.log('P5: created the entry page and verified clock ticks and night mode');
 
   // No default server proxy: all requests observed by the page are same-origin.
   const origin = new URL(base).origin;

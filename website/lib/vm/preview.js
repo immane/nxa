@@ -797,14 +797,21 @@ export class GuestPreviewSession {
     }
     const contentType = header(response.headers, "content-type").toLowerCase();
     const isHtml = contentType.includes("text/html") || contentType.includes("application/xhtml+xml");
-    if (!isHtml || response.status < 200 || response.status >= 300 || isFramingBlocked(response.headers)) {
+    const welcome = this.port === 8000 && normalized === "/" && response.status === 404;
+    if ((!welcome && (!isHtml || response.status < 200 || response.status >= 300)) || isFramingBlocked(response.headers)) {
       this.frame = null;
       this.token = "";
       this.currentPath = normalized;
       const rendered = renderGuestResponse(this.container, response, { title: this.title });
       return { ...rendered, status: response.status, path: normalized };
     }
-    const html = decodeText(response.body, response.headers);
+    const html = welcome ? `<!doctype html><html lang="en"><head><title>nxa guest preview</title>
+      <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#050706;
+      color:#d7f5e2;font:14px/1.6 monospace}main{padding:2rem}h1{font-size:1.1rem;color:#7fffb0}
+      code{color:#ffd166;overflow-wrap:anywhere}</style></head><body>
+      <main><h1>nxa guest preview is ready</h1>
+      Write your static site to <code>/workspace/site/index.html</code> and reload this Browser tab.
+      </main></body></html>` : decodeText(response.body, response.headers);
     const token = randomToken();
     const assets = new PreviewAssets({ pool: this.pool, port: this.port, signal: controller.signal });
     const transformed = await transformHtml(html, {
@@ -974,6 +981,66 @@ function buildRuntimeScript({ port, path, token }) {
 // self-contained: no imports or outer references survive the conversion.
 function guestRuntime(config) {
   "use strict";
+  // Opaque origins throw even on reading window.localStorage. Keep both
+  // stores private to this document, including named property access.
+  function memoryStorage() {
+    const data = new Map();
+    let size = 0;
+    const api = {
+      get length() { return data.size; },
+      key(index) { return Array.from(data.keys())[index >>> 0] ?? null; },
+      getItem(key) { return data.get(String(key)) ?? null; },
+      setItem(key, value) {
+        key = String(key);
+        value = String(value);
+        const next = size + value.length + (data.has(key) ? -data.get(key).length : key.length);
+        if (next > 524288 || (!data.has(key) && data.size >= 4096)) {
+          throw new DOMException("Preview storage is full", "QuotaExceededError");
+        }
+        data.set(key, value);
+        size = next;
+      },
+      removeItem(key) {
+        key = String(key);
+        if (data.has(key)) size -= key.length + data.get(key).length;
+        data.delete(key);
+      },
+      clear() { data.clear(); size = 0; },
+    };
+    return new Proxy(Object.create(null), {
+      get: (_, key) => key in api ? api[key] : data.get(key),
+      set(_, key, value) { api.setItem(key, value); return true; },
+      deleteProperty(_, key) { api.removeItem(key); return true; },
+      has: (_, key) => key in api || data.has(key),
+      ownKeys: () => Array.from(data.keys()),
+      getOwnPropertyDescriptor: (_, key) => data.has(key)
+        ? { configurable: true, enumerable: true, writable: true, value: data.get(key) }
+        : undefined,
+    });
+  }
+  for (const name of ["localStorage", "sessionStorage"]) {
+    Object.defineProperty(window, name, { configurable: true, value: memoryStorage() });
+  }
+
+  // Render untrusted diagnostics inside the guest, never as website UI.
+  let reported = false;
+  function reportError(message) {
+    if (reported) return;
+    reported = true;
+    const show = () => {
+      const notice = document.createElement("div");
+      notice.setAttribute("role", "alert");
+      notice.style.cssText = "position:fixed;bottom:0;left:0;right:0;z-index:2147483647;padding:8px;background:#391414;color:#fff;font:13px monospace;overflow-wrap:anywhere";
+      notice.textContent = `JavaScript: ${String(message).slice(0, 300)}`;
+      notice.onclick = () => notice.remove();
+      document.body.appendChild(notice);
+    };
+    if (document.body) show();
+    else document.addEventListener("DOMContentLoaded", show, { once: true });
+  }
+  window.addEventListener("error", (event) => reportError(event.message));
+  window.addEventListener("unhandledrejection", (event) => reportError(event.reason));
+
   const origin = `http://127.0.0.1:${config.port}`;
   const hostOrigin = (() => {
     try {
