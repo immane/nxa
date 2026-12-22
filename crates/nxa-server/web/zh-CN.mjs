@@ -173,6 +173,8 @@ export default {
   "Dark · violet": "深色 · 紫色",
   "Ink": "墨色",
   "Dark · true black": "深色 · 纯黑",
+  "Matrix": "矩阵",
+  "Dark · digital rain": "深色 · 数字雨",
   "Fjord": "峡湾",
   "Dark · arctic": "深色 · 极地",
   "Twilight": "暮光",

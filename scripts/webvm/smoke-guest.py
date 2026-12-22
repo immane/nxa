@@ -406,6 +406,14 @@ def main() -> int:
         shell_info = shell.wait_for(b"PTY_INFO_DONE", 10)
         assert b"i686" in shell_info and b"nxa" in shell_info and b"/workspace" in shell_info, shell_info
         shell.line(
+            "touch /workspace/tmpfs-flags.txt; "
+            "chattr +d /workspace/tmpfs-flags.txt; "
+            "lsattr /workspace/tmpfs-flags.txt; "
+            "chattr -d /workspace/tmpfs-flags.txt; echo P1_LSATTR_\"DONE\""
+        )
+        lsattr_output = shell.wait_for(b"P1_LSATTR_DONE", 10)
+        assert b"lsattr:" not in lsattr_output and b"chattr:" not in lsattr_output, lsattr_output
+        shell.line(
             "bwrap --die-with-parent --new-session --unshare-all --proc /proc --dev /dev "
             "--ro-bind / / /bin/sh -c 'echo NXA_BWRAP_OK' 2>&1; echo NXA_BWRAP_\"EXIT\"=$?"
         )

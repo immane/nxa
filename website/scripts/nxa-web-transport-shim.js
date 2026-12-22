@@ -14,10 +14,6 @@
     if (!existing || !/^[a-f0-9]{64}$/i.test(existing)) {
       window.localStorage.setItem("nxa.server-token", DUMMY_TOKEN);
     }
-    const savedTheme = window.localStorage.getItem("nxa.theme");
-    if (!savedTheme || (savedTheme === "ink" && !window.localStorage.getItem("nxa.theme.explicit"))) {
-      window.localStorage.setItem("nxa.theme", "matrix");
-    }
   } catch {
     // Storage blocked: the app can still use the injected parent transport.
   }

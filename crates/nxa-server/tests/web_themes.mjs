@@ -8,7 +8,7 @@ const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8')
 const css = readFileSync(new URL('../web/app.css', import.meta.url), 'utf8');
 const values = [...html.matchAll(/type="radio" name="theme" value="([^"]+)"/g)].map((match) => match[1]);
 
-function fixture(saved, blocked = false) {
+function fixture(saved, blocked = false, search = '') {
   const inputs = values.map((value) => ({ name: 'theme', value, checked: false }));
   const listeners = {};
   const storage = new Map(saved === undefined ? [] : [['nxa.theme', saved]]);
@@ -21,6 +21,8 @@ function fixture(saved, blocked = false) {
   };
   const context = vm.createContext({
     dom,
+    location: { search },
+    URLSearchParams,
     localStorage: {
       getItem: (key) => { if (blocked) throw new Error('Unavailable'); return storage.get(key); },
       setItem: (key, value) => { if (blocked) throw new Error('Unavailable'); storage.set(key, value); },
@@ -40,9 +42,10 @@ function fixture(saved, blocked = false) {
 }
 
 test('theme cards replace the dropdown and share the supported palette identities', () => {
-  assert.equal(values.length, 21);
+  assert.equal(values.length, 22);
+  assert.ok(values.includes('matrix'));
   assert.deepEqual([...new Set(values)].sort(), [...vm.runInContext(
-    `${source.slice(source.indexOf('const themes = '), source.indexOf('function applyTheme('))}; [...themes]`,
+    `${source.slice(source.indexOf('const themes = '), source.indexOf('const requestedDefaultTheme = '))}; [...themes]`,
     vm.createContext({}),
   )].sort(), 'every card is a supported palette and vice versa');
   assert.equal(new Set(values).size, values.length);
@@ -81,6 +84,19 @@ test('missing, invalid and blocked storage use system; blocked writes still allo
   assert.deepEqual(f.selected(), ['amethyst']);
   f.change('system');
   assert.equal(f.dom.root.dataset.theme, undefined);
+});
+
+test('a valid default theme parameter is used only when no valid saved choice can be read', () => {
+  const search = '?bridge=2&defaultTheme=matrix';
+  for (const [saved, blocked] of [[undefined, false], ['unknown', false], ['ink', true]]) {
+    const f = fixture(saved, blocked, search);
+    assert.deepEqual(f.selected(), ['matrix']);
+    assert.equal(f.dom.root.dataset.theme, 'matrix');
+    assert.equal(f.storage.get('nxa.theme'), saved);
+  }
+  assert.deepEqual(fixture('system', false, search).selected(), ['system']);
+  assert.deepEqual(fixture('ink', false, search).selected(), ['ink']);
+  assert.deepEqual(fixture(undefined, false, '?defaultTheme=unknown').selected(), ['system']);
 });
 
 test('unrelated, unchecked and unsupported change events cannot select a theme', () => {
