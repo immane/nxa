@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="ライセンス: MIT" /></a>
-  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.3-orange.svg" alt="ステージ: ベータ" /></a>
+  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.4-orange.svg" alt="ステージ: ベータ" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -272,7 +272,7 @@ Goal の例は、明示的にレビューされた復旧とコンテキストロ
 
 ## プロジェクトの状態
 
-**0.5.1-beta.3.** スコープされた M0–M4 ゲートは、記録された参照環境において完了しています。需要主導の M5 拡張スライスは実験的かつオプトインです。ホストがインストールするスコープ付き拡張制御、プロトコル/SDK フィクスチャ、TypeScript Goal パイロット、Python SDK は実装済みでローカルに検証されていますが、サードパーティ拡張マーケットプレイスや分離保証ではありません。本番環境とセキュリティへの準備完了は主張していません。
+**0.5.1-beta.4.** スコープされた M0–M4 ゲートは、記録された参照環境において完了しています。需要主導の M5 拡張スライスは実験的かつオプトインです。ホストがインストールするスコープ付き拡張制御、プロトコル/SDK フィクスチャ、TypeScript Goal パイロット、Python SDK は実装済みでローカルに検証されていますが、サードパーティ拡張マーケットプレイスや分離保証ではありません。本番環境とセキュリティへの準備完了は主張していません。
 [移行状況](../tasks/08-architecture-migration.md) · [コントリビュート](../../CONTRIBUTING.md)
 
 ### ビジョン

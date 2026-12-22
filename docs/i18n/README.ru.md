@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Лицензия: MIT" /></a>
-  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.3-orange.svg" alt="Стадия: Beta" /></a>
+  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.4-orange.svg" alt="Стадия: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -396,7 +396,7 @@ stdio v1. Гранты и токены хранятся только в памя
 
 ## Статус проекта
 
-**0.5.1-beta.3.** Ограниченные этапы M0–M4 завершены для зафиксированных в них
+**0.5.1-beta.4.** Ограниченные этапы M0–M4 завершены для зафиксированных в них
 эталонных сред. Основанный на спросе срез расширяемости M5 является
 экспериментальным и включается по желанию: устанавливаемое хостом ограниченное
 управление расширениями, фикстуры протокола/SDK, а также пилот Goal на TypeScript

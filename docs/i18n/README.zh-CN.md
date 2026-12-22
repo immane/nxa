@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="许可证：MIT" /></a>
-  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.3-orange.svg" alt="阶段：Beta" /></a>
+  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.4-orange.svg" alt="阶段：Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -261,7 +261,7 @@ Goal 示例作为受信任的本地前台代码运行，通过私有只读 Headl
 
 ## 项目状态
 
-**0.5.1-beta.3。** 限定范围的 M0–M4 关卡已在其记录的参考环境中完成。按需求驱动的 M5 可扩展性切片仍属实验性且需显式启用：由宿主安装的限定范围扩展控制、协议/SDK 夹具、TypeScript Goal 试点与 Python SDK 均已实现并在本地验证，但不是第三方扩展市场，也不构成隔离保证。不宣称已具备生产与安全就绪状态。
+**0.5.1-beta.4。** 限定范围的 M0–M4 关卡已在其记录的参考环境中完成。按需求驱动的 M5 可扩展性切片仍属实验性且需显式启用：由宿主安装的限定范围扩展控制、协议/SDK 夹具、TypeScript Goal 试点与 Python SDK 均已实现并在本地验证，但不是第三方扩展市场，也不构成隔离保证。不宣称已具备生产与安全就绪状态。
 [迁移状态](../tasks/08-architecture-migration.md) · [参与贡献](../../CONTRIBUTING.md)
 
 ### 愿景
