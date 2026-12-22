@@ -105,6 +105,14 @@ test('appearance options mark the visible label separately from selection', () =
   assert.match(css, /@media \(forced-colors: active\) \{[\s\S]*?--focus-fallback:\s*Highlight\s*;/);
 });
 
+test('composer toolbar stays on one line even when the sidebar narrows the workspace', () => {
+  for (const { selectors, body } of rules) {
+    if (!/^\.(composer-footer|composer-context|composer-actions)$/.test(selectors)) continue;
+    assert.doesNotMatch(body, /flex-(?:wrap|flow):[^;]*\bwrap\b/);
+  }
+  assert.match(css, /\.composer-footer\s*\{[^}]*container-type:\s*inline-size/);
+});
+
 test('run status uses spare footer space regardless of text length', () => {
   const status = rule('.composer-context > #run-status');
   assert.match(status, /flex:\s*1 1 0px\s*;/);

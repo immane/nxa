@@ -419,8 +419,10 @@ that the green button enters and exits native full screen. In full screen,
 move the pointer to the top edge and verify the system chrome does not cover
 the workspace. In windowed mode, drag next to the window buttons and from
 the session title text and the gap beside it. Check that the
-sidebar toggle, Settings, and New session button remain clickable. Check
-with the sidebar closed, a narrow window, and a non-default interface size. Check file
+sidebar toggle, Settings, and New session button remain clickable. Drag the
+workspace down to its 480 × 420 point minimum and relaunch. Verify that the
+window stays at or above that size and the composer toolbar remains on one
+line. Repeat with the sidebar closed and a non-default interface size. Check file
 selection and confirmation dialogs in the built-in window. Open the model
 menu and a usage breakdown to verify the WebKit popover path. Try **Open in
 Default Browser** and verify it signs in without adding a title-bar inset

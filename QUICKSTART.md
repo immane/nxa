@@ -996,6 +996,12 @@ the first message, and then uses the loopback HTTP and SSE APIs for the live
 transcript, tool activity, approvals, cancellation, usage, and terminal outcome.
 If no model is selectable, the model menu offers [Free (Auto)](#free-auto).
 
+On narrow screens, choose the project in the top bar before starting a
+conversation. Tap **+** for **Attach files**, **Commands** (with an empty
+draft), **Project files**, or **Model options**. During a run, the model
+shortcut gives way to **Steer**, stop, and queue controls. Tap the shield
+or lock to review the next task's mode when the server allows switching.
+
 Start a message with `/` to open composer commands. In a local project, type
 `@` to browse its files and folders. Use the arrow keys to select a suggestion,
 Enter to confirm, Tab to enter a selected folder, and Escape to close the menu.

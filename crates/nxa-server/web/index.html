@@ -36,7 +36,13 @@
     <header class="topbar">
       <div class="topbar-start">
         <button class="icon-button sidebar-toggle" id="toggle-sidebar" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="Hide sidebar" title="Hide sidebar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg></button>
-        <nav class="crumb" aria-label="Current session" data-i18n-aria-label><span class="project-crumb" id="project-badge">No project</span><span class="separator">/</span><strong id="conversation-title">New conversation</strong></nav>
+        <nav class="crumb" aria-label="Current session" data-i18n-aria-label>
+          <span class="composer-project" hidden>
+            <label class="sr-only" for="project" data-i18n>Project</label>
+            <select id="project" disabled aria-label="Project" data-i18n-aria-label></select>
+          </span>
+          <span class="project-crumb" id="project-badge">No project</span><span class="separator">/</span><strong id="conversation-title">New conversation</strong>
+        </nav>
       </div>
       <div class="toolbar">
         <span class="status connection-status" id="connection-status" role="status">Not connected</span>
@@ -67,6 +73,7 @@
     <section class="composer-region" aria-label="Message composer" data-i18n-aria-label>
       <button class="jump-latest" id="jump-latest" type="button" data-i18n hidden>Jump to latest ↓</button>
       <div class="prompt-inbox" id="prompt-inbox" aria-label="Queued prompts" data-i18n-aria-label hidden></div>
+      <div class="mobile-status"></div>
       <div class="composer-shell">
         <div class="composer-palette" id="composer-palette" role="listbox" aria-label="Composer suggestions" data-i18n-aria-label hidden></div>
       <form class="composer" id="composer">
@@ -83,11 +90,7 @@
         <div class="composer-footer">
           <div class="composer-context">
             <button class="round-button attach-button" id="attach-file" type="button" title="Attach files" aria-label="Attach files" data-i18n-title data-i18n-aria-label disabled>+</button>
-            <span class="composer-project">
-              <label class="sr-only" for="project" data-i18n>Project</label>
-              <select id="project" disabled aria-label="Project" data-i18n-aria-label></select>
-              <span class="model-label" id="project-label" hidden></span>
-            </span>
+            <button class="round-button mobile-add" id="mobile-add" type="button" popovertarget="add-menu" aria-haspopup="dialog" aria-label="Add context" data-i18n-aria-label disabled>+</button>
             <button class="mode-chip" id="tools-mode" type="button" popovertarget="tools-mode-menu" aria-haspopup="dialog" aria-expanded="false" hidden></button>
             <span class="composer-activity" id="composer-activity" aria-hidden="true" hidden><i></i><i></i><i></i></span>
             <span class="status" id="run-status" role="status" aria-live="polite">Not connected</span>
@@ -105,6 +108,12 @@
           </div>
         </div>
       </form>
+      </div>
+      <div class="popover-panel" id="add-menu" popover role="dialog" aria-label="Add context" data-i18n-aria-label>
+        <button class="menu-row" id="add-attachment" type="button" data-i18n>Attach files</button>
+        <button class="menu-row" id="add-command" type="button"><span aria-hidden="true">/</span><span data-i18n>Commands</span></button>
+        <button class="menu-row" id="add-reference" type="button"><span aria-hidden="true">@</span><span data-i18n>Project files</span></button>
+        <button class="menu-row" id="add-model-options" type="button" data-i18n>Model options</button>
       </div>
       <div class="popover-panel tools-mode-menu" id="tools-mode-menu" popover role="dialog" aria-label="Mode for next task" data-i18n-aria-label>
         <button id="tools-mode-auto" type="button" aria-pressed="true">Auto in project</button>

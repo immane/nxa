@@ -36,7 +36,6 @@ const dom = {
   thinkingStatus: document.querySelector('#thinking-status'),
   project: document.querySelector('#project'),
   composerProject: document.querySelector('.composer-project'),
-  projectLabel: document.querySelector('#project-label'),
   projectBadge: document.querySelector('#project-badge'),
   sidebarTree: document.querySelector('#sidebar-tree'),
   sidebar: document.querySelector('#sidebar'),
@@ -136,6 +135,12 @@ const dom = {
   promptInbox: document.querySelector('#prompt-inbox'),
   steerRun: document.querySelector('#steer-run'),
   attachFile: document.querySelector('#attach-file'),
+  mobileAdd: document.querySelector('#mobile-add'),
+  addMenu: document.querySelector('#add-menu'),
+  addAttachment: document.querySelector('#add-attachment'),
+  addCommand: document.querySelector('#add-command'),
+  addReference: document.querySelector('#add-reference'),
+  addModelOptions: document.querySelector('#add-model-options'),
   attachmentPicker: document.querySelector('#attachment-picker'),
   attachmentDraft: document.querySelector('#attachment-draft'),
   attachmentStatus: document.querySelector('#attachment-status'),
@@ -160,6 +165,8 @@ const dom = {
   imageLightbox: document.querySelector('#image-lightbox'),
   imageLightboxImage: document.querySelector('#image-lightbox-image'),
   composerActivity: document.querySelector('#composer-activity'),
+  mobileStatus: document.querySelector('.mobile-status'),
+  composerActions: document.querySelector('.composer-actions'),
   send: document.querySelector('#send'),
   cancel: document.querySelector('#cancel-run'),
   jumpLatest: document.querySelector('#jump-latest'),
@@ -907,10 +914,6 @@ function updateProjectDisplay() {
     ? state.projectChoices.find((choice) => choice.id === state.sessionProjectId) || null
     : null;
   const selected = state.session ? current : state.projectSelection;
-  const label = selected
-    ? selected.label
-    : enabled ? 'No project' : 'Projects disabled';
-  dom.projectLabel.textContent = state.session && enabled && !current ? 'No project' : label;
   dom.projectBadge.textContent = enabled && selected ? selected.label : 'No project';
   dom.projectBadge.hidden = !enabled;
   dom.projectBadge.title = selected?.path || '';
@@ -3218,8 +3221,12 @@ function updateControls() {
   dom.modelLabel.hidden = true;
   dom.project.disabled = !connected || busy || Boolean(state.session) || !projectEnabled;
   dom.project.hidden = Boolean(state.session) || !projectEnabled;
-  dom.projectLabel.hidden = !state.session || !projectEnabled;
-  dom.composerProject.hidden = !projectEnabled;
+  dom.composerProject.hidden = dom.project.hidden;
+  dom.mobileAdd.disabled = dom.message.disabled;
+  dom.addAttachment.disabled = dom.attachFile.disabled;
+  dom.addCommand.disabled = Boolean(dom.message.value.trim());
+  dom.addReference.disabled = !projectEnabled || !(state.session ? state.sessionProjectId : state.projectSelection?.id);
+  dom.addModelOptions.disabled = dom.modelTrigger.disabled;
   dom.cancel.hidden = !state.active;
   dom.cancel.disabled = !connected || !state.active || state.cancelling || state.cancelRequested || !state.run;
   label(dom.cancel, state.cancelling || state.cancelRequested ? 'Cancelling…' : 'Cancel run', undefined, 'title');
@@ -3227,13 +3234,7 @@ function updateControls() {
   dom.disconnect.disabled = !connected || busy || anyRunningSession() || state.projectPicking || state.projectSaving;
   dom.taskThinking.disabled = !connected || state.thinkingSaving || Boolean(state.configSaving);
   dom.saveThinking.disabled = !connected || state.thinkingSaving || Boolean(state.configSaving);
-  label(dom.message, !connected
-    ? 'Connect to start a task…'
-    : blocked
-      ? 'Resolve the previous submission first…'
-      : state.active
-        ? 'A run is active. Send to queue the next task, or Steer to redirect it…'
-        : 'Message or run a task · / commands · @ project files', undefined, 'placeholder');
+  updateMessagePlaceholder();
   const savedBusy = sessionSwitchLocked() || Boolean(state.projectSaving);
   for (const button of dom.sidebarTree.querySelectorAll('.tree-session-open')) {
     button.disabled = savedBusy;
@@ -3257,6 +3258,17 @@ function updateControls() {
   updateModelDisplay();
   updateProjectDisplay();
   updateSidebarProjectControls();
+}
+
+function updateMessagePlaceholder() {
+  const compact = state.mobile || state.narrowMessage;
+  let placeholder = compact ? 'Message…' : 'Message or run a task · / commands · @ project files';
+  if (!state.connected) placeholder = 'Connect to start a task…';
+  else if (state.inFlightUnknown) placeholder = compact ? 'Resolve previous submission…' : 'Resolve the previous submission first…';
+  else if (state.active) placeholder = compact
+    ? 'Add a follow-up…'
+    : 'A run is active. Send to queue the next task, or Steer to redirect it…';
+  label(dom.message, placeholder, undefined, 'placeholder');
 }
 
 function resetRunState() {
@@ -7812,6 +7824,7 @@ const ICONS = {
   check: ['M5 12.5 10 17l9-10'],
   usage: ['M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3Z', 'M4 7v5c0 1.7 3.6 3 8 3s8-1.3 8-3V7', 'M4 12v5c0 1.7 3.6 3 8 3s8-1.3 8-3v-5'],
   shield: ['M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6Z'],
+  lock: ['M5 10h14v11H5z', 'M8 10V7a4 4 0 0 1 8 0v3'],
 };
 
 function readTeamworkPreference() {
@@ -7867,12 +7880,35 @@ function teamworkHelpText() {
   return base;
 }
 
+// Keep deployment tags in the picker, not in the single-line composer.
+function composerModelName(label) {
+  if (/\s/.test(label)) return label;
+  const name = label.split('/').at(-1).replace(/:latest$/i, '');
+  const local = name.match(/^(.+?)[-:](\d+(?:\.\d+)?b)(?:[-:](?:i?q\d\w*|\d+k|bf16|fp16|fp8))*$/i);
+  if (local) {
+    const family = local[1].replace(/^qwen/i, 'Qwen').replace(/^llama/i, 'Llama');
+    return `${family} ${local[2].toUpperCase()}`;
+  }
+  const claude = name.match(/^claude-(opus|sonnet|haiku)-(\d+)(?:-(\d))?(?:-\d{8})?$/i);
+  if (claude) {
+    const [, family, major, minor] = claude;
+    return `${family[0].toUpperCase()}${family.slice(1)} ${major}${minor ? `.${minor}` : ''}`;
+  }
+  const deepseek = name.match(/^deepseek-([vr]\d+(?:\.\d+)?)(?:-(flash|pro))?$/i);
+  if (deepseek) {
+    const [, version, variant] = deepseek;
+    return `DeepSeek ${version.toUpperCase()}${variant ? ` ${variant[0].toUpperCase()}${variant.slice(1)}` : ''}`;
+  }
+  return name || label;
+}
+
 function updateModelTrigger() {
-  const label = state.selection ? state.selection.label : 'No model';
-  dom.modelTriggerName.textContent = label;
+  const label = describeModelLabel();
+  dom.modelTriggerName.textContent = composerModelName(label);
   const effort = EFFORT_LABELS[effectiveEffort()] || 'Default';
   dom.modelTriggerEffort.textContent = state.selection && state.selection.provider !== '@free' ? effort : '';
   dom.modelTrigger.title = state.selection ? `${state.selection.label} — ${state.selection.detail}` : 'No model';
+  dom.modelTrigger.setAttribute('aria-label', [label, dom.modelTriggerEffort.textContent].filter(Boolean).join(' · '));
   dom.menuModelValue.textContent = label;
   dom.menuEffortValue.textContent = effort;
   const blocked = teamworkEligibility();
@@ -7915,7 +7951,16 @@ function updateToolsModeChip() {
   }
   if (!entry) return;
   const label = readOnly ? readOnlyLabel : entry[0];
-  dom.toolsMode.replaceChildren(icon(ICONS.shield, 13), document.createTextNode(label));
+  const compact = {
+    'Auto in project': 'Auto',
+    'Auto in project · Windows Beta': 'Auto',
+    'Ask first · Windows Beta': 'Ask first',
+    'Windows read/list only': 'Read only',
+  };
+  dom.toolsMode.setAttribute('aria-label', label);
+  const symbol = readOnly || mode === 'windows-read-only' ? ICONS.lock : ICONS.shield;
+  dom.toolsMode.replaceChildren(icon(symbol, state.mobile ? 16 : 13),
+    document.createTextNode(state.mobile ? compact[label] ?? label : label));
   if (canChoose) dom.toolsMode.append(node('span', 'chevron'));
   dom.toolsMode.title = readOnly
     ? mode === 'container'
@@ -8045,6 +8090,12 @@ if (!popoverSupported) {
 }
 
 function renderContextMeter() {
+  // Make room for Steer, Stop and Queue even at the largest interface scale.
+  if (state.mobile && state.active) {
+    if (dom.contextMeter.parentElement !== dom.mobileStatus) dom.mobileStatus.append(dom.contextMeter);
+  } else if (dom.contextMeter.parentElement !== dom.composerActions) {
+    dom.composerActions.prepend(dom.contextMeter);
+  }
   const context = state.context;
   dom.contextMeter.hidden = !context;
   if (!context) {
@@ -8262,6 +8313,27 @@ function renderEffortOptions() {
 
 const SIDEBAR_KEY = 'nxa.sidebar';
 const narrowSidebar = window.matchMedia('(max-width: 720px)');
+
+function syncComposerLayout() {
+  state.mobile = narrowSidebar.matches;
+  const status = state.mobile ? dom.mobileStatus : document.querySelector('.composer-context');
+  status.append(dom.composerActivity, dom.runStatus, dom.helperStatus);
+  for (const panel of [dom.addMenu, dom.modelMenu, dom.toolsModeMenu, dom.contextPanel]) {
+    hidePopoverIfOpen(panel);
+  }
+  syncComposerViewport();
+  updateControls();
+}
+
+// The keyboard can shrink and pan the visible area without resizing the layout viewport.
+function syncComposerViewport() {
+  const viewport = window.visualViewport;
+  if (!state.mobile || !viewport || viewport.scale !== 1) return;
+  dom.root.style.setProperty('--visible-height', `${viewport.height}px`);
+  dom.root.style.setProperty('--visible-top', `${viewport.offsetTop}px`);
+  dom.root.style.setProperty('--keyboard-inset', `${Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)}px`);
+  if (state.pinned) scrollToBottom();
+}
 
 // Wide layouts remember the collapsed state; narrow layouts use a drawer that
 // starts closed and is never persisted.
@@ -8520,8 +8592,14 @@ dom.contextPanel.addEventListener('toggle', (event) => {
   dom.contextMeter.setAttribute('aria-expanded', String(event.newState === 'open'));
   if (event.newState === 'open') positionPopover(dom.contextPanel, dom.contextMeter);
 });
-dom.toolsModeAuto.addEventListener('click', () => chooseToolsMode(false));
-dom.toolsModeReadOnly.addEventListener('click', () => chooseToolsMode(true));
+dom.toolsModeAuto.addEventListener('click', () => {
+  chooseToolsMode(false);
+  if (state.mobile) hidePopoverIfOpen(dom.toolsModeMenu);
+});
+dom.toolsModeReadOnly.addEventListener('click', () => {
+  chooseToolsMode(true);
+  if (state.mobile) hidePopoverIfOpen(dom.toolsModeMenu);
+});
 dom.toolsModeMenu.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
   event.preventDefault();
@@ -8567,6 +8645,16 @@ dom.toggleSidebar.addEventListener('click', () => {
 });
 dom.sidebarBackdrop.addEventListener('click', closeNarrowSidebar);
 narrowSidebar.addEventListener('change', applySidebarLayout);
+narrowSidebar.addEventListener('change', syncComposerLayout);
+// Sidebar resizing changes the text area independently of the viewport.
+new ResizeObserver(([entry]) => {
+  const narrow = entry.contentRect.width < 520;
+  if (state.narrowMessage === narrow) return;
+  state.narrowMessage = narrow;
+  updateMessagePlaceholder();
+}).observe(dom.message);
+window.visualViewport?.addEventListener('resize', syncComposerViewport);
+window.visualViewport?.addEventListener('scroll', syncComposerViewport);
 dom.sidebar.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || !narrowSidebar.matches || document.body.dataset.sidebar !== 'open') return;
   event.preventDefault();
@@ -9589,6 +9677,23 @@ composerPalette.addEventListener('mousedown', (event) => {
   if (event.target.closest('[role="option"]')) event.preventDefault();
 });
 dom.attachFile.addEventListener('click', () => dom.attachmentPicker.click());
+dom.addMenu.addEventListener('toggle', (event) => {
+  if (event.newState === 'open') dom.addMenu.querySelector('button:not(:disabled)')?.focus();
+});
+dom.addMenu.addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  if (!button || button.disabled || dom.mobileAdd.disabled) return;
+  hidePopoverIfOpen(dom.addMenu);
+  if (button === dom.addAttachment) return dom.attachFile.click();
+  if (button === dom.addModelOptions) return dom.modelTrigger.click();
+  const field = dom.message;
+  const end = field.value.length;
+  const prefix = end && !/\s$/.test(field.value) ? ' ' : '';
+  field.setRangeText(button === dom.addCommand ? '/' : `${prefix}@`, end, end, 'end');
+  field.focus();
+  updateControls();
+  refreshComposerMenu({ immediate: true });
+});
 dom.attachmentPicker.addEventListener('change', () => {
   addDraftAttachments(dom.attachmentPicker.files);
   dom.attachmentPicker.value = '';
@@ -9785,7 +9890,7 @@ state.desktopLogin = state.embedded || desktopMode === '1';
 document.querySelector('#desktop-sign-in').hidden = !state.embedded;
 state.collapsedProjects = readCollapsedProjects();
 updateSessionDisplay();
-updateControls();
+syncComposerLayout();
 updateJumpLatest();
 setConnectionStatus('Connecting…', 'busy');
 setRunStatus('Connecting…', 'busy');

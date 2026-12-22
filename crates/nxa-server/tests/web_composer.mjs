@@ -4,6 +4,21 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
+test('composer short names retain model size and variants but omit deployment tags', () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const context = vm.createContext({});
+  vm.runInContext(source.slice(source.indexOf('function composerModelName('), source.indexOf('function updateModelTrigger(')), context);
+  const short = context.composerModelName;
+  assert.equal(short('qwen3.8-27b-iq3m-92k:latest'), 'Qwen3.8 27B');
+  assert.equal(short('local/qwen3-coder-30b-Q4_K_M'), 'Qwen3-coder 30B');
+  assert.equal(short('llama3.2:3b'), 'Llama3.2 3B');
+  assert.equal(short('anthropic/claude-sonnet-4-5-20250929'), 'Sonnet 4.5');
+  assert.equal(short('deepseek-v4.1-flash'), 'DeepSeek V4.1 Flash');
+  assert.equal(short('gpt-5.3-codex-mini'), 'gpt-5.3-codex-mini');
+  assert.equal(short('Free · vendor/model'), 'Free · vendor/model');
+  assert.equal(short('My custom model'), 'My custom model');
+});
+
 test('composer activity follows run lifecycle, including subsequent submissions', () => {
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
   const state = { connected: true, active: false, submitting: false, runTerminal: false, inFlightUnknown: false };
