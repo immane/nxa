@@ -3,6 +3,27 @@
 @source "./**/*.{js,jsx}";
 /* nxa — minimal retro terminal, modern restraint. */
 
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("./fonts/chakra-petch-latin-700.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+/* These subsets contain only the Chinese hero headlines. */
+@font-face {
+  font-family: "Noto Hero SC";
+  src: url("./fonts/noto-sc-hero.ttf") format("truetype");
+  font-weight: 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Hero TC";
+  src: url("./fonts/noto-tc-hero.ttf") format("truetype");
+  font-weight: 900;
+  font-display: swap;
+}
+
 :root {
   --bg: #07080a;
   --bg-raise: #0c0f12;
@@ -20,6 +41,7 @@
   --max: 1180px;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace;
   --sans: system-ui, sans-serif;
+  --display: "Chakra Petch", var(--sans);
   --glow: 0 0 24px rgba(57, 255, 136, 0.26);
   color-scheme: dark;
 }
@@ -108,8 +130,8 @@ pre code { background: none; border: 0; padding: 0; color: inherit; }
   align-items: center;
   gap: 10px;
   color: var(--text);
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font: 700 22px/1 var(--display);
+  letter-spacing: -0.04em;
 }
 .brand:hover { text-decoration: none; }
 .brand img { border-radius: 5px; box-shadow: 0 0 0 1px var(--line); }
@@ -218,6 +240,19 @@ h1 {
   overflow-wrap: anywhere;
   text-wrap: balance;
 }
+.hero h1, .section-head > h2, .highlights > h2, .install .step > h3 {
+  font-family: var(--display);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+.hero h1:lang(zh-CN) { font-family: "Noto Hero SC", var(--display); }
+.hero h1:lang(zh-TW) { font-family: "Noto Hero TC", var(--display); }
+.hero h1:lang(zh), .hero h1:lang(ja), .hero h1:lang(ko) {
+  font-weight: 900;
+  line-height: 1.18;
+  letter-spacing: 0.015em;
+}
+.hero h1 span { text-shadow: 0.045em 0.055em 0 #124b34, 0 0 0.48em #39ff8826; }
 h1 span { display: block; color: var(--green); }
 h1 span::after {
   content: "";
