@@ -163,7 +163,7 @@
   "demo.merge": "Crie um jogo em uma grade 4×4 para deslizar e juntar números iguais com as setas.",
   "demo.memory": "Crie um jogo da memória com 8 pares de emojis e contador de jogadas.",
   "demo.pixelArt": "Faça um editor de pixels de 32×32 com paleta e borracha.",
-  "demo.player": "Crie um player que analise os graves com Web Audio e faça o fundo do site pulsar no ritmo da música.",
+  "demo.player": "Crie um player que sintetize em tempo real uma faixa eletrônica em loop com Web Audio e faça o fundo do site externo pulsar no ritmo.",
   "demo.stars": "Desenhe com Canvas estrelas cintilantes e algumas estrelas cadentes.",
   "demo.particles": "Desenhe com Canvas partículas conectadas que se afastam do cursor.",
   "demo.rain": "Crie uma chuva digital estilo Matrix no fundo de todo o site e inclua um botão para pará-la.",

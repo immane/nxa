@@ -163,7 +163,7 @@
   "demo.merge": "Crée un jeu où les flèches font glisser et fusionner les nombres identiques sur une grille 4×4.",
   "demo.memory": "Crée un jeu de mémoire avec 8 paires d’émojis et un compteur de coups.",
   "demo.pixelArt": "Crée un éditeur de pixel art 32×32 avec palette et gomme.",
-  "demo.player": "Crée un lecteur de musique qui analyse les basses avec Web Audio et fait pulser le fond du site en rythme.",
+  "demo.player": "Crée un lecteur de musique qui synthétise en temps réel une boucle électronique avec Web Audio et fait pulser le fond du site externe en rythme.",
   "demo.stars": "Dessine avec Canvas des étoiles scintillantes et quelques étoiles filantes.",
   "demo.particles": "Dessine avec Canvas des particules reliées qui s’écartent du curseur.",
   "demo.rain": "Fais tomber une pluie numérique façon Matrix en fond sur tout le site et ajoute un bouton pour l’arrêter.",

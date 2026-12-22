@@ -163,7 +163,7 @@
   "demo.merge": "Baue ein 4×4-Spiel, bei dem Pfeiltasten gleiche Zahlen zusammenschieben und vereinen.",
   "demo.memory": "Baue ein Merkspiel mit 8 Emoji-Paaren und einem Zugzähler.",
   "demo.pixelArt": "Erstelle einen 32×32-Pixeleditor mit Farbpalette und Radierer.",
-  "demo.player": "Baue einen Musikplayer, der per Web Audio den Bass analysiert und den Hintergrund der Website im Takt pulsieren lässt.",
+  "demo.player": "Baue einen Musikplayer, der mit Web Audio in Echtzeit eine loopende elektronische Spur synthetisiert und den Hintergrund der äußeren Website im Takt pulsieren lässt.",
   "demo.stars": "Zeichne mit Canvas funkelnde Sterne und gelegentliche Sternschnuppen.",
   "demo.particles": "Zeichne mit Canvas verbundene Partikel, die dem Mauszeiger ausweichen.",
   "demo.rain": "Zeige Matrix-Zahlenregen im Hintergrund der ganzen Website und füge eine Stopptaste hinzu.",

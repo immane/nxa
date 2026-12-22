@@ -163,7 +163,7 @@
   "demo.merge": "Haz un juego para deslizar y fusionar números iguales con las flechas en una cuadrícula de 4×4.",
   "demo.memory": "Crea un juego de memoria con 8 pares de emojis y contador de jugadas.",
   "demo.pixelArt": "Haz un editor de píxeles de 32×32 con paleta y borrador.",
-  "demo.player": "Crea un reproductor que analice los graves con Web Audio y haga que el fondo del sitio pulse al ritmo de la música.",
+  "demo.player": "Crea un reproductor que sintetice en tiempo real un bucle de música electrónica con Web Audio y haga pulsar el fondo del sitio externo al ritmo.",
   "demo.stars": "Dibuja con Canvas estrellas que parpadeen y alguna estrella fugaz.",
   "demo.particles": "Dibuja con Canvas partículas conectadas que se alejen del cursor.",
   "demo.rain": "Añade lluvia digital estilo Matrix al fondo de todo el sitio y un botón para detenerla.",

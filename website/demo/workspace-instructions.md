@@ -74,10 +74,10 @@ nxa.background.emit(0.5);
   layer, mounts to one per 250 ms and signals to 30 Hz (latest value wins).
   For site colors use `nxa.theme.set({accent:"#00ffff", haze:"#341256", edge:"#ef1188"})`
   with your own three six-digit hex colors. Reduced motion disables layers.
-- Music: start Web Audio from a play button. Connect a source through an
-  AnalyserNode to the output. Feed `nxa.background.emit(level)` the measured
-  bass amplitude (0 to 1, up to 20 times/sec) while playing. Stop on pause.
-  Use a synthesized loop if no song is provided.
+- Music: synthesize a looping electronic track in real time with Web Audio
+  from a play button (or connect an uploaded source through an AnalyserNode
+  to the output). Feed `nxa.background.emit(level)` the measured bass
+  amplitude (0 to 1, up to 20 times/sec) while playing. Stop on pause.
 - Provide `nxa.reset()` to clear all visuals. Visitors can pause host effects
   until reload. Switching views keeps them running; a parent `nxa-preview-hidden`
   message signals the preview to pause playback and game loops when effects

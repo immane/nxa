@@ -163,7 +163,7 @@
   "demo.merge": "Slide and merge matching numbers on a 4×4 grid with arrow keys.",
   "demo.memory": "Make a memory game with 8 emoji pairs and a move counter.",
   "demo.pixelArt": "Build a 32×32 pixel editor with a palette and eraser.",
-  "demo.player": "Build a music player with Web Audio bass analysis that pulses the site background to the beat.",
+  "demo.player": "Build a music player that synthesizes a looping electronic track in real time with Web Audio and pulses the outer website background to the beat.",
   "demo.stars": "Draw twinkling stars and occasional meteors on a canvas.",
   "demo.particles": "Draw connected particles on a canvas that scatter near the cursor.",
   "demo.rain": "Make Matrix rain fall across the site background and add a stop button.",
