@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createGuestVmClient } from "../lib/vm/client.js";
 import { GuestPreviewSession, resolvePreviewPath } from "../lib/vm/preview.js";
+import { createPreviewEffects } from "../lib/vm/preview-effects.js";
 import { useI18n } from "./I18n";
 import { containWheel, guardEmbeddedView } from "./inputGuards";
 import VmFilesPanel from "./VmFilesPanel";
@@ -95,6 +96,8 @@ function BrowserPanel({ client, active, t, refreshKey = 0 }) {
   const [address, setAddress] = useState(() => previewAddress(defaultPort, "/"));
   const [applied, setApplied] = useState({ port: defaultPort, path: "/", nonce: 0 });
   const [session, setSession] = useState(null);
+  const [theme, setTheme] = useState(null);
+  const [effectsActive, setEffectsActive] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const containerRef = useRef(null);
@@ -144,6 +147,30 @@ function BrowserPanel({ client, active, t, refreshKey = 0 }) {
     // Locale switches should not reload an already-mounted preview.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activated, hasPorts, client, applied.port]);
+
+  useEffect(() => {
+    if (!session || session.disposed || !active) return;
+    session.onTheme = setTheme;
+    session.effects = createPreviewEffects(setEffectsActive);
+    return () => {
+      session.clearVisuals();
+      session.frame?.contentWindow?.postMessage({ type: "nxa-preview-hidden" }, "*");
+      session.effects.dispose();
+      session.effects = null;
+      session.onTheme = null;
+    };
+  }, [session, active]);
+
+  useEffect(() => {
+    if (!active || !theme) return;
+    const { dataset, style } = document.body;
+    dataset.previewTheme = "";
+    for (const [key, value] of Object.entries(theme)) style.setProperty(`--preview-${key}`, value);
+    return () => {
+      delete dataset.previewTheme;
+      for (const key of Object.keys(theme)) style.removeProperty(`--preview-${key}`);
+    };
+  }, [active, theme]);
 
   useEffect(() => {
     if (!session || session.disposed) return undefined;
@@ -213,6 +240,20 @@ function BrowserPanel({ client, active, t, refreshKey = 0 }) {
           autoComplete="off"
           aria-label={t("demo.browserAddress", "Address")}
         />
+        {(theme || effectsActive) && (
+          <button
+            type="button"
+            className="vm-browser-reset-fx"
+            aria-label={t("demo.browserResetTheme")}
+            title={t("demo.browserResetTheme")}
+            onClick={() => session.pauseVisuals()}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 11a9 9 0 1 1 9 10 2 2 0 0 1-2-2c0-2 3-4 0-5H6a3 3 0 0 1-3-3Z" />
+              <path d="M7 9h.5M12 6.5h.5M17 9h.5M16 14l4 4m0-4-4 4" />
+            </svg>
+          </button>
+        )}
       </form>
       <div className="vm-browser-stage">
         <div ref={containerRef} className="vm-browser-content" />

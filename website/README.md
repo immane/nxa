@@ -212,6 +212,38 @@ flowchart TB
   request, 1 MiB response and 4 concurrent-stream limits. Cyclic CSS imports
   are skipped. The preview queue holds up to 48 requests, and time spent
   waiting in that queue counts toward each request's timeout.
+  To generate an interactive page, copy a prompt below the workspace into
+  nxa Web or Terminal, select Kilo and send it. Once nxa writes
+  `/workspace/site/index.html`, open or refresh **Browser**. The examples
+  are short prompts, not bundled pages; API details live in the guest
+  instructions rather than the prompt text.
+
+  The sandbox exposes `window.nxa` to classic scripts. The generated page
+  owns its UI, game rules, audio analysis and visual code. See the
+  [guest instructions](demo/workspace-instructions.md#effects-outside-the-preview)
+  for a working signal example.
+  - `nxa.background.set({css, js})` creates a full-viewport background;
+    `nxa.effects.set({css, js})` creates a translucent screen-blended overlay.
+    Each replaces that layer. Supply a CSS string, a classic JS string or
+    standalone arrow function, or both CSS and JS (65536 UTF-16 units total).
+    Mount requests within 250 ms of the previous mount are ignored per layer.
+  - Each layer runs in a separate inert `allow-scripts` sandbox with the
+    preview CSP and no preview or host globals. Functions run from source
+    without closures. Neither layer receives the preview token or access to
+    the host DOM.
+  - Use `.emit(number)` on either layer to dispatch a `signal` event on its
+    window with a finite numeric `detail` (latest value per ~33 ms, including
+    during load). Use `.clear()` to remove just that layer.
+  - `nxa.theme.set({accent, haze, edge})` takes three `#RRGGBB` strings;
+    the last palette request in each 250 ms window wins.
+  - `nxa.reset()` clears all visuals. Switching views or reloading also
+    clears them. The palette button pauses effects until the next preview
+    load. Reduced motion disables both generated layers.
+
+  Listen for a `message` from `window.parent` with
+  `event.data?.type === "nxa-preview-hidden"` to pause game loops and audio
+  when leaving Browser. The parent checks the sending frame and token and
+  validates layer payloads and theme colors.
 - **Files**: browses the uncompressed workspace tar from `exportWorkspace()`
   in a client-side tree. UTF-8 text files are editable (up to 512 KiB) in a
   CodeMirror 6 editor with lazy language highlighting from
