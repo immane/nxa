@@ -208,11 +208,14 @@ flowchart TB
   request, 1 MiB response and 4 concurrent-stream limits. Cyclic CSS imports
   are skipped. The preview queue holds up to 48 requests, and time spent
   waiting in that queue counts toward each request's timeout.
-- **Guest instructions**: `/workspace/AGENTS.md` is baked into the image and
-  loaded automatically as bounded workspace instructions by nxa server, TUI
-  and headless sessions. It tells the guest's nxa that it is in a restricted
-  browser-hosted Linux environment, how to use the Browser tab, and the
-  provider/CORS and persistence limits.
+- **Guest instructions**: edit [`demo/workspace-instructions.md`](demo/workspace-instructions.md)
+  (up to 8 KiB UTF-8) and rebuild the website. `prepare:site` includes the
+  text in `/webvm/config.json`. On a fresh boot the worker appends a single
+  `/workspace/AGENTS.md` entry to the initramfs in memory, before the TUI
+  or server starts. The published image stays byte-for-byte identical and
+  provides fallback rules for clients without this setting. A restored
+  checkpoint retains its own instructions, including user edits; reloading
+  a saved demo does not install new defaults.
 - **Input containment**: Page zoom is disabled (non-scalable viewport,
   `touch-action`, and blocked pinch, Ctrl/Cmd+wheel and zoom-key gestures,
   including inside the Web iframe). Wheel input inside `.vm-tab-panels` scrolls

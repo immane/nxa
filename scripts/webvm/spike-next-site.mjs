@@ -292,7 +292,11 @@ try {
   await page.waitForSelector('#demo-panel-shell .xterm', { timeout: 30000 });
   await page.locator('#demo-panel-shell .vm-terminal').click();
   await sleep(300);
-  await page.keyboard.type('printf "p5-shell-ok\\n"; echo __P5_SHELL_DONE__');
+  const rules = await fs.readFile(path.join(websiteDir, 'demo', 'workspace-instructions.md'));
+  const rulesHash = Buffer.from(await crypto.subtle.digest('SHA-256', rules)).toString('hex');
+  await page.keyboard.insertText(
+    `sha256sum /workspace/AGENTS.md && echo custom-rule >> /workspace/AGENTS.md && echo __P5_SHELL_''DONE__`,
+  );
   await page.keyboard.press('Enter');
   let shellText = '';
   for (let attempt = 0; attempt < 80; attempt += 1) {
@@ -307,7 +311,8 @@ try {
     if (shellText.includes('__P5_SHELL_DONE__')) break;
     await sleep(150);
   }
-  assert(shellText.includes('p5-shell-ok') && shellText.includes('__P5_SHELL_DONE__'), `shell PTY output missing: ${shellText.slice(-600)}`);
+  assert(shellText.replace(/\s/g, '').includes(rulesHash) && shellText.includes('__P5_SHELL_DONE__'),
+    `guest workspace instructions differ from website source: ${shellText.slice(-600)}`);
   result.flags.shellView = true;
   console.log('P5: xterm Shell view executed a real guest command');
 
@@ -391,6 +396,11 @@ try {
   // Noclobber makes this fail if the image's placeholder still occupies the entry path.
   await page.locator('#demo-tab-shell').click();
   await page.locator('#demo-panel-shell .vm-terminal').click();
+  await page.keyboard.insertText(`tail -n 1 /workspace/AGENTS.md | grep -qx custom-rule && echo RULE_''RESTORED`);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('#demo-panel-shell .xterm-rows')?.textContent?.includes('RULE_RESTORED'), null, { timeout: 10000 });
+  result.flags.workspaceInstructions = true;
+  console.log('P5: website instructions installed on boot and custom rules preserved on restore');
   const clock = `<h1 id="clock"></h1><button>Night</button><script>
     const face = document.querySelector("#clock");
     document.body.className = localStorage.getItem("theme") || "day";
