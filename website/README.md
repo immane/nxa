@@ -189,8 +189,9 @@ flowchart TB
   a checkpoint, the Worker triggers a resize repaint so a fresh xterm does not
   stay blank.
 - **Web** (default): trusted nxa Web assets copied from `crates/nxa-server/web/`
-  and served under `/nxa-web/`, defaulting to the **Ink** (true black) theme
-  until the user selects another theme. The parent page checks guest
+  and served under `/nxa-web/`, defaulting to the website-only **Matrix**
+  (black and green digital rain) theme until the user selects another theme.
+  The parent page checks guest
   `/health`, mounts the iframe on first use and owns a dedicated
   `MessageChannel` bridge. A failed startup retries once, then shows the
   failing stage (`VM /health`, `Web bridge`, `Web client`) with **Reconnect**
