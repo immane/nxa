@@ -50,8 +50,8 @@ use nxa_config::{
 #[cfg(unix)]
 use nxa_core::ModelInstructions;
 use nxa_core::{
-    ApproveCommand, Command, CommandReply, DenyCommand, GetSnapshotCommand, Limits, ProviderPort,
-    RequestId, RestoreSessionCommand, RunId, SessionId, SubmitCommand, ToolRegistration,
+    ApproveCommand, CommandReply, DenyCommand, GetSnapshotCommand, Limits, ProviderPort, RequestId,
+    RestoreSessionCommand, RunId, SessionId, SubmitCommand, ToolRegistration,
 };
 #[cfg(any(test, feature = "testing"))]
 use nxa_core::{ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent};
@@ -1869,12 +1869,14 @@ impl Server {
             let n = self.next_restore.fetch_add(1, Ordering::SeqCst);
             let request = RequestId::new(format!("req-web-restore-{n}"))
                 .expect("counter restore request id is valid");
-            let (reply, _) = self.handle.block_on(runtime.handle(Command::RestoreSession(
+            // Provider window discovery runs on submit. Restore the bounded
+            // archive now, before applying the selected model's request limit.
+            let reply = self.handle.block_on(runtime.restore_before_model_selection(
                 RestoreSessionCommand {
                     request,
                     session: session.clone(),
                 },
-            )));
+            ));
             if reply.reply() != CommandReply::Accepted {
                 logging::event(
                     "session.restore_failed",
@@ -6872,6 +6874,118 @@ mod tests {
         drop(server);
         drop(executor);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn long_tool_history_restores_before_provider_window_discovery() {
+        use nxa_core::{
+            CallId, EffectState, Evidence, ExecutionStatus, M0_REVISION, ModelContextItem,
+            NormalizedArgs, STORE_FORMAT_REVISION, SessionCheckpoint, SessionStore, ToolCall,
+            ToolId, ToolOutcome, TurnId,
+        };
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-server-restore-long-{}-{nonce}",
+            std::process::id()
+        ));
+        let mut store = nxa_session::FileSessionStore::open(directory.join("store")).unwrap();
+        let session = SessionId::new("sess-web-long-history").unwrap();
+        store
+            .initialize_session(
+                &SessionCheckpoint::new(
+                    session.clone(),
+                    STORE_FORMAT_REVISION,
+                    1,
+                    Vec::new(),
+                    WEB_PROFILE,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+        // Unknown effects pin these exchanges. Shrinking tool output cannot
+        // bring them below the undetected-window budget: the arguments alone
+        // exceed it and must be replayed exactly.
+        let args = NormalizedArgs::new(
+            serde_json::json!({ "path": "test.txt", "content": "x".repeat(10_000) }).to_string(),
+        )
+        .unwrap();
+        assert!(120 * args.as_str().len() > nxa_core::MAX_CONVERSATION_BYTES);
+        let mut items = vec![ModelContextItem::user_text("Make the requested edits").unwrap()];
+        let run = RunId::new("run-long-history").unwrap();
+        for index in 0..120 {
+            let call = ToolCall::new(
+                run.clone(),
+                TurnId::new(format!("turn-{index}")).unwrap(),
+                CallId::new(format!("call-{index}")).unwrap(),
+                ToolId::new("host_write", M0_REVISION).unwrap(),
+                args.clone(),
+            );
+            let item = format!("item-{index}");
+            let reference = format!("ref-{index}");
+            items.push(ModelContextItem::assistant_call(&item, &reference, call.clone()).unwrap());
+            items.push(
+                ModelContextItem::tool_result(
+                    call.call().clone(),
+                    item,
+                    reference,
+                    call.tool().clone(),
+                    ToolOutcome::new(
+                        ExecutionStatus::Succeeded,
+                        EffectState::Unknown,
+                        Evidence::HostObserved,
+                        "ok",
+                        false,
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+            );
+        }
+        store.append_source_items(&session, &run, &items).unwrap();
+
+        let (mut server, _executor) = server_with_gated_config();
+        let mut config = UserConfig::default_config();
+        config
+            .add_provider(
+                ProviderProfile::new(
+                    "ollama-test",
+                    "Ollama test",
+                    AdapterKind::Direct,
+                    Some("http://127.0.0.1:11434/v1".into()),
+                    CredentialRef::stored("ollama-test").unwrap(),
+                    "fixture",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        nxa_config::store_stored_credential_at(
+            &directory.join("credentials.json"),
+            "ollama-test",
+            "test-placeholder",
+        )
+        .unwrap();
+        server.set_config(config, Some(directory.join("config.json")));
+        server.set_session_store(SessionStoreHandle::new(Box::new(store)));
+
+        let restored =
+            server.restore_session(session.as_str(), Some("ollama-test"), None, None, true);
+        if let Some(entry) = server.session(session.as_str()) {
+            let adapter = entry.discovery_adapter.lock().unwrap();
+            let (settings, discovery) = adapter.as_ref().unwrap().context_management_for_run();
+            assert!(settings.window.is_none() && discovery.is_some());
+        }
+        drop(server);
+        std::fs::remove_dir_all(directory).unwrap();
+        assert_eq!(
+            restored.unwrap_or_else(|error| panic!("restore failed: {}", error.message())),
+            session.as_str(),
+        );
     }
 
     #[test]

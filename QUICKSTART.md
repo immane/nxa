@@ -826,10 +826,12 @@ history, not a saved terminal outcome.
 
 Server stderr includes timestamped HTTP errors and non-GET response summaries,
 run admission, SSE attach and close reasons, inbox failures, and rejected
-session restores. Restore diagnostics identify the runtime rejection and, for
-retention failures, the effective history limits. Request bodies, headers,
-query strings and raw paths are excluded. On macOS desktop, these events are
-in `~/Library/Logs/nxa/server.log`.
+session restores. Server restore reads history within the store and runtime
+limits; the next run applies the model's request budget after window discovery.
+For retention failures, diagnostics include the history size and effective
+limits. `initial_window_tokens=None` means the request budget printed at startup
+is provisional. Request bodies, headers, query strings and raw paths are
+excluded. On macOS desktop, these events are in `~/Library/Logs/nxa/server.log`.
 
 ### Automatic context management
 
