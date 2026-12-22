@@ -6,6 +6,7 @@ import { GuestPreviewSession, resolvePreviewPath } from "../lib/vm/preview.js";
 import { useI18n } from "./I18n";
 import { containWheel, guardEmbeddedView } from "./inputGuards";
 import VmFilesPanel from "./VmFilesPanel";
+import { useVmDialog } from "./VmDialog";
 
 const VIEWS = [
   { id: "terminal", labelKey: "demo.terminal", fallback: "Terminal", channel: 1 },
@@ -340,7 +341,7 @@ function TerminalPanel({ client, channel, active, ariaLabel }) {
   );
 }
 
-function WebPanel({ client, active, t }) {
+function WebPanel({ client, active, t, ask }) {
   const [activated, setActivated] = useState(active);
   const [attempt, setAttempt] = useState(0);
   const [failureStage, setFailureStage] = useState("");
@@ -366,10 +367,10 @@ function WebPanel({ client, active, t }) {
       </div>
     );
   }
-  return <WebFrame key={attempt} client={client} onFailure={retry} t={t} />;
+  return <WebFrame key={attempt} client={client} onFailure={retry} t={t} ask={ask} />;
 }
 
-function WebFrame({ client, onFailure, t }) {
+function WebFrame({ client, onFailure, t, ask }) {
   const bindFrame = useRef(null);
   const frameGuard = useRef(null);
   const [listening, setListening] = useState(false);
@@ -522,6 +523,7 @@ function WebFrame({ client, onFailure, t }) {
       <iframe
         onLoad={(event) => {
           const frame = event.currentTarget;
+          frame.contentWindow.nxaConfirm = (message) => ask({ kind: "web", message });
           frameGuard.current?.();
           frameGuard.current = guardEmbeddedView(frame);
           bindFrame.current?.(frame);
@@ -538,6 +540,7 @@ function WebFrame({ client, onFailure, t }) {
 
 export default function WebVmWorkspace() {
   const { t } = useI18n();
+  const { ask, dialog } = useVmDialog(t);
   const workspaceRef = useRef(null);
   const panelsRef = useRef(null);
   const [bootKey, setBootKey] = useState(0);
@@ -723,7 +726,7 @@ export default function WebVmWorkspace() {
 
   const reset = useCallback(async () => {
     if (!client || resetting) return;
-    if (!window.confirm(t("demo.resetConfirm", "Reset this browser demo and delete its local checkpoint?"))) return;
+    if (!await ask({ kind: "reset", message: t("demo.resetConfirm") })) return;
     setResetting(true);
     try {
       await client.reset();
@@ -735,11 +738,11 @@ export default function WebVmWorkspace() {
     } finally {
       setResetting(false);
     }
-  }, [client, resetting, t]);
+  }, [ask, client, resetting, t]);
 
-  const selectView = (id) => {
+  const selectView = async (id) => {
     if (view === "files" && id !== "files" && filesDirty) {
-      if (!window.confirm(t("demo.filesDiscard"))) return;
+      if (!await ask({ kind: "discard", message: t("demo.filesDiscard") })) return;
       setFilesDirty(false);
       setFilesDiscardKey((value) => value + 1);
     }
@@ -794,6 +797,7 @@ export default function WebVmWorkspace() {
         aria-label={t("demo.workspaceAria", "Interactive nxa browser demo")}
         aria-describedby="vm-keyboard-hint"
       >
+        {dialog}
         <div className="vm-head">
           <span className="vm-status" data-state={status.state} role="status" aria-live="polite">
             <span>{statusText(status.state, status, t)}</span>
@@ -860,11 +864,12 @@ export default function WebVmWorkspace() {
                 ) : !ready ? (
                   <PanelLoader web={id === "web"}>{statusText(status.state, status, t)}</PanelLoader>
                 ) : id === "web" ? (
-                  <WebPanel client={client} active={view === id} t={t} />
+                  <WebPanel client={client} active={view === id} t={t} ask={ask} />
                 ) : id === "browser" ? (
                   <BrowserPanel client={client} active={view === id} t={t} refreshKey={workspaceRevision} />
                 ) : id === "files" ? (
                   <VmFilesPanel
+                    ask={ask}
                     client={client}
                     active={view === id}
                     t={t}

@@ -232,7 +232,7 @@ function MediaPreview({ entry, media, t }) {
   );
 }
 
-export default function VmFilesPanel({ client, active, t, onWorkspaceChange, onDirtyChange, discardKey = 0 }) {
+export default function VmFilesPanel({ client, active, t, ask, onWorkspaceChange, onDirtyChange, discardKey = 0 }) {
   const [entries, setEntries] = useState([]);
   const [archive, setArchive] = useState(null);
   const [selected, setSelected] = useState("");
@@ -353,17 +353,21 @@ export default function VmFilesPanel({ client, active, t, onWorkspaceChange, onD
       return;
     }
     if (wasActiveRef.current || busy) return;
-    if (hasUnsaved && !window.confirm(t("demo.filesDiscard"))) {
-      wasActiveRef.current = true;
-      return;
-    }
     wasActiveRef.current = true;
-    setNotice(null);
-    void loadWorkspace({ initial: entries.length === 0 });
-  }, [active, busy, entries.length, hasUnsaved, loadWorkspace, t]);
+    async function activate() {
+      if (hasUnsaved && !await ask({ kind: "discard", message: t("demo.filesDiscard") })) return;
+      setNotice(null);
+      await loadWorkspace({ initial: entries.length === 0 });
+    }
+    void activate();
+  }, [active, ask, busy, entries.length, hasUnsaved, loadWorkspace, t]);
 
   function confirmDiscard() {
-    return !hasUnsaved || window.confirm(t("demo.filesDiscard"));
+    return !hasUnsaved || ask({ kind: "discard", message: t("demo.filesDiscard") });
+  }
+
+  function confirmOverwrite(count) {
+    return ask({ kind: "overwrite", message: t("demo.filesOverwrite").replace("{count}", String(count)) });
   }
 
   function toggleDirectory(path) {
@@ -375,9 +379,9 @@ export default function VmFilesPanel({ client, active, t, onWorkspaceChange, onD
     });
   }
 
-  function selectFile(path) {
+  async function selectFile(path) {
     if (path !== selected) {
-      if (!confirmDiscard()) return;
+      if (!await confirmDiscard()) return;
       setDraft(null);
       setSelected(path);
     }
@@ -412,9 +416,9 @@ export default function VmFilesPanel({ client, active, t, onWorkspaceChange, onD
   }
 
   async function createEntry(kind) {
-    if (busy || loading || !confirmDiscard()) return;
+    if (busy || loading || !await confirmDiscard()) return;
     const label = kind === "directory" ? t("demo.filesNewFolderPrompt") : t("demo.filesNewFilePrompt");
-    const raw = window.prompt(label, kind === "directory" ? "folder" : "file.txt");
+    const raw = await ask({ kind, message: label });
     if (raw === null) return;
     let value = raw.trim();
     if (value.startsWith("/workspace/")) value = value.slice("/workspace/".length);
@@ -429,7 +433,7 @@ export default function VmFilesPanel({ client, active, t, onWorkspaceChange, onD
         setError({ key: "demo.filesExists" });
         return;
       }
-      if (!window.confirm(t("demo.filesOverwrite").replace("{count}", "1"))) return;
+      if (!await confirmOverwrite(1)) return;
     }
     setBusy(true);
     setError(null);
@@ -453,7 +457,7 @@ export default function VmFilesPanel({ client, active, t, onWorkspaceChange, onD
 
   async function importFiles(items) {
     if (busy || loading || !items.length) return;
-    if (!confirmDiscard()) return;
+    if (!await confirmDiscard()) return;
     setError(null);
     setNotice(null);
     const prepared = [];
@@ -485,7 +489,7 @@ export default function VmFilesPanel({ client, active, t, onWorkspaceChange, onD
       const existingTypes = new Map(entries.map((entry) => [entry.path, entry.type]));
       const conflicts = prepared.filter((entry) => existingTypes.has(entry.path)
         && (entry.directory ? existingTypes.get(entry.path) !== "directory" : true));
-      if (conflicts.length && !window.confirm(t("demo.filesOverwrite").replace("{count}", String(conflicts.length)))) {
+      if (conflicts.length && !await confirmOverwrite(conflicts.length)) {
         return;
       }
       setBusy(true);
@@ -505,8 +509,8 @@ export default function VmFilesPanel({ client, active, t, onWorkspaceChange, onD
     }
   }
 
-  function refreshWorkspace() {
-    if (busy || loading || !confirmDiscard()) return;
+  async function refreshWorkspace() {
+    if (busy || loading || !await confirmDiscard()) return;
     setNotice(null);
     void loadWorkspace();
   }

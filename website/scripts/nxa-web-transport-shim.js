@@ -5,6 +5,9 @@
 (() => {
   "use strict";
 
+  // Decline until the parent binds its modal on frame load.
+  window.nxaConfirm = () => false;
+
   const DUMMY_TOKEN = "0".repeat(64);
   try {
     const existing = window.localStorage.getItem("nxa.server-token");

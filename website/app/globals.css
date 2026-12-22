@@ -637,6 +637,75 @@ h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -0.01e
 
 /* ── P5 WebVM workspace ─────────────────────────────── */
 .workspace-wrap { min-width: 0; }
+.vm-dialog {
+  --signal: var(--green);
+  --halo: color-mix(in srgb, var(--signal) 15%, transparent);
+  margin: auto;
+  width: min(440px, 92vw);
+  max-height: 90dvh;
+  padding: clamp(18px, 5vw, 28px);
+  color: var(--text);
+  font: 14px/1.6 var(--mono);
+  text-align: left;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  background: radial-gradient(ellipse at top left, var(--halo), transparent 65%), #0c0f12;
+  border: 1px solid color-mix(in srgb, var(--signal) 50%, transparent);
+  border-radius: var(--radius);
+  box-shadow: inset 0 2px var(--signal), 0 24px 90px #000b, 0 0 42px var(--halo);
+}
+.vm-dialog[data-kind="reset"] { --signal: #ff5264; background-color: #190c10; }
+.vm-dialog:is([data-kind="discard"], [data-kind="overwrite"]) { --signal: var(--warn); }
+.vm-dialog::backdrop { background: #020408bd; backdrop-filter: blur(7px); }
+.vm-dialog-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--signal);
+  font-size: 12px;
+  letter-spacing: .1em;
+}
+.vm-dialog-id svg {
+  width: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 6px currentColor);
+}
+.vm-dialog-id::after {
+  content: "";
+  flex: 1;
+  height: 7px;
+  background: repeating-linear-gradient(-60deg, var(--signal) 0 3px, transparent 3px 7px);
+  mask-image: linear-gradient(to right, transparent, #0009);
+}
+.vm-dialog h3 { margin: 18px 0 6px; font-size: 22px; font-weight: 700; color: var(--signal); }
+.vm-dialog p { margin: 0; white-space: pre-wrap; }
+.vm-dialog label { display: block; margin-top: 18px; }
+.vm-dialog code { color: var(--signal); background: var(--halo); border-color: transparent; }
+.vm-dialog input {
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px 12px;
+  font-size: 16px;
+  border: 1px solid var(--signal);
+  border-radius: 7px;
+  background: #050608;
+  caret-color: var(--signal);
+}
+.vm-dialog :focus-visible { outline-color: var(--signal); }
+.vm-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 24px; }
+.vm-dialog button { padding: 9px 16px; border: 1px solid #ffffff38; border-radius: 7px; cursor: pointer; }
+.vm-dialog button[type="submit"] { background: var(--signal); color: #07080a; font-weight: 700; }
+.vm-dialog button:disabled { opacity: .44; cursor: not-allowed; }
+.vm-dialog button:enabled:hover { border-color: var(--signal); box-shadow: 0 0 18px var(--halo); }
+@media (prefers-reduced-motion: no-preference) {
+  .vm-dialog[open] { animation: vm-dialog-in 180ms ease-out; }
+  @keyframes vm-dialog-in { from { opacity: 0; transform: translateY(10px) scale(.97); } }
+}
+
 .vm-workspace {
   display: flex;
   flex-direction: column;

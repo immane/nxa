@@ -246,8 +246,9 @@ flowchart TB
   including inside the Web iframe). Wheel input inside `.vm-tab-panels` scrolls
   only the active view's inner content and never chains to the page scrollbar at
   its scroll edges or over non-scrollable areas.
-- **Controls**: Save (manual checkpoint), Reset (confirm; deletes only this demo
-  namespace), Fullscreen, keyboard-accessible tabs and a resizable workspace.
+- **Controls**: Save (manual checkpoint), Reset (type `RESET CHECKPOINT` exactly
+  in the red dialog to delete only this demo namespace), Fullscreen,
+  keyboard-accessible tabs and a resizable workspace.
   Touch devices use in-page fullscreen so opening the keyboard does not end
   fullscreen. This also serves as the fallback when native fullscreen is
   unavailable or denied. Browser controls may remain visible.
