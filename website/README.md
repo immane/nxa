@@ -212,6 +212,9 @@ flowchart TB
   its scroll edges or over non-scrollable areas.
 - **Controls**: Save (manual checkpoint), Reset (confirm; deletes only this demo
   namespace), Fullscreen, keyboard-accessible tabs and a resizable workspace.
+  Touch devices use in-page fullscreen so opening the keyboard does not end
+  fullscreen. This also serves as the fallback when native fullscreen is
+  unavailable or denied. Browser controls may remain visible.
   The first clean boot saves an initial checkpoint; later visits restore it
   directly. Set `checkpoint.enabled=false` in the runtime config for a
   non-persistent session.
