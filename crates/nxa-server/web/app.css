@@ -2361,7 +2361,7 @@ pre {
   margin: 0 auto;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: var(--composer-radius, 16px);
   background: var(--panel);
 }
 
@@ -2624,22 +2624,30 @@ textarea::placeholder {
   opacity: 1;
 }
 
+.composer textarea:placeholder-shown,
+.composer textarea::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .composer-footer {
+  container-type: inline-size;
   display: flex;
+  flex-wrap: nowrap;
+  white-space: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
+  gap: 12px;
   padding: 4px 10px 10px 12px;
 }
 
 .composer-context {
-  flex: 1;
+  flex: 1 0 auto;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 4px 10px;
-  min-width: 0;
-  overflow-wrap: anywhere;
+  gap: 10px;
   font-size: 12px;
 }
 
@@ -2650,6 +2658,7 @@ textarea::placeholder {
 /* Status updates must use spare space without pushing the composer up. */
 .composer-context > #run-status {
   flex: 1 1 0px;
+  width: 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2665,7 +2674,9 @@ textarea::placeholder {
   max-width: 100%;
 }
 
-.composer-project {
+.composer-project,
+.mobile-status,
+.composer-footer .mobile-add {
   display: none;
 }
 
@@ -2774,6 +2785,7 @@ button.mode-chip:not(:disabled):hover {
 
 .model-trigger-name {
   min-width: 0;
+  max-width: 18ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3039,6 +3051,16 @@ button.mode-chip:not(:disabled):hover {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
+}
+
+#menu-model-value,
+#menu-model-options .menu-option-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#menu-model-value {
+  text-align: end;
 }
 
 .menu-switch-row {
@@ -3833,7 +3855,7 @@ dialog .theme-card {
   }
 
   .composer-region {
-    padding-inline: 28px;
+    padding-inline: clamp(6px, (100% - 320px) / 2, 28px);
   }
 
   .topbar {
@@ -3875,7 +3897,9 @@ dialog .theme-card {
 
   .shell {
     grid-row: 1;
-    height: calc(100dvh / var(--ui-scale, 1));
+    position: relative;
+    top: calc(var(--visible-top, 0px) / var(--ui-scale, 1));
+    height: calc(var(--visible-height, 100dvh) / var(--ui-scale, 1));
     min-height: 0;
   }
 
@@ -3936,6 +3960,10 @@ dialog .theme-card {
     font-size: 14px;
   }
 
+  .welcome-tips li:first-child {
+    display: none;
+  }
+
   .conversation {
     padding: 20px 0 32px;
     gap: 18px;
@@ -3946,44 +3974,213 @@ dialog .theme-card {
   }
 
   .composer-region {
-    padding: 10px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+    --composer-radius: 22px;
+    flex-shrink: 1;
+    padding: 6px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* With the keyboard open, shrink scrollable content before the action row. */
+  .composer-region,
+  .composer-shell,
+  .composer-shell .composer {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .composer-region .prompt-inbox {
+    max-height: min(12rem, calc(var(--visible-height, 100dvh) * .16 / var(--ui-scale, 1)));
+  }
+
+  .attachment-draft {
+    flex-wrap: nowrap;
+    min-height: 42px;
+    overflow-x: auto;
+  }
+
+  .attachment-chip {
+    flex: none;
+  }
+
+  .attachment-status,
+  .skill-draft {
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
+
+  .composer textarea {
+    font-size: 16px;
+    max-height: min(240px, calc(var(--visible-height, 100dvh) * .35 / var(--ui-scale, 1)));
+  }
+
+  .composer-palette {
+    max-height: min(25rem, calc(var(--visible-height, 100dvh) * .45 / var(--ui-scale, 1)));
+  }
+
+  .mobile-status {
+    display: flex;
+    overflow: auto;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    margin-inline: 8px;
+    overflow-wrap: anywhere;
+  }
+
+  .mobile-status > * {
+    margin-bottom: 6px;
+  }
+
+  .mobile-status .context-meter {
+    flex: none;
+    margin-left: auto;
+  }
+
+  .mobile-status #run-status {
+    flex: 1;
+    max-height: 4.5em;
+    overflow: auto;
+  }
+
+  .mobile-status #run-status:is([data-message="Ready"], [data-message="Not connected"]) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   .composer-footer {
-    flex-wrap: wrap;
-    padding: 4px 8px 8px 10px;
+    flex: none;
+    gap: 2px;
+    padding: 0 6px 6px;
   }
 
   .composer-context {
-    flex-basis: 100%;
+    flex: none;
+    gap: 2px;
+    font-size: 13px;
   }
 
   .composer-actions {
-    width: 100%;
+    flex: 1;
+    gap: 2px;
     justify-content: flex-end;
+  }
+
+  .attach-button,
+  .model-trigger-effort,
+  .composer-actions:has(#steer-run:not([hidden])) .model-trigger,
+  .composer-project:not([hidden]) + .project-crumb {
+    display: none;
   }
 
   .composer-project {
     display: flex;
     align-items: center;
     min-width: 0;
+    flex: none;
   }
 
-  .composer-project select,
-  .composer-project .model-label {
-    min-width: 0;
-    max-width: 45vw;
+  .composer-project select {
+    max-width: calc(50vw / var(--ui-scale, 1));
+    height: 36px;
+    color: var(--accent);
+    background-color: var(--accent-soft);
+    text-overflow: ellipsis;
   }
 
-  .model-trigger {
+  .composer-project:not([hidden]) ~ :is(.separator, strong) {
+    display: none;
+  }
+
+  .composer-footer .mobile-add {
+    display: grid;
+    font-size: 22px;
+    font-weight: 400;
+  }
+
+  .composer-footer button {
+    min-height: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
+
+  .composer-footer .round-button {
+    width: 44px;
+    height: 44px;
+    border: 3px solid transparent;
+    background-clip: padding-box;
+  }
+
+  #steer-run {
+    padding-inline: 8px;
+  }
+
+  .composer-footer .model-trigger {
     flex: 1 1 auto;
     max-width: none;
+    padding-inline: 4px 8px;
     justify-content: flex-end;
   }
 
-  .round-button {
-    width: 38px;
-    height: 38px;
+  .composer-region .popover-panel {
+    /* Override desktop popover offsets, including after rotating the device. */
+    inset: auto 0 calc(var(--keyboard-inset, 0px) / var(--ui-scale, 1)) !important;
+    width: 100%;
+    max-height: calc(var(--visible-height, 100dvh) * .75 / var(--ui-scale, 1));
+    padding: 10px 12px calc(14px + env(safe-area-inset-bottom, 0px));
+    border-radius: 22px 22px 0 0;
+    overscroll-behavior: contain;
+    font-size: 14px;
+  }
+
+  .composer-region .popover-panel::backdrop {
+    background: rgb(0 0 0 / 36%);
+  }
+
+  .composer-region .popover-panel::before {
+    content: "";
+    display: block;
+    margin: 0 auto 10px;
+    width: 36px;
+    height: 4px;
+    border-radius: 4px;
+    background: var(--line-strong);
+  }
+
+  .composer-region :is(.menu-row, .menu-option, .menu-back, .tools-mode-menu button, .composer-palette-option) {
+    min-height: 46px;
+    font-size: 15px;
+  }
+
+  @container (max-width: 440px) {
+    .composer-actions #context-percent,
+    .mode-chip .chevron {
+      display: none;
+    }
+
+    .composer-footer:has(#steer-run:not([hidden])) .mode-chip {
+      font-size: 0;
+      gap: 0;
+    }
+  }
+
+  @container (max-width: 320px) {
+    .composer-footer .mode-chip {
+      font-size: 0;
+      gap: 0;
+    }
+  }
+
+  @media (max-width: 360px) {
+    .composer-region {
+      padding-inline: 8px;
+    }
+
+    .composer-footer, .composer-actions, .composer-context {
+      gap: 0;
+    }
   }
 
   .form-grid {
@@ -4028,6 +4225,68 @@ dialog .theme-card {
 @media (min-width: 721px) {
   #new-session-mobile {
     display: none;
+  }
+
+  /* An open or resized sidebar can leave a phone-sized composer on desktop. */
+  @container (max-width: 800px) {
+    .composer-context .helper-chip {
+      font-size: 0;
+      gap: 0;
+    }
+
+    .composer-actions:has(#steer-run:not([hidden])) .model-trigger-effort {
+      display: none;
+    }
+  }
+
+  @container (max-width: 650px) {
+    .model-trigger-effort,
+    .composer-actions #context-percent {
+      display: none;
+    }
+
+    .composer-context,
+    .composer-actions {
+      gap: 4px;
+    }
+  }
+
+  @container (max-width: 500px) {
+    .composer-context .mode-chip {
+      font-size: 0;
+      gap: 0;
+      min-width: 30px;
+      height: 32px;
+      justify-content: center;
+    }
+
+    .mode-chip .chevron {
+      display: none;
+    }
+
+    .composer-actions .model-trigger {
+      padding-inline: 4px;
+      min-width: 24px;
+    }
+
+    .composer-actions #steer-run {
+      padding-inline: 6px;
+    }
+  }
+
+  @container (max-width: 340px) {
+    .composer-context .composer-activity {
+      display: none;
+    }
+
+    .composer-context,
+    .composer-actions {
+      gap: 1px;
+    }
+
+    .composer-actions .context-meter {
+      padding-inline: 2px;
+    }
   }
 }
 

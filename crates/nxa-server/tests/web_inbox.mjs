@@ -269,6 +269,22 @@ test('tool mode stays open with only next-task modes', () => {
   assert.equal(document.activeElement, dom.toolsMode);
 });
 
+test('mobile permission sheet keeps the full mode name and closes after selection', () => {
+  const { state, dom, update } = toolsModeFixture();
+  state.mobile = true;
+  update();
+  assert.equal(dom.toolsMode.textContent, 'Auto');
+  assert.equal(dom.toolsMode.attributes['aria-label'], 'Auto in project');
+  dom.toolsModeMenu.open = true;
+  dom.toolsModeReadOnly.handlers.click();
+  assert.equal(dom.toolsModeMenu.open, false);
+  assert.equal(dom.toolsMode.attributes['aria-label'], 'Read only');
+  state.mobile = false;
+  update();
+  assert.equal(state.readOnlyNextTask, true);
+  assert.equal(dom.toolsMode.textContent, 'Read only');
+});
+
 test('Windows Beta can switch task modes', () => {
   const { state, dom, update } = toolsModeFixture();
   state.projects.mode = 'windows-beta';
