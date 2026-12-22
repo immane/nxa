@@ -79,5 +79,6 @@ nxa.background.emit(0.5);
   bass amplitude (0 to 1, up to 20 times/sec) while playing. Stop on pause.
   Use a synthesized loop if no song is provided.
 - Provide `nxa.reset()` to clear all visuals. Visitors can pause host effects
-  until reload. Switching views clears them; a parent `nxa-preview-hidden`
-  message signals the preview to pause playback and game loops.
+  until reload. Switching views keeps them running; a parent `nxa-preview-hidden`
+  message signals the preview to pause playback and game loops when effects
+  are paused.

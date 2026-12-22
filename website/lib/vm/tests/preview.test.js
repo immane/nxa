@@ -201,7 +201,8 @@ test("preview visuals require the current frame and token, validate colors and r
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
   });
-  const frame = {};
+  const hidden = [];
+  const frame = { postMessage(message) { hidden.push(message); } };
   session.frame = { contentWindow: frame, remove() {} };
   session.token = "current";
   const send = (name, source = frame, token = "current") => session.onMessage({
@@ -231,6 +232,7 @@ test("preview visuals require the current frame and token, validate colors and r
   send(palette);
   effect("background");
   assert.deepEqual(effects, ["effects", "reset"]);
+  assert.deepEqual(hidden, [{ type: "nxa-preview-hidden" }]);
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.deepEqual(changes, [palette, null]);
 });

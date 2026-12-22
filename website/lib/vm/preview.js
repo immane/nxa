@@ -861,6 +861,7 @@ export class GuestPreviewSession {
   pauseVisuals() {
     this.visualsPaused = true;
     this.clearVisuals();
+    this.frame?.contentWindow?.postMessage?.({ type: "nxa-preview-hidden" }, "*");
   }
 
   clearVisuals() {

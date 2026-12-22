@@ -245,14 +245,14 @@ flowchart TB
     during load). Use `.clear()` to remove just that layer.
   - `nxa.theme.set({accent, haze, edge})` takes three `#RRGGBB` strings;
     the last palette request in each 250 ms window wins.
-  - `nxa.reset()` clears all visuals. Switching views or reloading also
-    clears them. The palette button pauses effects until the next preview
-    load. Reduced motion disables both generated layers.
+  - `nxa.reset()` clears all visuals. Reloading also clears them; switching
+    views keeps them active. The reset button pauses effects until the next
+    preview load. Reduced motion disables both generated layers.
 
   Listen for a `message` from `window.parent` with
   `event.data?.type === "nxa-preview-hidden"` to pause game loops and audio
-  when leaving Browser. The parent checks the sending frame and token and
-  validates layer payloads and theme colors.
+  when the visitor pauses effects. The parent checks the sending frame and
+  token and validates layer payloads and theme colors.
 - **Files**: browses the uncompressed workspace tar from `exportWorkspace()`
   in a client-side tree. UTF-8 text files are editable (up to 512 KiB) in a
   CodeMirror 6 editor with lazy language highlighting from

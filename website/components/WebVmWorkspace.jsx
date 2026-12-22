@@ -149,20 +149,19 @@ function BrowserPanel({ client, active, t, refreshKey = 0 }) {
   }, [activated, hasPorts, client, applied.port]);
 
   useEffect(() => {
-    if (!session || session.disposed || !active) return;
+    if (!session || session.disposed) return;
     session.onTheme = setTheme;
     session.effects = createPreviewEffects(setEffectsActive);
     return () => {
       session.clearVisuals();
-      session.frame?.contentWindow?.postMessage({ type: "nxa-preview-hidden" }, "*");
       session.effects.dispose();
       session.effects = null;
       session.onTheme = null;
     };
-  }, [session, active]);
+  }, [session]);
 
   useEffect(() => {
-    if (!active || !theme) return;
+    if (!theme) return;
     const { dataset, style } = document.body;
     dataset.previewTheme = "";
     for (const [key, value] of Object.entries(theme)) style.setProperty(`--preview-${key}`, value);
@@ -170,7 +169,7 @@ function BrowserPanel({ client, active, t, refreshKey = 0 }) {
       delete dataset.previewTheme;
       for (const key of Object.keys(theme)) style.removeProperty(`--preview-${key}`);
     };
-  }, [active, theme]);
+  }, [theme]);
 
   useEffect(() => {
     if (!session || session.disposed) return undefined;
