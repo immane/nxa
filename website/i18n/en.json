@@ -136,6 +136,7 @@
   "demo.viewsAria": "Demo views",
   "demo.terminalAria": "nxa TUI terminal",
   "demo.shellAria": "guest shell terminal",
+  "demo.shellIntroHint": "Try `nxa`, `ls`, or `cat AGENTS.md` — or open the Terminal tab for the full TUI.",
   "demo.webTitle": "nxa Web · trusted demo shell",
   "demo.webAria": "nxa Web client running against the guest server",
   "demo.webLoading": "Connecting trusted nxa Web client…",

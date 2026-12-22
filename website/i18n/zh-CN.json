@@ -136,6 +136,7 @@
   "demo.viewsAria": "演示视图",
   "demo.terminalAria": "nxa TUI 终端",
   "demo.shellAria": "客户机 Shell 终端",
+  "demo.shellIntroHint": "试试 `nxa`、`ls` 或 `cat AGENTS.md`，也可以打开终端标签页体验完整 TUI。",
   "demo.webTitle": "nxa Web · 受信任演示外壳",
   "demo.webAria": "连接客户机服务的 nxa Web 客户端",
   "demo.webLoading": "正在连接受信任的 nxa Web 客户端…",

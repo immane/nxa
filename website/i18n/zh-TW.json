@@ -136,6 +136,7 @@
   "demo.viewsAria": "展示檢視",
   "demo.terminalAria": "nxa TUI 終端機",
   "demo.shellAria": "客體 Shell 終端機",
+  "demo.shellIntroHint": "試試 `nxa`、`ls` 或 `cat AGENTS.md`，也可以開啟終端機分頁體驗完整 TUI。",
   "demo.webTitle": "nxa Web · 受信任展示外殼",
   "demo.webAria": "連線至客體伺服器的 nxa Web 用戶端",
   "demo.webLoading": "正在連線受信任的 nxa Web 用戶端…",

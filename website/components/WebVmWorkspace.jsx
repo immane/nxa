@@ -225,15 +225,76 @@ function BrowserPanel({ client, active, t, refreshKey = 0 }) {
   );
 }
 
-function TerminalPanel({ client, channel, active, ariaLabel }) {
+function wrapIntroText(text, width) {
+  const lines = [];
+  let line = "";
+  for (const char of String(text)) {
+    if (char === "\n") {
+      lines.push(line);
+      line = "";
+      continue;
+    }
+    if (line.length >= width) {
+      const space = line.lastIndexOf(" ");
+      if (space > width * 0.55) {
+        lines.push(line.slice(0, space));
+        line = `${line.slice(space + 1)}${char}`;
+        continue;
+      }
+      lines.push(line);
+      line = "";
+    }
+    line += char;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function shellIntro(t, cols) {
+  const reset = "\x1b[0m";
+  const width = Math.max(24, Math.min((cols || 80) - 2, 72));
+  const divider = "─".repeat(Math.max(16, Math.min(width, 54)));
+  // Match the five-row wordmark in crates/nxa-tui/src/render.rs.
+  const art = [
+    "██        ████████     ██      ██   ████████",
+    "  ██      ██      ██     ██  ██           ██",
+    "    ██    ██      ██       ██       ████████",
+    "  ██      ██      ██     ██  ██     ██    ██",
+    "██        ██      ██   ██      ██   ████████",
+  ];
+  const compact = cols < art[0].length;
+  const lead = compact ? 3 : 6;
+  const indent = compact || cols >= art[0].length + 2 ? "  " : "";
+  const lines = art.map((row) => {
+    const pixels = compact ? row.replace(/(.)./g, "$1") : row;
+    return `${indent}\x1b[38;2;180;228;158m${pixels.slice(0, lead)}\x1b[38;2;249;249;245m${pixels.slice(lead)}${reset}`;
+  });
+  lines.push(
+    `\x1b[1m\x1b[38;2;141;255;190m  Nano eXecution Agent${reset} \x1b[2m·${reset} \x1b[38;2;255;209;102m${t("hero.tagline")}${reset}`,
+    `\x1b[2m\x1b[38;2;57;255;136m  ${divider}${reset}`,
+    ...wrapIntroText(t("hero.lede"), width).map((line) => `\x1b[38;2;231;239;233m  ${line}${reset}`),
+    ...wrapIntroText(t("demo.shellIntroHint"), width).map((line) => `\x1b[2m\x1b[38;2;164;179;172m  ${line}${reset}`),
+  );
+  return `${lines.join("\r\n")}\r\n\r\n`;
+}
+
+function TerminalPanel({ client, channel, active, ariaLabel, t }) {
   const containerRef = useRef(null);
   const termRef = useRef(null);
   const fitRef = useRef(null);
   const ptyRef = useRef(null);
+  const translateRef = useRef(t);
+  translateRef.current = t;
   const [error, setError] = useState("");
   const [attached, setAttached] = useState(false);
+  const [activated, setActivated] = useState(channel !== 2 || active);
 
   useEffect(() => {
+    if (active) setActivated(true);
+  }, [active]);
+
+  useEffect(() => {
+    if (!activated) return;
     let cancelled = false;
     let term = null;
     let fit = null;
@@ -273,6 +334,7 @@ function TerminalPanel({ client, channel, active, ariaLabel }) {
         term.loadAddon(fit);
         term.open(containerRef.current);
         try { fit.fit(); } catch {}
+        if (channel === 2) term.write(shellIntro(translateRef.current, term.cols));
         pty = await client.attachPty(channel);
         if (cancelled) {
           pty.detach().catch(() => {});
@@ -283,7 +345,13 @@ function TerminalPanel({ client, channel, active, ariaLabel }) {
         fitRef.current = fit;
         ptyRef.current = pty;
         if (containerRef.current) containerRef.current.__xterm = term;
-        if (pty.text) term.write(pty.text);
+        if (pty.text) {
+          // Hide the boot-time `exec /bin/sh -l` echo so the intro sits above the prompt.
+          const output = channel === 2
+            ? pty.text.replace(/^(?:[^\n]*\n)*?[^\n]*exec \/bin\/sh -l\r?\n/, "")
+            : pty.text;
+          if (output) term.write(output);
+        }
         pty.onOutput = (text) => term?.write(text);
         term.onData((data) => {
           pty.send(data).catch((sendError) => {
@@ -316,7 +384,7 @@ function TerminalPanel({ client, channel, active, ariaLabel }) {
       ptyRef.current = null;
       if (containerRef.current) delete containerRef.current.__xterm;
     };
-  }, [client, channel]);
+  }, [activated, client, channel]);
 
   useEffect(() => {
     if (!active) return;
@@ -878,7 +946,7 @@ export default function WebVmWorkspace() {
                     discardKey={filesDiscardKey}
                   />
                 ) : (
-                  <TerminalPanel client={client} channel={channel} active={view === id}
+                  <TerminalPanel client={client} channel={channel} active={view === id} t={t}
                     ariaLabel={id === "shell" ? t("demo.shellAria") : t("demo.terminalAria")} />
                 )}
               </div>

@@ -136,6 +136,7 @@
   "demo.viewsAria": "デモ表示",
   "demo.terminalAria": "nxa TUI ターミナル",
   "demo.shellAria": "ゲストシェルターミナル",
+  "demo.shellIntroHint": "`nxa`、`ls`、`cat AGENTS.md` を試すか、ターミナルタブで TUI を開いてみてください。",
   "demo.webTitle": "nxa Web · 信頼されたデモシェル",
   "demo.webAria": "ゲストサーバーに接続する nxa Web クライアント",
   "demo.webLoading": "信頼された nxa Web クライアントに接続中…",

@@ -136,6 +136,7 @@
   "demo.viewsAria": "Vues de démonstration",
   "demo.terminalAria": "Terminal TUI nxa",
   "demo.shellAria": "Terminal shell de l’invité",
+  "demo.shellIntroHint": "Essayez `nxa`, `ls` ou `cat AGENTS.md` — ou ouvrez l’onglet Terminal pour la TUI complète.",
   "demo.webTitle": "nxa Web · enveloppe de démo approuvée",
   "demo.webAria": "Client Web nxa connecté au serveur invité",
   "demo.webLoading": "Connexion du client Web nxa approuvé…",

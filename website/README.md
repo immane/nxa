@@ -184,7 +184,8 @@ flowchart TB
   failing stage (`VM /health`, `Web bridge`, `Web client`) with **Reconnect**
   without resetting the VM. The guest server remains behind the Worker's
   authenticated hvc3 channel.
-- **Shell**: xterm.js attached to the guest shell PTY (hvc2).
+- **Shell**: xterm.js attached to the guest shell PTY (hvc2), with a localized
+  ASCII-art project intro on its first screen.
 - **Browser**: static HTTP preview of fixed allowlisted guest loopback ports
   (`3000`, `4173`, `5173`, `8000`, `8080`, `8888`; default `8000`). The image's
   BusyBox `httpd` already serves `/workspace/site` on port 8000, so writing

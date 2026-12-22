@@ -136,6 +136,7 @@
   "demo.viewsAria": "Режимы демонстрации",
   "demo.terminalAria": "Терминал nxa TUI",
   "demo.shellAria": "Терминал оболочки гостя",
+  "demo.shellIntroHint": "Попробуйте `nxa`, `ls` или `cat AGENTS.md` — или откройте вкладку «Терминал» для полного TUI.",
   "demo.webTitle": "nxa Web · доверенная демонстрационная оболочка",
   "demo.webAria": "Клиент nxa Web, подключённый к гостевому серверу",
   "demo.webLoading": "Подключение доверенного клиента nxa Web…",

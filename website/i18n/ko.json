@@ -136,6 +136,7 @@
   "demo.viewsAria": "데모 보기",
   "demo.terminalAria": "nxa TUI 터미널",
   "demo.shellAria": "게스트 셸 터미널",
+  "demo.shellIntroHint": "`nxa`, `ls`, `cat AGENTS.md`를 실행하거나 터미널 탭에서 전체 TUI를 열어 보세요.",
   "demo.webTitle": "nxa Web · 신뢰할 수 있는 데모 셸",
   "demo.webAria": "게스트 서버에 연결된 nxa Web 클라이언트",
   "demo.webLoading": "신뢰할 수 있는 nxa Web 클라이언트 연결 중…",
