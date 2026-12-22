@@ -38,7 +38,10 @@ const visualPrompts = [
   "demo.stars", "demo.particles", "demo.orbits", "demo.monitor",
   "demo.city", "demo.blackHole",
 ];
-const previewPrompts = ["demo.snake", "demo.player", "demo.rain", "demo.cyberpunk", "demo.victory"];
+const previewPrompts = [
+  "demo.cyberpunk", "demo.aurora", "demo.sunset", "demo.vaporwave", "demo.forest", "demo.ocean",
+  "demo.snake", "demo.player", "demo.rain", "demo.victory",
+];
 const promptPools = [simplePrompts, interactivePrompts, visualPrompts, previewPrompts];
 const initialPrompts = promptPools.map((pool) => pool[0]);
 
