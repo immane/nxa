@@ -61,6 +61,9 @@ v86 and firmware into `public/webvm/{v86,firmware}` and generates
 `public/webvm/config.json`. A local `../dist/webvm/manifest.json` takes
 precedence for the guest. `NXA_WEBVM_V86_DIR` and `NXA_WEBVM_FIRMWARE_DIR`
 optionally override the bundled emulator and firmware.
+For release discovery, CI sets `NXA_WEBVM_GITHUB_TOKEN` to the job's
+read-only token. Only GitHub API metadata requests use it; public asset
+downloads remain anonymous and are checked against the release digest.
 
 On a LAN HTTP preview, browsers without Web Crypto must support Fetch integrity
 to verify the install package; the guest installer independently verifies the
@@ -186,10 +189,18 @@ flowchart TB
   (`3000`, `4173`, `5173`, `8000`, `8080`, `8888`; default `8000`). The image's
   BusyBox `httpd` already serves `/workspace/site` on port 8000, so writing
   `/workspace/site/index.html` and reloading the tab previews it without
-  starting a server. The parent fetches the entry HTML and same-port CSS,
+  starting a server. On fresh boots only, before workspace recovery, the
+  website moves the known stock welcome file to `/tmp/nxa-welcome.html`
+  so the first edit can create the entry file. The Browser shows a welcome
+  page for a missing `/` on port 8000. Restored snapshots keep their files.
+  The parent fetches the entry HTML and same-port CSS,
   classic scripts, images, fonts and media through the VM client, inlines them
   into a self-contained document, and mounts it only inside an opaque-origin
   sandboxed iframe (`sandbox="allow-scripts"` plus a restrictive inline CSP).
+  Each preview document has separate in-memory `localStorage` and
+  `sessionStorage` substitutes (4096 entries and 524288 UTF-16 code units
+  per store). Reloading clears them. The first uncaught script error or
+  unhandled rejection appears inside the preview; click it to dismiss.
   Relative links, GET forms and `fetch`/`XMLHttpRequest` calls to the active
   port are bridged over a token-checked `postMessage` channel; external URLs,
   ES module imports, workers, frames, WebSockets and host-origin requests are
@@ -200,11 +211,14 @@ flowchart TB
   request, 1 MiB response and 4 concurrent-stream limits. Cyclic CSS imports
   are skipped. The preview queue holds up to 48 requests, and time spent
   waiting in that queue counts toward each request's timeout.
-- **Guest instructions**: `/workspace/AGENTS.md` is baked into the image and
-  loaded automatically as bounded workspace instructions by nxa server, TUI
-  and headless sessions. It tells the guest's nxa that it is in a restricted
-  browser-hosted Linux environment, how to use the Browser tab, and the
-  provider/CORS and persistence limits.
+- **Guest instructions**: edit [`demo/workspace-instructions.md`](demo/workspace-instructions.md)
+  (up to 8 KiB UTF-8) and rebuild the website. `prepare:site` includes the
+  text in `/webvm/config.json`. On a fresh boot the worker appends a single
+  `/workspace/AGENTS.md` entry to the initramfs in memory, before the TUI
+  or server starts. The published image stays byte-for-byte identical and
+  provides fallback rules for clients without this setting. A restored
+  checkpoint retains its own instructions, including user edits; reloading
+  a saved demo does not install new defaults.
 - **Input containment**: Page zoom is disabled (non-scalable viewport,
   `touch-action`, and blocked pinch, Ctrl/Cmd+wheel and zoom-key gestures,
   including inside the Web iframe). Wheel input inside `.vm-tab-panels` scrolls

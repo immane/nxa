@@ -127,7 +127,12 @@ jobs:
       - name: Install website dependencies
         run: npm ci --prefix website
 
+      - name: Test WebVM release selection and verification
+        run: node --test website/scripts/webvm-release.test.mjs
+
       - name: Build Next.js website
+        env:
+          NXA_WEBVM_GITHUB_TOKEN: ${{ github.token }}
         run: npm run build --prefix website
 
       - name: Website bridge tests

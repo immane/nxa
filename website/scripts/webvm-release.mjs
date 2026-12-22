@@ -7,14 +7,19 @@ function packageAsset(release) {
   return release.assets.find(asset => asset.name === name);
 }
 
-export async function downloadWebVmPackage(maxBytes, request = fetch) {
-  const get = url => request(url, { signal: AbortSignal.timeout(60_000) });
-  const latest = await get(`${releases}/latest`);
+export async function downloadWebVmPackage(maxBytes, request = fetch, token = process.env.NXA_WEBVM_GITHUB_TOKEN) {
+  // Only release metadata needs the CI token. Asset redirects stay anonymous.
+  const metadata = url => request(url, {
+    signal: AbortSignal.timeout(60_000),
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    redirect: 'error',
+  });
+  const latest = await metadata(`${releases}/latest`);
   if (!latest.ok && latest.status !== 404) throw new Error(`GitHub Latest: HTTP ${latest.status}`);
   let release = latest.ok ? await latest.json() : null;
   // During the beta period Latest may be absent or predate the WebVM package.
   if (!release || !packageAsset(release)) {
-    const list = await get(releases);
+    const list = await metadata(releases);
     if (!list.ok) throw new Error(`GitHub releases: HTTP ${list.status}`);
     release = (await list.json()).find(item => !item.draft && packageAsset(item));
     if (!release) return null;
@@ -27,7 +32,9 @@ export async function downloadWebVmPackage(maxBytes, request = fetch) {
     throw new Error(`Invalid WebVM release metadata for ${tag}`);
   }
   // Pin the selected tag so a concurrent release cannot change the download.
-  const response = await get(`https://github.com/immane/nxa/releases/download/${tag}/${name}`);
+  const response = await request(`https://github.com/immane/nxa/releases/download/${tag}/${name}`, {
+    signal: AbortSignal.timeout(60_000),
+  });
   if (!response.ok) throw new Error(`WebVM ${tag}: HTTP ${response.status}`);
   const data = Buffer.alloc(size);
   let offset = 0;

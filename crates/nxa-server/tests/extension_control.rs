@@ -936,17 +936,27 @@ fn scoped_unconsumed_steer_never_starts_a_follow_up_run() {
     release_tx.send(()).expect("release provider");
     let snapshot = wait_extension_finalized(port, session, run, &token, INSTALLATION);
     assert_eq!(snapshot["outcome"], "completed");
+    // The inbox watcher settles unconsumed steering after terminal publication.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let path = format!("/sessions/{session}/inbox");
+    loop {
+        let (status, inbox) = bearer_request(port, "GET", &path, None);
+        assert_eq!(status, 200, "{inbox}");
+        assert!(inbox["active_run"].is_null(), "{inbox}");
+        assert!(
+            inbox["recent"].as_array().is_some_and(Vec::is_empty),
+            "{inbox}"
+        );
+        let items = inbox["items"].as_array().expect("inbox items");
+        if items.is_empty() {
+            break;
+        }
+        assert_eq!(items.len(), 1, "{inbox}");
+        assert_eq!(items[0]["id"], "steer-only", "{inbox}");
+        assert!(Instant::now() < deadline, "steer did not expire: {inbox}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
-    let (status, inbox) = bearer_request(port, "GET", &format!("/sessions/{session}/inbox"), None);
-    assert_eq!(status, 200, "{inbox}");
-    assert!(
-        inbox["items"].as_array().is_some_and(Vec::is_empty),
-        "{inbox}"
-    );
-    assert!(
-        inbox["recent"].as_array().is_some_and(Vec::is_empty),
-        "{inbox}"
-    );
 }
 
 #[test]

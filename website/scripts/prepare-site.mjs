@@ -110,6 +110,7 @@ async function prepareWebVmAssets() {
   const config = {
     protocolVersion: 1,
     guestBuildId: manifest.guestBuildId,
+    workspaceInstructions: await fs.readFile(path.join(websiteRoot, 'demo', 'workspace-instructions.md'), 'utf8'),
     v86: {
       moduleUrl: '/webvm/v86/libv86.mjs',
       wasmUrl: '/webvm/v86/v86.wasm',

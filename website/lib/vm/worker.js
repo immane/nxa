@@ -162,6 +162,12 @@ function validateConfig(input) {
   if (providerMode === 'direct' && providerOrigins.length === 0) {
     throw new Error('direct provider bridge requires allowed origins');
   }
+  const workspaceInstructions = input.workspaceInstructions;
+  if (workspaceInstructions !== undefined && (typeof workspaceInstructions !== 'string'
+      || !workspaceInstructions.trim() || workspaceInstructions.includes('\0')
+      || new TextEncoder().encode(workspaceInstructions).length > 8192)) {
+    throw new Error('invalid workspace instructions');
+  }
   const checkpointInput = input.checkpoint ?? {};
   if (!checkpointInput || typeof checkpointInput !== 'object' || Array.isArray(checkpointInput)) {
     throw new Error('invalid checkpoint config');
@@ -189,6 +195,7 @@ function validateConfig(input) {
     protocolVersion: input.protocolVersion,
     generation: input.generation,
     guestBuildId: input.guestBuildId,
+    workspaceInstructions,
     v86: {
       moduleUrl: resolveUrl(input.v86.moduleUrl, 'v86.moduleUrl'),
       wasmUrl: resolveUrl(input.v86.wasmUrl, 'v86.wasmUrl'),
@@ -309,6 +316,34 @@ function assetUrl(url, digest) {
   const asset = new URL(url);
   if (digest && asset.pathname.startsWith('/webvm-assets/')) asset.searchParams.set('sha256', digest);
   return asset.href;
+}
+
+// Linux unpacks concatenated initramfs archives in order. Append one fixed
+// newc file before /init starts either nxa process. Never overlay a checkpoint.
+async function bootInitrd(url, instructions) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`initrd download failed: HTTP ${response.status}`);
+  const image = new Uint8Array(await response.arrayBuffer());
+  const encoder = new TextEncoder();
+  function record(name, mode, content) {
+    // newc uses 13 eight-digit hex fields. Pad the NUL-terminated pathname
+    // (including the 110-byte header) and file data separately to four bytes.
+    const fields = [1, mode, 0, 0, 1, 0, content.length, 0, 0, 0, 0, name.length + 1, 0];
+    const header = '070701' + fields.map((n) => n.toString(16).padStart(8, '0')).join('');
+    const offset = Math.ceil((header.length + name.length + 1) / 4) * 4;
+    const bytes = new Uint8Array(offset + Math.ceil(content.length / 4) * 4);
+    bytes.set(encoder.encode(header + name));
+    bytes.set(content, offset);
+    return bytes;
+  }
+  const rules = record('workspace/AGENTS.md', 0o100644, encoder.encode(instructions));
+  const trailer = record('TRAILER!!!', 0, new Uint8Array());
+  const start = Math.ceil(image.length / 4) * 4;
+  const combined = new Uint8Array(start + rules.length + trailer.length);
+  combined.set(image);
+  combined.set(rules, start);
+  combined.set(trailer, start + rules.length);
+  return combined.buffer;
 }
 
 async function fetchPackage(pkg) {
@@ -733,6 +768,31 @@ function stopCheckpointTimer() {
   }
 }
 
+// Only run on a pristine boot, before importing any user workspace. Keep the
+// image's stock welcome page out of the way of create-only file operations.
+async function prepareDemoSite() {
+  const shell = ensurePty(2);
+  const output = shell.onOutput;
+  shell.onOutput = null;
+  try {
+    await shell.attach(15000);
+    const stock = '890ae337f0c8547b2ac73e6b4da11c67e30e320fde94ff367e6b228cd7b18210';
+    await shell.line(
+      `( f=/workspace/site/index.html; if [ -f "$f" ] && [ ! -L "$f" ] && ` +
+      `[ "$(sha256sum < "$f" | cut -d' ' -f1)" = "${stock}" ]; then ` +
+      `mv "$f" /tmp/nxa-welcome.html || exit 1; fi ) && printf '__NXA_SITE_%s__\\n' READY`,
+    );
+    await shell.waitFor('__NXA_SITE_READY__', 10000);
+  } finally {
+    await shell.detach();
+    shell.takeAvailable();
+    shell.clearOutputHistory();
+    shell.onOutput = output;
+  }
+  // Leave a clean interactive prompt buffered for the first Shell attachment.
+  await shell.line('exec /bin/sh -l');
+}
+
 function startCheckpointTimer() {
   stopCheckpointTimer();
   if (!config.checkpoint.enabled || !checkpointStore || config.checkpoint.autoSaveMs <= 0) return;
@@ -744,12 +804,16 @@ function startCheckpointTimer() {
 
 async function startFreshVm(V86) {
   postStatus('booting');
+  const options = vmOptions(true);
+  if (config.workspaceInstructions) {
+    options.initrd = { buffer: await bootInitrd(options.initrd.url, config.workspaceInstructions) };
+  }
   const packagePromise = fetchPackage(config.package);
   const marker = makeSerialMarker();
   const installer = makeInstallerChannel();
   preparePtys();
   port0Sink = (bytes) => installer.feed(bytes);
-  vm = new V86(vmOptions(true));
+  vm = new V86(options);
   web = makeWebChannel();
   attachVmListeners(vm, marker);
   const pkg = await packagePromise;
@@ -1103,6 +1167,7 @@ async function boot(inputConfig) {
   let initialCheckpoint = false;
   if (!restored) {
     await startFreshVm(V86);
+    await prepareDemoSite();
     if (config.checkpoint.recoverWorkspaceOnMismatch && pendingWorkspaceRecovery) {
       try {
         const bytes = pendingWorkspaceRecovery;

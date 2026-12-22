@@ -26,6 +26,75 @@ function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", sel
   );
 }
 
+const simplePrompts = [
+  "demo.homepage", "demo.clock", "demo.pomodoro", "demo.calculator", "demo.todo",
+  "demo.password", "demo.markdown", "demo.converter", "demo.palette",
+];
+const interactivePrompts = [
+  "demo.snake", "demo.merge", "demo.memory", "demo.pixelArt", "demo.player",
+  "demo.typing", "demo.piano", "demo.reaction",
+];
+const visualPrompts = [
+  "demo.stars", "demo.particles", "demo.rain", "demo.orbits", "demo.monitor",
+  "demo.city", "demo.blackHole",
+];
+const initialPrompts = [simplePrompts[0], simplePrompts[1], interactivePrompts[0], visualPrompts[0]];
+
+function pickPrompts(previous = [], seen = new Set(previous)) {
+  const next = [];
+  const used = new Set(seen);
+  for (const pool of [simplePrompts, simplePrompts, interactivePrompts, visualPrompts]) {
+    // The simple pool can roll over between the two draws in one group.
+    if (pool.every((key) => used.has(key))) {
+      for (const key of pool) used.delete(key);
+    }
+    const available = pool.filter((key) => !used.has(key) && !previous.includes(key) && !next.includes(key));
+    const pick = available[Math.floor(Math.random() * available.length)];
+    next.push(pick);
+    used.add(pick);
+  }
+  return { prompts: next, seen: used };
+}
+
+function DemoExamples() {
+  const { t } = useI18n();
+  const [{ prompts, seen }, setSelection] = useState(() => ({
+    prompts: initialPrompts,
+    seen: new Set(initialPrompts),
+  }));
+
+  useEffect(() => {
+    // The constant initial state matches SSR; randomize after hydration.
+    setSelection(pickPrompts());
+  }, []);
+
+  function shuffle() {
+    setSelection(pickPrompts(prompts, seen));
+  }
+
+  return (
+    <>
+      <p className="examples-hint">
+        <span className="examples-prefix">$</span>
+        <span>: {t("demo.examples")}</span>
+      </p>
+      <button className="examples-random" type="button" onClick={shuffle}>
+        <span className="examples-prefix">$</span>
+        <span className="examples-command">random</span>
+        <span>;: {t("demo.shuffle")}</span>
+      </button>
+      <div className="examples" aria-live="polite" aria-atomic="true">
+        {prompts.map((key) => (
+          <div className="example-row" key={key}>
+            <span id={key}>{t(key)}</span>
+            <CopyButton target={key} parens />
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
 function ProductPreview() {
   const { t } = useI18n();
   const [view, setView] = useState("terminal");
@@ -172,15 +241,7 @@ export default function LandingPage() {
         </section>
 
         <WebVmWorkspace />
-        <p className="examples-hint">{t("demo.examples")}</p>
-        <div className="examples">
-          {["demo.homepage", "demo.clock"].map((key) => (
-            <div className="code" key={key}>
-              <span id={key}>{t(key)}</span>
-              <CopyButton target={key} parens />
-            </div>
-          ))}
-        </div>
+        <DemoExamples />
 
         <div className="overview section">
           <section className="highlights" aria-labelledby="small-title">

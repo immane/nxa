@@ -22,11 +22,18 @@ test('downloads the exact Latest tag and verifies its content', async () => {
 });
 
 test('checks prereleases when Latest lacks the guest executable', async () => {
-  const pkg = await downloadWebVmPackage(3, async url => {
-    if (url.endsWith('/latest')) return Response.json({ assets: [] });
-    if (url.endsWith('/releases')) return Response.json([{ ...release, tag_name: 'v2.0.0-beta.1', prerelease: true }]);
+  const pkg = await downloadWebVmPackage(3, async (url, options) => {
+    const auth = new Headers(options.headers).get('authorization');
+    if (new URL(url).hostname === 'api.github.com') {
+      assert.equal(auth, 'Bearer fixture');
+      assert.equal(options.redirect, 'error');
+      if (url.endsWith('/latest')) return Response.json({ assets: [] });
+      assert.equal(url, 'https://api.github.com/repos/immane/nxa/releases');
+      return Response.json([{ ...release, tag_name: 'v2.0.0-beta.1', prerelease: true }]);
+    }
+    assert.equal(auth, null);
     return new Response('abc');
-  });
+  }, 'fixture');
   assert.equal(pkg.version, '2.0.0-beta.1');
 });
 
