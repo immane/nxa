@@ -469,6 +469,8 @@ fn exploration_delivery_fixture(queue: bool) {
                     Err(error) => panic!("fixture accept failed: {error}"),
                 }
             };
+            // On macOS accepted sockets can inherit the listener's nonblocking mode.
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
@@ -870,6 +872,7 @@ fn proposal_fixture(matches: bool) {
                     Err(error) => panic!("fixture accept failed: {error}"),
                 }
             };
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();

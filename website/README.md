@@ -61,6 +61,9 @@ v86 and firmware into `public/webvm/{v86,firmware}` and generates
 `public/webvm/config.json`. A local `../dist/webvm/manifest.json` takes
 precedence for the guest. `NXA_WEBVM_V86_DIR` and `NXA_WEBVM_FIRMWARE_DIR`
 optionally override the bundled emulator and firmware.
+For release discovery, CI sets `NXA_WEBVM_GITHUB_TOKEN` to the job's
+read-only token. Only GitHub API metadata requests use it; public asset
+downloads remain anonymous and are checked against the release digest.
 
 On a LAN HTTP preview, browsers without Web Crypto must support Fetch integrity
 to verify the install package; the guest installer independently verifies the
