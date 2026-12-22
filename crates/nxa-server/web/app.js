@@ -312,12 +312,15 @@ let textFrame = 0;
 
 const themes = new Set([
   'system',
-  'graphite', 'midnight', 'forest', 'ocean', 'amethyst', 'ink', 'fjord', 'twilight', 'mocha', 'ember', 'dusk',
+  'graphite', 'midnight', 'forest', 'ocean', 'amethyst', 'ink', 'matrix', 'fjord', 'twilight', 'mocha', 'ember', 'dusk',
   'paper', 'sand', 'blossom', 'lavender', 'mint', 'sky', 'latte', 'peach', 'solar',
 ]);
 
+const requestedDefaultTheme = new URLSearchParams(location.search).get('defaultTheme');
+const defaultTheme = themes.has(requestedDefaultTheme) ? requestedDefaultTheme : 'system';
+
 function applyTheme(value) {
-  const selected = themes.has(value) ? value : 'system';
+  const selected = themes.has(value) ? value : defaultTheme;
   if (selected === 'system') delete dom.root.dataset.theme;
   else dom.root.dataset.theme = selected;
   for (const input of dom.theme.querySelectorAll('input[name="theme"]')) {
@@ -328,7 +331,7 @@ function applyTheme(value) {
 try {
   applyTheme(localStorage.getItem('nxa.theme'));
 } catch {
-  applyTheme('system');
+  applyTheme(defaultTheme);
 }
 
 dom.theme.addEventListener('change', (event) => {

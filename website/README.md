@@ -72,10 +72,7 @@ the upstream `crates/nxa-server/web/app.js` and released binaries stay
 unchanged. This is a source-anchor patch: whenever
 `crates/nxa-server/web/app.js` changes, update the anchors in
 `scripts/nxa-web-confirm-patch.mjs` and its test. `npm run build` fails if an
-anchor is missing or duplicated. `scripts/nxa-web-matrix-theme.mjs` adds a
-website-only Matrix theme to the copied Web shell (`app.js`, `app.css`,
-`index.html`, `zh-CN.mjs`); upstream files and binaries stay unchanged, and
-its anchors and test need the same maintenance when those files change.
+anchor is missing or duplicated.
 
 On a LAN HTTP preview, browsers without Web Crypto must support Fetch integrity
 to verify the install package; the guest installer independently verifies the
@@ -189,8 +186,9 @@ flowchart TB
   a checkpoint, the Worker triggers a resize repaint so a fresh xterm does not
   stay blank.
 - **Web** (default): trusted nxa Web assets copied from `crates/nxa-server/web/`
-  and served under `/nxa-web/`, defaulting to the website-only **Matrix**
-  (black and green digital rain) theme until the user selects another theme.
+  and served under `/nxa-web/`. The iframe requests the built-in **Matrix**
+  (black and green digital rain) theme via `defaultTheme=matrix` when no valid
+  theme preference is saved. Standalone Web defaults to **System**.
   The parent page checks guest
   `/health`, mounts the iframe on first use and owns a dedicated
   `MessageChannel` bridge. A failed startup retries once, then shows the

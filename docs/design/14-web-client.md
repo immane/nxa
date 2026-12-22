@@ -357,6 +357,9 @@ session is created. The client sends the selected project id in
 Settings uses a wide dialog with category navigation for Appearance, Theme,
 Connection, Thinking, Projects, Providers, Models, and About. On narrow screens the navigation becomes
 a horizontally scrollable row. Switching categories preserves unsaved form values.
+**Theme** includes Matrix alongside the other built-in palettes. A valid saved
+theme takes precedence over the optional `defaultTheme` URL parameter; without
+either, the client follows the device (**System**).
 **Appearance → Language** can follow the browser or use English or Simplified
 Chinese. The preference is local to the browser or embedded desktop WebView.
 Switching languages does not reload the page or reset drafts. Untranslated

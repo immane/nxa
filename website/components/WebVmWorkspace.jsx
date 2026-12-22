@@ -637,7 +637,7 @@ function WebFrame({ client, onFailure, t, ask }) {
           bindFrame.current?.(frame);
         }}
         className="vm-web-frame"
-        src="/nxa-web/index.html?bridge=2"
+        src="/nxa-web/index.html?bridge=2&defaultTheme=matrix"
         title={t("demo.webTitle", "nxa Web · trusted demo shell")}
         aria-label={t("demo.webAria", "nxa Web client running against the guest server")}
       />
