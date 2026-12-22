@@ -98,7 +98,7 @@
     "kernel": {
       "bytes": 1597952,
       "path": "nxa-webvm-bzImage",
-      "sha256": "e8d1dfa1ef2da98a24cda306347b63d98e4816a2a7713c359149aae4bd69fa28"
+      "sha256": "76cb0e1b505a8fe8de261ba2a775fb4c2f08c541101ab4e53f8ed91d26ceafbe"
     },
     "memoryBytes": 134217728,
     "rootfs": {
@@ -111,7 +111,7 @@
     "kernel": {
       "bytes": 1597952,
       "path": "nxa-webvm-bzImage",
-      "sha256": "e8d1dfa1ef2da98a24cda306347b63d98e4816a2a7713c359149aae4bd69fa28"
+      "sha256": "76cb0e1b505a8fe8de261ba2a775fb4c2f08c541101ab4e53f8ed91d26ceafbe"
     },
     "sourceSha256": "b726a4d15cf9ae06219b56d87820776e34d89fbc137e55fb54a9b9c3015b8f1e",
     "version": "6.18.7"
