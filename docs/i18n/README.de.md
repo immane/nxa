@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Lizenz: MIT" /></a>
-  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.3-orange.svg" alt="Phase: Beta" /></a>
+  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.4-orange.svg" alt="Phase: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -392,7 +392,7 @@ Isolationsgrenze. Siehe [Sicherheit](../../SECURITY.md) und das
 
 ## Projektstatus
 
-**0.5.1-beta.3.** Die abgegrenzten M0–M4-Gates sind für ihre dokumentierten
+**0.5.1-beta.4.** Die abgegrenzten M0–M4-Gates sind für ihre dokumentierten
 Referenzumgebungen abgeschlossen. Der bedarfsgesteuerte
 M5-Erweiterbarkeitsausschnitt ist experimentell und optional: vom Host
 installierte bereichsgebundene Erweiterungskontrolle, Protokoll-/SDK-Fixtures

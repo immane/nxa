@@ -1,6 +1,6 @@
 [package]
 name = "nxa-tui-local"
-version = "0.5.1-beta.3"
+version = "0.5.1-beta.4"
 edition = "2024"
 
 [features]
