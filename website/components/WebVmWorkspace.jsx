@@ -5,11 +5,13 @@ import { createGuestVmClient } from "../lib/vm/client.js";
 import { GuestPreviewSession, resolvePreviewPath } from "../lib/vm/preview.js";
 import { useI18n } from "./I18n";
 import { containWheel, guardEmbeddedView } from "./inputGuards";
+import VmFilesPanel from "./VmFilesPanel";
 
 const VIEWS = [
   { id: "terminal", labelKey: "demo.terminal", fallback: "Terminal", channel: 1 },
   { id: "web", labelKey: "demo.web", fallback: "App" },
   { id: "browser", labelKey: "demo.browser", fallback: "Preview" },
+  { id: "files", labelKey: "demo.files", fallback: "Files" },
   { id: "shell", labelKey: "demo.shell", fallback: "Shell", channel: 2 },
 ];
 
@@ -83,7 +85,7 @@ function parsePreviewAddress(value, allowedPorts) {
   return { port, path: `${url.pathname || "/"}${url.search}` };
 }
 
-function BrowserPanel({ client, active, t }) {
+function BrowserPanel({ client, active, t, refreshKey = 0 }) {
   const allowedPorts = Array.isArray(client.config?.allowedPorts)
     ? client.config.allowedPorts.filter((port) => Number.isInteger(port) && port > 0 && port < 65536)
     : [];
@@ -100,6 +102,11 @@ function BrowserPanel({ client, active, t }) {
   useEffect(() => {
     if (active) setActivated(true);
   }, [active]);
+
+  useEffect(() => {
+    if (!refreshKey) return;
+    setApplied((current) => ({ ...current, nonce: current.nonce + 1 }));
+  }, [refreshKey]);
 
   useEffect(() => {
     if (!activated || !hasPorts) return undefined;
@@ -542,6 +549,10 @@ export default function WebVmWorkspace() {
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [view, setView] = useState("web");
+  const [workspaceRevision, setWorkspaceRevision] = useState(0);
+  const notifyWorkspaceChange = useCallback(() => {
+    setWorkspaceRevision((value) => value + 1);
+  }, []);
   const [fullscreenMode, setFullscreenMode] = useState(null);
   const fullscreen = fullscreenMode !== null;
   const panelRefs = useRef({});
@@ -738,6 +749,8 @@ export default function WebVmWorkspace() {
         target = panel.querySelector("iframe.vm-browser-frame")
           ?? panel.querySelector(".vm-browser-bar input")
           ?? panel;
+      } else if (id === "files") {
+        target = panel.querySelector(".vm-file-row") ?? panel;
       }
       target.focus({ preventScroll: true });
     });
@@ -747,9 +760,15 @@ export default function WebVmWorkspace() {
   const ready = Boolean(readyInfo && client);
   const writable = checkpoint?.writable !== false;
   const saveLabel = saving ? t("demo.saving", "Saving…") : t("demo.save", "Save");
-  const saveStatus = checkpoint?.state === "disabled"
+  const checkpointNotice = checkpoint?.state === "disabled"
     ? t("demo.saveRequiresHttps")
-    : writable ? saveMessage : t("demo.locked", "Another tab owns this workspace checkpoint.");
+    : checkpoint?.state === "locked"
+      ? t("demo.locked", "Another tab owns this workspace checkpoint.")
+      : checkpoint?.writable === false
+        ? checkpoint.error || t("demo.locked", "Another tab owns this workspace checkpoint.")
+        : "";
+  const saveStatus = writable ? saveMessage : checkpointNotice;
+  const visibleCheckpointNotice = ready ? checkpointNotice : "";
   const resetLabel = t("demo.reset", "Reset");
   const fullscreenLabel = fullscreen ? t("demo.exitFullscreen", "Exit fullscreen") : t("demo.fullscreen", "Fullscreen");
 
@@ -809,6 +828,7 @@ export default function WebVmWorkspace() {
             </button>
           </div>
         </div>
+        {visibleCheckpointNotice && <p className="vm-checkpoint-note" role="status">{visibleCheckpointNotice}</p>}
         <div ref={panelsRef} className="vm-tab-panels">
           {!configured ? (
             <div className="vm-panel">
@@ -835,7 +855,9 @@ export default function WebVmWorkspace() {
                 ) : id === "web" ? (
                   <WebPanel client={client} active={view === id} t={t} />
                 ) : id === "browser" ? (
-                  <BrowserPanel client={client} active={view === id} t={t} />
+                  <BrowserPanel client={client} active={view === id} t={t} refreshKey={workspaceRevision} />
+                ) : id === "files" ? (
+                  <VmFilesPanel client={client} active={view === id} t={t} onWorkspaceChange={notifyWorkspaceChange} />
                 ) : (
                   <TerminalPanel client={client} channel={channel} active={view === id}
                     ariaLabel={id === "shell" ? t("demo.shellAria") : t("demo.terminalAria")} />

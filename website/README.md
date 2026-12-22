@@ -211,6 +211,18 @@ flowchart TB
   request, 1 MiB response and 4 concurrent-stream limits. Cyclic CSS imports
   are skipped. The preview queue holds up to 48 requests, and time spent
   waiting in that queue counts toward each request's timeout.
+- **Files**: browses the uncompressed workspace tar from `exportWorkspace()`
+  in a client-side tree. UTF-8 text files are editable (up to 512 KiB) with
+  Save/Revert, `Ctrl/Cmd+S`, unsaved-change confirmation, and New file/New
+  folder actions; saves build a tar overlay and call `importWorkspace()`.
+  Images, audio and video preview read-only via object URLs, while unknown
+  binary files show metadata and remain downloadable. The whole workspace
+  can be downloaded, and drag-and-drop (files or folders) or the Import
+  button imports into `/workspace` with overwrite confirmation and a 16 MiB
+  limit. Imports and saves notify the Preview tab to reload automatically.
+  It works without a writable checkpoint lock, though changes still need a
+  writable tab to be checkpointed; deletion, renaming, moving and paths
+  outside `/workspace` remain unsupported until the guest FS protocol lands.
 - **Guest instructions**: edit [`demo/workspace-instructions.md`](demo/workspace-instructions.md)
   (up to 8 KiB UTF-8) and rebuild the website. `prepare:site` includes the
   text in `/webvm/config.json`. On a fresh boot the worker appends a single
