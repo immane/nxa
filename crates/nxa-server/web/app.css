@@ -200,6 +200,32 @@
   --shadow: 0 18px 60px rgb(0 0 0 / 60%);
 }
 
+:root[data-theme="matrix"],
+.theme-preview[data-theme="matrix"] {
+  color-scheme: dark;
+  --bg: #010503;
+  --panel: #050e08;
+  --raised: #0a1a10;
+  --fg: #cdf7d9;
+  --muted: #74b088;
+  --line: #143520;
+  --line-strong: #23693d;
+  --accent: #3dff7f;
+  --accent-ink: #021007;
+  --accent-soft: #0b2815;
+  --user-bg: #0d2a17;
+  --code-bg: #000301;
+  --danger: #ff8f8f;
+  --danger-soft: #3a1618;
+  --warning: #e8f27a;
+  --warning-soft: #2a2e10;
+  --shadow: 0 18px 60px rgb(0 0 0 / 70%), 0 0 0 1px rgb(61 255 127 / 6%);
+  --matrix-rain:
+    repeating-linear-gradient(90deg, transparent 0 37px, rgb(61 255 127 / 9%) 37px 39px, transparent 39px 113px),
+    repeating-linear-gradient(90deg, transparent 0 71px, rgb(61 255 127 / 6%) 71px 72px, transparent 72px 157px),
+    repeating-linear-gradient(90deg, rgb(61 255 127 / 3%) 0 1px, transparent 1px 19px);
+}
+
 :root[data-theme="fjord"],
 .theme-preview[data-theme="fjord"] {
   color-scheme: dark;
@@ -461,6 +487,24 @@ body {
   color: var(--fg);
   display: grid;
   grid-template-columns: var(--sidebar-custom-width, var(--sidebar-width)) minmax(0, 1fr);
+}
+
+/* Keep the digital rain static behind text and leave custom backdrops visible. */
+:root[data-theme="matrix"] body:not([data-backdrop="image"]) {
+  background:
+    radial-gradient(ellipse 80% 40% at 50% -10%, rgb(61 255 127 / 10%), transparent 70%),
+    linear-gradient(180deg, transparent 0, var(--bg) 82%),
+    var(--matrix-rain),
+    var(--bg);
+}
+
+:root[data-theme="matrix"] body:not([data-backdrop="image"]) .composer-region {
+  background: transparent;
+}
+
+:root[data-theme="matrix"] ::selection {
+  background: rgb(61 255 127 / 30%);
+  color: #effff3;
 }
 
 [hidden] {
@@ -3487,6 +3531,13 @@ dialog .theme-card {
   border-radius: 5px;
   background: var(--bg);
   overflow: hidden;
+}
+
+.theme-preview[data-theme="matrix"] {
+  background:
+    linear-gradient(180deg, transparent 0, var(--bg) 90%),
+    var(--matrix-rain),
+    var(--bg);
 }
 
 .theme-preview::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 22px; background: var(--panel); border-right: 1px solid var(--line); }

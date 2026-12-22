@@ -273,11 +273,10 @@ P3 isolated renderer. BusyBox `httpd` serves `/workspace/site` on port 8000,
 and the baked `/workspace/AGENTS.md` is automatically loaded into session
 instructions by the nxa runtime so guest agents know the environment limits.
 The website build patches the copied nxa Web shell's `app.js` to route
-confirmations through the host modal hook and adds a website-only Matrix theme
-to its copied `app.js`, `app.css`, `index.html` and `zh-CN.mjs`;
-`crates/nxa-server/web/` and released binaries remain unchanged. The
-anchor-based patches and their tests must be maintained whenever upstream Web
-shell files change; missing anchors fail the website build.
+confirmations through the host modal hook. That patch and its test rely on
+source anchors; missing anchors fail the website build. The iframe requests
+the built-in Matrix theme via `defaultTheme=matrix` as its fallback when no
+valid theme preference is saved.
 
 ### Workspace Files panel
 
