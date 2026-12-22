@@ -680,6 +680,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         created.collectionBehavior.insert(.fullScreenPrimary)
         created.delegate = self
         created.isReleasedWhenClosed = false
+        created.minSize = NSSize(width: 480, height: 420)
         created.center()
         created.setFrameAutosaveName("NxaWorkspace")
         window = created
