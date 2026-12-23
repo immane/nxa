@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { SITE_SECTIONS } from "../lib/vm/preview-site";
 import { useI18n, LOCALES } from "./I18n";
 import WebVmWorkspace from "./WebVmWorkspace";
 import { lockZoom } from "./inputGuards";
@@ -26,7 +27,7 @@ function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", sel
   );
 }
 
-function ProductPreview() {
+function ProductPreview({ hidden }) {
   const { t } = useI18n();
   const [view, setView] = useState("terminal");
   const views = [
@@ -35,7 +36,7 @@ function ProductPreview() {
     ["desktop", t("hero.desktop")],
   ];
   return (
-    <figure className="term showcase">
+    <figure className="term showcase" data-nxa-region="hero.media" hidden={hidden}>
       <div className="term-bar">
         <span className="lights" aria-hidden="true"><i /><i /><i /></span>
         <div role="group" aria-label={t("surfaces.aria")}>
@@ -61,6 +62,26 @@ function ProductPreview() {
 
 export default function LandingPage() {
   const { locale, setLocale, t } = useI18n();
+  const [appearance, setAppearance] = useState(null);
+  const { layout = {}, text = {} } = appearance ?? {};
+  const hidden = layout.hide ?? [];
+  const order = layout.order && [
+    ...layout.order,
+    ...SITE_SECTIONS.filter((section) => !layout.order.includes(section)),
+  ];
+
+  useEffect(() => {
+    if (!appearance) return;
+    const { style } = document.body;
+    for (const [name, value] of Object.entries(appearance.theme)) {
+      style.setProperty(`--site-${name}`, name === "radius" ? `${value}px` : value);
+    }
+    document.body.dataset.siteAppearance = "";
+    return () => {
+      delete document.body.dataset.siteAppearance;
+      for (const name of Object.keys(appearance.theme)) style.removeProperty(`--site-${name}`);
+    };
+  }, [appearance]);
 
   useEffect(() => lockZoom(window), []);
 
@@ -100,7 +121,7 @@ export default function LandingPage() {
   return (
     <>
       <a className="skip" href="#main">{t("nav.skip", "Skip to content")}</a>
-      <header className="nav" id="top">
+      <header className="nav" id="top" data-nxa-region="nav">
         <a className="brand" href="#top" aria-label={t("nav.home", "nxa home")}>
           <img src="/assets/nxa-icon.svg" alt="" width={22} height={22} />
           <span>nxa</span>
@@ -148,14 +169,23 @@ export default function LandingPage() {
         </div>
       </header>
 
-      <main id="main">
-        <section className="hero" aria-labelledby="hero-title">
+      <main id="main"
+        data-site-width={layout.width}
+        data-site-hero={layout.hero}
+        data-site-align={layout.align}
+        data-site-spacing={layout.spacing}
+        data-site-order={order ? "" : undefined}
+        style={order ? Object.fromEntries(order.map((section, index) => [`--site-order-${section}`, index])) : undefined}
+      >
+        <section className="hero" data-nxa-region="hero" aria-labelledby="hero-title">
           <div className="hero-copy">
             <p className="eyebrow"><span className="dot" aria-hidden="true" />nxa / Rust · MIT · Beta</p>
-            <h1 id="hero-title">
-              {t("hero.headline")} <span>{t("hero.accent")}</span>
+            <h1 id="hero-title" data-nxa-region="hero.title">
+              {text["hero.title"] ?? <>{t("hero.headline")} <span>{t("hero.accent")}</span></>}
             </h1>
-            <p className="lede">{t("hero.lede")}</p>
+            <p className="lede" data-nxa-region="hero.intro" hidden={hidden.includes("hero.intro")}>
+              {text["hero.intro"] ?? t("hero.lede")}
+            </p>
             <div className="actions">
               <a className="btn primary" href="#demo">
                 <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m4 5 7 7-7 7m9-1h8" /></svg>
@@ -168,15 +198,15 @@ export default function LandingPage() {
             </div>
             <p className="note">macOS arm64 · Linux x86_64 · Windows x64</p>
           </div>
-          <ProductPreview />
+          <ProductPreview hidden={hidden.includes("hero.media")} />
         </section>
 
-        <WebVmWorkspace />
+        <WebVmWorkspace appearance={appearance} onSite={setAppearance} />
 
-        <div className="overview section">
+        <div className="overview section" data-nxa-region="overview">
           <section className="highlights" aria-labelledby="small-title">
             <p className="kicker">02 / nxa</p>
-            <h2 id="small-title">{t("hero.tagline")}</h2>
+            <h2 id="small-title" data-nxa-region="overview.title">{text["overview.title"] ?? t("hero.tagline")}</h2>
             <a className="package-size" href="https://github.com/immane/nxa/releases/tag/v0.5.1-beta.3">
               <svg viewBox="0 0 32 32" aria-hidden="true" shapeRendering="crispEdges">
                 <path fill="#278351" d="M2 1h24l5 5v25H2z" />
@@ -224,7 +254,7 @@ export default function LandingPage() {
           </section>
         </div>
 
-        <section id="install" className="section" aria-labelledby="install-title">
+        <section id="install" className="section" data-nxa-region="install" aria-labelledby="install-title">
           <header className="section-head">
             <p className="kicker">04 / {t("nav.install")}</p>
             <h2 id="install-title">{t("install.title", "Get started")}</h2>

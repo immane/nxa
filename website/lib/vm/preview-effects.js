@@ -8,8 +8,11 @@ export function layerDocument(css, js) {
     <style>:root{color-scheme:light}html,body{margin:0;width:100%;height:100%;overflow:hidden}</style>
     <body><script>
       addEventListener("message", event => {
-        if (event.source === parent && event.data?.type === "nxa-signal")
+        if (event.source !== parent) return;
+        if (event.data?.type === "nxa-signal")
           dispatchEvent(new CustomEvent("signal", { detail: event.data.value }));
+        if (event.data?.type === "nxa-layout")
+          dispatchEvent(new CustomEvent("layout", { detail: event.data.value }));
       });
       {
         const {css, js} = ${source};
@@ -23,10 +26,17 @@ export function layerDocument(css, js) {
     </script>`;
 }
 
-export function createPreviewEffects(onActive) {
+export function createPreviewEffects(onActive, workspace) {
   const layers = new Map();
   const lastMount = new Map();
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let layout = null;
+
+  function publishLayout(layer) {
+    if (layout && layer.ready) {
+      layer.frame.contentWindow?.postMessage({ type: "nxa-layout", value: layout }, "*");
+    }
+  }
 
   function clear(name) {
     const layer = layers.get(name);
@@ -44,7 +54,7 @@ export function createPreviewEffects(onActive) {
     layer.pending = undefined;
   }
 
-  function handle({ name, action, css = "", js = "", value }) {
+  function handle({ name, action, css = "", js = "", value, blend = "screen" }) {
     if (name !== "background" && name !== "effects") return;
     if (action === "clear") return clear(name);
     if (reduced.matches) return;
@@ -56,6 +66,7 @@ export function createPreviewEffects(onActive) {
       return;
     }
     if (action !== "set" || typeof css !== "string" || typeof js !== "string"
+        || !["screen", "normal"].includes(blend)
         || (!css && !js) || css.length + js.length > 65536) return;
     const now = performance.now();
     if (now - (lastMount.get(name) ?? -Infinity) < 250) return;
@@ -64,6 +75,7 @@ export function createPreviewEffects(onActive) {
     clear(name);
     const frame = document.createElement("iframe");
     frame.className = `preview-fx preview-${name}`;
+    if (name === "effects" && blend === "normal") frame.className += " preview-effects-normal";
     frame.setAttribute("sandbox", "allow-scripts");
     frame.setAttribute("aria-hidden", "true");
     frame.inert = true;
@@ -76,9 +88,11 @@ export function createPreviewEffects(onActive) {
       if (layer.ready) return clear(name);
       layer.ready = true;
       flush(layer);
+      publishLayout(layer);
     };
     frame.srcdoc = layerDocument(css, js);
-    document.body.append(frame);
+    const container = name === "effects" && workspace ? workspace : document.body;
+    container.append(frame);
     if (!others) onActive(true);
   }
 
@@ -89,6 +103,10 @@ export function createPreviewEffects(onActive) {
   reduced.addEventListener("change", reset);
   return {
     handle, reset,
+    updateLayout(next) {
+      layout = next;
+      for (const layer of layers.values()) publishLayout(layer);
+    },
     dispose() {
       reduced.removeEventListener("change", reset);
       reset();

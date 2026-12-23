@@ -7,6 +7,7 @@ import {
   PreviewAssets,
   processCss,
 } from "../preview.js";
+import { parseSiteAppearance } from "../preview-site.js";
 
 function streamResponse(status, contentType, body) {
   const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
@@ -235,6 +236,66 @@ test("preview visuals require the current frame and token, validate colors and r
   assert.deepEqual(hidden, [{ type: "nxa-preview-hidden" }]);
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.deepEqual(changes, [palette, null]);
+});
+
+test("site appearance rejects unknown controls, unsafe values and invalid reorderings atomically", () => {
+  const edit = {
+    theme: { background: "#071022", radius: 8 },
+    layout: { order: ["workspace", "hero"], width: "full", hide: ["hero.media"] },
+    text: { "workspace.title": "Winter terminal", "workspace.before": "<snow>" },
+  };
+  assert.deepEqual(parseSiteAppearance(edit), edit);
+  for (const invalid of [
+    { layout: { hide: ["workspace.toolbar"] } },
+    { layout: { order: ["workspace", "workspace"] } },
+    { theme: { background: "url(https://example.com/image)" } },
+    { theme: { radius: 999 } },
+    { text: { "workspace.before": "x".repeat(281) } },
+    { text: { "workspace.title": "\u0000" } },
+    { text: { "nav": "Replace navigation" } },
+  ]) assert.equal(parseSiteAppearance({ ...edit, ...invalid }), null);
+});
+
+test("site edits and geometry belong to the active preview and pause clears pending changes", async (t) => {
+  const previousWindow = globalThis.window;
+  globalThis.window = { addEventListener() {}, removeEventListener() {} };
+  const session = new GuestPreviewSession({ client: {}, container: { replaceChildren() {} }, port: 8000 });
+  t.after(() => {
+    session.dispose();
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  });
+
+  const posted = [];
+  const frame = { postMessage: (message) => posted.push(message) };
+  session.frame = { contentWindow: frame, remove() {} };
+  session.token = "current";
+  const send = (message, source = frame, token = "current") => session.onMessage({
+    source, data: { __nxaPreview: true, token, ...message },
+  });
+  const edits = [];
+  session.onSite = (edit) => edits.push(edit);
+  const layout = { viewport: { width: 1280, height: 720 }, regions: {}, fullscreen: false };
+  session.updateSiteLayout(layout);
+  send({ type: "site-layout-watch", watch: true }, {});
+  send({ type: "site-layout-watch", watch: true }, frame, "stale");
+  assert.deepEqual(posted, []);
+  send({ type: "site-layout-watch", watch: true });
+  assert.deepEqual(posted, [{ __nxaPreview: true, token: "current", type: "site-layout", layout }]);
+  send({ type: "site-layout-watch", watch: false });
+  session.updateSiteLayout({ ...layout, fullscreen: true });
+  assert.equal(posted.length, 1);
+
+  send({ type: "site", appearance: { theme: { accent: "#aaccee" } } });
+  send({ type: "site", appearance: { layout: { width: "wide" } } });
+  send({ type: "site", appearance: { layout: { width: "full" } } }, frame, "stale");
+  await new Promise((resolve) => setTimeout(resolve, 280));
+  assert.deepEqual(edits, [{ theme: {}, layout: { width: "wide" }, text: {} }]);
+  send({ type: "site", appearance: { layout: { width: "full" } } });
+  session.pauseVisuals();
+  send({ type: "site", appearance: { layout: { width: "wide" } } });
+  await new Promise((resolve) => setTimeout(resolve, 280));
+  assert.deepEqual(edits, [{ theme: {}, layout: { width: "wide" }, text: {} }, null]);
 });
 
 test("GuestPreviewSession rejects duplicate pending runtime request ids", async (t) => {

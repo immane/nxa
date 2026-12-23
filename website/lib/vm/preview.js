@@ -8,6 +8,7 @@
 // are bridged over a token-checked postMessage channel; the iframe has no
 // network or host-origin access of its own.
 
+import { parseSiteAppearance } from "./preview-site.js";
 import { isFramingBlocked, renderGuestResponse } from "./sandbox.js";
 
 export const PREVIEW_LIMITS = Object.freeze({
@@ -748,7 +749,12 @@ export class GuestPreviewSession {
     this.title = title;
     this.onNavigate = onNavigate;
     this.onTheme = null;
+    this.onSite = null;
     this.effects = null;
+    this.siteTimer = null;
+    this.pendingSite = null;
+    this.siteLayout = null;
+    this.watchingLayout = false;
     this.visualsPaused = false;
     this.themeTimer = null;
     this.pendingTheme = null;
@@ -784,6 +790,7 @@ export class GuestPreviewSession {
     const generation = ++this.generation;
     this.loadAbort?.abort();
     this.#cancelRuntime();
+    this.watchingLayout = false;
     this.token = "";
     const controller = new AbortController();
     this.loadAbort = controller;
@@ -871,8 +878,29 @@ export class GuestPreviewSession {
     clearTimeout(this.themeTimer);
     this.themeTimer = null;
     this.pendingTheme = null;
+    this.clearSite();
     this.onTheme?.(null);
     this.effects?.reset();
+  }
+
+  clearSite() {
+    clearTimeout(this.siteTimer);
+    this.siteTimer = null;
+    this.pendingSite = null;
+    this.onSite?.(null);
+  }
+
+  updateSiteLayout(layout) {
+    this.siteLayout = layout;
+    this.effects?.updateLayout(layout);
+    this.#sendSiteLayout();
+  }
+
+  #sendSiteLayout() {
+    if (!this.watchingLayout || !this.siteLayout || !this.token) return;
+    this.frame?.contentWindow?.postMessage({
+      __nxaPreview: true, token: this.token, type: "site-layout", layout: this.siteLayout,
+    }, "*");
   }
 
   #handleMessage(event) {
@@ -882,6 +910,26 @@ export class GuestPreviewSession {
     if (!this.token || message.token !== this.token) return;
     if (message.type === "effect") {
       if (!this.visualsPaused) this.effects?.handle(message);
+      return;
+    }
+    if (message.type === "site-layout-watch") {
+      this.watchingLayout = message.watch === true;
+      this.#sendSiteLayout();
+      return;
+    }
+    if (message.type === "site") {
+      if (this.visualsPaused || !this.onSite) return;
+      if (message.appearance === null) {
+        this.clearSite();
+        return;
+      }
+      const appearance = parseSiteAppearance(message.appearance);
+      if (!appearance) return;
+      this.pendingSite = appearance;
+      this.siteTimer ??= setTimeout(() => {
+        this.siteTimer = null;
+        this.onSite?.(this.pendingSite);
+      }, 250);
       return;
     }
     if (message.type === "theme") {
@@ -1121,19 +1169,38 @@ function guestRuntime(config) {
 
   function visualLayer(name) {
     return {
-      set({ css = "", js = "" }) {
+      set({ css = "", js = "", blend = "screen" }) {
         if (typeof js === "function") js = `(${js.toString()})();`;
-        post({ type: "effect", name, action: "set", css, js });
+        post({ type: "effect", name, action: "set", css, js, blend });
       },
       emit: (value) => post({ type: "effect", name, action: "emit", value }),
       clear: () => post({ type: "effect", name, action: "clear" }),
     };
   }
 
+  const layoutListeners = new Set();
+  let lastLayout = null;
   window.nxa = {
     theme: { set: (name) => post({ type: "theme", name }) },
     background: visualLayer("background"),
     effects: visualLayer("effects"),
+    site: {
+      set: (appearance) => post({ type: "site", appearance }),
+      clear: () => post({ type: "site", appearance: null }),
+      onLayout(listener) {
+        if (typeof listener !== "function") throw new TypeError("A layout listener is required");
+        if (!layoutListeners.size) post({ type: "site-layout-watch", watch: true });
+        layoutListeners.add(listener);
+        if (lastLayout) listener(lastLayout);
+        return () => {
+          layoutListeners.delete(listener);
+          if (!layoutListeners.size) {
+            lastLayout = null;
+            post({ type: "site-layout-watch", watch: false });
+          }
+        };
+      },
+    },
     reset: () => post({ type: "theme", name: null }),
   };
 
@@ -1144,8 +1211,13 @@ function guestRuntime(config) {
       !message
       || message.__nxaPreview !== true
       || message.token !== token
-      || message.type !== "response"
     ) return;
+    if (message.type === "site-layout") {
+      lastLayout = message.layout;
+      for (const listener of layoutListeners) listener(lastLayout);
+      return;
+    }
+    if (message.type !== "response") return;
     const entry = pending.get(message.id);
     if (!entry) return;
     pending.delete(message.id);
