@@ -15,6 +15,13 @@ WORK=/work
 SOURCE_DATE_EPOCH=1797494600
 BUILD_ID=$(tr -d '\r\n' <"$SRC/packaging/webvm/rootfs/etc/nxa-webvm/build-id")
 
+NXA_ESBUILD=${NXA_ESBUILD:-esbuild}
+if [ "$("$NXA_ESBUILD" --version 2>/dev/null || true)" != 0.28.2 ]; then
+    echo 'Set NXA_ESBUILD to the esbuild 0.28.2 executable for Web asset minification.' >&2
+    exit 1
+fi
+export NXA_ESBUILD
+
 TOOLCHAIN_URL=https://musl.cc/i686-linux-musl-cross.tgz
 TOOLCHAIN_SHA256=93bd5504d5d0349258c43d7a668b506acbd627d31c0843a96e4b4c47b27a0180
 LINUX_VERSION=6.18.7
@@ -265,8 +272,14 @@ test "$(cat "$ROOTFS/etc/nxa-webvm/build-id" | tr -d '\r\n')" = "$BUILD_ID"
 find "$ROOTFS" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 (
     cd "$ROOTFS"
-    find . -print0 | LC_ALL=C sort -z | cpio --reproducible --null -o -H newc --quiet | gzip -n -9 >"$OUT/nxa-webvm-rootfs.cpio.gz"
+    find . -print0 | LC_ALL=C sort -z | cpio --reproducible --null -o -H newc --quiet >"$WORK/rootfs.cpio"
 )
+# Keep the existing kernel's gzip initramfs format: enabling xz or zstd
+# decompression would require rebuilding the website kernel. Zopfli emits a
+# standard gzip stream, reducing the download without changing the inflate
+# path used at boot.
+zopfli -c "$WORK/rootfs.cpio" >"$OUT/nxa-webvm-rootfs.cpio.gz"
+rm -f "$WORK/rootfs.cpio"
 chmod 0644 "$OUT/nxa-webvm-bzImage" "$OUT/nxa-webvm-rootfs.cpio.gz"
 
 ROOTFS_LIST="$CACHE/rootfs.list"

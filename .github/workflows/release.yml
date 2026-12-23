@@ -42,7 +42,12 @@ jobs:
           python-version: "3.12"
       - name: Build native CLI archive
         if: runner.os == 'Linux'
-        run: python3 scripts/package-release.py --output-dir dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/nxa-build" --ignore-scripts --no-audit --no-fund @esbuild/linux-x64@0.28.2
+          export NXA_ESBUILD="$RUNNER_TEMP/nxa-build/node_modules/@esbuild/linux-x64/bin/esbuild"
+          python3 scripts/package-release.py --output-dir dist
       - name: Verify the installed stdio TUI
         if: runner.os == 'Linux'
         shell: bash
@@ -114,6 +119,8 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y gcc-i686-linux-gnu libc6-dev-i386-cross
+          npm install --prefix "$RUNNER_TEMP/nxa-build" --ignore-scripts --no-audit --no-fund @esbuild/linux-x64@0.28.2
+          export NXA_ESBUILD="$RUNNER_TEMP/nxa-build/node_modules/@esbuild/linux-x64/bin/esbuild"
           cargo build --locked -p nxa-cli --profile release-linux-package --target i686-unknown-linux-musl
           mkdir -p dist
           cp target/i686-unknown-linux-musl/release-linux-package/nxa dist/nxa-i686-linux-musl

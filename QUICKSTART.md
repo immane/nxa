@@ -95,7 +95,7 @@ and may incur provider charges.
 | Target | Build on the target platform | Contents |
 | --- | --- | --- |
 | macOS arm64 | `sh scripts/package-macos-dmg.sh` | One DMG: native App, embedded Web, TUI, Server, live one-shot and both Headless modes |
-| Linux x86_64 | `python3 scripts/package-release.py --offline` | One `.tar.gz`: embedded Web through Server, TUI, live one-shot and both Headless modes; no desktop App |
+| Linux x86_64 | `python3 scripts/package-release.py --offline` | One `.tar.gz`: minified embedded Web through Server, TUI, live one-shot and both Headless modes; no desktop App |
 | Windows 11 x64 | `python -B packaging/windows/build.py --fetch-build-sdk --output-dir dist` | One portable ZIP: `nxa.exe` desktop App and the shared `nxa-cli.exe` console/backend ([prerequisites](packaging/windows/README.md)) |
 
 For a CI build without publication, run **Release** on the desired source ref
@@ -115,10 +115,12 @@ No second backend executable is needed.
 
 ### Build and install the Unix CLI archive
 
-Packaging requires Python 3.11+ and the normal Rust build prerequisites. It
-builds the current host target on Linux or macOS (no cross compilation), with
-container support in the shared backend, in a separate
-`target/release-package` directory:
+Packaging requires Python 3.11+, the normal Rust build prerequisites and, on
+Linux, esbuild 0.28.2 for default Web asset minification. Install `esbuild`
+on `PATH` or set `NXA_ESBUILD` to its absolute path; the installed archive
+does not require esbuild. It builds the current host target on Linux or macOS
+(no cross compilation), with container support in the shared backend, in a
+separate `target/release-package` directory:
 
 ```sh
 python3 scripts/package-release.py --offline
