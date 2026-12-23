@@ -5,7 +5,7 @@ import { PREVIEW_CSP } from "./preview.js";
 export function layerDocument(css, js) {
   const source = JSON.stringify({ css, js }).replaceAll("<", "\\u003c");
   return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">
-    <style>html,body{margin:0;width:100%;height:100%;overflow:hidden}</style>
+    <style>:root{color-scheme:light}html,body{margin:0;width:100%;height:100%;overflow:hidden}</style>
     <body><script>
       addEventListener("message", event => {
         if (event.source === parent && event.data?.type === "nxa-signal")

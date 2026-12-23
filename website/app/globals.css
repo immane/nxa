@@ -84,7 +84,8 @@ body[data-preview-theme] :is(.hero, .overview, #install, .workspace-wrap > .sect
 }
 body[data-preview-theme] .hero h1 span { text-shadow: 0.045em 0.055em 0 var(--preview-edge), var(--glow); }
 body[data-preview-theme] .vm-workspace { box-shadow: 0 0 0 1px var(--preview-accent), 0 0 56px var(--preview-haze); }
-.preview-fx { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; }
+/* Match the layer document so the browser preserves its transparent canvas. */
+.preview-fx { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; color-scheme: light; }
 .preview-background { z-index: -1; opacity: .75; }
 .preview-effects { z-index: 30; opacity: .55; mix-blend-mode: screen; }
 
