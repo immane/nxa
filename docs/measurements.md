@@ -58,6 +58,23 @@ loopback `/health` went from 3.6 ms to 4.1 ms (p95: 5.2 ms to 4.9 ms). The
 optimized build had a 725.8 ms first-run sample. This measures server readiness,
 not when the WebKit workspace becomes interactive.
 
+### macOS packaged Web assets (0.5.2-beta.0)
+
+On 2026-12-23, two local arm64 builds used Rust 1.99.0, the same Swift
+module-map overlay, `container` and the normal signed HFS+/ULMO packager.
+The second build minified `app.js` and `app.css` with esbuild 0.28.2 before
+embedding. No minifier or extra decoder is installed with the app.
+
+| Assets | Signed multicall binary | Repacked DMG | Usable headroom |
+| --- | ---: | ---: | ---: |
+| Original | 4,575,040 B | 1,466,278 B | 8,281 B |
+| Minified | 4,378,048 B | 1,442,186 B | 32,373 B |
+
+The measured DMG saving was 24,092 bytes in this pair of builds. The
+installed CLI and PTY checks passed. A local Chrome smoke test against the
+packaged server loaded the minified assets, opened Settings and switched
+to Simplified Chinese. This did not exercise the native WebKit window.
+
 ### Full LTO adoption for writable Helpers
 
 The writable Helpers candidate was measured on Apple Silicon macOS 26.3.1 with

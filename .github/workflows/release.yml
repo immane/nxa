@@ -72,6 +72,8 @@ jobs:
             brew install xz
             export PATH="$(brew --prefix xz)/bin:$PATH"
           fi
+          npm install --prefix "$RUNNER_TEMP/nxa-build" --ignore-scripts --no-audit --no-fund @esbuild/darwin-arm64@0.28.2
+          export NXA_ESBUILD="$RUNNER_TEMP/nxa-build/node_modules/@esbuild/darwin-arm64/bin/esbuild"
           scripts/package-macos-dmg.sh "$PWD/dist-macos"
           sh scripts/check-macos-dmg.sh "$PWD/dist-macos/nxa-macos-arm64.dmg"
           mkdir dist

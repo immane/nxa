@@ -301,6 +301,16 @@ streaming/cancellation and Stage 3 parity fixtures through `nxa tui` with no
 sibling Headless executable. These tests do not launch the macOS App or
 exercise container isolation.
 
+The macOS packager requires esbuild 0.28.2. To use the same standalone
+binary as release CI on Apple Silicon, run:
+
+```sh
+npm install --prefix "$PWD/target/nxa-build" --ignore-scripts --no-audit --no-fund @esbuild/darwin-arm64@0.28.2
+export NXA_ESBUILD="$PWD/target/nxa-build/node_modules/@esbuild/darwin-arm64/bin/esbuild"
+cargo test -p nxa-server --locked --offline --test behavior web_shell::
+```
+
+Unset `NXA_ESBUILD` for ordinary development with the original Web sources.
 Use `scripts/package-macos-dmg.sh --five-surface OUT` for a signed local App
 candidate. Both invocations report the repacked size and reject oversized
 images. Run `sh scripts/check-macos-dmg.sh OUT/nxa-macos-arm64.dmg` to verify

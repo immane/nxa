@@ -204,7 +204,10 @@ server or fall back to an in-process backend if that child is unavailable.
 
 For the experimental Apple Silicon menu-bar app and drag-to-Applications DMG,
 run `scripts/package-macos-dmg.sh` on an arm64 Mac with matching Xcode/Swift and
-Rust toolchains. It builds the bundled server with the `release-package` Cargo
+Rust toolchains, Python 3, xz with ARM64 BCJ and esbuild 0.28.2. Put `esbuild`
+on `PATH` or set `NXA_ESBUILD` to its absolute path. The packager minifies
+the embedded JavaScript and CSS at build time; the installed app does not
+require esbuild. It builds the bundled server with the `release-package` Cargo
 profile, which strips symbol tables and favors size; use the ordinary release
 profile when you need symbols for local diagnosis. The app starts the loopback
 server and opens the workspace
