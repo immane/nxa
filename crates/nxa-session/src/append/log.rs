@@ -2,6 +2,8 @@ use super::*;
 use std::io::{Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
 
+pub(super) mod rewrite;
+
 // A retry lookup must not disturb an in-progress sequential fold.
 struct Cursor<'a> {
     file: &'a File,

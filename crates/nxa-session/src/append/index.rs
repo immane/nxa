@@ -10,7 +10,7 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    fn value(&self) -> Value {
+    pub(super) fn value(&self) -> Value {
         json!({"session":self.id.as_str(),"generation":self.generation,"logical_revision":self.revision,"project":self.project})
     }
 
@@ -329,6 +329,26 @@ impl AppendOnlySessionStore {
             }
             (Some(old), Some(new))
                 if old.id == new.id
+                    && old.project == new.project
+                    && new.generation == epoch + 1
+                    && old.generation <= epoch
+                    && new.revision > old.revision
+                    && offset == 0 =>
+            {
+                let stage = dir.join(INITIAL);
+                if stage.try_exists().map_err(io_error)? {
+                    if published {
+                        return Err(invalid());
+                    }
+                    let original = Log::open(existing(&path, false)?, old.clone(), false)?;
+                    let replacement = Log::open(existing(&stage, false)?, new.clone(), false)?;
+                    original.verify_evidence(&replacement)?;
+                    fs::rename(stage, &path).map_err(io_error)?;
+                }
+                Log::open(existing(&path, false)?, new.clone(), false)?;
+            }
+            (Some(old), Some(new))
+                if old.id == new.id
                     && old.generation == new.generation
                     && old.project == new.project
                     && old.revision < new.revision =>
@@ -418,7 +438,18 @@ impl AppendOnlySessionStore {
         id: &SessionId,
         old: Option<&Entry>,
         cp: Option<&SessionCheckpoint>,
+        log: Option<&mut Log>,
+    ) -> Result<Option<Entry>, AgentError> {
+        self.publish_change(id, old, cp, log, None)
+    }
+
+    pub(super) fn publish_change(
+        &self,
+        id: &SessionId,
+        old: Option<&Entry>,
+        cp: Option<&SessionCheckpoint>,
         mut log: Option<&mut Log>,
+        rewrite: Option<&super::log::rewrite::Plan<'_>>,
     ) -> Result<Option<Entry>, AgentError> {
         let dir = self.directory(id);
         let path = dir.join(EVENTS);
@@ -432,7 +463,11 @@ impl AppendOnlySessionStore {
             let target = epoch.checked_add(1).ok_or_else(invalid)?;
             let after = cp.map(|cp| Entry {
                 id: id.clone(),
-                generation: old.map_or(target, |e| e.generation),
+                generation: if rewrite.is_some() {
+                    target
+                } else {
+                    old.map_or(target, |e| e.generation)
+                },
                 revision: cp.logical_revision(),
                 project: old.map_or_else(
                     || self.project.clone().unwrap_or_default(),
@@ -444,7 +479,11 @@ impl AppendOnlySessionStore {
             }
             remove(&staged)?;
             current.stage(&staged, id, old, after.as_ref())?;
-            if old.is_none() {
+            if let Some(plan) = rewrite {
+                let temp = dir.join(INITIAL);
+                remove(&temp)?;
+                plan.stage(&temp, after.as_ref().ok_or_else(invalid)?)?;
+            } else if old.is_none() {
                 if path.try_exists().map_err(io_error)? {
                     return Err(invalid());
                 }
@@ -458,6 +497,9 @@ impl AppendOnlySessionStore {
             let _lock = self.index_lock()?;
             if self.current()?.epoch != epoch {
                 continue;
+            }
+            if let Some(plan) = rewrite {
+                plan.check_original(&path)?;
             }
             let pending = json!({
                 "epoch": epoch,

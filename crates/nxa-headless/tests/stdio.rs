@@ -2248,7 +2248,10 @@ fn history_import_list_and_delete_over_stdio() {
 
     let imported = send_reply(&mut child, "import-1", "history.import", json!({}));
     #[cfg(target_os = "macos")]
-    assert_eq!(imported["reply"], "rejected", "{imported:?}");
+    {
+        assert_eq!(imported["reply"], "rejected", "{imported:?}");
+        assert_eq!(imported["error"]["code"], "migration-required");
+    }
     #[cfg(not(target_os = "macos"))]
     {
         assert_eq!(imported["reply"], "accepted", "{imported:?}");

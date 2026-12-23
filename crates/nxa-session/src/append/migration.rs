@@ -69,6 +69,39 @@ fn is_unified(root: &Path) -> Result<bool, AgentError> {
 }
 
 impl DirectorySessionStore {
+    /// Open only existing metadata. CLI previews must not initialize, repair
+    /// or truncate a store on the user's behalf.
+    pub fn inspect_unified(root: &Path) -> Result<AppendOnlySessionStore, AgentError> {
+        let root = std::path::absolute(root).map_err(io_error)?;
+        check_directory(&root)?;
+        let guard = existing(&sibling(&root, ".migration.lock")?, false)?;
+        guard
+            .try_lock_shared()
+            .map_err(|_| store_error("session migration is active"))?;
+        if sibling(&root, ".migration.json")?
+            .try_exists()
+            .map_err(io_error)?
+            || !is_unified(&root)?
+        {
+            return Err(store_error("migration required"));
+        }
+        let legacy = existing(&root.join("session-store.lock"), false)?;
+        legacy
+            .try_lock_shared()
+            .map_err(|_| store_error("session store already has a writer"))?;
+        existing(&root.join("index.lock"), false)?;
+        Ok(AppendOnlySessionStore {
+            root,
+            project: None,
+            workspace: None,
+            migration_guard: Some(guard),
+            _legacy_guard: legacy,
+            writers: HashMap::new(),
+            provisional: HashSet::new(),
+            read_cache: Mutex::new(None),
+        })
+    }
+
     /// The sibling lock also protects the gap between migration renames.
     pub fn open_unified(root: &Path) -> Result<AppendOnlySessionStore, AgentError> {
         let root = std::path::absolute(root).map_err(io_error)?;

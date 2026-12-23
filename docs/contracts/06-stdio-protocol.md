@@ -229,7 +229,8 @@ Pass `result.cursor` unchanged to the next `history.list` until omitted.
 The cursor is scoped to the project and index epoch. A terminal
 `run-finished` payload may include `session_size_warning: true` on crossing
 256 MiB; this is independent of the persistence result. Legacy import is
-handled by `nxa sessions migrate`, not by the unified history writer.
+handled by `nxa sessions migrate`. With unified history enabled,
+`history.import` returns `rejected` with code `migration-required`.
 
 `history.restore` creates a new live session whose session id is the saved
 `target` and loads the saved history into it with the runtime's restore

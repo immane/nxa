@@ -2842,6 +2842,25 @@ fn already_open_reply(id: &str) -> Value {
     )
 }
 
+#[cfg(target_os = "macos")]
+async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
+    if shared.history.is_none() {
+        return history_unavailable(id);
+    }
+    reply(
+        id,
+        CommandReply::Rejected,
+        Some(static_error(
+            ErrorCategory::UnsupportedCapability,
+            "migration-required",
+            "close session clients and use nxa sessions migrate --from legacy-v5",
+            RetryGuidance::DoNotRetry,
+        )),
+        None,
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
 async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
     let Some(store) = shared.history.clone() else {
         return history_unavailable(id);

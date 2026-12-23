@@ -1,0 +1,331 @@
+//! Offline maintenance. A plan borrows the validated log under its exclusive lease.
+use super::*;
+
+type EventVisitor<'a> = dyn FnMut(&str, &Value, &[u8]) -> Result<(), AgentError> + 'a;
+
+pub(in crate::append) struct Plan<'a> {
+    log: &'a Log,
+    removed: Vec<u64>,
+    checkpoint: SessionCheckpoint,
+}
+
+impl Log {
+    fn version(&self) -> String {
+        format!("{}:{}", self.entry.generation, self.end)
+    }
+
+    fn scan(&self, visit: &mut EventVisitor<'_>) -> Result<(), AgentError> {
+        let mut input = reader(&self.file, 0);
+        let mut buf = Vec::new();
+        next(&mut input, &mut buf)?.ok_or_else(invalid)?;
+        while let Some(value) = next(&mut input, &mut buf)? {
+            let (kind, data) = event(&value)?;
+            visit(kind, data, &buf)?;
+        }
+        if !buf.is_empty() || !self.matches(&private(&self.file)?) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+impl<'a> Plan<'a> {
+    fn build(log: &'a Log, selected: &[u64]) -> Result<Self, AgentError> {
+        let mut removed = Vec::new();
+        if selected.is_empty() || selected.iter().any(|n| *n == 0 || *n > log.last) {
+            return Err(store_error("unknown source sequence"));
+        }
+        // An input owns its exchange. A provider call block (including
+        // reasoning and parallel calls) is indivisible, even across batches.
+        let mut exchange = false;
+        let mut group = None;
+        let mut deleting = false;
+        let mut pending: Vec<(String, String)> = Vec::new();
+        let mut last = 0;
+        let mut affected = HashSet::new();
+        let mut messages = Vec::new();
+        let mut budget = 0usize;
+        while last < log.last {
+            for source in log.page(last, SOURCE_PAGE_SIZE)? {
+                let seq = source.sequence();
+                let item = source.item();
+                let run = source.run();
+                let starts = item.starts_exchange();
+                if seq == 1 && !starts {
+                    return Err(invalid());
+                }
+                if starts {
+                    exchange = selected.contains(&seq)
+                }
+                let tool = matches!(
+                    item,
+                    ModelContextItem::AssistantCall { .. }
+                        | ModelContextItem::AssistantDeniedCall { .. }
+                        | ModelContextItem::ToolResult { .. }
+                        | ModelContextItem::AssistantReasoning { .. }
+                );
+                if !tool || group.as_ref().is_some_and(|(_, owner)| owner != run) {
+                    if !pending.is_empty() {
+                        return Err(store_error("incomplete tool dependency group"));
+                    }
+                    group = None;
+                    deleting = false;
+                }
+                if tool {
+                    let (first, _) = group.get_or_insert_with(|| (seq, run.clone()));
+                    if !exchange && !deleting && selected.contains(&seq) {
+                        removed.extend(*first..seq);
+                        deleting = true;
+                    }
+                    let data = context_item_value(item);
+                    if let Some(call) = data.get("call") {
+                        let key = string(call)?;
+                        let pair = (key, string(&data["provider_ref"])?);
+                        if matches!(item, ModelContextItem::ToolResult { .. }) {
+                            let i = pending
+                                .iter()
+                                .position(|p| p == &pair)
+                                .ok_or_else(invalid)?;
+                            pending.swap_remove(i);
+                        } else if pending.iter().any(|p| p.0 == pair.0) {
+                            return Err(invalid());
+                        } else {
+                            pending.push(pair);
+                        }
+                    }
+                }
+                last = seq;
+                if exchange || deleting || selected.contains(&seq) {
+                    removed.push(seq);
+                    affected.insert(run.clone());
+                    continue;
+                }
+                if starts {
+                    messages.clear();
+                    budget = 0;
+                }
+                let (role, text) = match item {
+                    ModelContextItem::UserText(text) => ("user", text.as_str()),
+                    ModelContextItem::AssistantText { text, .. } => ("assistant", text.as_str()),
+                    _ => continue,
+                };
+                budget = budget.saturating_add(text.len());
+                if budget <= nxa_core::Limits::M0_TEST_TOOL_OUTPUT_BYTES
+                    && messages.len() < nxa_core::store::MAX_STORED_MESSAGES
+                {
+                    messages.push(StoredMessage {
+                        source: role.into(),
+                        text: text.into(),
+                        complete: true,
+                    });
+                }
+            }
+        }
+        if !pending.is_empty() {
+            return Err(store_error("incomplete tool dependency group"));
+        }
+        // An operation must still have an earlier source in its owning run.
+        log.scan(&mut |kind, data, _| {
+            if kind == "source_batch" {
+                for value in data.as_array().ok_or_else(invalid)? {
+                    if removed
+                        .binary_search(&number(field(value, "sequence")?)?)
+                        .is_err()
+                    {
+                        affected.remove(
+                            &RunId::new(string(field(value, "run")?)?).map_err(|_| invalid())?,
+                        );
+                    }
+                }
+            } else if kind != "checkpoint"
+                && affected
+                    .contains(&RunId::new(string(field(data, "run")?)?).map_err(|_| invalid())?)
+            {
+                return Err(store_error("selection would orphan tool evidence"));
+            }
+            Ok(())
+        })?;
+        let cp = &log.checkpoint;
+        let checkpoint = SessionCheckpoint::new(
+            cp.session().clone(),
+            cp.format_revision(),
+            cp.logical_revision().checked_add(1).ok_or_else(invalid)?,
+            messages,
+            cp.profile(),
+        )?;
+        Ok(Self {
+            log,
+            removed,
+            checkpoint,
+        })
+    }
+
+    fn emit(
+        &self,
+        entry: &Entry,
+        write: &mut dyn FnMut(&[u8]) -> Result<(), AgentError>,
+    ) -> Result<(), AgentError> {
+        write(&initial(
+            entry,
+            &encode_event("checkpoint", checkpoint_value(&self.checkpoint))?,
+        )?)?;
+        let mut high = 0;
+        let mut seq = 0u64;
+        self.log.scan(&mut |kind, data, raw| {
+            match kind {
+                "checkpoint" => {}
+                "source_batch" => {
+                    let mut batch = Vec::new();
+                    for source in data.as_array().ok_or_else(invalid)? {
+                        let old = number(field(source, "sequence")?)?;
+                        if old <= high {
+                            continue;
+                        }
+                        high = old;
+                        if self.removed.binary_search(&old).is_err() {
+                            seq += 1;
+                            let mut value = source.clone();
+                            value["sequence"] = json!(seq);
+                            batch.push(value);
+                        }
+                    }
+                    if !batch.is_empty() {
+                        write(&encode_event(kind, Value::Array(batch))?)?
+                    }
+                }
+                "intent" | "outcome" => write(raw)?,
+                _ => return Err(invalid()),
+            }
+            Ok(())
+        })
+    }
+
+    pub(in crate::append) fn stage(&self, path: &Path, entry: &Entry) -> Result<(), AgentError> {
+        let mut file = std::io::BufWriter::new(create_private(path).map_err(io_error)?);
+        self.emit(entry, &mut |bytes| file.write_all(bytes).map_err(io_error))?;
+        file.flush()
+            .and_then(|_| file.get_ref().sync_all())
+            .map_err(io_error)?;
+        drop(file);
+        let staged = Log::open(existing(path, false)?, entry.clone(), false)?;
+        if staged.last != self.log.last - self.removed.len() as u64
+            || staged.checkpoint != self.checkpoint
+        {
+            return Err(invalid());
+        }
+        self.log.verify_evidence(&staged)
+    }
+
+    pub(in crate::append) fn check_original(&self, path: &Path) -> Result<(), AgentError> {
+        if !self.log.matches(&private(&existing(path, false)?)?) {
+            return Err(store_error("session changed during rewrite"));
+        }
+        Ok(())
+    }
+}
+
+impl Log {
+    // Compare every retained operation byte for byte, including duplicates.
+    pub(in crate::append) fn verify_evidence(&self, staged: &Log) -> Result<(), AgentError> {
+        let mut original = reader(&self.file, 0);
+        let mut buf = Vec::new();
+        next(&mut original, &mut buf)?;
+        let mut compare = |expected: Option<&[u8]>| {
+            while let Some(value) = next(&mut original, &mut buf)? {
+                if matches!(event(&value)?.0, "intent" | "outcome") {
+                    return if Some(buf.as_slice()) == expected {
+                        Ok(())
+                    } else {
+                        Err(invalid())
+                    };
+                }
+            }
+            if expected.is_some() {
+                Err(invalid())
+            } else {
+                Ok(())
+            }
+        };
+        staged.scan(&mut |kind, _, raw| {
+            if matches!(kind, "intent" | "outcome") {
+                compare(Some(raw))
+            } else {
+                Ok(())
+            }
+        })?;
+        compare(None)
+    }
+}
+
+impl AppendOnlySessionStore {
+    pub fn session_metadata_page(
+        &self,
+        cursor: Option<&SessionCursor>,
+        limit: usize,
+    ) -> Result<Value, AgentError> {
+        let page = self.list_page(cursor, limit)?;
+        let sessions:Vec<_>=page.sessions.iter().zip(page.projects).map(|(m,p)|{
+            json!({"session":m.session.as_str(),"project":p,"logical_revision":m.logical_revision})
+        }).collect();
+        Ok(json!({"sessions":sessions,"next_cursor":page.next.map(|c|c.encode())}))
+    }
+
+    pub fn records(&self, id: &SessionId, after: u64, limit: usize) -> Result<Value, AgentError> {
+        self.lookup(id)?.ok_or_else(session_unavailable_error)?;
+        self.read(id, |log| {
+            let page = log.page(after, limit)?;
+            let mut rows = Vec::new();
+            for source in &page {
+                let item = context_item_value(source.item());
+                let preview: String = item["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(96)
+                    .flat_map(char::escape_debug)
+                    .collect();
+                rows.push(json!({
+                    "sequence":source.sequence(),"kind":item["kind"],"call":item["call"],
+                    "bytes":source.item().payload_bytes(),"preview":preview
+                }));
+            }
+            let next = page
+                .last()
+                .map(SourceRecord::sequence)
+                .filter(|n| *n < log.last);
+            Ok(json!({"version":log.version(),"records":rows,"next_after":next}))
+        })
+    }
+
+    /// No version means preview only. Apply always recomputes the plan under lock.
+    pub fn delete_records(
+        &self,
+        id: &SessionId,
+        selected: &[u64],
+        version: Option<&str>,
+    ) -> Result<Value, AgentError> {
+        let entry = self.lookup(id)?.ok_or_else(session_unavailable_error)?;
+        let _lease = self.lease(id, true)?;
+        if self.lookup(id)?.as_ref() != Some(&entry) {
+            return Err(invalid());
+        }
+        let log = Log::open(self.body(id, false)?, entry.clone(), false)?;
+        if version.is_some_and(|v| v != log.version()) {
+            return Err(store_error("stale version; preview again"));
+        }
+        let plan = Plan::build(&log, selected)?;
+        let mut bytes = 0u64;
+        let mut target = entry.clone();
+        target.generation = self.index()?.epoch.checked_add(1).ok_or_else(invalid)?;
+        plan.emit(&target, &mut |data| {
+            bytes = bytes.checked_add(data.len() as u64).ok_or_else(invalid)?;
+            Ok(())
+        })?;
+        if version.is_some() {
+            self.publish_change(id, Some(&entry), Some(&plan.checkpoint), None, Some(&plan))?;
+        }
+        Ok(
+            json!({"version":log.version(),"sequences":plan.removed,"temporary_bytes":bytes,"original_bytes":log.end,"change_bytes":bytes as i64-log.end as i64,"applied":version.is_some()}),
+        )
+    }
+}

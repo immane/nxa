@@ -430,6 +430,165 @@ fn private_log_rejects_links_and_external_replacement() {
 }
 
 #[test]
+fn rewrite_recovery_finishes_before_or_after_the_body_rename() {
+    for renamed in [false, true] {
+        let root = Root::new();
+        let mut store = root.open();
+        let cp = checkpoint("pending", 0);
+        let id = cp.session();
+        store.save_checkpoint(&cp).unwrap();
+        store
+            .append_source_items(id, &run(), &[user("remove")])
+            .unwrap();
+        store.close_session(id);
+        let dir = store.directory(id);
+        let before = store.lookup(id).unwrap().unwrap();
+        let after = Entry {
+            generation: 2,
+            revision: 1,
+            ..before.clone()
+        };
+        let body = log::initial(
+            &after,
+            &encode_event("checkpoint", checkpoint_value(&checkpoint("pending", 1))).unwrap(),
+        )
+        .unwrap();
+        let stage = dir.join("events.new");
+        atomic_write(&stage, &body, &mut false, sync_directory).unwrap();
+        let pending = json!({"epoch":1,"before":before.value(),"after":after.value(),"offset":0});
+        atomic_write(
+            &root.0.join("session-pending.json"),
+            pending.to_string().as_bytes(),
+            &mut false,
+            sync_directory,
+        )
+        .unwrap();
+        if renamed {
+            fs::rename(stage, dir.join(EVENTS)).unwrap()
+        }
+        drop(store);
+        for _ in 0..2 {
+            let reopened = root.open();
+            assert_eq!(reopened.lookup(id).unwrap(), Some(after.clone()));
+            assert_eq!(reopened.last_source_sequence(id).unwrap(), 0);
+        }
+    }
+}
+
+#[test]
+fn manual_rewrite_preserves_uncertain_operations_and_invalidates_previews() {
+    let root = Root::new();
+    let mut store = root.open();
+    let id = SessionId::new("rewrite").unwrap();
+    let cp = SessionCheckpoint::new(
+        id.clone(),
+        nxa_core::STORE_FORMAT_REVISION,
+        2,
+        vec![StoredMessage {
+            source: "user".into(),
+            text: "remove-me".into(),
+            complete: true,
+        }],
+        "profile",
+    )
+    .unwrap();
+    store.save_checkpoint(&cp).unwrap();
+    store
+        .append_source_items(&id, &run(), &[user("input")])
+        .unwrap();
+    let intent = ToolIntentRecord {
+        run: run(),
+        call: CallId::new("write").unwrap(),
+        tool: ToolId::new("host_write", nxa_core::M0_REVISION).unwrap(),
+        args: NormalizedArgs::new(r#"{"private":"secret"}"#).unwrap(),
+        scope: ApprovedScope::new("write").unwrap(),
+    };
+    let call = nxa_core::ToolCall::new(
+        run(),
+        nxa_core::TurnId::new("turn").unwrap(),
+        intent.call.clone(),
+        intent.tool.clone(),
+        intent.args.clone(),
+    );
+    let result = ToolOutcome::new(
+        ExecutionStatus::Interrupted,
+        EffectState::Unknown,
+        Evidence::Uncertain,
+        "not confirmed",
+        false,
+    )
+    .unwrap();
+    let outcome = ToolOutcomeRecord {
+        run: run(),
+        call: intent.call.clone(),
+        status: result.status(),
+        effect: result.effect(),
+        evidence: result.evidence(),
+        truncated: false,
+    };
+    store.record_session_intent(&id, &intent).unwrap();
+    store.record_session_outcome(&id, &outcome).unwrap();
+    store
+        .append_source_items(
+            &id,
+            &run(),
+            &[
+                ModelContextItem::assistant_call("item", "ref", call).unwrap(),
+                ModelContextItem::tool_result(
+                    intent.call.clone(),
+                    "result",
+                    "ref",
+                    intent.tool.clone(),
+                    result,
+                )
+                .unwrap(),
+                user("remove-me"),
+                user("keep"),
+            ],
+        )
+        .unwrap();
+    let other = root.open();
+    assert!(other.delete_records(&id, &[3], None).is_err());
+    store.close_session(&id);
+    let path = store.directory(&id).join(EVENTS);
+    let before = fs::read(&path).unwrap();
+    let records = other.records(&id, 0, 20).unwrap();
+    assert!(!records.to_string().contains("secret"));
+    assert!(other.delete_records(&id, &[1], None).is_err());
+    assert!(other.delete_records(&id, &[6], None).is_err());
+    let preview = other.delete_records(&id, &[3, 4], None).unwrap();
+    assert_eq!(preview["sequences"], json!([2, 3, 4]));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    store
+        .append_source_items(&id, &run(), &[user("late")])
+        .unwrap();
+    store.close_session(&id);
+    assert!(
+        other
+            .delete_records(&id, &[3, 4], preview["version"].as_str())
+            .is_err()
+    );
+    let preview = other.delete_records(&id, &[3, 4], None).unwrap();
+    let token = preview["version"].as_str().unwrap();
+    other.delete_records(&id, &[3, 4], Some(token)).unwrap();
+    assert!(other.delete_records(&id, &[2], Some(token)).is_err());
+    assert_eq!(other.last_source_sequence(&id).unwrap(), 3);
+    assert!(!fs::read_to_string(&path).unwrap().contains("remove-me"));
+    let mut reopened = root.open();
+    let cp = reopened.load_session(&id).unwrap();
+    assert_eq!(cp.logical_revision(), 3);
+    assert_eq!(cp.profile(), "profile");
+    assert_eq!(
+        reopened.load_source_records(&id, 1, 1).unwrap()[0].item(),
+        &user("keep")
+    );
+    let after = fs::read(&path).unwrap();
+    reopened.record_session_intent(&id, &intent).unwrap();
+    reopened.record_session_outcome(&id, &outcome).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), after);
+}
+
+#[test]
 fn operation_counts_can_exceed_both_legacy_limits() {
     let root = Root::new();
     let mut store = root.open();
@@ -513,6 +672,57 @@ fn old_or_incomplete_exchanges_do_not_leak_into_restore() {
     );
     assert_eq!(fs::metadata(&path).unwrap().len(), before);
     assert_eq!(store.last_source_sequence(id).unwrap(), 4);
+}
+
+#[test]
+#[ignore = "manual store measurement; run one process per NXA_BENCH_BATCHES value"]
+fn measure_history_reads() {
+    use std::time::Instant;
+    let batches = std::env::var("NXA_BENCH_BATCHES")
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    let root = Root::new();
+    let mut store = root.open();
+    let cp = checkpoint("bench", 0);
+    let id = cp.session();
+    store.save_checkpoint(&cp).unwrap();
+    let items = vec![user(&"x".repeat(1024)); 256];
+    for _ in 0..batches {
+        store.append_source_items(id, &run(), &items).unwrap();
+    }
+    let bytes = fs::metadata(store.directory(id).join(EVENTS))
+        .unwrap()
+        .len();
+    drop(store);
+    let store = root.open();
+    let start = Instant::now();
+    assert_eq!(store.list_sessions(10).unwrap().len(), 1);
+    let list = start.elapsed();
+    let start = Instant::now();
+    let last = store.last_source_sequence(id).unwrap();
+    let cold = start.elapsed();
+    assert_eq!(last, batches as u64 * 256);
+    let start = Instant::now();
+    for _ in 0..10 {
+        assert_eq!(
+            store
+                .restore_window(id, 64, 65536)
+                .unwrap()
+                .unwrap()
+                .0
+                .len(),
+            64
+        );
+    }
+    let warm = start.elapsed() / 10;
+    let start = Instant::now();
+    for i in 1..=10 {
+        let page = store.load_source_records(id, last - i * 100, 100).unwrap();
+        assert_eq!(page.last().unwrap().sequence(), last - (i - 1) * 100);
+    }
+    let reverse = start.elapsed() / 10;
+    println!("bytes={bytes} list={list:?} cold={cold:?} warm={warm:?} reverse={reverse:?}");
 }
 
 #[test]

@@ -18,9 +18,18 @@ Usage: nxa [tui|server|headless|run] [ARGS...]
 fn usage() {
     println!("{USAGE}");
     #[cfg(target_os = "macos")]
-    println!("  sessions migrate --from legacy-v5 [--store DIR] [--dry-run | --yes]");
+    println!("  sessions            List, inspect, prune or migrate history (sessions --help)");
     #[cfg(unix)]
     println!("  config              Run the paired configuration wizard when installed");
+}
+
+#[cfg(target_os = "macos")]
+fn confirmed(prompt: &str) -> bool {
+    eprintln!("{prompt} Type yes:");
+    let mut input = String::new();
+    std::io::stdin().is_terminal()
+        && std::io::stdin().read_line(&mut input).is_ok()
+        && input.trim() == "yes"
 }
 
 #[cfg(target_os = "macos")]
@@ -30,11 +39,40 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let mut dry = false;
     let mut yes = false;
     let usage = || {
-        eprintln!("Usage: nxa sessions migrate --from legacy-v5 [--store DIR] [--dry-run | --yes]");
+        eprintln!(
+            "Usage: nxa sessions COMMAND [--store DIR]
+  list [--cursor TOKEN] [--limit N] [--json]
+  records ID [--after N] [--limit N] [--json]
+  delete-records ID --seq N,... [--dry-run | --yes --if-version GENERATION:OFFSET]
+  migrate --from legacy-v5 [--dry-run | --yes]"
+        );
         ExitCode::from(2)
     };
-    match args.next().as_deref().and_then(|s| s.to_str()) {
-        Some("migrate") => {}
+    let command = args.next();
+    let command = command.as_deref().and_then(|s| s.to_str());
+    let mut id = None;
+    let mut cursor = None;
+    let mut limit = None;
+    let mut after = None;
+    let mut json = false;
+    let mut seq = None;
+    let mut version = None;
+    let delete = command == Some("delete-records");
+    match command {
+        Some("migrate" | "list") => {}
+        Some("records" | "delete-records") => {
+            let Some(raw) = args.next().and_then(|s| s.into_string().ok()) else {
+                return usage();
+            };
+            if matches!(raw.as_str(), "-h" | "--help") {
+                usage();
+                return ExitCode::SUCCESS;
+            }
+            let Ok(session) = nxa_core::SessionId::new(raw) else {
+                return usage();
+            };
+            id = Some(session);
+        }
         Some("--help" | "-h") => {
             usage();
             return ExitCode::SUCCESS;
@@ -48,12 +86,60 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                 _ => return usage(),
             },
             Some("--from")
-                if !source && args.next().as_deref() == Some(std::ffi::OsStr::new("legacy-v5")) =>
+                if command == Some("migrate")
+                    && !source
+                    && args.next().as_deref() == Some(std::ffi::OsStr::new("legacy-v5")) =>
             {
                 source = true
             }
-            Some("--dry-run") if !yes && !dry => dry = true,
-            Some("--yes") if !dry && !yes => yes = true,
+            Some("--dry-run") if (delete || command == Some("migrate")) && !yes && !dry => {
+                dry = true
+            }
+            Some("--yes") if (delete || command == Some("migrate")) && !dry && !yes => yes = true,
+            Some("--json") if matches!(command, Some("list" | "records")) && !json => json = true,
+            Some("--limit") if matches!(command, Some("list" | "records")) && limit.is_none() => {
+                limit = args
+                    .next()
+                    .and_then(|s| s.to_str()?.parse::<usize>().ok())
+                    .filter(|n| (1..=1024).contains(n));
+                if limit.is_none() {
+                    return usage();
+                }
+            }
+            Some("--after") if command == Some("records") && after.is_none() => {
+                after = args.next().and_then(|s| s.to_str()?.parse::<u64>().ok());
+                if after.is_none() {
+                    return usage();
+                }
+            }
+            Some("--cursor") if command == Some("list") && cursor.is_none() => {
+                cursor = args
+                    .next()
+                    .and_then(|s| nxa_core::store::SessionCursor::decode(s.to_str()?));
+                if cursor.is_none() {
+                    return usage();
+                }
+            }
+            Some("--seq") if delete && seq.is_none() => {
+                seq = args.next().and_then(|s| {
+                    s.to_str()?
+                        .split(',')
+                        .map(|v| v.parse::<u64>().ok().filter(|n| *n != 0))
+                        .collect::<Option<Vec<_>>>()
+                });
+                if seq.is_none() {
+                    return usage();
+                }
+            }
+            Some("--if-version") if delete && version.is_none() => {
+                version = args.next().and_then(|s| s.into_string().ok()).filter(|v| {
+                    v.split_once(':')
+                        .is_some_and(|(a, b)| a.parse::<u64>().is_ok() && b.parse::<u64>().is_ok())
+                });
+                if version.is_none() {
+                    return usage();
+                }
+            }
             Some("--help" | "-h") => {
                 usage();
                 return ExitCode::SUCCESS;
@@ -61,13 +147,53 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             _ => return usage(),
         }
     }
-    if !source {
+    if command == Some("migrate") && !source
+        || delete && (seq.is_none() || yes != version.is_some())
+    {
         return usage();
     }
     let custom = store.is_some();
     let Some(root) = store.or_else(nxa_session::default_data_dir) else {
         return usage();
     };
+    if !source {
+        let run = || {
+            let store = nxa_session::DirectorySessionStore::inspect_unified(&root)?;
+            let limit = limit.unwrap_or(50);
+            let Some(id) = id.as_ref() else {
+                return store.session_metadata_page(cursor.as_ref(), limit);
+            };
+            let Some(seq) = seq.as_deref() else {
+                return store.records(id, after.unwrap_or(0), limit);
+            };
+            if yes || dry {
+                return store.delete_records(id, seq, version.as_deref());
+            }
+            let preview = store.delete_records(id, seq, None)?;
+            eprintln!("{preview}");
+            if !confirmed("Delete these source records?") {
+                return Ok(preview);
+            }
+            store.delete_records(id, seq, preview["version"].as_str())
+        };
+        return match run() {
+            Ok(value) => {
+                if delete && !dry && value["applied"] != true {
+                    return ExitCode::FAILURE;
+                }
+                if json || delete {
+                    println!("{value}")
+                } else {
+                    println!("{value:#}")
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("nxa sessions: {}", e.message());
+                ExitCode::FAILURE
+            }
+        };
+    }
     let mut mapping = nxa_session::ProjectMapping {
         catalog: None,
         default_root: None,
@@ -97,14 +223,10 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         eprintln!(
-            "Close both clients. Migrate {} and back up old TUI history? Type yes:",
+            "Close both clients. Migrate {} and back up old TUI history?",
             root.display()
         );
-        let mut input = String::new();
-        if !std::io::stdin().is_terminal()
-            || std::io::stdin().read_line(&mut input).is_err()
-            || input.trim() != "yes"
-        {
+        if !confirmed("Confirm migration.") {
             return ExitCode::FAILURE;
         }
     }

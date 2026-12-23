@@ -89,6 +89,37 @@ Two final-link probes produced 1,441,238 B with forced frame pointers and
 1,440,946 B with explicit LLVM function merging. Neither justified changing
 the packager: a 24 B difference in a single image pair is inconclusive.
 
+### Unified macOS sessions (0.5.2-beta.0, 2026-12-24)
+
+Apple Silicon, `release-package`, `container`, minified Web assets with
+Simplified Chinese enabled. Same Swift module-map overlay as the baseline.
+Headroom is measured against 1,474,559 B (the largest permitted image).
+
+| Build | Signed multicall B | DMG B | Change from runtime baseline B | Headroom B |
+| --- | ---: | ---: | ---: | ---: |
+| 22B client cutover probe | 4,410,976 | 1,460,766 | +19,796 | 13,793 |
+| 22C with session CLI | 4,443,856 | 1,472,922 | +31,952 | 1,637 |
+
+The final image exceeded the 1,450,000 B warning threshold. The mounted
+copy passed signature, CLI, Server, Headless and PTY checks. The installed
+session fixture exercised v5 migration, read-only preview, version-checked
+deletion, renumbering and rejection of a repeated stale command. Fresh
+executable copies sometimes timed out before `--version` on this host;
+the session fixture now runs before the timed dispatch checks.
+
+Run the `nxa-session` `release-package` test binary with `--ignored
+--nocapture measure_history_reads` under `/usr/bin/time -l`, in a fresh
+process for each `NXA_BENCH_BATCHES` value. Each batch contains 256
+one-KiB prompts. Cold means a new store handle, not a flushed OS file cache.
+Warm tail (64 items) and reverse page (100 items) are means of ten calls.
+Peak RSS includes fixture creation. Single local samples, not CI thresholds.
+
+| Batches | Log B | List ms | Cold selection ms | Warm tail ms | Reverse page ms | Peak RSS B |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 2,276,760 | 0.154 | 2.866 | 0.422 | 0.489 | 4,816,896 |
+| 64 | 18,226,737 | 0.066 | 16.744 | 0.313 | 0.351 | 4,521,984 |
+| 256 | 72,939,633 | 0.048 | 67.440 | 0.383 | 0.347 | 4,620,288 |
+
 ### Full LTO adoption for writable Helpers
 
 The writable Helpers candidate was measured on Apple Silicon macOS 26.3.1 with

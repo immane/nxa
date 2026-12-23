@@ -27,6 +27,7 @@ mounted=0
 app="$work/install with spaces/nxa.app"
 codesign --verify --deep --strict "$app"
 nxa="$app/Contents/Resources/nxa"
+python3 -B "$ROOT/scripts/check-macos-sessions.py" "$nxa"
 python3 -B "$ROOT/scripts/check-release-cli.py" "$nxa"
 python3 -B "$ROOT/crates/nxa-tui/tests/input_pressure.py" "$nxa" --multicall
 python3 -B "$ROOT/crates/nxa-tui/tests/stage3_parity.py" "$nxa" --multicall

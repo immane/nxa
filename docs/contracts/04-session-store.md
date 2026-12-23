@@ -39,6 +39,35 @@ desktop store: downgrading cannot recover later writes from revision 6.
 After interruption rerun the same migration command. Do not create a new
 target between the backup and publication renames.
 
+### Inspecting and removing source records (macOS CLI)
+
+```sh
+nxa sessions list --limit 50 --json
+nxa sessions records SESSION_ID --after 0 --limit 50 --json
+nxa sessions delete-records SESSION_ID --seq 12,15 --dry-run
+```
+
+All three commands accept `--store DIR`. Follow `next_cursor` with `--cursor`
+for sessions, or `next_after` with `--after` for source records. Stop at
+`null`. The records page contains bounded previews, not tool arguments.
+
+Close the session in all clients before previewing a rewrite. Check the
+resolved `sequences` and `temporary_bytes`: selecting a prompt includes its
+exchange, and selecting a tool call or result includes its contiguous
+call/result group. Incomplete pairs and selections that would orphan
+operation evidence are refused. No intent, outcome or uncertainty evidence
+is deleted. Old checkpoint text is replaced with a bounded view of retained
+sources. The new log has a fresh generation and contiguous sequences.
+
+Omit `--dry-run` to confirm interactively. For unattended use, pass
+`--yes --if-version GENERATION:OFFSET` with the exact `version` returned by
+the preview. A stale token requires a fresh inspection. Exit codes are 0 for
+success, 1 for refusal or failure, and 2 for invalid usage. This CLI-only
+rewrite is not secure erasure: APFS snapshots, SSD storage, operation
+evidence and migration backups may still contain the data.
+
+### Storage layout
+
 On Unix, `DirectorySessionStore::open_append_only` explicitly selects v6.
 Each `sessions/<hex>/events.jsonl` starts with a header and checkpoint.
 Each subsequent LF-terminated document is validated independently. Writers

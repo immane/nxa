@@ -1,6 +1,6 @@
 # Task 22: Unified append-only session store
 
-**Status: 22A implemented behind an explicit Unix entry point, 2026-12-23.**
+**Status: 22A–22C implemented for macOS, 2026-12-24.**
 `DirectorySessionStore::open_append_only` selects revision 6 in an isolated
 directory. The [storage implementation](../../crates/nxa-session/src/append.rs)
 and Runtime support streamed validation, sparse reads, bounded restore,
@@ -8,12 +8,13 @@ per-session leases and recoverable metadata publication. The operation offset
 map keeps up to 65,536 keys; misses after saturation scan the validated prefix.
 This bounds memory but can make very large operation histories slow.
 
-22B covers client selection, shared project bindings, lease lifecycle in
-shared client handles, UI warnings and explicit migration. 22C covers CLI
-partial deletion and final validation. Production clients still use the
-[snapshot contract](../contracts/04-session-store.md).
+22B switched macOS clients to shared project bindings, session leases,
+UI warnings and explicit migration. 22C adds CLI-only inspection and
+version-checked partial deletion. See the [operator instructions](../contracts/04-session-store.md)
+and [measurements](../measurements.md). Non-macOS clients retain their
+previous storage selection.
 
-## Problem
+## Original problem
 
 The desktop Server uses the legacy `FileSessionStore` at
 `~/Library/Application Support/nxa/desktop/sessions`: one `session-store.json`
