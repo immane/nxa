@@ -539,6 +539,7 @@ async function transformHtml(html, { port, path, assets, token }) {
 
   const tasks = [];
   const deferredScripts = [];
+  let scriptError;
 
   for (const link of [...documentNode.querySelectorAll("link")]) {
     const rel = (link.getAttribute("rel") || "").toLowerCase().split(/\s+/);
@@ -655,18 +656,19 @@ async function transformHtml(html, { port, path, assets, token }) {
   for (const script of [...documentNode.querySelectorAll("script[src]")]) {
     const src = (script.getAttribute("src") || "").trim();
     if (!src || src.startsWith("data:") || src.startsWith("blob:")) {
+      scriptError ??= "External scripts need a URL on the selected guest port.";
       script.remove();
       continue;
     }
     const scriptPath = assets.resolve(src, path);
     if (!scriptPath) {
+      scriptError ??= "External scripts need a URL on the selected guest port.";
       script.remove();
       continue;
     }
     const isDefer = script.hasAttribute("defer");
     const isAsync = script.hasAttribute("async");
-    const moveToBody = script.parentNode === head && (isDefer || isAsync);
-    const deferEntry = moveToBody && isDefer && !isAsync ? { script, loaded: false } : null;
+    const deferEntry = isDefer && !isAsync ? { script, loaded: false } : null;
     if (deferEntry) deferredScripts.push(deferEntry);
     tasks.push((async () => {
       try {
@@ -679,9 +681,10 @@ async function transformHtml(html, { port, path, assets, token }) {
         script.removeAttribute("async");
         script.textContent = escapeScriptText(code);
         if (deferEntry) deferEntry.loaded = true;
-        else if (moveToBody) body.appendChild(script);
+        else if (isAsync && script.parentNode === head) body.appendChild(script);
       } catch (error) {
         if (isAbortError(error)) throw error;
+        scriptError ??= `Could not load ${scriptPath.split("?")[0]}: ${error.message}`;
         script.remove();
       }
     })());
@@ -697,7 +700,7 @@ async function transformHtml(html, { port, path, assets, token }) {
   csp.setAttribute("content", PREVIEW_CSP);
   const runtime = documentNode.createElement("script");
   runtime.setAttribute("data-nxa-preview-runtime", "");
-  runtime.textContent = buildRuntimeScript({ port, path, token });
+  runtime.textContent = buildRuntimeScript({ port, path, token, scriptError: scriptError?.slice(0, 300) });
   head.insertBefore(runtime, head.firstChild);
   head.insertBefore(csp, head.firstChild);
   const transformedHtml = `<!doctype html>\n${root.outerHTML}`;
@@ -1015,9 +1018,8 @@ export class GuestPreviewSession {
   }
 }
 
-function buildRuntimeScript({ port, path, token }) {
-  const config = JSON.stringify({ port, path, token });
-  return `(${guestRuntime.toString()})(${config});`;
+function buildRuntimeScript(config) {
+  return `(${guestRuntime.toString()})(${escapeScriptText(JSON.stringify(config))});`;
 }
 
 // Serialized into the sandboxed preview document. This function must remain
@@ -1083,6 +1085,7 @@ function guestRuntime(config) {
   }
   window.addEventListener("error", (event) => reportError(event.message));
   window.addEventListener("unhandledrejection", (event) => reportError(event.reason));
+  if (config.scriptError) reportError(config.scriptError);
 
   const origin = `http://127.0.0.1:${config.port}`;
   const hostOrigin = (() => {
