@@ -405,6 +405,7 @@ struct StreamedPrefix {
     /// recovery would multiply it instead of adding coverage.
     retry_reported: bool,
     usage_updates: usize,
+    /// Only retain estimates that could be replayed in a bounded batch.
     usage_prefix: Vec<Usage>,
     usage_replayed: Vec<Usage>,
     exceeded: Option<&'static str>,
@@ -414,7 +415,6 @@ struct StreamedPrefix {
 /// ceilings; none of these substitutes for the authoritative batch budget.
 const PROVISIONAL_STREAM_CAPACITY: usize = 64;
 const PROVISIONAL_STREAM_BYTE_CAPACITY: usize = 1_048_576;
-const PROVISIONAL_USAGE_LIMIT: usize = crate::protocol::MAX_BATCH_EVENTS;
 const PROVISIONAL_USAGE_UPDATE_LIMIT: usize = 16;
 const CONTROL_OUTBOX_EVENT_LIMIT: usize = 256;
 const CONTROL_OUTBOX_BYTE_LIMIT: usize = 1_048_576;
@@ -3720,17 +3720,9 @@ impl Runtime {
                 }
             }
             ProviderEvent::Usage(usage) => {
-                if usage.finality() == UsageFinality::Provisional {
-                    if prefix.usage_prefix.len() >= PROVISIONAL_USAGE_LIMIT {
-                        mark_provisional_exceeded(
-                            &self.shared,
-                            run,
-                            prefix,
-                            "provisional usage update count exceeded its bound",
-                        );
-                        active.token.cancel();
-                        return;
-                    }
+                if usage.finality() == UsageFinality::Provisional
+                    && prefix.usage_prefix.len() < crate::protocol::MAX_BATCH_EVENTS
+                {
                     prefix.usage_prefix.push(usage);
                 }
                 publish_usage(

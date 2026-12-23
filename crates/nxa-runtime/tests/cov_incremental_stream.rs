@@ -281,19 +281,66 @@ async fn many_small_reasoning_fragments_finish_without_a_fragment_count_limit() 
 }
 
 #[tokio::test]
-async fn excessive_provisional_usage_updates_fail_with_a_specific_limit() {
+async fn frequent_provisional_usage_does_not_interrupt_streaming_or_final_usage() {
+    let final_usage = final_usage(Some(8), Some(10_001));
+    let mut streamed: Vec<_> = (1..=10_000)
+        .map(|count| ProviderEvent::Usage(provisional(Some(8), Some(count))))
+        .collect();
+    streamed.push(text("item-0", "complete"));
     let provider = Arc::new(StreamingProvider::new(
-        (0..4097)
-            .map(|index| ProviderEvent::Usage(provisional(Some(index), None)))
-            .collect(),
-        vec![stop_turn(final_usage(None, None))],
+        streamed,
+        vec![text("item-0", "complete"), stop_turn(final_usage)],
     ));
-    let (_, _, finished) = run_turn(provider, "many-usage-updates", 0).await;
-    assert_eq!(finished.outcome(), RunOutcome::LimitReached);
-    assert_eq!(
-        finished.error().unwrap().message(),
-        "provisional usage update count exceeded its bound"
-    );
+    let (data, control, finished) = run_turn(provider, "many-usage-updates", 0).await;
+    assert_eq!(finished.outcome(), RunOutcome::Completed);
+    let text: Vec<_> = data
+        .iter()
+        .filter_map(|event| match event.payload() {
+            EventPayload::AssistantTextDelta(fragment) => Some(fragment.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, ["complete"]);
+    let published = usage_updates(&control);
+    assert_eq!(published.len(), 17, "only 16 estimates and the final usage");
+    assert_eq!(published.last(), Some(&final_usage));
+}
+
+#[tokio::test]
+async fn frequent_provisional_usage_accepts_a_matching_batch_prefix() {
+    let estimates: Vec<_> = (1..=10_000)
+        .map(|count| provisional(Some(8), Some(count)))
+        .collect();
+    let authoritative = final_usage(Some(8), Some(10_001));
+    let mut streamed: Vec<_> = estimates
+        .iter()
+        .copied()
+        .map(ProviderEvent::Usage)
+        .collect();
+    streamed.push(text("item-0", "complete"));
+    let mut batch: Vec<_> = estimates[..100]
+        .iter()
+        .copied()
+        .map(ProviderEvent::Usage)
+        .collect();
+    batch.push(text("item-0", "complete"));
+    batch.push(stop_turn(authoritative));
+    let provider = Arc::new(StreamingProvider::new(streamed, batch));
+
+    let (data, control, finished) = run_turn(provider, "many-usage-replay", 0).await;
+
+    assert_eq!(finished.outcome(), RunOutcome::Completed);
+    let text: Vec<_> = data
+        .iter()
+        .filter_map(|event| match event.payload() {
+            EventPayload::AssistantTextDelta(fragment) => Some(fragment.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, ["complete"]);
+    let mut expected_usage = estimates[..16].to_vec();
+    expected_usage.push(authoritative);
+    assert_eq!(usage_updates(&control), expected_usage);
 }
 
 #[tokio::test(flavor = "current_thread")]
