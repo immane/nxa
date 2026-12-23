@@ -56,6 +56,24 @@ desktop store: downgrading cannot recover later writes from revision 6.
 After interruption rerun the same migration command. Do not create a new
 target between the backup and publication renames.
 
+On macOS, `scripts/migrate-macos-sessions.py` implements the same legacy
+migration without invoking an NXA binary. It requires only system Python 3
+and uses the same locks, project mappings, validation, timestamped backup,
+staging verification and recoverable publication marker. Use `--store DIR`
+for a custom TUI root. `--from legacy-v5` is an optional explicit source
+identifier; when supplied it must be exactly `legacy-v5`:
+
+```sh
+python3 scripts/migrate-macos-sessions.py --from legacy-v5 --dry-run
+python3 scripts/migrate-macos-sessions.py --from legacy-v5 --yes
+```
+
+It is applicable only to macOS default desktop/TUI paths or the matching
+custom catalog; Linux `--server-store` migration is not included. The script
+does not grant permission to delete backups and refuses identical or modified
+pending state that the built-in protocol refuses. Keep all clients closed
+while it runs, including when resuming an interrupted migration.
+
 ### Inspecting and removing source records (macOS and Linux CLI)
 
 ```sh
