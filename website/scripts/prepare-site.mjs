@@ -4,6 +4,7 @@
 // - stage local or bundled WebVM artifacts and generate /webvm/config.json
 // Generated files live under website/public/* (gitignored).
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,10 +48,22 @@ async function prepareNxaWebShell() {
   const source = path.join(repoRoot, 'crates', 'nxa-server', 'web');
   const target = path.join(publicRoot, 'nxa-web');
   await copyDir(source, path.join(target, 'assets'));
+
   const promptStyles = await fs.readFile(path.join(websiteRoot, 'demo', 'welcome-prompts.css'), 'utf8');
+  // Keep the original path working for HTML cached before stylesheet versioning.
   await fs.appendFile(path.join(target, 'assets', 'app.css'), `\n${promptStyles}`);
+  const stylesheet = await fs.readFile(path.join(target, 'assets', 'app.css'));
+  const stylesheetVersion = createHash('sha256').update(stylesheet).digest('hex').slice(0, 16);
+  const stylesheetName = `app.${stylesheetVersion}.css`;
+  await fs.writeFile(path.join(target, 'assets', stylesheetName), stylesheet);
+
   let index = await fs.readFile(path.join(source, 'index.html'), 'utf8');
   index = index.replaceAll('/assets/', '/nxa-web/assets/');
+  const stylesheetLink = 'href="/nxa-web/assets/app.css"';
+  if (!index.includes(stylesheetLink)) {
+    throw new Error('prepare-site: nxa Web stylesheet link not found');
+  }
+  index = index.replace(stylesheetLink, `href="/nxa-web/assets/${stylesheetName}"`);
   index = index.replace(
     '<script type="module" src="/nxa-web/assets/app.js"></script>',
     '<script src="/nxa-web/transport-shim.js?bridge=2"></script>\n  <script type="module" src="/nxa-web/assets/app.js"></script>',
