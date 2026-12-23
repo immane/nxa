@@ -1,6 +1,9 @@
 # Task 22: Unified append-only session store
 
 **Status: 22A–22C implemented for macOS and Linux, 2026-12-24.**
+
+Windows follow-up: [22W implementation handoff](22w-windows-session-store.md)
+(proposal, not shipped behavior).
 `DirectorySessionStore::open_append_only` selects revision 6 in an isolated
 directory. The [storage implementation](../../crates/nxa-session/src/append.rs)
 and Runtime support streamed validation, sparse reads, bounded restore,

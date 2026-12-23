@@ -1,0 +1,457 @@
+# 22W — Unified Windows session history: implementation handoff
+
+**Status: proposed implementation, not shipped.** Prepared 2026-12-24 for
+DeepSeek V4.1 Flash 1214. Reference checkout: `0543721` (Linux), following
+`3a2be14` (maintenance), `99f8793` (client cutover) and `6a656c2` (logs).
+Check the current branch and diff before starting; do not reset to these commits.
+
+## 1. Assignment and boundaries
+
+Deliver the [Task 22](22-append-only-session-store.md) user experience on
+**Windows 11 x64, native MSVC, local NTFS**. A user can save in Desktop,
+close a session, continue it from the packaged TUI, and inspect the same
+history with `nxa-cli.exe sessions`. A different checkout cannot discover,
+restore, continue or delete it. Two processes may write different sessions
+in one checkout. At most one may own a given session.
+
+Read [AGENTS.md](../../AGENTS.md), [testing](../testing.md),
+[Windows port](16-windows-native-port.md) (private storage, managed history,
+desktop and acceptance sections), [Windows packaging](../../packaging/windows/README.md),
+[store](../contracts/04-session-store.md), [configuration](../contracts/05-configuration.md)
+and [stdio](../contracts/06-stdio-protocol.md). Use the current code for
+implemented behavior. Some earlier Windows notes describe only the first
+snapshot reader. This document is a plan, not evidence of native acceptance.
+
+### Decisions to preserve
+
+- No product quota on saved sessions, total bytes, one log's size, total
+  source/intent/outcome records or total JSON nodes. Retain strict individual
+  record, parser, request, page, transport, context and live-session bounds.
+  Never truncate valid history to fit a prompt. Crossing **256 MiB** emits
+  an advisory warning, not a write failure. Rearm after shrinking below it.
+- Persist accepted input and required source batches in order; acknowledge
+  a side-effecting intent durably **before** dispatch. Preserve exact retries,
+  conflicts, uncertainty and cancellation semantics. Restore is inert: no
+  replay, automatic resubmission, restored grants, credentials or live tools.
+- Explicit workspace ownership. Reject `session.source = "local"`, ambiguous
+  mapping, missing required identity and unsupported overrides with actionable
+  guidance. Never infer ownership from a title, a drive-letter spelling,
+  the last viewed session or the string `default`.
+- Partial deletion is CLI-only. Keep existing whole-session controls and
+  their authorization checks. No automatic pruning, compression, cloud sync,
+  replacement of the Windows sandbox, or expansion of tool permissions.
+- Task 22's owner decision **does not require Windows migration**. Do not
+  automatically convert, discard, relabel or hide existing Windows history.
+  Use the compatibility gate in §5. A converter is a separate owner decision.
+- Keep Chinese translation enabled. Shared-code changes must keep the
+  signed macOS DMG **strictly below 1,474,560 B** (warning at 1,450,000 B).
+  The Linux cutover probe was 1,473,998 B: only 561 B usable headroom.
+  Do not remove safety checks, locales or shipped features to make it fit.
+- **Zero macOS package growth.** Windows support must not increase the signed
+  macOS DMG. Measure a fresh baseline from the pre-Windows source revision
+  using the same toolchain and build settings, then require the final DMG
+  to be **less than or equal to that baseline** and strictly below 1,474,560 B.
+  Keep Windows-only code and dependencies behind the target-specific `cfg`
+  boundary. Shared Rust code must avoid new generic instantiations, trait
+  objects, dispatch registries or formatting paths visible on macOS. Merely
+  placing code in a Windows module does not excuse growth elsewhere.
+  If a shared change increases the DMG, rework it without removing features,
+  Chinese translations, safety checks or tests. If zero growth cannot be met,
+  stop and report the measured delta for an explicit owner decision; do not
+  silently ship a larger macOS package.
+
+### Proposed Windows choices to confirm before public cutover
+
+1. Keep one managed store **per existing NTFS checkout identity**, shared
+   by all Windows clients of that checkout. Use a `v6` child and one
+   `session-projects.json` there. Do not collapse all Windows projects into
+   one global `default`. If a global store is required, stop for a project
+   registry design before implementing the binding layer.
+2. Treat a verified Desktop folder selection or explicit `--tools-root` as
+   the Windows project binding. For a TUI started without an explicit root,
+   require a matching configured mapping or explicit selection; do not
+   silently claim the current directory as a historical `default` project.
+   Decide first-run UX with the owner; document a working PowerShell command.
+3. Keep standalone Server and direct Headless persistence opt-in. Proposed
+   standalone Server flag: `--history-default --tools-root DIR`. Proposed
+   maintenance selector: `--project DIR` (required on Windows). Do not enable
+   arbitrary `--session-store`, `--history DIR`, Unix `--store` or Linux
+   `--server-store` paths. Confirm naming and compatibility before shipping.
+
+Begin with platform-independent tests and private I/O work if decisions
+are pending. Record the chosen policy in the contracts before wiring user
+defaults. Do not describe a proposed command as already available.
+
+## 2. Starting map: inspect these symbols first
+
+| Area | Baseline and required change |
+| --- | --- |
+| `crates/nxa-windows/src/app_data.rs`, `ntfs.rs`, `ntfs/private.rs` | `AppData::open_project_sessions` binds the Known Folder and `BoundRoot::storage_key()` and acquires `owner` exclusively. Keep the identity check; split binding from lifetime ownership. `open_child` can create directories. A read-only inspection needs a genuine open-existing path. |
+| `crates/nxa-session/src/windows_snapshots.rs` and `windows_snapshots/{store,journal,operations,selection}.rs` | Distinguish `WindowsSessionSnapshots` from the runtime `WindowsSessionStore`. The latter scans bounded entries, takes a project-wide lease and folds bounded history. Preserve its reader and tests. `WindowsDesktopSelection` maintains two presentation slots. |
+| `crates/nxa-session/src/lib.rs`, `shared.rs`, `append.rs`, `append/{index,log,migration,tests}.rs`, `append/log/rewrite.rs` | `append` is Unix-gated. Keep one v6 record codec, fold, pagination, dependency planner and evidence validator. Isolate Unix filesystem calls and Unix migration. Non-Unix helper stubs are not a Windows backend. |
+| `crates/nxa-core/src/store.rs`, `crates/nxa-runtime/src/` | Trace `SessionStore`, `SessionStoreHandle`, `StoreWrite`, indexed handles, runtime forks, restore windows, worker timeouts and size notices. Preserve durability and lease ownership through delayed worker completion. |
+| `crates/nxa-bootstrap/src/lib.rs`, `session.rs` | Trace `resolve`, `open_session_store` and `open_directory_session_store_with_source`. Add one managed Windows opening route reused by the clients. Never convert a failed managed open to `None`. |
+| `crates/nxa-server/src/{cli,server}.rs` | Currently `windows_beta && windows_desktop_handoff` opens `WindowsSessionStore::open_for_project`; `set_windows_session_store` attaches selection and `startup_project_history`. Audit every use of `windows_selection`, `session_project`, `indexed()` and project routing, not just startup. |
+| `crates/nxa-headless/src/stdio.rs`, `crates/nxa-tui/src/{cli,session_source}.rs`, `crates/nxa-tui-local/src/lib.rs` | `--history-default` currently calls `default_data_dir()` which returns `None` on non-Unix. Resolve managed history **after** the actual tools root is known. Keep stdio TUI independent of filesystem implementation details. |
+| `crates/nxa-cli/src/main.rs`, `tests/behavior.rs` | Reuse the existing parser, safe previews, JSON, confirmation and exit status handling. Split platform store selection from command logic. |
+| `packaging/windows/{main.cpp,owned_server.cpp,build.py,package.py}`, `.github/workflows/{windows-port,release}.yml` | Verify the sibling executable, explicit project handoff, startup error path, packaging and installed command checks. Only change launcher code if the existing handoff is insufficient. |
+
+Check `Cargo.toml` target dependencies and feature propagation for each
+crate. Use the existing `all(target_os = "windows", target_arch = "x86_64",
+target_env = "msvc")` support boundary. Storage and offline maintenance
+must work without MXC. Keep `windows-beta` for the existing Beta tool and
+desktop paths. Do not widen all `cfg(unix)` or `cfg(target_os = "macos")`
+branches: clipboard, terminal, diagnostics, Unix lock and launcher code differ.
+
+## 3. Storage design and invariants
+
+Proposed layout, relative to the **verified** Local AppData Known Folder.
+Names in angle brackets are derived internally, never concatenated user paths.
+
+```text
+nxa/sessions/<existing-storage-key>/
+  owner/                        legacy compatibility lock domain
+  desktop-view/                 last-view-a, last-view-b (presentation only)
+  initial-<hex>.*               legacy data if present; see §5
+  v6/
+    session-index.json          sorted metadata, revision and epoch
+    session-projects.json       same key order, one binding per live session
+    sessions/<session-hex>/
+      events.jsonl              authoritative per-session history
+      ...                       lease and transaction artifacts as required
+```
+
+Preserve the existing storage key (volume/file identity plus creation
+information); never derive it by lowercasing or hashing a path string.
+Use the existing v6 ID encoding and validation, including case-distinct
+session IDs. Check maximum encoded component length on NTFS. Distinguish
+the Windows physical key from v6 logical project IDs: `index::project_id`
+accepts `default` or positive `project-N`, not arbitrary NTFS keys. Under
+the proposed design `default` is valid **only inside the verified checkout**.
+Reject named projects without a verified mapping. Do not leak an ID,
+preview or cursor across checkouts, even when two fixtures use the same ID.
+
+### 22W-A — Separate the common engine from host I/O
+
+1. Freeze example v6 logs and expected results using synthetic data. Cover
+   header, checkpoint, `source_batch`, `intent`, `outcome`, malformed lines,
+   exact/conflicting retries and an intent without an outcome. Use the same
+   fixture bytes on Unix and Windows. Keep format revision 6 unless the
+   owner approves a schema change. Do not add Windows-only event variants.
+2. Inventory `std::os::unix`, `rustix`, `fs::`, `File`, `Path`, metadata
+   comparisons, locking, generation creation, truncation, staged rename and
+   sync calls throughout `append`, including `rewrite.rs`. Extract only the
+   operations that differ. Prefer small target-specific modules with the
+   same internal contract over a generic filesystem framework.
+3. Keep type parsing, sequencing, duplicate comparison, sparse offsets,
+   bounded restore, metadata streaming, `Plan` and `Log::verify_evidence`
+   common. Keep `ProjectMapping`'s Unix path resolution and `migrate_legacy`
+   out of the Windows build. Split shared tests from Unix fixtures that
+   assume `mode`, inode numbers, symlinks or a Unix temporary directory.
+4. Verify Unix tests and package size before introducing a new Windows
+   writer. **Exit:** one engine with unchanged Unix behavior and no fake
+   Windows success branch. Compare a signed macOS DMG from the unchanged
+   fixture commit with one from 22W-A using the same toolchain; avoid
+   abstracting or monomorphizing paths that exist on macOS unless the final
+   DMG remains at or below its baseline.
+
+### 22W-B — Implement native private I/O in `nxa-windows`
+
+Keep unsafe code and OS handles behind this crate's existing boundary.
+Follow existing safety comments and ownership rules. Keep it independent
+of session formats, tools and frontends. Before coding, verify any new
+native calls against the pinned bindings and official Windows documentation.
+
+| Required operation | Acceptance condition |
+| --- | --- |
+| Bind/create or inspect existing | Resolve Known Folder and verified project handles; reject overlap in either direction, reparse traversal, unsafe ACL/owner, unexpected streams, nonregular files and multiply linked data. Validate and use the same handle. No fallback to environment paths, the workspace or temp. |
+| Bounded reads and stable identity | Use independent positioned reads for retry lookups; never disturb a sequential fold. Bind offsets to file identity, generation and checked length/change state. Revalidate after replacement or external mutation. Handle short reads and integer overflow. |
+| Append and repair | Write complete LF-terminated UTF-8 records against the expected committed end under the writer lease. Acknowledge only after the required flush. Allow repair of an incomplete final record only under exclusive ownership. Never repair a corrupt complete line by skipping it. |
+| Create, replace and retire | Stage in the same verified private volume; publish new files without clobbering unexpected entries. For replacement, validate original and staged identities, preserve private access and fail closed on stale targets or sharing conflicts. Retire only known transaction-owned files. |
+| Reader/writer coordination | Define allowed sharing for read, append, replacement and retirement. Test held readers, process exit, handle inheritance, antivirus-style sharing violations and independently opened handles. Busy is not missing. |
+| Metadata durability | Document actual data and namespace guarantees. Prove the recovery protocol under interrupted publication. Do not substitute a no-op for Unix directory sync or claim power-loss durability based only on process-kill tests. Block production cutover if the required guarantee cannot be shown. |
+
+`PrivateWriter::append_existing` compares the complete old byte buffer
+and takes a total size limit. It is useful for the older bounded files,
+not for an unbounded v6 hot path. Do not pass `usize::MAX` and reread
+the entire log. Likewise do not implement v6 listing via `SCAN_LIMIT`,
+`MAX_SESSIONS` or a single capped directory listing. `try_writer()` alone
+does not establish per-session cross-process ownership.
+
+**Exit:** native tests prove access checks, no-create inspection, streaming
+I/O, same-volume publication, shared readers and exclusive writers with
+separate processes. Include error injection on write, flush and publication.
+
+### 22W-C — Integrate logs, leases, metadata and recovery
+
+- Establish one lock order: checkout compatibility/maintenance guard,
+  session lease, short metadata publication lock. Do not wait for a session
+  while holding the metadata lock. Define recovery's acquire/recheck loop.
+  Listings must not hold a writer lease or open every log. Give runtime
+  forks independent session owners. Keep leases alive while a storage
+  worker can still finish a write after cancellation.
+- Coordinate with the **same** legacy `owner` exclusion mechanism. Prove
+  two v6 clients can coexist and a legacy exclusive owner cannot coexist
+  with them. A new unrelated lock file cannot fence old binaries. If shared
+  ownership cannot interoperate, resolve this before enabling both clients.
+- Match the common append order and logical revisions. An identical
+  retry is idempotent; conflicting payload, owner or sequence fails.
+  Accept only the established pre-dispatch exception (`Denied`/`Failed`,
+  `NotStarted`, `HostObserved`) without a dispatch intent. Do not invent
+  evidence. After uncertain I/O, stop writing and reconcile on reopen.
+- Stream sorted metadata and bindings in tandem. Preserve epoch, offsets
+  and project scope; reject stale cursors, duplicate/missing keys and
+  inconsistent generations. A filtered empty page with a cursor is not EOF.
+  Check cursor behavior across two checkout roots with equal epochs.
+- Follow `index.rs` pending transactions for create, delete and rewrite.
+  Validate staged data before mutation; make recovery intent durable before
+  irreversible publication. Reconcile old/new identities, log, bindings
+  and index before clearing the marker. Preserve evidence on both sides
+  of replacement. Never guess which file wins from modification time.
+  If native replacement semantics require a different publication scheme,
+  document a state table and platform tests before adopting it.
+- Rebuild sparse offsets in one cold validation pass. Avoid prefix scans
+  for warm reads, bound previews and restore frames, invalidate caches
+  on replacement, and feed the existing size-warning path. Verify new
+  generation creation uses the project's supported entropy/identity path.
+
+**Recovery oracle:** before publication, a failed operation leaves a
+recoverable old generation; after publication, recover the validated new
+one. A durable pending record may require completion, not rollback. Mixed
+or unknown identities, corruption or evidence disagreement must block
+writes. Reopen twice after each injected fault and compare the session,
+binding, generation, source sequence, operation evidence and visible list.
+
+## 4. Client cutover
+
+### 22W-D — Bootstrap, Desktop, Server, Headless and TUI
+
+Use a single managed opener accepting a verified workspace and opening
+intent (normal, inspection or maintenance). Pass an indexed store handle,
+not a serialized private path. Keep project identity tied to the actual
+tools root through selection, restore and dispatch. Revalidate on project
+switch; close or reject stale handles rather than retargeting them.
+
+| Client | Required behavior and test |
+| --- | --- |
+| Desktop | Keep `nxa.exe` → sibling `nxa-cli.exe server` handoff, selected folder, authentication, ready signal and existing Beta prerequisites. Attach the managed indexed store before readiness. Load `desktop-view` only after validating the referenced ID in this checkout. Missing/deleted selection cannot resurrect history. |
+| Standalone Server | Preserve ephemeral mode when no persistence is requested. With the approved managed opt-in, reuse the same checkout store. Do not enable arbitrary Windows storage paths, relax strict tools, or advertise MXC for storage-only operations. Test pre-Beta and Beta builds. |
+| Headless | Resolve `--history-default` using the selected project rather than `default_data_dir()` on Windows. Reject conflicting selectors before opening. A requested open failure returns a sanitized startup error before `ready`; advertise `history` only for a real handle. No history request remains ephemeral. Route list/restore/delete through project-scoped handles. Reject Unix snapshot import with truthful Windows guidance. |
+| TUI | Trace `load_session_config`, `resolve_tools_root`, `ResolvedSessionSource` and the child arguments/environment. Preserve `OsString` paths and the packaged self-stdio launch. Do not add a production `nxa-session` dependency to the thin TUI. Cover the supported local backend separately. Avoid a shell or `PATH` lookup. Show actionable mapping, busy and unavailable errors; do not enter a misleading empty session picker. |
+| Web and wire | Reuse generation-aware history reads, stale refresh, pagination and the advisory warning. Verify selecting a session causes no provider call. Re-check access for every root switch and mutation. Do not add partial-deletion endpoints or require a protocol revision for an unchanged schema. |
+
+Exercise both directions: Desktop saves → closes → TUI restores and
+continues → closes → Desktop sees the new turn. Repeat with direct stdio.
+While one client holds A, another can write B but must not continue,
+rewrite or delete A. Verify that closing a view actually releases the
+session owner; distinguish a UI tab change from closing the runtime.
+
+### 22W-E — CLI maintenance
+
+Proposed syntax after approval, shown for an **isolated test checkout**:
+
+```powershell
+$cli = '.\nxa-cli.exe'
+$project = 'C:\fixtures\nxa test\checkout-a'
+& $cli sessions list --project $project --limit 50 --json
+& $cli sessions records demo --project $project --after 0 --limit 50 --json
+& $cli sessions delete-records demo --project $project --seq 2,3 --dry-run
+```
+
+Follow `next_cursor`/`--cursor` and `next_after`/`--after` to completion.
+Reuse the existing `generation:offset` string verbatim; never round-trip
+its parts through floating point. For automation, require `--yes` and
+`--if-version` with the exact preview version for that session and project.
+For interactive use require the existing terminal confirmation. No redirected
+stdin consent. Exit 0 success, 1 refusal/storage failure, 2 invalid usage.
+Handle PowerShell quoting, Unicode and spaces. Keep stdout machine-readable,
+diagnostics on stderr, and tool arguments, scopes and secrets out of previews.
+
+1. Inspection and dry-run must not create a root, initialize locks on disk,
+   repair tails, publish metadata or write a replacement. Fail closed on
+   missing, pending or invalid state. Test with before/after directory trees.
+2. Reuse `Plan::build` and `emit`. Validate selected sequences, expand
+   prompt exchanges and dependent call/result/reasoning groups, preserve
+   image/continuation associations and reject dangling or ambiguous evidence.
+   Show resolved sequences and temporary bytes before confirmation.
+3. Reacquire ownership and validate the token under the exclusive lease.
+   Recompute the plan; reject stale length, generation, file or project.
+   Stream retained records to a private stage, renumber sources, regenerate
+   the bounded checkpoint, issue a fresh generation and preserve every
+   intent/outcome byte and uncertainty state. Verify before publication
+   and during interrupted rewrite recovery. Invalidate old pages and caches.
+4. Test stale retries, disk full, held reader, failed replacement and
+   interruption between every publication step. Explain that logical
+   deletion is not secure erasure: operation evidence, snapshots, backups
+   and storage media may retain content.
+
+## 5. Existing Windows installations: mandatory compatibility gate
+
+The current desktop runtime uses a **project-keyed** directory, not the
+Unix `session-store.json` layout. The older `WindowsSessionSnapshots`
+adapter can also open the unscoped sessions area. Inspect both cases without
+claiming unscoped records for the current project. Account for:
+
+- `initial-<hex>.json`, `.sources.jsonl`, `.operations.jsonl`, `.deleted`
+  (suffixes applied to the same stem), `owner/`, `desktop-view/` and
+  private-writer artifacts. Distinguish known housekeeping from history.
+- A deletion marker is not a live checkpoint. Never revive a tombstoned
+  session. Report interrupted writes or unknown artifacts without modifying
+  them. Do not use `WindowsSessionStore::open` for a read-only probe:
+  it completes pending deletions.
+
+| Observed state | Required response |
+| --- | --- |
+| Clean, verified checkout with no history | Normal writer may initialize v6. Inspect-only commands must not initialize it. |
+| Valid v6 and no legacy conflict | Open the verified generation. Resolve a known pending transaction only through the writer recovery path. |
+| Old history only, mixed layouts, unowned records or unknown state | Stop automatic cutover. Preserve all files, identify the class of conflict without leaking private paths and give approved recovery guidance. Do not suggest the Unix migration command. |
+| Legacy binary active, another maintenance operation, inaccessible ACL or uncertain identity | Refuse the unsafe operation. Do not silently start ephemeral, steal a lease or create a second store. |
+
+The legacy executable cannot be assumed to understand a v6 marker when
+run later. Document downgrade risks and test detection of legacy writes
+after v6 close. Resolve compatibility with the owner before a release that
+would strand existing users. Keep a known-good binary and untouched backup;
+old code cannot recover turns written only in v6.
+
+**Only if separately approved:** design an explicit Windows-specific
+converter with dry-run, terminal/`--yes` confirmation, exclusive legacy
+and maintenance ownership, source identity checks, private verified staging,
+retained backup and restartable publication. Do not alias it to `legacy-v5`.
+Decode the full original intent/outcome streams: `WindowsRecordedCall`
+omits arguments and approval scope. Do not synthesize missing evidence,
+interleave separate journals by timestamp or infer unscoped owners. Prove
+the mapping preserves every source, batch, logical revision, tombstone
+and uncertainty; refuse ambiguous ordering. Verify repeat execution and
+crashes on both sides of publication. Never run on real user data as a test.
+
+## 6. Test plan and release gates
+
+### Native harness
+
+Run as a standard user on a disposable Windows 11 x64 NTFS machine.
+Use test-only injected Known Folder roots and synthetic workspaces for
+library tests; for installed production binaries use an isolated disposable
+Windows user/profile or VM. Changing `HOME`, `APPDATA` or `LOCALAPPDATA`
+alone is not proof of isolation. Do not ship a test path override, loosen
+ACL checks, or direct tests at a developer's real history. Verify cleanup
+after closing all handles. Use separate processes with explicit barriers,
+not sleeps, for ownership and crash tests.
+
+Register TUI and Server behavior modules in their `tests/behavior.rs`
+entry points, NTFS cases in `crates/nxa-windows/tests/ntfs.rs`, and CLI
+cases in `crates/nxa-cli/tests/behavior.rs`. Check file-level Unix gates
+before extending existing tests. Verify the native test listing actually
+contains each new group; a filtered run of zero tests is not acceptance.
+
+| Group | Minimum evidence |
+| --- | --- |
+| NTFS security | Wrong owner/ACL, reparse point or junction in each component, hard link, ADS, unexpected directory, project/private-root overlap, held handle, rename race, path aliases, Unicode, spaces, project rename and same-path replacement. No unauthorized creation, read or removal. |
+| Limits and paging | More than 64 sessions, old binding/entry caps, metadata larger than one document, a log beyond 16 MiB and 200,000 cumulative nodes, each old record cap exceeded separately, oversized individual record rejected. Every ID exactly once at stable epoch; stale/cross-project cursors rejected. |
+| Log correctness | Valid retries, conflicts, bad complete line, partial tail, missing outcome, pre-dispatch refusal, stale revision, operation owner mismatch, cancellation during flush. A fake dispatch counter stays zero before durable intent and during restore. |
+| Transactions | Inject before/after each stage, flush, pending marker, replacement, binding/index publication and cleanup. Cover create, append, whole deletion and partial rewrite. Reopen twice; never lose uncertainty or resurrect deleted content. |
+| Clients | Two writers on distinct sessions, contention on one ID, independent checkouts with equal IDs, list while writing, project change, stale selection, no fallback on unavailable storage, stale version refusal, new approval after restore. |
+| Size and performance | Injectable warning threshold plus a real crossing probe; warm reopen, rearm after rewrite. Measure cold selection, warm 64-item tail, reverse 100-item pages and peak working set at increasing sizes. Match the [Unix fixture](../measurements.md) where possible. Count data-log reads: zero for normal listing, one cold fold and no full warm prefix rescan. Record CPU, OS, profile, cache state and fixture size. |
+| Packaging | Extract ZIP to a path with spaces and non-ASCII characters. Test `nxa-cli.exe` without a sibling Headless, then the actual `nxa.exe` desktop handoff with approved prerequisites. Verify no real provider traffic, tool replay or environment-secret output. |
+
+### Commands
+
+Start from the repository root in PowerShell. Run Cargo commands **one
+at a time**. Use `--offline` when the locked dependency cache is complete.
+Check `$LASTEXITCODE` after each native command and investigate failures.
+The following are baseline and target checks, not results from this handoff.
+
+```powershell
+$t = 'x86_64-pc-windows-msvc'
+git status --short --branch
+rustc -vV
+cargo fmt --all -- --check
+cargo check --locked --target $t -p nxa-cli
+cargo check --locked --target $t -p nxa-cli --features windows-beta
+cargo test --locked --target $t -p nxa-windows --lib
+cargo test --locked --target $t -p nxa-windows --test ntfs -- --test-threads=1
+cargo test --locked --target $t -p nxa-session --lib -- --test-threads=1
+cargo test --locked --target $t -p nxa-bootstrap -p nxa-runtime -p nxa-wire --lib
+cargo test --locked --target $t -p nxa-headless --test stdio -- --list
+cargo test --locked --target $t -p nxa-headless --test stdio -- history_ --test-threads=1
+cargo test --locked --target $t -p nxa-tui --test behavior
+cargo test --locked --target $t -p nxa-server --features windows-beta --test behavior windows_native::
+cargo test --locked --target $t -p nxa-cli --test behavior
+cargo test --locked --target $t -p nxa-cli --features windows-beta --test behavior
+cargo clippy --locked --target $t -p nxa-windows -p nxa-session -p nxa-bootstrap -p nxa-headless -p nxa-tui -p nxa-server -p nxa-cli --all-targets --no-deps -- -D warnings
+cargo clippy --locked --target $t -p nxa-cli --features windows-beta --all-targets --no-deps -- -D warnings
+git diff --check
+```
+
+If a test target is Unix-only, add a Windows-native equivalent rather
+than changing unrelated platform assertions. Run the new tests explicitly
+in both feature configurations where applicable. Include affected client,
+local backend, config, runtime and wire tests when editing their behavior.
+Keep optional MXC downloads, ignored probes and paid/live providers out
+of the default suite. Follow [testing](../testing.md) for broader runs.
+
+For packaging, use a clean reviewed revision and the
+[documented build](../../packaging/windows/README.md). Example with an
+already verified SDK archive and a fresh output directory:
+
+```powershell
+python -B packaging/windows/build.py --offline --webview2-sdk-archive $sdkArchive --output-dir $freshOutput
+```
+
+After extraction, run `python -B scripts/check-release-cli.py $cli` with
+the absolute installed CLI path in the disposable profile. Add a Windows
+installed-history smoke test to the Windows release workflow. The Unix
+`scripts/check-unix-sessions.py` fixture assumes Unix paths and v5 migration;
+do not run it unchanged on Windows. Verify ZIP manifest, checksum, CLI and
+launcher versions, startup failure diagnostics and selection persistence.
+Keep `.github/workflows/windows-port.yml` native tests independent of real
+MXC. Report missing WebView2/MXC acceptance as blocked, not passed.
+
+Run affected Linux and macOS suites serially per target directory after
+shared changes. On Linux test the installed archive with the Unix sessions,
+release CLI, input-pressure and Stage 3 parity checks from `release.yml`.
+On macOS rebuild the signed package and run `sh scripts/check-macos-dmg.sh`
+with the fresh DMG path. Record exact sizes, feature flags and remaining
+headroom. A cross-compile is not a native runtime test.
+
+## 7. Completion and handoff
+
+Work in reviewable slices A–E, with native evidence at each boundary.
+After each slice report changed files, invariants tested, commands and
+counts, unresolved decisions, blockers and the next step. Keep the tree
+reviewable; commit or push only on explicit request. If context is short,
+resume from `git status`, the diff, this document and the latest test
+results rather than reimplementing earlier slices.
+
+Before marking 22W complete:
+
+- [ ] Confirm the Windows binding, selector and legacy-user policies.
+- [ ] Demonstrate native private I/O, durability, recovery, bounded reads
+      and same-session exclusion without a project-wide writer bottleneck.
+- [ ] Demonstrate Desktop ↔ TUI ↔ Headless continuity and project isolation.
+- [ ] Pass installed CLI preview/deletion and stale-token tests without MXC.
+- [ ] Pass native default/Beta tests, ZIP acceptance and Unix regressions;
+      distinguish any unrun native GUI, sandbox and power-loss checks.
+- [ ] Rebuild the signed macOS package from the Windows-ready commit and
+      show that its DMG is no larger than the pre-Windows baseline, strictly
+      below 1,474,560 B, with Chinese translation still enabled and mounted
+      acceptance passing.
+- [ ] Update `README.md`, `QUICKSTART.md`, `packaging/windows/README.md`,
+      `START-HERE.txt`, contracts 04/05/06, `docs/testing.md`,
+      `docs/measurements.md` and Task 22 status to match shipped behavior.
+      Include old-store guidance, rollback limitations and deletion semantics.
+
+### Copyable kickoff prompt
+
+> Implement Task 22W following `docs/tasks/22w-windows-session-store.md`.
+> Read repository instructions and inspect the current checkout first.
+> Explain the existing NTFS ownership model and identify pending public
+> decisions. Start 22W-A with shared fixtures and an I/O boundary, then
+> implement and validate each slice in order. Keep the Unix engine shared,
+> preserve Windows private storage, and never touch production history.
+> Do not implement Windows migration without separate approval. Do not
+> weaken tests or ship an unverified durability path. Keep Windows support
+> behind target-specific gates and do not increase the signed macOS DMG;
+> verify its size and mounted behavior against a fresh baseline. Report
+> native evidence separately from cross-builds and stop at unresolved release
+> gates. Respond in Chinese; keep source, tests and documentation in English.
+> Do not commit or push unless asked.
