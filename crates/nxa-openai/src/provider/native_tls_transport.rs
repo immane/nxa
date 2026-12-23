@@ -2,18 +2,21 @@
 //! configured hostname before any provider request is sent.
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use native_tls::{HandshakeError, Protocol, TlsConnector, TlsStream};
 use nxa_core::{ErrorCategory, ProviderContext, ProviderEvent};
 
 use super::{
-    ChunkSource, check_live, connect_plain, provider_error, retryable_phase_error,
-    retryable_provider_error,
+    ChunkSource, SetupWorkerSlot, check_live, connect_failure, connect_plain, provider_error,
+    retryable_phase_error, retryable_provider_error, stage_elapsed,
 };
 
 const TLS_POLL: Duration = Duration::from_millis(20);
+const MAX_CONCURRENT_HANDSHAKES: usize = 16;
+static ACTIVE_HANDSHAKES: Mutex<usize> = Mutex::new(0);
 
 pub(super) fn spawn_tls(
     host: &str,
@@ -25,40 +28,145 @@ pub(super) fn spawn_tls(
     connect_timeout: Duration,
 ) -> Result<NativeTlsSource, ProviderEvent> {
     check_live(context, deadline)?;
-    let connector = TlsConnector::builder()
-        .min_protocol_version(Some(Protocol::Tlsv12))
-        .build()
-        .map_err(|_| provider_error(ErrorCategory::Protocol, "native TLS is unavailable"))?;
     let connect_by = Instant::now() + connect_timeout;
-    let connect_by = Some(deadline.map_or(connect_by, |end| end.min(connect_by)));
-    let socket = connect_plain(host, port, context, connect_by, connect_timeout)?;
-    socket.set_nonblocking(true).map_err(|_| {
+    let connect_by = deadline.map_or(connect_by, |end| end.min(connect_by));
+    let socket = connect_plain(
+        host,
+        port,
+        context,
+        deadline,
+        Some(connect_by),
+        connect_timeout,
+    )?;
+    let socket_config_error = |_| {
         provider_error(
             ErrorCategory::Protocol,
             "provider socket configuration failed",
         )
-    })?;
-    check_live(context, connect_by)?;
-    let mut handshake = connector.connect(host, socket);
-    let mut stream = loop {
-        check_live(context, connect_by)?;
-        match handshake {
-            Ok(stream) => break stream,
-            Err(HandshakeError::WouldBlock(pending)) => {
-                wait(connect_by);
-                check_live(context, connect_by)?;
-                handshake = pending.handshake();
+    };
+    socket.set_nonblocking(true).map_err(socket_config_error)?;
+    let shutdown_socket = socket.try_clone().map_err(socket_config_error)?;
+    let host = host.to_owned();
+    let worker_context = context.clone();
+    let result = wait_for_handshake(context, deadline, connect_by, move || {
+        handshake(&host, socket, &worker_context, deadline, connect_by)
+    });
+    if result.is_err() {
+        // Interrupt socket I/O even if the native call has not returned yet.
+        let _ = shutdown_socket.shutdown(Shutdown::Both);
+    }
+    let mut stream = result?;
+    send_verified(&mut stream, head, body, context, deadline)?;
+    Ok(NativeTlsSource { stream })
+}
+
+/// Native TLS initialization or trust evaluation can block on a nonblocking socket.
+/// A worker that outlives the caller's deadline keeps its slot until it exits.
+fn wait_for_handshake<T: Send + 'static>(
+    context: &ProviderContext,
+    deadline: Option<Instant>,
+    connect_by: Instant,
+    handshake: impl FnOnce() -> Result<T, ProviderEvent> + Send + 'static,
+) -> Result<T, ProviderEvent> {
+    handshake_stage_live(context, deadline, connect_by)?;
+    let slot = SetupWorkerSlot::acquire(&ACTIVE_HANDSHAKES, MAX_CONCURRENT_HANDSHAKES).ok_or_else(
+        || {
+            provider_error(
+                ErrorCategory::ResourceLimit,
+                "provider TLS handshake capacity exhausted",
+            )
+        },
+    )?;
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("nxa-provider-tls".to_owned())
+        .spawn(move || {
+            let result = handshake();
+            drop(slot);
+            let _ = sender.send(result);
+        })
+        .map_err(|_| {
+            provider_error(
+                ErrorCategory::Protocol,
+                "provider TLS worker is unavailable",
+            )
+        })?;
+
+    loop {
+        check_live(context, deadline)?;
+        let remaining = connect_by.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(remaining.min(TLS_POLL)) {
+            Ok(result) => {
+                check_live(context, deadline)?;
+                let stream = result?;
+                handshake_stage_live(context, deadline, connect_by)?;
+                return Ok(stream);
             }
-            Err(HandshakeError::Failure(_)) => {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                handshake_stage_live(context, deadline, connect_by)?
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                handshake_stage_live(context, deadline, connect_by)?;
                 return Err(provider_error(
                     ErrorCategory::Protocol,
-                    "provider TLS handshake or certificate verification failed",
+                    "provider TLS worker failed",
                 ));
             }
         }
-    };
-    send_verified(&mut stream, head, body, context, deadline)?;
-    Ok(NativeTlsSource { stream })
+    }
+}
+
+fn handshake(
+    host: &str,
+    socket: TcpStream,
+    context: &ProviderContext,
+    deadline: Option<Instant>,
+    connect_by: Instant,
+) -> Result<TlsStream<TcpStream>, ProviderEvent> {
+    handshake_stage_live(context, deadline, connect_by)?;
+    let connector = TlsConnector::builder()
+        .min_protocol_version(Some(Protocol::Tlsv12))
+        .build()
+        .map_err(|_| provider_error(ErrorCategory::Protocol, "native TLS is unavailable"))?;
+    handshake_stage_live(context, deadline, connect_by)?;
+    let mut handshake = connector.connect(host, socket);
+    while let Err(HandshakeError::WouldBlock(pending)) = handshake {
+        handshake_stage_live(context, deadline, connect_by)?;
+        wait(Some(connect_by));
+        handshake_stage_live(context, deadline, connect_by)?;
+        handshake = pending.handshake();
+    }
+    finish_handshake(handshake, context, deadline, connect_by)
+}
+
+fn finish_handshake<T, E>(
+    handshake: Result<T, E>,
+    context: &ProviderContext,
+    deadline: Option<Instant>,
+    connect_by: Instant,
+) -> Result<T, ProviderEvent> {
+    check_live(context, deadline)?;
+    // A definitive failure stays terminal even if the handshake used its entire stage budget.
+    let stream = handshake.map_err(|_| {
+        provider_error(
+            ErrorCategory::Protocol,
+            "provider TLS handshake or certificate verification failed",
+        )
+    })?;
+    handshake_stage_live(context, deadline, connect_by)?;
+    Ok(stream)
+}
+
+fn handshake_stage_live(
+    context: &ProviderContext,
+    deadline: Option<Instant>,
+    connect_by: Instant,
+) -> Result<(), ProviderEvent> {
+    check_live(context, deadline)?;
+    if stage_elapsed(Some(connect_by)) {
+        return Err(connect_failure());
+    }
+    Ok(())
 }
 
 fn send_verified(
@@ -137,6 +245,8 @@ impl ChunkSource for NativeTlsSource {
 mod tests {
     use std::net::TcpListener;
 
+    use nxa_core::RetryGuidance;
+
     use super::*;
 
     #[test]
@@ -176,8 +286,9 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let peer = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
+            // Let the client time out first; closing here would cause a handshake failure.
             socket
-                .set_read_timeout(Some(Duration::from_secs(3)))
+                .set_read_timeout(Some(Duration::from_secs(65)))
                 .unwrap();
             let mut bytes = Vec::new();
             if let Err(error) = socket.read_to_end(&mut bytes) {
@@ -196,13 +307,21 @@ mod tests {
             marker,
             b"",
             &context,
-            Some(Instant::now() + Duration::from_secs(3)),
+            Some(Instant::now() + Duration::from_secs(60)),
             Duration::from_millis(250),
         );
         let Err(ProviderEvent::Failed(error)) = result else {
             panic!("a stalled TLS handshake must fail");
         };
-        assert_eq!(error.category(), ErrorCategory::Timeout);
+        assert_eq!(error.category(), ErrorCategory::Protocol, "{error:?}");
+        assert_eq!(error.retry(), RetryGuidance::RetryAfterBackoff, "{error:?}");
+        assert_eq!(error.message(), "provider is unreachable");
+        assert!(
+            error
+                .correlation()
+                .iter()
+                .any(|(key, value)| { key == "phase" && value == "connect" })
+        );
         assert!(
             !peer
                 .join()
@@ -210,5 +329,81 @@ mod tests {
                 .windows(marker.len())
                 .any(|window| window == marker)
         );
+    }
+
+    #[test]
+    fn definitive_handshake_failure_takes_priority_over_stage_expiry() {
+        let context = ProviderContext::new(Duration::ZERO, false, None);
+        let now = Instant::now();
+        let result = finish_handshake(
+            Err::<(), _>(()),
+            &context,
+            Some(now + Duration::from_secs(5)),
+            now,
+        );
+        assert!(matches!(
+            result,
+            Err(ProviderEvent::Failed(error))
+                if error.category() == ErrorCategory::Protocol
+                    && error.retry() == RetryGuidance::DoNotRetry
+                    && error.message() == "provider TLS handshake or certificate verification failed"
+        ));
+
+        let result = finish_handshake(Err::<(), _>(()), &context, Some(now), now);
+        assert!(matches!(
+            result,
+            Err(ProviderEvent::Failed(error)) if error.category() == ErrorCategory::Timeout
+        ));
+    }
+
+    #[test]
+    fn connection_deadline_returns_while_the_native_worker_is_blocked() {
+        let context = ProviderContext::new(Duration::ZERO, false, None);
+        let now = Instant::now();
+        let (release, blocked) = mpsc::channel::<()>();
+        let result = wait_for_handshake(
+            &context,
+            Some(now + Duration::from_secs(10)),
+            now + Duration::from_millis(250),
+            move || {
+                let _ = blocked.recv_timeout(Duration::from_secs(5));
+                Ok(())
+            },
+        );
+        release
+            .send(())
+            .expect("worker still waiting when caller returns");
+        assert!(matches!(
+            result,
+            Err(ProviderEvent::Failed(error))
+                if error.category() == ErrorCategory::Protocol
+                    && error.retry() == RetryGuidance::RetryAfterBackoff
+        ));
+    }
+
+    #[test]
+    fn handshake_stage_timeout_is_retryable_until_the_overall_deadline_expires() {
+        let context = ProviderContext::new(Duration::ZERO, false, None);
+        let now = Instant::now();
+        let stage = handshake_stage_live(&context, Some(now + Duration::from_secs(5)), now)
+            .expect_err("an expired handshake stage fails");
+        assert!(matches!(
+            &stage,
+            ProviderEvent::Failed(error)
+                if error.category() == ErrorCategory::Protocol
+                    && error.message() == "provider is unreachable"
+                    && error.retry() == RetryGuidance::RetryAfterBackoff
+                    && error.correlation().iter().any(|(key, value)| {
+                        key == "phase" && value == "connect"
+                    })
+        ));
+        let overall = handshake_stage_live(&context, Some(now - Duration::from_millis(1)), now)
+            .expect_err("an expired overall deadline stays terminal");
+        assert!(matches!(
+            overall,
+            ProviderEvent::Failed(error)
+                if error.category() == ErrorCategory::Timeout
+                    && error.retry() == RetryGuidance::DoNotRetry
+        ));
     }
 }
