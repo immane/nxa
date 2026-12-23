@@ -815,7 +815,7 @@ export class GuestPreviewSession {
       color:#d7f5e2;font:14px/1.6 monospace}main{padding:2rem}h1{font-size:1.1rem;color:#7fffb0}
       code{color:#ffd166;overflow-wrap:anywhere}</style></head><body>
       <main><h1>nxa guest preview is ready</h1>
-      Write your static site to <code>/workspace/site/index.html</code> and reload this Browser tab.
+      Write your static site to <code>/workspace/site/index.html</code> and reload this Preview tab.
       </main></body></html>` : decodeText(response.body, response.headers);
     const token = randomToken();
     const assets = new PreviewAssets({ pool: this.pool, port: this.port, signal: controller.signal });
