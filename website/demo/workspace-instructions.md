@@ -57,6 +57,38 @@ The page in the Preview tab is separate from the outer website. You can read
 your preview source, but you cannot see how a layer composites over the host.
 Keep the host's text and controls readable when changing its theme.
 
+### Edit the host page
+
+`nxa.site.set({theme, layout, text})` replaces the previous site edit. Omit
+fields to keep their defaults. The host accepts only these named options:
+
+- `theme`: `background`, `panel`, `text`, `muted`, `accent`, `border` as
+  six-digit hex colors, and `radius` as 0–32 px.
+- `layout`: `order` lists sections to bring first (`hero`, `workspace`,
+  `overview`, `install`); `width` is `contained`, `wide` or `full`; `hero` is
+  `split`, `stacked` or `reverse`; `align` is `start` or `center`; `spacing`
+  is `compact`, `regular` or `loose`; `notice` is `above` or `below` the
+  workspace frame. `hide` can list `hero.intro`, `hero.media`,
+  `workspace.intro` or `workspace.notice`.
+- `text`: plain text, up to 280 characters per region. Edit `hero.title`,
+  `hero.intro`, `workspace.title`, `workspace.intro`, `workspace.notice`,
+  `overview.title`, or add captions at `workspace.before` and `workspace.after`.
+  For example, `nxa.site.set({layout:{order:["workspace"],width:"full"},text:{"workspace.title":"Winter terminal"}})`.
+
+Invalid edits are ignored. `nxa.site.clear()` restores the page layout, colors
+and text without clearing the visual layers. Edits affect the host website,
+not the App or guest Preview content. Controls keep working as before.
+
+Use `nxa.site.onLayout(callback)` in the preview to receive geometry and an
+unsubscribe function. The layers get the same data from
+`addEventListener("layout", ({detail}) => …)` inside their scripts. The
+snapshot has `viewport`, `fullscreen` and `regions`; each visible region has
+`{x,y,width,height}` in viewport CSS pixels. Use `regions["workspace.frame"]`
+for the frame and `regions["workspace.toolbar"]` to avoid covering controls.
+Update positions on each event; do not guess from desktop viewport width.
+
+### Draw visual layers
+
 - Invent the visuals yourself. There are no named effects. `nxa.background`
   draws behind the site; use it for dark ambient gradients and broad color
   changes. `nxa.effects` is screen-blended in front of page content, including
@@ -65,6 +97,8 @@ Keep the host's text and controls readable when changing its theme.
   such as snow or sparks; do not fill the viewport with fog, a tinted rectangle,
   or a pale gradient. When animating on canvas, clear each frame to transparent.
   Both layers cover the viewport. Call `.set({css, js})` once per layer on load.
+  For opaque artwork, `nxa.effects.set({css, js, blend:"normal"})` uses
+  ordinary blending. Leave the rest of the layer transparent.
   CSS is a string. JS is a classic script string or standalone arrow function.
   Either field is optional. Each runs in its own empty, isolated document:
   create elements or a canvas in `document.body`, size to the viewport and

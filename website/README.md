@@ -253,6 +253,13 @@ flowchart TB
     during load). Use `.clear()` to remove just that layer.
   - `nxa.theme.set({accent, haze, edge})` takes three `#RRGGBB` strings;
     the last palette request in each 250 ms window wins.
+  - `nxa.site.set({theme, layout, text})` validates and replaces the host page
+    edit: colors, section order and width, optional copy, and workspace
+    captions. `nxa.site.clear()` restores defaults without stopping effects.
+  - `nxa.site.onLayout(callback)` subscribes to viewport-relative bounds for
+    named host regions. Generated layers receive the same snapshot in a
+    `layout` event and can follow the workspace frame as the page moves.
+    Foreground layers can opt into ordinary blending with `blend: "normal"`.
   - `nxa.reset()` clears all visuals. Reloading also clears them; switching
     views keeps them active. The reset button pauses effects until the next
     preview load. Reduced motion disables both generated layers.

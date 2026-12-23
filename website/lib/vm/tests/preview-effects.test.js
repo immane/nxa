@@ -126,3 +126,23 @@ test("reduced motion ignores layer mounts and clears existing layers on change",
   assert.equal(appended[0].removed, true);
   assert.deepEqual(active, [true, false]);
 });
+
+test("a normal foreground layer follows the workspace and receives the current layout after loading", (t) => {
+  const { appended } = withDom(t);
+  const workspace = { append: (frame) => appended.push(frame) };
+  const effects = createPreviewEffects(() => {}, workspace);
+  t.after(() => effects.dispose());
+  const first = { regions: { "workspace.frame": { x: 5, y: 10, width: 700, height: 500 } } };
+  const second = { regions: { "workspace.frame": { x: 5, y: -40, width: 700, height: 500 } } };
+  effects.updateLayout(first);
+  effects.handle({ name: "effects", action: "set", blend: "normal", css: "body{}" });
+  const [frame] = appended;
+  assert.equal(frame.className, "preview-fx preview-effects preview-effects-normal");
+  assert.deepEqual(frame.messages, []);
+  frame.onload();
+  effects.updateLayout(second);
+  assert.deepEqual(frame.messages, [
+    { type: "nxa-layout", value: first },
+    { type: "nxa-layout", value: second },
+  ]);
+});

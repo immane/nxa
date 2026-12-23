@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { createGuestVmClient } from "../lib/vm/client.js";
 import { GuestPreviewSession } from "../lib/vm/preview.js";
 import { createPreviewEffects } from "../lib/vm/preview-effects.js";
+import { observeSiteLayout } from "../lib/vm/preview-site.js";
 import { bindWorkspacePreviewLinks, parsePreviewAddress, WORKSPACE_PREVIEW_PORT } from "../lib/vm/preview-links.js";
 import { useI18n } from "./I18n";
 import DemoPrompts from "./DemoPrompts";
@@ -69,7 +70,7 @@ function previewAddress(port, path) {
   return `http://localhost:${port}${normalizePreviewPath(path)}`;
 }
 
-function BrowserPanel({ client, active, t, refreshKey = 0, previewTarget }) {
+function BrowserPanel({ client, active, t, refreshKey = 0, previewTarget, appearance, onSite, workspaceRef, fullscreenMode }) {
   const allowedPorts = Array.isArray(client.config?.allowedPorts)
     ? client.config.allowedPorts.filter((port) => Number.isInteger(port) && port > 0 && port < 65536)
     : [];
@@ -85,6 +86,7 @@ function BrowserPanel({ client, active, t, refreshKey = 0, previewTarget }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const containerRef = useRef(null);
+  const siteLayout = useRef(null);
   const hasPorts = allowedPorts.length > 0;
 
   useEffect(() => {
@@ -141,14 +143,24 @@ function BrowserPanel({ client, active, t, refreshKey = 0, previewTarget }) {
   useEffect(() => {
     if (!session || session.disposed) return;
     session.onTheme = setTheme;
-    session.effects = createPreviewEffects(setEffectsActive);
+    session.onSite = onSite;
+    session.effects = createPreviewEffects(setEffectsActive, workspaceRef.current);
+    const observer = observeSiteLayout((snapshot) => session.updateSiteLayout(snapshot));
+    siteLayout.current = observer;
     return () => {
+      observer.dispose();
+      siteLayout.current = null;
       session.clearVisuals();
       session.effects.dispose();
       session.effects = null;
       session.onTheme = null;
+      session.onSite = null;
     };
-  }, [session]);
+  }, [session, onSite, workspaceRef]);
+
+  useEffect(() => {
+    siteLayout.current?.schedule();
+  }, [appearance, theme, active, fullscreenMode]);
 
   useEffect(() => {
     if (!theme) return;
@@ -228,7 +240,7 @@ function BrowserPanel({ client, active, t, refreshKey = 0, previewTarget }) {
           autoComplete="off"
           aria-label={t("demo.browserAddress", "Address")}
         />
-        {(theme || effectsActive) && (
+        {(theme || effectsActive || appearance) && (
           <button
             type="button"
             className="vm-browser-reset-fx"
@@ -654,8 +666,15 @@ function WebFrame({ client, onFailure, t, ask, onOpenPreview }) {
   );
 }
 
-export default function WebVmWorkspace() {
+export default function WebVmWorkspace({ appearance, onSite }) {
   const { t } = useI18n();
+  const { layout = {}, text = {} } = appearance ?? {};
+  const hidden = layout.hide ?? [];
+  const notice = (
+    <p className="section-notice" data-nxa-region="workspace.notice" role="note" hidden={hidden.includes("workspace.notice")}>
+      {text["workspace.notice"] ?? t("demo.corsNotice", "Note: Model requests go directly to your provider. Its API must allow browser requests (CORS).")}
+    </p>
+  );
   const { ask, dialog } = useVmDialog(t);
   const workspaceRef = useRef(null);
   const panelsRef = useRef(null);
@@ -903,21 +922,28 @@ export default function WebVmWorkspace() {
   const fullscreenLabel = fullscreen ? t("demo.exitFullscreen", "Exit fullscreen") : t("demo.fullscreen", "Fullscreen");
 
   return (
-    <section id="demo" className="workspace-wrap section" aria-labelledby="demo-title">
+    <section id="demo" className="workspace-wrap section" data-nxa-region="workspace" aria-labelledby="demo-title">
       <div className="section-head">
         <p className="kicker">{t("demo.kicker", "01 / try it now")}</p>
-        <h2 id="demo-title">{t("demo.title", "Run nxa in your browser.")}</h2>
-        <p className="section-intro">{t("demo.lede", "A real 32-bit Linux guest boots locally in this tab. Edit files in the terminal or shell; nothing runs on a server.")}</p>
+        <h2 id="demo-title" data-nxa-region="workspace.title">
+          {text["workspace.title"] ?? t("demo.title", "Run nxa in your browser.")}
+        </h2>
+        <p className="section-intro" data-nxa-region="workspace.intro" hidden={hidden.includes("workspace.intro")}>
+          {text["workspace.intro"] ?? t("demo.lede", "A real 32-bit Linux guest boots locally in this tab. Edit files in the terminal or shell; nothing runs on a server.")}
+        </p>
       </div>
+      {layout.notice === "above" ? notice : null}
+      {text["workspace.before"] && <p className="site-workspace-caption" data-nxa-region="workspace.before">{text["workspace.before"]}</p>}
       <div
         ref={workspaceRef}
+        data-nxa-region="workspace.frame"
         className={`vm-workspace${configured ? "" : " is-unavailable"}${fullscreenMode === "page" ? " is-page-fullscreen" : ""}`}
         role="region"
         aria-label={t("demo.workspaceAria", "Interactive nxa browser demo")}
         aria-describedby="vm-keyboard-hint"
       >
         {dialog}
-        <div className="vm-head">
+        <div className="vm-head" data-nxa-region="workspace.toolbar">
           <span className="vm-status" data-state={status.state} role="status" aria-live="polite">
             <span>{statusText(status.state, status, t)}</span>
           </span>
@@ -987,7 +1013,8 @@ export default function WebVmWorkspace() {
                     onOpenPreview={(target) => selectView("browser", target)} />
                 ) : id === "browser" ? (
                   <BrowserPanel client={client} active={view === id} t={t}
-                    refreshKey={workspaceRevision} previewTarget={previewTarget} />
+                    refreshKey={workspaceRevision} previewTarget={previewTarget}
+                    appearance={appearance} onSite={onSite} workspaceRef={workspaceRef} fullscreenMode={fullscreenMode} />
                 ) : id === "files" ? (
                   <VmFilesPanel
                     ask={ask}
@@ -1012,7 +1039,8 @@ export default function WebVmWorkspace() {
           {checkpoint?.pointer?.current && t("demo.savedAt").replace("{selection}", checkpoint.pointer.current)}
         </span>
       </div>
-      <p className="section-notice" role="note">{t("demo.corsNotice", "Note: Model requests go directly to your provider. Its API must allow browser requests (CORS).")}</p>
+      {text["workspace.after"] && <p className="site-workspace-caption" data-nxa-region="workspace.after">{text["workspace.after"]}</p>}
+      {layout.notice !== "above" ? notice : null}
     </section>
   );
 }
