@@ -253,11 +253,42 @@ pub struct SessionCursor {
     pub epoch: u64,
     pub after: SessionId,
     pub offset: u64,
+    pub binding_offset: u64,
+    pub project: Option<String>,
+}
+
+impl SessionCursor {
+    pub fn encode(&self) -> String {
+        format!(
+            "{}:{}:{}:{}:{}",
+            self.epoch,
+            self.offset,
+            self.binding_offset,
+            self.after,
+            self.project.as_deref().unwrap_or("")
+        )
+    }
+
+    pub fn decode(token: &str) -> Option<Self> {
+        let mut fields = token.splitn(5, ':');
+        Some(Self {
+            epoch: fields.next()?.parse().ok()?,
+            offset: fields.next()?.parse().ok()?,
+            binding_offset: fields.next()?.parse().ok()?,
+            after: SessionId::new(fields.next()?).ok()?,
+            project: match fields.next()? {
+                "" => None,
+                p => Some(p.to_owned()),
+            },
+        })
+    }
 }
 
 #[derive(Debug)]
 pub struct SessionPage {
     pub sessions: Vec<SessionMetadata>,
+    /// Parallel project IDs for indexed, project-bound stores.
+    pub projects: Vec<String>,
     pub next: Option<SessionCursor>,
 }
 
@@ -273,6 +304,25 @@ pub struct SessionListing {
 /// save must not overwrite a newer session silently; conflict policy lives
 /// in the implementation against `logical_revision`.
 pub trait SessionStore {
+    /// A separate writer lifetime for a runtime in a validated project.
+    fn project_store(
+        &self,
+        _project: Option<&str>,
+    ) -> Result<Option<Box<dyn SessionStore + Send>>, AgentError> {
+        Ok(None)
+    }
+
+    fn indexed(&self) -> bool {
+        false
+    }
+
+    /// Current binding, checkpoint revision and generation without loading a body.
+    fn saved_identity(&self, _id: &SessionId) -> Result<Option<(String, u64, u64)>, AgentError> {
+        Err(store_error(
+            "indexed session lookup is unsupported by this store",
+        ))
+    }
+
     /// Lists up to `limit` session metadata entries.
     fn list_sessions(&self, limit: usize) -> Result<Vec<SessionMetadata>, AgentError>;
 

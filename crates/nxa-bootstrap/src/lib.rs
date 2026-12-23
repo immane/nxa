@@ -23,6 +23,7 @@ use nxa_config::{
     ConfigError, EffectiveSettings, SettingsProfile, UserConfig, load, load_settings, resolve_path,
 };
 use nxa_runtime::SessionStoreHandle;
+#[cfg(not(target_os = "macos"))]
 use nxa_session::FileSessionStore;
 
 pub mod delegation;
@@ -578,18 +579,19 @@ pub fn resolve_local_image(reference: &str) -> Result<String, String> {
     nxa_container::resolve_local_image(reference).map_err(|error| error.to_string())
 }
 
-/// Opens the explicitly selected `FileSessionStore` and wraps it for runtimes.
-/// The store's single-writer lock is held by the returned handle.
+/// Opens a shared metadata handle on macOS and a snapshot elsewhere.
 pub fn open_session_store(
     resolved: &ResolvedLaunch,
 ) -> Result<Option<OpenedSessionStore>, BootstrapError> {
     let Some(directory) = resolved.session_store.as_deref() else {
         return Ok(None);
     };
-    let store = FileSessionStore::open(directory).map_err(|error| {
-        BootstrapError::SessionStoreUnavailable {
-            detail: error.message().to_owned(),
-        }
+    #[cfg(target_os = "macos")]
+    let store = nxa_session::DirectorySessionStore::open_unified(Path::new(directory));
+    #[cfg(not(target_os = "macos"))]
+    let store = FileSessionStore::open(directory);
+    let store = store.map_err(|error| BootstrapError::SessionStoreUnavailable {
+        detail: error.message().to_owned(),
     })?;
     Ok(Some(OpenedSessionStore {
         handle: SessionStoreHandle::new(Box::new(store)),
@@ -598,7 +600,7 @@ pub fn open_session_store(
 }
 
 /// Opens the automatic directory session store under `directory` and wraps it
-/// for runtimes. The store's single-writer lock is held by the returned handle.
+/// for runtimes. Unified stores acquire writer leases per session.
 pub fn open_directory_session_store(
     directory: &Path,
 ) -> Result<SessionStoreHandle, BootstrapError> {
@@ -610,11 +612,22 @@ pub fn open_directory_session_store_with_source(
     directory: &Path,
     source: Option<nxa_session::SharedHistorySource>,
 ) -> Result<SessionStoreHandle, BootstrapError> {
+    #[cfg(target_os = "macos")]
+    let store = match source {
+        Some(source) => source.open_unified(directory),
+        None => nxa_session::DirectorySessionStore::open_unified(directory)
+            .and_then(|store| store.for_project("default")),
+    }
+    .map_err(|e| BootstrapError::DirectorySessionStoreUnavailable {
+        detail: e.message().to_owned(),
+    })?;
+    #[cfg(not(target_os = "macos"))]
     let store = nxa_session::DirectorySessionStore::open(directory).map_err(|error| {
         BootstrapError::DirectorySessionStoreUnavailable {
             detail: error.to_string(),
         }
     })?;
+    #[cfg(not(target_os = "macos"))]
     let store = match source {
         Some(source) => store.with_shared_history(source),
         None => store,
@@ -751,7 +764,7 @@ mod tests {
     fn opening_the_directory_session_store_keeps_the_underlying_failure() {
         let fixture = Fixture::new("directory-store");
         let directory = fixture.path("store");
-        let first = open_directory_session_store(&directory).unwrap();
+        let first = nxa_session::DirectorySessionStore::open(&directory).unwrap();
         match open_directory_session_store(&directory) {
             Err(BootstrapError::DirectorySessionStoreUnavailable { detail }) => {
                 assert!(!detail.is_empty());
@@ -873,13 +886,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn opening_the_same_session_store_twice_reports_a_lock_failure() {
+    fn opening_the_same_session_store_respects_platform_writer_scope() {
         let fixture = Fixture::new("store");
         let mut config = request();
         config.session_store = Some(fixture.path("store").display().to_string());
         let resolved = resolve(&config).unwrap();
         let first = open_session_store(&resolved).unwrap();
         assert!(first.is_some());
+        #[cfg(target_os = "macos")]
+        assert!(
+            open_session_store(&resolved)
+                .unwrap()
+                .unwrap()
+                .handle
+                .indexed()
+        );
+        #[cfg(not(target_os = "macos"))]
         match open_session_store(&resolved) {
             Err(BootstrapError::SessionStoreUnavailable { detail }) => {
                 assert_eq!(detail, "session store already has a writer");

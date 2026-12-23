@@ -141,7 +141,10 @@ class Tui:
         self.screen = ProbeScreen(120, 40)
         self.captured = bytearray()
         self.flags = termios.tcgetattr(self.slave)[3] & (termios.ECHO | termios.ICANON)
+        prefs = home / "tui.json"
+        prefs.write_text(json.dumps({"revision": 1, "session": {"shared_default_project": str(workspace)}}))
         env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / "config"),
+               "NXA_TUI_CONFIG": str(prefs),
                "XDG_STATE_HOME": str(home / "state"), "XDG_DATA_HOME": str(home / "data"),
                "XDG_CACHE_HOME": str(home / "cache"), "NXA_CONFIG": str(config),
                "TERM": "xterm-256color", "TEST_PROVIDER_KEY": "synthetic",
@@ -371,7 +374,12 @@ def check_main(binary, mode, base):
             break
         time.sleep(0.05)
     assert index.is_file(), "approved run did not save history"
-    sessions = json.loads(index.read_text())["sessions"]
+    document = json.loads(index.read_text())
+    if sys.platform == "darwin":
+        assert document[0]["revision"] == 6
+        sessions = document[1:]
+    else:
+        sessions = document["sessions"]
     assert len(sessions) == 1, sessions
     session = sessions[0]["session"]
     note.unlink()

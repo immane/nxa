@@ -6,27 +6,44 @@ pub(super) struct Entry {
     pub id: SessionId,
     pub generation: u64,
     pub revision: u64,
+    pub project: String,
 }
 
 impl Entry {
     fn value(&self) -> Value {
-        json!({"session":self.id.as_str(),"generation":self.generation,"logical_revision":self.revision})
+        json!({"session":self.id.as_str(),"generation":self.generation,"logical_revision":self.revision,"project":self.project})
     }
 
     fn parse(value: &Value) -> Result<Self, AgentError> {
-        check_keys(value, &["session", "generation", "logical_revision"])?;
+        check_keys(
+            value,
+            &["session", "generation", "logical_revision", "project"],
+        )?;
         Ok(Self {
             id: SessionId::new(string(field(value, "session")?)?).map_err(|_| invalid())?,
             generation: number(field(value, "generation")?)?,
             revision: number(field(value, "logical_revision")?)?,
+            project: project_id(string(field(value, "project")?)?)?,
         })
     }
+}
+
+pub(super) fn project_id(id: String) -> Result<String, AgentError> {
+    if id != "default"
+        && !id.strip_prefix("project-").is_some_and(|digits| {
+            digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u64>().is_ok_and(|n| n > 0)
+        })
+    {
+        return Err(store_error("invalid session project"));
+    }
+    Ok(id)
 }
 
 // A JSON array with a format header and one sorted object per subsequent
 // line. Readers pin the descriptor, not the lock, while scanning metadata.
 pub(super) struct Index {
     input: BufReader<File>,
+    bindings: BufReader<File>,
     pub epoch: u64,
     previous: Option<SessionId>,
 }
@@ -48,7 +65,7 @@ fn line(input: &mut BufReader<File>) -> Result<Vec<u8>, AgentError> {
 }
 
 impl Index {
-    pub fn open(root: &Path) -> Result<Self, AgentError> {
+    fn open_header(root: &Path) -> Result<(BufReader<File>, u64), AgentError> {
         let mut input = BufReader::new(existing(&root.join(INDEX), false)?);
         let first = line(&mut input)?;
         let header = document(first.strip_prefix(b"[").ok_or_else(invalid)?)?;
@@ -56,22 +73,47 @@ impl Index {
         if number(field(&header, "revision")?)? != REVISION {
             return Err(invalid());
         }
+        Ok((input, number(field(&header, "epoch")?)?))
+    }
+
+    pub fn open(root: &Path) -> Result<Self, AgentError> {
+        let (input, epoch) = Self::open_header(root)?;
+        let mut bindings = BufReader::new(existing(&root.join(BINDINGS), false)?);
+        if line(&mut bindings)? != b"{" {
+            return Err(invalid());
+        }
         Ok(Self {
             input,
-            epoch: number(field(&header, "epoch")?)?,
+            bindings,
+            epoch,
             previous: None,
         })
     }
 
     fn next(&mut self) -> Result<Option<Entry>, AgentError> {
         let row = line(&mut self.input)?;
+        let binding = line(&mut self.bindings)?;
         if row == b"]" {
-            if !self.input.fill_buf().map_err(io_error)?.is_empty() {
+            if binding != b"}"
+                || !self.bindings.fill_buf().map_err(io_error)?.is_empty()
+                || !self.input.fill_buf().map_err(io_error)?.is_empty()
+            {
                 return Err(invalid());
             }
             return Ok(None);
         }
-        let entry = Entry::parse(&document(row.strip_prefix(b",").ok_or_else(invalid)?)?)?;
+        let mut data = document(row.strip_prefix(b",").ok_or_else(invalid)?)?;
+        check_keys(&data, &["session", "generation", "logical_revision"])?;
+        let id = string(field(&data, "session")?)?;
+        let pair = if self.previous.is_some() {
+            binding.strip_prefix(b",").ok_or_else(invalid)?
+        } else {
+            &binding
+        };
+        let map = document(&[b"{", pair, b"}"].concat())?;
+        check_keys(&map, &[&id])?;
+        data["project"] = field(&map, &id)?.clone();
+        let entry = Entry::parse(&data)?;
         if entry.generation == 0
             || entry.generation > self.epoch
             || self
@@ -104,12 +146,36 @@ impl Index {
         new: Option<&Entry>,
     ) -> Result<(), AgentError> {
         let mut output = std::io::BufWriter::new(create_private(path).map_err(io_error)?);
+        let mut bindings = if old.is_none() || new.is_none() {
+            let path = path.with_file_name(PROJECTS_NEW);
+            remove(&path)?;
+            let mut file = std::io::BufWriter::new(create_private(&path).map_err(io_error)?);
+            file.write_all(b"{\n").map_err(io_error)?;
+            Some(file)
+        } else {
+            None
+        };
         output
             .write_all(header(self.epoch.checked_add(1).ok_or_else(invalid)?).as_bytes())
             .map_err(io_error)?;
         let mut replacement = new;
         let mut found = false;
-        let mut emit = |row: &Entry| writeln!(output, ",{}", row.value()).map_err(io_error);
+        let mut separator = "";
+        let mut emit = |row: &Entry| {
+            if let Some(file) = bindings.as_mut() {
+                writeln!(
+                    file,
+                    "{separator}{}:{}",
+                    json!(row.id.as_str()),
+                    json!(row.project)
+                )
+                .map_err(io_error)?;
+                separator = ",";
+            }
+            let mut value = row.value();
+            value.as_object_mut().ok_or_else(invalid)?.remove("project");
+            writeln!(output, ",{value}").map_err(io_error)
+        };
         while let Some(row) = self.next()? {
             if row.id.as_str() >= id.as_str()
                 && let Some(entry) = replacement.take()
@@ -135,6 +201,12 @@ impl Index {
             .write_all(b"]\n")
             .and_then(|_| output.flush())
             .map_err(io_error)?;
+        if let Some(mut file) = bindings {
+            file.write_all(b"}\n")
+                .and_then(|_| file.flush())
+                .and_then(|_| file.get_ref().sync_all())
+                .map_err(io_error)?;
+        }
         output.get_ref().sync_all().map_err(io_error)
     }
 }
@@ -142,6 +214,8 @@ impl Index {
 pub(super) const INDEX: &str = "session-index.json";
 const PENDING: &str = "session-pending.json";
 const STAGED: &str = "index.new";
+pub(super) const BINDINGS: &str = "session-projects.json";
+const PROJECTS_NEW: &str = "projects.new";
 const INITIAL: &str = "events.new";
 
 fn remove(path: &Path) -> Result<(), AgentError> {
@@ -161,12 +235,20 @@ impl AppendOnlySessionStore {
                 let item = item.map_err(io_error)?;
                 if !matches!(
                     item.file_name().to_str(),
-                    Some("index.lock" | "session-store.lock")
+                    Some("index.lock" | "session-store.lock" | "session-projects.json")
                 ) {
                     return Err(store_error(
                         "session directory is not empty; explicit migration required",
                     ));
                 }
+            }
+            let bindings = self.root.join(BINDINGS);
+            if bindings.try_exists().map_err(io_error)? {
+                if read_snapshot(&bindings)?.as_deref() != Some(b"{\n}\n") {
+                    return Err(invalid());
+                }
+            } else {
+                atomic_write(&bindings, b"{\n}\n", &mut false, sync_directory)?;
             }
             atomic_write(
                 &index,
@@ -175,11 +257,12 @@ impl AppendOnlySessionStore {
                 sync_directory,
             )?;
         }
-        Index::open(&self.root)?;
+        Index::open_header(&self.root)?;
         prepare_directory(&self.root.join("sessions"))?;
         prepare_directory(&self.root.join("locks"))?;
         sync_directory(&self.root)?;
         let Some(bytes) = self.pending()? else {
+            Index::open(&self.root)?;
             return Ok(());
         };
         drop(_lock);
@@ -203,6 +286,13 @@ impl AppendOnlySessionStore {
             None => return Ok(()),
             Some(current) if current == bytes => {}
             _ => return Err(store_error("session publication changed; reopen the store")),
+        }
+        let (_, current_epoch) = Index::open_header(&self.root)?;
+        if current_epoch == epoch.checked_add(1).ok_or_else(invalid)?
+            && (before.is_none() || after.is_none())
+        {
+            check_directory(&self.directory(id))?;
+            self.publish_bindings(&self.directory(id))?;
         }
         let current = Index::open(&self.root)?;
         let published = current.epoch == epoch.checked_add(1).ok_or_else(invalid)?;
@@ -240,6 +330,7 @@ impl AppendOnlySessionStore {
             (Some(old), Some(new))
                 if old.id == new.id
                     && old.generation == new.generation
+                    && old.project == new.project
                     && old.revision < new.revision =>
             {
                 if !log::recover_checkpoint(&path, old, new, offset)? {
@@ -260,7 +351,7 @@ impl AppendOnlySessionStore {
         }
         sync_directory(&dir)?;
         if !published {
-            self.publish_index(&dir)?;
+            self.publish_index(&dir, before.is_none() || after.is_none())?;
         }
         self.clear_pending()
     }
@@ -283,13 +374,30 @@ impl AppendOnlySessionStore {
         sync_directory(&self.root)
     }
 
-    fn publish_index(&self, dir: &Path) -> Result<(), AgentError> {
+    fn publish_bindings(&self, dir: &Path) -> Result<(), AgentError> {
+        let path = dir.join(PROJECTS_NEW);
+        if path.try_exists().map_err(io_error)? {
+            existing(&path, false)?;
+            fs::rename(path, self.root.join(BINDINGS)).map_err(io_error)?;
+            sync_directory(&self.root)?;
+            sync_directory(dir)?;
+        }
+        Ok(())
+    }
+
+    fn publish_index(&self, dir: &Path, bindings: bool) -> Result<(), AgentError> {
+        sync_directory(dir)?;
         fs::rename(dir.join(STAGED), self.root.join(INDEX)).map_err(io_error)?;
         sync_directory(&self.root)?;
+        if bindings {
+            existing(&dir.join(PROJECTS_NEW), false)?;
+            self.publish_bindings(dir)?;
+        }
         sync_directory(dir)
     }
 
     pub(super) fn index(&self) -> Result<Index, AgentError> {
+        self.check_scope()?;
         let _lock = self.index_lock()?;
         self.current()
     }
@@ -326,7 +434,14 @@ impl AppendOnlySessionStore {
                 id: id.clone(),
                 generation: old.map_or(target, |e| e.generation),
                 revision: cp.logical_revision(),
+                project: old.map_or_else(
+                    || self.project.clone().unwrap_or_default(),
+                    |e| e.project.clone(),
+                ),
             });
+            if after.as_ref().is_some_and(|entry| entry.project.is_empty()) {
+                return Err(store_error("a project is required to create a session"));
+            }
             remove(&staged)?;
             current.stage(&staged, id, old, after.as_ref())?;
             if old.is_none() {
@@ -364,7 +479,7 @@ impl AppendOnlySessionStore {
                 fs::remove_file(&path).map_err(io_error)?;
             }
             sync_directory(&dir)?;
-            self.publish_index(&dir)?;
+            self.publish_index(&dir, old.is_none() || after.is_none())?;
             self.clear_pending()?;
             return Ok(after);
         }
@@ -378,7 +493,7 @@ impl AppendOnlySessionStore {
     ) -> Result<SessionPage, AgentError> {
         let mut index = self.index()?;
         if let Some(cursor) = cursor {
-            if cursor.epoch != index.epoch {
+            if cursor.epoch != index.epoch || cursor.project != self.project {
                 return Err(store_error("session listing changed; refresh the cursor"));
             }
             index
@@ -386,29 +501,46 @@ impl AppendOnlySessionStore {
                 .seek(SeekFrom::Start(cursor.offset))
                 .map_err(io_error)?;
             index.previous = Some(cursor.after.clone());
+            index
+                .bindings
+                .seek(SeekFrom::Start(cursor.binding_offset))
+                .map_err(io_error)?;
         }
         let mut sessions = Vec::new();
+        let mut projects = Vec::new();
+        let mut scanned = 0;
         let mut next = None;
         while let Some(entry) = index.next()? {
             if limit == 0 {
                 break;
             }
-            sessions.push(SessionMetadata {
-                session: entry.id.clone(),
-                logical_revision: entry.revision,
-            });
-            if sessions.len() == limit.min(SOURCE_PAGE_SIZE) {
+            scanned += 1;
+            if self.accepts(&entry) {
+                projects.push(entry.project);
+                sessions.push(SessionMetadata {
+                    session: entry.id.clone(),
+                    logical_revision: entry.revision,
+                });
+            }
+            if sessions.len() == limit || scanned == SOURCE_PAGE_SIZE {
                 let offset = index.input.stream_position().map_err(io_error)?;
+                let binding_offset = index.bindings.stream_position().map_err(io_error)?;
                 if index.next()?.is_some() {
                     next = Some(SessionCursor {
                         epoch: index.epoch,
                         after: entry.id,
                         offset,
+                        binding_offset,
+                        project: self.project.clone(),
                     });
                 }
                 break;
             }
         }
-        Ok(SessionPage { sessions, next })
+        Ok(SessionPage {
+            sessions,
+            projects,
+            next,
+        })
     }
 }

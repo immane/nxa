@@ -195,7 +195,12 @@ pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
                 write_stderr_line(&format!("nxa-headless: history store failed: {error:?}"));
                 write_direct(&Frame::ProtocolError {
                     code: "startup-failed".to_owned(),
-                    message: Some("startup failed".to_owned()),
+                    message: Some(match &error {
+                        BootstrapError::DirectorySessionStoreUnavailable { detail } => {
+                            detail.clone()
+                        }
+                        _ => "startup failed".to_owned(),
+                    }),
                     supported: None,
                 });
                 return 1;
@@ -2612,6 +2617,31 @@ async fn history_list(
     };
     let request = command.request.clone();
     let limit = command.limit;
+    if store.indexed() {
+        let cursor = match cursor {
+            Some(token) => match nxa_core::store::SessionCursor::decode(&token) {
+                Some(cursor) => Some(cursor),
+                None => return stale_reply(id, "invalid history cursor"),
+            },
+            None => None,
+        };
+        let page = match tokio::task::spawn_blocking(move || {
+            store.list_page(cursor.as_ref(), limit)
+        })
+        .await
+        {
+            Ok(Ok(page)) => page,
+            Ok(Err(error)) => return history_error_reply(id, Some(&error)),
+            Err(_) => return history_failure(id),
+        };
+        let response = nxa_core::CommandResponse::new(request, CommandReply::Accepted, None)
+            .with_sessions(page.sessions);
+        let mut result = nxa_wire::encode_command_response(&response);
+        if let Some(next) = page.next {
+            result["cursor"] = json!(next.encode())
+        }
+        return response_reply(id, response, Some(result));
+    }
     let response = {
         let sessions = shared.sessions.lock().expect("sessions lockable");
         sessions.values().next().map(|entry| entry.runtime.clone())
@@ -2877,6 +2907,7 @@ fn history_error_reply(id: &str, error: Option<&AgentError>) -> Value {
     }
     let code = match error.category() {
         ErrorCategory::ResourceLimit => "session-limit",
+        _ if error.retry() == nxa_core::RetryGuidance::RetryAfterBackoff => "session-busy",
         _ => "history-unavailable",
     };
     reply(

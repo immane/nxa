@@ -2,11 +2,42 @@
 
 Status: Draft contract, revision `draft-1`. Automatic local saves and manual restoration are accepted in [Decision 01](../design/decisions/01-first-release-defaults.md). `nxa-session` has a bounded JSON snapshot, and the runtime's opt-in store mode persists accepted source items and operation records. The interactive TUI opens the private default local store, lists saved metadata, and exposes explicit restore by session ID. Server persistence is opt-in; [interactive Headless](06-stdio-protocol.md) supports configured history. [Goal state](../../extensions/typescript/README.md) is independent of this store. Read the [common contract](00-common.md) first.
 
-## Unified store target (opt-in storage, client integration pending)
+## Unified store (revision 6, macOS)
 
-[Task 22](../tasks/22-append-only-session-store.md) records the owner's
-decision for the next shared desktop Server and TUI store. The snapshot
-limits and separate stores described below still apply to production clients.
+The macOS desktop Server and TUI share `~/Library/Application Support/nxa/sessions`
+and its `session-projects.json`. The snapshot limits, private TUI copies
+and legacy import described below apply to the older layout, not revision 6.
+See [Task 22](../tasks/22-append-only-session-store.md) for the rollout.
+
+Register the TUI workspace in the matching Server project catalog or map
+the reserved startup project explicitly in `tui.json`, for example:
+
+```json
+{"revision":1,"session":{"source":"shared","shared_default_project":"/absolute/workspace"}}
+```
+
+`source: "local"`, an ambiguous match or a missing mapping stops startup.
+Different sessions can have concurrent writers. Close the owning session
+before continuing it in another client. Restore never replays a tool.
+
+### Moving from revision 5
+
+Close both clients. Inspect the plan before confirming:
+
+```sh
+nxa sessions migrate --from legacy-v5 --dry-run
+nxa sessions migrate --from legacy-v5 --yes
+```
+
+With `--store DIR`, `DIR` is the old TUI root and destination. The desktop
+input is `DIR/../desktop/sessions` and the custom catalog is `DIR/../projects.json`.
+Startup never performs this conversion. Reconcile unfinished legacy writes
+and missing bindings first. Duplicate IDs select the desktop history;
+divergent TUI turns remain in the timestamped sibling backup. Conversion
+stops if this would hide unresolved effects. Keep the backup and original
+desktop store: downgrading cannot recover later writes from revision 6.
+After interruption rerun the same migration command. Do not create a new
+target between the backup and publication renames.
 
 On Unix, `DirectorySessionStore::open_append_only` explicitly selects v6.
 Each `sessions/<hex>/events.jsonl` starts with a header and checkpoint.

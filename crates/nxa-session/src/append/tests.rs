@@ -123,6 +123,7 @@ fn interrupted_create_and_delete_finish_from_the_pending_delta() {
         id: id.clone(),
         generation: 1,
         revision: 0,
+        project: "default".into(),
     };
     let initial = log::initial(
         &entry,
@@ -137,7 +138,7 @@ fn interrupted_create_and_delete_finish_from_the_pending_delta() {
     )
     .unwrap();
     let pending = root.0.join("session-pending.json");
-    let row = json!({"session":"pending","generation":1,"logical_revision":0});
+    let row = json!({"session":"pending","generation":1,"logical_revision":0,"project":"default"});
     let create = json!({"epoch":0,"before":null,"after":row,"offset":0});
     atomic_write(
         &pending,
@@ -182,6 +183,186 @@ fn legacy_directory_is_not_converted() {
             .unwrap(),
         cp
     );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn migration_unions_more_than_64_sessions_and_preserves_backups() {
+    let base = Root::new();
+    let tui = base.0.join("sessions");
+    let desktop = base.0.join("desktop/sessions");
+    let mut old = DirectorySessionStore::open(&tui).unwrap();
+    let mut app = FileSessionStore::open(&desktop).unwrap();
+    let mut bindings = json!({});
+    let mut paths = json!({});
+    for n in 0..65 {
+        let name = format!("s-{n}");
+        let cp = checkpoint(&name, 0);
+        if n <= 32 {
+            app.save_checkpoint(&cp).unwrap();
+            bindings[&name] = json!("default");
+        }
+        if n >= 32 {
+            old.initialize_session(&cp).unwrap();
+            paths[&name] = json!(base.0);
+        }
+    }
+    let id = SessionId::new("s-32").unwrap();
+    app.append_source_items(&id, &run(), &[user("desktop")])
+        .unwrap();
+    old.append_source_items(&id, &run(), &[user("TUI")])
+        .unwrap();
+    drop(app);
+    drop(old);
+    atomic_write(
+        &desktop.join("session-projects.json"),
+        bindings.to_string().as_bytes(),
+        &mut false,
+        sync_directory,
+    )
+    .unwrap();
+    atomic_write(
+        &tui.join("tui-session-projects.json"),
+        json!({"revision":1,"sessions":paths})
+            .to_string()
+            .as_bytes(),
+        &mut false,
+        sync_directory,
+    )
+    .unwrap();
+    let mapping = ProjectMapping {
+        catalog: None,
+        default_root: Some(base.0.clone()),
+    };
+    let before = fs::read(tui.join(index::INDEX)).unwrap();
+    migrate_legacy(&tui, &mapping, true).unwrap();
+    assert_eq!(fs::read(tui.join(index::INDEX)).unwrap(), before);
+    assert!(!base.0.join("sessions.migration.lock").exists());
+    assert!(DirectorySessionStore::open_unified(&tui).is_err());
+    migrate_legacy(&tui, &mapping, false).unwrap();
+    migrate_legacy(&tui, &mapping, false).unwrap();
+    let store = DirectorySessionStore::open_unified(&tui).unwrap();
+    assert_eq!(store.list_sessions(100).unwrap().len(), 65);
+    assert_eq!(
+        store.load_source_records(&id, 0, 1).unwrap()[0].item(),
+        &user("desktop")
+    );
+    let backup = base
+        .0
+        .read_dir()
+        .unwrap()
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("sessions.backup-")
+        })
+        .unwrap()
+        .path();
+    assert_eq!(fs::read(backup.join(index::INDEX)).unwrap(), before);
+    assert_eq!(
+        DirectorySessionStore::open(backup)
+            .unwrap()
+            .load_source_records(&id, 0, 1)
+            .unwrap()[0]
+            .item(),
+        &user("TUI")
+    );
+}
+
+#[test]
+fn migration_recovers_both_rename_boundaries_without_replacing_an_unknown_target() {
+    for phase in 0..=2 {
+        let base = Root::new();
+        let root = base.0.join("sessions");
+        let stage = base.0.join("sessions.staging-10");
+        let backup = base.0.join("sessions.backup-10");
+        let marker = base.0.join("sessions.migration.json");
+        let cp = checkpoint("history", 0);
+        let mut old = DirectorySessionStore::open(&root).unwrap();
+        old.initialize_session(&cp).unwrap();
+        let mapping = ProjectMapping {
+            catalog: None,
+            default_root: Some(base.0.clone()),
+        };
+        assert!(migrate_legacy(&root, &mapping, true).is_err());
+        atomic_write(
+            &root.join(shared::BINDINGS_FILE_NAME),
+            json!({"revision":1,"sessions":{"history":base.0}})
+                .to_string()
+                .as_bytes(),
+            &mut false,
+            sync_directory,
+        )
+        .unwrap();
+        assert!(migrate_legacy(&root, &mapping, false).is_err());
+        drop(old);
+        DirectorySessionStore::open_append_only(&stage)
+            .unwrap()
+            .initialize_session(&cp)
+            .unwrap();
+        let data = json!({"target":root,"nonce":10,"old":fs::metadata(&root).unwrap().ino(),"new":fs::metadata(&stage).unwrap().ino()});
+        atomic_write(
+            &marker,
+            data.to_string().as_bytes(),
+            &mut false,
+            sync_directory,
+        )
+        .unwrap();
+        if phase >= 1 {
+            fs::rename(&root, &backup).unwrap()
+        }
+        if phase == 2 {
+            fs::rename(&stage, &root).unwrap()
+        }
+        assert!(DirectorySessionStore::open_unified(&root).is_err());
+        if phase == 1 {
+            assert!(!root.exists());
+            prepare_directory(&root).unwrap();
+            assert!(migrate_legacy(&root, &mapping, false).is_err());
+            fs::remove_dir(&root).unwrap();
+        }
+        migrate_legacy(&root, &mapping, false).unwrap();
+        assert!(!marker.exists());
+        assert!(backup.join(index::INDEX).exists());
+        assert_eq!(
+            DirectorySessionStore::open_unified(&root)
+                .unwrap()
+                .load_session(cp.session())
+                .unwrap(),
+            cp
+        );
+    }
+}
+
+#[test]
+fn scopes_follow_bindings_across_process_handles_and_reject_foreign_cursors() {
+    let root = Root::new();
+    let path = root.0.join("store");
+    let server = DirectorySessionStore::open_unified(&path).unwrap();
+    let mut a = server.for_project("project-1").unwrap();
+    let mut b = DirectorySessionStore::open_unified(&path)
+        .unwrap()
+        .for_project("project-2")
+        .unwrap();
+    for name in ["a", "b", "c"] {
+        a.initialize_session(&checkpoint(name, 0)).unwrap();
+    }
+    let cursor = a.list_page(None, 1).unwrap().next.unwrap();
+    assert!(b.list_page(Some(&cursor), 1).is_err());
+    assert!(b.list_sessions(10).unwrap().is_empty());
+    let id = SessionId::new("a").unwrap();
+    a.close_session(&id);
+    assert!(b.prepare_restore(&id).is_err());
+    assert!(b.delete_session(&id).is_err());
+    assert!(b.initialize_session(&checkpoint("a", 0)).is_err());
+    assert_eq!(server.saved_identity(&id).unwrap().unwrap().0, "project-1");
+    assert!(server.load_session(&id).is_ok());
+    a.delete_session(&id).unwrap();
+    b.initialize_session(&checkpoint("a", 0)).unwrap();
+    b.close_session(&id);
+    assert!(a.load_session(&id).is_err());
+    assert_eq!(server.saved_identity(&id).unwrap().unwrap().0, "project-2");
 }
 
 #[test]
@@ -420,8 +601,8 @@ fn checkpoint_publication_recovers_at_either_side_of_the_log_sync() {
         store.save_checkpoint(&cp).unwrap();
         let path = store.directory(id).join(EVENTS);
         let original = fs::read(&path).unwrap();
-        let pending = json!({"epoch":1,"before":{"session":"checkpoint","generation":1,"logical_revision":0},
-            "after":{"session":"checkpoint","generation":1,"logical_revision":1},"offset":original.len()});
+        let pending = json!({"epoch":1,"before":{"session":"checkpoint","generation":1,"logical_revision":0,"project":"default"},
+            "after":{"session":"checkpoint","generation":1,"logical_revision":1,"project":"default"},"offset":original.len()});
         atomic_write(
             &root.0.join("session-pending.json"),
             pending.to_string().as_bytes(),
@@ -480,15 +661,30 @@ fn operation_evidence_is_owned_and_retries_compare_full_content_after_reopen() {
         truncated: false,
     };
     assert!(store.record_session_intent(id, &intent).is_err());
+    let denied = ToolOutcomeRecord {
+        call: CallId::new("refused").unwrap(),
+        status: ExecutionStatus::Denied,
+        effect: EffectState::NotStarted,
+        evidence: Evidence::HostObserved,
+        ..outcome.clone()
+    };
+    assert!(store.record_session_outcome(id, &denied).is_err());
     store
         .append_source_items(id, &run(), &[user("write")])
         .unwrap();
+    store.record_session_outcome(id, &denied).unwrap();
     assert!(store.record_session_outcome(id, &outcome).is_err());
     store.record_session_intent(id, &intent).unwrap();
     store.record_session_outcome(id, &outcome).unwrap();
     drop(store);
     let before = fs::read(&path).unwrap();
     let mut store = root.open();
+    store.record_session_outcome(id, &denied).unwrap();
+    let refused = ToolIntentRecord {
+        call: denied.call,
+        ..intent.clone()
+    };
+    assert!(store.record_session_intent(id, &refused).is_err());
     store.record_session_intent(id, &intent).unwrap();
     store.record_session_outcome(id, &outcome).unwrap();
     outcome.truncated = true;

@@ -205,8 +205,8 @@ server restart; stored history is reloaded and no tool is replayed. A live run o
 attached event stream still refuses the change until it is idle.
 Without `--session-store`, the list reports persistence as disabled.
 
-**Planned shared history ([Task 22](../tasks/22-append-only-session-store.md)).**
-The sidebar will page through project-scoped metadata independently of the
+**Shared history on macOS ([Task 22](../tasks/22-append-only-session-store.md)).**
+The sidebar pages through saved metadata independently of the
 selected conversation's history pages. A page size is not a saved-session
 limit. Follow the sidebar cursor until exhausted, refresh on a stale revision,
 and preserve the selected ID and draft across refreshes. Resolve project

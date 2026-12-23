@@ -249,10 +249,10 @@ persisted session; the per-session lock still prevents two writers.
 Replace the Server's startup-only binding map as a source of truth. Resolve
 paths in the host, pass validated IDs to the store, and recheck scope on
 list, page, restore, update, delete and cache hits. Never infer `default`
-from a missing binding or a startup label. Before cutover decide how to
-handle TUI `session.source = "local"` and unregistered workspaces: proposed
-behavior is an explicit configuration/mapping error rather than silently
-sharing private histories. Project removal must not reassign history.
+from a missing binding or a startup label. Owner decision for macOS:
+reject TUI `session.source = "local"` and unregistered or ambiguous
+workspaces with explicit mapping guidance. Project removal must not
+reassign history.
 
 ### Unlimited saved sessions and paged listing
 

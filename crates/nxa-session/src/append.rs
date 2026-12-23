@@ -7,13 +7,23 @@ use std::os::unix::fs::MetadataExt;
 
 mod index;
 mod log;
+mod migration;
 use index::Entry;
 use log::{Log, encode_event};
+pub use migration::{ProjectMapping, migrate_legacy};
 use nxa_core::store::{SessionCursor, SessionPage};
 
 const REVISION: u64 = 6;
 const EVENTS: &str = "events.jsonl";
 const WARNING_BYTES: u64 = 256 * 1024 * 1024;
+
+fn pre_dispatch(outcome: &ToolOutcomeRecord) -> bool {
+    matches!(
+        outcome.status,
+        ExecutionStatus::Denied | ExecutionStatus::Failed
+    ) && outcome.effect == EffectState::NotStarted
+        && outcome.evidence == Evidence::HostObserved
+}
 
 fn invalid() -> AgentError {
     store_error("invalid session log or index")
@@ -59,6 +69,7 @@ fn lock_file(path: &Path) -> Result<File, AgentError> {
 
 struct Writer {
     log: Log,
+    bindings: Mutex<fs::Metadata>,
     _lease: File,
 }
 
@@ -66,6 +77,9 @@ struct Writer {
 /// Drop the handle or explicitly close an idle session to release its lease.
 pub struct AppendOnlySessionStore {
     root: PathBuf,
+    project: Option<String>,
+    workspace: Option<(ProjectMapping, PathBuf)>,
+    migration_guard: Option<File>,
     _legacy_guard: File,
     writers: HashMap<SessionId, Writer>,
     provisional: HashSet<SessionId>,
@@ -82,9 +96,12 @@ impl DirectorySessionStore {
         let guard = lock_file(&root.join("session-store.lock"))?;
         guard
             .try_lock_shared()
-            .map_err(|_| store_error("legacy session store is in use"))?;
+            .map_err(|_| store_error("session store already has a writer"))?;
         let store = AppendOnlySessionStore {
             root,
+            project: Some("default".into()),
+            workspace: None,
+            migration_guard: None,
             _legacy_guard: guard,
             writers: HashMap::new(),
             provisional: HashSet::new(),
@@ -96,6 +113,53 @@ impl DirectorySessionStore {
 }
 
 impl AppendOnlySessionStore {
+    pub(super) fn bind_workspace(mut self, mapping: ProjectMapping, workspace: PathBuf) -> Self {
+        self.workspace = Some((mapping, workspace));
+        self
+    }
+
+    fn check_scope(&self) -> Result<(), AgentError> {
+        if let Some((mapping, workspace)) = &self.workspace
+            && self.project.as_ref() != Some(&mapping.resolve(workspace)?)
+        {
+            return Err(session_unavailable_error());
+        }
+        Ok(())
+    }
+    fn accepts(&self, entry: &Entry) -> bool {
+        self.project.as_ref().is_none_or(|id| id == &entry.project)
+    }
+
+    fn lookup(&self, id: &SessionId) -> Result<Option<Entry>, AgentError> {
+        let entry = self.index()?.find(id)?;
+        if entry.as_ref().is_some_and(|e| !self.accepts(e)) {
+            return Err(session_unavailable_error());
+        }
+        Ok(entry)
+    }
+
+    pub fn for_project(&self, project: &str) -> Result<Self, AgentError> {
+        let project = index::project_id(project.into())?;
+        if self.project.as_ref().is_some_and(|p| p != &project) {
+            return Err(session_unavailable_error());
+        }
+        Ok(Self {
+            root: self.root.clone(),
+            project: Some(project),
+            workspace: self.workspace.clone(),
+            migration_guard: self
+                .migration_guard
+                .as_ref()
+                .map(File::try_clone)
+                .transpose()
+                .map_err(io_error)?,
+            _legacy_guard: self._legacy_guard.try_clone().map_err(io_error)?,
+            writers: HashMap::new(),
+            provisional: HashSet::new(),
+            read_cache: Mutex::new(None),
+        })
+    }
+
     fn directory(&self, id: &SessionId) -> PathBuf {
         self.root.join("sessions").join(session_hex(id))
     }
@@ -115,7 +179,15 @@ impl AppendOnlySessionStore {
         } else {
             file.try_lock_shared()
         };
-        result.map_err(|_| store_error("session is in use by another writer"))?;
+        result.map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => AgentError::new(
+                ErrorCategory::StorageFailure,
+                "session is in use by another writer",
+                RetryGuidance::RetryAfterBackoff,
+            )
+            .expect("static message"),
+            std::fs::TryLockError::Error(e) => io_error(e),
+        })?;
         Ok(file)
     }
 
@@ -126,7 +198,19 @@ impl AppendOnlySessionStore {
         existing(&dir.join(EVENTS), write)
     }
 
-    fn check_writer(&self, log: &Log) -> Result<(), AgentError> {
+    fn check_writer(&self, writer: &Writer) -> Result<(), AgentError> {
+        self.check_scope()?;
+        let log = &writer.log;
+        // Publication replaces the project map. Do not scan it on each
+        // append, but invalidate the owner's scope on any change.
+        let mut stamp = writer.bindings.lock().map_err(|_| invalid())?;
+        let current = fs::symlink_metadata(self.root.join(index::BINDINGS)).map_err(io_error)?;
+        if !log::same_file(&stamp, &current) {
+            if self.lookup(&log.entry.id)?.as_ref() != Some(&log.entry) {
+                return Err(session_unavailable_error());
+            }
+            *stamp = current;
+        }
         if log.uncertain {
             return Err(store_error("session requires recovery; reopen the store"));
         }
@@ -144,14 +228,11 @@ impl AppendOnlySessionStore {
         f: impl FnOnce(&Log) -> Result<T, AgentError>,
     ) -> Result<T, AgentError> {
         if let Some(writer) = self.writers.get(id) {
-            self.check_writer(&writer.log)?;
+            self.check_writer(writer)?;
             return f(&writer.log);
         }
         let _lease = self.lease(id, false)?;
-        let entry = self
-            .index()?
-            .find(id)?
-            .ok_or_else(session_unavailable_error)?;
+        let entry = self.lookup(id)?.ok_or_else(session_unavailable_error)?;
         let file = self.body(id, false)?;
         let meta = private(&file)?;
         let mut cache = self.read_cache.lock().map_err(|_| invalid())?;
@@ -171,11 +252,11 @@ impl AppendOnlySessionStore {
         create: Option<&SessionCheckpoint>,
     ) -> Result<bool, AgentError> {
         if let Some(writer) = self.writers.get(id) {
-            self.check_writer(&writer.log)?;
+            self.check_writer(writer)?;
             return Ok(false);
         }
         let lease = self.lease(id, true)?;
-        let found = self.index()?.find(id)?;
+        let found = self.lookup(id)?;
         let created = found.is_none();
         let entry = if let Some(entry) = found {
             entry
@@ -188,8 +269,16 @@ impl AppendOnlySessionStore {
                 .ok_or_else(invalid)?
         };
         let log = Log::open(self.body(id, true)?, entry, true)?;
-        self.writers
-            .insert(id.clone(), Writer { log, _lease: lease });
+        let bindings =
+            Mutex::new(fs::symlink_metadata(self.root.join(index::BINDINGS)).map_err(io_error)?);
+        self.writers.insert(
+            id.clone(),
+            Writer {
+                log,
+                bindings,
+                _lease: lease,
+            },
+        );
         Ok(created)
     }
 
@@ -205,7 +294,7 @@ impl AppendOnlySessionStore {
     }
 
     pub fn metadata(&self, id: &SessionId) -> Result<Option<SessionMetadata>, AgentError> {
-        Ok(self.index()?.find(id)?.map(|e| SessionMetadata {
+        Ok(self.lookup(id)?.map(|e| SessionMetadata {
             session: e.id,
             logical_revision: e.revision,
         }))
@@ -213,6 +302,23 @@ impl AppendOnlySessionStore {
 }
 
 impl SessionStore for AppendOnlySessionStore {
+    fn indexed(&self) -> bool {
+        true
+    }
+    fn project_store(
+        &self,
+        project: Option<&str>,
+    ) -> Result<Option<Box<dyn SessionStore + Send>>, AgentError> {
+        let project = project
+            .or(self.project.as_deref())
+            .ok_or_else(session_unavailable_error)?;
+        Ok(Some(Box::new(self.for_project(project)?)))
+    }
+    fn saved_identity(&self, id: &SessionId) -> Result<Option<(String, u64, u64)>, AgentError> {
+        Ok(self
+            .lookup(id)?
+            .map(|e| (e.project, e.revision, e.generation)))
+    }
     fn list_page(
         &self,
         cursor: Option<&SessionCursor>,
@@ -228,7 +334,17 @@ impl SessionStore for AppendOnlySessionStore {
     }
 
     fn list_sessions(&self, limit: usize) -> Result<Vec<SessionMetadata>, AgentError> {
-        Ok(self.list_page(None, limit)?.sessions)
+        let mut items = Vec::new();
+        let mut cursor = None;
+        while items.len() < limit {
+            let page = self.list_page(cursor.as_ref(), limit - items.len())?;
+            items.extend(page.sessions);
+            cursor = page.next;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(items)
     }
 
     fn load_session(&self, id: &SessionId) -> Result<SessionCheckpoint, AgentError> {
@@ -295,13 +411,16 @@ impl SessionStore for AppendOnlySessionStore {
     }
 
     fn delete_session(&mut self, id: &SessionId) -> Result<(), AgentError> {
-        let _lease = self.lease(id, true)?;
-        let entry = self
-            .index()?
-            .find(id)?
-            .ok_or_else(session_unavailable_error)?;
+        let _lease = if let Some(writer) = self.writers.get(id) {
+            self.check_writer(writer)?;
+            None
+        } else {
+            Some(self.lease(id, true)?)
+        };
+        let entry = self.lookup(id)?.ok_or_else(session_unavailable_error)?;
         Log::open(self.body(id, false)?, entry.clone(), false)?;
         self.publish(id, Some(&entry), None, None)?;
+        self.close_session(id);
         Ok(())
     }
 

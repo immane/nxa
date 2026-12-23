@@ -456,7 +456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             var arguments = serverCommand + [
                 "--port", String(port),
                 "--auth-token-env", "NXA_DESKTOP_SERVER_TOKEN",
-                "--session-store", supportURL.appendingPathComponent("sessions").path,
+                "--session-store", supportURL.deletingLastPathComponent().appendingPathComponent("sessions").path,
             ]
             var environment = ProcessInfo.processInfo.environment
             if let root = UserDefaults.standard.string(forKey: "projectRoot") {

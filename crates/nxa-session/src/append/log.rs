@@ -148,19 +148,23 @@ pub(super) fn recover_checkpoint(
     Ok(complete)
 }
 
+pub(super) fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    a.dev() == b.dev()
+        && a.ino() == b.ino()
+        && a.len() == b.len()
+        && a.mtime() == b.mtime()
+        && a.mtime_nsec() == b.mtime_nsec()
+        && a.ctime() == b.ctime()
+        && a.ctime_nsec() == b.ctime_nsec()
+}
+
 impl Log {
     #[cfg(test)]
     pub fn spans_count(&self) -> usize {
         self.spans.len()
     }
     pub fn matches(&self, meta: &fs::Metadata) -> bool {
-        self.stamp.dev() == meta.dev()
-            && self.stamp.ino() == meta.ino()
-            && self.stamp.len() == meta.len()
-            && self.stamp.mtime() == meta.mtime()
-            && self.stamp.mtime_nsec() == meta.mtime_nsec()
-            && self.stamp.ctime() == meta.ctime()
-            && self.stamp.ctime_nsec() == meta.ctime_nsec()
+        same_file(&self.stamp, meta)
     }
 
     pub fn open(file: File, entry: Entry, repair: bool) -> Result<Self, AgentError> {
@@ -312,18 +316,25 @@ impl Log {
                 })
             }
             "intent" | "outcome" => {
+                let mut not_started = false;
                 let key = if kind == "intent" {
                     let intent = parse_intent(record)?;
                     (intent.run, intent.call)
                 } else {
                     let outcome = parse_outcome(record)?;
+                    not_started = pre_dispatch(&outcome);
                     (outcome.run, outcome.call)
                 };
                 let mut op = self.lookup(&key)?;
+                // A denial can be recorded before dispatch, without an intent.
+                // Never accept a later intent for a call already refused.
+                if kind == "intent" && op.intent.is_none() && op.outcome.is_some() {
+                    return Err(invalid());
+                }
                 let slot = if kind == "intent" {
                     &mut op.intent
                 } else {
-                    if op.intent.is_none() {
+                    if op.intent.is_none() && !not_started {
                         return Err(store_error("tool outcome has no intent in this session"));
                     }
                     &mut op.outcome
@@ -338,7 +349,7 @@ impl Log {
                 }
                 // A new intent belongs to a run with a durable source here.
                 // The active run is normally the last one appended.
-                if kind == "intent" && self.latest_run.as_ref() != Some(&key.0) {
+                if (kind == "intent" || not_started) && self.latest_run.as_ref() != Some(&key.0) {
                     let mut cursor = 0;
                     loop {
                         let page = self.page(cursor, SOURCE_PAGE_SIZE)?;

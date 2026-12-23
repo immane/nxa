@@ -18,6 +18,8 @@ container = ["nxa-server/container", "nxa-headless/container"]
 windows-beta = ["nxa-server/windows-beta", "nxa-headless/windows-beta"]
 
 [dependencies]
+nxa-session = { path = "../nxa-session" }
+nxa-config = { path = "../nxa-config" }
 nxa-headless = { path = "../nxa-headless" }
 nxa-server = { path = "../nxa-server" }
 nxa-tui = { path = "../nxa-tui", default-features = false }

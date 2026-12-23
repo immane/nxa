@@ -213,7 +213,9 @@ fn encode_payload(payload: &EventPayload) -> Value {
                 "error": finished.error().map(encode_agent_error_value),
                 "persistence_error": finished.persistence_error().map(encode_agent_error_value),
             });
-            value["type"] = json!("run-finished");
+            if finished.session_size_warning {
+                value["session_size_warning"] = json!(true)
+            }
             value
         }
     }
@@ -426,6 +428,11 @@ fn decode_run_finished(map: &Map<String, Value>) -> Result<RunFinished, DecodeEr
     };
     let mut finished = RunFinished::new(outcome, persistence, persistence_error)
         .map_err(|_| DecodeError::InvalidField("persistence"))?;
+    if let Some(value) = map.get("session_size_warning") {
+        finished.session_size_warning = value
+            .as_bool()
+            .ok_or(DecodeError::InvalidField("session_size_warning"))?;
+    }
     if let Some(value) = map.get("error")
         && !value.is_null()
     {

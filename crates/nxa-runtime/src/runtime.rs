@@ -215,6 +215,50 @@ impl Drop for SideQuestionGuard {
 pub struct SessionStoreHandle(Arc<StdMutex<Box<dyn SessionStore + Send>>>);
 
 impl SessionStoreHandle {
+    pub fn indexed(&self) -> bool {
+        self.0.lock().expect("session store lock").indexed()
+    }
+
+    pub fn project_handle(&self, project: Option<&str>) -> Result<Self, AgentError> {
+        let store = self.0.lock().map_err(|_| {
+            runtime_error(
+                ErrorCategory::StorageFailure,
+                "session store is unavailable",
+            )
+        })?;
+        Ok(store
+            .project_store(project)?
+            .map_or_else(|| self.clone(), Self::new))
+    }
+
+    pub fn saved_identity(&self, id: &SessionId) -> Result<Option<(String, u64, u64)>, AgentError> {
+        self.0
+            .lock()
+            .map_err(|_| {
+                runtime_error(
+                    ErrorCategory::StorageFailure,
+                    "session store is unavailable",
+                )
+            })?
+            .saved_identity(id)
+    }
+
+    pub fn list_page(
+        &self,
+        cursor: Option<&nxa_core::store::SessionCursor>,
+        limit: usize,
+    ) -> Result<nxa_core::store::SessionPage, AgentError> {
+        self.0
+            .lock()
+            .map_err(|_| {
+                runtime_error(
+                    ErrorCategory::StorageFailure,
+                    "session store is unavailable",
+                )
+            })?
+            .list_page(cursor, limit)
+    }
+
     /// Wraps an opened store so runtimes can share one serialized owner.
     #[must_use]
     pub fn new(store: Box<dyn SessionStore + Send>) -> Self {
@@ -499,6 +543,7 @@ struct ActiveRun {
     terminal: Option<RunOutcome>,
     terminal_error: Option<AgentError>,
     persistence_error: Option<AgentError>,
+    session_size_warning: bool,
     delivery_closed: bool,
     finished_sent: bool,
 }
@@ -849,7 +894,18 @@ impl Runtime {
         instructions: ModelInstructions,
         store: SessionStoreHandle,
     ) -> Result<(Self, EventStreams), AgentError> {
-        Self::try_new_inner(config, provider, tools, instructions, Some(store.0))
+        Self::try_new_inner(
+            config,
+            provider,
+            tools,
+            instructions,
+            Some(store.project_handle(None)?.0),
+        )
+    }
+
+    /// Read from the runtime's own lease rather than competing with it.
+    pub fn session_store_handle(&self) -> Option<SessionStoreHandle> {
+        self.shared.session_store.clone().map(SessionStoreHandle)
     }
 
     fn try_new_inner(
@@ -1547,6 +1603,7 @@ impl Runtime {
             terminal: None,
             terminal_error: None,
             persistence_error: None,
+            session_size_warning: false,
             delivery_closed: false,
             finished_sent: false,
         });
@@ -5405,6 +5462,17 @@ impl Runtime {
             Ok(store.take_size_warning(&session))
         });
         if self.await_store(run, worker, wait).await? {
+            if let Some(active) = self
+                .shared
+                .state
+                .lock()
+                .await
+                .active
+                .as_mut()
+                .filter(|a| &a.run == run)
+            {
+                active.session_size_warning = true;
+            }
             self.shared.diagnostic(format_args!(
                 "nxa-runtime: session log reached 256 MiB; persistence continues run={}",
                 run.as_str(),
@@ -5748,8 +5816,9 @@ impl Runtime {
         } else {
             PersistenceState::Ephemeral
         };
-        let finished = RunFinished::new(outcome, persistence, persistence_error)
+        let mut finished = RunFinished::new(outcome, persistence, persistence_error)
             .expect("terminal persistence record builds");
+        finished.session_size_warning = active.session_size_warning;
         let finished = match error.clone() {
             Some(error) => finished.with_error(error),
             None => finished,
@@ -10775,6 +10844,7 @@ mod cov_runtime_private {
             terminal: None,
             terminal_error: None,
             persistence_error: None,
+            session_size_warning: false,
             delivery_closed: false,
             finished_sent: false,
         }
@@ -12720,6 +12790,7 @@ mod cov_runtime_topup_private {
             terminal: None,
             terminal_error: None,
             persistence_error: None,
+            session_size_warning: false,
             delivery_closed: false,
             finished_sent: false,
         }

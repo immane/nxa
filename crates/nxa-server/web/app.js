@@ -2656,6 +2656,12 @@ async function refreshSavedSessions() {
   }
   try {
     const reply = await api('/sessions');
+    let cursor = reply?.next_cursor;
+    while (cursor) {
+      const page = await api(`/sessions?cursor=${cursor}`);
+      reply.sessions.push(...page.sessions);
+      cursor = page.next_cursor;
+    }
     state.savedPersistence = reply?.enabled === true;
     state.savedProjectBindings = reply?.project_bindings === true;
     state.savedSessions = Array.isArray(reply?.sessions) ? reply.sessions : [];
@@ -2728,6 +2734,7 @@ async function loadEarlierSavedHistory(view) {
   more.textContent = 'Loading earlier history…';
   try {
     const page = await loadHistoryPage(`${view.path}/history`, history.cursor, view.historyOptions);
+    if (page.generation !== history.generation) throw new Error('Saved history changed. Reopen the session.');
     if (!currentSavedView(view)) return;
     const top = dom.main.getBoundingClientRect().top;
     const anchor = [...content.children].find(element => element.getBoundingClientRect().bottom >= top);
@@ -2776,7 +2783,7 @@ async function loadHistoryPage(path, before, options) {
     || (before !== 'latest' && reply.next_before >= before)) {
     throw new Error('Invalid history pagination response.');
   }
-  return { items: reply.items, cursor: reply.next_before };
+  return { items: reply.items, cursor: reply.next_before, generation: reply.generation };
 }
 
 function mergeHistoryItems(...pages) {
@@ -6873,6 +6880,7 @@ function appendRunSummary(detail, fromSnapshot) {
     outcome.dataset.outcome = detail.outcome || 'unknown';
     actions.append(outcome);
   }
+  if (detail.session_size_warning) actions.append(node('span', 'run-outcome', 'Session history reached 256 MiB. Saving continues.'));
   if (detail.persistence === 'SaveFailed') {
     const persistence = node('span', 'run-outcome', persistenceLabel(detail.persistence));
     persistence.dataset.outcome = 'failed';

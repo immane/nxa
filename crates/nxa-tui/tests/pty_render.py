@@ -6,6 +6,7 @@ it is intentionally not a general-purpose terminal emulator.
 
 import fcntl
 import os
+import json
 import pty
 import re
 import select
@@ -74,7 +75,10 @@ def check(binary, width, height, config):
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
         home = os.path.dirname(config)
-        env = dict(os.environ, NXA_CONFIG=config, HOME=home,
+        prefs = os.path.join(home, "tui.json")
+        with open(prefs, "w", encoding="utf-8") as file:
+            json.dump({"revision": 1, "session": {"shared_default_project": os.getcwd()}}, file)
+        env = dict(os.environ, NXA_CONFIG=config, HOME=home, NXA_TUI_CONFIG=prefs,
                    XDG_CONFIG_HOME=home, XDG_DATA_HOME=home, XDG_STATE_HOME=home)
         proc = subprocess.Popen([binary], stdin=slave, stdout=slave,
                                 stderr=slave, env=env)

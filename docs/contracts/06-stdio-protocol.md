@@ -219,12 +219,17 @@ when a selected shared source or required mapping is unavailable. The
 `default` sessions if only the catalog failed. The field is omitted for
 complete listings, including when no shared source was selected.
 
-**Planned unified history.** Under [Task 22](../tasks/22-append-only-session-store.md),
+**Unified history (macOS).** Under [Task 22](../tasks/22-append-only-session-store.md),
 `history.list` limits apply to one metadata page. The client must be able to
 reach all saved sessions in scope, following the continuation cursor even
 when filtering leaves a page empty. A stale cursor requires a refreshed
 listing. The child's `session-limit` still protects live slots; it must not
 be used to impose a saved-session quota.
+Pass `result.cursor` unchanged to the next `history.list` until omitted.
+The cursor is scoped to the project and index epoch. A terminal
+`run-finished` payload may include `session_size_warning: true` on crossing
+256 MiB; this is independent of the persistence result. Legacy import is
+handled by `nxa sessions migrate`, not by the unified history writer.
 
 `history.restore` creates a new live session whose session id is the saved
 `target` and loads the saved history into it with the runtime's restore

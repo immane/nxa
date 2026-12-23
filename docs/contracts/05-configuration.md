@@ -93,7 +93,7 @@ The TUI reads an optional revision-1 JSONC document at `$XDG_CONFIG_HOME/nxa/tui
 {
   "revision": 1,
   "session": {
-    "source": "shared", // default; or "local" for TUI-only history
+    "source": "shared", // required on macOS; default on all platforms
     "shared_store": "/optional/App-or-server/session-store",
     "shared_projects": "/optional/server/projects.json",
     "shared_default_project": "/optional/startup-workspace"
@@ -101,9 +101,17 @@ The TUI reads an optional revision-1 JSONC document at `$XDG_CONFIG_HOME/nxa/tui
 }
 ```
 
-`session.source = "shared"` (the default) lets the TUI list and restore saved App/Server/Web sessions whose binding matches the current TUI workspace. Explicit restore copies the selected history into TUI-local storage. The source store, project catalog, bindings, snapshot, and lock files are never modified by the TUI. `session.source = "local"` disables that view and uses only TUI-local history without project filtering.
+On macOS, the TUI continues sessions in the [unified store](04-session-store.md)
+at `$HOME/Library/Application Support/nxa/sessions`. `shared_store` overrides
+`launch.session_store`, which overrides the platform default. The workspace
+must resolve to exactly one project through the catalog or an explicit
+`shared_default_project`. An unmapped workspace or `source: "local"` is a
+configuration error. Relative paths resolve from the working directory.
 
-`shared_store` overrides automatic selection. Otherwise the TUI prefers the macOS App directory (`$HOME/Library/Application Support/nxa/desktop/sessions`) when it contains a snapshot, then the configured `launch.session_store`. Relative paths resolve from the process working directory. With no source selected, shared mode lists workspace-scoped local history without a warning. Missing bindings or a missing or unreadable catalog needed for named sessions produce a partial listing. An independently mapped `default` project remains available if only the catalog fails.
+Other platforms retain the snapshot workflow: shared mode copies selected
+history into TUI-local storage, and `source: "local"` disables the shared
+view. With no shared source, shared mode lists workspace-scoped local history.
+Unavailable mappings may produce a partial listing.
 
 `shared_projects` names the source server's `projects.json` for either custom store setting. Named project IDs are excluded without this mapping. Only the automatically discovered desktop store uses the catalog beside the conventional user configuration. The TUI never substitutes its own configuration override for an unknown server catalog.
 

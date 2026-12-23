@@ -48,6 +48,26 @@ pub struct SharedHistorySource {
 }
 
 impl SharedHistorySource {
+    #[cfg(target_os = "macos")]
+    pub fn open_unified(
+        &self,
+        fallback: &Path,
+    ) -> Result<super::AppendOnlySessionStore, AgentError> {
+        let mapping = super::ProjectMapping {
+            catalog: self.projects_path.clone(),
+            default_root: self.default_project_root.clone(),
+        };
+        let workspace = self
+            .workspace_root
+            .as_deref()
+            .ok_or_else(|| store_error("set a registered workspace with --tools-root"))?;
+        let project = mapping.resolve(workspace)?;
+        Ok(super::DirectorySessionStore::open_unified(
+            self.directory.as_deref().unwrap_or(fallback),
+        )?
+        .for_project(&project)?
+        .bind_workspace(mapping, workspace.into()))
+    }
     /// Binds a shared store to the TUI's current workspace. The workspace,
     /// catalog project roots and optional default project root are matched by
     /// canonical path.
@@ -174,7 +194,7 @@ impl SharedHistorySource {
     }
 
     #[cfg(unix)]
-    fn load_project_bindings(
+    pub(super) fn load_project_bindings(
         directory: &Path,
     ) -> Result<HashMap<String, Option<String>>, AgentError> {
         let path = directory.join("session-projects.json");
@@ -491,7 +511,7 @@ pub(super) fn apply_binding(
         .map_err(|_| store_error("TUI session project bindings could not be written"))
 }
 
-fn read_tui_bindings(path: &Path) -> Result<HashMap<SessionId, PathBuf>, AgentError> {
+pub(super) fn read_tui_bindings(path: &Path) -> Result<HashMap<SessionId, PathBuf>, AgentError> {
     let Some(bytes) = read_snapshot(path)? else {
         return Ok(HashMap::new());
     };
