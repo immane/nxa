@@ -73,6 +73,8 @@ unchanged. This is a source-anchor patch: whenever
 `crates/nxa-server/web/app.js` changes, update the anchors in
 `scripts/nxa-web-confirm-patch.mjs` and its test. `npm run build` fails if an
 anchor is missing or duplicated.
+The copied shell links to a stylesheet named with a digest of its contents,
+so browser and CDN caches cannot reuse an older stylesheet after it changes.
 
 On a LAN HTTP preview, browsers without Web Crypto must support Fetch integrity
 to verify the install package; the guest installer independently verifies the
