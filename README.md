@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="docs/tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.5-orange.svg" alt="Stage: Beta" /></a>
+  <a href="docs/tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.0-orange.svg" alt="Stage: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -372,7 +372,7 @@ boundary. See [Security](SECURITY.md) and the
 
 ## Project Status
 
-**0.5.1-beta.5.** The scoped M0–M4 gates are complete for their recorded reference
+**0.5.2-beta.0.** The scoped M0–M4 gates are complete for their recorded reference
 environments. The demand-driven M5 extensibility slice is experimental and
 opt-in: host-installed scoped extension control, protocol/SDK fixtures, and the
 TypeScript Goal pilot and Python SDK are implemented and locally verified, not
