@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { createGuestVmClient } from "../lib/vm/client.js";
 import { GuestPreviewSession } from "../lib/vm/preview.js";
 import { createPreviewEffects } from "../lib/vm/preview-effects.js";
 import { bindWorkspacePreviewLinks, parsePreviewAddress, WORKSPACE_PREVIEW_PORT } from "../lib/vm/preview-links.js";
 import { useI18n } from "./I18n";
+import DemoPrompts from "./DemoPrompts";
 import { containWheel, guardEmbeddedView } from "./inputGuards";
 import VmFilesPanel from "./VmFilesPanel";
 import { useVmDialog } from "./VmDialog";
@@ -472,6 +474,7 @@ function WebFrame({ client, onFailure, t, ask, onOpenPreview }) {
   const openPreviewRef = useRef(onOpenPreview);
   const [listening, setListening] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [promptTargets, setPromptTargets] = useState(null);
 
   useEffect(() => {
     openPreviewRef.current = onOpenPreview;
@@ -629,6 +632,9 @@ function WebFrame({ client, onFailure, t, ask, onOpenPreview }) {
       <iframe
         onLoad={(event) => {
           const frame = event.currentTarget;
+          const welcome = frame.contentDocument?.getElementById("welcome");
+          const composer = frame.contentDocument?.getElementById("message");
+          setPromptTargets(welcome && composer ? { welcome, composer } : null);
           frame.contentWindow.nxaConfirm = (message) => ask({ kind: "web", message });
           frameGuard.current?.();
           frameGuard.current = guardEmbeddedView(frame);
@@ -639,6 +645,10 @@ function WebFrame({ client, onFailure, t, ask, onOpenPreview }) {
         title={t("demo.webTitle", "nxa Web · trusted demo shell")}
         aria-label={t("demo.webAria", "nxa Web client running against the guest server")}
       />
+      {connected && promptTargets && createPortal(
+        <DemoPrompts t={t} composer={promptTargets.composer} />,
+        promptTargets.welcome,
+      )}
       {!connected && <PanelLoader web>{t("demo.webLoading")}</PanelLoader>}
     </div>
   );
@@ -898,7 +908,6 @@ export default function WebVmWorkspace() {
         <p className="kicker">{t("demo.kicker", "01 / try it now")}</p>
         <h2 id="demo-title">{t("demo.title", "Run nxa in your browser.")}</h2>
         <p className="section-intro">{t("demo.lede", "A real 32-bit Linux guest boots locally in this tab. Edit files in the terminal or shell; nothing runs on a server.")}</p>
-        <p className="section-notice" role="note">{t("demo.corsNotice", "Notice: the live version only supports providers whose APIs allow direct browser fetch (CORS). This site does not provide a relay or proxy service.")}</p>
       </div>
       <div
         ref={workspaceRef}
@@ -1003,6 +1012,7 @@ export default function WebVmWorkspace() {
           {checkpoint?.pointer?.current && t("demo.savedAt").replace("{selection}", checkpoint.pointer.current)}
         </span>
       </div>
+      <p className="section-notice" role="note">{t("demo.corsNotice", "Note: Model requests go directly to your provider. Its API must allow browser requests (CORS).")}</p>
     </section>
   );
 }

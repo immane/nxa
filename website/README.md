@@ -224,8 +224,8 @@ flowchart TB
   request, 1 MiB response and 4 concurrent-stream limits. Cyclic CSS imports
   are skipped. The preview queue holds up to 48 requests, and time spent
   waiting in that queue counts toward each request's timeout.
-  To generate an interactive page, copy a prompt below the workspace into
-  nxa Web or Terminal, select Kilo and send it. Once nxa writes
+  To generate an interactive page, click a suggested prompt on the App welcome
+  screen to fill the composer, then edit it or send it. Once nxa writes
   `/workspace/site/index.html`, click **Open preview** in the Web reply or
   open the **Preview** tab directly. HTTP links to `localhost` or `127.0.0.1`
   on an allowlisted guest port in assistant replies open the guest preview
