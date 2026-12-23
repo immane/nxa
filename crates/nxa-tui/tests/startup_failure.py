@@ -115,7 +115,7 @@ def check(binary, corrupt_index, recovery=None):
                     if proc.poll() is not None and (master not in ready or not chunk):
                         break
                     assert time.monotonic() < deadline, ("startup timed out", output)
-                if sys.platform == "darwin":
+                if sys.platform in ("darwin", "linux"):
                     assert proc.returncode != 0, ("legacy directory must require migration", output)
                     assert b"sessions migrate" in output, output
                     assert observed_frame_at is None, output

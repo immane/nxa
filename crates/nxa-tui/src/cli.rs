@@ -237,7 +237,7 @@ fn load_session_config(argv: &[String], entry: EntryPoint) -> io::Result<LoadedS
             })?;
     let session_source =
         crate::session_source::resolve_session_source(&tui_preferences, launch, &cwd);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if !session_source.scoped {
         return Err(io::Error::other(
             "session.source = local is unsupported; configure shared history and map the workspace explicitly",

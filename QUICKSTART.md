@@ -166,7 +166,8 @@ remains experimental and local execution remains the default. Extracted-install
 smoke checks have been run on macOS arm64 and Linux x86_64 reference hosts;
 other architectures and older OS/glibc versions have not been validated.
 
-With the installation directory on `PATH`, use:
+With the installation directory on `PATH`, [map your TUI workspace](#tui-shared-and-local-saved-sessions)
+on Linux or macOS, then use:
 
 ```sh
 nxa --help
@@ -721,10 +722,29 @@ on their state. Restarting loses in-memory history unless you restore a saved se
 
 ### TUI shared and local saved sessions
 
-By default the TUI lists saved sessions from the App/Server/Web store that are
-bound to the current TUI workspace. On macOS the desktop App store is
-`~/Library/Application Support/nxa/desktop/sessions`; when no App store snapshot
-is present, the TUI uses `launch.session_store` if configured. For a custom
+On Linux and macOS, the TUI reads and writes the unified history directly.
+Before first use, register the workspace in the Server project catalog or
+set the following in `${XDG_CONFIG_HOME:-$HOME/.config}/nxa/tui.json`
+(`NXA_TUI_CONFIG` overrides this path):
+
+```json
+{"revision":1,"session":{"source":"shared","shared_default_project":"/absolute/path/to/workspace"}}
+```
+
+Use the exact workspace directory. This assigns **all** `default` sessions
+to that directory. Missing or ambiguous mappings and `source: "local"`
+stop startup. Close the session in one client before continuing in another.
+For old history, [preview migration](docs/contracts/04-session-store.md#moving-from-revision-5)
+before starting either client.
+
+The macOS App uses `~/Library/Application Support/nxa/sessions`. On Linux,
+to share the TUI's default store with the browser, run from the mapped workspace:
+
+```sh
+nxa server --session-store "${XDG_STATE_HOME:-$HOME/.local/state}/nxa/sessions"
+```
+
+For a custom
 store (`session.shared_store` or `launch.session_store`), set
 `session.shared_projects` to that server's `projects.json`. Project IDs are
 specific to a catalog, so without it the TUI excludes named shared projects.
@@ -733,7 +753,7 @@ set `shared_default_project`. This maps **all** `default` sessions in the
 source store to one workspace; use it only if they belong to that workspace.
 Unknown or unbound sessions are excluded.
 
-The shared store is read strictly read-only: the TUI never locks, repairs, or
+**Other platforms (snapshot storage only):** The TUI never locks, repairs, or
 modifies the App/Server/Web snapshot, journal, bindings, or history. Selecting a
 shared session atomically copies that history into the TUI's own local store,
 then continues there. New turns are saved only in TUI-local history and are not
@@ -762,7 +782,7 @@ visibility), create `$XDG_CONFIG_HOME/nxa/tui.json` or
 }
 ```
 
-For a custom shared store or explicit default-project mapping:
+**All platforms:** For a custom shared store or explicit default-project mapping:
 
 ```jsonc
 {
@@ -779,7 +799,7 @@ For a custom shared store or explicit default-project mapping:
 This TUI-only preference file is separate from operational settings and the
 provider/model document, so older server binaries never read or reject it.
 Missing files default to `source: "shared"`; malformed or unknown fields fail
-startup explicitly. Legacy TUI-local sessions that predate project-binding
+startup explicitly. On snapshot platforms, legacy TUI-local sessions that predate project-binding
 metadata remain visible in `local` mode and are hidden in `shared` mode.
 
 Use `:model` (or `:model set <id>`) to select a configured model. Startup prefers

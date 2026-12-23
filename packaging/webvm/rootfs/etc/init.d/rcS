@@ -33,6 +33,9 @@ fi
 if [ "$install_result" = installed ]; then
     /bin/chown 1000:1000 /home/nxa /workspace
     /bin/mkdir -p /home/nxa/.config/nxa
+    if [ ! -e /home/nxa/.config/nxa/tui.json ]; then
+        printf '%s\n' '{"revision":1,"session":{"shared_default_project":"/workspace"}}' > /home/nxa/.config/nxa/tui.json
+    fi
     if [ -f /etc/nxa-webvm/config.json ] && [ ! -f /home/nxa/.config/nxa/config.json ]; then
         /bin/cp /etc/nxa-webvm/config.json /home/nxa/.config/nxa/config.json
     fi

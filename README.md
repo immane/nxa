@@ -131,6 +131,10 @@ All three include the terminal, Server with embedded Web, and Headless.
 | Linux, x86_64 | `.tar.gz` | Extract it, run `python3 install.py "$HOME/.local/bin"`, then run `nxa tui`. No desktop launcher. |
 | Windows 11, x64 | `.zip` | Extract the whole ZIP. Run `.\nxa-cli.exe tui` in PowerShell, or open `nxa.exe` for the desktop beta with [WebView2 and MXC](packaging/windows/README.md). |
 
+**Linux and macOS:** [map your workspace](QUICKSTART.md#tui-shared-and-local-saved-sessions)
+before launching the TUI. Existing revision 5 history requires an
+[explicit migration](docs/contracts/04-session-store.md#moving-from-revision-5).
+
 **Windows beta:** use the terminal on a fresh install. The desktop's pinned MXC
 download is not published yet, so desktop startup requires an existing verified
 installation of that component.

@@ -42,6 +42,7 @@ fn sibling(root: &Path, suffix: &str) -> Result<PathBuf, AgentError> {
     Ok(root.with_file_name(name))
 }
 
+#[cfg(not(target_os = "linux"))]
 fn desktop(root: &Path) -> Result<PathBuf, AgentError> {
     let parent = root.parent().ok_or_else(invalid)?;
     let path = parent.join("desktop/sessions");
@@ -56,6 +57,16 @@ fn desktop(root: &Path) -> Result<PathBuf, AgentError> {
         return Err(store_error("legacy session roots overlap"));
     }
     Ok(path)
+}
+
+fn legacy_server_present(root: &Path) -> Result<bool, AgentError> {
+    #[cfg(not(target_os = "linux"))]
+    let root = desktop(root)?;
+    let snapshot = root.join("session-store.json");
+    Ok(snapshot.try_exists().map_err(io_error)?
+        || operations_path_for(&snapshot)
+            .try_exists()
+            .map_err(io_error)?)
 }
 
 fn is_unified(root: &Path) -> Result<bool, AgentError> {
@@ -113,6 +124,10 @@ impl DirectorySessionStore {
         guard
             .try_lock_shared()
             .map_err(|_| store_error("session migration is active"))?;
+        if root.try_exists().map_err(io_error)? {
+            check_directory(&root)
+                .map_err(|_| store_error("session store directory is not private"))?;
+        }
         if sibling(&root, ".migration.json")?
             .try_exists()
             .map_err(io_error)?
@@ -126,13 +141,7 @@ impl DirectorySessionStore {
                         .join("session-pending.json")
                         .try_exists()
                         .map_err(io_error)?
-                    || {
-                        let snapshot = desktop(&root)?.join("session-store.json");
-                        snapshot.try_exists().map_err(io_error)?
-                            || operations_path_for(&snapshot)
-                                .try_exists()
-                                .map_err(io_error)?
-                    }))
+                    || legacy_server_present(&root)?))
         {
             return Err(store_error(
                 "close old clients and run nxa sessions migrate --from legacy-v5 for this store",
@@ -359,7 +368,7 @@ impl History {
 // Desktop is one bounded snapshot. Process each bounded TUI body separately.
 fn visit(
     tui: &Path,
-    app: &Path,
+    server: Option<&Path>,
     mapping: &ProjectMapping,
     store: Option<&AppendOnlySessionStore>,
     write: bool,
@@ -377,6 +386,9 @@ fn visit(
             "reconcile the unfinished legacy transaction before migration",
         ));
     }
+    // Linux can migrate a standalone Server directory in place. After
+    // publication its source lives in the backup, just like a TUI store.
+    let app = server.unwrap_or(tui);
     let snapshot = app.join("session-store.json");
     let mut histories =
         if snapshot.try_exists().map_err(io_error)? {
@@ -386,7 +398,7 @@ fn visit(
                 for (id, h) in &mut histories {
                     h.project =
                         index::project_id(projects.remove(id.as_str()).flatten().ok_or_else(
-                            || store_error("desktop session has no project mapping"),
+                            || store_error("server session has no project mapping"),
                         )?)?;
                 }
             }
@@ -516,8 +528,58 @@ fn staging_store(path: &Path) -> Result<AppendOnlySessionStore, AgentError> {
 /// Inspect without opening a writer, or explicitly publish a verified union.
 pub fn migrate_legacy(root: &Path, mapping: &ProjectMapping, dry: bool) -> Result<(), AgentError> {
     let root = std::path::absolute(root).map_err(io_error)?;
+    #[cfg(not(target_os = "linux"))]
+    let server = Some(desktop(&root)?);
+    #[cfg(target_os = "linux")]
+    let server = None;
+    migrate(root, server, mapping, dry)
+}
+
+/// Linux has no conventional desktop store. A second source is opt-in.
+#[cfg(target_os = "linux")]
+pub fn migrate_with_server(
+    root: &Path,
+    server: &Path,
+    mapping: &ProjectMapping,
+    dry: bool,
+) -> Result<(), AgentError> {
+    check_directory(server)?;
+    let server = server.canonicalize().map_err(io_error)?;
+    let root = std::path::absolute(root).map_err(io_error)?;
     let parent = root.parent().ok_or_else(invalid)?;
-    let app = desktop(&root)?;
+    let mut existing = parent;
+    while !existing.try_exists().map_err(io_error)? {
+        existing = existing.parent().ok_or_else(invalid)?;
+    }
+    let suffix = root.strip_prefix(existing).map_err(|_| invalid())?;
+    if suffix
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(invalid());
+    }
+    let root = existing.canonicalize().map_err(io_error)?.join(suffix);
+    if root.starts_with(&server) || server.starts_with(&root) {
+        return Err(store_error("legacy session roots overlap"));
+    }
+    if !server
+        .join("session-store.json")
+        .try_exists()
+        .map_err(io_error)?
+    {
+        return Err(store_error("missing legacy server snapshot"));
+    }
+    migrate(root, Some(server), mapping, dry)
+}
+
+fn migrate(
+    root: PathBuf,
+    server: Option<PathBuf>,
+    mapping: &ProjectMapping,
+    dry: bool,
+) -> Result<(), AgentError> {
+    let parent = root.parent().ok_or_else(invalid)?;
+    let app = server.as_deref();
     let marker = sibling(&root, ".migration.json")?;
     let _guard = if dry {
         None
@@ -532,14 +594,39 @@ pub fn migrate_legacy(root: &Path, mapping: &ProjectMapping, dry: bool) -> Resul
     };
     let pending = read_snapshot(&marker)?;
     let current = identity(&root)?;
+    #[cfg(target_os="linux")]
+    let source=app.map(|dir| {
+        let meta=fs::symlink_metadata(dir).map_err(io_error)?;
+        Ok::<_,AgentError>(json!({"path":dir.to_str().ok_or_else(invalid)?,"device":meta.dev(),"inode":meta.ino()}))
+    }).transpose()?;
     if pending.is_none() && is_unified(&root)? {
         index::Index::open(&root)?;
+        #[cfg(target_os = "linux")]
+        if app.is_some() {
+            return Err(store_error(
+                "destination already uses revision 6; cannot merge a legacy server store",
+            ));
+        }
         println!("already migrated");
         return Ok(());
     }
     let (nonce, old, new) = if let Some(bytes) = &pending {
         let data = document(bytes)?;
+        #[cfg(not(target_os = "linux"))]
         check_keys(&data, &["nonce", "old", "new", "target"])?;
+        #[cfg(target_os = "linux")]
+        {
+            if data.get("server") != source.as_ref() {
+                return Err(store_error(
+                    "migration source changed; use the same --server-store",
+                ));
+            }
+            if source.is_some() {
+                check_keys(&data, &["nonce", "old", "new", "target", "server"])?;
+            } else {
+                check_keys(&data, &["nonce", "old", "new", "target"])?;
+            }
+        }
         if field(&data, "target")? != root.to_str().ok_or_else(invalid)? {
             return Err(invalid());
         }
@@ -581,7 +668,13 @@ pub fn migrate_legacy(root: &Path, mapping: &ProjectMapping, dry: bool) -> Resul
         ));
     }
     let mut locks = Vec::new();
-    let mut inputs = [original, &app];
+    let mut inputs = vec![original.as_path()];
+    if let Some(server) = app {
+        if server == original || server.starts_with(&backup) || server.starts_with(&stage) {
+            return Err(store_error("legacy session roots overlap"));
+        }
+        inputs.push(server);
+    }
     inputs.sort();
     for path in inputs {
         if identity(path)?.is_some() && !dry {
@@ -590,6 +683,7 @@ pub fn migrate_legacy(root: &Path, mapping: &ProjectMapping, dry: bool) -> Resul
     }
     if old.is_none()
         && !app
+            .unwrap_or(original)
             .join("session-store.json")
             .try_exists()
             .map_err(io_error)?
@@ -597,46 +691,55 @@ pub fn migrate_legacy(root: &Path, mapping: &ProjectMapping, dry: bool) -> Resul
         return Err(store_error("no legacy session store found"));
     }
     if old.is_some() {
+        let in_place = app.is_none()
+            && original
+                .join("session-store.json")
+                .try_exists()
+                .map_err(io_error)?;
         for item in original.read_dir().map_err(io_error)? {
             match item.map_err(io_error)?.file_name().to_str() {
+                Some("session-store.lock") => {}
                 Some(
-                    "session-store.lock"
-                    | "sessions"
-                    | index::INDEX
-                    | shared::BINDINGS_FILE_NAME
-                    | "session-pending.json",
-                ) => {}
+                    "session-store.json"
+                    | "session-store.operations.jsonl"
+                    | "session-projects.json",
+                ) if in_place => {}
+                Some(
+                    "sessions" | index::INDEX | shared::BINDINGS_FILE_NAME | "session-pending.json",
+                ) if !in_place => {}
                 _ => {
                     return Err(store_error(
-                        "unrecognized file in legacy TUI directory; reconcile before migration",
+                        "unrecognized file in legacy directory; reconcile before migration",
                     ));
                 }
             }
         }
     }
-    visit(original, &app, mapping, None, false)?;
+    visit(original, app, mapping, None, false)?;
     if dry {
         return Ok(());
     }
     if old.is_some() {
-        println!("TUI backup: {}", backup.display())
+        println!("Legacy backup: {}", backup.display())
     }
     if new.is_none() {
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&stage)
             .map_err(io_error)?;
-        visit(original, &app, mapping, Some(&staging_store(&stage)?), true)?;
-        visit(
-            original,
-            &app,
-            mapping,
-            Some(&staging_store(&stage)?),
-            false,
-        )?;
+        visit(original, app, mapping, Some(&staging_store(&stage)?), true)?;
+        visit(original, app, mapping, Some(&staging_store(&stage)?), false)?;
         sync_directory(&stage)?;
         sync_directory(parent)?;
         let data = json!({"target":root.to_str().ok_or_else(invalid)?,"nonce":nonce,"old":old,"new":identity(&stage)?.ok_or_else(invalid)?});
+        #[cfg(target_os = "linux")]
+        let data = if let Some(source) = source {
+            let mut data = data;
+            data["server"] = source;
+            data
+        } else {
+            data
+        };
         atomic_write(
             &marker,
             data.to_string().as_bytes(),
@@ -644,13 +747,7 @@ pub fn migrate_legacy(root: &Path, mapping: &ProjectMapping, dry: bool) -> Resul
             sync_directory,
         )?;
     } else if current != new {
-        visit(
-            original,
-            &app,
-            mapping,
-            Some(&staging_store(&stage)?),
-            false,
-        )?;
+        visit(original, app, mapping, Some(&staging_store(&stage)?), false)?;
     }
     if new.is_none() || current != new {
         if original == &root {
@@ -658,7 +755,7 @@ pub fn migrate_legacy(root: &Path, mapping: &ProjectMapping, dry: bool) -> Resul
         }
         publish(&stage, &root)?;
     }
-    visit(&backup, &app, mapping, Some(&staging_store(&root)?), false)?;
+    visit(&backup, app, mapping, Some(&staging_store(&root)?), false)?;
     fs::remove_file(marker).map_err(io_error)?;
     sync_directory(parent)?;
     println!("verified {}", root.display());

@@ -93,7 +93,7 @@ The TUI reads an optional revision-1 JSONC document at `$XDG_CONFIG_HOME/nxa/tui
 {
   "revision": 1,
   "session": {
-    "source": "shared", // required on macOS; default on all platforms
+    "source": "shared", // required on macOS and Linux; default on all platforms
     "shared_store": "/optional/App-or-server/session-store",
     "shared_projects": "/optional/server/projects.json",
     "shared_default_project": "/optional/startup-workspace"
@@ -101,8 +101,9 @@ The TUI reads an optional revision-1 JSONC document at `$XDG_CONFIG_HOME/nxa/tui
 }
 ```
 
-On macOS, the TUI continues sessions in the [unified store](04-session-store.md)
-at `$HOME/Library/Application Support/nxa/sessions`. `shared_store` overrides
+The TUI continues sessions in the [unified store](04-session-store.md)
+at `$HOME/Library/Application Support/nxa/sessions` on macOS or
+`${XDG_STATE_HOME:-$HOME/.local/state}/nxa/sessions` on Linux. `shared_store` overrides
 `launch.session_store`, which overrides the platform default. The workspace
 must resolve to exactly one project through the catalog or an explicit
 `shared_default_project`. An unmapped workspace or `source: "local"` is a
@@ -113,7 +114,7 @@ history into TUI-local storage, and `source: "local"` disables the shared
 view. With no shared source, shared mode lists workspace-scoped local history.
 Unavailable mappings may produce a partial listing.
 
-`shared_projects` names the source server's `projects.json` for either custom store setting. Named project IDs are excluded without this mapping. Only the automatically discovered desktop store uses the catalog beside the conventional user configuration. The TUI never substitutes its own configuration override for an unknown server catalog.
+`shared_projects` names the source server's `projects.json` for either custom store setting. Named project IDs are excluded without this mapping. Only the platform default store uses the catalog beside the conventional user configuration. The TUI never substitutes its own configuration override for an unknown server catalog.
 
 `shared_default_project` explicitly assigns all of the source store's reserved `default` sessions to one workspace. Without a valid mapping those sessions are excluded. Neither the App's current startup folder, a project label nor `launch.tools_root` establishes which workspace an old `default` session belonged to.
 

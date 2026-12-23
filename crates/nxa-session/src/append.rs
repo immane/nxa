@@ -10,6 +10,8 @@ mod log;
 mod migration;
 use index::Entry;
 use log::{Log, encode_event};
+#[cfg(target_os = "linux")]
+pub use migration::migrate_with_server;
 pub use migration::{ProjectMapping, migrate_legacy};
 use nxa_core::store::{SessionCursor, SessionPage};
 

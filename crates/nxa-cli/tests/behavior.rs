@@ -71,7 +71,7 @@ impl Drop for Installation {
 }
 
 #[test]
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn maintenance_requires_confirmation_and_a_fresh_version() {
     use nxa_core::{
         ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore,

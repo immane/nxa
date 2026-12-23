@@ -2,12 +2,17 @@
 
 Status: Draft contract, revision `draft-1`. Automatic local saves and manual restoration are accepted in [Decision 01](../design/decisions/01-first-release-defaults.md). `nxa-session` has a bounded JSON snapshot, and the runtime's opt-in store mode persists accepted source items and operation records. The interactive TUI opens the private default local store, lists saved metadata, and exposes explicit restore by session ID. Server persistence is opt-in; [interactive Headless](06-stdio-protocol.md) supports configured history. [Goal state](../../extensions/typescript/README.md) is independent of this store. Read the [common contract](00-common.md) first.
 
-## Unified store (revision 6, macOS)
+## Unified store (revision 6, macOS and Linux)
 
 The macOS desktop Server and TUI share `~/Library/Application Support/nxa/sessions`
 and its `session-projects.json`. The snapshot limits, private TUI copies
 and legacy import described below apply to the older layout, not revision 6.
 See [Task 22](../tasks/22-append-only-session-store.md) for the rollout.
+
+Linux uses `${XDG_STATE_HOME:-$HOME/.local/state}/nxa/sessions` for the TUI,
+`nxa sessions` and Headless `--history-default`. Server persistence is opt-in:
+point `--session-store` at this same directory. Headless also accepts
+`--history DIR`. Use absolute XDG paths and a private store (mode `0700`).
 
 Register the TUI workspace in the matching Server project catalog or map
 the reserved startup project explicitly in `tui.json`, for example:
@@ -29,17 +34,29 @@ nxa sessions migrate --from legacy-v5 --dry-run
 nxa sessions migrate --from legacy-v5 --yes
 ```
 
-With `--store DIR`, `DIR` is the old TUI root and destination. The desktop
-input is `DIR/../desktop/sessions` and the custom catalog is `DIR/../projects.json`.
+With `--store DIR`, `DIR` is the old root and destination. The custom
+catalog is `DIR/../projects.json`. On macOS the desktop input is
+`DIR/../desktop/sessions`. Linux does not search for a desktop store:
+
+- Use `--store DIR` to convert a standalone legacy Server or TUI directory
+  in place. The old directory becomes a timestamped sibling backup.
+- To combine separate stores, pass `--server-store /old/server` on **both**
+  migration commands above, before creating a revision 6 destination.
+  Use the default TUI destination or specify `--store /old/tui`. The two
+  roots must not overlap. Keep the original Server directory and point
+  future Server launches at the new destination. Interrupted migrations
+  require the same source directory. Merging into an existing revision 6
+  store is refused.
+
 Startup never performs this conversion. Reconcile unfinished legacy writes
-and missing bindings first. Duplicate IDs select the desktop history;
+and missing bindings first. Duplicate IDs select the Server history;
 divergent TUI turns remain in the timestamped sibling backup. Conversion
 stops if this would hide unresolved effects. Keep the backup and original
 desktop store: downgrading cannot recover later writes from revision 6.
 After interruption rerun the same migration command. Do not create a new
 target between the backup and publication renames.
 
-### Inspecting and removing source records (macOS CLI)
+### Inspecting and removing source records (macOS and Linux CLI)
 
 ```sh
 nxa sessions list --limit 50 --json

@@ -1398,7 +1398,7 @@ fn history_list_already_open_restore_and_second_process_lock() {
     let restored = child.wait_for_reply("restore-1", WAIT);
     assert_target_reply(&restored, "rejected", "already-open");
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let mut other = StdioChild::spawn(
             "other-history",
@@ -1423,7 +1423,7 @@ fn history_list_already_open_restore_and_second_process_lock() {
         other.close_stdin();
         assert_eq!(other.wait_exit(WAIT).code(), Some(0));
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let second = Command::new(bin())
             .args(["--stdio", "--scripted-provider", "--history", history_arg])
@@ -1474,19 +1474,19 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
         .save(&nxa_config::projects::path_near_config(&config_path))
         .unwrap();
     let shared_directory = fixture.path.join("shared-store");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let mut writer =
         nxa_session::FileSessionStore::open(&shared_directory).expect("shared store opens");
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let writer = nxa_session::DirectorySessionStore::open_unified(&shared_directory).unwrap();
     for (id, text) in [
         ("sess-shared-project", "shared project history"),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         ("sess-shared-second", "second project history"),
         ("sess-other-project", "other project history"),
     ] {
         let session = SessionId::new(id).expect("session id");
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut writer = writer
             .for_project(if id.starts_with("sess-shared-") {
                 &project.id
@@ -1522,7 +1522,7 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
             )
             .expect("source appended");
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     nxa_config::projects::write_project_data(
         &shared_directory.join("session-projects.json"),
         serde_json::json!({
@@ -1533,7 +1533,7 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
         .as_bytes(),
     )
     .expect("project bindings written");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let snapshot_before =
         std::fs::read(shared_directory.join("session-store.json")).expect("snapshot readable");
 
@@ -1561,7 +1561,7 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
         ],
     );
     child.handshake();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let first = send_reply(
             &mut child,
@@ -1633,7 +1633,7 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
             .any(|item| item["type"] == "user-text" && item["text"] == "shared project history"),
         "{history:?}"
     );
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     assert_eq!(
         std::fs::read(shared_directory.join("session-store.json")).expect("shared snapshot"),
         snapshot_before,
@@ -1644,7 +1644,11 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
             .list_sessions(10)
             .expect("writer still owns its lock")
             .len(),
-        if cfg!(target_os = "macos") { 3 } else { 2 }
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            3
+        } else {
+            2
+        }
     );
 
     std::fs::write(&projects_path, "invalid").unwrap();
@@ -1654,9 +1658,9 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
         "history.list",
         json!({ "request": "req-list-degraded", "limit": 10 }),
     );
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     assert_eq!(degraded["reply"], "rejected");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         assert_eq!(degraded["reply"], "accepted");
         assert_eq!(degraded["result"]["shared_unavailable"], true);
@@ -1673,7 +1677,7 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
     );
     assert_eq!(unavailable["reply"], "rejected", "{unavailable:?}");
     assert_eq!(unavailable["error"]["code"], "history-unavailable");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     assert_eq!(
         unavailable["error"]["message"],
         "shared project catalog is invalid"
@@ -1682,7 +1686,7 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
     drop(writer);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         assert!(!local_history.path.join("session-index.json").exists());
         let saved = nxa_session::DirectorySessionStore::open_unified(&shared_directory).unwrap();
@@ -1693,7 +1697,7 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
             1
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let local = nxa_session::DirectorySessionStore::open(&local_history.path)
             .expect("local store reopens after child exits");
@@ -2206,9 +2210,9 @@ fn history_import_list_and_delete_over_stdio() {
     let history = TempDir::new("history-import");
     let legacy_session = SessionId::new("session-legacy").expect("legacy session id");
     {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let mut store = nxa_session::FileSessionStore::open(&history.path).expect("legacy store");
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut store = nxa_session::DirectorySessionStore::open_unified(&history.path)
             .unwrap()
             .for_project("default")
@@ -2247,12 +2251,12 @@ fn history_import_list_and_delete_over_stdio() {
     );
 
     let imported = send_reply(&mut child, "import-1", "history.import", json!({}));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         assert_eq!(imported["reply"], "rejected", "{imported:?}");
         assert_eq!(imported["error"]["code"], "migration-required");
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         assert_eq!(imported["reply"], "accepted", "{imported:?}");
         assert_eq!(imported["result"]["imported"], 1, "{imported:?}");
@@ -2756,9 +2760,9 @@ fn model_less_restore_limits_the_frame_but_keeps_history_for_large_window_submit
     std::fs::write(&config, document.to_string()).unwrap();
 
     let session = SessionId::new("sess-large-restore").unwrap();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let mut store = nxa_session::DirectorySessionStore::open(&history.path).unwrap();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let mut store = nxa_session::DirectorySessionStore::open_unified(&history.path)
         .unwrap()
         .for_project("default")

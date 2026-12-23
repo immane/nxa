@@ -48,7 +48,7 @@ pub struct SharedHistorySource {
 }
 
 impl SharedHistorySource {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn open_unified(
         &self,
         fallback: &Path,

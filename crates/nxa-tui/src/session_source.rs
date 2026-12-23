@@ -93,7 +93,7 @@ fn resolve_session_source_with(
         .as_deref()
         .map(|path| resolve_relative(cwd, path));
     let desktop_store = desktop_store.filter(|desktop| {
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
             launch_store.is_none()
         } else {
             desktop.join("session-store.json").is_file()
@@ -127,20 +127,12 @@ pub(crate) fn resolve_session_source(
     launch: &LaunchSettings,
     cwd: &Path,
 ) -> ResolvedSessionSource {
-    resolve_session_source_with(preferences, launch, cwd, platform_desktop_store())
-}
-
-#[cfg(target_os = "macos")]
-fn platform_desktop_store() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
-    let home = PathBuf::from(home);
-    home.is_absolute()
-        .then(|| home.join("Library/Application Support/nxa/sessions"))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn platform_desktop_store() -> Option<PathBuf> {
-    None
+    let platform_store = if cfg!(any(target_os = "macos", target_os = "linux")) {
+        nxa_config::default_data_dir()
+    } else {
+        None
+    };
+    resolve_session_source_with(preferences, launch, cwd, platform_store)
 }
 
 #[cfg(test)]
@@ -209,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_launch_store_takes_precedence_over_legacy_files_on_macos() {
+    fn explicit_launch_store_takes_precedence_over_legacy_files_on_unified_hosts() {
         let cwd = temp_dir("fallback");
         let desktop = cwd.join("desktop-sessions");
         let launch_store = cwd.join("launch-sessions");
@@ -226,7 +218,7 @@ mod tests {
         let resolved = resolve_session_source_with(&prefs, &launch, &cwd, Some(desktop.clone()));
         assert_eq!(
             resolved.shared_store,
-            Some(if cfg!(target_os = "macos") {
+            Some(if cfg!(any(target_os = "macos", target_os = "linux")) {
                 launch_store.clone()
             } else {
                 desktop.clone()

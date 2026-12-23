@@ -219,7 +219,7 @@ when a selected shared source or required mapping is unavailable. The
 `default` sessions if only the catalog failed. The field is omitted for
 complete listings, including when no shared source was selected.
 
-**Unified history (macOS).** Under [Task 22](../tasks/22-append-only-session-store.md),
+**Unified history (macOS and Linux).** Under [Task 22](../tasks/22-append-only-session-store.md),
 `history.list` limits apply to one metadata page. The client must be able to
 reach all saved sessions in scope, following the continuation cursor even
 when filtering leaves a page empty. A stale cursor requires a refreshed

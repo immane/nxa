@@ -375,7 +375,7 @@ def check_main(binary, mode, base):
         time.sleep(0.05)
     assert index.is_file(), "approved run did not save history"
     document = json.loads(index.read_text())
-    if sys.platform == "darwin":
+    if sys.platform in ("darwin", "linux"):
         assert document[0]["revision"] == 6
         sessions = document[1:]
     else:

@@ -17,13 +17,13 @@ Usage: nxa [tui|server|headless|run] [ARGS...]
 
 fn usage() {
     println!("{USAGE}");
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     println!("  sessions            List, inspect, prune or migrate history (sessions --help)");
     #[cfg(unix)]
     println!("  config              Run the paired configuration wizard when installed");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn confirmed(prompt: &str) -> bool {
     eprintln!("{prompt} Type yes:");
     let mut input = String::new();
@@ -32,9 +32,11 @@ fn confirmed(prompt: &str) -> bool {
         && input.trim() == "yes"
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let mut store = None;
+    #[cfg(target_os = "linux")]
+    let mut server_store = None;
     let mut source = false;
     let mut dry = false;
     let mut yes = false;
@@ -45,6 +47,10 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
   records ID [--after N] [--limit N] [--json]
   delete-records ID --seq N,... [--dry-run | --yes --if-version GENERATION:OFFSET]
   migrate --from legacy-v5 [--dry-run | --yes]"
+        );
+        #[cfg(target_os = "linux")]
+        eprintln!(
+            "  Linux migration: add --server-store DIR to include a separate legacy Server store"
         );
         ExitCode::from(2)
     };
@@ -81,6 +87,15 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     }
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            #[cfg(target_os = "linux")]
+            Some("--server-store") if command == Some("migrate") && server_store.is_none() => {
+                match args.next() {
+                    Some(dir) if !dir.is_empty() => {
+                        server_store = Some(std::path::PathBuf::from(dir))
+                    }
+                    _ => return usage(),
+                }
+            }
             Some("--store") if store.is_none() => match args.next() {
                 Some(dir) if !dir.is_empty() => store = Some(std::path::PathBuf::from(dir)),
                 _ => return usage(),
@@ -212,6 +227,11 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
         mapping.default_root = config.shared_default_project.map(Into::into);
     }
     let run = |dry| {
+        #[cfg(target_os = "linux")]
+        if let Some(server) = server_store.as_deref() {
+            return nxa_session::migrate_with_server(&root, server, &mapping, dry)
+                .map_err(|e| eprintln!("nxa sessions: {}", e.message()));
+        }
         nxa_session::migrate_legacy(&root, &mapping, dry)
             .map_err(|e| eprintln!("nxa sessions: {}", e.message()))
     };
@@ -223,7 +243,7 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         eprintln!(
-            "Close both clients. Migrate {} and back up old TUI history?",
+            "Close both clients. Migrate {} and back up old history?",
             root.display()
         );
         if !confirmed("Confirm migration.") {
@@ -266,7 +286,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     match command.as_deref().and_then(|arg| arg.to_str()) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         Some("sessions") => sessions(args),
         Some("headless") => nxa_headless::cli::run(args),
         Some("run") => nxa_headless::one_shot::run(args),

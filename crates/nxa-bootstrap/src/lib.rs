@@ -23,7 +23,7 @@ use nxa_config::{
     ConfigError, EffectiveSettings, SettingsProfile, UserConfig, load, load_settings, resolve_path,
 };
 use nxa_runtime::SessionStoreHandle;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 use nxa_session::FileSessionStore;
 
 pub mod delegation;
@@ -579,16 +579,16 @@ pub fn resolve_local_image(reference: &str) -> Result<String, String> {
     nxa_container::resolve_local_image(reference).map_err(|error| error.to_string())
 }
 
-/// Opens a shared metadata handle on macOS and a snapshot elsewhere.
+/// Opens a shared metadata handle on macOS and Linux and a snapshot elsewhere.
 pub fn open_session_store(
     resolved: &ResolvedLaunch,
 ) -> Result<Option<OpenedSessionStore>, BootstrapError> {
     let Some(directory) = resolved.session_store.as_deref() else {
         return Ok(None);
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let store = nxa_session::DirectorySessionStore::open_unified(Path::new(directory));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let store = FileSessionStore::open(directory);
     let store = store.map_err(|error| BootstrapError::SessionStoreUnavailable {
         detail: error.message().to_owned(),
@@ -612,7 +612,7 @@ pub fn open_directory_session_store_with_source(
     directory: &Path,
     source: Option<nxa_session::SharedHistorySource>,
 ) -> Result<SessionStoreHandle, BootstrapError> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let store = match source {
         Some(source) => source.open_unified(directory),
         None => nxa_session::DirectorySessionStore::open_unified(directory)
@@ -621,13 +621,13 @@ pub fn open_directory_session_store_with_source(
     .map_err(|e| BootstrapError::DirectorySessionStoreUnavailable {
         detail: e.message().to_owned(),
     })?;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let store = nxa_session::DirectorySessionStore::open(directory).map_err(|error| {
         BootstrapError::DirectorySessionStoreUnavailable {
             detail: error.to_string(),
         }
     })?;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let store = match source {
         Some(source) => store.with_shared_history(source),
         None => store,
@@ -893,7 +893,7 @@ mod tests {
         let resolved = resolve(&config).unwrap();
         let first = open_session_store(&resolved).unwrap();
         assert!(first.is_some());
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         assert!(
             open_session_store(&resolved)
                 .unwrap()
@@ -901,7 +901,7 @@ mod tests {
                 .handle
                 .indexed()
         );
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         match open_session_store(&resolved) {
             Err(BootstrapError::SessionStoreUnavailable { detail }) => {
                 assert_eq!(detail, "session store already has a writer");

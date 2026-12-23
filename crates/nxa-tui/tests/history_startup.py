@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix="nxa-history-startup-") as root:
     fixtures = [(body_path, body), (index_path, json.dumps({
             "revision": 1, "sessions": [{"session": session, "logical_revision": 1}]
     }).encode())]
-    if sys.platform == "darwin":
+    if sys.platform in ("darwin", "linux"):
         directory = os.path.join(bodies, session.encode().hex())
         os.mkdir(directory, 0o700)
         body_path = os.path.join(directory, "events.jsonl")

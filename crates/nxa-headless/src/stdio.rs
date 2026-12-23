@@ -2842,7 +2842,7 @@ fn already_open_reply(id: &str) -> Value {
     )
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
     if shared.history.is_none() {
         return history_unavailable(id);
@@ -2860,7 +2860,7 @@ async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
     )
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
     let Some(store) = shared.history.clone() else {
         return history_unavailable(id);

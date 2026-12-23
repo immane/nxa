@@ -235,11 +235,17 @@ fn migration_unions_more_than_64_sessions_and_preserves_backups() {
         default_root: Some(base.0.clone()),
     };
     let before = fs::read(tui.join(index::INDEX)).unwrap();
-    migrate_legacy(&tui, &mapping, true).unwrap();
+    #[cfg(target_os = "linux")]
+    let migrate = |dry| migrate_with_server(&tui, &desktop, &mapping, dry);
+    #[cfg(not(target_os = "linux"))]
+    let migrate = |dry| migrate_legacy(&tui, &mapping, dry);
+    migrate(true).unwrap();
     assert_eq!(fs::read(tui.join(index::INDEX)).unwrap(), before);
     assert!(!base.0.join("sessions.migration.lock").exists());
     assert!(DirectorySessionStore::open_unified(&tui).is_err());
-    migrate_legacy(&tui, &mapping, false).unwrap();
+    migrate(false).unwrap();
+    #[cfg(target_os = "linux")]
+    assert!(migrate(false).is_err());
     migrate_legacy(&tui, &mapping, false).unwrap();
     let store = DirectorySessionStore::open_unified(&tui).unwrap();
     assert_eq!(store.list_sessions(100).unwrap().len(), 65);
