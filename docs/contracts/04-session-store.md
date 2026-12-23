@@ -2,6 +2,25 @@
 
 Status: Draft contract, revision `draft-1`. Automatic local saves and manual restoration are accepted in [Decision 01](../design/decisions/01-first-release-defaults.md). `nxa-session` has a bounded JSON snapshot, and the runtime's opt-in store mode persists accepted source items and operation records. The interactive TUI opens the private default local store, lists saved metadata, and exposes explicit restore by session ID. Server persistence is opt-in; [interactive Headless](06-stdio-protocol.md) supports configured history. [Goal state](../../extensions/typescript/README.md) is independent of this store. Read the [common contract](00-common.md) first.
 
+## Unified store target (not implemented)
+
+[Task 22](../tasks/22-append-only-session-store.md) records the owner's
+decision for the next shared desktop Server and TUI store. The snapshot
+limits and separate stores described below still apply to current builds.
+
+- The unified store has no application quota on saved session count,
+  retained records, per-session bytes or total bytes. This applies to
+  creation, migration and continued use. Index and project-binding formats
+  must not reintroduce a quota through whole-document limits.
+- Bound individual records, page sizes, restored context and live runtimes
+  independently. A full page or lack of a free runtime slot says nothing
+  about whether another session can be saved. All in-scope IDs must remain
+  reachable through pagination and direct lookup.
+- Crossing 256 MiB in one log triggers a warning. It does not reject a save,
+  evict history or authorize cleanup. Actual I/O failures remain explicit.
+  Test concurrent creation beyond 64 IDs, migration of both stores together
+  and access to later pages after restart.
+
 ## Scope and Operations
 
 The store persists accepted conversation and operation records. It does not decide authorization, schedule tools, or treat stored prompts as executable instructions.
@@ -131,7 +150,7 @@ only a trailing incomplete journal record. This format is an initial
 implementation detail, not yet the complete session format promised by this
 contract.
 
-The TUI directory store caps the metadata index at `MAX_SESSIONS` entries.
+The current v5 TUI directory store caps the metadata index at `MAX_SESSIONS` (64) entries.
 Tool intents, outcomes, and source records are bounded per session rather than
 globally. No automatic age-based or silent deletion is performed. When the
 session limit is reached, the user can remove an explicitly selected saved

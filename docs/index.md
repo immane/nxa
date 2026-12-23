@@ -169,6 +169,12 @@ contract-first roadmap, Goal pilot, measured cost and remaining security gates.
 Use the [Coding Agent runbook](tasks/21-extension-agent.md) for individual
 work items, verification, independent review and restart instructions.
 
+The [unified append-only session store plan](tasks/22-append-only-session-store.md)
+proposes shared desktop Server and TUI history with no quota on saved session
+count or size. It covers paged listing, macOS migration, CLI-only partial
+deletion and the DMG size budget. For current behavior, see the
+[session store contract](contracts/04-session-store.md).
+
 ## Reading Order
 
 1. Read the overview and accepted decisions for confirmed scope and defaults.
