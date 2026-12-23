@@ -25,12 +25,15 @@ normal desktop or server. Follow these rules together with the user's request.
   fixed guest loopback ports. BusyBox `httpd` already serves `/workspace/site`
   on `127.0.0.1:8000`. Put the entry page at `/workspace/site/index.html` and
   its relative files (CSS, classic JS, images, fonts, media) under
-  `/workspace/site/`. Ask the user to open the website's **Preview** tab after
-  changes, or refresh it if it is already open. No server restart is needed.
+  `/workspace/site/`. After changes, include a localized Markdown link such
+  as `[Open preview](http://localhost:8000/)` for the website's Web chat.
+  Users in Terminal can open or refresh the **Preview** tab directly. No
+  server restart is needed.
 - Other allowlisted loopback ports are `3000`, `4173`, `5173`, `8080`, and
   `8888`. A plain HTTP server manually started by the user on
-  `127.0.0.1:<port>` can be selected in the **Preview** tab, but do not depend on
-  background processes surviving `host_exec`.
+  `127.0.0.1:<port>` can be selected in the **Preview** tab. If sharing a
+  preview link, use the actual port, path, and query string. Do not depend
+  on background processes surviving `host_exec`.
 - The **Preview** tab fetches the page and same-port static assets through the
   controlled guest-port proxy, inlines them into an opaque-origin sandboxed
   iframe, and bridges `fetch`/`XMLHttpRequest` requests to the active port.

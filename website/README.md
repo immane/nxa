@@ -13,7 +13,7 @@ No server executes user tasks or proxies model traffic for the demo.
 - Retro terminal landing page with an animated terminal GIF (excerpted from
   `../docs/images/demo.gif`), Web and desktop screenshots, a live demo, and
   copyable example prompts and install commands.
-- Live WebVM workspace with Terminal, Web, Browser, Files and Shell views, Save,
+- Live WebVM workspace with Terminal, Web, Preview, Files and Shell views, Save,
   Reset, Fullscreen and a resizable panel.
 - Trusted same-origin nxa Web client connected to the guest server through a
   dedicated `MessageChannel` bridge.
@@ -225,7 +225,10 @@ flowchart TB
   waiting in that queue counts toward each request's timeout.
   To generate an interactive page, copy a prompt below the workspace into
   nxa Web or Terminal, select Kilo and send it. Once nxa writes
-  `/workspace/site/index.html`, open or refresh the **Preview** tab. The examples
+  `/workspace/site/index.html`, click **Open preview** in the Web reply or
+  open the **Preview** tab directly. HTTP links to `localhost` or `127.0.0.1`
+  on an allowlisted guest port in assistant replies open the guest preview
+  at that port, including the URL's path and query string. The examples
   are short prompts, not bundled pages; API details live in the guest
   instructions rather than the prompt text.
 

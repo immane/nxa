@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createGuestVmClient } from "../lib/vm/client.js";
-import { GuestPreviewSession, resolvePreviewPath } from "../lib/vm/preview.js";
+import { GuestPreviewSession } from "../lib/vm/preview.js";
 import { createPreviewEffects } from "../lib/vm/preview-effects.js";
+import { bindWorkspacePreviewLinks, parsePreviewAddress, WORKSPACE_PREVIEW_PORT } from "../lib/vm/preview-links.js";
 import { useI18n } from "./I18n";
 import { containWheel, guardEmbeddedView } from "./inputGuards";
 import VmFilesPanel from "./VmFilesPanel";
@@ -66,32 +67,13 @@ function previewAddress(port, path) {
   return `http://localhost:${port}${normalizePreviewPath(path)}`;
 }
 
-function parsePreviewAddress(value, allowedPorts) {
-  const trimmed = String(value || "").trim();
-  if (!trimmed) return null;
-  const input = /^[a-z][a-z\d+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-  let url;
-  try {
-    url = new URL(input);
-  } catch {
-    return null;
-  }
-  if (
-    url.protocol !== "http:"
-    || (url.hostname !== "localhost" && url.hostname !== "127.0.0.1")
-    || url.username
-    || url.password
-  ) return null;
-  const port = url.port ? Number(url.port) : 80;
-  if (!allowedPorts.includes(port)) return null;
-  return { port, path: `${url.pathname || "/"}${url.search}` };
-}
-
-function BrowserPanel({ client, active, t, refreshKey = 0 }) {
+function BrowserPanel({ client, active, t, refreshKey = 0, previewTarget }) {
   const allowedPorts = Array.isArray(client.config?.allowedPorts)
     ? client.config.allowedPorts.filter((port) => Number.isInteger(port) && port > 0 && port < 65536)
     : [];
-  const defaultPort = allowedPorts.includes(8000) ? 8000 : (allowedPorts[0] ?? 8000);
+  const defaultPort = allowedPorts.includes(WORKSPACE_PREVIEW_PORT)
+    ? WORKSPACE_PREVIEW_PORT
+    : (allowedPorts[0] ?? WORKSPACE_PREVIEW_PORT);
   const [activated, setActivated] = useState(active);
   const [address, setAddress] = useState(() => previewAddress(defaultPort, "/"));
   const [applied, setApplied] = useState({ port: defaultPort, path: "/", nonce: 0 });
@@ -111,6 +93,12 @@ function BrowserPanel({ client, active, t, refreshKey = 0 }) {
     if (!refreshKey) return;
     setApplied((current) => ({ ...current, nonce: current.nonce + 1 }));
   }, [refreshKey]);
+
+  useEffect(() => {
+    if (!previewTarget) return;
+    setAddress(previewAddress(previewTarget.port, previewTarget.path));
+    setApplied((current) => ({ ...previewTarget, nonce: current.nonce + 1 }));
+  }, [previewTarget]);
 
   useEffect(() => {
     if (!activated || !hasPorts) return undefined;
@@ -197,17 +185,16 @@ function BrowserPanel({ client, active, t, refreshKey = 0 }) {
   const submit = (event) => {
     event.preventDefault();
     const next = parsePreviewAddress(address, allowedPorts);
-    const candidate = next && resolvePreviewPath(next.port, next.path, "/");
-    if (!next || !candidate) {
+    if (!next) {
       setError(t(
         "demo.browserInvalidAddress",
         "Enter an http://localhost URL on an allowed preview port.",
       ));
       return;
     }
-    setAddress(previewAddress(next.port, candidate));
+    setAddress(previewAddress(next.port, next.path));
     setError("");
-    setApplied((current) => ({ port: next.port, path: candidate, nonce: current.nonce + 1 }));
+    setApplied((current) => ({ ...next, nonce: current.nonce + 1 }));
   };
 
   const refresh = () => {
@@ -449,7 +436,7 @@ function TerminalPanel({ client, channel, active, ariaLabel, t }) {
   );
 }
 
-function WebPanel({ client, active, t, ask }) {
+function WebPanel({ client, active, t, ask, onOpenPreview }) {
   const [activated, setActivated] = useState(active);
   const [attempt, setAttempt] = useState(0);
   const [failureStage, setFailureStage] = useState("");
@@ -475,14 +462,20 @@ function WebPanel({ client, active, t, ask }) {
       </div>
     );
   }
-  return <WebFrame key={attempt} client={client} onFailure={retry} t={t} ask={ask} />;
+  return <WebFrame key={attempt} client={client} onFailure={retry} t={t} ask={ask}
+    onOpenPreview={onOpenPreview} />;
 }
 
-function WebFrame({ client, onFailure, t, ask }) {
+function WebFrame({ client, onFailure, t, ask, onOpenPreview }) {
   const bindFrame = useRef(null);
   const frameGuard = useRef(null);
+  const openPreviewRef = useRef(onOpenPreview);
   const [listening, setListening] = useState(false);
   const [connected, setConnected] = useState(false);
+
+  useEffect(() => {
+    openPreviewRef.current = onOpenPreview;
+  }, [onOpenPreview]);
 
   useEffect(() => () => {
     frameGuard.current?.();
@@ -495,6 +488,7 @@ function WebFrame({ client, onFailure, t, ask }) {
     let disposed = false;
     let starting = true;
     let channel;
+    let unbindPreviewLinks;
     let stage = "VM /health";
     const failStartup = () => {
       if (disposed || !starting) return;
@@ -600,6 +594,9 @@ function WebFrame({ client, onFailure, t, ask }) {
       delete source.nxaWebPort;
       stage = "Web client";
       channel.onmessage = onMessage;
+      unbindPreviewLinks = bindWorkspacePreviewLinks(
+        doc, client.config?.allowedPorts, (target) => openPreviewRef.current(target),
+      );
     };
     // A guest boot marker alone does not guarantee the HTTP channel is responding.
     client.request({ method: "GET", path: "/health" }, { timeoutMs: 15000 }).then((response) => {
@@ -617,6 +614,7 @@ function WebFrame({ client, onFailure, t, ask }) {
       disposed = true;
       clearTimeout(timer);
       bindFrame.current = null;
+      unbindPreviewLinks?.();
       channel?.close();
       for (const entry of pending.values()) entry.stream?.cancel().catch(() => {});
       pending.clear();
@@ -663,6 +661,7 @@ export default function WebVmWorkspace() {
   const [filesDirty, setFilesDirty] = useState(false);
   const [filesDiscardKey, setFilesDiscardKey] = useState(0);
   const [workspaceRevision, setWorkspaceRevision] = useState(0);
+  const [previewTarget, setPreviewTarget] = useState(null);
   const notifyWorkspaceChange = useCallback(() => {
     setWorkspaceRevision((value) => value + 1);
   }, []);
@@ -840,6 +839,7 @@ export default function WebVmWorkspace() {
       await client.reset();
       setClient(null);
       setReadyInfo(null);
+      setPreviewTarget(null);
       setBootKey((value) => value + 1);
     } catch (error) {
       setStatus({ state: "error", message: error instanceof Error ? error.message : String(error) });
@@ -848,12 +848,13 @@ export default function WebVmWorkspace() {
     }
   }, [ask, client, resetting, t]);
 
-  const selectView = async (id) => {
+  const selectView = async (id, targetPreview = null) => {
     if (view === "files" && id !== "files" && filesDirty) {
       if (!await ask({ kind: "discard", message: t("demo.filesDiscard") })) return;
       setFilesDirty(false);
       setFilesDiscardKey((value) => value + 1);
     }
+    if (targetPreview) setPreviewTarget(targetPreview);
     setView(id);
     requestAnimationFrame(() => {
       const panel = panelRefs.current[id];
@@ -973,9 +974,11 @@ export default function WebVmWorkspace() {
                 ) : !ready ? (
                   <PanelLoader web={id === "web"}>{statusText(status.state, status, t)}</PanelLoader>
                 ) : id === "web" ? (
-                  <WebPanel client={client} active={view === id} t={t} ask={ask} />
+                  <WebPanel client={client} active={view === id} t={t} ask={ask}
+                    onOpenPreview={(target) => selectView("browser", target)} />
                 ) : id === "browser" ? (
-                  <BrowserPanel client={client} active={view === id} t={t} refreshKey={workspaceRevision} />
+                  <BrowserPanel client={client} active={view === id} t={t}
+                    refreshKey={workspaceRevision} previewTarget={previewTarget} />
                 ) : id === "files" ? (
                   <VmFilesPanel
                     ask={ask}
