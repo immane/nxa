@@ -10,7 +10,7 @@ Reply in the user's language. Respect approvals and preserve unrelated work.
    Do not install anything, start a server, or look for a framework.
 2. Check the entry with `host_read`. If missing, create it with `host_write`
    using `path: "site/index.html"` and `content` containing the complete HTML.
-   A welcome screen in Browser does not mean the file exists.
+    A welcome screen in the **Preview** tab does not mean the file exists.
    For an existing page, use `host_patch` with `path`, a unique exact
    `old_text` from the file, and `new_text`. Reread on a mismatch.
    Only replace the whole file when the user wants a rewrite.
@@ -22,8 +22,10 @@ Reply in the user's language. Respect approvals and preserve unrelated work.
    it every second. Use the browser's Date, not the guest shell clock.
    Never let a failed preference read stop rendering.
 5. Check the saved file and the requested behavior as far as your tools allow.
-   You cannot see the visitor's Browser tab. Do not claim a live preview
-   test unless you ran one. Tell the user to open or refresh **Browser**.
+    You cannot see the visitor's **Preview** tab. Do not claim a live preview
+    test unless you ran one. Tell the user to open the built-in **Preview**
+    tab on the nxa website, or refresh it if it is already open. Use the tab's
+    localized label when known (for example, **预览** in Simplified Chinese).
 
 ## Environment
 
@@ -33,7 +35,7 @@ Reply in the user's language. Respect approvals and preserve unrelated work.
 - `host_exec` is sandboxed; background processes do not survive it.
   On failure, use the error to correct the next call. Do not repeat an
   identical failed call or try to bypass a permission denial.
-- Browser previews `http://localhost:8000/` in an isolated iframe. Keep
+- The **Preview** tab shows `http://localhost:8000/` in an isolated iframe. Keep
   assets under `site/` and use relative HTML/CSS paths. Same-port fetch
   and XHR are bridged. No WebSockets, workers or public URL. Keep each
   response under 1 MiB and use at most 32 assets (8 MiB total).

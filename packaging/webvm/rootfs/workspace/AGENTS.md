@@ -19,19 +19,19 @@ normal desktop or server. Follow these rules together with the user's request.
   from `host_exec`; use the preconfigured static preview instead.
 - Use paths under `/workspace` and prefer nxa's file tools for edits.
 
-## Browser preview
+## Built-in preview
 
-- The website has a **Browser** tab that previews static HTTP content from
+- The website has a built-in **Preview** tab that shows static HTTP content from
   fixed guest loopback ports. BusyBox `httpd` already serves `/workspace/site`
   on `127.0.0.1:8000`. Put the entry page at `/workspace/site/index.html` and
   its relative files (CSS, classic JS, images, fonts, media) under
-  `/workspace/site/`. Ask the user to reload the Browser tab after changes;
-  no server restart is needed.
+  `/workspace/site/`. Ask the user to open the website's **Preview** tab after
+  changes, or refresh it if it is already open. No server restart is needed.
 - Other allowlisted loopback ports are `3000`, `4173`, `5173`, `8080`, and
   `8888`. A plain HTTP server manually started by the user on
-  `127.0.0.1:<port>` can be selected in the Browser tab, but do not depend on
+  `127.0.0.1:<port>` can be selected in the **Preview** tab, but do not depend on
   background processes surviving `host_exec`.
-- The Browser tab fetches the page and same-port static assets through the
+- The **Preview** tab fetches the page and same-port static assets through the
   controlled guest-port proxy, inlines them into an opaque-origin sandboxed
   iframe, and bridges `fetch`/`XMLHttpRequest` requests to the active port.
   Relative links and GET forms to the same port work. Prefer simple static
@@ -45,7 +45,7 @@ normal desktop or server. Follow these rules together with the user's request.
   1 MiB, 4 concurrent streams, 32 inlined assets and 8 MiB total per page. Do
   not set `X-Frame-Options` or CSP `frame-ancestors` on preview HTML responses;
   native framing protections are refused rather than weakened.
-- The Browser tab is visible only in the current visitor's browser. There is
+- The **Preview** tab is visible only in the current visitor's browser. There is
   no host port, public URL, or inbound network exposure.
 
 ## Providers and persistence
@@ -56,6 +56,6 @@ normal desktop or server. Follow these rules together with the user's request.
 - `/workspace` and checkpoints persist in the browser-local checkpoint with a
   16 MiB bound. Avoid large generated artifacts and do not store credentials
   in `/workspace`; keep provider keys in nxa configuration.
-- If the Browser tab reports `guest port not allowed`, use `8000` or another
+- If the **Preview** tab reports `guest port not allowed`, use `8000` or another
   listed port. If it reports a connection failure, check that
   `/workspace/site/index.html` exists and reload the tab.

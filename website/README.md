@@ -197,13 +197,13 @@ flowchart TB
   authenticated hvc3 channel.
 - **Shell**: xterm.js attached to the guest shell PTY (hvc2), with a localized
   ASCII-art project intro on its first screen.
-- **Browser**: static HTTP preview of fixed allowlisted guest loopback ports
+- **Preview**: built-in static HTTP preview of fixed allowlisted guest loopback ports
   (`3000`, `4173`, `5173`, `8000`, `8080`, `8888`; default `8000`). The image's
   BusyBox `httpd` already serves `/workspace/site` on port 8000, so writing
   `/workspace/site/index.html` and reloading the tab previews it without
   starting a server. On fresh boots only, before workspace recovery, the
   website moves the known stock welcome file to `/tmp/nxa-welcome.html`
-  so the first edit can create the entry file. The Browser shows a welcome
+  so the first edit can create the entry file. The **Preview** tab shows a welcome
   page for a missing `/` on port 8000. Restored snapshots keep their files.
   The parent fetches the entry HTML and same-port CSS,
   classic scripts, images, fonts and media through the VM client, inlines them
@@ -225,7 +225,7 @@ flowchart TB
   waiting in that queue counts toward each request's timeout.
   To generate an interactive page, copy a prompt below the workspace into
   nxa Web or Terminal, select Kilo and send it. Once nxa writes
-  `/workspace/site/index.html`, open or refresh **Browser**. The examples
+  `/workspace/site/index.html`, open or refresh the **Preview** tab. The examples
   are short prompts, not bundled pages; API details live in the guest
   instructions rather than the prompt text.
 
@@ -333,7 +333,7 @@ guest server's native `X-Frame-Options: DENY` / `frame-ancestors 'none'`
 headers are never weakened),
 `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, and
 disables `X-Powered-By`.
-Guest HTML from the Browser tab is never served from the website origin or
+Guest HTML from the **Preview** tab is never served from the website origin or
 executed in the host document: it is transformed into a self-contained
 sandboxed `srcdoc` document with its own restrictive CSP and communicates only
 through the controlled VM client. `/webvm-assets/*` is served immutable;
