@@ -51,9 +51,20 @@ When asked to change the outer website (the page outside the preview), use the b
 in `site/index.html`. Do not access the parent DOM. Style the preview itself
 with CSS too. The host implements these calls; do not redefine them.
 
+The outer website is the nxa Playground: a near-black page with light text,
+green accents, and a WebVM workspace with its own tabs, address bar, and preview.
+The page in the Preview tab is separate from the outer website. You can read
+your preview source, but you cannot see how a layer composites over the host.
+Keep the host's text and controls readable when changing its theme.
+
 - Invent the visuals yourself. There are no named effects. `nxa.background`
-  draws behind the site; `nxa.effects` overlays it (transparent, screen blend).
-  Both cover the viewport. Call `.set({css, js})` once per layer on load.
+  draws behind the site; use it for dark ambient gradients and broad color
+  changes. `nxa.effects` is screen-blended in front of page content, including
+  the workspace and the preview. Bright pixels there lighten whatever is
+  underneath. Keep its document and canvas transparent between sparse details
+  such as snow or sparks; do not fill the viewport with fog, a tinted rectangle,
+  or a pale gradient. When animating on canvas, clear each frame to transparent.
+  Both layers cover the viewport. Call `.set({css, js})` once per layer on load.
   CSS is a string. JS is a classic script string or standalone arrow function.
   Either field is optional. Each runs in its own empty, isolated document:
   create elements or a canvas in `document.body`, size to the viewport and
@@ -77,7 +88,9 @@ nxa.background.emit(0.5);
 - Use `.clear()` to remove a layer. Limit source to 65536 characters per
   layer, mounts to one per 250 ms and signals to 30 Hz (latest value wins).
   For site colors use `nxa.theme.set({accent:"#00ffff", haze:"#341256", edge:"#ef1188"})`
-  with your own three six-digit hex colors. Reduced motion disables layers.
+  with your own three six-digit hex colors. Choose an accent that reads on a
+  dark background and keep the wide `haze` and `edge` glows dark enough for
+  light body text. Reduced motion disables layers.
 - Music: synthesize a looping electronic track in real time with Web Audio
   from a play button (or connect an uploaded source through an AnalyserNode
   to the output). Feed `nxa.background.emit(level)` the measured bass

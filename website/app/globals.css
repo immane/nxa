@@ -77,14 +77,15 @@ body[data-preview-theme] {
     var(--bg);
   background-attachment: fixed;
 }
-body[data-preview-theme] :is(.hero, .overview, #install, .workspace-wrap > .section-head, .examples) {
+body[data-preview-theme] :is(.hero, .overview, #install, .workspace-wrap > .section-head) {
   --green: var(--preview-accent);
   --green-soft: var(--preview-accent);
   --glow: 0 0 22px var(--preview-haze);
 }
 body[data-preview-theme] .hero h1 span { text-shadow: 0.045em 0.055em 0 var(--preview-edge), var(--glow); }
 body[data-preview-theme] .vm-workspace { box-shadow: 0 0 0 1px var(--preview-accent), 0 0 56px var(--preview-haze); }
-.preview-fx { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; }
+/* Match the layer document so the browser preserves its transparent canvas. */
+.preview-fx { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; color-scheme: light; }
 .preview-background { z-index: -1; opacity: .75; }
 .preview-effects { z-index: 30; opacity: .55; mix-blend-mode: screen; }
 
@@ -1200,7 +1201,7 @@ h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -0.01e
 .vm-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
 .workspace-wrap .section-head { margin-bottom: 22px; }
 .workspace-wrap .section-intro { max-width: none; }
-.workspace-wrap .section-notice { margin: 8px 0 0; color: var(--muted); font: 13.5px/1.6 var(--sans); }
+.workspace-wrap .section-notice { margin: 16px 0 0; color: #555; font: 12.5px/1.6 var(--sans); }
 @media (max-width: 760px) {
   .vm-workspace { height: 80svh; min-height: 540px; }
   .vm-terminal { inset-inline: 6px; }
@@ -1227,67 +1228,6 @@ h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -0.01e
   .vm-files-splitter { display: none; }
 }
 
-.examples-hint,
-.examples-random,
-.example-row {
-  display: grid;
-  grid-template-columns: 10px minmax(0, 1fr);
-  align-items: baseline;
-  column-gap: 9px;
-  padding-inline: 10px;
-  color: var(--muted);
-  font: 13px/1.55 var(--sans);
-  overflow-wrap: anywhere;
-}
-.examples-hint { margin: 18px 0 0; }
-.examples-prefix,
-.examples-command,
-.example-row::before { color: var(--green); font: 14px/1.5 var(--mono); }
-.examples-random {
-  grid-template-columns: 10px auto minmax(0, 1fr);
-  padding-block: 7px;
-  border: 0;
-  background: none;
-  text-align: left;
-  cursor: pointer;
-}
-.examples-random:is(:hover, :focus-visible) .examples-command {
-  text-decoration: underline;
-  text-underline-offset: 4px;
-}
-.examples {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 28px;
-  margin-top: 6px;
-}
-.example-row {
-  grid-template-columns: 10px minmax(0, 1fr) auto;
-  padding-block: 5px;
-  border-top: 1px solid var(--line);
-  color: var(--text);
-  font-size: 14px;
-  transition: background-color 140ms ease;
-}
-.example-row::before { content: ">"; }
-.example-row:is(:hover, :focus-within) { background: rgba(57, 255, 136, 0.045); }
-.example-row .copy {
-  margin: 0;
-  padding: 8px 0 8px 4px;
-  border: 0;
-  background: none;
-  color: var(--muted);
-  font: 12px/1.5 var(--mono);
-  white-space: nowrap;
-}
-.example-row:is(:hover, :focus-within) .copy { color: var(--green); }
-.example-row .copy:hover span { text-decoration: underline; text-underline-offset: 3px; }
-.example-row .copy[data-state="done"] { color: var(--green-soft); }
-@media (max-width: 760px) {
-  .examples { grid-template-columns: minmax(0, 1fr); }
-  .examples-hint, .examples-random, .example-row { padding-inline: 2px; column-gap: 7px; }
-  .example-row .copy { padding-block: 11px; }
-}
 .highlights p:not(.kicker) { margin: 14px 0; color: #c2cdc5; font: 16px/1.6 var(--sans); }
 .package-size { display: flex; align-items: center; gap: 16px; margin: 28px 0; font-size: 21px; }
 .package-size small { display: block; color: var(--muted); font-size: 12px; }
@@ -1326,3 +1266,4 @@ h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -0.01e
 .features summary:hover, .features details[open] summary { color: var(--green-soft); }
 .features p { padding: 0 0 18px 32px; color: #bfcdc5; font: 15px/1.6 var(--sans); }
 .workspace-wrap.section { padding-top: clamp(44px, 7vh, 80px); }
+.workspace-wrap + .overview { margin-top: 48px; }

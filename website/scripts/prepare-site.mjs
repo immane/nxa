@@ -47,6 +47,8 @@ async function prepareNxaWebShell() {
   const source = path.join(repoRoot, 'crates', 'nxa-server', 'web');
   const target = path.join(publicRoot, 'nxa-web');
   await copyDir(source, path.join(target, 'assets'));
+  const promptStyles = await fs.readFile(path.join(websiteRoot, 'demo', 'welcome-prompts.css'), 'utf8');
+  await fs.appendFile(path.join(target, 'assets', 'app.css'), `\n${promptStyles}`);
   let index = await fs.readFile(path.join(source, 'index.html'), 'utf8');
   index = index.replaceAll('/assets/', '/nxa-web/assets/');
   index = index.replace(

@@ -5,7 +5,7 @@ import { useI18n, LOCALES } from "./I18n";
 import WebVmWorkspace from "./WebVmWorkspace";
 import { lockZoom } from "./inputGuards";
 
-function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", selectKey = "ui.select", className = "copy", parens = false }) {
+function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", selectKey = "ui.select", className = "copy" }) {
   const { t } = useI18n();
   const [state, setState] = useState("idle");
   const copy = async () => {
@@ -21,81 +21,8 @@ function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", sel
   const text = state === "done" ? t(copiedKey, "copied") : state === "select" ? t(selectKey, "select") : t(labelKey, "copy");
   return (
     <button className={className} type="button" onClick={copy} data-state={state === "done" ? "done" : undefined}>
-      {parens ? "(" : null}<span>{text}</span>{parens ? ")" : null}
+      <span>{text}</span>
     </button>
-  );
-}
-
-const simplePrompts = [
-  "demo.homepage", "demo.clock", "demo.pomodoro", "demo.calculator", "demo.todo",
-  "demo.password", "demo.markdown", "demo.converter", "demo.palette",
-];
-const interactivePrompts = [
-  "demo.merge", "demo.memory", "demo.pixelArt",
-  "demo.typing", "demo.piano", "demo.reaction",
-];
-const visualPrompts = [
-  "demo.stars", "demo.particles", "demo.orbits", "demo.monitor",
-  "demo.city", "demo.blackHole",
-];
-const previewPrompts = [
-  "demo.cyberpunk", "demo.aurora", "demo.sunset", "demo.vaporwave", "demo.forest", "demo.ocean",
-  "demo.snake", "demo.player", "demo.rain", "demo.victory",
-];
-const promptPools = [simplePrompts, interactivePrompts, visualPrompts, previewPrompts];
-const initialPrompts = promptPools.map((pool) => pool[0]);
-
-function pickPrompts(previous = [], seen = new Set(previous)) {
-  const next = [];
-  const used = new Set(seen);
-  for (const pool of promptPools) {
-    if (pool.every((key) => used.has(key))) {
-      for (const key of pool) used.delete(key);
-    }
-    const available = pool.filter((key) => !used.has(key) && !previous.includes(key) && !next.includes(key));
-    const pick = available[Math.floor(Math.random() * available.length)];
-    next.push(pick);
-    used.add(pick);
-  }
-  return { prompts: next, seen: used };
-}
-
-function DemoExamples() {
-  const { t } = useI18n();
-  const [{ prompts, seen }, setSelection] = useState(() => ({
-    prompts: initialPrompts,
-    seen: new Set(initialPrompts),
-  }));
-
-  useEffect(() => {
-    // The constant initial state matches SSR; randomize after hydration.
-    setSelection(pickPrompts());
-  }, []);
-
-  function shuffle() {
-    setSelection(pickPrompts(prompts, seen));
-  }
-
-  return (
-    <>
-      <p className="examples-hint">
-        <span className="examples-prefix">$</span>
-        <span>: {t("demo.examples")}</span>
-      </p>
-      <button className="examples-random" type="button" onClick={shuffle}>
-        <span className="examples-prefix">$</span>
-        <span className="examples-command">random</span>
-        <span>;: {t("demo.shuffle")}</span>
-      </button>
-      <div className="examples" aria-live="polite" aria-atomic="true">
-        {prompts.map((key) => (
-          <div className="example-row" key={key}>
-            <span id={key}>{t(key)}</span>
-            <CopyButton target={key} parens />
-          </div>
-        ))}
-      </div>
-    </>
   );
 }
 
@@ -245,7 +172,6 @@ export default function LandingPage() {
         </section>
 
         <WebVmWorkspace />
-        <DemoExamples />
 
         <div className="overview section">
           <section className="highlights" aria-labelledby="small-title">
