@@ -1,11 +1,17 @@
 # Task 22: Unified append-only session store
 
-**Status: proposed plan, 2026-12-23. Not implemented.** This document records
-the owner's decisions for replacing the bounded session snapshots with one
-unified, per-session append-only store shared by the desktop Server and TUI.
-It does not change the behavior described in the existing
-[session store contract](../contracts/04-session-store.md) until implemented
-and that contract is updated.
+**Status: 22A implemented behind an explicit Unix entry point, 2026-12-23.**
+`DirectorySessionStore::open_append_only` selects revision 6 in an isolated
+directory. The [storage implementation](../../crates/nxa-session/src/append.rs)
+and Runtime support streamed validation, sparse reads, bounded restore,
+per-session leases and recoverable metadata publication. The operation offset
+map keeps up to 65,536 keys; misses after saturation scan the validated prefix.
+This bounds memory but can make very large operation histories slow.
+
+22B covers client selection, shared project bindings, lease lifecycle in
+shared client handles, UI warnings and explicit migration. 22C covers CLI
+partial deletion and final validation. Production clients still use the
+[snapshot contract](../contracts/04-session-store.md).
 
 ## Problem
 
@@ -79,8 +85,8 @@ passed. As in [Task 20](20-extensibility.md), a temporary `SWIFTC` overlay
 hid the duplicate local `SwiftBridging` module map. This is one measurement,
 not guaranteed room for new code.
 
-Use the [0.5.2-beta.0 minified baseline](../measurements.md#macos-packaged-web-assets-052-beta0)
-for the next comparison: 1,442,186 bytes, leaving 32,373 usable bytes.
+Use the [0.5.2-beta.0 runtime baseline](../measurements.md#runtime-store-writes-052-beta0)
+for the next comparison: 1,440,970 bytes, leaving 33,589 usable bytes.
 
 - Repackage with `scripts/package-macos-dmg.sh <fresh-output-dir>` after the store
   replacement, client cutover and complete CLI, recording signed executable

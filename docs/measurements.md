@@ -75,6 +75,20 @@ installed CLI and PTY checks passed. A local Chrome smoke test against the
 packaged server loaded the minified assets, opened Settings and switched
 to Simplified Chinese. This did not exercise the native WebKit window.
 
+### Runtime store writes (0.5.2-beta.0)
+
+With the same minified assets, routing input, intent, outcome and source
+writes through one blocking worker implementation reduced the signed binary
+to 4,361,568 B and the DMG to **1,440,970 B** (33,589 B usable headroom).
+The 16,480 B binary reduction translated to 1,216 B in this DMG comparison.
+The source batch now moves into the worker instead of being cloned again.
+The default runtime suite passed (478 tests, 3 skipped), as did the
+installed CLI and PTY checks.
+
+Two final-link probes produced 1,441,238 B with forced frame pointers and
+1,440,946 B with explicit LLVM function merging. Neither justified changing
+the packager: a 24 B difference in a single image pair is inconclusive.
+
 ### Full LTO adoption for writable Helpers
 
 The writable Helpers candidate was measured on Apple Silicon macOS 26.3.1 with

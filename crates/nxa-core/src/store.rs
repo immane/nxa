@@ -24,8 +24,7 @@ pub const STORE_FORMAT_REVISION: u32 = M0_REVISION;
 /// retained-context budget).
 pub const MAX_STORED_MESSAGES: usize = Limits::M0_TEST_RETAINED_CONTEXT_ITEMS;
 
-/// Maximum retained sessions in the TUI's local store. Creating a session at
-/// this limit fails explicitly; users can delete an old saved session.
+/// Legacy snapshot capacity, not a quota on append-only stores.
 pub const MAX_SESSIONS: usize = 64;
 
 /// Maximum retained tool-intent records per session. Recording beyond this
@@ -248,6 +247,20 @@ pub struct SessionMetadata {
     pub logical_revision: u64,
 }
 
+/// Internal continuation for a single metadata revision, not a grant.
+#[derive(Debug, Clone)]
+pub struct SessionCursor {
+    pub epoch: u64,
+    pub after: SessionId,
+    pub offset: u64,
+}
+
+#[derive(Debug)]
+pub struct SessionPage {
+    pub sessions: Vec<SessionMetadata>,
+    pub next: Option<SessionCursor>,
+}
+
 /// A partial listing still contains only verified, visible sessions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionListing {
@@ -262,6 +275,22 @@ pub struct SessionListing {
 pub trait SessionStore {
     /// Lists up to `limit` session metadata entries.
     fn list_sessions(&self, limit: usize) -> Result<Vec<SessionMetadata>, AgentError>;
+
+    /// Page an indexed collection without materializing unrelated histories.
+    fn list_page(
+        &self,
+        _cursor: Option<&SessionCursor>,
+        _limit: usize,
+    ) -> Result<SessionPage, AgentError> {
+        Err(store_error(
+            "paged session metadata is unsupported by this store",
+        ))
+    }
+
+    /// A warning is advisory and must never change the result of a durable write.
+    fn take_size_warning(&mut self, _session: &SessionId) -> bool {
+        false
+    }
 
     /// Includes availability information for stores with an optional secondary source.
     fn session_listing(&self, limit: usize) -> Result<SessionListing, AgentError> {
@@ -331,6 +360,20 @@ pub trait SessionStore {
     fn prepare_restore(&mut self, _session: &SessionId) -> Result<(), AgentError> {
         Ok(())
     }
+
+    /// Indexed stores return a complete-exchange suffix and the number of
+    /// earlier source items omitted. Legacy bounded snapshots return `None`.
+    fn restore_window(
+        &self,
+        _session: &SessionId,
+        _max_items: usize,
+        _max_bytes: usize,
+    ) -> Result<Option<(Vec<SourceRecord>, usize)>, AgentError> {
+        Ok(None)
+    }
+
+    /// Resolve a provisional writer lease after explicit restore.
+    fn finish_restore(&mut self, _session: &SessionId, _accepted: bool) {}
 
     /// Appends one accepted original item. Stores that do not support source
     /// history fail explicitly rather than pretending the item was archived.

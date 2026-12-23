@@ -1,8 +1,8 @@
 //! Session state and recovery boundary, currently providing local persistence.
 //!
-//! The file store preserves checkpoints, operation records, and original model
-//! context items in a versioned, bounded JSON snapshot. Writes use a private
-//! temporary sibling, file sync, atomic rename, and directory sync on Unix.
+//! Production stores currently use bounded snapshots plus operation journals.
+//! The opt-in Unix append-only store uses per-session logs, sparse source
+//! offsets and a streamed metadata index. Neither opens the other's format.
 //! Runtime integration is opt-in through an injected store. The bounded recovery
 //! API validates selected history without interpreting it as executable work.
 //! Model calls, tool dispatch, approvals, and cancellation belong to runtime;
@@ -26,7 +26,11 @@ use nxa_core::{
 };
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+mod append;
 pub mod diagnostics;
+#[cfg(unix)]
+pub use append::AppendOnlySessionStore;
 mod shared;
 
 pub use shared::SharedHistorySource;
@@ -39,17 +43,16 @@ pub use windows_snapshots::{
     WindowsSessionSnapshots, WindowsSessionStore,
 };
 
-/// Current on-disk format revision. Revisions 2, 3 and 4 remain readable; all
-/// writes use this revision, and other mismatches fail closed without guessing.
+/// Current snapshot format revision. Revisions 2, 3 and 4 remain readable.
 /// Revision 5 adds atomic source batches to the revision 4 operation journal.
 pub const FILE_FORMAT_REVISION: u64 = 5;
 const JOURNALED_FILE_FORMAT_REVISION: u64 = 4;
 const PREVIOUS_FILE_FORMAT_REVISION: u64 = 3;
 const LEGACY_FILE_FORMAT_REVISION: u64 = 2;
 const OPERATIONS_FORMAT_REVISION: u64 = 1;
-/// Maximum encoded store size.
+/// Maximum encoded snapshot or individual log document size.
 pub const MAX_STORE_BYTES: usize = nxa_validation::MAX_DOCUMENT_BYTES;
-/// Maximum number of accepted source records retained in one store.
+/// Maximum source count in the legacy snapshot and full recovery helper.
 pub const MAX_SOURCE_RECORDS: usize = 16_384;
 const SOURCE_PAGE_SIZE: usize = 256;
 /// Conservative encoded size of one outcome line in the operation journal.
@@ -321,8 +324,8 @@ impl RecoveredSession {
     }
 }
 
-/// Loads one explicitly selected session using bounded pages and validates
-/// its source sequence. It never scans other sessions or executes stored data.
+/// Full recovery for bounded snapshots. Unbounded stores should use
+/// [`SessionStore::restore_window`] for a selected active history.
 pub fn recover_session(
     store: &dyn SessionStore,
     session: &SessionId,
@@ -353,11 +356,7 @@ pub fn recover_session(
             }
             after_sequence = record.sequence();
         }
-        let page_is_full = page.len() == SOURCE_PAGE_SIZE;
         source_records.extend(page);
-        if !page_is_full {
-            break;
-        }
     }
 
     Ok(RecoveredSession {
@@ -396,6 +395,14 @@ pub struct DirectorySessionStore {
     // consumes this cache; journal-only writes keep its incremental budget.
     loaded: Mutex<Option<FileSessionStore>>,
     _lock: File,
+}
+
+fn session_hex(session: &SessionId) -> String {
+    session
+        .as_str()
+        .bytes()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 impl DirectorySessionStore {
@@ -447,11 +454,7 @@ impl DirectorySessionStore {
 
     fn session_path(&self, session: &SessionId) -> PathBuf {
         // Encode bytes to avoid case-folding collisions on macOS filesystems.
-        let name: String = session
-            .as_str()
-            .bytes()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let name = session_hex(session);
         self.sessions_directory.join(format!("{name}.json"))
     }
 

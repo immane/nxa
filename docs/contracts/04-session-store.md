@@ -2,11 +2,21 @@
 
 Status: Draft contract, revision `draft-1`. Automatic local saves and manual restoration are accepted in [Decision 01](../design/decisions/01-first-release-defaults.md). `nxa-session` has a bounded JSON snapshot, and the runtime's opt-in store mode persists accepted source items and operation records. The interactive TUI opens the private default local store, lists saved metadata, and exposes explicit restore by session ID. Server persistence is opt-in; [interactive Headless](06-stdio-protocol.md) supports configured history. [Goal state](../../extensions/typescript/README.md) is independent of this store. Read the [common contract](00-common.md) first.
 
-## Unified store target (not implemented)
+## Unified store target (opt-in storage, client integration pending)
 
 [Task 22](../tasks/22-append-only-session-store.md) records the owner's
 decision for the next shared desktop Server and TUI store. The snapshot
-limits and separate stores described below still apply to current builds.
+limits and separate stores described below still apply to production clients.
+
+On Unix, `DirectorySessionStore::open_append_only` explicitly selects v6.
+Each `sessions/<hex>/events.jsonl` starts with a header and checkpoint.
+Each subsequent LF-terminated document is validated independently. Writers
+sync before acknowledging; only a writer may truncate an incomplete tail.
+The streamed `session-index.json` has an epoch header and sorted metadata
+rows. Use `SessionStore::list_page` until `next` is absent; refresh on epoch
+change. Runtime uses `restore_window` for whole exchanges and keeps the
+original source high-water mark. Size crossings generate an advisory
+diagnostic. No production directory is converted by this entry point.
 
 - The unified store has no application quota on saved session count,
   retained records, per-session bytes or total bytes. This applies to

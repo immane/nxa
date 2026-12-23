@@ -652,6 +652,55 @@ enum StoreWait {
     Required,
 }
 
+enum StoreWrite {
+    Intent(ToolIntentRecord),
+    Outcome(ToolOutcomeRecord),
+    Input {
+        profile: String,
+        item: ModelContextItem,
+        already_initialized: bool,
+    },
+    Sources(Vec<ModelContextItem>, StoreWait),
+}
+
+impl StoreWrite {
+    fn commit(
+        self,
+        store: &mut dyn SessionStore,
+        session: &SessionId,
+        run: &RunId,
+    ) -> Result<(), AgentError> {
+        match self {
+            Self::Intent(intent) => store.record_session_intent(session, &intent),
+            Self::Outcome(outcome) => store.record_session_outcome(session, &outcome),
+            Self::Sources(items, _) => store.append_source_items(session, run, &items).map(|_| ()),
+            Self::Input {
+                profile,
+                item,
+                already_initialized,
+            } => {
+                let checkpoint = SessionCheckpoint::new(
+                    session.clone(),
+                    STORE_FORMAT_REVISION,
+                    0,
+                    Vec::new(),
+                    profile,
+                )?;
+                if !store.initialize_session(&checkpoint)? && !already_initialized {
+                    let existing = store.load_session(session)?;
+                    if !existing.messages().is_empty() || store.last_source_sequence(session)? > 0 {
+                        return Err(runtime_error(
+                            ErrorCategory::StorageFailure,
+                            "session history must be explicitly restored before submitting",
+                        ));
+                    }
+                }
+                store.append_source_items(session, run, &[item]).map(|_| ())
+            }
+        }
+    }
+}
+
 /// Process-unique runtime incarnation. Recreated runtimes (tests, restarts)
 /// must not alias `RunId`/`CallId`/`ApprovalId` values, so the incarnation
 /// mixes pid, wall-clock nanos, and an atomic counter.
@@ -1079,7 +1128,7 @@ impl Runtime {
     }
 
     /// Restores before a host knows the effective model window. Retain history
-    /// up to the store's byte bound and the runtime's item limit. The run
+    /// up to one document's byte budget and the runtime's item limit. The run
     /// projects this cache against the model's request budget after discovery.
     pub async fn restore_before_model_selection(
         &self,
@@ -1144,6 +1193,14 @@ impl Runtime {
         }
 
         let session = command.session.clone();
+        let max_items = self.shared.context_items_bound;
+        let max_history_bytes = retention_override.unwrap_or_else(|| {
+            self.provider()
+                .context_management_for_run()
+                .0
+                .max_conversation_bytes()
+        });
+        let shared = self.shared.clone();
         let recovered = tokio::task::spawn_blocking(move || {
             let mut store = store.lock().map_err(|_| {
                 runtime_error(
@@ -1152,10 +1209,18 @@ impl Runtime {
                 )
             })?;
             store.prepare_restore(&session)?;
-            recover_session(store.as_ref(), &session)
+            let result = recover_history(
+                store.as_ref(),
+                &session,
+                max_items,
+                max_history_bytes,
+                &shared,
+            );
+            store.finish_restore(&session, result.is_ok());
+            result
         })
         .await;
-        let recovered = match recovered {
+        let (items, omitted_items) = match recovered {
             Ok(Ok(recovered)) => recovered,
             Ok(Err(error)) => {
                 self.shared.state.lock().await.restore_busy = false;
@@ -1170,44 +1235,6 @@ impl Runtime {
                         "session store is unavailable",
                     ));
             }
-        };
-        let items = match restore_items(restored_image_history(recovered.source_records())) {
-            Ok(items) => items,
-            Err(()) => {
-                self.shared.state.lock().await.restore_busy = false;
-                return CommandResponse::new(command.request, CommandReply::Rejected, None)
-                    .with_error(runtime_error(
-                        ErrorCategory::StorageFailure,
-                        "saved session history is invalid",
-                    ));
-            }
-        };
-        let max_history_bytes = retention_override.unwrap_or_else(|| {
-            self.provider()
-                .context_management_for_run()
-                .0
-                .max_conversation_bytes()
-        });
-        let history_items = items.len();
-        let history_bytes = items
-            .iter()
-            .map(ModelContextItem::payload_bytes)
-            .sum::<usize>();
-        let Some((items, omitted_items)) =
-            bounded_restored_history(items, self.shared.context_items_bound, max_history_bytes)
-        else {
-            self.shared.state.lock().await.restore_busy = false;
-            self.shared.diagnostic(format_args!(
-                "nxa-runtime: session restore exceeded retention bounds session={} history_items={history_items} history_bytes={history_bytes} max_items={} max_bytes={max_history_bytes}",
-                command.session.as_str(),
-                self.shared.context_items_bound,
-            ));
-            return CommandResponse::new(command.request, CommandReply::Rejected, None).with_error(
-                runtime_error(
-                    ErrorCategory::ResourceLimit,
-                    "saved history could not be loaded within the retention bounds",
-                ),
-            );
         };
         let mut state = self.shared.state.lock().await;
         if state.active.is_some() {
@@ -1558,21 +1585,24 @@ impl Runtime {
     ) -> CommandResponse {
         // Reserve the active slot before I/O, but never hold the state lock
         // while waiting for the blocking store. Concurrent commands stay live.
-        if let Err(error) = self
-            .persist_session_input(&session, &profile, &run, &source_input, already_initialized)
-            .await
-        {
-            let mut state = self.shared.state.lock().await;
-            if state
-                .active
-                .as_ref()
-                .is_some_and(|active| active.run == run)
-            {
-                state.active = None;
-            }
-            return CommandResponse::new(request, CommandReply::Rejected, None).with_error(error);
-        }
         if self.shared.session_store.is_some() {
+            let input = StoreWrite::Input {
+                profile,
+                item: retained_input(&source_input),
+                already_initialized,
+            };
+            if let Err(error) = self.persist_write(&session, &run, input).await {
+                let mut state = self.shared.state.lock().await;
+                if state
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.run == run)
+                {
+                    state.active = None;
+                }
+                return CommandResponse::new(request, CommandReply::Rejected, None)
+                    .with_error(error);
+            }
             self.shared
                 .state
                 .lock()
@@ -4960,7 +4990,10 @@ impl Runtime {
         let (session, call, tool, context, tool_deadline, run_deadline, wake, token, intent) =
             setup;
         let call_id = call.call().clone();
-        if let Err(error) = self.persist_tool_intent(&session, intent.clone()).await {
+        if let Err(error) = self
+            .persist_write(&session, run, StoreWrite::Intent(intent.clone()))
+            .await
+        {
             let mut state = self.shared.state.lock().await;
             if let Some(active) = state.active.as_mut()
                 && &active.run == run
@@ -5236,7 +5269,9 @@ impl Runtime {
                 })
         };
         let persistence_error = if let Some((session, record)) = pending_record {
-            self.persist_tool_outcome(&session, record).await.err()
+            self.persist_write(&session, run, StoreWrite::Outcome(record))
+                .await
+                .err()
         } else {
             None
         };
@@ -5332,84 +5367,33 @@ impl Runtime {
         }
     }
 
-    async fn persist_tool_intent(
-        &self,
-        session: &SessionId,
-        intent: ToolIntentRecord,
-    ) -> Result<(), AgentError> {
-        let Some(store) = self.shared.session_store.clone() else {
-            return Ok(());
-        };
+    fn check_store_write(&self) -> Result<(), AgentError> {
         if self.shared.store_uncertain.load(Ordering::SeqCst) {
             return Err(runtime_error(
                 ErrorCategory::StorageFailure,
                 "session store requires reconciliation",
             ));
         }
-        let run = intent.run.clone();
-        let session = session.clone();
-        let worker = tokio::task::spawn_blocking(move || {
-            let mut store = store.lock().map_err(|_| {
-                runtime_error(
-                    ErrorCategory::StorageFailure,
-                    "session store is unavailable",
-                )
-            })?;
-            store.record_session_intent(&session, &intent)
-        });
-        self.await_store(&run, worker).await
+        Ok(())
     }
 
-    async fn persist_tool_outcome(
+    async fn persist_write(
         &self,
         session: &SessionId,
-        outcome: ToolOutcomeRecord,
-    ) -> Result<(), AgentError> {
-        let Some(store) = self.shared.session_store.clone() else {
-            return Ok(());
-        };
-        if self.shared.store_uncertain.load(Ordering::SeqCst) {
-            return Err(runtime_error(
-                ErrorCategory::StorageFailure,
-                "session store requires reconciliation",
-            ));
-        }
-        let run = outcome.run.clone();
-        let session = session.clone();
-        let worker = tokio::task::spawn_blocking(move || {
-            let mut store = store.lock().map_err(|_| {
-                runtime_error(
-                    ErrorCategory::StorageFailure,
-                    "session store is unavailable",
-                )
-            })?;
-            store.record_session_outcome(&session, &outcome)
-        });
-        self.await_store_required(&run, worker).await
-    }
-
-    async fn persist_session_input(
-        &self,
-        session: &SessionId,
-        profile: &str,
         run: &RunId,
-        item: &ModelContextItem,
-        already_initialized: bool,
+        write: StoreWrite,
     ) -> Result<(), AgentError> {
         let Some(store) = self.shared.session_store.clone() else {
             return Ok(());
         };
-        if self.shared.store_uncertain.load(Ordering::SeqCst) {
-            return Err(runtime_error(
-                ErrorCategory::StorageFailure,
-                "session store requires reconciliation",
-            ));
-        }
+        self.check_store_write()?;
+        let wait = match &write {
+            StoreWrite::Intent(_) | StoreWrite::Input { .. } => StoreWait::CancelAware,
+            StoreWrite::Outcome(_) => StoreWait::Required,
+            StoreWrite::Sources(_, wait) => *wait,
+        };
         let owner = run.clone();
         let session = session.clone();
-        let profile = profile.to_owned();
-        let run = run.clone();
-        let item = retained_input(item);
         let worker = tokio::task::spawn_blocking(move || {
             let mut store = store.lock().map_err(|_| {
                 runtime_error(
@@ -5417,42 +5401,26 @@ impl Runtime {
                     "session store is unavailable",
                 )
             })?;
-            let checkpoint = SessionCheckpoint::new(
-                session.clone(),
-                STORE_FORMAT_REVISION,
-                0,
-                Vec::<nxa_core::store::StoredMessage>::new(),
-                profile,
-            )?;
-            let created = store.initialize_session(&checkpoint)?;
-            if !created && !already_initialized {
-                let existing = store.load_session(&session)?;
-                if !existing.messages().is_empty() || store.last_source_sequence(&session)? > 0 {
-                    return Err(runtime_error(
-                        ErrorCategory::StorageFailure,
-                        "session history must be explicitly restored before submitting",
-                    ));
-                }
-            }
-            store.append_source_items(&session, &run, &[item])?;
-            Ok(())
+            write.commit(store.as_mut(), &session, &owner)?;
+            Ok(store.take_size_warning(&session))
         });
-        self.await_store(&owner, worker).await
+        if self.await_store(run, worker, wait).await? {
+            self.shared.diagnostic(format_args!(
+                "nxa-runtime: session log reached 256 MiB; persistence continues run={}",
+                run.as_str(),
+            ));
+        }
+        Ok(())
     }
 
     /// Commits every newly accepted context item before the runtime advances
     /// to another phase. Source history is append-only even when the active
     /// model context is later compacted.
     async fn persist_pending_source(&self, run: &RunId, wait: StoreWait) -> Result<(), AgentError> {
-        let Some(store) = self.shared.session_store.clone() else {
+        if self.shared.session_store.is_none() {
             return Ok(());
-        };
-        if self.shared.store_uncertain.load(Ordering::SeqCst) {
-            return Err(runtime_error(
-                ErrorCategory::StorageFailure,
-                "session store requires reconciliation",
-            ));
         }
+        self.check_store_write()?;
         let (session, items, cursor) = {
             let state = self.shared.state.lock().await;
             let Some(active) = state.active.as_ref().filter(|active| &active.run == run) else {
@@ -5476,22 +5444,9 @@ impl Runtime {
         if items.is_empty() {
             return Ok(());
         }
-        let store_session = session.clone();
-        let store_run = run.clone();
-        let store_items = items.clone();
-        let worker = tokio::task::spawn_blocking(move || {
-            let mut store = store.lock().map_err(|_| {
-                runtime_error(
-                    ErrorCategory::StorageFailure,
-                    "session store is unavailable",
-                )
-            })?;
-            store.append_source_items(&store_session, &store_run, &store_items)
-        });
-        match wait {
-            StoreWait::CancelAware => self.await_store(run, worker).await?,
-            StoreWait::Required => self.await_store_required(run, worker).await?,
-        };
+        let count = items.len();
+        self.persist_write(&session, run, StoreWrite::Sources(items, wait))
+            .await?;
 
         let mut state = self.shared.state.lock().await;
         let Some(active) = state.active.as_mut().filter(|active| &active.run == run) else {
@@ -5506,7 +5461,7 @@ impl Runtime {
                 "active source history cursor changed during commit",
             ));
         }
-        active.source_cursor = cursor.saturating_add(items.len());
+        active.source_cursor = cursor.saturating_add(count);
         Ok(())
     }
 
@@ -5514,30 +5469,6 @@ impl Runtime {
     /// bounded observation-only grace period. Only an unresolved worker requires
     /// quarantine and reopening; an observed commit remains safe to continue.
     async fn await_store<T: Send + 'static>(
-        &self,
-        run: &RunId,
-        worker: JoinHandle<Result<T, AgentError>>,
-    ) -> Result<T, AgentError> {
-        self.await_store_with(run, worker, StoreWait::CancelAware)
-            .await
-    }
-
-    /// Awaits a write that must record an already-decided tool outcome or its
-    /// source batch. Cancellation stops new model/tool work, not the durability
-    /// of an observed effect; abandoning this write on the short cleanup grace
-    /// reports a false SaveFailed on a normal but slow filesystem. After
-    /// cancellation the wait is bounded by REQUIRED_STORE_GRACE and the run
-    /// deadline, so a genuinely stuck worker is still reported.
-    async fn await_store_required<T: Send + 'static>(
-        &self,
-        run: &RunId,
-        worker: JoinHandle<Result<T, AgentError>>,
-    ) -> Result<T, AgentError> {
-        self.await_store_with(run, worker, StoreWait::Required)
-            .await
-    }
-
-    async fn await_store_with<T: Send + 'static>(
         &self,
         run: &RunId,
         mut worker: JoinHandle<Result<T, AgentError>>,
@@ -6397,6 +6328,47 @@ fn bounded_context_projection(
 fn context_notice_item() -> Result<ModelContextItem, Terminal> {
     ModelContextItem::assistant_text(CONTEXT_NOTICE_ITEM_KEY, CONTEXT_NOTICE_TEXT)
         .map_err(Terminal::failed)
+}
+
+fn recover_history(
+    store: &dyn SessionStore,
+    session: &SessionId,
+    max_items: usize,
+    max_bytes: usize,
+    shared: &Shared,
+) -> Result<(Vec<ModelContextItem>, usize), AgentError> {
+    // Allow one bounded document for normalization: an unanswered image
+    // can exceed the model budget but restore as a short text prompt.
+    let raw_bytes = max_bytes.max(nxa_session::MAX_STORE_BYTES);
+    let (source, skipped) = match store.restore_window(session, max_items, raw_bytes)? {
+        Some((window, skipped)) => (restored_image_history(&window), skipped),
+        None => {
+            let recovered = recover_session(store, session)?;
+            (restored_image_history(recovered.source_records()), 0)
+        }
+    };
+    let items = restore_items(source).map_err(|()| {
+        runtime_error(
+            ErrorCategory::StorageFailure,
+            "saved session history is invalid",
+        )
+    })?;
+    let history_items = items.len();
+    let history_bytes = items
+        .iter()
+        .map(ModelContextItem::payload_bytes)
+        .sum::<usize>();
+    let (items, omitted) = bounded_restored_history(items, max_items, max_bytes).ok_or_else(|| {
+        shared.diagnostic(format_args!(
+            "nxa-runtime: session restore exceeded retention bounds session={} history_items={history_items} history_bytes={history_bytes} max_items={max_items} max_bytes={max_bytes}",
+            session.as_str(),
+        ));
+        runtime_error(
+            ErrorCategory::ResourceLimit,
+            "saved history could not be loaded within the retention bounds",
+        )
+    })?;
+    Ok((items, skipped.saturating_add(omitted)))
 }
 
 fn restored_image_history(records: &[nxa_core::store::SourceRecord]) -> Vec<ModelContextItem> {
@@ -15870,6 +15842,93 @@ mod cov_runtime_topup_private {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn append_only_restore_omits_old_sources_and_continues_at_the_durable_tail() {
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-runtime-append-{}-{}",
+            std::process::id(),
+            next_incarnation()
+        ));
+        let session = SessionId::new("long-history").unwrap();
+        let mut store = nxa_session::DirectorySessionStore::open_append_only(&directory).unwrap();
+        store
+            .initialize_session(
+                &SessionCheckpoint::new(
+                    session.clone(),
+                    STORE_FORMAT_REVISION,
+                    0,
+                    vec![],
+                    "profile",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let old_run = run_id("old-run");
+        let batch = vec![ModelContextItem::user_text("earlier").unwrap(); 256];
+        for _ in 0..65 {
+            store
+                .append_source_items(&session, &old_run, &batch)
+                .unwrap();
+        }
+        let last = store
+            .append_source_items(
+                &session,
+                &old_run,
+                &[
+                    ModelContextItem::user_text("last exchange").unwrap(),
+                    ModelContextItem::assistant_call(
+                        "last-call",
+                        "ref",
+                        read_call(&old_run, call_id("unfinished")),
+                    )
+                    .unwrap(),
+                ],
+            )
+            .unwrap();
+        store.close_session(&session);
+        let provider = Arc::new(ScriptedProvider::new(vec![stop_turn("continued")]));
+        let tool = Arc::new(ScriptedTool::new("host_read", None));
+        let (runtime, mut streams) = Runtime::try_new_with_session_store(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: true,
+            },
+            provider.clone(),
+            vec![ToolRegistration::read(tool.clone())],
+            ModelInstructions::default(),
+            Box::new(store),
+        )
+        .unwrap();
+        test_rt().block_on(async {
+            let restored=runtime.restore_before_model_selection(RestoreSessionCommand {
+                request: RequestId::new("restore-tail").unwrap(),
+                session: session.clone(),
+            }).await;
+            assert_eq!(restored.reply(),CommandReply::Accepted);
+            assert!(restored.restored_omitted_items()>0);
+            assert_eq!(restored.restored_omitted_items()+restored.restored_history().len(),last as usize+1);
+            assert!(matches!(restored.restored_history().last(),
+                Some(ModelContextItem::ToolResult{outcome,..}) if outcome.effect()==EffectState::Unknown));
+            assert_eq!(provider.call_count(),0);
+            let reply=runtime.submit(SubmitCommand::new(
+                RequestId::new("continue-tail").unwrap(),session.clone(),"continue","profile"
+            ).unwrap()).await;
+            assert_eq!(reply.reply(),CommandReply::Accepted);
+            while let Some(event)=streams.control.recv().await {
+                if event.is_terminal(){break}
+            }
+            assert_eq!(tool.execution_count(),0);
+            assert_eq!(provider.call_count(),1);
+        });
+        drop(runtime);
+        let store = nxa_session::DirectorySessionStore::open_append_only(&directory).unwrap();
+        assert_eq!(store.last_source_sequence(&session).unwrap(), last + 2);
+        drop(store);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn runtimes_share_one_serialized_session_store_handle() {
         let directory = std::env::temp_dir().join(format!(
@@ -16325,7 +16384,11 @@ mod cov_runtime_topup_private {
             test_rt().block_on(async {
                 install(&bed, active).await;
                 let worker = tokio::task::spawn_blocking(|| Ok::<_, AgentError>(42));
-                assert_eq!(bed.runtime.await_store(&run, worker).await.unwrap(), 42);
+                let result = bed
+                    .runtime
+                    .await_store(&run, worker, StoreWait::CancelAware)
+                    .await;
+                assert_eq!(result.unwrap(), 42);
                 assert!(!bed.shared.store_uncertain.load(Ordering::SeqCst));
                 let state = bed.shared.state.lock().await;
                 assert!(state.quarantine.is_empty());
@@ -16359,7 +16422,8 @@ mod cov_runtime_topup_private {
                 }
                 let result = tokio::time::timeout(
                     Duration::from_secs(1),
-                    bed.runtime.await_store(&run, worker),
+                    bed.runtime
+                        .await_store(&run, worker, StoreWait::CancelAware),
                 )
                 .await
                 .unwrap();
