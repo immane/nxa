@@ -126,6 +126,38 @@ fn retryable_phase_error(
     )
 }
 
+/// Retryable connection-phase failure for an unreachable or timed-out peer.
+/// A connect-stage timeout leaves the overall invocation deadline usable and
+/// must use the normal backoff schedule rather than a terminal deadline error.
+fn connect_failure() -> ProviderEvent {
+    retryable_phase_error(
+        ErrorCategory::Protocol,
+        "provider is unreachable",
+        "connect",
+    )
+}
+
+/// Retryable TLS handshake-stage failure for the OpenSSL helper transport.
+/// The overall invocation deadline is reported separately as `Timeout`; a
+/// handshake stage timeout can retry.
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+)))]
+fn tls_handshake_failure() -> ProviderEvent {
+    retryable_phase_error(
+        ErrorCategory::Protocol,
+        "provider request failed",
+        "tls_handshake",
+    )
+}
+
+/// True when a connection setup stage has exhausted its own budget while the
+/// overall invocation deadline is still live.
+fn stage_elapsed(stage_deadline: Option<Instant>) -> bool {
+    stage_deadline.is_some_and(|at| Instant::now() >= at)
+}
+
 /// Splits a non-2xx status into its typed class and static fallback.
 /// Classes stay value-free; the split exists so a rejected request body
 /// (ours to fix), a billing refusal (theirs to top up), and a server
@@ -1137,12 +1169,16 @@ impl OpenAiProvider {
                         Err(failure) => vec![failure],
                     }
                 } else {
+                    let connect_timeout =
+                        Duration::from_secs(self.operational_settings.connect_timeout_seconds);
+                    let connect_by = Instant::now() + connect_timeout;
                     match connect_plain(
                         &self.host,
                         self.port,
                         context,
                         deadline,
-                        Duration::from_secs(self.operational_settings.connect_timeout_seconds),
+                        Some(connect_by),
+                        connect_timeout,
                     ) {
                         Ok(mut stream) => {
                             if let Err(failure) =
@@ -1672,14 +1708,14 @@ fn protocol_request_body(
 const MAX_CONCURRENT_ADDRESS_LOOKUPS: usize = 16;
 static ACTIVE_ADDRESS_LOOKUPS: Mutex<usize> = Mutex::new(0);
 
-struct AddressLookupSlot(&'static Mutex<usize>);
+struct SetupWorkerSlot(&'static Mutex<usize>);
 
-impl AddressLookupSlot {
-    fn acquire(counter: &'static Mutex<usize>) -> Option<Self> {
+impl SetupWorkerSlot {
+    fn acquire(counter: &'static Mutex<usize>, limit: usize) -> Option<Self> {
         let mut active = counter
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *active >= MAX_CONCURRENT_ADDRESS_LOOKUPS {
+        if *active >= limit {
             return None;
         }
         *active += 1;
@@ -1687,7 +1723,7 @@ impl AddressLookupSlot {
     }
 }
 
-impl Drop for AddressLookupSlot {
+impl Drop for SetupWorkerSlot {
     fn drop(&mut self) {
         *self
             .0
@@ -1702,17 +1738,22 @@ fn resolve_socket_addresses(
     address: &str,
     context: &ProviderContext,
     deadline: Option<Instant>,
+    resolve_by: Option<Instant>,
 ) -> Result<Option<Vec<SocketAddr>>, ProviderEvent> {
     if let Ok(address) = address.parse::<SocketAddr>() {
         return Ok(Some(vec![address]));
     }
     check_live(context, deadline)?;
-    let slot = AddressLookupSlot::acquire(&ACTIVE_ADDRESS_LOOKUPS).ok_or_else(|| {
-        provider_error(
-            ErrorCategory::ResourceLimit,
-            "provider address lookup capacity exhausted",
-        )
-    })?;
+    if stage_elapsed(resolve_by) {
+        return Ok(None);
+    }
+    let slot = SetupWorkerSlot::acquire(&ACTIVE_ADDRESS_LOOKUPS, MAX_CONCURRENT_ADDRESS_LOOKUPS)
+        .ok_or_else(|| {
+            provider_error(
+                ErrorCategory::ResourceLimit,
+                "provider address lookup capacity exhausted",
+            )
+        })?;
     let (sender, receiver) = mpsc::channel();
     let target = address.to_owned();
     if std::thread::Builder::new()
@@ -1733,11 +1774,20 @@ fn resolve_socket_addresses(
             "provider address resolution failed",
         ));
     }
+    let wait_deadline = resolve_by.map_or(deadline, |at| {
+        deadline.map_or(Some(at), |end| Some(end.min(at)))
+    });
     loop {
         check_live(context, deadline)?;
-        match receiver.recv_timeout(quantum_for(deadline).min(Duration::from_millis(50))) {
+        if stage_elapsed(resolve_by) {
+            return Ok(None);
+        }
+        match receiver.recv_timeout(quantum_for(wait_deadline).min(Duration::from_millis(50))) {
             Ok(resolved) => {
                 check_live(context, deadline)?;
+                if stage_elapsed(resolve_by) {
+                    return Ok(None);
+                }
                 return Ok(resolved);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -1746,34 +1796,46 @@ fn resolve_socket_addresses(
     }
 }
 
-/// Opens a plain-HTTP connection with a bounded connect timeout.
+/// Opens a plain-HTTP connection with a bounded connect timeout. `deadline` is
+/// the overall invocation deadline. `connect_by` optionally caps the whole
+/// connection stage across address attempts while leaving overall deadline
+/// expiry classified as `Timeout`.
 fn connect_plain(
     host: &str,
     port: u16,
     context: &ProviderContext,
     deadline: Option<Instant>,
+    connect_by: Option<Instant>,
     connect_timeout: Duration,
 ) -> Result<TcpStream, ProviderEvent> {
     check_live(context, deadline)?;
+    if stage_elapsed(connect_by) {
+        return Err(connect_failure());
+    }
     let address = join_host_port(host, port);
-    let addresses = match resolve_socket_addresses(&address, context, deadline) {
+    let addresses = match resolve_socket_addresses(&address, context, deadline, connect_by) {
         Ok(Some(addresses)) => addresses,
         Ok(None) => {
             check_live(context, deadline)?;
-            return Err(retryable_phase_error(
-                ErrorCategory::Protocol,
-                "provider is unreachable",
-                "connect",
-            ));
+            return Err(connect_failure());
         }
         Err(failure) => return Err(failure),
     };
+    let connect_budget = connect_by.map_or(deadline, |at| {
+        deadline.map_or(Some(at), |end| Some(end.min(at)))
+    });
     for address in addresses {
         check_live(context, deadline)?;
-        let timeout = connect_timeout_for(connect_timeout, deadline, Instant::now());
+        if stage_elapsed(connect_by) {
+            return Err(connect_failure());
+        }
+        let timeout = connect_timeout_for(connect_timeout, connect_budget, Instant::now());
         match TcpStream::connect_timeout(&address, timeout.max(Duration::from_millis(1))) {
             Ok(stream) => {
                 check_live(context, deadline)?;
+                if stage_elapsed(connect_by) {
+                    return Err(connect_failure());
+                }
                 return Ok(stream);
             }
             Err(error) if retryable_connection_error(&error) => {}
@@ -1787,11 +1849,7 @@ fn connect_plain(
         }
     }
     check_live(context, deadline)?;
-    Err(retryable_phase_error(
-        ErrorCategory::Protocol,
-        "provider is unreachable",
-        "connect",
-    ))
+    Err(connect_failure())
 }
 
 fn retryable_connection_error(error: &std::io::Error) -> bool {
@@ -1924,7 +1982,8 @@ fn read_metadata_response(
         }
     } else {
         let address = join_host_port(&provider.host, provider.port);
-        let addresses = resolve_socket_addresses(&address, &context, Some(deadline)).ok()??;
+        let addresses =
+            resolve_socket_addresses(&address, &context, Some(deadline), None).ok()??;
         let mut stream = addresses.into_iter().find_map(|address| {
             let timeout = connect_timeout_for(connect_timeout, Some(deadline), Instant::now());
             (!timeout.is_zero())
@@ -2255,11 +2314,7 @@ fn spawn_tls(
                     return Err(if security {
                         provider_error(ErrorCategory::Protocol, "TLS verification failed")
                     } else {
-                        retryable_phase_error(
-                            ErrorCategory::Protocol,
-                            "provider request failed",
-                            "tls_handshake",
-                        )
+                        tls_handshake_failure()
                     });
                 }
             }
@@ -2456,11 +2511,7 @@ impl ChunkSource for TlsSource {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 check_live(context, deadline)?;
                 if self.first_byte && self.started.elapsed() >= self.connect_timeout {
-                    return Err(retryable_phase_error(
-                        ErrorCategory::Protocol,
-                        "provider is unreachable",
-                        "connect",
-                    ));
+                    return Err(connect_failure());
                 }
                 Ok(Some(Vec::new()))
             }
@@ -5354,11 +5405,14 @@ mod retry_policy_tests {
     fn address_lookup_capacity_is_released_with_the_slot() {
         static ACTIVE: Mutex<usize> = Mutex::new(0);
         let mut slots = (0..MAX_CONCURRENT_ADDRESS_LOOKUPS)
-            .map(|_| AddressLookupSlot::acquire(&ACTIVE).expect("lookup slot"))
+            .map(|_| {
+                SetupWorkerSlot::acquire(&ACTIVE, MAX_CONCURRENT_ADDRESS_LOOKUPS)
+                    .expect("lookup slot")
+            })
             .collect::<Vec<_>>();
-        assert!(AddressLookupSlot::acquire(&ACTIVE).is_none());
+        assert!(SetupWorkerSlot::acquire(&ACTIVE, MAX_CONCURRENT_ADDRESS_LOOKUPS).is_none());
         drop(slots.pop());
-        assert!(AddressLookupSlot::acquire(&ACTIVE).is_some());
+        assert!(SetupWorkerSlot::acquire(&ACTIVE, MAX_CONCURRENT_ADDRESS_LOOKUPS).is_some());
     }
 
     #[test]
@@ -5568,12 +5622,53 @@ mod retry_policy_tests {
             port,
             &context,
             Some(Instant::now() + Duration::from_secs(1)),
+            None,
             Duration::from_secs(10),
         )
         .expect_err("closed port refuses connections");
         assert!(matches!(
             error,
             ProviderEvent::Failed(error) if error.retry() == RetryGuidance::RetryAfterBackoff
+        ));
+    }
+
+    #[test]
+    fn connect_stage_expiry_is_retryable_while_overall_deadline_stays_timeout() {
+        let context = ProviderContext::new(Duration::ZERO, false, None);
+        let now = Instant::now();
+        let stage = connect_plain(
+            "127.0.0.1",
+            1,
+            &context,
+            Some(now + Duration::from_secs(5)),
+            Some(now),
+            Duration::from_secs(1),
+        )
+        .expect_err("an expired connect stage fails without connecting");
+        assert!(matches!(
+            &stage,
+            ProviderEvent::Failed(error)
+                if error.category() == ErrorCategory::Protocol
+                    && error.message() == "provider is unreachable"
+                    && error.retry() == RetryGuidance::RetryAfterBackoff
+                    && error.correlation().iter().any(|(key, value)| {
+                        key == "phase" && value == "connect"
+                    })
+        ));
+        let overall = connect_plain(
+            "127.0.0.1",
+            1,
+            &context,
+            Some(now - Duration::from_millis(1)),
+            Some(now + Duration::from_secs(5)),
+            Duration::from_secs(1),
+        )
+        .expect_err("an expired overall deadline stays a terminal timeout");
+        assert!(matches!(
+            overall,
+            ProviderEvent::Failed(error)
+                if error.category() == ErrorCategory::Timeout
+                    && error.retry() == RetryGuidance::DoNotRetry
         ));
     }
 

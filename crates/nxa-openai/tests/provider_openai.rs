@@ -1711,6 +1711,53 @@ fn https_construction_accepts_explicit_and_default_ports() {
 }
 
 #[test]
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
+fn stalled_native_tls_handshake_retries_on_a_second_connection() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let provider = provider(&format!("https://127.0.0.1:{port}/v1"))
+        .with_operational_settings(&nxa_config::ProviderSettings {
+            connect_timeout_seconds: 1,
+            fallback_call_timeout_seconds: 10,
+            retry_backoff_seconds: vec![1],
+            ..Default::default()
+        })
+        .unwrap();
+    let retries = Mutex::new(Vec::new());
+    // Leave both connections queued and never send any TLS handshake data.
+    let events = provider.stream_with_sink(&base_request(), &live_context(), &|event| {
+        retries.lock().unwrap().push(event);
+    });
+    assert!(matches!(
+        retries.into_inner().unwrap().as_slice(),
+        [ProviderEvent::Retrying {
+            attempt: 1,
+            max_attempts: 2,
+            delay_seconds: 1,
+            category: ErrorCategory::Protocol,
+        }]
+    ));
+    let [ProviderEvent::Failed(error)] = events.as_slice() else {
+        panic!("expected a terminal connection failure: {events:?}");
+    };
+    assert_eq!(error.category(), ErrorCategory::Protocol);
+    assert_eq!(error.retry(), RetryGuidance::RetryAfterBackoff);
+    assert_eq!(error.message(), "provider is unreachable");
+    assert!(
+        error
+            .correlation()
+            .iter()
+            .any(|(key, value)| key == "phase" && value == "connect")
+    );
+    let _first = listener.accept().expect("first connection attempted");
+    let _second = listener.accept().expect("second connection attempted");
+}
+
+#[test]
 fn https_unreachable_peers_retry_until_deadline_not_unsupported() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
