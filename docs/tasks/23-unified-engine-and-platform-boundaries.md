@@ -1,0 +1,132 @@
+# Task 23: Unified engine and platform boundaries
+
+**Status: planned milestone, 2026-12-24.** The
+[Server / Headless audit](../review/SERVER_HEADLESS_AUDIT.md) is the starting
+evidence. Implementation and platform acceptance are pending. This plan does
+not grant new client capabilities or authorize conversion of Windows history.
+
+## Goal
+
+Make Server and interactive Headless use the same decisions for session
+construction, store selection, Helper execution and inbox scheduling. For
+the same effective inputs and grants, both hosts should produce equivalent
+tool visibility, approvals, effects, usage and terminal outcomes. Preserve
+the two transports, their process lifetimes and their different trust models.
+
+Build on [Task 17](17-shared-engine-bootstrap.md) and the existing
+[Task 22 store](22-append-only-session-store.md). The first deliverable for
+[Windows 22W](22w-windows-session-store.md) is a shared way to select and open
+history. Windows clients should not need their own session assembly or wait
+for stdio to gain new Helper features.
+
+## Order and handoff
+
+```mermaid
+flowchart TD
+    A["23A: baseline and reliability fixes"] --> B["23B: session assembly"]
+    B --> C["23C: store resolution"]
+    C --> D["23D: shared Helper controls"]
+    D --> E["23E: inbox transitions"]
+    E --> F["23F: negotiated stdio capabilities"]
+    C --> W["22W-D/E: Windows client integration"]
+    N["22W-A/B/C: shared codec and native I/O"] --> W
+    W --> G["Cross-platform verification"]
+    F --> G
+```
+
+23C is the common integration point. Native storage work and fixtures in
+22W-A through C can be developed independently. Start 22W-D/E once both
+inputs are ready. Validate each track separately before the combined check.
+Keep Windows-specific changes independently measurable and reversible.
+
+| Slice | Implementation boundary | Exit evidence |
+| --- | --- | --- |
+| 23A | Capture parity and package baselines. Separately address process-local mutation ownership, completed-run retention and Helper wait deadlines. | Same-file conflict and disjoint writes; both terminal/registration orders; timeout followed by successful collection. See [audit findings](../review/SERVER_HEADLESS_AUDIT.md#findings-and-merge-blockers). |
+| 23B | Factor common new/restore assembly into `nxa-bootstrap`: provider preparation, tools, policy, instructions, runtime and store attachment. Keep session registries and transport replies in the hosts. | Preserve Server session binding and Headless accepted-run binding. Failed assembly releases reservations and leases. Restore starts no inference and restores no grants. |
+| 23C | Centralize store selection and opening by verified workspace and intent. Exercise existing macOS/Linux paths first. | Both hosts and offline CLI pass the [storage checks](#storage-checks). Document the inputs, returned handles and errors for 22W-D/E. |
+| 23D | Consolidate `nxa-server` exploration and Bootstrap delegation controls. Supply host-specific model bindings, grants and delivery options. | One role parser, proposal verifier and receipt encoder. Preserve Server Edit gates and stdio explicit collection. Test create, model selection and restore independently. |
+| 23E | Extract bounded scheduling transitions from Server, keeping HTTP, extension reauthorization and stream ownership outside. | Server tests retain FIFO, retry identity, expiry, pause, cancellation, claim-once and reconnect behavior. |
+| 23F | Decide optional stdio capabilities and update contracts before exposure. Separate Edit consent from automatic Explore delivery. | Old/new peers interoperate. Client adopts a follow-up before consuming events. No late result steers another run or revives cancelled work. |
+
+## 23C: shared store resolution
+
+Today [Server and TUI store openers](../../crates/nxa-bootstrap/src/lib.rs#L583)
+already share the macOS/Linux append-only implementation. The remaining split
+is **how a host chooses a store and binds it to a workspace**. Compare
+[Server startup](../../crates/nxa-server/src/cli.rs#L569), its
+[Windows desktop branch](../../crates/nxa-server/src/cli.rs#L826),
+[Headless history selection](../../crates/nxa-headless/src/stdio.rs#L145)
+and [offline CLI inspection](../../crates/nxa-cli/src/main.rs#L142).
+
+Use existing crate boundaries. Define the following behavior before choosing
+Rust types or adding abstractions:
+
+1. **Host selects intent.** Distinguish no persistence requested, normal
+   session use, read-only inspection and approved maintenance. Preserve Server
+   opt-in, Desktop handoff, TUI source mapping and supported explicit paths.
+   Offline inspection must not construct a provider, runtime or tool set.
+2. **Bootstrap resolves the binding.** Resolve the actual tools root and
+   authorized project before opening managed history. Validate source and
+   override combinations. For a multi-project Server, distinguish opening
+   the store from deriving a project-scoped session handle. Revalidate on a
+   project switch; never retarget an existing session to a different checkout.
+3. **`nxa-session` owns storage semantics.** Share the v6 record codec, fold,
+   validation, pagination, rewrite planning and recovery rules. Return the
+   handle appropriate to the operation. Keep writer ownership until pending
+   durable operations finish, even after cancellation or a client disconnect.
+4. **Platform code owns filesystem guarantees.** Keep Unix filesystem
+   operations and Windows Known Folder lookup, checkout identity, private
+   NTFS access, locking, flush and replacement behind their platform gates.
+   Windows-specific dependencies must not enter macOS or Linux builds.
+5. **Hosts translate results.** Distinguish an intentionally ephemeral session
+   from a failed requested open. Surface unavailable, busy and invalid binding
+   states through the existing protocol or CLI. Advertise history only when
+   usable. Do not send private store paths to the UI or add a production
+   storage dependency to the thin TUI.
+
+### Storage checks
+
+| Scenario | Required observation |
+| --- | --- |
+| Explicitly ephemeral vs requested store unavailable | The first can run without history; the second reports failure without silently losing persistence. |
+| Desktop → TUI → Desktop and direct stdio | Close the owning session between writers. Each client sees the new turn exactly once; restore replays no tools. |
+| Concurrent clients | Different sessions in one checkout can progress. Another writer cannot continue, rewrite or delete an owned session. Delayed completion retains the lease. |
+| Project isolation | An unrelated checkout cannot discover, restore or delete the session. Missing or ambiguous managed identity fails closed. |
+| Offline list, records and dry-run | No directory creation, lock initialization, tail repair or metadata publication. A stale preview cannot authorize deletion. Partial deletion stays CLI-only. |
+| Existing Windows history | Follow the [22W compatibility gate](22w-windows-session-store.md#5-existing-windows-installations-mandatory-compatibility-gate). Do not convert, hide, relabel or discard it automatically. |
+
+Run applicable checks on macOS/Linux at 23C. Repeat on native Windows 11
+x64 MSVC with local NTFS at 22W-D/E. The [22W handoff](22w-windows-session-store.md)
+owns native fixtures, compatibility choices and release evidence. A common
+opener does not establish NTFS durability or replace that acceptance.
+
+## Decisions before widening stdio access
+
+- Specify whether late model selection or restore may request Helpers.
+  Distinguish negotiated support, installed tools and per-run permission.
+- Define the trusted launcher policy and user opt-out for Edit. Read-only
+  runs, child follow-ups and restored history cannot grant write authority.
+  Edit and Propose retain explicit collection.
+- Define adoption, model selection, usage attribution, cancellation and EOF
+  for host-started follow-ups. [Stdio v1](../contracts/06-stdio-protocol.md#events)
+  assumes an accepted submit. Keep older peers explicit-only. Do not expose
+  automatic Steer without a policy for results arriving after the parent ends.
+
+## Completion and size gates
+
+Use the [audit verification plan](../review/SERVER_HEADLESS_AUDIT.md#verification-plan)
+and [testing guide](../testing.md). Record each slice's source revision,
+affected suites and unresolved platform checks. Remove superseded paths only
+after parity is demonstrated. Document every retained host difference and
+cover its denial or failure behavior.
+
+Measure signed multicall and final DMG bytes, startup, idle RSS, parallel
+Helper peak memory and retained state after repeated runs. Compare builds
+using the same toolchain, features, assets, locales and signing procedure.
+Target no net DMG growth for Task 23; size savings are not assumed. The
+release gate remains **strictly below 1,474,560 bytes**.
+
+For **22W**, zero macOS DMG growth is mandatory against a fresh pre-Windows
+baseline. If shared work advances in parallel, compare the same shared
+revision with and without the Windows changes. Savings from another slice
+cannot offset a Windows regression. Verify mounted behavior as well as size.
