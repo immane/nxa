@@ -155,6 +155,10 @@ The [native Windows milestone](tasks/16-windows-native-port.md) and
 [shared Engine Bootstrap and thin-client migration](tasks/17-shared-engine-bootstrap.md)
 record platform and packaging gates. Packaged TUI builds use interactive stdio.
 
+The [Server / Headless shared-capability audit](review/SERVER_HEADLESS_AUDIT.md)
+maps the two production paths, identifies remaining differences and proposes
+merge gates without changing either transport's permissions.
+
 The follow-on [shared and remote container environments task](tasks/18-shared-and-remote-environments.md)
 covers Shared allocation with project-scoped file tools in one trust domain,
 Dedicated allocation with separate project mounts, Web/TUI/desktop options,
@@ -169,11 +173,15 @@ contract-first roadmap, Goal pilot, measured cost and remaining security gates.
 Use the [Coding Agent runbook](tasks/21-extension-agent.md) for individual
 work items, verification, independent review and restart instructions.
 
-The [unified append-only session store plan](tasks/22-append-only-session-store.md)
-proposes shared desktop Server and TUI history with no quota on saved session
-count or size. It covers paged listing, macOS migration, CLI-only partial
-deletion and the DMG size budget. For current behavior, see the
-[session store contract](contracts/04-session-store.md).
+[Task 22: Unified append-only session store](tasks/22-append-only-session-store.md)
+records the macOS and Linux implementation, including shared history,
+paged listing and CLI-only partial deletion. See the
+[session store contract](contracts/04-session-store.md) for current behavior
+and the [22W handoff](tasks/22w-windows-session-store.md) for proposed Windows work.
+
+[Task 23: Unified engine and platform boundaries](tasks/23-unified-engine-and-platform-boundaries.md)
+plans shared session assembly and store resolution, followed by Helper and
+inbox consolidation. The storage milestone is the integration point for 22W.
 
 ## Reading Order
 
