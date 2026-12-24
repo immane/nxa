@@ -1638,6 +1638,9 @@ impl AppState {
                         sanitize(error.message())
                     )
                 });
+                if finished.session_size_warning {
+                    self.push_system("Session history reached 256 MiB. Saving continues.".to_owned());
+                }
                 let persistence = match finished.persistence() {
                     nxa_core::PersistenceState::Ephemeral => "memory-only history",
                     nxa_core::PersistenceState::Saved => "source history saved",

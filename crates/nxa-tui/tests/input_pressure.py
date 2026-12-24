@@ -94,7 +94,10 @@ def check(binary, controlling=False, backend="in-process", redirect_stderr=False
             }
             path = Path(root) / "config.json"
             path.write_text(json.dumps(config))
+            prefs = Path(root) / "tui.json"
+            prefs.write_text(json.dumps({"revision": 1, "session": {"shared_default_project": root}}))
             env = {"HOME": root, "XDG_CONFIG_HOME": root + "/config",
+                   "NXA_TUI_CONFIG": str(prefs),
                    "XDG_STATE_HOME": root + "/state", "XDG_DATA_HOME": root + "/data",
                    "XDG_CACHE_HOME": root + "/cache", "NXA_CONFIG": str(path),
                    "TERM": "xterm-256color", "TEST_PROVIDER_KEY": "synthetic",

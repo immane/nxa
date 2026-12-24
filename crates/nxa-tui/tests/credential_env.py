@@ -254,7 +254,9 @@ def main(binary):
         }
         config_path = Path(root) / "config.json"
         config_path.write_text(json.dumps(config))
-        env = {"HOME": root, "XDG_CONFIG_HOME": root + "/config",
+        prefs = Path(root) / "tui.json"
+        prefs.write_text(json.dumps({"revision": 1, "session": {"shared_default_project": root}}))
+        env = {"HOME": root, "XDG_CONFIG_HOME": root + "/config", "NXA_TUI_CONFIG": str(prefs),
                "XDG_STATE_HOME": root + "/state", "XDG_DATA_HOME": root + "/data",
                "XDG_CACHE_HOME": root + "/cache", "NXA_CONFIG": str(config_path),
                "TERM": "xterm-256color", SELECTED: "synthetic-selected",

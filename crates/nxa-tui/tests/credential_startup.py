@@ -35,7 +35,10 @@ def check(binary, reference):
             json.dump(config, file)
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 120, 0, 0))
-        env = {"HOME": root, "XDG_CONFIG_HOME": root, "NXA_CONFIG": path,
+        prefs = os.path.join(root, "tui.json")
+        with open(prefs, "w", encoding="utf-8") as file:
+            json.dump({"revision": 1, "session": {"shared_default_project": root}}, file)
+        env = {"HOME": root, "XDG_CONFIG_HOME": root, "NXA_CONFIG": path, "NXA_TUI_CONFIG": prefs,
                "TERM": "xterm-256color", "TEST_PROVIDER_KEY": "synthetic"}
         proc = subprocess.Popen([binary],
                                 stdin=slave, stdout=slave, stderr=slave, env=env, cwd=root)

@@ -126,6 +126,34 @@ impl InProcessSession {
     }
 
     pub async fn handle(&self, command: Command) -> CommandResponse {
+        if let Command::ListSessions(list) = &command
+            && let Some(store) = self.runtime.session_store_handle().filter(|s| s.indexed())
+        {
+            let request = list.request.clone();
+            let limit = list.limit;
+            let result = tokio::task::spawn_blocking(move || {
+                let mut cursor = None;
+                let mut entries = Vec::new();
+                loop {
+                    let page = store.list_page(cursor.as_ref(), limit)?;
+                    entries.extend(page.sessions);
+                    cursor = page.next;
+                    if cursor.is_none() {
+                        return Ok::<_, AgentError>(entries);
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| Err(missing_store_error()));
+            return match result {
+                Ok(entries) => {
+                    CommandResponse::new(request, nxa_core::CommandReply::Accepted, None)
+                        .with_sessions(entries)
+                }
+                Err(e) => CommandResponse::new(request, nxa_core::CommandReply::Rejected, None)
+                    .with_error(e),
+            };
+        }
         self.runtime.handle(command).await.0
     }
 
@@ -1136,9 +1164,11 @@ mod tests {
             Some(path_near_config(&config_path)),
             None,
         );
-        let local_handle =
-            nxa_bootstrap::open_directory_session_store_with_source(&local_directory, Some(source))
-                .expect("local store opens");
+        let local_handle = SessionStoreHandle::new(Box::new(
+            nxa_session::DirectorySessionStore::open(&local_directory)
+                .unwrap()
+                .with_shared_history(source),
+        ));
         let session_config = template(&workspace, &config_path);
         let process = InProcessProcess::new(session_config.clone(), Some(local_handle.clone()));
         let (slot, _streams) = process.create_session(&session_config).unwrap();

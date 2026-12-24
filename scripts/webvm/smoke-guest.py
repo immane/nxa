@@ -538,7 +538,7 @@ def main() -> int:
             "P1_CLI_DONE",
         )
         assert "i686" in out, out
-        assert "nxa 0.5.1-beta.5" in out, out
+        assert "nxa 0.5.2-beta.0" in out, out
         assert "Usage: nxa" in out, out
         print("CLI: i686 nxa version and help passed")
 

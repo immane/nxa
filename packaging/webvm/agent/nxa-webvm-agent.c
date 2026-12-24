@@ -927,6 +927,7 @@ static pid_t spawn_server(const char token[65], uint16_t *port, int *log_fd) {
         if (chdir("/workspace") != 0) _exit(126);
         drop_to_nxa_user();
         execl("/usr/bin/nxa", "nxa", "server", "--port", "0", "--tools", "real",
+              "--session-store", "/home/nxa/.local/state/nxa/sessions",
               "--tools-root", "/workspace", "--auth-token-env", "NXA_WEBVM_SERVER_TOKEN",
               (char *)NULL);
         _exit(127);

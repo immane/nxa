@@ -14,7 +14,7 @@ use nxa_config::{
     TUI_SHARED_PROJECTS_ENV, TUI_SHARED_STORE_ENV, TuiSessionConfig, TuiSessionSource,
 };
 
-/// Effective read-only shared-source configuration for one TUI process.
+/// Effective store and workspace mapping for one TUI process.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ResolvedSessionSource {
     /// Project isolation applies even if no shared store can be discovered.
@@ -92,9 +92,16 @@ fn resolve_session_source_with(
         .shared_projects
         .as_deref()
         .map(|path| resolve_relative(cwd, path));
+    let desktop_store = desktop_store.filter(|desktop| {
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            launch_store.is_none()
+        } else {
+            desktop.join("session-store.json").is_file()
+        }
+    });
     let (shared_store, projects_path) = match (explicit, desktop_store) {
         (Some(store), _) => (Some(store), custom_projects),
-        (None, Some(desktop)) if desktop.join("session-store.json").is_file() => (
+        (None, Some(desktop)) => (
             Some(desktop),
             nxa_config::default_path().map(|path| nxa_config::projects::path_near_config(&path)),
         ),
@@ -120,20 +127,12 @@ pub(crate) fn resolve_session_source(
     launch: &LaunchSettings,
     cwd: &Path,
 ) -> ResolvedSessionSource {
-    resolve_session_source_with(preferences, launch, cwd, platform_desktop_store())
-}
-
-#[cfg(target_os = "macos")]
-fn platform_desktop_store() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
-    let home = PathBuf::from(home);
-    home.is_absolute()
-        .then(|| home.join("Library/Application Support/nxa/desktop/sessions"))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn platform_desktop_store() -> Option<PathBuf> {
-    None
+    let platform_store = if cfg!(any(target_os = "macos", target_os = "linux")) {
+        nxa_config::default_data_dir()
+    } else {
+        None
+    };
+    resolve_session_source_with(preferences, launch, cwd, platform_store)
 }
 
 #[cfg(test)]
@@ -202,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn platform_store_wins_when_present_and_launch_store_is_fallback() {
+    fn explicit_launch_store_takes_precedence_over_legacy_files_on_unified_hosts() {
         let cwd = temp_dir("fallback");
         let desktop = cwd.join("desktop-sessions");
         let launch_store = cwd.join("launch-sessions");
@@ -217,7 +216,14 @@ mod tests {
         };
         let prefs = TuiSessionConfig::default();
         let resolved = resolve_session_source_with(&prefs, &launch, &cwd, Some(desktop.clone()));
-        assert_eq!(resolved.shared_store, Some(desktop.clone()));
+        assert_eq!(
+            resolved.shared_store,
+            Some(if cfg!(any(target_os = "macos", target_os = "linux")) {
+                launch_store.clone()
+            } else {
+                desktop.clone()
+            })
+        );
         assert_eq!(resolved.default_project_root, None);
 
         std::fs::remove_file(desktop.join("session-store.json")).unwrap();

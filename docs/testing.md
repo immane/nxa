@@ -41,7 +41,11 @@ Release packaging has offline stdlib-only regression tests:
 `python3 scripts/test-release.py` and `python3 scripts/test-get.py`. These cover
 the piped installer (latest, beta fallback and corrupted downloads), archive
 determinism, checksums, installation, tampering, symlink rejection, macOS ICNS payload replacement, and
-CLI dispatch without compiling Rust. An actual native artifact requires
+CLI dispatch without compiling Rust. On macOS,
+`python3 -B scripts/test-migrate-macos-sessions.py` exercises the standalone
+snapshot migration, backups, project mapping, interrupted publication recovery
+and rejection paths; setting `NXA_SESSION_BINARY` additionally checks written
+stores and maintenance previews with an existing compatible binary. An actual native artifact requires
 `python3 scripts/package-release.py --offline` and an extracted-install smoke
 test on each intended platform; unit tests alone do not establish binary
 compatibility.
@@ -301,6 +305,16 @@ streaming/cancellation and Stage 3 parity fixtures through `nxa tui` with no
 sibling Headless executable. These tests do not launch the macOS App or
 exercise container isolation.
 
+The macOS packager requires esbuild 0.28.2. To use the same standalone
+binary as release CI on Apple Silicon, run:
+
+```sh
+npm install --prefix "$PWD/target/nxa-build" --ignore-scripts --no-audit --no-fund @esbuild/darwin-arm64@0.28.2
+export NXA_ESBUILD="$PWD/target/nxa-build/node_modules/@esbuild/darwin-arm64/bin/esbuild"
+cargo test -p nxa-server --locked --offline --test behavior web_shell::
+```
+
+Unset `NXA_ESBUILD` for ordinary development with the original Web sources.
 Use `scripts/package-macos-dmg.sh --five-surface OUT` for a signed local App
 candidate. Both invocations report the repacked size and reject oversized
 images. Run `sh scripts/check-macos-dmg.sh OUT/nxa-macos-arm64.dmg` to verify

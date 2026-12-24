@@ -58,6 +58,76 @@ loopback `/health` went from 3.6 ms to 4.1 ms (p95: 5.2 ms to 4.9 ms). The
 optimized build had a 725.8 ms first-run sample. This measures server readiness,
 not when the WebKit workspace becomes interactive.
 
+### macOS packaged Web assets (0.5.2-beta.0)
+
+On 2026-12-23, two local arm64 builds used Rust 1.99.0, the same Swift
+module-map overlay, `container` and the normal signed HFS+/ULMO packager.
+The second build minified `app.js` and `app.css` with esbuild 0.28.2 before
+embedding. No minifier or extra decoder is installed with the app.
+
+| Assets | Signed multicall binary | Repacked DMG | Usable headroom |
+| --- | ---: | ---: | ---: |
+| Original | 4,575,040 B | 1,466,278 B | 8,281 B |
+| Minified | 4,378,048 B | 1,442,186 B | 32,373 B |
+
+The measured DMG saving was 24,092 bytes in this pair of builds. The
+installed CLI and PTY checks passed. A local Chrome smoke test against the
+packaged server loaded the minified assets, opened Settings and switched
+to Simplified Chinese. This did not exercise the native WebKit window.
+
+### Runtime store writes (0.5.2-beta.0)
+
+With the same minified assets, routing input, intent, outcome and source
+writes through one blocking worker implementation reduced the signed binary
+to 4,361,568 B and the DMG to **1,440,970 B** (33,589 B usable headroom).
+The 16,480 B binary reduction translated to 1,216 B in this DMG comparison.
+The source batch now moves into the worker instead of being cloned again.
+The default runtime suite passed (478 tests, 3 skipped), as did the
+installed CLI and PTY checks.
+
+Two final-link probes produced 1,441,238 B with forced frame pointers and
+1,440,946 B with explicit LLVM function merging. Neither justified changing
+the packager: a 24 B difference in a single image pair is inconclusive.
+
+### Unified macOS sessions (0.5.2-beta.0, 2026-12-24)
+
+Apple Silicon, `release-package`, `container`, minified Web assets with
+Simplified Chinese enabled. Same Swift module-map overlay as the baseline.
+Headroom is measured against 1,474,559 B (the largest permitted image).
+
+| Build | Signed multicall B | DMG B | Change from runtime baseline B | Headroom B |
+| --- | ---: | ---: | ---: | ---: |
+| 22B client cutover probe | 4,410,976 | 1,460,766 | +19,796 | 13,793 |
+| 22C with session CLI | 4,443,856 | 1,472,922 | +31,952 | 1,637 |
+
+The final image exceeded the 1,450,000 B warning threshold. The mounted
+copy passed signature, CLI, Server, Headless and PTY checks. The installed
+session fixture exercised v5 migration, read-only preview, version-checked
+deletion, renumbering and rejection of a repeated stale command. Fresh
+executable copies sometimes timed out before `--version` on this host;
+the session fixture now runs before the timed dispatch checks.
+
+After Linux integration, removing built-in revision 5 conversion reduced
+the signed macOS multicall from 4,443,856 to 4,378,016 B and the DMG from
+1,473,998 to 1,452,610 B (21,388 B saved, 21,949 B headroom). The image
+still exceeds the warning threshold. Mounted checks passed with a direct
+revision 6 fixture, including rejection of the removed command. The
+standalone macOS script was tested separately against the signed binary.
+
+Run the `nxa-session` `release-package` test binary with `--ignored
+--nocapture measure_history_reads` under `/usr/bin/time -l`, in a fresh
+process for each `NXA_BENCH_BATCHES` value. Each batch contains 256
+one-KiB prompts. The minimum and default are four batches, enough for ten
+100-record reverse pages. Cold means a new store handle, not a flushed OS file cache.
+Warm tail (64 items) and reverse page (100 items) are means of ten calls.
+Peak RSS includes fixture creation. Single local samples, not CI thresholds.
+
+| Batches | Log B | List ms | Cold selection ms | Warm tail ms | Reverse page ms | Peak RSS B |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 2,276,760 | 0.154 | 2.866 | 0.422 | 0.489 | 4,816,896 |
+| 64 | 18,226,737 | 0.066 | 16.744 | 0.313 | 0.351 | 4,521,984 |
+| 256 | 72,939,633 | 0.048 | 67.440 | 0.383 | 0.347 | 4,620,288 |
+
 ### Full LTO adoption for writable Helpers
 
 The writable Helpers candidate was measured on Apple Silicon macOS 26.3.1 with

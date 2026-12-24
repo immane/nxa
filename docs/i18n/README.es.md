@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Licencia: MIT" /></a>
-  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.5-orange.svg" alt="Etapa: Beta" /></a>
+  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.0-orange.svg" alt="Etapa: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -395,7 +395,7 @@ y el [diseño de seguridad](../design/06-security.md).
 
 ## Estado del proyecto
 
-**0.5.1-beta.5.** Las puertas M0–M4 con alcance definido están completas para sus
+**0.5.2-beta.0.** Las puertas M0–M4 con alcance definido están completas para sus
 entornos de referencia registrados. La porción de extensibilidad M5 impulsada
 por la demanda es experimental y opcional: el control de extensiones con alcance
 instalado por el host, los fixtures de protocolo/SDK y el piloto Goal en

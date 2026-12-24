@@ -1206,6 +1206,13 @@ impl Server {
 
     /// Loads the Web project bindings beside the locked session store.
     pub fn load_session_projects(&mut self, directory: &Path) -> std::io::Result<()> {
+        if self
+            .session_store
+            .as_ref()
+            .is_some_and(SessionStoreHandle::indexed)
+        {
+            return Ok(());
+        }
         let path = directory.join("session-projects.json");
         let entries = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -1600,6 +1607,18 @@ impl Server {
         };
         let session = SessionId::new(id)
             .map_err(|_| SessionError::new(400, "saved session identity is invalid"))?;
+        if store.indexed() {
+            let (bound, _, _) = store
+                .saved_identity(&session)
+                .map_err(|_| SessionError::new(503, "session index is unavailable"))?
+                .ok_or(SessionError::new(404, "saved session was not found"))?;
+            if project.unwrap_or(DEFAULT_PROJECT_ID) != bound {
+                return Err(SessionError::new(
+                    409,
+                    "requested project conflicts with the saved project",
+                ));
+            }
+        }
         let existing = self
             .sessions
             .lock()
@@ -1655,7 +1674,7 @@ impl Server {
                 return Ok(id.to_owned());
             }
         }
-        if store.load_session(&session).is_err() {
+        if !store.indexed() && store.load_session(&session).is_err() {
             return Err(SessionError::new(404, "saved session was not found"));
         }
         self.build_session(
@@ -1837,7 +1856,9 @@ impl Server {
                 provider,
                 tools,
                 instructions,
-                store.clone(),
+                store
+                    .project_handle(Some(bound_project.as_deref().unwrap_or(DEFAULT_PROJECT_ID)))
+                    .map_err(|_| SessionError::new(503, "project history unavailable"))?,
             ),
             None => Runtime::try_new_with_instructions(config, provider, tools, instructions),
         }
@@ -1891,6 +1912,20 @@ impl Server {
                         reply.error().map_or("none", nxa_core::AgentError::message),
                     ),
                 );
+                if let Some(error) = reply.error() {
+                    if error.retry() == nxa_core::RetryGuidance::RetryAfterBackoff {
+                        return Err(SessionError::new(
+                            409,
+                            "saved session is in use by another writer",
+                        ));
+                    }
+                    if error.category() == nxa_core::ErrorCategory::StorageFailure {
+                        return Err(SessionError::new(
+                            503,
+                            "saved session storage is unavailable",
+                        ));
+                    }
+                }
                 return Err(SessionError::new(
                     409,
                     "saved session could not be restored",
@@ -1948,10 +1983,9 @@ impl Server {
         // A delete may have committed after the runtime loaded the checkpoint.
         // Recheck under the same map lock used by deletion before publishing it.
         if restore
-            && self
-                .session_store
-                .as_ref()
-                .is_some_and(|store| store.load_session(&entry.session).is_err())
+            && self.session_store.as_ref().is_some_and(|store| {
+                !store.indexed() && store.load_session(&entry.session).is_err()
+            })
         {
             return Err(SessionError::new(404, "saved session was not found"));
         }
@@ -2469,7 +2503,7 @@ impl Server {
                     )),
                 }
             }
-            Route::ListSessions => Some(self.saved_sessions()),
+            Route::ListSessions => Some(self.saved_sessions_page(request.query("cursor"))),
             Route::SelectDesktopSession => {
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 {
@@ -2521,13 +2555,21 @@ impl Server {
                     Ok(delegation) => delegation,
                     Err(response) => return Some(response),
                 };
-                let binding = self
+                let binding = if let Some(store)=self.session_store.as_ref().filter(|s|s.indexed()){
+                    let Ok(id)=SessionId::new(session) else{return Some(json_response(400,&json::error_body("invalid session")))};
+                    match store.saved_identity(&id){
+                        Ok(Some((project,_,_))) if project==DEFAULT_PROJECT_ID && self.catalog_root().is_none()=>Some(None),
+                        Ok(Some((project,_,_)))=>Some(Some(project)),
+                        Ok(None)=>return Some(json_response(404,&json::error_body("saved session was not found"))),
+                        Err(_)=>return Some(json_response(503,&json::error_body("session index is unavailable"))),
+                    }
+                }else{self
                     .session_projects
                     .lock()
                     .expect("session projects lockable")
                     .as_ref()
                     .and_then(|bindings| bindings.entries.get(session))
-                    .cloned();
+                    .cloned()};
                 if let (Some(requested), Some(bound)) = (project, &binding)
                     && Some(requested) != bound.as_deref()
                 {
@@ -2860,7 +2902,12 @@ impl Server {
 
     /// Lists bounded saved sessions. Titles come from the first user source
     /// record; no history or tool payload is loaded into the listing.
+    #[cfg(test)]
     fn saved_sessions(&self) -> Response {
+        self.saved_sessions_page(None)
+    }
+
+    fn saved_sessions_page(&self, cursor: Option<&str>) -> Response {
         let Some(store) = self.session_store.clone() else {
             return json_response(
                 200,
@@ -2874,6 +2921,34 @@ impl Server {
             .keys()
             .cloned()
             .collect();
+        if store.indexed() {
+            use nxa_core::store::SessionCursor;
+            let cursor = if let Some(token) = cursor {
+                let Some(cursor) = SessionCursor::decode(token) else {
+                    return json_response(400, &json::error_body("invalid session cursor"));
+                };
+                Some(cursor)
+            } else {
+                None
+            };
+            let Ok(page) = store.list_page(cursor.as_ref(), 100) else {
+                return json_response(
+                    409,
+                    &json::error_body("session listing changed or unavailable; refresh"),
+                );
+            };
+            let next = page.next.map(|c| c.encode());
+            let items=page.sessions.into_iter().zip(page.projects).map(|(m,project)|serde_json::json!({
+                "session":m.session.as_str(),"logical_revision":m.logical_revision,"project":project,
+                "active":live.contains(m.session.as_str()),"title":m.session.as_str()
+            })).collect::<Vec<_>>();
+            return json_response(
+                200,
+                &body_json(
+                    serde_json::json!({"enabled":true,"project_bindings":true,"sessions":items,"next_cursor":next}),
+                ),
+            );
+        }
         let sessions = match store.list_sessions(nxa_core::store::MAX_SESSIONS) {
             Ok(sessions) => sessions,
             Err(_) => {
@@ -3086,27 +3161,82 @@ impl Server {
                 return json_response(400, &json::error_body("session identity is invalid"));
             }
         };
-        let checkpoint = match store.load_session(&session) {
-            Ok(checkpoint) => checkpoint,
-            Err(_) => {
-                return json_response(404, &json::error_body("saved session was not found"));
+        let store = self
+            .sessions
+            .lock()
+            .expect("sessions lockable")
+            .get(session.as_str())
+            .and_then(|entry| {
+                entry
+                    .runtime
+                    .lock()
+                    .expect("runtime lockable")
+                    .session_store_handle()
+            })
+            .unwrap_or(store);
+        let (revision, generation) = if store.indexed() {
+            match store.saved_identity(&session) {
+                Ok(Some((_, revision, generation))) => (revision, Some(generation)),
+                Ok(None) => {
+                    return json_response(404, &json::error_body("saved session was not found"));
+                }
+                Err(_) => {
+                    return json_response(503, &json::error_body("session index unavailable"));
+                }
+            }
+        } else {
+            match store.load_session(&session) {
+                Ok(checkpoint) => (checkpoint.logical_revision(), None),
+                Err(_) => {
+                    return json_response(404, &json::error_body("saved session was not found"));
+                }
             }
         };
         let last = match store.last_source_sequence(&session) {
             Ok(last) => last,
+            Err(error) if error.retry() == nxa_core::RetryGuidance::RetryAfterBackoff => {
+                return json_response(
+                    409,
+                    &json::error_body("saved session is in use by another writer"),
+                );
+            }
             Err(_) => {
                 return json_response(503, &json::error_body("session history is unavailable"));
             }
         };
+        // Each read pins its own lease. A delete and recreation between
+        // reads must never produce a page assembled from two generations.
+        let changed = || {
+            generation.is_some_and(|expected| {
+            !matches!(store.saved_identity(&session),Ok(Some((_,_,actual))) if actual==expected)
+        })
+        };
         if let Some(before) = before {
             let mut cursor = before.min(last.saturating_add(1));
             let mut items = Vec::new();
-            while cursor > 1 && items.len() < limit {
+            let mut scanned = 0;
+            while cursor > 1 && items.len() < limit && scanned < 1000 {
                 let start = cursor.saturating_sub(101).max(1);
                 let count = (cursor - start) as usize;
-                let Ok(records) = store.load_source_records(&session, start - 1, count) else {
+                let Ok(mut records) = store.load_source_records(&session, start - 1, count) else {
                     return json_response(503, &json::error_body("session history is unavailable"));
                 };
+                while records.last().is_some_and(|r| r.sequence() < cursor - 1) {
+                    let after = records.last().unwrap().sequence();
+                    let Ok(tail) =
+                        store.load_source_records(&session, after, (cursor - 1 - after) as usize)
+                    else {
+                        return json_response(
+                            503,
+                            &json::error_body("session history is unavailable"),
+                        );
+                    };
+                    records = tail;
+                }
+                if records.last().is_none_or(|r| r.sequence() != cursor - 1) {
+                    return json_response(409, &json::error_body("history changed; refresh"));
+                }
+                scanned += records.len();
                 let end = cursor;
                 cursor = start;
                 for record in records
@@ -3133,12 +3263,16 @@ impl Server {
                 }
             }
             items.reverse();
+            if changed() {
+                return json_response(409, &json::error_body("history changed; refresh"));
+            }
             return json_response(
                 200,
                 &body_json(serde_json::json!({
                     "session": session.as_str(),
                     "items": items,
                     "last_sequence": last,
+                    "generation":generation,
                     "next_before": cursor,
                     "complete": cursor <= 1,
                 })),
@@ -3150,13 +3284,17 @@ impl Server {
                 return json_response(503, &json::error_body("session history is unavailable"));
             }
         };
+        if changed() {
+            return json_response(409, &json::error_body("history changed; refresh"));
+        }
         let next_after = records.last().map_or(after, |record| record.sequence());
         let items: Vec<Value> = records.iter().map(json::history_item_json).collect();
         json_response(
             200,
             &body_json(serde_json::json!({
                 "session": session.as_str(),
-                "logical_revision": checkpoint.logical_revision(),
+                "logical_revision": revision,
+                "generation":generation,
                 "items": items,
                 "next_after": next_after,
                 "complete": next_after >= last,
@@ -3212,13 +3350,32 @@ impl Server {
             }
             // Prevent new lookups or restores from publishing until deletion
             // commits. A failed store operation leaves the runtime open.
-            let Ok(saved) = store.list_sessions(nxa_core::store::MAX_SESSIONS) else {
+            let exists = if store.indexed() {
+                store.saved_identity(&session).map(|row| row.is_some())
+            } else {
+                store
+                    .list_sessions(nxa_core::store::MAX_SESSIONS)
+                    .map(|saved| saved.iter().any(|entry| entry.session == session))
+            };
+            let Ok(exists) = exists else {
                 return json_response(503, &json::error_body("session store is unavailable"));
             };
-            if !saved.iter().any(|entry| entry.session == session) {
+            if !exists {
                 return json_response(404, &json::error_body("saved session was not found"));
             }
-            if store.delete_session(&session).is_err() {
+            let owner = candidate
+                .as_ref()
+                .and_then(|s| {
+                    s.runtime
+                        .lock()
+                        .expect("runtime lockable")
+                        .session_store_handle()
+                })
+                .unwrap_or(store);
+            if let Err(error) = owner.delete_session(&session) {
+                if error.retry() == nxa_core::RetryGuidance::RetryAfterBackoff {
+                    return busy();
+                }
                 return json_response(
                     503,
                     &json::error_body("session deletion could not be confirmed"),
@@ -3617,6 +3774,53 @@ impl Server {
                 }
                 affected.insert(token.clone());
             }
+            if let Some(store) = self.session_store.as_ref().filter(|s| s.indexed()) {
+                let Ok(scoped) = store.project_handle(Some(id)) else {
+                    return json_response(503, &json::error_body("project history unavailable"));
+                };
+                loop {
+                    let Ok(page) = scoped.list_sessions(100) else {
+                        return json_response(
+                            503,
+                            &json::error_body("session store is unavailable"),
+                        );
+                    };
+                    if page.is_empty() {
+                        break;
+                    }
+                    if !delete_sessions {
+                        return json_response(
+                            409,
+                            &json::error_body("project still has saved sessions"),
+                        );
+                    }
+                    for row in page {
+                        let token = row.session.as_str();
+                        let owner = sessions.get(token).and_then(|s| {
+                            s.runtime
+                                .lock()
+                                .expect("runtime lockable")
+                                .session_store_handle()
+                        });
+                        if owner
+                            .as_ref()
+                            .unwrap_or(&scoped)
+                            .delete_session(&row.session)
+                            .is_err()
+                        {
+                            return json_response(
+                                409,
+                                &body_json(
+                                    serde_json::json!({"error":"project removal stopped; session busy or unavailable","deleted_sessions":deleted}),
+                                ),
+                            );
+                        }
+                        sessions.remove(token);
+                        affected.remove(token);
+                        deleted.push(token.to_owned());
+                    }
+                }
+            }
             if delete_sessions {
                 if let Some(bindings) = bindings.as_ref() {
                     affected.extend(
@@ -3627,7 +3831,9 @@ impl Server {
                             .map(|(token, _)| token.clone()),
                     );
                 }
-                if let Some(store) = &self.session_store {
+                if let Some(store) = &self.session_store
+                    && !store.indexed()
+                {
                     let Ok(saved) = store.list_sessions(nxa_core::store::MAX_SESSIONS) else {
                         return json_response(
                             503,

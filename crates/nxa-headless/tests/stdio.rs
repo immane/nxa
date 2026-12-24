@@ -1398,23 +1398,51 @@ fn history_list_already_open_restore_and_second_process_lock() {
     let restored = child.wait_for_reply("restore-1", WAIT);
     assert_target_reply(&restored, "rejected", "already-open");
 
-    let second = Command::new(bin())
-        .args(["--stdio", "--scripted-provider", "--history", history_arg])
-        .env("HOME", &child._home.path)
-        .env("XDG_CONFIG_HOME", child._home.path.join("config"))
-        .env_remove("NXA_CONFIG")
-        .output()
-        .expect("second child runs");
-    assert_eq!(second.status.code(), Some(1));
-    let line = String::from_utf8(second.stdout)
-        .expect("stdout utf-8")
-        .lines()
-        .next()
-        .expect("startup protocol error")
-        .to_owned();
-    let frame: Value = serde_json::from_str(&line).expect("startup frame is JSON");
-    assert_eq!(frame["kind"], "protocol-error");
-    assert_eq!(frame["code"], "startup-failed");
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let mut other = StdioChild::spawn(
+            "other-history",
+            &["--scripted-provider", "--history", history_arg],
+            &[],
+        );
+        other.handshake();
+        let reply = send_reply(
+            &mut other,
+            "busy-restore",
+            "history.restore",
+            json!({"target":session}),
+        );
+        assert_eq!(reply["reply"], "rejected", "{reply:?}");
+        let listed = send_reply(
+            &mut other,
+            "still-visible",
+            "history.list",
+            json!({"request":"visible","limit":10}),
+        );
+        assert_eq!(listed["result"]["sessions"][0]["session"], session);
+        other.close_stdin();
+        assert_eq!(other.wait_exit(WAIT).code(), Some(0));
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let second = Command::new(bin())
+            .args(["--stdio", "--scripted-provider", "--history", history_arg])
+            .env("HOME", &child._home.path)
+            .env("XDG_CONFIG_HOME", child._home.path.join("config"))
+            .env_remove("NXA_CONFIG")
+            .output()
+            .expect("second child runs");
+        assert_eq!(second.status.code(), Some(1));
+        let line = String::from_utf8(second.stdout)
+            .expect("stdout utf-8")
+            .lines()
+            .next()
+            .expect("startup protocol error")
+            .to_owned();
+        let frame: Value = serde_json::from_str(&line).expect("startup frame is JSON");
+        assert_eq!(frame["kind"], "protocol-error");
+        assert_eq!(frame["code"], "startup-failed");
+    }
 
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
@@ -1446,13 +1474,26 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
         .save(&nxa_config::projects::path_near_config(&config_path))
         .unwrap();
     let shared_directory = fixture.path.join("shared-store");
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let mut writer =
         nxa_session::FileSessionStore::open(&shared_directory).expect("shared store opens");
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let writer = nxa_session::DirectorySessionStore::open_unified(&shared_directory).unwrap();
     for (id, text) in [
         ("sess-shared-project", "shared project history"),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        ("sess-shared-second", "second project history"),
         ("sess-other-project", "other project history"),
     ] {
         let session = SessionId::new(id).expect("session id");
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let mut writer = writer
+            .for_project(if id.starts_with("sess-shared-") {
+                &project.id
+            } else {
+                "project-999"
+            })
+            .unwrap();
         let checkpoint = SessionCheckpoint::new(
             session.clone(),
             STORE_FORMAT_REVISION,
@@ -1481,6 +1522,7 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
             )
             .expect("source appended");
     }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     nxa_config::projects::write_project_data(
         &shared_directory.join("session-projects.json"),
         serde_json::json!({
@@ -1491,6 +1533,7 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
         .as_bytes(),
     )
     .expect("project bindings written");
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let snapshot_before =
         std::fs::read(shared_directory.join("session-store.json")).expect("snapshot readable");
 
@@ -1514,10 +1557,35 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
             ("NXA_TUI_SESSION_SOURCE", "shared"),
             ("NXA_TUI_SHARED_STORE", shared_arg),
             ("NXA_TUI_SHARED_PROJECTS", projects_path.to_str().unwrap()),
-            ("NXA_TUI_SHARED_DEFAULT_PROJECT", workspace_arg),
+            ("NXA_TUI_SHARED_DEFAULT_PROJECT", ""),
         ],
     );
     child.handshake();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let first = send_reply(
+            &mut child,
+            "page-one",
+            "history.list",
+            json!({"request":"req-page-one","limit":1}),
+        );
+        assert_eq!(
+            first["result"]["sessions"][0]["session"],
+            "sess-shared-project"
+        );
+        let cursor = first["result"]["cursor"].as_str().expect("continuation");
+        let second = send_reply(
+            &mut child,
+            "page-two",
+            "history.list",
+            json!({"request":"req-page-two","limit":1,"cursor":cursor}),
+        );
+        assert_eq!(
+            second["result"]["sessions"][0]["session"],
+            "sess-shared-second"
+        );
+        assert!(second["result"]["cursor"].is_null());
+    }
     let listed = send_reply(
         &mut child,
         "list-shared",
@@ -1565,6 +1633,7 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
             .any(|item| item["type"] == "user-text" && item["text"] == "shared project history"),
         "{history:?}"
     );
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     assert_eq!(
         std::fs::read(shared_directory.join("session-store.json")).expect("shared snapshot"),
         snapshot_before,
@@ -1575,7 +1644,11 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
             .list_sessions(10)
             .expect("writer still owns its lock")
             .len(),
-        2
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            3
+        } else {
+            2
+        }
     );
 
     std::fs::write(&projects_path, "invalid").unwrap();
@@ -1585,12 +1658,17 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
         "history.list",
         json!({ "request": "req-list-degraded", "limit": 10 }),
     );
-    assert_eq!(degraded["reply"], "accepted");
-    assert_eq!(degraded["result"]["shared_unavailable"], true);
-    assert_eq!(
-        degraded["result"]["sessions"][0]["session"],
-        "sess-shared-project"
-    );
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    assert_eq!(degraded["reply"], "rejected");
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        assert_eq!(degraded["reply"], "accepted");
+        assert_eq!(degraded["result"]["shared_unavailable"], true);
+        assert_eq!(
+            degraded["result"]["sessions"][0]["session"],
+            "sess-shared-project"
+        );
+    }
     let unavailable = send_reply(
         &mut child,
         "restore-unavailable",
@@ -1599,6 +1677,7 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
     );
     assert_eq!(unavailable["reply"], "rejected", "{unavailable:?}");
     assert_eq!(unavailable["error"]["code"], "history-unavailable");
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     assert_eq!(
         unavailable["error"]["message"],
         "shared project catalog is invalid"
@@ -1607,14 +1686,28 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
     drop(writer);
-    let local = nxa_session::DirectorySessionStore::open(&local_history.path)
-        .expect("local store reopens after child exits");
-    let recovered = nxa_session::recover_session(
-        &local,
-        &SessionId::new("sess-shared-project").expect("session id"),
-    )
-    .expect("copied history is present in TUI-local storage");
-    assert_eq!(recovered.source_records().len(), 1);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        assert!(!local_history.path.join("session-index.json").exists());
+        let saved = nxa_session::DirectorySessionStore::open_unified(&shared_directory).unwrap();
+        assert_eq!(
+            saved
+                .last_source_sequence(&SessionId::new("sess-shared-project").unwrap())
+                .unwrap(),
+            1
+        );
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let local = nxa_session::DirectorySessionStore::open(&local_history.path)
+            .expect("local store reopens after child exits");
+        let recovered = nxa_session::recover_session(
+            &local,
+            &SessionId::new("sess-shared-project").expect("session id"),
+        )
+        .expect("copied history is present in TUI-local storage");
+        assert_eq!(recovered.source_records().len(), 1);
+    }
 }
 
 #[test]
@@ -1626,10 +1719,16 @@ fn shared_history_without_a_source_reports_unknown_targets_without_storage_error
             "--scripted-provider",
             "--history",
             history.path.to_str().unwrap(),
+            "--tools-root",
+            history.path.to_str().unwrap(),
         ],
         &[
             ("NXA_TUI_SESSION_SOURCE", "shared"),
             ("NXA_TUI_SHARED_STORE", ""),
+            (
+                "NXA_TUI_SHARED_DEFAULT_PROJECT",
+                history.path.to_str().unwrap(),
+            ),
         ],
     );
     child.handshake();
@@ -2111,7 +2210,13 @@ fn history_import_list_and_delete_over_stdio() {
     let history = TempDir::new("history-import");
     let legacy_session = SessionId::new("session-legacy").expect("legacy session id");
     {
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let mut store = nxa_session::FileSessionStore::open(&history.path).expect("legacy store");
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let mut store = nxa_session::DirectorySessionStore::open_unified(&history.path)
+            .unwrap()
+            .for_project("default")
+            .unwrap();
         let checkpoint = SessionCheckpoint::new(
             legacy_session.clone(),
             STORE_FORMAT_REVISION,
@@ -2146,8 +2251,16 @@ fn history_import_list_and_delete_over_stdio() {
     );
 
     let imported = send_reply(&mut child, "import-1", "history.import", json!({}));
-    assert_eq!(imported["reply"], "accepted", "{imported:?}");
-    assert_eq!(imported["result"]["imported"], 1, "{imported:?}");
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        assert_eq!(imported["reply"], "rejected", "{imported:?}");
+        assert_eq!(imported["error"]["code"], "migration-required");
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        assert_eq!(imported["reply"], "accepted", "{imported:?}");
+        assert_eq!(imported["result"]["imported"], 1, "{imported:?}");
+    }
 
     fn list(child: &mut StdioChild, id: &str) -> Vec<String> {
         let reply = send_reply(
@@ -2647,7 +2760,13 @@ fn model_less_restore_limits_the_frame_but_keeps_history_for_large_window_submit
     std::fs::write(&config, document.to_string()).unwrap();
 
     let session = SessionId::new("sess-large-restore").unwrap();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let mut store = nxa_session::DirectorySessionStore::open(&history.path).unwrap();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let mut store = nxa_session::DirectorySessionStore::open_unified(&history.path)
+        .unwrap()
+        .for_project("default")
+        .unwrap();
     let checkpoint = SessionCheckpoint::new(
         session.clone(),
         STORE_FORMAT_REVISION,

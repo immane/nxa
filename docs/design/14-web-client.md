@@ -205,6 +205,16 @@ server restart; stored history is reloaded and no tool is replayed. A live run o
 attached event stream still refuses the change until it is idle.
 Without `--session-store`, the list reports persistence as disabled.
 
+**Shared history on macOS ([Task 22](../tasks/22-append-only-session-store.md)).**
+The sidebar pages through saved metadata independently of the
+selected conversation's history pages. A page size is not a saved-session
+limit. Follow the sidebar cursor until exhausted, refresh on a stale revision,
+and preserve the selected ID and draft across refreshes. Resolve project
+ownership from the shared store, never from a browser preference. Opening a
+session held by another writer must report it as in use. Show the 256 MiB
+warning without disabling submission. Partial record deletion remains CLI-only;
+after a rewrite, discard stale history cursors and reload the selected view.
+
 The bearer token is entered in Settings and saved in same-origin `localStorage`
 after a successful connection. The page reuses it on launch, sending it only in
 the `Authorization` header for API calls and SSE reads, never in a URL or cookie.

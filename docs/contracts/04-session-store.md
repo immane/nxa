@@ -2,6 +2,111 @@
 
 Status: Draft contract, revision `draft-1`. Automatic local saves and manual restoration are accepted in [Decision 01](../design/decisions/01-first-release-defaults.md). `nxa-session` has a bounded JSON snapshot, and the runtime's opt-in store mode persists accepted source items and operation records. The interactive TUI opens the private default local store, lists saved metadata, and exposes explicit restore by session ID. Server persistence is opt-in; [interactive Headless](06-stdio-protocol.md) supports configured history. [Goal state](../../extensions/typescript/README.md) is independent of this store. Read the [common contract](00-common.md) first.
 
+## Unified store (revision 6, macOS and Linux)
+
+The macOS desktop Server and TUI share `~/Library/Application Support/nxa/sessions`
+and its `session-projects.json`. The snapshot limits, private TUI copies
+and legacy import described below apply to the older layout, not revision 6.
+See [Task 22](../tasks/22-append-only-session-store.md) for the rollout.
+
+Linux uses `${XDG_STATE_HOME:-$HOME/.local/state}/nxa/sessions` for the TUI,
+`nxa sessions` and Headless `--history-default`. Server persistence is opt-in:
+point `--session-store` at this same directory. Headless also accepts
+`--history DIR`. Use absolute XDG paths and a private store (mode `0700`).
+
+Register the TUI workspace in the matching Server project catalog or map
+the reserved startup project explicitly in `tui.json`, for example:
+
+```json
+{"revision":1,"session":{"source":"shared","shared_default_project":"/absolute/workspace"}}
+```
+
+`source: "local"`, an ambiguous match or a missing mapping stops startup.
+Different sessions can have concurrent writers. Close the owning session
+before continuing it in another client. Restore never replays a tool.
+
+### Moving from revision 5
+
+Neither macOS nor Linux includes a conversion command. Startup refuses
+legacy stores and interrupted publication rather than replacing history.
+Close all clients before conversion or recovery.
+
+**Linux:** This release provides no converter. Preserve both old roots.
+If you have a compatible build with conversion support, finish conversion
+with that build before upgrading. For an interrupted conversion, use the
+same build and source paths. Do not use the macOS script on Linux.
+
+**macOS:** Use the standalone Python 3 script from the repository.
+With `--store DIR`, `DIR` is the TUI root and destination, the catalog is
+`DIR/../projects.json` and the desktop input is `DIR/../desktop/sessions`.
+Reconcile unfinished legacy writes
+and missing bindings first. Duplicate IDs select the Server history;
+divergent TUI turns remain in the timestamped sibling backup. Conversion
+stops if this would hide unresolved effects. Keep the backup and original
+desktop store: downgrading cannot recover later writes from revision 6.
+After interruption rerun the same migration command. Do not create a new
+target between the backup and publication renames.
+
+The script runs without an NXA binary. `--from legacy-v5` is an optional explicit source
+identifier; when supplied it must be exactly `legacy-v5`:
+
+```sh
+python3 scripts/migrate-macos-sessions.py --from legacy-v5 --dry-run
+python3 scripts/migrate-macos-sessions.py --from legacy-v5 --yes
+```
+
+### Inspecting and removing source records (macOS and Linux CLI)
+
+```sh
+nxa sessions list --limit 50 --json
+nxa sessions records SESSION_ID --after 0 --limit 50 --json
+nxa sessions delete-records SESSION_ID --seq 12,15 --dry-run
+```
+
+All three commands accept `--store DIR`. Follow `next_cursor` with `--cursor`
+for sessions, or `next_after` with `--after` for source records. Stop at
+`null`. The records page contains bounded previews, not tool arguments.
+
+Close the session in all clients before previewing a rewrite. Check the
+resolved `sequences` and `temporary_bytes`: selecting a prompt includes its
+exchange, and selecting a tool call or result includes its contiguous
+call/result group. Incomplete pairs and selections that would orphan
+operation evidence are refused. No intent, outcome or uncertainty evidence
+is deleted. Old checkpoint text is replaced with a bounded view of retained
+sources. The new log has a fresh generation and contiguous sequences.
+
+Omit `--dry-run` to confirm interactively. For unattended use, pass
+`--yes --if-version GENERATION:OFFSET` with the exact `version` returned by
+the preview. A stale token requires a fresh inspection. Exit codes are 0 for
+success, 1 for refusal or failure, and 2 for invalid usage. This CLI-only
+rewrite is not secure erasure: APFS snapshots, SSD storage, operation
+evidence and migration backups may still contain the data.
+
+### Storage layout
+
+On Unix, `DirectorySessionStore::open_append_only` explicitly selects v6.
+Each `sessions/<hex>/events.jsonl` starts with a header and checkpoint.
+Each subsequent LF-terminated document is validated independently. Writers
+sync before acknowledging; only a writer may truncate an incomplete tail.
+The streamed `session-index.json` has an epoch header and sorted metadata
+rows. Use `SessionStore::list_page` until `next` is absent; refresh on epoch
+change. Runtime uses `restore_window` for whole exchanges and keeps the
+original source high-water mark. Size crossings generate an advisory
+diagnostic. No production directory is converted by this entry point.
+
+- The unified store has no application quota on saved session count,
+  retained records, per-session bytes or total bytes. This applies to
+  creation, migration and continued use. Index and project-binding formats
+  must not reintroduce a quota through whole-document limits.
+- Bound individual records, page sizes, restored context and live runtimes
+  independently. A full page or lack of a free runtime slot says nothing
+  about whether another session can be saved. All in-scope IDs must remain
+  reachable through pagination and direct lookup.
+- Crossing 256 MiB in one log triggers a warning. It does not reject a save,
+  evict history or authorize cleanup. Actual I/O failures remain explicit.
+  Test concurrent creation beyond 64 IDs, migration of both stores together
+  and access to later pages after restart.
+
 ## Scope and Operations
 
 The store persists accepted conversation and operation records. It does not decide authorization, schedule tools, or treat stored prompts as executable instructions.
@@ -131,7 +236,7 @@ only a trailing incomplete journal record. This format is an initial
 implementation detail, not yet the complete session format promised by this
 contract.
 
-The TUI directory store caps the metadata index at `MAX_SESSIONS` entries.
+The current v5 TUI directory store caps the metadata index at `MAX_SESSIONS` (64) entries.
 Tool intents, outcomes, and source records are bounded per session rather than
 globally. No automatic age-based or silent deletion is performed. When the
 session limit is reached, the user can remove an explicitly selected saved

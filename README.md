@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="docs/tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.5-orange.svg" alt="Stage: Beta" /></a>
+  <a href="docs/tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.0-orange.svg" alt="Stage: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -130,6 +130,11 @@ All three include the terminal, Server with embedded Web, and Headless.
 | macOS, Apple Silicon | `.dmg` | Drag `nxa.app` to Applications. For the terminal, run `/Applications/nxa.app/Contents/Resources/nxa tui`. |
 | Linux, x86_64 | `.tar.gz` | Extract it, run `python3 install.py "$HOME/.local/bin"`, then run `nxa tui`. No desktop launcher. |
 | Windows 11, x64 | `.zip` | Extract the whole ZIP. Run `.\nxa-cli.exe tui` in PowerShell, or open `nxa.exe` for the desktop beta with [WebView2 and MXC](packaging/windows/README.md). |
+
+**Linux and macOS:** [map your workspace](QUICKSTART.md#tui-shared-and-local-saved-sessions)
+before launching the TUI. For revision 5 history, read the
+[upgrade instructions](docs/contracts/04-session-store.md#moving-from-revision-5)
+first. The standalone conversion script supports macOS only.
 
 **Windows beta:** use the terminal on a fresh install. The desktop's pinned MXC
 download is not published yet, so desktop startup requires an existing verified
@@ -372,7 +377,7 @@ boundary. See [Security](SECURITY.md) and the
 
 ## Project Status
 
-**0.5.1-beta.5.** The scoped M0–M4 gates are complete for their recorded reference
+**0.5.2-beta.0.** The scoped M0–M4 gates are complete for their recorded reference
 environments. The demand-driven M5 extensibility slice is experimental and
 opt-in: host-installed scoped extension control, protocol/SDK fixtures, and the
 TypeScript Goal pilot and Python SDK are implemented and locally verified, not

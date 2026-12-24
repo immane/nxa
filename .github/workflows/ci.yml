@@ -109,6 +109,7 @@ jobs:
         run: |
           python3 -B scripts/test-release.py
           python3 -B scripts/test-get.py
+          python3 -B scripts/test-migrate-macos-sessions.py
 
       - name: Website translations (offline)
         run: python3 -B scripts/check-website-i18n.py

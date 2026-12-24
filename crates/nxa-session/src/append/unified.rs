@@ -1,0 +1,154 @@
+use super::*;
+use nxa_config::projects::{DEFAULT_PROJECT_ID, ProjectCatalog};
+
+/// Paths supplied by the host, never inferred from a session name.
+#[derive(Clone)]
+pub struct ProjectMapping {
+    pub catalog: Option<PathBuf>,
+    pub default_root: Option<PathBuf>,
+}
+
+impl ProjectMapping {
+    pub fn resolve(&self, workspace: &Path) -> Result<String, AgentError> {
+        let workspace = workspace
+            .canonicalize()
+            .map_err(|_| store_error("workspace is unavailable"))?;
+        let mut id = None;
+        if let Some(root) = &self.default_root
+            && root.canonicalize().map_err(io_error)? == workspace
+        {
+            id = Some(DEFAULT_PROJECT_ID.to_owned());
+        }
+        if let Some(path) = &self.catalog
+            && let Some(catalog) =
+                ProjectCatalog::load(path).map_err(|_| store_error("invalid project catalog"))?
+        {
+            for project in catalog.projects() {
+                if project.path == workspace && id.replace(project.id.clone()).is_some() {
+                    return Err(store_error(
+                        "workspace matches multiple projects; resolve the mapping first",
+                    ));
+                }
+            }
+        }
+        id.ok_or_else(||store_error("register this workspace in the project catalog or configure session.shared_default_project"))
+    }
+}
+
+fn sibling(root: &Path, suffix: &str) -> Result<PathBuf, AgentError> {
+    let mut name = root.file_name().ok_or_else(invalid)?.to_owned();
+    name.push(suffix);
+    Ok(root.with_file_name(name))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn desktop(root: &Path) -> Result<PathBuf, AgentError> {
+    let parent = root.parent().ok_or_else(invalid)?;
+    let path = parent.join("desktop/sessions");
+    if root == parent.join("desktop")
+        || root.ends_with("desktop/sessions")
+        || (path.try_exists().map_err(io_error)?
+            && (fs::symlink_metadata(parent.join("desktop"))
+                .map_err(io_error)?
+                .is_symlink()
+                || path.canonicalize().map_err(io_error)?.starts_with(root)))
+    {
+        return Err(store_error("legacy session roots overlap"));
+    }
+    Ok(path)
+}
+
+fn legacy_server_present(root: &Path) -> Result<bool, AgentError> {
+    #[cfg(not(target_os = "linux"))]
+    let root = desktop(root)?;
+    let snapshot = root.join("session-store.json");
+    Ok(snapshot.try_exists().map_err(io_error)?
+        || operations_path_for(&snapshot)
+            .try_exists()
+            .map_err(io_error)?)
+}
+
+fn is_unified(root: &Path) -> Result<bool, AgentError> {
+    let Some(file) = open_operations(&root.join(index::INDEX), false, false)? else {
+        return Ok(false);
+    };
+    private(&file)?;
+    let mut first = [0; 1];
+    (&file).read_exact(&mut first).map_err(io_error)?;
+    Ok(first[0] == b'[')
+}
+
+impl DirectorySessionStore {
+    /// Open only existing metadata. CLI previews must not initialize, repair
+    /// or truncate a store on the user's behalf.
+    pub fn inspect_unified(root: &Path) -> Result<AppendOnlySessionStore, AgentError> {
+        let root = std::path::absolute(root).map_err(io_error)?;
+        check_directory(&root)?;
+        let guard = existing(&sibling(&root, ".migration.lock")?, false)?;
+        guard
+            .try_lock_shared()
+            .map_err(|_| store_error("session migration is active"))?;
+        if sibling(&root, ".migration.json")?
+            .try_exists()
+            .map_err(io_error)?
+            || !is_unified(&root)?
+        {
+            return Err(store_error("migration required"));
+        }
+        let legacy = existing(&root.join("session-store.lock"), false)?;
+        legacy
+            .try_lock_shared()
+            .map_err(|_| store_error("session store already has a writer"))?;
+        existing(&root.join("index.lock"), false)?;
+        Ok(AppendOnlySessionStore {
+            root,
+            project: None,
+            workspace: None,
+            migration_guard: Some(guard),
+            _legacy_guard: legacy,
+            writers: HashMap::new(),
+            provisional: HashSet::new(),
+            read_cache: Mutex::new(None),
+        })
+    }
+
+    /// The sibling lock also protects the gap between migration renames.
+    pub fn open_unified(root: &Path) -> Result<AppendOnlySessionStore, AgentError> {
+        let root = std::path::absolute(root).map_err(io_error)?;
+        let parent = root.parent().ok_or_else(invalid)?;
+        if !parent.try_exists().map_err(io_error)? {
+            prepare_directory(parent)?
+        }
+        let guard = lock_file(&sibling(&root, ".migration.lock")?)?;
+        guard
+            .try_lock_shared()
+            .map_err(|_| store_error("session migration is active"))?;
+        if root.try_exists().map_err(io_error)? {
+            check_directory(&root)
+                .map_err(|_| store_error("session store directory is not private"))?;
+        }
+        if sibling(&root, ".migration.json")?
+            .try_exists()
+            .map_err(io_error)?
+            || (!is_unified(&root)?
+                && (root.join(index::INDEX).try_exists().map_err(io_error)?
+                    || root
+                        .join("session-store.json")
+                        .try_exists()
+                        .map_err(io_error)?
+                    || root
+                        .join("session-pending.json")
+                        .try_exists()
+                        .map_err(io_error)?
+                    || legacy_server_present(&root)?))
+        {
+            return Err(store_error(
+                "session migration required; see the session store guide",
+            ));
+        }
+        let mut store = Self::open_append_only(root)?;
+        store.project = None;
+        store.migration_guard = Some(guard);
+        Ok(store)
+    }
+}

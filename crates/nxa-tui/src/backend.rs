@@ -1159,10 +1159,47 @@ impl StdioSession {
             Command::ApproveSessionDirectory(command) => Op::ApproveSessionDirectory(command),
             Command::Deny(command) => Op::Deny(command),
             Command::GetSnapshot(command) => Op::Snapshot(command),
-            Command::ListSessions(command) => Op::HistoryList {
-                command,
-                cursor: None,
-            },
+            Command::ListSessions(command) => {
+                let mut cursor = None;
+                let mut entries = Vec::new();
+                loop {
+                    let operation = Op::HistoryList {
+                        command: command.clone(),
+                        cursor: cursor.clone(),
+                    };
+                    let reply = match self
+                        .client()
+                        .request(operation, STDIO_REQUEST_TIMEOUT)
+                        .await
+                    {
+                        Ok(reply) => reply,
+                        Err(error) => return error_response(request, &error),
+                    };
+                    let next = reply
+                        .result
+                        .as_ref()
+                        .and_then(|v| v.get("cursor"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned);
+                    let decoded = reply_to_response(request.clone(), reply);
+                    if !decoded.has_sessions() || (cursor.is_none() && next.is_none()) {
+                        return decoded;
+                    }
+                    entries.extend_from_slice(decoded.sessions());
+                    if next.is_none() {
+                        return decoded.with_sessions(entries);
+                    }
+                    if cursor == next {
+                        return CommandResponse::new(
+                            request,
+                            nxa_core::CommandReply::Rejected,
+                            None,
+                        )
+                        .with_error(history_backend_error());
+                    }
+                    cursor = next;
+                }
+            }
             Command::RestoreSession(command) => Op::HistoryRestore {
                 target: command.session,
             },

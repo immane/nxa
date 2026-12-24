@@ -228,6 +228,10 @@ extraction.
 
 #### Unified history: per-session locking
 
+[Task 22](22-append-only-session-store.md) supersedes the original Stage 5
+capacity and migration plan. It defines the shared append-only format and
+the publication and recovery protocol for this stage.
+
 Target: one history directory that the App's Server and the TUI's Headless
 child can both open at the same time, with no daemon, port or running App
 required for terminal use. Replace the whole-store writer lock with two locks:
@@ -238,15 +242,15 @@ required for terminal use. Replace the whole-store writer lock with two locks:
    clear "in use by another process" error, or opens an explicitly read-only
    view. Never break the lock, fall back to memory, or admit a second writer.
 2. **Index lock.** Held briefly for creation, checkpoint publication,
-   deletion, import and recovery: re-read the latest index from disk, apply
-   the change, publish atomically, release. Never hold it during provider,
-   tool or other unbounded work. Count the `MAX_SESSIONS` cap under this lock
-   so concurrent creation cannot exceed it.
+   deletion, import and recovery. Stage large metadata updates outside the
+   lock, recheck the revision under lock and publish without losing concurrent
+   changes. Never hold it during provider, tool or other unbounded work.
+   There is no saved-session count check.
 
 Required behavior:
 
-- **Listing** is a read-only, possibly stale view of the index. A listed
-  session that was deleted meanwhile produces a clear error on open.
+- **Listing** pages through project-scoped metadata. Refresh stale cursors;
+  a listed session deleted meanwhile produces a clear error on open.
 - **Revisions.** A stale save from any process is rejected, never silently
   overwrites a newer session ([session store contract](../contracts/04-session-store.md)).
 - **Delete and import** refuse sessions locked by any process, extending
@@ -256,13 +260,10 @@ Required behavior:
   or run under the index lock. A process recovers or discards only operations
   whose session lock it holds, and never completes or discards another live
   process's in-flight publication.
-- **Project bindings.** Server keeps Web project-catalog bindings in a
-  `session-projects.json` sidecar beside its store, which today relies on the
-  whole-store lock. Protect and migrate the sidecar (or move bindings into
-  session metadata) under the same locks. Sessions created from the TUI after
-  this stage record the launch workspace; define how Web lists and restores
-  such a session (and how the TUI restores a catalog-bound one) instead of
-  silently restoring it against the wrong project.
+- **Project bindings.** Both clients use the shared `session-projects.json`
+  map of session IDs to catalog project IDs. Resolve the TUI workspace
+  through the catalog and validate scope on every access. Publish binding
+  and index changes in the same recoverable transaction.
 - **Scope.** This is shared history, not live sharing: no attaching to another
   process's running session, simultaneous editing of one session, or transfer
   of approvals and grants. Plain `nxa server` persistence stays opt-in.
@@ -272,25 +273,18 @@ Required behavior:
 
 Migration:
 
-- **Owner decision: Web/desktop history is the one that survives.** Existing
-  TUI history does not need to be migrated or shown.
-- Target: the indexed directory format at the platform default location the
+- Target: the append-only directory format at the platform default location the
   TUI uses today (macOS `Library/Application Support/nxa/sessions`, Linux
   `$XDG_STATE_HOME/nxa/sessions`). The desktop launcher passes that location
   instead of `desktop/sessions`. A neutral path fits Linux, which has no
   desktop App.
-- Before first use, rename the existing TUI history directory to a dated
-  backup beside it (for example `sessions.tui-backup-<date>`). Do not delete
-  it automatically, and document how to remove it.
-- Import the desktop `session-store.json` into the target through the
-  existing legacy import path (the same single-snapshot format `:session
-  import` reads), together with its `session-projects.json` bindings. Keep the
-  original desktop directory unchanged as a backup. There is only one source
-  history, so the import cannot hit ID conflicts between histories; it still
-  rejects insufficient capacity or unknown run ownership before copying, and
-  an interrupted import is retried idempotently.
-- `nxa server --session-store DIR` users outside the desktop App get the same
-  in-place migration of `DIR`.
+- Follow the explicit [macOS migration plan](22-append-only-session-store.md#migration).
+  Stage and verify both legacy stores before moving the TUI directory to a
+  dated backup. Keep desktop history on duplicate IDs, report divergent
+  branches, retain TUI-only sessions and preserve both backups. Never discard
+  unresolved evidence or truncate the union to fit a page.
+- `nxa server --session-store DIR` selects a store. Opening a legacy root
+  must request explicit migration rather than converting it on startup.
 - Older versions take an exclusive `session-store.lock` and assume they are
   the only writer. New processes therefore hold that file in shared mode, so
   an older opener fails while any new process runs, and publish the index with
@@ -371,7 +365,7 @@ capabilities on each platform; no crate or directory move is required.
 | 2. Add Interactive Headless end to end | Add the stdio adapter against the same production factory; leave One-shot and the default TUI untouched. Wire a non-default TUI path for one conversation through a real child with an offline provider fixture and controlled tools. | Handshake → create → submit → stream → approve/deny or cancel → snapshot → bounded shutdown works. Exercise invalid version, oversized/truncated frames, stalled consumer, duplicate/stale commands, crash and EOF during a tool. Compare HTTP and stdio replies, effects and terminal state for equivalent configurations, not raw bytes. Measure PTY first input, backend readiness and parent + child memory before committing to the full TUI migration. |
 | 3. Move TUI ownership | Add a stdio implementation of the Stage 1b Backend interface and finish replacing runtime/store handles in slots with backend identities. Move model resolution/usage, history list/restore/import/delete, Skills lookup/preview and submission, project path completion, Plan/Build/custom modes, explicit Helper collection, local/container setup and runtime diagnostics behind the backend boundary. Preserve progress UI, editing while busy, approval focus, background slots and quit reconciliation. Shared config-write protection (D4) must already be merged. | Compare old/new with the same fixtures: switch slots during streaming/approval, switch model after acceptance, restore without replay/grants, deny writes in Plan, report failed persistence and preserve the draft on rejection. Existing demo/non-TTY behavior and terminal restoration pass. The production **TUI component** no longer depends on runtime/provider/tool/store implementations; verify dependencies even if the final dispatcher links both components. |
 | 4. Switch and package | After parity and resource checks, make the pipe client the default and remove the in-process Backend implementation from the production TUI. Then compare packaging layouts below. Update launcher, config validator, install/upgrade/uninstall, manifests/checksums, help and documentation together at packaging cutover. | Installed artifacts dispatch all advertised entries using their own installation; no mixed versions, duplicate engine payload or orphan child on normal exit. Existing Web/App and one-shot workflows pass against the installed artifacts, not just a Cargo target. |
-| 5. Unified history (separate change) | Requires both backends to open storage only through Bootstrap (Stage 1b); independent of Stage 4 packaging and may land before or after it. Implement [per-session locking](#unified-history-per-session-locking), then import the desktop history into the shared directory, move the old TUI history aside and point both backends at it. | Two processes create, save and restore different sessions concurrently. Opening a session held by the other process fails clearly or opens read-only. Delete/import of a held session is refused. A crash during publication in one process leaves the other running and recoverable without replay. Concurrent creation respects the capacity cap. The desktop history is imported with its project bindings and the original kept as a backup; the old TUI history is moved aside, not deleted; an interrupted import retries idempotently; older versions are blocked clearly. Packaged App and TUI run at the same time against the shared history. |
+| 5. Unified history (separate change) | Requires Bootstrap store selection (Stage 1b). Implement [per-session locking](#unified-history-per-session-locking) and [Task 22](22-append-only-session-store.md) independently of Stage 4. | Packaged App and TUI concurrently create, save and restore different sessions beyond 64 saved IDs. A held session refuses a second writer, deletion or import. Publication recovers without replay. Migration preserves desktop and TUI-only history, bindings and backups; retries are idempotent and incompatible versions fail clearly. |
 
 If a stage fails, keep the last accepted entry point/package as the default.
 
@@ -391,7 +385,7 @@ If a stage fails, keep the last accepted entry point/package as the default.
 | Stage 4 standalone CLI | The source installer and Unix CLI archive builder retain the existing installation layout but build the TUI without `in-process` or `demo`. The paired Headless retains container support and is the only backend for that TUI. Ordinary Cargo development builds retain the in-process path for parity and demo. The release workflow gates future Unix CLI archives on the installed PTY fixtures. The matched macOS CLI download shrank by [19.84%](../measurements.md#standalone-unix-cli-stdio-only-tui). This does not alter already published releases, the Mac DMG, the Windows desktop package, or the layout decision. |
 | Stage 4 native macOS candidate | The opt-in packager compiles the App launcher against the bundled multicall executable and includes the paired `nxa config` wizard. Bare `nxa` restores terminal/help dispatch. The installed CLI and Web assets pass offline checks, and an isolated App smoke passes WebKit sign-in, an owned-child restart, and quit cleanup. The [rebuilt `-Osize` candidate](../measurements.md#five-surface-candidate-with-a-native-launcher) is still 164,265 B above the largest allowed DMG. Finder on the unmodified bundle, the browser menu, upgrade and real container acceptance remain open. The regular desktop-only release layout stays the default. |
 | Stage 4 integrated packaging | The selected layout is now one package per platform using the multicall backend. On macOS, lossless ARM64 BCJ recompression and up to 4 MiB blocks reduced a rebuilt DMG to **1,446,472 B**. Native verify, read-only mount, App signature and installed CLI/TUI checks passed on macOS 26.3.1; macOS 13 and full App acceptance remain open. Linux uses the CLI archive without a desktop App. Windows keeps its native launcher and uses the shared console binary as the owned Server; packaged Windows native acceptance remains open. |
-| Stage 5 decision | Web/desktop history is kept; old TUI history is moved aside, not migrated (#90) |
+| Stage 5 decision | [Task 22](22-append-only-session-store.md) supersedes the desktop-only migration decision in #90: retain TUI-only sessions too. |
 For example, an oversized unified DMG blocks that packaging change, not a
 verified Server-only extraction. Never silently fall back from failed stdio
 initialization to an in-process agent or connect to an unrelated local server.

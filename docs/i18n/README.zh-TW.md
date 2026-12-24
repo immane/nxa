@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="授權：MIT" /></a>
-  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.1--beta.5-orange.svg" alt="階段：Beta" /></a>
+  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.0-orange.svg" alt="階段：Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -261,7 +261,7 @@ Goal 範例以受信任的本機前景程式碼執行，透過私有的唯讀 He
 
 ## 專案狀態
 
-**0.5.1-beta.5。** 限定範圍的 M0–M4 關卡已在其記錄的參考環境中完成。由需求驅動的 M5 擴充性切片仍屬實驗性且需選擇性啟用：主機安裝的限定範圍擴充功能控制、通訊協定/SDK 測試資料、TypeScript Goal 先導專案與 Python SDK 均已實作並在本機驗證，但並非第三方擴充功能市集，也不構成隔離保證。未宣稱具備生產與安全就緒狀態。
+**0.5.2-beta.0。** 限定範圍的 M0–M4 關卡已在其記錄的參考環境中完成。由需求驅動的 M5 擴充性切片仍屬實驗性且需選擇性啟用：主機安裝的限定範圍擴充功能控制、通訊協定/SDK 測試資料、TypeScript Goal 先導專案與 Python SDK 均已實作並在本機驗證，但並非第三方擴充功能市集，也不構成隔離保證。未宣稱具備生產與安全就緒狀態。
 [遷移狀態](../tasks/08-architecture-migration.md) · [參與貢獻](../../CONTRIBUTING.md)
 
 ### 願景

@@ -485,6 +485,31 @@ sleep 1
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn shared_history_allows_two_clients_to_open_independent_sessions() {
+    let home = TempDir::new("shared");
+    let history = TempDir::new("shared-store");
+    let args = [
+        "--scripted-provider",
+        "--history",
+        history.path.to_str().unwrap(),
+    ];
+    let first = spawn(&home, &args);
+    let second = spawn(&home, &args);
+    let a = create(&first);
+    let b = create(&second);
+    assert_ne!(a, b);
+    submit(&first, &a, "one", "first");
+    submit(&second, &b, "two", "second");
+    first.shutdown(WAIT);
+    second.shutdown(WAIT);
+    let store = nxa_session::DirectorySessionStore::open_unified(&history.path).unwrap();
+    assert!(store.metadata(&a).unwrap().is_some());
+    assert!(store.metadata(&b).unwrap().is_some());
+}
+
+#[test]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn locked_history_is_a_startup_failure() {
     let home = TempDir::new("locked");
     let history = TempDir::new("locked-store");

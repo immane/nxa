@@ -219,6 +219,20 @@ when a selected shared source or required mapping is unavailable. The
 `default` sessions if only the catalog failed. The field is omitted for
 complete listings, including when no shared source was selected.
 
+**Unified history (macOS and Linux).** Under [Task 22](../tasks/22-append-only-session-store.md),
+`history.list` limits apply to one metadata page. The client must be able to
+reach all saved sessions in scope, following the continuation cursor even
+when filtering leaves a page empty. A stale cursor requires a refreshed
+listing. The child's `session-limit` still protects live slots; it must not
+be used to impose a saved-session quota.
+Pass `result.cursor` unchanged to the next `history.list` until omitted.
+The cursor is scoped to the project and index epoch. A terminal
+`run-finished` payload may include `session_size_warning: true` on crossing
+256 MiB; this is independent of the persistence result. See the
+[revision 5 upgrade instructions](04-session-store.md#moving-from-revision-5).
+With unified history enabled,
+`history.import` returns `rejected` with code `migration-required`.
+
 `history.restore` creates a new live session whose session id is the saved
 `target` and loads the saved history into it with the runtime's restore
 operation (no replay and no restored grants). Restore does not select a

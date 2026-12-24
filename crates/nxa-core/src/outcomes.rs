@@ -393,6 +393,8 @@ pub enum PersistenceState {
 /// can be retained additively beside the lifecycle outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunFinished {
+    /// This run crossed the advisory 256 MiB log threshold.
+    pub session_size_warning: bool,
     outcome: RunOutcome,
     persistence: PersistenceState,
     persistence_error: Option<AgentError>,
@@ -417,6 +419,7 @@ impl RunFinished {
         Ok(Self {
             outcome,
             persistence,
+            session_size_warning: false,
             persistence_error,
             error: None,
         })

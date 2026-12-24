@@ -30,9 +30,16 @@ with tempfile.TemporaryDirectory(prefix="nxa-history-startup-") as root:
     body = b"invalid session body: " + sentinel
     body_path = os.path.join(bodies, session.encode().hex() + ".json")
     index_path = os.path.join(store, "session-index.json")
-    for path, contents in ((body_path, body), (index_path, json.dumps({
+    fixtures = [(body_path, body), (index_path, json.dumps({
             "revision": 1, "sessions": [{"session": session, "logical_revision": 1}]
-    }).encode())):
+    }).encode())]
+    if sys.platform in ("darwin", "linux"):
+        directory = os.path.join(bodies, session.encode().hex())
+        os.mkdir(directory, 0o700)
+        body_path = os.path.join(directory, "events.jsonl")
+        fixtures = [(body_path, body), (index_path, b'[{"revision":6,"epoch":1}\n,{"session":"historical-session","generation":1,"logical_revision":1}\n]\n'),
+                    (os.path.join(store, "session-projects.json"), b'{\n"historical-session":"default"\n}\n')]
+    for path, contents in fixtures:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as file:
             file.write(contents)
@@ -40,6 +47,8 @@ with tempfile.TemporaryDirectory(prefix="nxa-history-startup-") as root:
     config_dir = os.path.join(root, "config")
     credential_dir = os.path.join(config_dir, "nxa")
     os.makedirs(credential_dir, mode=0o700)
+    with open(os.path.join(credential_dir, "tui.json"), "w", encoding="utf-8") as file:
+        json.dump({"revision": 1, "session": {"shared_default_project": root}}, file)
     credential_path = os.path.join(credential_dir, "credentials.json")
     os.mkfifo(credential_path, 0o600)
     config_path = os.path.join(root, "config.json")

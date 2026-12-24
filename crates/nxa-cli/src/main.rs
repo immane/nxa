@@ -17,8 +17,167 @@ Usage: nxa [tui|server|headless|run] [ARGS...]
 
 fn usage() {
     println!("{USAGE}");
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    println!("  sessions            List, inspect or prune history (sessions --help)");
     #[cfg(unix)]
     println!("  config              Run the paired configuration wizard when installed");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn confirmed(prompt: &str) -> bool {
+    eprintln!("{prompt} Type yes:");
+    let mut input = String::new();
+    std::io::stdin().is_terminal()
+        && std::io::stdin().read_line(&mut input).is_ok()
+        && input.trim() == "yes"
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+    let mut store = None;
+    let mut dry = false;
+    let mut yes = false;
+    let print_usage = || {
+        eprintln!(
+            "Usage: nxa sessions COMMAND [--store DIR]
+  list [--cursor TOKEN] [--limit N] [--json]
+  records ID [--after N] [--limit N] [--json]
+  delete-records ID --seq N,... [--dry-run | --yes --if-version GENERATION:OFFSET]"
+        );
+    };
+    let help = || {
+        print_usage();
+        ExitCode::SUCCESS
+    };
+    let usage = || {
+        print_usage();
+        ExitCode::from(2)
+    };
+    let command = args.next();
+    let command = command.as_deref().and_then(|s| s.to_str());
+    let mut id = None;
+    let mut cursor = None;
+    let mut limit = None;
+    let mut after = None;
+    let mut json = false;
+    let mut seq = None;
+    let mut version = None;
+    let delete = command == Some("delete-records");
+    match command {
+        Some("list") => {}
+        Some("records" | "delete-records") => {
+            let Some(raw) = args.next().and_then(|s| s.into_string().ok()) else {
+                return usage();
+            };
+            if matches!(raw.as_str(), "-h" | "--help") {
+                return help();
+            }
+            let Ok(session) = nxa_core::SessionId::new(raw) else {
+                return usage();
+            };
+            id = Some(session);
+        }
+        Some("--help" | "-h") => return help(),
+        _ => return usage(),
+    }
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--store") if store.is_none() => match args.next() {
+                Some(dir) if !dir.is_empty() => store = Some(std::path::PathBuf::from(dir)),
+                _ => return usage(),
+            },
+            Some("--dry-run") if delete && !yes && !dry => dry = true,
+            Some("--yes") if delete && !dry && !yes => yes = true,
+            Some("--json") if matches!(command, Some("list" | "records")) && !json => json = true,
+            Some("--limit") if matches!(command, Some("list" | "records")) && limit.is_none() => {
+                limit = args
+                    .next()
+                    .and_then(|s| s.to_str()?.parse::<usize>().ok())
+                    .filter(|n| (1..=1024).contains(n));
+                if limit.is_none() {
+                    return usage();
+                }
+            }
+            Some("--after") if command == Some("records") && after.is_none() => {
+                after = args.next().and_then(|s| s.to_str()?.parse::<u64>().ok());
+                if after.is_none() {
+                    return usage();
+                }
+            }
+            Some("--cursor") if command == Some("list") && cursor.is_none() => {
+                cursor = args
+                    .next()
+                    .and_then(|s| nxa_core::store::SessionCursor::decode(s.to_str()?));
+                if cursor.is_none() {
+                    return usage();
+                }
+            }
+            Some("--seq") if delete && seq.is_none() => {
+                seq = args.next().and_then(|s| {
+                    s.to_str()?
+                        .split(',')
+                        .map(|v| v.parse::<u64>().ok().filter(|n| *n != 0))
+                        .collect::<Option<Vec<_>>>()
+                });
+                if seq.is_none() {
+                    return usage();
+                }
+            }
+            Some("--if-version") if delete && version.is_none() => {
+                version = args.next().and_then(|s| s.into_string().ok()).filter(|v| {
+                    v.split_once(':')
+                        .is_some_and(|(a, b)| a.parse::<u64>().is_ok() && b.parse::<u64>().is_ok())
+                });
+                if version.is_none() {
+                    return usage();
+                }
+            }
+            Some("--help" | "-h") => return help(),
+            _ => return usage(),
+        }
+    }
+    if delete && (seq.is_none() || yes != version.is_some()) {
+        return usage();
+    }
+    let Some(root) = store.or_else(nxa_session::default_data_dir) else {
+        return usage();
+    };
+    let run = || {
+        let store = nxa_session::DirectorySessionStore::inspect_unified(&root)?;
+        let limit = limit.unwrap_or(50);
+        let Some(id) = id.as_ref() else {
+            return store.session_metadata_page(cursor.as_ref(), limit);
+        };
+        let Some(seq) = seq.as_deref() else {
+            return store.records(id, after.unwrap_or(0), limit);
+        };
+        if yes || dry {
+            return store.delete_records(id, seq, version.as_deref());
+        }
+        let preview = store.delete_records(id, seq, None)?;
+        eprintln!("{preview}");
+        if !confirmed("Delete these source records?") {
+            return Ok(preview);
+        }
+        store.delete_records(id, seq, preview["version"].as_str())
+    };
+    match run() {
+        Ok(value) => {
+            if delete && !dry && value["applied"] != true {
+                return ExitCode::FAILURE;
+            }
+            if json || delete {
+                println!("{value}")
+            } else {
+                println!("{value:#}")
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("nxa sessions: {}", e.message());
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -50,6 +209,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     match command.as_deref().and_then(|arg| arg.to_str()) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Some("sessions") => sessions(args),
         Some("headless") => nxa_headless::cli::run(args),
         Some("run") => nxa_headless::one_shot::run(args),
         #[cfg(unix)]

@@ -56,6 +56,8 @@ def check(binary, corrupt_index, recovery=None):
 
         credentials = os.path.join(config_dir, "nxa")
         os.mkdir(credentials, 0o700)
+        with open(os.path.join(credentials, "tui.json"), "w", encoding="utf-8") as file:
+            json.dump({"revision": 1, "session": {"shared_default_project": root}}, file)
         fifo = os.path.join(credentials, "credentials.json")
         os.mkfifo(fifo, 0o600)
         with socket.socket() as listener:
@@ -113,6 +115,14 @@ def check(binary, corrupt_index, recovery=None):
                     if proc.poll() is not None and (master not in ready or not chunk):
                         break
                     assert time.monotonic() < deadline, ("startup timed out", output)
+                if sys.platform in ("darwin", "linux"):
+                    assert proc.returncode != 0, ("legacy directory must require migration", output)
+                    assert b"session migration required" in output, output
+                    assert observed_frame_at is None, output
+                    for path, contents in fixtures.items():
+                        with open(path, "rb") as file:
+                            assert file.read() == contents, ("legacy fixture changed", path)
+                    return
                 if recovery is not None:
                     assert observed_frame_at is not None, ("no recovered startup frame", output)
                     assert b"historical body sentinel" not in output, output

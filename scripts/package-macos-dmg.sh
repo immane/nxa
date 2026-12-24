@@ -6,7 +6,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 [ "${1-}" != "--five-surface" ] || shift
 if [ "$#" -gt 1 ] || [ "${1-}" = "--help" ]; then
   printf '%s\n' 'Usage: scripts/package-macos-dmg.sh [OUT]' \
-    '  Builds the integrated arm64 DMG; requires Python 3 and xz with ARM64 BCJ.'
+    '  Builds the integrated arm64 DMG; requires Python 3, esbuild 0.28.2 and xz with ARM64 BCJ.'
   [ "$#" -le 1 ] && exit 0
   exit 2
 fi
@@ -33,6 +33,12 @@ if [ -e "$APP" ] || [ -L "$APP" ] || [ -e "$DMG" ] || [ -L "$DMG" ]; then
 fi
 
 command -v python3 >/dev/null
+NXA_ESBUILD=${NXA_ESBUILD:-esbuild}
+if [ "$("$NXA_ESBUILD" --version)" != 0.28.2 ]; then
+  echo 'Set NXA_ESBUILD to the esbuild 0.28.2 executable for Web asset minification.' >&2
+  exit 1
+fi
+export NXA_ESBUILD
 if ! xz --arm64 --lzma2 </dev/null >/dev/null; then
   echo 'An xz build with ARM64 BCJ support is required.' >&2
   exit 1

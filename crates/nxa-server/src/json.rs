@@ -101,11 +101,15 @@ pub fn outcome_json(outcome: &ToolOutcome) -> Value {
 /// Encodes a terminal record with its typed error, if any.
 #[must_use]
 pub fn finished_json(finished: &RunFinished) -> Value {
-    json!({
+    let mut value = json!({
         "outcome": outcome_name(finished.outcome()),
         "persistence": format!("{:?}", finished.persistence()),
         "error": finished.error().map(error_json),
-    })
+    });
+    if finished.session_size_warning {
+        value["session_size_warning"] = json!(true)
+    }
+    value
 }
 
 /// Encodes an approval notice: the exact identity a decision must bind,

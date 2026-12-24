@@ -34,6 +34,17 @@ impl Installation {
         fs::create_dir(result.root.join("install")).unwrap();
         fs::create_dir(result.root.join("home")).unwrap();
         fs::copy(BINARY, &result.binary).unwrap();
+        // Check the installed copy before starting any mock-provider or PTY
+        // deadlines. macOS may spend minutes validating a newly copied binary.
+        #[cfg(target_os = "macos")]
+        {
+            let version = result.command().arg("--version").output().unwrap();
+            assert!(version.status.success(), "{version:?}");
+            assert_eq!(
+                version.stdout,
+                concat!("nxa ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+            );
+        }
         result
     }
 
@@ -57,6 +68,67 @@ impl Drop for Installation {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn maintenance_requires_confirmation_and_a_fresh_version() {
+    use nxa_core::{
+        ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore,
+    };
+    let install = Installation::new();
+    let root = install.root.join("sessions");
+    let id = SessionId::new("demo").unwrap();
+    let store = nxa_session::DirectorySessionStore::open_unified(&root).unwrap();
+    let mut writer = store.for_project("default").unwrap();
+    writer
+        .initialize_session(
+            &SessionCheckpoint::new(id.clone(), STORE_FORMAT_REVISION, 0, vec![], "test").unwrap(),
+        )
+        .unwrap();
+    writer
+        .append_source_items(
+            &id,
+            &RunId::new("run").unwrap(),
+            &[
+                ModelContextItem::user_text("first").unwrap(),
+                ModelContextItem::user_text("second").unwrap(),
+            ],
+        )
+        .unwrap();
+    let invoke = |args: &[&str], code: i32| {
+        let output = install
+            .command()
+            .arg("sessions")
+            .args(args)
+            .arg("--store")
+            .arg(&root)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let delete = |extra: &[&str], code| {
+        invoke(
+            &[&["delete-records", "demo", "--seq", "1"][..], extra].concat(),
+            code,
+        )
+    };
+    assert!(invoke(&["list", "--json"], 0).contains("demo"));
+    delete(&["--dry-run"], 1);
+    drop(writer);
+    let preview = store.delete_records(&id, &[1], None).unwrap();
+    let version = preview["version"].as_str().unwrap();
+    assert!(invoke(&["records", "demo", "--json", "--limit", "1"], 0).contains(version));
+    assert!(delete(&["--dry-run"], 0).contains(version));
+    delete(&[], 1);
+    delete(&["--yes"], 2);
+    delete(&["--yes", "--if-version", version], 0);
+    delete(&["--yes", "--if-version", version], 1);
+    let records = invoke(&["records", "demo", "--json"], 0);
+    assert!(!records.contains("first"));
+    assert!(records.contains("second"));
 }
 
 #[test]

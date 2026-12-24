@@ -8,10 +8,13 @@ pub(crate) fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/html; charset=utf-8",
             include_bytes!("../web/index.html"),
         )),
-        "/assets/app.css" => Some(("text/css; charset=utf-8", include_bytes!("../web/app.css"))),
+        "/assets/app.css" => Some((
+            "text/css; charset=utf-8",
+            include_bytes!(concat!(env!("NXA_WEB_DIR"), "/app.css")),
+        )),
         "/assets/app.js" => Some((
             "text/javascript; charset=utf-8",
-            include_bytes!("../web/app.js"),
+            include_bytes!(concat!(env!("NXA_WEB_DIR"), "/app.js")),
         )),
         "/assets/i18n.mjs" => Some((
             "text/javascript; charset=utf-8",
