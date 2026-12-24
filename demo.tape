@@ -5,10 +5,10 @@ Set Width 1440
 Set Height 900
 Set FontSize 20
 Set TypingSpeed 80ms
-Set Theme "Dracula"
+Set Theme { "name": "NXA Dark", "background": "#07080a", "foreground": "#e7efe9", "cursor": "#39ff88", "selection": "#17452e", "black": "#0c0f12", "red": "#ff7b7b", "green": "#39ff88", "yellow": "#ffd166", "blue": "#7cc7ff", "magenta": "#c6a4ff", "cyan": "#8dffbe", "white": "#e7efe9", "brightBlack": "#85968c", "brightRed": "#ff9d8a", "brightGreen": "#8dffbe", "brightYellow": "#ffe29a", "brightBlue": "#adddff", "brightMagenta": "#dfcaff", "brightCyan": "#adfff1", "brightWhite": "#ffffff" }
 
 # 1. Launch NXA TUI
-Type "nxa-tui"
+Type "nxa tui"
 Enter
 
 # Wait for the application to initialize
@@ -30,7 +30,7 @@ Escape
 Sleep 50ms
 
 # 5. Select the hosted demo model
-Type ":model set deepseek-v4-1-flash"
+Type ":model set deepseek-flash"
 Enter
 Sleep 500ms
 
@@ -43,4 +43,4 @@ Type "Please summarize @README.md for me."
 Enter
 
 # 8. Wait for the Agent response
-Sleep 15s
+Sleep 10s
