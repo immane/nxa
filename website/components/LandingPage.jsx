@@ -237,12 +237,11 @@ export default function LandingPage() {
             </header>
             <div className="features">
               {[
-                ["features.edge", "features.edge.body"],
-                ["features.messaging", "features.messaging.body"],
-                ["features.remote", "features.remote.body"],
-                ["features.assemble", "features.assemble.body"],
+                ["features.evolution", "features.evolution.body"],
+                ["features.browser", "features.browser.body"],
+                ["features.hardware", "features.hardware.body"],
               ].map(([titleKey, bodyKey], index) => (
-                <details name="ideas" key={titleKey} open={index === 0}>
+                <details name="ideas" key={titleKey}>
                   <summary>
                     <span aria-hidden="true">0{index + 1}</span>
                     {t(titleKey, "")}
