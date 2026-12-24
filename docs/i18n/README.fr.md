@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Licence : MIT" /></a>
-  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.0-orange.svg" alt="Phase : Bêta" /></a>
+  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.1-orange.svg" alt="Phase : Bêta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -395,7 +395,7 @@ expérimentale en conteneur n'est pas une frontière d'isolation approuvée. Voi
 
 ## État du projet
 
-**0.5.2-beta.0.** Les jalons M0–M4 définis sont complets pour leurs environnements
+**0.5.2-beta.1.** Les jalons M0–M4 définis sont complets pour leurs environnements
 de référence consignés. La tranche d'extensibilité M5 pilotée par la demande est
 expérimentale et optionnelle : le contrôle d'extensions étendu installé par
 l'hôte, les fixtures protocole/SDK, ainsi que le pilote Goal TypeScript et le

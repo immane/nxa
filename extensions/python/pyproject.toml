@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nxa-sdk"
-version = "0.5.2b0"
+version = "0.5.2b1"
 description = "Dependency-free Python SDK for NXA experimental extension control"
 requires-python = ">=3.10"
 dependencies = []
