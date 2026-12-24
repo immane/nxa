@@ -1,0 +1,186 @@
+.theme-picker { position: relative; display: inline-block; }
+.theme-picker button {
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.theme-picker button:is(:hover, :focus-visible, [aria-expanded="true"], [aria-pressed="true"]) {
+  color: var(--green);
+}
+#theme-options {
+  position: absolute;
+  bottom: 100%;
+  left: -10px;
+  z-index: 41;
+  width: max-content;
+  min-width: 130px;
+  padding: 4px;
+  background: var(--bg-raise);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px #0009;
+}
+#theme-options button {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  text-align: left;
+}
+#theme-options button::before { content: "> "; opacity: 0; }
+#theme-options button[aria-pressed="true"]::before { opacity: 1; }
+#theme-options button:hover { background: var(--line); }
+
+body[data-theme="christmas"]:not([data-site-appearance]) {
+  --bg: #061718;
+  --bg-raise: #10302c;
+  --bg-card: #0c2927f5;
+  --green: #ffd789;
+  --green-soft: #ffebba;
+  --green-deep: #ca354b;
+  --text: #fff7e8;
+  --muted: #c3d8ce;
+  --faint: #9ebbb4;
+  --line: #b6d9bb38;
+  --line-strong: #edc27980;
+  --glow: 0 0 20px #ffbe5440;
+}
+body[data-theme="christmas"]:not([data-preview-theme], [data-site-appearance]) {
+  background: var(--bg);
+}
+body[data-theme="christmas"]:not([data-preview-theme], [data-site-appearance])::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background:
+    url("./winter-forest.svg") center bottom / max(100%, 900px) auto repeat-x,
+    radial-gradient(1px 1px at 32px 51px, #ffeac099, transparent) 0 0 / 137px 103px,
+    radial-gradient(1.5px 1.5px at 67px 36px, #d8fff599, transparent) 0 0 / 211px 151px,
+    radial-gradient(ellipse at 80% 30%, #25654c59, transparent 55%),
+    radial-gradient(ellipse at 5% 80%, #7a263734, transparent 45%),
+    linear-gradient(#051417, #0a2929 74%, #18393d);
+}
+[data-theme="christmas"] .nav { background: var(--site-panel, #051b19ed); }
+[data-theme="christmas"] .nav::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -6px;
+  height: 10px;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 12px 5px, #ffde81 1.5px, #ffbb4b40 2px, transparent 5px),
+    radial-gradient(circle at 46px 5px, #fe6874 1.5px, #ff546940 2px, transparent 5px),
+    radial-gradient(circle at 80px 5px, #8df0bf 1.5px, #52ff9840 2px, transparent 5px);
+  background-size: 102px 10px;
+}
+[data-theme="christmas"] .hero h1 span { text-shadow: .045em .055em #8d2833, var(--glow); }
+[data-theme="christmas"] .btn.primary {
+  color: #fff8ee;
+  background: #b0233d;
+  border-color: #ed6b78;
+  box-shadow: 0 6px 28px #bc243c44, inset 0 -3px #780e28;
+}
+[data-theme="christmas"] .btn.primary:hover { background: #c52b43; }
+[data-theme="christmas"] :is(.term, .vm-workspace, .code) {
+  background: var(--site-panel, #071c1b);
+  box-shadow: 0 16px 48px #0006, 0 0 26px #ffd7890c;
+}
+[data-theme="christmas"] :is(.term-bar, .vm-head) { background: var(--site-panel, #10332b); }
+[data-theme="christmas"] .features-panel {
+  border-color: var(--line-strong);
+  background:
+    repeating-linear-gradient(#0002 0 1px, transparent 1px 4px),
+    radial-gradient(ellipse at top right, #a72d4044, transparent 65%),
+    var(--site-panel, #0b2521);
+}
+[data-theme="christmas"] .foot { background: #041614bf; }
+[data-theme="christmas"] .lights i:nth-child(2) { background: #ffc561; }
+[data-theme="christmas"] .lights i:nth-child(3) { background: #60c998; }
+@media (max-width: 640px) {
+  body[data-theme="christmas"]:not([data-preview-theme], [data-site-appearance])::before {
+    background-position-x: right, 0, 0, 0, 0, 0;
+  }
+}
+
+.snowfall {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 31;
+}
+.snowfall i {
+  position: absolute;
+  top: -8px;
+  width: var(--size);
+  height: var(--size);
+  border-radius: 50%;
+  background: #effbff;
+  box-shadow: 0 0 5px #bfecff88;
+  animation: snowfall var(--fall) linear var(--delay) infinite;
+}
+.snowfall i:nth-child(even) { opacity: .55; }
+.snowfall i:nth-child(3n) { --wind: -32px; }
+@keyframes snowfall {
+  0% { transform: translate(0, 0); }
+  25% { transform: translate(var(--wind, 22px), 25vh); }
+  50% { transform: translate(0, 50vh); }
+  75% { transform: translate(var(--wind, 22px), 75vh); }
+  100% { transform: translate(0, calc(100vh + 10px)); }
+}
+@media (max-width: 640px) {
+  .foot { padding-bottom: 64px; }
+  .theme-picker > button { padding-block: 8px; }
+  .snowfall i:nth-child(n+36) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .snowfall { display: none; }
+}
+
+/* The resizable workspace clips its children, so its decorations sit just outside it. */
+.workspace-trim { display: none; }
+[data-theme="christmas"] .workspace-trim {
+  display: block;
+  position: relative;
+  height: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+[data-theme="christmas"] .workspace-trim::after {
+  content: "";
+  position: absolute;
+  right: -10px;
+  bottom: -10px;
+  width: clamp(54px, 7vw, 86px);
+  aspect-ratio: 36 / 29;
+  background: url("./santa-hat.svg") center / contain no-repeat;
+  transform: rotate(12deg);
+  filter: drop-shadow(1px 3px 2px #0006);
+}
+[data-theme="christmas"] .workspace-wrap > :has(+ .workspace-trim) {
+  padding-right: clamp(48px, 7vw, 86px);
+}
+[data-theme="christmas"] .showcase { overflow: visible; }
+[data-theme="christmas"] .showcase .term-bar { border-radius: var(--radius) var(--radius) 0 0; }
+[data-theme="christmas"] :is(.showcase, .features-panel, .step, .code) { position: relative; }
+[data-theme="christmas"] :is(.showcase, .workspace-trim, .features-panel, .step, .code)::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: -11px 5px auto;
+  height: 16px;
+  background: url("./snowdrift.svg") repeat-x center top / 300px 100%;
+  border-radius: 12px;
+  transform-origin: center 70%;
+  animation: snow-settle 55s ease-out both;
+}
+[data-theme="christmas"] :is(.step, .code)::before {
+  top: -7px;
+  height: 10px;
+  background-position: 30% top;
+}
+@keyframes snow-settle {
+  0% { transform: scaleY(.08); opacity: .4; }
+  18% { transform: scaleY(.35); opacity: .9; }
+  100% { transform: scaleY(1); opacity: 1; }
+}

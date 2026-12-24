@@ -20,6 +20,10 @@ No server executes user tasks or proxies model traffic for the demo.
 - Browser-local checkpoints in OPFS/IndexedDB with automatic initial save,
   reload restore and TUI repaint after restore.
 - Ten complete locales with URL, storage and browser-language resolution.
+- The footer theme picker defaults to Auto, selecting Christmas from December 24
+  through January 7 (local time). Manual choices persist in local storage. Christmas
+  adds snowfall, snow on panel edges and a pixel Santa hat on the Playground.
+  Reduced motion keeps the decorations static.
 - Strict CSP, frame and content-type headers; no external script or proxy
   dependency for page delivery.
 
@@ -282,6 +286,10 @@ flowchart TB
   - `nxa.site.set({theme, layout, text})` validates and replaces the host page
     edit: colors, section order and width, optional copy, and workspace
     captions. `nxa.site.clear()` restores defaults without stopping effects.
+  - A preview palette, a nonempty site theme, or either visual layer suspends
+    the footer theme until the last visual override clears. Text and layout
+    edits alone keep the selected theme. Preview changes never overwrite the
+    visitor's saved preference.
   - `nxa.site.onLayout(callback)` subscribes to viewport-relative bounds for
     named host regions. Generated layers receive the same snapshot in a
     `layout` event and can follow the workspace frame as the page moves.

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { SITE_SECTIONS } from "../lib/vm/preview-site";
 import { useI18n, LOCALES } from "./I18n";
 import WebVmWorkspace from "./WebVmWorkspace";
+import ThemePicker from "./ThemePicker";
 import { lockZoom } from "./inputGuards";
 
 function HeroAccent({ text }) {
@@ -85,6 +86,9 @@ function ProductPreview({ hidden }) {
 export default function LandingPage({ dmg }) {
   const { locale, setLocale, t } = useI18n();
   const [appearance, setAppearance] = useState(null);
+  const [previewVisuals, setPreviewVisuals] = useState(false);
+  const siteTheme = appearance?.theme;
+  const hasSiteTheme = siteTheme && Object.keys(siteTheme).length > 0;
   const { layout = {}, text = {} } = appearance ?? {};
   const hidden = layout.hide ?? [];
   const order = layout.order && [
@@ -93,17 +97,17 @@ export default function LandingPage({ dmg }) {
   ];
 
   useEffect(() => {
-    if (!appearance) return;
+    if (!hasSiteTheme) return;
     const { style } = document.body;
-    for (const [name, value] of Object.entries(appearance.theme)) {
+    for (const [name, value] of Object.entries(siteTheme)) {
       style.setProperty(`--site-${name}`, name === "radius" ? `${value}px` : value);
     }
     document.body.dataset.siteAppearance = "";
     return () => {
       delete document.body.dataset.siteAppearance;
-      for (const name of Object.keys(appearance.theme)) style.removeProperty(`--site-${name}`);
+      for (const name of Object.keys(siteTheme)) style.removeProperty(`--site-${name}`);
     };
-  }, [appearance]);
+  }, [hasSiteTheme, siteTheme]);
 
   useEffect(() => lockZoom(window), []);
 
@@ -226,7 +230,7 @@ export default function LandingPage({ dmg }) {
           <ProductPreview hidden={hidden.includes("hero.media")} />
         </section>
 
-        <WebVmWorkspace appearance={appearance} onSite={setAppearance} />
+        <WebVmWorkspace appearance={appearance} onSite={setAppearance} onVisualsActive={setPreviewVisuals} />
 
         <div className="overview section" data-nxa-region="overview">
           <section className="highlights" aria-labelledby="small-title">
@@ -336,6 +340,7 @@ cargo run -p nxa-tui --locked</code></pre>
       <footer className="foot">
         <p><span className="g">&gt;</span> nxa · MIT · © 2026 Lam K.</p>
         <p>
+          <ThemePicker suspended={previewVisuals || hasSiteTheme} /> ·{" "}
           <a href="https://github.com/immane/nxa">{t("footer.source", "source")}</a> ·{" "}
           <a href="https://github.com/immane/nxa/releases">{t("footer.releases", "releases")}</a> ·{" "}
           <a href="https://github.com/immane/nxa/blob/main/docs/index.md">{t("footer.docs", "docs")}</a>

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 164" shape-rendering="crispEdges">
+  <defs>
+    <g id="fir">
+      <path fill="currentColor" d="M-2 0h4v8h3v7h4v6H5v4h5v6h4v5H8v4h5v6h6v5H2v8h-4v-8h-17v-5h6v-6h5v-4h-6v-5h4v-6h5v-4h-4v-6h4V8h3z"/>
+      <path fill="#bbe6dc" opacity=".22" d="M-2 0h4v8h3v4H0v-2h-5V8h3zM-5 21h5v4h-4v4h-6v-4h5zM8 36H2v3h5v4h6v-3H8zM-13 40h6v4h-4v4h-8v-2h6z"/>
+    </g>
+    <g id="grove">
+      <use href="#fir" transform="translate(0 25) scale(.7)"/>
+      <use href="#fir" transform="translate(21 2) scale(1.15)"/>
+      <use href="#fir" transform="translate(48 16) scale(.9)"/>
+      <use href="#fir" transform="translate(65 31) scale(.6)"/>
+      <use href="#fir" transform="translate(88 7)"/>
+      <use href="#fir" transform="translate(109 23) scale(.8)"/>
+      <path fill="currentColor" d="M0 60h120v65H0z"/>
+    </g>
+    <pattern id="trees" width="120" height="164" patternUnits="userSpaceOnUse">
+      <use href="#grove" x="12" y="64" color="#112f30"/>
+      <use href="#grove" x="-108" y="64" color="#112f30"/>
+    </pattern>
+    <radialGradient id="lamplight">
+      <stop stop-color="#ffa340" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#ffb555" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="#285052" opacity=".45" d="M0 27l120 54 40-15 81 28 122-41 176 39 99-47 82 30 46-21 43 15 93-53 58 11v137H0z"/>
+  <path fill="url(#trees)" opacity=".68" d="M0 0h960v164H0z"/>
+  <g color="#082121">
+    <use href="#grove" transform="translate(2 4) scale(1.5)"/>
+    <use href="#grove" x="173" y="71"/>
+    <use href="#grove" x="284" y="88"/>
+    <use href="#grove" x="401" y="102"/>
+    <use href="#grove" x="519" y="98"/>
+    <use href="#grove" x="633" y="83"/>
+    <use href="#grove" x="747" y="63"/>
+    <use href="#grove" transform="translate(865 3) scale(1.6)"/>
+  </g>
+  <path fill="#214042" d="M0 130l176-5 174 21 145-9 151 11 202-34 112 15v35H0z"/>
+  <g transform="translate(795 87)">
+    <path fill="#482d30" d="M0 12h25V0h8v14h11l14 13v19H0z"/>
+    <path fill="#8b4040" d="M-5 26L8 10h35L30 26z"/>
+    <path fill="#739298" d="M-6 24L7 8h37l15 16h-5L43 13 32 26H-6z"/>
+    <ellipse fill="url(#lamplight)" cx="25" cy="33" rx="51" ry="30"/>
+    <path fill="#efb763" d="M6 30h4v6H6zm5 0h4v6h-4zm10 0h6v6h-6zm18 2h6v12h-6zm10-2h4v5h-4z"/>
+  </g>
+  <path fill="#06191b" d="M0 112l123 23 62-2 132 22 211 2 115-4 138-23 95 4 84-22v52H0z"/>
+  <g color="#051719">
+    <use href="#fir" transform="translate(7 19) scale(2.4)"/>
+    <use href="#fir" transform="translate(61 69) scale(1.45)"/>
+    <use href="#fir" transform="translate(108 99)"/>
+    <use href="#fir" transform="translate(778 93)"/>
+    <use href="#fir" transform="translate(886 63) scale(1.6)"/>
+    <use href="#fir" transform="translate(942 14) scale(2.5)"/>
+  </g>
+</svg>
