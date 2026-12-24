@@ -3,25 +3,33 @@
     🟩&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;████████&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;████████&nbsp;&nbsp;<br />
     &nbsp;&nbsp;&nbsp;🟩&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██<br />
     &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;🟩&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;████████<br />
-    &nbsp;&nbsp;&nbsp;🟩&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██<br />
+    &nbsp;&nbsp;&nbsp;🟩&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██<br />
     🟩&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;██&nbsp;&nbsp;&nbsp;&nbsp;████████
   </samp>
 </p>
 
 <p align="center">
-  <strong>Nano eXecution Agent</strong><br />
-  <em>설계부터 작게.</em>
+  <strong>어디서든 에이전트를 실행하세요.</strong><br />
+  작은 컴퓨터부터 브라우저까지.
+</p>
+
+<p align="center">
+  <strong><a href="https://nxa.lam.wiki/#demo">Playground 사용해 보기</a></strong> ·
+  <a href="https://github.com/immane/nxa/releases">다운로드</a> ·
+  <a href="#시작하기">CLI 설치</a> ·
+  <a href="../index.md">문서</a>
 </p>
 
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="1.44 MB 라벨이 붙은 nxa 플로피 디스크" width="216" /><br />
-  <strong>Mac 다운로드 하나, 실행 방법 다섯 가지.</strong><br />
+  <strong>플로피 디스크에 들어가는 코딩 에이전트.</strong><br />
+  1.39 MiB Mac 다운로드 하나로, 실행 방법은 다섯 가지.<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="라이선스: MIT" /></a>
-  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.1-orange.svg" alt="단계: 베타" /></a>
+  <a href="../releases/v0.5.2-beta.1.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.1-orange.svg" alt="단계: 베타" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -40,9 +48,120 @@
 
 # nxa
 
-하나의 Rust 런타임이 네이티브 터미널, 내장 Web 클라이언트, 그리고 macOS와 Windows용 네이티브 데스크톱 런처를 구동합니다. 모델 응답을 스트리밍하고, 로컬 프로젝트에서 작업하며, 별도의 프런트엔드 빌드 없이 저장된 대화를 이어갈 수 있습니다.
+nxa에 버그 추적을 요청하거나, 코드베이스를 설명하게 하거나, 변경을 적용하고 검사를 실행하게 하세요. 터미널에서는 **Tab**을 눌러 **Plan**과 **Build** 사이를 전환합니다. Web 클라이언트에서는 **Read only**를 선택해 편집이나 명령 없이 조사할 수 있습니다. 동일한 Rust 런타임이 두 인터페이스와 데스크톱 앱을 구동합니다.
 
-[다운로드](https://github.com/immane/nxa/releases) · [빠른 시작](../../QUICKSTART.md) · [문서](../index.md) · [테스트](../testing.md)
+## Playground 사용해 보기
+
+**[Playground 열기 →](https://nxa.lam.wiki/#demo)** · 설치가 필요 없습니다.
+
+브라우저 탭에서 Linux VM이 부팅됩니다. **App**, **터미널**, **파일**, **셸**, **미리보기**가 하나의 워크스페이스를 공유합니다. App 또는 터미널에서 **Free (Auto)**를 선택하면 API 키 없이 시작할 수 있습니다. 그런 다음 이 프롬프트를 붙여 넣으세요:
+
+> `site/index.html`에 25분 카운트다운, 시작·일시정지·재설정 버튼, 진행 링이 있는 집중 타이머를 만들어 줘. HTML 파일 하나로 만들어.
+
+**미리보기**를 열어 타이머를 사용해 보고, **파일**에서 코드를 살펴본 다음, nxa에 5분 휴식 시간을 추가해 달라고 요청하세요. 서버 측 예시로는 [QuickJS `.qjs` 엔드포인트](../../website/README.md)를 사용해 완료된 세션을 저장하도록 요청해 보세요. 이 브라우저에 체크포인트를 보관하려면 Playground 툴바의 **Save**를 사용하세요.
+
+코드는 브라우저 VM에서 실행됩니다. 모델 요청은 선택한 프로바이더로 전송됩니다. [Free (Auto)](../../QUICKSTART.md#free-auto)는 대화 컨텍스트, 코드, 도구 결과를 Kilo 또는 Vireonix로 전송하며, 해당 서비스는 이를 기록하거나 학습에 사용할 수 있습니다.
+
+<details>
+<summary>Playground 아키텍처 · 브라우저에서 실행되는 것은 무엇인가요?</summary>
+
+```mermaid
+flowchart TB
+    subgraph Browser["브라우저 탭"]
+        Views["App · 터미널 · 파일 · 셸 · 미리보기"]
+        Worker["WebVM 워커 · v86"]
+        Storage[("로컬 체크포인트<br/>OPFS + IndexedDB")]
+        Bridge["프로바이더 브리지"]
+
+        subgraph Linux["Linux 게스트"]
+            Agent["nxa-webvm-agent"]
+            NXA["nxa 서버 · TUI + Headless"]
+            Shell["셸"]
+            Site["미리보기 서버 · QuickJS"]
+            Files[("공유 파일 · /workspace")]
+
+            Agent <--> NXA
+            Agent <--> Shell
+            Agent <--> Site
+            NXA <--> Files
+            Shell <--> Files
+            Site <--> Files
+        end
+
+        Views <-->|"UI 요청 및 터미널 I/O"| Worker
+        Worker <-->|"저장 및 복원"| Storage
+        Worker <-->|"가상 콘솔 채널"| Agent
+        Worker <-->|"모델 요청 및 응답"| Bridge
+    end
+
+    Bridge <-->|"HTTPS · 스트리밍"| Provider["선택된 모델 프로바이더"]
+```
+
+[WebVM 채널과 런타임 경계 살펴보기](../../website/README.md#runtime-boundaries)
+
+</details>
+
+## 빠르고 작게
+
+| 측정 항목 | 결과 |
+| --- | --- |
+| [macOS Apple Silicon DMG, v0.5.2-beta.1](https://github.com/immane/nxa/releases/tag/v0.5.2-beta.1) | **1,456,938바이트** — App, Web 클라이언트, 서버, CLI, TUI가 1.44 MB 플로피 디스크에 들어갑니다. |
+| [웜 터미널 시작, M0 참조 빌드](../tasks/04-m0-gates.md) | Linux x86_64 **12.4 ms** · macOS arm64 **32.3 ms**. 호스트당 30회 실행에서 첫 입력 응답까지의 중앙값이며 모델 지연 시간은 제외합니다. |
+| 로컬 Playground VM에서 10턴 후 TUI + Headless | 비례 세트 크기(PSS) **3.35 MiB** · 합산 상주 세트 크기(RSS) **7.63 MiB**. |
+
+<details>
+<summary>메모리 수치에 포함된 내용</summary>
+
+Chrome의 128 MiB Linux WebVM에서 Kilo의 `kilo-auto/free` 모델로 nxa v0.5.2-beta.0을 실행했습니다. 짧은 산술 프롬프트 9개와 파일 읽기 작업 1개를 수행한 뒤, `/proc/<pid>/smaps_rollup`은 TUI에 1,794 KiB PSS, Headless 자식 프로세스에 1,634 KiB를 보고했습니다. 이는 모델 선택 직후보다 총 **230 KiB 더 많은** 수치입니다.
+
+PSS는 공유 페이지를 프로세스 간에 나눕니다. RSS를 합산하면 공유 페이지가 중복으로 계산됩니다. 이 수치는 해당 두 프로세스의 실행 종료 시점 측정값이며, 최대 사용량이나 Chrome, 에뮬레이터, Web 서버의 메모리 비용이 아닙니다. 기록이 길어지거나 도구가 커지면 더 많은 메모리를 사용할 수 있습니다.
+
+[자세한 측정값과 방법론](../measurements.md)
+
+</details>
+
+## 휴대폰과 소형 컴퓨터
+
+**휴대폰과 태블릿.** 좁은 화면에서는 Web 클라이언트가 사이드바를 서랍에
+넣고 메시지 작성 창에서 프로젝트를 전환할 수 있게 합니다. 다른 컴퓨터에서
+실행 중인 nxa에 접근하려면 해당 호스트로 가는 보안 터널이 필요합니다.
+[로컬 서버](#로컬에서-web-클라이언트-실행)는 루프백에서만 수신 대기합니다.
+
+**라즈베리 파이.** **Raspberry Pi Zero W v1.1**과
+**Raspberry Pi 3 B+** 모두에서 nxa를 테스트했습니다. 현재 릴리스에는
+Raspberry Pi 바이너리가 포함되지 않습니다.
+
+[Pi 3 B+ 테스트](../measurements.md#raspberry-pi-3-compatibility-probe)에서
+v0.3.0-alpha의 맞춤 ARMv7 빌드가 927 MiB RAM이 장착된 보드에서 13회의 도구
+호출이 포함된 11턴 실행을 완료했습니다. Pi가 에이전트와 도구를 실행하고
+원격 프로바이더가 모델을 실행했습니다. 서버는 유휴 상태에서 **3.58 MiB RSS**를
+사용했습니다.
+
+## 실제 동작 보기
+
+<p align="center">
+  <img src="../images/demo.gif" alt="nxa 터미널 데모" width="45%" /> &nbsp; <img src="../images/tui.png" alt="nxa 터미널 워크스페이스" width="45%" />
+  <br />
+  <strong>터미널</strong> — 코딩과 변경 사항 리뷰를 위한 키보드 우선 워크스페이스.
+</p>
+
+<p align="center">
+  <img src="../images/web.png" alt="nxa 내장 웹 클라이언트" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="nxa 외관 설정" width="45%" />
+  <br />
+  <strong>Web &amp; 데스크톱</strong> — 프로젝트, 대화, 설정을 위한 시각적 워크스페이스.
+</p>
+
+## 할 수 있는 일
+
+- **변경 사항 리뷰.** 프로젝트를 검색하고 파일 간 호출을 따라가며 샌드박스화된 명령으로 검사를 실행하세요. 편집하기 전에 nxa에 diff를 설명해 달라고 요청할 수 있습니다.
+- **모델 선택.** Free를 사용하거나 DeepSeek, OpenAI, Anthropic, OpenRouter 같은 프로바이더를 연결하거나 [로컬에서 Ollama](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)를 실행하세요.
+- **실행 중에도 작업 계속.** Web과 데스크톱에서는 후속 요청을 대기열에 넣거나 다음 턴을 스티어링하거나 별도의 `/btw` 질문을 할 수 있습니다. 지원되는 로컬 프로젝트에서는 Helpers가 병렬로 탐색하거나 서로 다른 파일을 편집할 수 있습니다.
+- **중단한 지점에서 이어서 하기.** macOS에서는 App에서 대화를 닫고 TUI에서 계속할 수 있습니다. 세션을 복원해도 도구 호출이 다시 재생되지 않습니다.
+- **작업 자동화.** `nxa run "Explain HTTP 429"`로 [도구 없는 프롬프트](../../QUICKSTART.md#run-one-prompt-from-the-command-line)를 보내거나, [Python](../../extensions/python/README.md) 또는 [TypeScript](../../extensions/typescript/README.md)에서 Headless 세션을 구동하세요.
+
+## 시작하기
+
+**macOS 또는 Linux에서 업그레이드하시나요?** [먼저 세션 저장소를 확인하세요](../releases/v0.5.2-beta.1.md). 새 인덱스에는 제목 필드가 필요하며, v0.5.2-beta.0에서 오는 사용자도 마찬가지입니다. 별도 마이그레이션 스크립트는 macOS 전용입니다.
 
 **터미널 · macOS Apple Silicon / Linux x86_64**
 
@@ -56,66 +175,35 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-프로젝트에서 `nxa`를 실행하세요. [Free (Auto)](../../QUICKSTART.md#free-auto)를 선택하면 API 키 없이 온라인 모델을 사용할 수 있습니다. 컨텍스트는 Kilo 또는 Vireonix로 전송되며 무료 프로바이더는 이를 기록하거나 학습에 사용할 수 있습니다. 직접 프로바이더를 선택하려면 API 키를 붙여 넣고 Enter를 누릅니다. 로컬 Ollama는 키가 필요 없습니다. 다른 프로바이더를 추가하려면 `/connect`를, 모델을 전환하려면 `:model`을 사용하세요. [설치 프로그램 세부 정보 및 베타 폴백](../../QUICKSTART.md#install-the-terminal).
+macOS와 Linux에서 설치 프로그램은 `nxa`를 `~/.local/bin`에 설치합니다. TUI를 시작하기 전에 서버의 프로젝트 카탈로그에 프로젝트 폴더를 등록하거나 [`tui.json`에서 기본 워크스페이스를 매핑](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)하세요. TUI가 공유 기록을 열려면 이 매핑이 필요합니다.
 
-> Git 리뷰, 프로젝트 검사, 문서 가져오기, 다국어 코드 탐색, MCP 브리지를 위한 선택적 독립형 명령 도구는 [`plugins/`](../../plugins/README.md)에 있습니다. 실험적인 애플리케이션 수준 확장 지원, Goal 참조 호스트, TypeScript/Python SDK는 [`extensions/`](../../extensions/README.md)에 있습니다.
+프로젝트에서 `nxa`를 실행하고 **Free (Auto)**를 선택하거나 프로바이더에 연결한 다음, *“이 프로젝트가 어떻게 시작되는지 추적하고 테스트를 추가할 위치를 알려 줘.”*를 시도해 보세요. 프로바이더를 추가하려면 `:connect` 또는 `/connect`를, 모델을 전환하려면 `:model`을 사용하세요. macOS와 Linux에서는 `nxa sessions list`로 저장된 세션을 볼 수 있습니다.
 
-## 실제 동작 보기
+[설치 프로그램 세부 정보 및 베타 폴백](../../QUICKSTART.md#install-the-terminal) ·
+[소스에서 빌드](../../QUICKSTART.md#start-from-source)
 
-<p align="center">
-  <img src="../images/demo.gif" alt="nxa 터미널 데모" width="45%" /> &nbsp; <img src="../images/tui.png" alt="nxa 터미널 데모" width="45%" />
-  <br />
-  <strong>터미널</strong> — 코딩과 변경 사항 리뷰를 위한 키보드 우선 워크스페이스.
-</p>
+### 데스크톱 및 수동 다운로드
 
-<p align="center">
-  <img src="../images/web.png" alt="nxa 내장 웹 클라이언트" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="nxa 내장 웹 클라이언트" width="45%" />
-  <br />
-  <strong>Web &amp; 데스크톱</strong> — 프로젝트, 대화, 설정을 위한 시각적 워크스페이스.
-</p>
-
-## 빠르고 작게
-
-| 측정 항목 | 결과 |
-| --- | --- |
-| 워밍 상태의 TUI 실행부터 컴포저 입력 응답까지의 중앙값 | macOS arm64 **32.3 ms** · Linux x86_64 **12.4 ms** |
-| 로컬 통합 macOS arm64 빌드 | APP / WEB / SERVER / CLI / TUI를 포함한 **1,426,561바이트**(약 1.36 MiB) DMG |
-
-시작 수치는 참조 호스트당 30회 실행에서 나온 값이며 모델 지연 시간은 제외됩니다. macOS의 최초 실행 보안 스캔은 별도로 보고됩니다. DMG 크기는 로컬 측정값이며 모든 릴리스 빌드를 보장하지는 않습니다.
-[시작 증거](../tasks/04-m0-gates.md) · [패키지 크기 및 호환성 측정](../measurements.md)
-
-## 할 수 있는 일
-
-- **모델 연결.** Chat Completions, OpenAI Responses 또는 Anthropic Messages로 스트리밍합니다. Web 프리셋에는 OpenCode Go, DeepSeek, OpenAI, Ollama, Anthropic, OpenRouter가 포함됩니다.
-- **프로젝트에서 작업.** 파일을 읽고, 검색하고, 편집하며, 샌드박스화된 로컬 명령을 실행합니다. 조사에는 읽기 전용 Plan 모드로 전환하세요.
-- **대화 유지.** TUI 또는 서버 영속성이 활성화된 Web/데스크톱에서 저장된 기록을 복원합니다. 기록을 복원해도 실행이 재개되거나 도구 호출이 재생되지 않습니다.
-- **에이전트가 실행되는 동안 계속 작업.** Web/데스크톱에서는 프롬프트를 대기열에 넣고, 다음 안전한 모델 요청 경계에서 방향을 조정(스티어)하거나, 독립적인 `/btw` 질문을 할 수 있습니다. 자격을 갖춘 로컬 Web/데스크톱 Build 세션은 읽기 전용 탐색과, 기본적으로 호스트가 소유권을 강제하는 서로 겹치지 않는 파일을 패치하는 Edit Helpers에 작업을 위임할 수 있습니다. TUI는 읽기 전용 도우미 결과를 명시적으로 수집합니다.
-- **로컬 도구로 확장.** Web과 데스크톱은 Settings → Plugins에서 로컬 명령의 JSON 매니페스트를 가져올 수 있습니다. 활성화된 도구는 기존 프로젝트 샌드박스에서 실행되며, 호출은 기본적으로 승인이 필요하고, 세션 기반 도구는 하나의 작업 또는 현재 세션에 대해 승인할 수 있습니다.
-- **코드 탐색과 MCP 도구 추가.** 선택적 Node.js 도구는 Git 리뷰, 프로젝트 검사, 문서 가져오기, 다국어 LSP 탐색, 그리고 선택한 stdio MCP 도구를 위한 브리지(일회성 또는 세션 기반)를 추가합니다. 이 도구들은 번들로 포함되거나 자동으로 로드되지 않습니다.
-- **신뢰할 수 있는 애플리케이션에 nxa 내장.** 호스트가 설치하는 옵트인 확장 제어 플레인(`nxa-extensions`와 옵트인 Server HTTP/SSE 어댑터)은 불투명한 프로젝트/모델 바인딩된 권한 부여, 제한된 영수증, 스냅샷, queue/steer/cancel, 명시적 복원, 투영된 이벤트 관찰을 제공합니다. 기본적으로 비활성화되어 있으며 모델 대상 도구가 아니고 승인 표면을 노출하지 않습니다.
-- **필요할 때 컨테이너 사용.** 컨테이너 실행은 옵트인이며 실험적입니다. 로컬 실행이 기본값입니다.
-
-## 시작하기
-
-수동 설치의 경우 [GitHub Releases](https://github.com/immane/nxa/releases)에서 패키지를 선택하세요.
-세 패키지 모두 터미널, 내장 Web을 포함한 Server, Headless를 포함합니다.
+[GitHub Releases](https://github.com/immane/nxa/releases)에서 아래 패키지를 선택하세요.
+각 패키지에는 터미널, 내장 Web 클라이언트가 포함된 서버, Headless가 들어 있습니다.
 
 | 플랫폼 | 다운로드 | 시작 |
 | --- | --- | --- |
 | macOS, Apple Silicon | `.dmg` | `nxa.app`을 Applications 폴더로 드래그하세요. 터미널에서 사용하려면 `/Applications/nxa.app/Contents/Resources/nxa tui`를 실행하세요. |
-| Linux, x86_64 | `.tar.gz` | 압축을 풀고 `python3 install.py "$HOME/.local/bin"`를 실행한 다음 `nxa tui`를 실행하세요. 데스크톱 런처는 없습니다. |
-| Windows 11, x64 | `.zip` | ZIP 전체를 압축 해제하세요. PowerShell에서 `.\nxa-cli.exe tui`를 실행하거나, [WebView2 및 MXC](../../packaging/windows/README.md)와 함께 데스크톱 베타용 `nxa.exe`를 여세요. |
+| Linux, x86_64 | `.tar.gz` | 압축을 푼 `nxa-…` 디렉터리에서 `python3 install.py "$HOME/.local/bin"`을 실행하세요. 매핑한 프로젝트 폴더에서 `nxa tui`를 시작하세요. |
+| Windows 11, x64 | `.zip` | ZIP 전체를 압축 해제하세요. PowerShell에서 `.\nxa-cli.exe tui`를 실행하거나, [WebView2 및 MXC](../../packaging/windows/README.md)를 갖춘 데스크톱 베타용 `nxa.exe`를 여세요. |
 
-**Windows 베타:** 새로 설치한 경우 터미널을 사용하세요. 데스크톱에 고정된 MXC 다운로드는 아직 게시되지 않았으므로, 데스크톱을 시작하려면 해당 구성 요소가 이미 검증되어 설치되어 있어야 합니다.
+**Windows 베타:** 새로 설치한 경우 터미널을 사용하세요. 데스크톱 런처는 WebView2와 검증된 MXC 구성 요소가 필요합니다. 고정된 MXC 다운로드는 아직 게시되지 않았습니다. 터미널은 MXC 없이 실행됩니다.
 
-소스 아카이브와 패키지 SHA-256 해시는 릴리스 페이지에 나열되어 있습니다.
-소스 빌드와 설정은 [빠른 시작](../../QUICKSTART.md)을 참조하세요. Unix에서는 `nxa config`로 프로바이더 및 모델 마법사를 엽니다. 브라우저 클라이언트를 사용하려면 `nxa server`(Windows: `.\nxa-cli.exe server`)를 실행하고 `http://127.0.0.1:8471/`을 여세요. 실제 프로젝트 도구에는 명시적 구성이 필요합니다. [Web 설정](../design/14-web-client.md)을 참조하세요.
+### 로컬에서 Web 클라이언트 실행
+
+`nxa server`(Windows ZIP에서는 `.\nxa-cli.exe server`)를 실행하고 [http://127.0.0.1:8471/](http://127.0.0.1:8471/)을 열어 인터페이스를 살펴보세요. 서버에는 Web 클라이언트가 포함되어 있습니다. 기본적으로 워크스페이스 도구는 꺼져 있습니다.
+
+**Free (Auto)**를 포함해 대화하려면 `NXA_SERVER_TOKEN`을 무작위 64자리 16진수 토큰으로 설정하세요. `nxa server --auth-token-env NXA_SERVER_TOKEN` 명령으로 시작하고 **Settings**에서 동일한 토큰을 입력하세요. 이는 모델 프로바이더가 아니라 로컬 서버에 브라우저를 인증합니다. 프로젝트 도구와 권한은 [Web 설정](../design/14-web-client.md)을 참조하세요.
 
 ## 아키텍처
 
-하나의 엔진이 두 개의 전송 계층을 제공합니다. `nxa-bootstrap`은 구성, 자격 증명, 도구, 정책, 선택된 세션 저장소를 확인한 다음 세션을 조립하고 `nxa-runtime` 핸들을 반환합니다. 루프백 HTTP/SSE Server 어댑터는 브라우저와 데스크톱 앱을 제공합니다. 패키지된 TUI 빌드는 `nxa-wire`의 stdio 프로토콜을 통해 비공개 Headless 자식 프로세스를 구동합니다. 일반 Cargo 빌드는 개발용으로 인프로세스 백엔드를 유지합니다.
-
-코어는 타입과 계약을 정의합니다. 런타임은 실행과 정책을 소유하며, 전송 계층, 프로바이더, 도구, 저장소는 좁은 인터페이스를 통해 연결됩니다. 선택적 `nxa-extensions` 크레이트는 전송 중립적인 확장 도메인을 소유합니다. 호스트가 발급한 범위 지정 권한 부여와 영수증, 제한된 이벤트 투영, 조정(reconciliation), 닫힌 프로토콜 헬퍼입니다. 해당 HTTP/SSE 어댑터는 Server 내에 격리되어 있으며 명시적 호스트 API를 통해서만 활성화됩니다. `nxa-headless`는 별도의 v1 stdio 프로필을 유지하며 해당 제어 플레인을 설치하지 않습니다. 현재 멀티콜 릴리스는 라이브 상태이며 도구가 없는 [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line)을 노출하지만 이전 패키지는 그렇지 않습니다. [공유 엔진 작업](../tasks/17-shared-engine-bootstrap.md)에 전송 계층 분리와 패키징 단계가 기록되어 있습니다.
+패키지화된 터미널은 stdio를 통해 비공개 Headless 자식 프로세스와 통신합니다. 브라우저와 데스크톱 앱은 루프백 HTTP/SSE 서버를 사용합니다. 두 경로 모두 `nxa-bootstrap`을 사용해 동일한 런타임을 조립하며, 이 런타임이 실행, 정책, 취소를 소유합니다. [전송 계층이 하나의 엔진을 공유하는 방식](../tasks/17-shared-engine-bootstrap.md)
 
 ```mermaid
 flowchart TB
@@ -246,34 +334,22 @@ sequenceDiagram
 
 ### 확장
 
-내장 도구는 인프로세스에서 실행되거나, 컨테이너 실행이 선택된 경우 워크로드 내부에서 실행됩니다. Web과 데스크톱은 **Settings → Plugins**에서 로컬 명령 도구 매니페스트를 가져올 수 있습니다. v2 매니페스트는 스키마 검증된 JSON을 표준 입력으로 받고, 플러그인은 비공개 `TMPDIR` 및 `HOME`으로 실행되며, macOS에서는 v2 플러그인에 읽기 전용 런타임 디렉터리 하나를 부여할 수 있습니다. 세션 기반 도구는 한 번, 해당 작업에 대해, 또는 현재 세션에 대해 승인할 수 있습니다. 권한 부여는 하나의 도구에 범위가 지정되며 기록에서 복원되지 않습니다.
-
-[`plugins/`](../../plugins/README.md)의 선택적 Node.js 도구는 Git 리뷰, 프로젝트 검사, 문서 가져오기, 다국어 LSP 탐색, 선택한 stdio MCP 도구용 브리지를 추가합니다. 코어는 일반적인 MCP 지원을 구현하지 않으며 브라우저 코드 플러그인 API도 없습니다. 브라우저 자동화는 선택한 MCP 서비스를 통해 사용할 수 있습니다. [플러그인 가이드](../design/04-tool-plugins.md)를 참조하세요.
-
-애플리케이션 수준 제어를 위해 [`extensions/`](../../extensions/README.md)는 공유된 언어 중립 프로토콜을 언어별 코드와 분리합니다:
-
-- [`extensions/protocol/`](../../extensions/protocol/)은 리비전된 스키마와 적합성/와이어 픽스처를 보관합니다.
-- [`extensions/typescript/`](../../extensions/typescript/README.md)은 TypeScript SDK, 참조 Goal 호스트 및 정책, 결정론적 코딩 증거/검증기 헬퍼, Node 테스트를 보관합니다.
-- [`extensions/python/`](../../extensions/python/README.md)은 비공개 stdio 자식 세션과 범위 지정 HTTP/SSE를 위한 의존성 없는 `nxa_sdk` Python 패키지를 보관하며, 표준 라이브러리만 사용하는 테스트를 갖추고 있습니다.
-
-실험적 `nxa-extensions` 크레이트는 호스트가 발급한 프로젝트/모델 바인딩 권한 부여, 제한된 영수증과 선택적 비공개 영속 원장, 이벤트 투영 및 조정, 닫힌 프로토콜 헬퍼를 위한 전송 중립적 도메인입니다. Server는 옵트인 HTTP/SSE 어댑터만 소유하며 명시적 호스트 API를 통해 활성화됩니다. 기본적으로 비활성화되어 있고 CLI, 구성 또는 모델 도구 활성화 경로가 없으며 승인 표면을 노출하지 않습니다. `nxa-headless`는 별도의 v1 stdio 프로필을 유지합니다. 권한 부여와 토큰은 메모리에만 남습니다. 신뢰할 수 있는 호스트는 제한된 영수증과 생성 바닥(generation floors)을 위해 비공개 영속 원장을 선택적으로 열 수 있습니다. 테스트된 작업은 세션 생성/복원, 읽기 전용 제출, queue/steer/cancel, 스냅샷, 투영된 관찰을 포함합니다.
-
-Goal 예제는 명시적으로 검토된 복구와 컨텍스트 회전을 갖춘 비공개 읽기 전용 Headless 자식 프로세스 위에서 신뢰할 수 있는 로컬 포그라운드 코드로 실행됩니다. 이는 샌드박스나 번들 구성 요소가 아니며, 매니페스트/증거 헬퍼는 자동 서드파티 로더가 아닌 테스트로 뒷받침되는 빌딩 블록입니다. [확장성 설계](../design/17-extensibility.md), [제어 계약](../contracts/07-extension-control.md), [작업 기록](../tasks/20-extensibility.md)을 참조하세요.
-
-## 테스트와 증거
-
-- **CI:** macOS와 Ubuntu의 워크스페이스 테스트와 포맷, Clippy, 문서, 오프라인 벤치마크 도구 검사.
-- **별도 검사:** Web 회귀 테스트, Node 명령 플러그인 및 TypeScript 확장 테스트, Python SDK 테스트, 오프라인 릴리스 패키징 테스트, macOS 런처 스모크 테스트. 프로비저닝된 환경이 필요한 Docker 검사는 옵트인입니다. [테스트 가이드](../testing.md)를 참조하세요.
-- **측정된 워크로드:** [M0 참조 증거](../tasks/04-m0-gates.md), [SWE-bench 실행 기록](../research/agent-benchmarks.md), [16K 컨텍스트 실험](../tasks/10-small-context-optimization.md#2-evidence-and-limits-of-the-existing-experiments). 이는 범위가 한정된 결과이며 전체 성공률이 아닙니다.
+- **nxa에 도구 추가.** Web 또는 데스크톱의 **Settings → Plugins**에서 로컬 명령 매니페스트를 가져오세요. [선택적 플러그인](../../plugins/README.md)은 Git 리뷰, 프로젝트 검사, 문서 조회, LSP 탐색, 선택한 stdio MCP 도구로의 브리지를 추가합니다. [플러그인 가이드](../design/04-tool-plugins.md)
+- **애플리케이션에 nxa 추가.** [확장 SDK](../../extensions/README.md)는 비공개 Headless 세션과 호스트가 활성화하는 실험적 HTTP/SSE 제어 API를 지원합니다. [Goal 예제](../../extensions/typescript/README.md), [프로토콜](../../extensions/protocol/), [제어 계약](../contracts/07-extension-control.md)을 참조하세요.
 
 ## 안전과 신뢰
 
-서버는 루프백에 바인딩됩니다. 구성된 프로바이더와 실제 도구는 인증이 필요하며, 로컬 명령 실행에는 OS 샌드박스가 필요합니다. 개발 모드에서는 프로젝트/임시 작업이 허용되고 외부 접근 전에 확인을 요구합니다. `--strict-tools`는 변경과 명령도 추가로 확인합니다. 플러그인 작업 및 세션 승인은 메모리에 있으며 하나의 도구에 범위가 지정되고 기록에서 절대 복원되지 않습니다. 애플리케이션 수준 확장 제어는 호스트가 설치하는 옵트인 방식입니다. 권한 부여는 불투명하고 프로젝트/모델에 바인딩되며 만료되고, 디스패치와 전달 전에 다시 확인됩니다. 이벤트, 모델 텍스트, 관찰은 확장을 설치하거나 권한을 승격할 수 없으며, 확장 승인 표면도 없습니다. Goal 호스트는 신뢰할 수 있는 운영자 측 코드이며 적대적 코드 샌드박스가 아닙니다. 도구 네트워킹은 기본적으로 켜져 있으며 프로바이더 접근과 독립적으로 비활성화할 수 있습니다. 취소는 롤백이 아니며 실험적 컨테이너 실행은 승인된 격리 경계가 아닙니다. [보안](../../SECURITY.md)과 [보안 설계](../design/06-security.md)를 참조하세요.
+서버는 루프백에 바인딩됩니다. 구성된 프로바이더와 실제 도구에는 인증이 필요합니다. 로컬 명령 실행에는 OS 샌드박스가 필요합니다. 변경과 명령을 확인하려면 `--strict-tools`를 사용하세요. 도구 네트워킹은 기본적으로 켜져 있으며 프로바이더 접근과 독립적으로 비활성화할 수 있습니다. 취소는 변경 사항을 되돌리지 않습니다. 컨테이너 실행은 실험적입니다. [보안](../../SECURITY.md) · [보안 설계](../design/06-security.md)
 
 ## 프로젝트 상태
 
-**0.5.2-beta.1.** 범위 지정된 M0–M4 게이트는 기록된 참조 환경에서 완료되었습니다. 수요 기반 M5 확장성 슬라이스는 실험적이며 옵트인입니다. 호스트 설치 범위 지정 확장 제어, 프로토콜/SDK 픽스처, TypeScript Goal 파일럿 및 Python SDK가 구현되어 로컬에서 검증되었지만, 서드파티 확장 마켓플레이스나 격리 보장은 아닙니다. 프로덕션 및 보안 준비 완료는 주장하지 않습니다.
-[마이그레이션 상태](../tasks/08-architecture-migration.md) · [기여하기](../../CONTRIBUTING.md)
+**0.5.2-beta.1.** nxa는 베타 단계입니다. 애플리케이션 수준 확장 제어는 실험적이며 옵트인입니다. [릴리스 노트](../releases/v0.5.2-beta.1.md), [개발 마일스톤](../tasks/08-architecture-migration.md), [기여 가이드](../../CONTRIBUTING.md)를 참조하세요.
+
+### 테스트와 증거
+
+[테스트 가이드](../testing.md) · [성능 측정](../measurements.md) ·
+[SWE-bench 실행 기록](../research/agent-benchmarks.md) ·
+[16K 컨텍스트 실험](../tasks/10-small-context-optimization.md#2-evidence-and-limits-of-the-existing-experiments)
 
 ### 비전
 
