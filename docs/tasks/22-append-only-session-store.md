@@ -12,12 +12,15 @@ map keeps up to 65,536 keys; misses after saturation scan the validated prefix.
 This bounds memory but can make very large operation histories slow.
 
 22B switched macOS clients to shared project bindings, session leases,
-UI warnings and explicit migration. 22C adds CLI-only inspection and
+UI warnings and explicit conversion. 22C adds CLI-only inspection and
 version-checked partial deletion. See the [operator instructions](../contracts/04-session-store.md)
 and [measurements](../measurements.md). Linux now uses the same clients
-with XDG state paths and an explicit `--server-store` migration source
-instead of desktop discovery. Other platforms retain their
-previous storage selection.
+with XDG state paths instead of desktop discovery.
+
+**Superseding decision:** To reduce package size, macOS and Linux no longer
+ship the conversion code or CLI. Only the standalone macOS script supports
+conversion. The original built-in migration requirements below are historical;
+startup still refuses legacy and interrupted stores.
 
 ## Original problem
 

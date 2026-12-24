@@ -434,7 +434,6 @@ dependencies = [
 name = "nxa-cli"
 version = "0.5.2-beta.0"
 dependencies = [
- "nxa-config",
  "nxa-core",
  "nxa-headless",
  "nxa-server",

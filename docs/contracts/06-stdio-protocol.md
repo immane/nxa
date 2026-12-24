@@ -228,8 +228,9 @@ be used to impose a saved-session quota.
 Pass `result.cursor` unchanged to the next `history.list` until omitted.
 The cursor is scoped to the project and index epoch. A terminal
 `run-finished` payload may include `session_size_warning: true` on crossing
-256 MiB; this is independent of the persistence result. Legacy import is
-handled by `nxa sessions migrate`. With unified history enabled,
+256 MiB; this is independent of the persistence result. See the
+[revision 5 upgrade instructions](04-session-store.md#moving-from-revision-5).
+With unified history enabled,
 `history.import` returns `rejected` with code `migration-required`.
 
 `history.restore` creates a new live session whose session id is the saved

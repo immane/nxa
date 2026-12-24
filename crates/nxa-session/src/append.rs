@@ -7,13 +7,11 @@ use std::os::unix::fs::MetadataExt;
 
 mod index;
 mod log;
-mod migration;
+mod unified;
 use index::Entry;
 use log::{Log, encode_event};
-#[cfg(target_os = "linux")]
-pub use migration::migrate_with_server;
-pub use migration::{ProjectMapping, migrate_legacy};
 use nxa_core::store::{SessionCursor, SessionPage};
+pub use unified::ProjectMapping;
 
 const REVISION: u64 = 6;
 const EVENTS: &str = "events.jsonl";

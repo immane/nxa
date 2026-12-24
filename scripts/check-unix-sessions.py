@@ -1,4 +1,4 @@
-"""Exercise the installed migration and rewrite commands on disposable data."""
+"""Exercise installed revision-6 maintenance commands on disposable data."""
 
 import json
 import os
@@ -10,22 +10,6 @@ import tempfile
 
 def check(binary, home):
     store = home / "sessions"
-    desktop = home / "desktop" / "sessions"
-    desktop.mkdir(parents=True)
-    snapshot = desktop / "session-store.json"
-    snapshot.write_text(json.dumps({
-        "revision": 5,
-        "sessions": [{"session": "demo", "revision": 0, "logical_revision": 0,
-                      "profile": "test", "messages": []}],
-        "intents": [], "outcomes": [],
-        "source_records": [
-            {"session": "demo", "sequence": i, "run": "r",
-             "item": {"kind": "user_text", "text": text}}
-            for i, text in enumerate(["remove", "keep"], 1)
-        ],
-    }))
-    (desktop / "session-projects.json").write_text('{"demo":"default"}')
-    original = snapshot.read_bytes()
 
     def run(*args, code=0):
         result = subprocess.run(
@@ -36,14 +20,31 @@ def check(binary, home):
         assert result.returncode == code, result
         return result.stdout
 
-    migrate = ["migrate", "--from", "legacy-v5"]
-    if sys.platform == "linux":
-        migrate.extend(["--server-store", desktop])
-        run("migrate", "--from", "legacy-v5", "--dry-run", code=1)
-        run("migrate", "--from", "legacy-v5", "--server-store", store, "--yes", code=1)
-    run(*migrate, "--dry-run")
+    run("migrate", "--from", "legacy-v5", "--yes", code=2)
     assert not store.exists()
-    run(*migrate, "--yes")
+    key = b"demo".hex()
+    body = store / "sessions" / key
+    body.mkdir(parents=True)
+    (store / "locks").mkdir()
+    (home / "sessions.migration.lock").touch()
+    for lock in ("index.lock", "session-store.lock", f"locks/{key}.lock"):
+        (store / lock).touch()
+    (store / "session-index.json").write_text(
+        '[{"revision":6,"epoch":1}\n,{"generation":1,"logical_revision":0,"session":"demo"}\n]\n'
+    )
+    (store / "session-projects.json").write_text('{\n"demo":"default"\n}\n')
+    events = [
+        {"created_at": 1, "format": "nxa-session", "generation": 1,
+         "revision": 6, "session": "demo"},
+        {"kind": "checkpoint", "record": {"logical_revision": 0, "messages": [],
+         "profile": "test", "revision": 0, "session": "demo"}},
+    ]
+    for i, text in enumerate(("remove", "keep"), 1):
+        events.append({"kind": "source_batch", "record": [{
+            "session": "demo", "sequence": i, "run": "r",
+            "item": {"kind": "user_text", "text": text},
+        }]})
+    (body / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
     assert json.loads(run("list", "--json"))["sessions"][0]["session"] == "demo"
     before = json.loads(run("records", "demo", "--json"))
     delete = ["delete-records", "demo", "--seq", "1"]
@@ -56,7 +57,6 @@ def check(binary, home):
     run(*apply, code=1)
     after = json.loads(run("records", "demo", "--json"))
     assert [(r["sequence"], r["preview"]) for r in after["records"]] == [(1, "keep")]
-    assert snapshot.read_bytes() == original
     if sys.platform == "linux":
         for state in (home / "custom state", home / ".local/state"):
             env = {"HOME": str(home)}
@@ -76,17 +76,7 @@ def check(binary, home):
                 [binary, "sessions", "list", "--json"], cwd=home, env=env, timeout=15,
             )
             assert json.loads(listing)["sessions"] == []
-        run(*migrate, "--yes", code=1)
-        store = desktop
-        inplace = ["migrate", "--from", "legacy-v5"]
-        run(*inplace, "--server-store", desktop, "--yes", code=1)
-        run(*inplace, "--dry-run")
-        assert snapshot.read_bytes() == original
-        run(*inplace, "--yes")
-        backups = list(desktop.parent.glob("sessions.backup-*/session-store.json"))
-        assert len(backups) == 1 and backups[0].read_bytes() == original
-        assert len(json.loads(run("records", "demo", "--json"))["records"]) == 2
-    print("Packaged migration, listing, preview, deletion and stale version checks passed.")
+    print("Packaged listing, preview, deletion and stale version checks passed.")
 
 
 if __name__ == "__main__":

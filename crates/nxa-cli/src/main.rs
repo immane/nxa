@@ -18,7 +18,7 @@ Usage: nxa [tui|server|headless|run] [ARGS...]
 fn usage() {
     println!("{USAGE}");
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    println!("  sessions            List, inspect, prune or migrate history (sessions --help)");
+    println!("  sessions            List, inspect or prune history (sessions --help)");
     #[cfg(unix)]
     println!("  config              Run the paired configuration wizard when installed");
 }
@@ -35,9 +35,6 @@ fn confirmed(prompt: &str) -> bool {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let mut store = None;
-    #[cfg(target_os = "linux")]
-    let mut server_store = None;
-    let mut source = false;
     let mut dry = false;
     let mut yes = false;
     let usage = || {
@@ -45,12 +42,7 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             "Usage: nxa sessions COMMAND [--store DIR]
   list [--cursor TOKEN] [--limit N] [--json]
   records ID [--after N] [--limit N] [--json]
-  delete-records ID --seq N,... [--dry-run | --yes --if-version GENERATION:OFFSET]
-  migrate --from legacy-v5 [--dry-run | --yes]"
-        );
-        #[cfg(target_os = "linux")]
-        eprintln!(
-            "  Linux migration: add --server-store DIR to include a separate legacy Server store"
+  delete-records ID --seq N,... [--dry-run | --yes --if-version GENERATION:OFFSET]"
         );
         ExitCode::from(2)
     };
@@ -65,7 +57,7 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let mut version = None;
     let delete = command == Some("delete-records");
     match command {
-        Some("migrate" | "list") => {}
+        Some("list") => {}
         Some("records" | "delete-records") => {
             let Some(raw) = args.next().and_then(|s| s.into_string().ok()) else {
                 return usage();
@@ -87,30 +79,12 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     }
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            #[cfg(target_os = "linux")]
-            Some("--server-store") if command == Some("migrate") && server_store.is_none() => {
-                match args.next() {
-                    Some(dir) if !dir.is_empty() => {
-                        server_store = Some(std::path::PathBuf::from(dir))
-                    }
-                    _ => return usage(),
-                }
-            }
             Some("--store") if store.is_none() => match args.next() {
                 Some(dir) if !dir.is_empty() => store = Some(std::path::PathBuf::from(dir)),
                 _ => return usage(),
             },
-            Some("--from")
-                if command == Some("migrate")
-                    && !source
-                    && args.next().as_deref() == Some(std::ffi::OsStr::new("legacy-v5")) =>
-            {
-                source = true
-            }
-            Some("--dry-run") if (delete || command == Some("migrate")) && !yes && !dry => {
-                dry = true
-            }
-            Some("--yes") if (delete || command == Some("migrate")) && !dry && !yes => yes = true,
+            Some("--dry-run") if delete && !yes && !dry => dry = true,
+            Some("--yes") if delete && !dry && !yes => yes = true,
             Some("--json") if matches!(command, Some("list" | "records")) && !json => json = true,
             Some("--limit") if matches!(command, Some("list" | "records")) && limit.is_none() => {
                 limit = args
@@ -162,98 +136,47 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             _ => return usage(),
         }
     }
-    if command == Some("migrate") && !source
-        || delete && (seq.is_none() || yes != version.is_some())
-    {
+    if delete && (seq.is_none() || yes != version.is_some()) {
         return usage();
     }
-    let custom = store.is_some();
     let Some(root) = store.or_else(nxa_session::default_data_dir) else {
         return usage();
     };
-    if !source {
-        let run = || {
-            let store = nxa_session::DirectorySessionStore::inspect_unified(&root)?;
-            let limit = limit.unwrap_or(50);
-            let Some(id) = id.as_ref() else {
-                return store.session_metadata_page(cursor.as_ref(), limit);
-            };
-            let Some(seq) = seq.as_deref() else {
-                return store.records(id, after.unwrap_or(0), limit);
-            };
-            if yes || dry {
-                return store.delete_records(id, seq, version.as_deref());
-            }
-            let preview = store.delete_records(id, seq, None)?;
-            eprintln!("{preview}");
-            if !confirmed("Delete these source records?") {
-                return Ok(preview);
-            }
-            store.delete_records(id, seq, preview["version"].as_str())
+    let run = || {
+        let store = nxa_session::DirectorySessionStore::inspect_unified(&root)?;
+        let limit = limit.unwrap_or(50);
+        let Some(id) = id.as_ref() else {
+            return store.session_metadata_page(cursor.as_ref(), limit);
         };
-        return match run() {
-            Ok(value) => {
-                if delete && !dry && value["applied"] != true {
-                    return ExitCode::FAILURE;
-                }
-                if json || delete {
-                    println!("{value}")
-                } else {
-                    println!("{value:#}")
-                }
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("nxa sessions: {}", e.message());
-                ExitCode::FAILURE
-            }
+        let Some(seq) = seq.as_deref() else {
+            return store.records(id, after.unwrap_or(0), limit);
         };
-    }
-    let mut mapping = nxa_session::ProjectMapping {
-        catalog: None,
-        default_root: None,
+        if yes || dry {
+            return store.delete_records(id, seq, version.as_deref());
+        }
+        let preview = store.delete_records(id, seq, None)?;
+        eprintln!("{preview}");
+        if !confirmed("Delete these source records?") {
+            return Ok(preview);
+        }
+        store.delete_records(id, seq, preview["version"].as_str())
     };
-    if custom {
-        mapping.catalog = Some(root.with_file_name("projects.json"));
-    } else {
-        let Ok(config) =
-            nxa_config::load_tui_session_config(nxa_config::resolve_tui_config_path().as_deref())
-        else {
-            eprintln!("invalid TUI project configuration");
-            return ExitCode::FAILURE;
-        };
-        mapping.catalog =
-            nxa_config::default_path().map(|p| nxa_config::projects::path_near_config(&p));
-        mapping.default_root = config.shared_default_project.map(Into::into);
-    }
-    let run = |dry| {
-        #[cfg(target_os = "linux")]
-        if let Some(server) = server_store.as_deref() {
-            return nxa_session::migrate_with_server(&root, server, &mapping, dry)
-                .map_err(|e| eprintln!("nxa sessions: {}", e.message()));
+    match run() {
+        Ok(value) => {
+            if delete && !dry && value["applied"] != true {
+                return ExitCode::FAILURE;
+            }
+            if json || delete {
+                println!("{value}")
+            } else {
+                println!("{value:#}")
+            }
+            ExitCode::SUCCESS
         }
-        nxa_session::migrate_legacy(&root, &mapping, dry)
-            .map_err(|e| eprintln!("nxa sessions: {}", e.message()))
-    };
-    if !yes {
-        if run(true).is_err() {
-            return ExitCode::FAILURE;
+        Err(e) => {
+            eprintln!("nxa sessions: {}", e.message());
+            ExitCode::FAILURE
         }
-        if dry {
-            return ExitCode::SUCCESS;
-        }
-        eprintln!(
-            "Close both clients. Migrate {} and back up old history?",
-            root.display()
-        );
-        if !confirmed("Confirm migration.") {
-            return ExitCode::FAILURE;
-        }
-    }
-    if run(false).is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
     }
 }
 

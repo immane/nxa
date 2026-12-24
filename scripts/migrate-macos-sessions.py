@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Migrate macOS revision-5 session snapshots to the revision-6 store.
 
-This standalone script reproduces the migration behavior of
-`nxa sessions migrate --from legacy-v5` without calling the NXA executable.
+This standalone script runs without the NXA executable.
 It reads the desktop Server and TUI snapshot roots, validates project
 bindings, writes a private staging store, preserves the old TUI and desktop
 sources, and publishes the verified union with no-replacement renames.

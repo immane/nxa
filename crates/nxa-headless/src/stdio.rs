@@ -2853,7 +2853,7 @@ async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
         Some(static_error(
             ErrorCategory::UnsupportedCapability,
             "migration-required",
-            "close session clients and use nxa sessions migrate --from legacy-v5",
+            "unified history does not support legacy import",
             RetryGuidance::DoNotRetry,
         )),
         None,

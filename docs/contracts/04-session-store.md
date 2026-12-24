@@ -27,28 +27,19 @@ before continuing it in another client. Restore never replays a tool.
 
 ### Moving from revision 5
 
-Close both clients. Inspect the plan before confirming:
+Neither macOS nor Linux includes a conversion command. Startup refuses
+legacy stores and interrupted publication rather than replacing history.
+Close all clients before conversion or recovery.
 
-```sh
-nxa sessions migrate --from legacy-v5 --dry-run
-nxa sessions migrate --from legacy-v5 --yes
-```
+**Linux:** This release provides no converter. Preserve both old roots.
+If you have a compatible build with conversion support, finish conversion
+with that build before upgrading. For an interrupted conversion, use the
+same build and source paths. Do not use the macOS script on Linux.
 
-With `--store DIR`, `DIR` is the old root and destination. The custom
-catalog is `DIR/../projects.json`. On macOS the desktop input is
-`DIR/../desktop/sessions`. Linux does not search for a desktop store:
-
-- Use `--store DIR` to convert a standalone legacy Server or TUI directory
-  in place. The old directory becomes a timestamped sibling backup.
-- To combine separate stores, pass `--server-store /old/server` on **both**
-  migration commands above, before creating a revision 6 destination.
-  Use the default TUI destination or specify `--store /old/tui`. The two
-  roots must not overlap. Keep the original Server directory and point
-  future Server launches at the new destination. Interrupted migrations
-  require the same source directory. Merging into an existing revision 6
-  store is refused.
-
-Startup never performs this conversion. Reconcile unfinished legacy writes
+**macOS:** Use the standalone Python 3 script from the repository.
+With `--store DIR`, `DIR` is the TUI root and destination, the catalog is
+`DIR/../projects.json` and the desktop input is `DIR/../desktop/sessions`.
+Reconcile unfinished legacy writes
 and missing bindings first. Duplicate IDs select the Server history;
 divergent TUI turns remain in the timestamped sibling backup. Conversion
 stops if this would hide unresolved effects. Keep the backup and original
@@ -56,23 +47,13 @@ desktop store: downgrading cannot recover later writes from revision 6.
 After interruption rerun the same migration command. Do not create a new
 target between the backup and publication renames.
 
-On macOS, `scripts/migrate-macos-sessions.py` implements the same legacy
-migration without invoking an NXA binary. It requires only system Python 3
-and uses the same locks, project mappings, validation, timestamped backup,
-staging verification and recoverable publication marker. Use `--store DIR`
-for a custom TUI root. `--from legacy-v5` is an optional explicit source
+The script runs without an NXA binary. `--from legacy-v5` is an optional explicit source
 identifier; when supplied it must be exactly `legacy-v5`:
 
 ```sh
 python3 scripts/migrate-macos-sessions.py --from legacy-v5 --dry-run
 python3 scripts/migrate-macos-sessions.py --from legacy-v5 --yes
 ```
-
-It is applicable only to macOS default desktop/TUI paths or the matching
-custom catalog; Linux `--server-store` migration is not included. The script
-does not grant permission to delete backups and refuses identical or modified
-pending state that the built-in protocol refuses. Keep all clients closed
-while it runs, including when resuming an interrupted migration.
 
 ### Inspecting and removing source records (macOS and Linux CLI)
 

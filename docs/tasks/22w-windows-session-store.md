@@ -75,8 +75,8 @@ snapshot reader. This document is a plan, not evidence of native acceptance.
 3. Keep standalone Server and direct Headless persistence opt-in. Proposed
    standalone Server flag: `--history-default --tools-root DIR`. Proposed
    maintenance selector: `--project DIR` (required on Windows). Do not enable
-   arbitrary `--session-store`, `--history DIR`, Unix `--store` or Linux
-   `--server-store` paths. Confirm naming and compatibility before shipping.
+   arbitrary `--session-store`, `--history DIR` or Unix `--store` paths.
+   Confirm naming and compatibility before shipping.
 
 Begin with platform-independent tests and private I/O work if decisions
 are pending. Record the chosen policy in the contracts before wiring user
@@ -88,7 +88,7 @@ defaults. Do not describe a proposed command as already available.
 | --- | --- |
 | `crates/nxa-windows/src/app_data.rs`, `ntfs.rs`, `ntfs/private.rs` | `AppData::open_project_sessions` binds the Known Folder and `BoundRoot::storage_key()` and acquires `owner` exclusively. Keep the identity check; split binding from lifetime ownership. `open_child` can create directories. A read-only inspection needs a genuine open-existing path. |
 | `crates/nxa-session/src/windows_snapshots.rs` and `windows_snapshots/{store,journal,operations,selection}.rs` | Distinguish `WindowsSessionSnapshots` from the runtime `WindowsSessionStore`. The latter scans bounded entries, takes a project-wide lease and folds bounded history. Preserve its reader and tests. `WindowsDesktopSelection` maintains two presentation slots. |
-| `crates/nxa-session/src/lib.rs`, `shared.rs`, `append.rs`, `append/{index,log,migration,tests}.rs`, `append/log/rewrite.rs` | `append` is Unix-gated. Keep one v6 record codec, fold, pagination, dependency planner and evidence validator. Isolate Unix filesystem calls and Unix migration. Non-Unix helper stubs are not a Windows backend. |
+| `crates/nxa-session/src/lib.rs`, `shared.rs`, `append.rs`, `append/{index,log,unified,tests}.rs`, `append/log/rewrite.rs` | `append` is Unix-gated. Keep one v6 record codec, fold, pagination, dependency planner and evidence validator. Isolate Unix filesystem calls and startup guards. Non-Unix helper stubs are not a Windows backend. |
 | `crates/nxa-core/src/store.rs`, `crates/nxa-runtime/src/` | Trace `SessionStore`, `SessionStoreHandle`, `StoreWrite`, indexed handles, runtime forks, restore windows, worker timeouts and size notices. Preserve durability and lease ownership through delayed worker completion. |
 | `crates/nxa-bootstrap/src/lib.rs`, `session.rs` | Trace `resolve`, `open_session_store` and `open_directory_session_store_with_source`. Add one managed Windows opening route reused by the clients. Never convert a failed managed open to `None`. |
 | `crates/nxa-server/src/{cli,server}.rs` | Currently `windows_beta && windows_desktop_handoff` opens `WindowsSessionStore::open_for_project`; `set_windows_session_store` attaches selection and `startup_project_history`. Audit every use of `windows_selection`, `session_project`, `indexed()` and project routing, not just startup. |
@@ -145,7 +145,7 @@ preview or cursor across checkouts, even when two fixtures use the same ID.
    same internal contract over a generic filesystem framework.
 3. Keep type parsing, sequencing, duplicate comparison, sparse offsets,
    bounded restore, metadata streaming, `Plan` and `Log::verify_evidence`
-   common. Keep `ProjectMapping`'s Unix path resolution and `migrate_legacy`
+   common. Keep `ProjectMapping`'s Unix path resolution and Unix startup guards
    out of the Windows build. Split shared tests from Unix fixtures that
    assume `mode`, inode numbers, symlinks or a Unix temporary directory.
 4. Verify Unix tests and package size before introducing a new Windows
@@ -400,7 +400,7 @@ python -B packaging/windows/build.py --offline --webview2-sdk-archive $sdkArchiv
 After extraction, run `python -B scripts/check-release-cli.py $cli` with
 the absolute installed CLI path in the disposable profile. Add a Windows
 installed-history smoke test to the Windows release workflow. The Unix
-`scripts/check-unix-sessions.py` fixture assumes Unix paths and v5 migration;
+`scripts/check-unix-sessions.py` fixture assumes Unix paths and locks;
 do not run it unchanged on Windows. Verify ZIP manifest, checksum, CLI and
 launcher versions, startup failure diagnostics and selection persistence.
 Keep `.github/workflows/windows-port.yml` native tests independent of real

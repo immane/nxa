@@ -117,7 +117,7 @@ def check(binary, corrupt_index, recovery=None):
                     assert time.monotonic() < deadline, ("startup timed out", output)
                 if sys.platform in ("darwin", "linux"):
                     assert proc.returncode != 0, ("legacy directory must require migration", output)
-                    assert b"sessions migrate" in output, output
+                    assert b"session migration required" in output, output
                     assert observed_frame_at is None, output
                     for path, contents in fixtures.items():
                         with open(path, "rb") as file:

@@ -734,7 +734,7 @@ set the following in `${XDG_CONFIG_HOME:-$HOME/.config}/nxa/tui.json`
 Use the exact workspace directory. This assigns **all** `default` sessions
 to that directory. Missing or ambiguous mappings and `source: "local"`
 stop startup. Close the session in one client before continuing in another.
-For old history, [preview migration](docs/contracts/04-session-store.md#moving-from-revision-5)
+For old history, [check upgrade options](docs/contracts/04-session-store.md#moving-from-revision-5)
 before starting either client.
 
 The macOS App uses `~/Library/Application Support/nxa/sessions`. On Linux,

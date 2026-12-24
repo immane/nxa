@@ -29,10 +29,8 @@ use serde_json::{Value, json};
 #[cfg(unix)]
 mod append;
 pub mod diagnostics;
-#[cfg(target_os = "linux")]
-pub use append::migrate_with_server;
 #[cfg(unix)]
-pub use append::{AppendOnlySessionStore, ProjectMapping, migrate_legacy};
+pub use append::{AppendOnlySessionStore, ProjectMapping};
 mod shared;
 
 pub use shared::SharedHistorySource;

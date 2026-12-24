@@ -167,17 +167,20 @@ fn interrupted_create_and_delete_finish_from_the_pending_delta() {
 
 #[test]
 fn legacy_directory_is_not_converted() {
-    let root = Root::new();
+    let base = Root::new();
+    let root = base.0.join("sessions");
     let cp = checkpoint("legacy", 0);
-    let mut legacy = DirectorySessionStore::open(&root.0).unwrap();
+    let mut legacy = DirectorySessionStore::open(&root).unwrap();
     assert!(legacy.initialize_session(&cp).unwrap());
     drop(legacy);
-    let index = root.0.join(index::INDEX);
+    let index = root.join(index::INDEX);
     let before = fs::read(&index).unwrap();
-    assert!(DirectorySessionStore::open_append_only(&root.0).is_err());
+    assert!(DirectorySessionStore::open_append_only(&root).is_err());
+    assert!(DirectorySessionStore::open_unified(&root).is_err());
+    assert!(DirectorySessionStore::inspect_unified(&root).is_err());
     assert_eq!(fs::read(index).unwrap(), before);
     assert_eq!(
-        DirectorySessionStore::open(&root.0)
+        DirectorySessionStore::open(&root)
             .unwrap()
             .load_session(cp.session())
             .unwrap(),
@@ -185,160 +188,16 @@ fn legacy_directory_is_not_converted() {
     );
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn migration_unions_more_than_64_sessions_and_preserves_backups() {
+fn interrupted_publication_blocks_recreating_the_missing_store() {
     let base = Root::new();
-    let tui = base.0.join("sessions");
-    let desktop = base.0.join("desktop/sessions");
-    let mut old = DirectorySessionStore::open(&tui).unwrap();
-    let mut app = FileSessionStore::open(&desktop).unwrap();
-    let mut bindings = json!({});
-    let mut paths = json!({});
-    for n in 0..65 {
-        let name = format!("s-{n}");
-        let cp = checkpoint(&name, 0);
-        if n <= 32 {
-            app.save_checkpoint(&cp).unwrap();
-            bindings[&name] = json!("default");
-        }
-        if n >= 32 {
-            old.initialize_session(&cp).unwrap();
-            paths[&name] = json!(base.0);
-        }
-    }
-    let id = SessionId::new("s-32").unwrap();
-    app.append_source_items(&id, &run(), &[user("desktop")])
-        .unwrap();
-    old.append_source_items(&id, &run(), &[user("TUI")])
-        .unwrap();
-    drop(app);
-    drop(old);
-    atomic_write(
-        &desktop.join("session-projects.json"),
-        bindings.to_string().as_bytes(),
-        &mut false,
-        sync_directory,
-    )
-    .unwrap();
-    atomic_write(
-        &tui.join("tui-session-projects.json"),
-        json!({"revision":1,"sessions":paths})
-            .to_string()
-            .as_bytes(),
-        &mut false,
-        sync_directory,
-    )
-    .unwrap();
-    let mapping = ProjectMapping {
-        catalog: None,
-        default_root: Some(base.0.clone()),
-    };
-    let before = fs::read(tui.join(index::INDEX)).unwrap();
-    #[cfg(target_os = "linux")]
-    let migrate = |dry| migrate_with_server(&tui, &desktop, &mapping, dry);
-    #[cfg(not(target_os = "linux"))]
-    let migrate = |dry| migrate_legacy(&tui, &mapping, dry);
-    migrate(true).unwrap();
-    assert_eq!(fs::read(tui.join(index::INDEX)).unwrap(), before);
-    assert!(!base.0.join("sessions.migration.lock").exists());
-    assert!(DirectorySessionStore::open_unified(&tui).is_err());
-    migrate(false).unwrap();
-    #[cfg(target_os = "linux")]
-    assert!(migrate(false).is_err());
-    migrate_legacy(&tui, &mapping, false).unwrap();
-    let store = DirectorySessionStore::open_unified(&tui).unwrap();
-    assert_eq!(store.list_sessions(100).unwrap().len(), 65);
-    assert_eq!(
-        store.load_source_records(&id, 0, 1).unwrap()[0].item(),
-        &user("desktop")
-    );
-    let backup = base
-        .0
-        .read_dir()
-        .unwrap()
-        .flatten()
-        .find(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .starts_with("sessions.backup-")
-        })
-        .unwrap()
-        .path();
-    assert_eq!(fs::read(backup.join(index::INDEX)).unwrap(), before);
-    assert_eq!(
-        DirectorySessionStore::open(backup)
-            .unwrap()
-            .load_source_records(&id, 0, 1)
-            .unwrap()[0]
-            .item(),
-        &user("TUI")
-    );
-}
-
-#[test]
-fn migration_recovers_both_rename_boundaries_without_replacing_an_unknown_target() {
-    for phase in 0..=2 {
-        let base = Root::new();
-        let root = base.0.join("sessions");
-        let stage = base.0.join("sessions.staging-10");
-        let backup = base.0.join("sessions.backup-10");
-        let marker = base.0.join("sessions.migration.json");
-        let cp = checkpoint("history", 0);
-        let mut old = DirectorySessionStore::open(&root).unwrap();
-        old.initialize_session(&cp).unwrap();
-        let mapping = ProjectMapping {
-            catalog: None,
-            default_root: Some(base.0.clone()),
-        };
-        assert!(migrate_legacy(&root, &mapping, true).is_err());
-        atomic_write(
-            &root.join(shared::BINDINGS_FILE_NAME),
-            json!({"revision":1,"sessions":{"history":base.0}})
-                .to_string()
-                .as_bytes(),
-            &mut false,
-            sync_directory,
-        )
-        .unwrap();
-        assert!(migrate_legacy(&root, &mapping, false).is_err());
-        drop(old);
-        DirectorySessionStore::open_append_only(&stage)
-            .unwrap()
-            .initialize_session(&cp)
-            .unwrap();
-        let data = json!({"target":root,"nonce":10,"old":fs::metadata(&root).unwrap().ino(),"new":fs::metadata(&stage).unwrap().ino()});
-        atomic_write(
-            &marker,
-            data.to_string().as_bytes(),
-            &mut false,
-            sync_directory,
-        )
-        .unwrap();
-        if phase >= 1 {
-            fs::rename(&root, &backup).unwrap()
-        }
-        if phase == 2 {
-            fs::rename(&stage, &root).unwrap()
-        }
-        assert!(DirectorySessionStore::open_unified(&root).is_err());
-        if phase == 1 {
-            assert!(!root.exists());
-            prepare_directory(&root).unwrap();
-            assert!(migrate_legacy(&root, &mapping, false).is_err());
-            fs::remove_dir(&root).unwrap();
-        }
-        migrate_legacy(&root, &mapping, false).unwrap();
-        assert!(!marker.exists());
-        assert!(backup.join(index::INDEX).exists());
-        assert_eq!(
-            DirectorySessionStore::open_unified(&root)
-                .unwrap()
-                .load_session(cp.session())
-                .unwrap(),
-            cp
-        );
-    }
+    prepare_directory(&base.0).unwrap();
+    let root = base.0.join("sessions");
+    let marker = base.0.join("sessions.migration.json");
+    fs::write(&marker, b"pending").unwrap();
+    assert!(DirectorySessionStore::open_unified(&root).is_err());
+    assert!(!root.exists());
+    assert_eq!(fs::read(marker).unwrap(), b"pending");
 }
 
 #[test]

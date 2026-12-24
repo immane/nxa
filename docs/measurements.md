@@ -107,6 +107,13 @@ deletion, renumbering and rejection of a repeated stale command. Fresh
 executable copies sometimes timed out before `--version` on this host;
 the session fixture now runs before the timed dispatch checks.
 
+After Linux integration, removing built-in revision 5 conversion reduced
+the signed macOS multicall from 4,443,856 to 4,378,016 B and the DMG from
+1,473,998 to 1,452,610 B (21,388 B saved, 21,949 B headroom). The image
+still exceeds the warning threshold. Mounted checks passed with a direct
+revision 6 fixture, including rejection of the removed command. The
+standalone macOS script was tested separately against the signed binary.
+
 Run the `nxa-session` `release-package` test binary with `--ignored
 --nocapture measure_history_reads` under `/usr/bin/time -l`, in a fresh
 process for each `NXA_BENCH_BATCHES` value. Each batch contains 256
