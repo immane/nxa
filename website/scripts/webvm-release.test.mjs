@@ -1,6 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { downloadWebVmPackage } from './webvm-release.mjs';
+import { downloadWebVmPackage, latestMacDmg } from './webvm-release.mjs';
+
+test('reports the exact macOS arm64 DMG size without downloading the asset', async () => {
+  const result = await latestMacDmg(async url => {
+    assert.ok(url.endsWith('/releases/latest'));
+    return Response.json({ tag_name: 'v1.2.3', assets: [
+      { name: 'nxa-1.2.3-aarch64-apple-darwin.dmg.sha256', size: 98 },
+      { name: 'nxa-1.2.3-x86_64-apple-darwin.dmg', size: 500 },
+      { name: 'nxa-1.2.3-aarch64-apple-darwin.dmg', size: 1234567 },
+    ] });
+  });
+  assert.deepEqual(result, { tag: 'v1.2.3', size: 1234567 });
+});
+
+test('uses a published beta when Latest is absent, skipping drafts and mismatched versions', async () => {
+  const beta = { tag_name: 'v1.0.0-beta.2', prerelease: true,
+    assets: [{ name: 'nxa-1.0.0-beta.2-aarch64-apple-darwin.dmg', size: 42 }] };
+  const result = await latestMacDmg(async url => url.endsWith('/latest')
+    ? new Response(null, { status: 404 })
+    : Response.json([
+      { ...beta, draft: true, assets: [{ ...beta.assets[0], size: 100 }] },
+      { ...beta, tag_name: 'v1.0.0-beta.3' },
+      beta,
+    ]));
+  assert.deepEqual(result, { tag: beta.tag_name, size: 42 });
+});
 
 const release = {
   tag_name: 'v1.0.0',

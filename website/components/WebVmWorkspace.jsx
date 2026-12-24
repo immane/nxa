@@ -70,7 +70,7 @@ function previewAddress(port, path) {
   return `http://localhost:${port}${normalizePreviewPath(path)}`;
 }
 
-function BrowserPanel({ client, active, t, refreshKey = 0, previewTarget, appearance, onSite, workspaceRef, fullscreenMode }) {
+function BrowserPanel({ client, active, t, refreshKey = 0, previewTarget, appearance, onSite, onVisualsActive, workspaceRef, fullscreenMode }) {
   const allowedPorts = Array.isArray(client.config?.allowedPorts)
     ? client.config.allowedPorts.filter((port) => Number.isInteger(port) && port > 0 && port < 65536)
     : [];
@@ -162,6 +162,13 @@ function BrowserPanel({ client, active, t, refreshKey = 0, previewTarget, appear
   useEffect(() => {
     siteLayout.current?.schedule();
   }, [appearance, theme, active, fullscreenMode]);
+
+  const visualsActive = Boolean(theme || effectsActive);
+  useEffect(() => {
+    if (!visualsActive) return;
+    onVisualsActive(true);
+    return () => onVisualsActive(false);
+  }, [visualsActive, onVisualsActive]);
 
   useEffect(() => {
     if (!theme) return;
@@ -673,7 +680,7 @@ function WebFrame({ client, onFailure, t, ask, onOpenPreview }) {
   );
 }
 
-export default function WebVmWorkspace({ appearance, onSite }) {
+export default function WebVmWorkspace({ appearance, onSite, onVisualsActive }) {
   const { t } = useI18n();
   const { layout = {}, text = {} } = appearance ?? {};
   const hidden = layout.hide ?? [];
@@ -941,6 +948,7 @@ export default function WebVmWorkspace({ appearance, onSite }) {
       </div>
       {layout.notice === "above" ? notice : null}
       {text["workspace.before"] && <p className="site-workspace-caption" data-nxa-region="workspace.before">{text["workspace.before"]}</p>}
+      <div className="workspace-trim" aria-hidden="true" />
       <div
         ref={workspaceRef}
         data-nxa-region="workspace.frame"
@@ -1021,7 +1029,8 @@ export default function WebVmWorkspace({ appearance, onSite }) {
                 ) : id === "browser" ? (
                   <BrowserPanel client={client} active={view === id} t={t}
                     refreshKey={workspaceRevision} previewTarget={previewTarget}
-                    appearance={appearance} onSite={onSite} workspaceRef={workspaceRef} fullscreenMode={fullscreenMode} />
+                    appearance={appearance} onSite={onSite} onVisualsActive={onVisualsActive}
+                    workspaceRef={workspaceRef} fullscreenMode={fullscreenMode} />
                 ) : id === "files" ? (
                   <VmFilesPanel
                     ask={ask}

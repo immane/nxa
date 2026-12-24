@@ -20,6 +20,10 @@ No server executes user tasks or proxies model traffic for the demo.
 - Browser-local checkpoints in OPFS/IndexedDB with automatic initial save,
   reload restore and TUI repaint after restore.
 - Ten complete locales with URL, storage and browser-language resolution.
+- The footer theme picker defaults to Auto, selecting Christmas from December 20
+  through January 7 (local time). Manual choices persist in local storage. Christmas
+  adds snowfall, snow on panel edges and a pixel Santa hat on the Playground.
+  Reduced motion keeps the decorations static.
 - Strict CSP, frame and content-type headers; no external script or proxy
   dependency for page delivery.
 
@@ -61,6 +65,11 @@ v86 and firmware into `public/webvm/{v86,firmware}` and generates
 `public/webvm/config.json`. A local `../dist/webvm/manifest.json` takes
 precedence for the guest. `NXA_WEBVM_V86_DIR` and `NXA_WEBVM_FIRMWARE_DIR`
 optionally override the bundled emulator and firmware.
+The landing page reads the macOS arm64 DMG size and tag from GitHub Latest
+at build time and revalidates on demand after an hour. If Latest lacks the
+DMG, it checks recent published releases, including betas. If metadata is
+unavailable, the card links to GitHub Releases without a size or version.
+
 For release discovery, CI sets `NXA_WEBVM_GITHUB_TOKEN` to the job's
 read-only token. Only GitHub API metadata requests use it; public asset
 downloads remain anonymous and are checked against the release digest.
@@ -277,6 +286,10 @@ flowchart TB
   - `nxa.site.set({theme, layout, text})` validates and replaces the host page
     edit: colors, section order and width, optional copy, and workspace
     captions. `nxa.site.clear()` restores defaults without stopping effects.
+  - A preview palette, a nonempty site theme, or either visual layer suspends
+    the footer theme until the last visual override clears. Text and layout
+    edits alone keep the selected theme. Preview changes never overwrite the
+    visitor's saved preference.
   - `nxa.site.onLayout(callback)` subscribes to viewport-relative bounds for
     named host regions. Generated layers receive the same snapshot in a
     `layout` event and can follow the workspace frame as the page moves.

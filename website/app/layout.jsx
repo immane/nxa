@@ -1,5 +1,6 @@
 import "@xterm/xterm/css/xterm.css";
 import "./globals.css";
+import "./themes.css";
 import { I18nProvider } from "../components/I18n";
 import { Analytics } from "@vercel/analytics/next";
 import en from "../i18n/en.json";
