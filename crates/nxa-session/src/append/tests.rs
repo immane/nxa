@@ -543,10 +543,12 @@ fn old_or_incomplete_exchanges_do_not_leak_into_restore() {
 #[ignore = "manual store measurement; run one process per NXA_BENCH_BATCHES value"]
 fn measure_history_reads() {
     use std::time::Instant;
-    let batches = std::env::var("NXA_BENCH_BATCHES")
-        .unwrap()
-        .parse::<usize>()
-        .unwrap();
+    // The complete CI suite runs ignored tests. Ten reverse pages need 1,000 records.
+    let batches = match std::env::var("NXA_BENCH_BATCHES") {
+        Err(std::env::VarError::NotPresent) => 4,
+        value => value.unwrap().parse::<usize>().unwrap(),
+    };
+    assert!(batches >= 4, "NXA_BENCH_BATCHES must be at least 4");
     let root = Root::new();
     let mut store = root.open();
     let cp = checkpoint("bench", 0);
