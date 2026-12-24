@@ -89,7 +89,22 @@ Each `sessions/<hex>/events.jsonl` starts with a header and checkpoint.
 Each subsequent LF-terminated document is validated independently. Writers
 sync before acknowledging; only a writer may truncate an incomplete tail.
 The streamed `session-index.json` has an epoch header and sorted metadata
-rows. Use `SessionStore::list_page` until `next` is absent; refresh on epoch
+rows. Every row requires `title`: null until the first usable user prompt,
+otherwise its whitespace-compacted first 80 characters plus `…` if truncated
+(`Image attachment` for an image-only prompt). The first prompt and title
+publish together; deleting records recomputes the title from retained history.
+Listings read only the index and project bindings.
+
+For a macOS development store created before this field was added, close
+all clients and run the following commands. The script backs up the index
+beside the store and atomically replaces only the index.
+
+```sh
+python3 scripts/migrate-macos-sessions.py --index-titles --dry-run
+python3 scripts/migrate-macos-sessions.py --index-titles --yes
+```
+
+Use `SessionStore::list_page` until `next` is absent; refresh on epoch
 change. Runtime uses `restore_window` for whole exchanges and keeps the
 original source high-water mark. Size crossings generate an advisory
 diagnostic. No production directory is converted by this entry point.

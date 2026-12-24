@@ -7,6 +7,7 @@ pub(in crate::append) struct Plan<'a> {
     log: &'a Log,
     removed: Vec<u64>,
     checkpoint: SessionCheckpoint,
+    title: Option<String>,
 }
 
 impl Log {
@@ -44,6 +45,7 @@ impl<'a> Plan<'a> {
         let mut last = 0;
         let mut affected = HashSet::new();
         let mut messages = Vec::new();
+        let mut title = None;
         let mut budget = 0usize;
         while last < log.last {
             for source in log.page(last, SOURCE_PAGE_SIZE)? {
@@ -99,6 +101,9 @@ impl<'a> Plan<'a> {
                     removed.push(seq);
                     affected.insert(run.clone());
                     continue;
+                }
+                if title.is_none() {
+                    title = source.prompt_title();
                 }
                 if starts {
                     messages.clear();
@@ -157,6 +162,7 @@ impl<'a> Plan<'a> {
             log,
             removed,
             checkpoint,
+            title,
         })
     }
 
@@ -316,13 +322,15 @@ impl AppendOnlySessionStore {
         let plan = Plan::build(&log, selected)?;
         let mut bytes = 0u64;
         let mut target = entry.clone();
+        target.title = plan.title.clone();
+        target.revision = plan.checkpoint.logical_revision();
         target.generation = self.index()?.epoch.checked_add(1).ok_or_else(invalid)?;
         plan.emit(&target, &mut |data| {
             bytes = bytes.checked_add(data.len() as u64).ok_or_else(invalid)?;
             Ok(())
         })?;
         if version.is_some() {
-            self.publish_change(id, Some(&entry), Some(&plan.checkpoint), None, Some(&plan))?;
+            self.publish_change(id, Some(&entry), Some(target), None, None, Some(&plan))?;
         }
         Ok(
             json!({"version":log.version(),"sequences":plan.removed,"temporary_bytes":bytes,"original_bytes":log.end,"change_bytes":bytes as i64-log.end as i64,"applied":version.is_some()}),

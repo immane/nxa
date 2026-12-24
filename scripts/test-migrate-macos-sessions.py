@@ -205,6 +205,32 @@ class MigrationScriptTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_index_titles_preserves_logs_and_backs_up_once(self):
+        fixture = self.standard_fixture()
+        self.assertEqual(fixture.run("--yes").returncode, 0)
+        index = fixture.root / "session-index.json"
+        header, *rows = json.loads(index.read_bytes())
+        expected = {row["session"]: row.pop("title") for row in rows}
+        self.assertEqual(expected["dup"], "desktop dup")
+        old = ("[" + json.dumps(header) + "\n" + "".join(
+            "," + json.dumps(row) + "\n" for row in rows
+        ) + "]\n").encode()
+        write_private(index, old)
+        before = tree_contents(fixture.root)
+        self.assertEqual(fixture.run("--index-titles", "--dry-run").returncode, 0)
+        self.assertEqual(tree_contents(fixture.root), before)
+        for _ in range(2):
+            result = fixture.run("--index-titles", "--yes")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        backups = list(fixture.root.parent.glob("sessions.index-backup-*.json"))
+        self.assertEqual([path.read_bytes() for path in backups], [old])
+        updated, *entries = json.loads(index.read_bytes())
+        self.assertEqual(updated["epoch"], header["epoch"] + 1)
+        self.assertEqual({row["session"]: row["title"] for row in entries}, expected)
+        after = tree_contents(fixture.root)
+        del before[index.name], after[index.name]
+        self.assertEqual(before, after)
+
     def standard_fixture(self) -> Fixture:
         fixture = Fixture(self.base / "standard")
         desktop_dup = snapshot(

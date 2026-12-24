@@ -87,7 +87,7 @@ struct Operation {
 enum Change {
     Duplicate,
     Checkpoint(SessionCheckpoint),
-    Sources(u64, RunId),
+    Sources(u64, RunId, Option<String>),
     Operation(Key, Operation),
 }
 
@@ -111,7 +111,7 @@ pub(super) struct Log {
     pub threshold: u64,
 }
 
-pub(super) fn recover_checkpoint(
+pub(super) fn recover_append(
     path: &Path,
     old: &Entry,
     new: &Entry,
@@ -124,14 +124,13 @@ pub(super) fn recover_checkpoint(
     let mut input = reader(&file, offset);
     let mut buf = Vec::new();
     let complete = if let Some(value) = next(&mut input, &mut buf)? {
-        let ("checkpoint", record) = event(&value)? else {
-            return Err(invalid());
+        let expected = if old.revision == new.revision {
+            "source_batch"
+        } else {
+            "checkpoint"
         };
-        let cp = parse_checkpoint(record)?;
-        if cp.session() != &new.id
-            || cp.logical_revision() != new.revision
-            || offset + buf.len() as u64 != private(&file)?.len()
-        {
+        // Log::open checks the resulting revision and title against the new row.
+        if event(&value)?.0 != expected || offset + buf.len() as u64 != private(&file)?.len() {
             return Err(invalid());
         }
         true
@@ -213,6 +212,7 @@ impl Log {
             warning: false,
             threshold: WARNING_BYTES,
         };
+        let indexed_title = log.entry.title.take();
         let scan = log.file.try_clone().map_err(io_error)?;
         let mut input = reader(&scan, end);
         while let Some(value) = next(&mut input, &mut buf)? {
@@ -221,6 +221,7 @@ impl Log {
         }
         if log.end + buf.len() as u64 != len
             || log.entry.revision != log.checkpoint.logical_revision()
+            || log.entry.title != indexed_title
             || !log.matches(&private(&log.file)?)
         {
             return Err(invalid());
@@ -288,6 +289,7 @@ impl Log {
                     .filter(|batch| !batch.is_empty())
                     .ok_or_else(invalid)?;
                 let mut last = self.last;
+                let mut title = None;
                 let mut previous = None;
                 for value in records {
                     let source = parse_source_record(value)?;
@@ -304,6 +306,9 @@ impl Log {
                             return Err(store_error("conflicting source sequence"));
                         }
                     } else if last.checked_add(1) == Some(seq) {
+                        if self.entry.title.is_none() && title.is_none() {
+                            title = source.prompt_title();
+                        }
                         last = seq;
                     } else {
                         return Err(store_error("source sequence gap"));
@@ -314,7 +319,7 @@ impl Log {
                 Ok(if last == self.last {
                     Change::Duplicate
                 } else {
-                    Change::Sources(last, run)
+                    Change::Sources(last, run, title)
                 })
             }
             "intent" | "outcome" => {
@@ -382,7 +387,10 @@ impl Log {
                     self.operations.insert(key, op);
                 }
             }
-            Change::Sources(last, run) => {
+            Change::Sources(last, run, title) => {
+                if title.is_some() {
+                    self.entry.title = title;
+                }
                 self.latest_run = Some(run);
                 let first = self.last + 1;
                 if self.spans.last().is_none_or(|s| {
@@ -519,14 +527,20 @@ impl Log {
         Ok(())
     }
 
-    pub fn append_items(
-        &mut self,
+    pub fn new_title(&self, bytes: &[u8]) -> Result<Option<String>, AgentError> {
+        if self.entry.title.is_none()
+            && let Change::Sources(_, _, title) = self.validate(&document(bytes)?)?
+        {
+            return Ok(title);
+        }
+        Ok(None)
+    }
+
+    pub fn encode_items(
+        &self,
         run: &RunId,
         items: &[ModelContextItem],
-    ) -> Result<u64, AgentError> {
-        if items.is_empty() {
-            return Ok(self.last);
-        }
+    ) -> Result<Vec<u8>, AgentError> {
         let mut bytes = br#"{"kind":"source_batch","record":["#.to_vec();
         let mut seq = self.last;
         for item in items {
@@ -543,7 +557,6 @@ impl Log {
             bytes.extend_from_slice(&encoded);
         }
         bytes.extend_from_slice(b"]}\n");
-        self.append(&bytes)?;
-        Ok(self.last)
+        Ok(bytes)
     }
 }

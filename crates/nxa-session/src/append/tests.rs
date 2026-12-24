@@ -122,6 +122,7 @@ fn interrupted_create_and_delete_finish_from_the_pending_delta() {
     let entry = Entry {
         id: id.clone(),
         generation: 1,
+        title: None,
         revision: 0,
         project: "default".into(),
     };
@@ -138,7 +139,7 @@ fn interrupted_create_and_delete_finish_from_the_pending_delta() {
     )
     .unwrap();
     let pending = root.0.join("session-pending.json");
-    let row = json!({"session":"pending","generation":1,"logical_revision":0,"project":"default"});
+    let row = entry.value();
     let create = json!({"epoch":0,"before":null,"after":row,"offset":0});
     atomic_write(
         &pending,
@@ -309,7 +310,8 @@ fn rewrite_recovery_finishes_before_or_after_the_body_rename() {
         let dir = store.directory(id);
         let before = store.lookup(id).unwrap().unwrap();
         let after = Entry {
-            generation: 2,
+            generation: 3,
+            title: None,
             revision: 1,
             ..before.clone()
         };
@@ -320,7 +322,7 @@ fn rewrite_recovery_finishes_before_or_after_the_body_rename() {
         .unwrap();
         let stage = dir.join("events.new");
         atomic_write(&stage, &body, &mut false, sync_directory).unwrap();
-        let pending = json!({"epoch":1,"before":before.value(),"after":after.value(),"offset":0});
+        let pending = json!({"epoch":2,"before":before.value(),"after":after.value(),"offset":0});
         atomic_write(
             &root.0.join("session-pending.json"),
             pending.to_string().as_bytes(),
@@ -600,9 +602,14 @@ fn log_exceeds_snapshot_byte_node_and_count_budgets_and_restores_a_tail() {
     let id = cp.session();
     store.save_checkpoint(&cp).unwrap();
     let path = store.directory(id).join(EVENTS);
-    let index = fs::read(root.0.join(index::INDEX)).unwrap();
     let batch = vec![user(&"a".repeat(1024)); 256];
-    for _ in 0..100 {
+    store.append_source_items(id, &run(), &batch).unwrap();
+    assert_eq!(
+        store.list_page(None, 1).unwrap().titles[id],
+        format!("{}…", "a".repeat(80))
+    );
+    let index = fs::read(root.0.join(index::INDEX)).unwrap();
+    for _ in 1..100 {
         store.append_source_items(id, &run(), &batch).unwrap();
     }
     assert!(fs::metadata(&path).unwrap().len() > MAX_STORE_BYTES as u64);
@@ -668,6 +675,55 @@ fn complete_conflicts_are_not_repaired_and_a_torn_batch_is_never_visible() {
 }
 
 #[test]
+fn first_prompt_and_index_title_recover_together() {
+    for complete in [false, true] {
+        let root = Root::new();
+        let mut store = root.open();
+        let cp = checkpoint("first", 0);
+        let id = cp.session();
+        store.save_checkpoint(&cp).unwrap();
+        let path = store.directory(id).join(EVENTS);
+        let before = store.lookup(id).unwrap().unwrap();
+        let after = Entry {
+            title: Some("first prompt".into()),
+            ..before.clone()
+        };
+        let pending = json!({"epoch":1,"before":before.value(),"after":after.value(),"offset":fs::metadata(&path).unwrap().len()});
+        atomic_write(
+            &root.0.join("session-pending.json"),
+            pending.to_string().as_bytes(),
+            &mut false,
+            sync_directory,
+        )
+        .unwrap();
+        let mut bytes = store
+            .writer(id)
+            .unwrap()
+            .encode_items(&run(), &[user("first\nprompt")])
+            .unwrap();
+        if !complete {
+            bytes.pop();
+        }
+        append(&path, &bytes);
+        drop(store);
+        let mut store = root.open();
+        assert_eq!(store.last_source_sequence(id).unwrap(), u64::from(complete));
+        assert_eq!(
+            store.list_page(None, 1).unwrap().titles.contains_key(id),
+            complete
+        );
+        let record = SourceRecord::new(id.clone(), 1, run(), user("first\nprompt")).unwrap();
+        store.append_source_record(&record).unwrap();
+        drop(store);
+        fs::remove_file(path).unwrap();
+        assert_eq!(
+            root.open().list_page(None, 1).unwrap().titles[id],
+            "first prompt"
+        );
+    }
+}
+
+#[test]
 fn checkpoint_publication_recovers_at_either_side_of_the_log_sync() {
     for complete in [false, true] {
         let root = Root::new();
@@ -678,8 +734,12 @@ fn checkpoint_publication_recovers_at_either_side_of_the_log_sync() {
         store.save_checkpoint(&cp).unwrap();
         let path = store.directory(id).join(EVENTS);
         let original = fs::read(&path).unwrap();
-        let pending = json!({"epoch":1,"before":{"session":"checkpoint","generation":1,"logical_revision":0,"project":"default"},
-            "after":{"session":"checkpoint","generation":1,"logical_revision":1,"project":"default"},"offset":original.len()});
+        let before = store.lookup(id).unwrap().unwrap();
+        let after = Entry {
+            revision: 1,
+            ..before.clone()
+        };
+        let pending = json!({"epoch":1,"before":before.value(),"after":after.value(),"offset":original.len()});
         atomic_write(
             &root.0.join("session-pending.json"),
             pending.to_string().as_bytes(),

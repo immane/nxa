@@ -17,6 +17,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import time
@@ -1617,6 +1618,20 @@ def read_histories(
     return selected, duplicates, len(entries)
 
 
+def prompt_title(sources) -> str | None:
+    for source in sources:
+        item = source["item"]
+        if item["kind"] not in ("user_text", "user_image", "user_images"):
+            continue
+        # Python's split() also treats U+001C..U+001F as whitespace; Rust does not.
+        text = " ".join(re.findall(r"[\S\x1c-\x1f]+", item["text"]))
+        if text:
+            return text[:80] + ("…" if len(text) > 80 else "")
+        if item["kind"] != "user_text" and not item["text"]:
+            return "Image attachment"
+    return None
+
+
 def make_index(histories: dict[str, History]) -> bytes:
     epochs = len(histories)
     order = sorted(histories)
@@ -1628,6 +1643,7 @@ def make_index(histories: dict[str, History]) -> bytes:
                 "session": session,
                 "generation": number,
                 "logical_revision": history.checkpoint["logical_revision"],
+                "title": prompt_title(history.sources),
             }
         )
         chunks.append(b"," + row + b"\n")
@@ -1706,7 +1722,7 @@ def line_from(reader, limit: int) -> bytes | None:
     return line[:-1]
 
 
-def validate_index(root: Path) -> tuple[int, dict[str, dict]]:
+def validate_index(root: Path, *, allow_untitled=False) -> tuple[int, dict[str, dict]]:
     index_raw = read_private_file(root / "session-index.json", MAX_STORE_BYTES)
     bindings_raw = read_private_file(root / "session-projects.json", MAX_STORE_BYTES)
     if index_raw is None or bindings_raw is None:
@@ -1745,7 +1761,10 @@ def validate_index(root: Path) -> tuple[int, dict[str, dict]]:
         if not row_line.startswith(b",") or not row_line.endswith(b"\n"):
             raise invalid()
         data = parse_document(row_line[1:-1], 4096)
-        check_keys(data, ("session", "generation", "logical_revision"))
+        keys = ("session", "generation", "logical_revision")
+        if not allow_untitled or "title" in data:
+            keys += ("title",)
+        check_keys(data, keys)
         session = checked_id(data["session"], "session")
         pair = binding_line[len(b"," if previous is not None else b"") : -1]
         wrap = b"{" + pair + b"}"
@@ -1758,6 +1777,11 @@ def validate_index(root: Path) -> tuple[int, dict[str, dict]]:
             "logical_revision": as_u64(data["logical_revision"]),
             "project": project_id(data["project"]),
         }
+        if "title" in data:
+            title = data["title"]
+            if title is not None and not 1 <= len(as_string(title)) <= 81:
+                raise invalid()
+            entry["title"] = title
         if entry["generation"] == 0 or entry["generation"] > epoch:
             raise invalid()
         if previous is not None and previous >= session:
@@ -1895,6 +1919,48 @@ def validate_log(path: Path, entry: dict) -> tuple[dict, list[tuple[str, object]
         return checkpoint, events
 
 
+def index_titles(root: Path, *, dry: bool) -> None:
+    private_directory(root)
+    with contextlib.ExitStack() as locks:
+        if not dry:
+            locks.enter_context(exclusive_file_lock(sibling(root, ".migration.lock"), create=True))
+            locks.enter_context(exclusive_file_lock(root / "session-store.lock", create=False))
+            locks.enter_context(exclusive_file_lock(root / "index.lock", create=False))
+        if read_marker(sibling(root, ".migration.json")) is not None or os.path.lexists(root / "session-pending.json"):
+            raise fail("finish pending session publication before indexing titles")
+        private_directory(root / "sessions")
+        epoch, entries = validate_index(root, allow_untitled=True)
+        if all("title" in row for row in entries.values()):
+            print("titles already indexed")
+            return
+        if any("title" in row for row in entries.values()):
+            raise invalid()
+        chunks = [b"[" + compact({"revision": REVISION, "epoch": as_u64(epoch + 1)}) + b"\n"]
+        named = 0
+        for session, row in entries.items():
+            directory = session_directory(root, session)
+            private_directory(directory)
+            _, events = validate_log(directory / "events.jsonl", row)
+            row["title"] = prompt_title(
+                source for kind, batch in events if kind == "source_batch" for source in batch
+            )
+            named += row["title"] is not None
+            del row["project"]
+            line = b"," + compact(row) + b"\n"
+            if len(line) > 4096:
+                raise invalid()
+            chunks.append(line)
+        print(f"Titles: {named}/{len(entries)} sessions")
+        if dry:
+            return
+        index = root / "session-index.json"
+        backup = sibling(root, f".index-backup-{time.time_ns()}.json")
+        write_new_file(backup, read_private_file(index, MAX_STORE_BYTES))
+        sync_directory(root.parent)
+        print(f"Index backup: {backup}")
+        atomic_write(index, b"".join(chunks) + b"]\n")
+
+
 def verify_store(root: Path, histories: dict[str, History]) -> None:
     epoch, entries = validate_index(root)
     if set(entries) != set(histories):
@@ -1907,6 +1973,7 @@ def verify_store(root: Path, histories: dict[str, History]) -> None:
         entry = entries[session]
         if (
             entry["project"] != history.project
+            or entry["title"] != prompt_title(history.sources)
             or entry["logical_revision"] != history.checkpoint["logical_revision"]
             or entry["generation"] == 0
             or entry["generation"] > epoch
@@ -2133,10 +2200,11 @@ def migrate(
 
 def usage(stream=sys.stderr) -> None:
     print(
-        "Usage: migrate-macos-sessions.py [--from legacy-v5] [--dry-run | --yes] [--store DIR]\n"
+        "Usage: migrate-macos-sessions.py [--from legacy-v5 | --index-titles] [--dry-run | --yes] [--store DIR]\n"
         "Migrate macOS revision-5 desktop/TUI snapshots to revision 6.\n"
         "\n"
         "  --from legacy-v5  Explicitly identify the source format (only supported value)\n"
+        "  --index-titles    Back up and update a pre-title revision-6 index only\n"
         "  --store DIR       Use DIR as the TUI root and destination\n"
         "  --dry-run         Print the selection plan without modifying files\n"
         "  --yes             Apply without the interactive confirmation\n"
@@ -2162,6 +2230,7 @@ def main(argv: list[str]) -> int:
     os.umask(0o077)
     store = None
     from_value = False
+    titles = False
     dry = False
     yes = False
     args = iter(argv)
@@ -2188,8 +2257,12 @@ def main(argv: list[str]) -> int:
                 store = next(args)
                 if not store:
                     raise ValueError
+            elif arg == "--index-titles":
+                if titles or from_value:
+                    raise ValueError
+                titles = True
             elif arg == "--from":
-                if from_value or next(args) != LEGACY_SOURCE:
+                if titles or from_value or next(args) != LEGACY_SOURCE:
                     raise ValueError
                 from_value = True
             else:
@@ -2205,6 +2278,16 @@ def main(argv: list[str]) -> int:
         root = Path(os.path.abspath(store)) if store else default_data_dir()
         if str(root) == "/":
             raise invalid()
+        if titles:
+            if not yes:
+                index_titles(root, dry=True)
+                if dry:
+                    return 0
+                print(f"Back up and update the session index in {root}?", file=sys.stderr)
+                if not confirm():
+                    return 1
+            index_titles(root, dry=False)
+            return 0
         mapping = build_mapping(root, custom)
         if dry:
             migrate(root, mapping, dry=True)

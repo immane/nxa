@@ -236,6 +236,27 @@ impl SourceRecord {
     pub fn item(&self) -> &ModelContextItem {
         &self.item
     }
+
+    /// Bounded listing label from a user prompt, never a tool or assistant payload.
+    pub fn prompt_title(&self) -> Option<String> {
+        let text = match self.item() {
+            ModelContextItem::UserText(text) => text.as_str(),
+            ModelContextItem::UserImage {
+                text: Some(text), ..
+            } => text.as_str(),
+            ModelContextItem::UserImage { text: None, .. } => {
+                return Some("Image attachment".into());
+            }
+            _ => return None,
+        };
+        let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut chars = compact.chars();
+        let mut title: String = chars.by_ref().take(80).collect();
+        if chars.next().is_some() {
+            title.push('…');
+        }
+        (!title.is_empty()).then_some(title)
+    }
 }
 
 /// Bounded session-metadata lookup result.
@@ -289,6 +310,8 @@ pub struct SessionPage {
     pub sessions: Vec<SessionMetadata>,
     /// Parallel project IDs for indexed, project-bound stores.
     pub projects: Vec<String>,
+    /// Indexed first-prompt labels for sessions that have a prompt.
+    pub titles: std::collections::HashMap<SessionId, String>,
     pub next: Option<SessionCursor>,
 }
 

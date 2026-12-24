@@ -189,8 +189,9 @@ Require a header and initial checkpoint before publishing a session.
    readers ignore and report it, only the exclusive writer truncates and
    syncs to the last valid LF before appending.
 3. Append through a validated private descriptor, sync the log, then advance
-   the committed offset and acknowledge. Do not rewrite the index on source
-   or operation appends. Keep the runtime's existing cancellation deadlines
+   the committed offset and acknowledge. Only the first source batch that
+   establishes a title uses the indexed publication protocol; other source
+   and operation appends skip the index. Keep the runtime's existing cancellation deadlines
    and worker ownership. A partial write or uncertain sync fences that
    session until reopen and reconciliation; no blind retry or tool dispatch.
    Removing merge reservations does not reserve physical disk for outcomes.

@@ -2938,10 +2938,13 @@ impl Server {
                 );
             };
             let next = page.next.map(|c| c.encode());
-            let items=page.sessions.into_iter().zip(page.projects).map(|(m,project)|serde_json::json!({
-                "session":m.session.as_str(),"logical_revision":m.logical_revision,"project":project,
-                "active":live.contains(m.session.as_str()),"title":m.session.as_str()
-            })).collect::<Vec<_>>();
+            let items = page.sessions.into_iter().zip(page.projects).map(|(m, project)| {
+                serde_json::json!({
+                    "session": m.session.as_str(), "logical_revision": m.logical_revision,
+                    "project": project, "active": live.contains(m.session.as_str()),
+                    "title": page.titles.get(&m.session).map(String::as_str).unwrap_or("Saved session")
+                })
+            }).collect::<Vec<_>>();
             return json_response(
                 200,
                 &body_json(
@@ -2968,20 +2971,7 @@ impl Server {
             let title = store
                 .load_source_records(&metadata.session, 0, 10)
                 .ok()
-                .and_then(|records| {
-                    records.into_iter().find_map(|record| match record.item() {
-                        nxa_core::ModelContextItem::UserText(text) => {
-                            Some(session_title(text.as_str()))
-                        }
-                        nxa_core::ModelContextItem::UserImage { text, .. } => {
-                            Some(text.as_ref().map_or_else(
-                                || "Image attachment".to_owned(),
-                                |text| session_title(text.as_str()),
-                            ))
-                        }
-                        _ => None,
-                    })
-                })
+                .and_then(|records| records.iter().find_map(|record| record.prompt_title()))
                 .unwrap_or_else(|| "Saved session".to_owned());
             let messages = store.last_source_sequence(&metadata.session).unwrap_or(0);
             let mut item = serde_json::json!({
@@ -6280,15 +6270,6 @@ fn requested_delegation(body: &Value) -> Result<bool, Response> {
     }
 }
 
-fn session_title(text: &str) -> String {
-    let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if compact.chars().count() <= 80 {
-        compact
-    } else {
-        format!("{}…", compact.chars().take(80).collect::<String>())
-    }
-}
-
 /// Parses an optional positive `u32` update field.
 ///
 /// `Ok(None)` means the field was omitted and the caller should preserve its
@@ -6968,6 +6949,70 @@ mod tests {
             drop(runtime);
         }
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn indexed_sidebar_titles_follow_first_prompt_across_reopen_and_rewrite() {
+        use nxa_core::{ModelContextItem, STORE_FORMAT_REVISION, SessionCheckpoint, SessionStore};
+        use nxa_session::DirectorySessionStore;
+
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-sidebar-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root = directory.join("sessions");
+        let session = SessionId::new("sess-web-sidebar").unwrap();
+        let store = DirectorySessionStore::open_unified(&root).unwrap();
+        let mut writer = store.for_project("project-1").unwrap();
+        writer
+            .initialize_session(
+                &SessionCheckpoint::new(
+                    session.clone(),
+                    STORE_FORMAT_REVISION,
+                    0,
+                    Vec::new(),
+                    WEB_PROFILE,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut server = Server::scripted_for_tests(executor.handle().clone());
+        server.set_session_store(SessionStoreHandle::new(Box::new(store)));
+        let title = |server: &Server| {
+            let listed: Value = serde_json::from_slice(&server.saved_sessions().body).unwrap();
+            listed["sessions"][0]["title"].clone()
+        };
+        assert_eq!(title(&server), "Saved session");
+        writer
+            .append_source_items(
+                &session,
+                &RunId::new("run-sidebar").unwrap(),
+                &[
+                    ModelContextItem::user_text("第一条\n  消息").unwrap(),
+                    ModelContextItem::user_text("新".repeat(90)).unwrap(),
+                ],
+            )
+            .unwrap();
+        assert_eq!(title(&server), "第一条 消息");
+        drop(writer);
+        let reopened = DirectorySessionStore::open_unified(&root).unwrap();
+        server.set_session_store(SessionStoreHandle::new(Box::new(reopened)));
+        assert_eq!(title(&server), "第一条 消息");
+        let other = DirectorySessionStore::open_unified(&root).unwrap();
+        let preview = other.delete_records(&session, &[1], None).unwrap();
+        other
+            .delete_records(&session, &[1], preview["version"].as_str())
+            .unwrap();
+        assert_eq!(title(&server), format!("{}…", "新".repeat(80)));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
