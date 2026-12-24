@@ -349,6 +349,22 @@ try {
   result.flags.reloadRestore = true;
   // The guest retains its previous frame; a fresh xterm needs the whole TUI painted again.
   await page.waitForFunction(() => document.querySelector('#demo-panel-terminal .xterm-rows')?.textContent?.includes('composer'), null, { timeout: 10000 });
+  await page.locator('#demo-tab-terminal').click();
+  await page.evaluate(() => {
+    const term = document.querySelector('#demo-panel-terminal .vm-terminal').__xterm;
+    if (term.buffer.active.type !== 'alternate') throw new Error('restored TUI has terminal scrollback');
+    window.tuiInput = [];
+    window.tuiListener = term.onData(data => window.tuiInput.push(data));
+  });
+  await page.locator('#demo-panel-terminal .xterm-screen').click();
+  await page.mouse.wheel(0, -100);
+  await page.waitForFunction(() => window.tuiInput.some(data => data.startsWith('\x1b[<0;'))
+    && window.tuiInput.some(data => data.startsWith('\x1b[<64;')), null, { timeout: 5000 });
+  await page.evaluate(() => {
+    window.tuiListener.dispose();
+    delete window.tuiListener;
+    delete window.tuiInput;
+  });
   await page.locator('#demo-tab-web').click();
   await page.waitForFunction(() => {
     const shell = document.querySelector('#demo-panel-web iframe')?.contentDocument;

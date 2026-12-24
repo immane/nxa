@@ -194,8 +194,8 @@ flowchart TB
 ## WebVM workspace
 
 - **Terminal**: xterm.js attached to the guest nxa TUI (hvc1). After restoring
-  a checkpoint, the Worker triggers a resize repaint so a fresh xterm does not
-  stay blank.
+  a checkpoint, the panel restores the alternate screen and SGR mouse reporting
+  before displaying the resize repaint requested by the Worker.
 - **Web** (default): trusted nxa Web assets copied from `crates/nxa-server/web/`
   and served under `/nxa-web/`. The iframe requests the built-in **Matrix**
   (black and green digital rain) theme via `defaultTheme=matrix` when no valid

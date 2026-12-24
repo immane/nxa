@@ -333,7 +333,7 @@ function shellIntro(t, cols) {
   return `${lines.join("\r\n")}\r\n\r\n`;
 }
 
-function TerminalPanel({ client, channel, active, ariaLabel, t }) {
+function TerminalPanel({ client, channel, restored, active, ariaLabel, t }) {
   const containerRef = useRef(null);
   const termRef = useRef(null);
   const fitRef = useRef(null);
@@ -400,6 +400,11 @@ function TerminalPanel({ client, channel, active, ariaLabel, t }) {
         fitRef.current = fit;
         ptyRef.current = pty;
         if (containerRef.current) containerRef.current.__xterm = term;
+        if (channel === 1 && restored) {
+          // The guest resumes after TUI startup. Restore the alternate screen
+          // and SGR mouse reporting before replaying its resize repaint.
+          term.write("\x1b[?1049h\x1b[?1003h\x1b[?1006h");
+        }
         if (pty.text) {
           // Hide the boot-time `exec /bin/sh -l` echo so the intro sits above the prompt.
           const output = channel === 2
@@ -439,7 +444,7 @@ function TerminalPanel({ client, channel, active, ariaLabel, t }) {
       ptyRef.current = null;
       if (containerRef.current) delete containerRef.current.__xterm;
     };
-  }, [activated, client, channel]);
+  }, [activated, client, channel, restored]);
 
   useEffect(() => {
     if (!active) return;
@@ -1043,6 +1048,7 @@ export default function WebVmWorkspace({ appearance, onSite, onVisualsActive }) 
                   />
                 ) : (
                   <TerminalPanel client={client} channel={channel} active={view === id} t={t}
+                    restored={["restored", "recovered"].includes(readyInfo.checkpoint?.state)}
                     ariaLabel={id === "shell" ? t("demo.shellAria") : t("demo.terminalAria")} />
                 )}
               </div>
