@@ -187,6 +187,34 @@ pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
             return 1;
         }
     };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let onboarding_requested = match tui_workspace_onboarding_requested() {
+        Ok(requested) => requested,
+        Err(message) => {
+            write_stderr_line(&format!("nxa-headless: {message}"));
+            write_direct(&Frame::ProtocolError {
+                code: "startup-failed".to_owned(),
+                message: Some(message.to_owned()),
+                supported: None,
+            });
+            return 1;
+        }
+    };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let workspace_added =
+        match onboard_tui_workspace_if_requested(source.as_ref(), onboarding_requested) {
+            Ok(added) => added,
+            Err(error) => {
+                let message = format!("workspace onboarding failed: {}", error.message());
+                write_stderr_line(&format!("nxa-headless: {message}"));
+                write_direct(&Frame::ProtocolError {
+                    code: "startup-failed".to_owned(),
+                    message: Some(message),
+                    supported: None,
+                });
+                return 1;
+            }
+        };
     let history = match options.history.as_deref() {
         None => None,
         Some(directory) => match open_directory_session_store_with_source(directory, source) {
@@ -223,6 +251,11 @@ pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
             return 1;
         }
     };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if workspace_added {
+        // Stderr is the diagnostic stream; stdout stays protocol-only.
+        write_stderr_line(nxa_config::TUI_WORKSPACE_ADDED_MARKER);
+    }
 
     let shared = Arc::new(Shared::new(
         loaded,
@@ -755,6 +788,35 @@ impl Shared {
             active: Arc::new(ActiveState::new()),
             forwarder_data: OnceLock::new(),
         }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn tui_workspace_onboarding_requested() -> Result<bool, &'static str> {
+    parse_tui_workspace_onboarding(
+        std::env::var_os(nxa_config::TUI_WORKSPACE_ONBOARD_ENV).as_deref(),
+    )
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn onboard_tui_workspace_if_requested(
+    source: Option<&nxa_session::SharedHistorySource>,
+    requested: bool,
+) -> Result<bool, AgentError> {
+    // Only an interactive TUI launch carries this intent. Direct Headless
+    // starts never request automatic project registration.
+    match (requested, source) {
+        (true, Some(source)) => nxa_bootstrap::onboard_tui_workspace(source),
+        _ => Ok(false),
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn parse_tui_workspace_onboarding(value: Option<&std::ffi::OsStr>) -> Result<bool, &'static str> {
+    match value {
+        None => Ok(false),
+        Some(value) if value.to_str() == Some("1") => Ok(true),
+        Some(_) => Err("invalid TUI workspace onboarding intent"),
     }
 }
 
@@ -3592,5 +3654,70 @@ mod tests {
                 "queued terminal must be written before the writer stops: {text:?}"
             );
         });
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn workspace_onboarding_intent_requires_the_explicit_tui_value() {
+        use std::ffi::OsStr;
+
+        assert_eq!(parse_tui_workspace_onboarding(None), Ok(false));
+        assert_eq!(
+            parse_tui_workspace_onboarding(Some(OsStr::new("1"))),
+            Ok(true)
+        );
+        for invalid in ["", "0", "true", "shared", " 1", "1 "] {
+            assert_eq!(
+                parse_tui_workspace_onboarding(Some(OsStr::new(invalid))),
+                Err("invalid TUI workspace onboarding intent"),
+                "value {invalid:?}"
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn onboarding_requires_both_the_tui_intent_and_a_source() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "nxa-stdio-onboard-test-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let catalog = root.join("projects.json");
+        let store = root.join("sessions");
+        let source = nxa_session::SharedHistorySource::scoped(
+            Some(store),
+            Some(&workspace),
+            Some(catalog.clone()),
+            None,
+        );
+
+        assert!(
+            !onboard_tui_workspace_if_requested(Some(&source), false).unwrap(),
+            "a direct Headless start never registers a project"
+        );
+        assert!(!catalog.exists(), "no catalog write without TUI intent");
+        assert!(
+            !onboard_tui_workspace_if_requested(None, true).unwrap(),
+            "a launch without a shared source registers nothing"
+        );
+        assert!(!catalog.exists());
+
+        assert!(
+            onboard_tui_workspace_if_requested(Some(&source), true).unwrap(),
+            "the TUI launch registers a fresh workspace once"
+        );
+        assert!(catalog.exists());
+        assert!(
+            !onboard_tui_workspace_if_requested(Some(&source), true).unwrap(),
+            "reopening reuses the existing catalog entry"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

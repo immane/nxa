@@ -398,6 +398,18 @@ class MigrationScriptTests(unittest.TestCase):
             expected_previews={"only": ["custom"], "tui": ["custom tui"]},
         )
 
+    def test_catalog_high_water_is_validated_without_registering_a_project(self):
+        fixture = self.standard_fixture()
+        path = fixture.home / ".config" / "nxa" / "projects.json"
+        document = json.loads(path.read_text())
+        for value, valid in [(11, True), (7, False)]:
+            document["next"] = value
+            path.write_text(json.dumps(document))
+            before = path.read_bytes()
+            result = fixture.run("--dry-run")
+            self.assertEqual(result.returncode == 0, valid, result.stderr)
+            self.assertEqual(path.read_bytes(), before)
+
     def test_default_project_mapping_accepts_jsonc_comments(self):
         fixture = Fixture(self.base / "default-project")
         (fixture.home / ".config" / "nxa" / "projects.json").unlink()

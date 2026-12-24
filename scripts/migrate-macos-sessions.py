@@ -1077,7 +1077,7 @@ def load_project_catalog(path: Path | None) -> list[dict] | None:
             document = parse_document(raw, PROJECT_CATALOG_BYTES)
         except MigrationError:
             raise fail("invalid project catalog") from None
-        if any(key not in ("revision", "projects") for key in document) or "projects" not in document:
+        if any(key not in ("revision", "projects", "next") for key in document) or "projects" not in document:
             raise fail("invalid project catalog")
         if as_u64(document.get("revision")) != 1:
             raise fail("invalid project catalog")
@@ -1118,6 +1118,10 @@ def load_project_catalog(path: Path | None) -> list[dict] | None:
             seen_ids.add(project)
             seen_paths.add(root)
             projects.append({"id": project, "name": name, "path": root})
+        if "next" in document:
+            highest = max((int(project[8:]) for project in seen_ids), default=0)
+            if as_u64(document["next"]) < min(highest + 1, (1 << 64) - 1):
+                raise fail("invalid project catalog")
         catalog = projects
     load_startup_label(path.with_name("startup-project-label.json"))
     return catalog

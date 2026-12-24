@@ -23,6 +23,7 @@ for stdio to gain new Helper features.
 
 ```mermaid
 flowchart TD
+    T["22T: TUI workspace onboarding"] --> A
     A["23A: baseline and reliability fixes"] --> B["23B: session assembly"]
     B --> C["23C: store resolution"]
     C --> D["23D: shared Helper controls"]
@@ -33,6 +34,13 @@ flowchart TD
     W --> G["Cross-platform verification"]
     F --> G
 ```
+
+Capture the 23A behavior and package baselines with
+[22T: TUI workspace onboarding](22t-tui-workspace-onboarding.md#verification-and-23a-handoff)
+included on macOS and Linux. This follow-up to Task 22 lets users start
+the TUI in a valid directory without first adding
+it in the App or editing `tui.json`. Use the effective tools root as the
+project root; Git discovery and parent-directory matching are out of scope.
 
 23C is the common integration point. Native storage work and fixtures in
 22W-A through C can be developed independently. Start 22W-D/E once both
@@ -64,10 +72,18 @@ Rust types or adding abstractions:
 1. **Host selects intent.** Distinguish no persistence requested, normal
    session use, read-only inspection and approved maintenance. Preserve Server
    opt-in, Desktop handoff, TUI source mapping and supported explicit paths.
+   Only an interactive TUI launch (local or TUI-launched stdio) may request
+   automatic workspace registration. Direct stdio use does not imply that intent.
    Offline inspection must not construct a provider, runtime or tool set.
 2. **Bootstrap resolves the binding.** Resolve the actual tools root and
    authorized project before opening managed history. Validate source and
-   override combinations. For a multi-project Server, distinguish opening
+   override combinations. Preserve 22T: reuse a unique canonical path match,
+   including an explicit `shared_default_project` mapping. On a verified
+   first launch with no match, register the workspace in the selected store's
+   catalog before opening history. Never infer `default` from the working
+   directory, widen tool access or treat a catalog error as a missing project.
+   Keep registration out of lookup, restore, migration and binding revalidation.
+   For a multi-project Server, distinguish opening
    the store from deriving a project-scoped session handle. Revalidate on a
    project switch; never retarget an existing session to a different checkout.
 3. **`nxa-session` owns storage semantics.** Share the v6 record codec, fold,
@@ -91,7 +107,8 @@ Rust types or adding abstractions:
 | Explicitly ephemeral vs requested store unavailable | The first can run without history; the second reports failure without silently losing persistence. |
 | Desktop → TUI → Desktop and direct stdio | Close the owning session between writers. Each client sees the new turn exactly once; restore replays no tools. |
 | Concurrent clients | Different sessions in one checkout can progress. Another writer cannot continue, rewrite or delete an owned session. Delayed completion retains the lease. |
-| Project isolation | An unrelated checkout cannot discover, restore or delete the session. Missing or ambiguous managed identity fails closed. |
+| TUI onboarding (22T) | With no preferences or catalog, local and TUI-launched stdio can start in a non-Git directory. Reopening the same directory reuses its project ID. Concurrent registrations neither duplicate a project nor overwrite another catalog update. |
+| Project isolation | An unrelated checkout cannot discover, restore or delete the session. Ambiguous mappings and missing identities for existing sessions fail closed; never repair them by registering a project. |
 | Offline list, records and dry-run | No directory creation, lock initialization, tail repair or metadata publication. A stale preview cannot authorize deletion. Partial deletion stays CLI-only. |
 | Existing Windows history | Follow the [22W compatibility gate](22w-windows-session-store.md#5-existing-windows-installations-mandatory-compatibility-gate). Do not convert, hide, relabel or discard it automatically. |
 

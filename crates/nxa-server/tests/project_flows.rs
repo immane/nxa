@@ -101,6 +101,14 @@ fn spawn(server: Server) -> u16 {
 }
 
 fn development_server(root: &Path, catalog_path: Option<PathBuf>) -> Server {
+    development_server_with_projects(root, ProjectCatalog::default(), catalog_path)
+}
+
+fn development_server_with_projects(
+    root: &Path,
+    catalog: ProjectCatalog,
+    catalog_path: Option<PathBuf>,
+) -> Server {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_time()
@@ -114,7 +122,7 @@ fn development_server(root: &Path, catalog_path: Option<PathBuf>) -> Server {
         })
         .expect("development root is valid");
     server.set_auth_token(TOKEN).expect("token validates");
-    server.set_projects(ProjectCatalog::default(), catalog_path);
+    server.set_projects(catalog, catalog_path);
     server
 }
 
@@ -432,6 +440,290 @@ fn projects_are_validated_persisted_and_bound_to_sessions() {
     assert_eq!(std::fs::read_to_string(keep).unwrap(), "keep");
 
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn stale_server_catalog_edits_preserve_external_additions() {
+    let root = temp_root("stale-catalog");
+    let a = root.join("a");
+    let b = root.join("b");
+    let c = root.join("c");
+    let d = root.join("d");
+    let e = root.join("e");
+    for directory in [&a, &b, &c, &d, &e] {
+        std::fs::create_dir(directory).expect("project directory exists");
+    }
+    let catalog_path = root.join("projects.json");
+    let port = spawn(development_server(&root, Some(catalog_path.clone())));
+    let entries = |body: &Value| {
+        body["projects"]
+            .as_array()
+            .expect("projects array")
+            .iter()
+            .map(|project| {
+                (
+                    project["id"].as_str().expect("project id").to_owned(),
+                    project["name"].as_str().expect("project name").to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let add_a = serde_json::json!({"name": "A", "path": a}).to_string();
+    let (status, added) = post(port, "/projects", &add_a);
+    assert_eq!(status, 201, "{added}");
+    assert_eq!(added["project"]["id"], "project-1");
+
+    // An external TUI/App process adds project-2 without notifying the server.
+    let mut external = ProjectCatalog::load(&catalog_path)
+        .expect("catalog loads")
+        .unwrap_or_default();
+    let external_b = external.add("B", &b).expect("external add succeeds");
+    external
+        .save(&catalog_path)
+        .expect("external catalog saves");
+    assert_eq!(external_b.id, "project-2");
+
+    // The server snapshot still only contains project-1. Renaming project-1
+    // must merge with the on-disk catalog rather than overwrite project-2.
+    let (status, renamed) = post(
+        port,
+        "/projects/project-1/rename",
+        r#"{"name":"A renamed"}"#,
+    );
+    assert_eq!(status, 200, "{renamed}");
+    assert_eq!(
+        entries(&renamed),
+        vec![
+            ("project-1".to_owned(), "A renamed".to_owned()),
+            ("project-2".to_owned(), "B".to_owned()),
+        ]
+    );
+    let saved = ProjectCatalog::load(&catalog_path)
+        .expect("catalog loads")
+        .expect("catalog exists");
+    assert_eq!(saved.find("project-1").unwrap().name, "A renamed");
+    assert_eq!(saved.find("project-2").unwrap().name, "B");
+
+    // Add project-3 outside the server, then delete project-2 from the stale
+    // server snapshot. The external addition must survive removal.
+    let mut external = ProjectCatalog::load(&catalog_path)
+        .expect("catalog loads")
+        .expect("catalog exists");
+    let external_c = external.add("C", &c).expect("external add succeeds");
+    external
+        .save(&catalog_path)
+        .expect("external catalog saves");
+    assert_eq!(external_c.id, "project-3");
+
+    let (status, removed) = delete(port, "/projects/project-2");
+    assert_eq!(status, 200, "{removed}");
+    assert_eq!(
+        entries(&removed),
+        vec![
+            ("project-1".to_owned(), "A renamed".to_owned()),
+            ("project-3".to_owned(), "C".to_owned()),
+        ]
+    );
+    let saved = ProjectCatalog::load(&catalog_path)
+        .expect("catalog loads")
+        .expect("catalog exists");
+    assert!(saved.find("project-2").is_none());
+    assert!(saved.find("project-3").is_some());
+
+    // Add project-4 externally, then add project-5 through the server. The
+    // server must allocate the next ID after the external entry and keep it.
+    let mut external = ProjectCatalog::load(&catalog_path)
+        .expect("catalog loads")
+        .expect("catalog exists");
+    let external_d = external.add("D", &d).expect("external add succeeds");
+    external
+        .save(&catalog_path)
+        .expect("external catalog saves");
+    assert_eq!(external_d.id, "project-4");
+
+    let add_e = serde_json::json!({"name": "E", "path": e}).to_string();
+    let (status, added) = post(port, "/projects", &add_e);
+    assert_eq!(status, 201, "{added}");
+    assert_eq!(added["project"]["id"], "project-5");
+    assert_eq!(
+        entries(&added),
+        vec![
+            ("project-1".to_owned(), "A renamed".to_owned()),
+            ("project-3".to_owned(), "C".to_owned()),
+            ("project-4".to_owned(), "D".to_owned()),
+            ("project-5".to_owned(), "E".to_owned()),
+        ]
+    );
+    let saved = ProjectCatalog::load(&catalog_path)
+        .expect("catalog loads")
+        .expect("catalog exists");
+    assert_eq!(saved.projects().len(), 4);
+    assert!(saved.find("project-3").is_some());
+    assert!(saved.find("project-4").is_some());
+    assert!(saved.find("project-5").is_some());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn live_server_reloads_external_catalog_additions_for_listing_and_sessions() {
+    let root = temp_root("live-external");
+    let external_root = root.join("external");
+    std::fs::create_dir(&external_root).expect("external project exists");
+    let catalog_path = root.join("projects.json");
+    let port = spawn(development_server(&root, Some(catalog_path.clone())));
+
+    let external = {
+        let mut catalog = ProjectCatalog::default();
+        let project = catalog
+            .add("External", &external_root)
+            .expect("external add succeeds");
+        catalog.save(&catalog_path).expect("external catalog saves");
+        project
+    };
+    assert_eq!(external.id, "project-1");
+
+    let (status, listing) = get(port, "/projects", true);
+    assert_eq!(status, 200, "{listing}");
+    assert_eq!(listing["projects"][0]["id"], "project-1");
+    assert_eq!(listing["projects"][0]["name"], "External");
+    assert_eq!(listing["projects"][0]["available"], true);
+
+    let (status, created) = post(port, "/sessions", r#"{"project":"project-1"}"#);
+    assert_eq!(status, 201, "external addition binds a session: {created}");
+    assert_eq!(created["project"], "project-1");
+
+    {
+        let mut catalog = ProjectCatalog::load(&catalog_path)
+            .expect("catalog loads")
+            .expect("catalog exists");
+        catalog
+            .rename("project-1", "Renamed", None)
+            .expect("external rename succeeds");
+        catalog.save(&catalog_path).expect("external catalog saves");
+    }
+    let (status, listing) = get(port, "/projects", true);
+    assert_eq!(status, 200, "{listing}");
+    assert_eq!(listing["projects"][0]["name"], "Renamed");
+
+    {
+        let mut catalog = ProjectCatalog::load(&catalog_path)
+            .expect("catalog loads")
+            .expect("catalog exists");
+        catalog
+            .remove("project-1")
+            .expect("external remove succeeds");
+        catalog.save(&catalog_path).expect("external catalog saves");
+    }
+    let (status, refused) = post(port, "/sessions", r#"{"project":"project-1"}"#);
+    assert_eq!(
+        status, 400,
+        "externally removed project is unknown: {refused}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unavailable_project_roots_are_preserved_but_not_usable() {
+    let root = temp_root("unavailable");
+    let first = root.join("first");
+    let second = root.join("second");
+    let third = root.join("third");
+    std::fs::create_dir(&first).expect("first project exists");
+    std::fs::create_dir(&second).expect("second project exists");
+    let catalog_path = root.join("projects.json");
+    let mut catalog = ProjectCatalog::default();
+    let first_entry = catalog.add("First", &first).expect("first admits");
+    let second_entry = catalog.add("Second", &second).expect("second admits");
+    catalog.save(&catalog_path).expect("catalog saves");
+    std::fs::remove_dir_all(&first).expect("first directory is removed");
+
+    let loaded = ProjectCatalog::load(&catalog_path)
+        .expect("unavailable roots do not invalidate the catalog")
+        .expect("catalog exists");
+    assert_eq!(loaded.projects().len(), 2);
+    assert!(!loaded.find(&first_entry.id).unwrap().available());
+    assert!(loaded.find(&second_entry.id).unwrap().available());
+    let port = spawn(development_server_with_projects(
+        &root,
+        loaded,
+        Some(catalog_path.clone()),
+    ));
+
+    let (status, listing) = get(port, "/projects", true);
+    assert_eq!(status, 200, "{listing}");
+    let items = listing["projects"].as_array().expect("projects array");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], first_entry.id);
+    assert_eq!(items[0]["name"], "First");
+    assert_eq!(items[0]["available"], false);
+    assert!(items[0].get("path").is_some());
+    assert_eq!(items[1]["id"], second_entry.id);
+    assert_eq!(items[1]["available"], true);
+
+    let (status, refused) = post(
+        port,
+        "/sessions",
+        &serde_json::json!({"project": &first_entry.id}).to_string(),
+    );
+    assert_eq!(
+        status, 400,
+        "unavailable root cannot bind a session: {refused}"
+    );
+    assert_eq!(refused["error"], "project path is unavailable");
+    let (status, created) = post(
+        port,
+        "/sessions",
+        &serde_json::json!({"project": &second_entry.id}).to_string(),
+    );
+    assert_eq!(status, 201, "{created}");
+    assert_eq!(created["project"], second_entry.id);
+
+    let (status, _) = post(port, &format!("/projects/{}/files", first_entry.id), "{}");
+    assert_eq!(status, 404, "unavailable root cannot browse files");
+    let (status, _) = post(port, &format!("/projects/{}/files", second_entry.id), "{}");
+    assert_eq!(status, 200);
+
+    let (status, renamed) = post(
+        port,
+        &format!("/projects/{}/rename", first_entry.id),
+        r#"{"name":"Missing"}"#,
+    );
+    assert_eq!(
+        status, 200,
+        "unavailable entries keep their stable ID: {renamed}"
+    );
+    assert_eq!(renamed["projects"][0]["id"], first_entry.id);
+    assert_eq!(renamed["projects"][0]["name"], "Missing");
+    assert_eq!(renamed["projects"][0]["available"], false);
+
+    std::fs::create_dir(&third).expect("third project exists");
+    let add_third = serde_json::json!({"name": "Third", "path": third}).to_string();
+    let (status, added) = post(port, "/projects", &add_third);
+    assert_eq!(status, 201, "{added}");
+    assert_eq!(
+        added["project"]["id"], "project-3",
+        "the unavailable entry still owns project-1"
+    );
+    let saved = ProjectCatalog::load(&catalog_path)
+        .expect("catalog loads")
+        .expect("catalog exists");
+    assert_eq!(saved.find(&first_entry.id).unwrap().name, "Missing");
+    assert!(saved.find(&second_entry.id).is_some());
+    assert!(saved.find("project-3").is_some());
+
+    std::fs::create_dir(&first).expect("first directory is restored");
+    let (status, recreated) = post(
+        port,
+        "/sessions",
+        &serde_json::json!({"project": &first_entry.id}).to_string(),
+    );
+    assert_eq!(
+        status, 201,
+        "validated root becomes usable again: {recreated}"
+    );
+    assert_eq!(recreated["project"], first_entry.id);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

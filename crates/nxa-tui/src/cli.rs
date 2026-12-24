@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(all(test, feature = "in-process"))]
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(all(test, feature = "in-process"))]
@@ -962,6 +962,8 @@ struct SessionRegistry {
     backend: InProcessBackend,
     maintenance: Option<(SessionId, tokio::sync::oneshot::Receiver<String>)>,
     shared_history: bool,
+    /// The child stderr drain can deliver the confirmation after the first frame.
+    workspace_added: Arc<AtomicBool>,
 }
 
 impl SessionRegistry {
@@ -978,6 +980,7 @@ impl SessionRegistry {
             backend,
             maintenance: None,
             shared_history: false,
+            workspace_added: Arc::default(),
         }
     }
 
@@ -4097,15 +4100,22 @@ async fn interactive(
     }
     let terminal_backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(terminal_backend).map_err(io::Error::other)?;
+    let workspace_added = Arc::new(AtomicBool::new(false));
     let process_backend = match &stdio {
         Some(launch) => {
             let mut options = nxa_wire::SpawnOptions::default();
             session_source.apply_stdio_env(&mut options);
-            if io::stderr().is_terminal() {
-                // Keep draining the child's stderr, but never paint its log
-                // lines over the full-screen UI. Redirected stderr still works.
-                options.stderr = Some(Box::new(|_| {}));
-            }
+            let added = Arc::clone(&workspace_added);
+            let stderr_is_terminal = io::stderr().is_terminal();
+            options.stderr = Some(Box::new(move |line| {
+                if line == nxa_config::TUI_WORKSPACE_ADDED_MARKER {
+                    added.store(true, Ordering::Relaxed);
+                } else if !stderr_is_terminal {
+                    // Preserve the default sink for redirected stderr while a
+                    // terminal UI never paints child diagnostics over itself.
+                    eprintln!("nxa-headless: {line}");
+                }
+            }));
             let (client, ready) = nxa_wire::StdioClient::spawn_with_options(
                 &launch.child,
                 &stdio_child_args(launch),
@@ -4117,16 +4127,17 @@ async fn interactive(
         None => {
             #[cfg(feature = "in-process")]
             {
-                let store = if session_source.scoped {
-                    nxa_tui_local::application_session_store_with_source(
+                let (store, added) = if session_source.scoped {
+                    nxa_tui_local::application_session_store_with_source_and_onboarding(
                         &session_config,
                         session_source.shared_store,
                         session_source.projects_path,
                         session_source.default_project_root,
                     )?
                 } else {
-                    nxa_tui_local::application_session_store()?
+                    (nxa_tui_local::application_session_store()?, false)
                 };
+                workspace_added.store(added, Ordering::Relaxed);
                 InProcessBackend::new(session_config.clone(), Some(store))
             }
             #[cfg(not(feature = "in-process"))]
@@ -4219,6 +4230,7 @@ async fn interactive(
     );
     sessions.shared_history = session_source.scoped;
     sessions.catalog = catalog;
+    sessions.workspace_added = workspace_added;
     if sessions.catalog.is_some() && sessions.active().front.active_model.is_none() {
         sessions.active_mut().front.catalog = sessions.catalog;
         connect::open(&mut sessions.active_mut().front);
@@ -4524,6 +4536,14 @@ async fn interactive_loop(
     };
     loop {
         let mut dirty = false;
+        if sessions.workspace_added.swap(false, Ordering::Relaxed) {
+            sessions
+                .active_mut()
+                .front
+                .state
+                .notice(crate::session_source::TUI_WORKSPACE_ADDED_NOTICE);
+            dirty = true;
+        }
         if let Some(notice) = sessions.active().backend.take_backend_notice() {
             sessions.active_mut().front.state.notice(&notice);
             dirty = true;
@@ -10501,6 +10521,31 @@ mod cov_main_topup {
         let front = &sessions.active().front;
         assert_eq!(front.merger.active_run(), Some(&run));
         assert_eq!(front.state.last_seq(), None, "no event was applied");
+    }
+
+    #[tokio::test]
+    async fn interactive_loop_shows_a_pending_workspace_added_notice_once() {
+        let (runtime, _) = build_runtime().expect("demo wiring is valid");
+        let run = run_id("run-loop-onboarded");
+        let mut front = Frontend::new(session());
+        front.merger.adopt(&run);
+        let mut sessions = registry_with("s1", front, runtime, closed_streams());
+        sessions.workspace_added.store(true, Ordering::Relaxed);
+        let mut gate = RefreshGate::m0_test();
+        let mut interval = interval();
+        let mut terminal = fixed_terminal();
+
+        let _ = interactive_loop(&mut sessions, &mut gate, &mut terminal, &mut interval).await;
+
+        let transcript = transcript(&sessions.active().front);
+        assert_eq!(
+            transcript
+                .matches(crate::session_source::TUI_WORKSPACE_ADDED_NOTICE)
+                .count(),
+            1,
+            "the confirmation is presented once and drained: {transcript}"
+        );
+        assert!(!sessions.workspace_added.load(Ordering::Relaxed));
     }
 
     #[tokio::test]

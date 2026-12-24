@@ -724,17 +724,26 @@ on their state. Restarting loses in-memory history unless you restore a saved se
 
 ### TUI shared and local saved sessions
 
-On Linux and macOS, the TUI reads and writes the unified history directly.
-Before first use, register the workspace in the Server project catalog or
+On Linux and macOS, enter the directory you want to work in and run `nxa`.
+The interactive TUI adds a new workspace to the shared project list using
+the folder name. No Git repository, App setup or `tui.json` is required.
+The effective tools root (normally the current directory) is the project:
+aliases reuse the same entry, but a subdirectory is a separate project.
+
+The catalog holds up to 32 projects. If it is full, review saved history
+before removing an unused project in the App or Web client. Missing folders
+keep their entries so that their sessions cannot pass to a different project.
+
+To access existing sessions saved under the reserved `default` project,
 set the following in `${XDG_CONFIG_HOME:-$HOME/.config}/nxa/tui.json`
-(`NXA_TUI_CONFIG` overrides this path):
+(`NXA_TUI_CONFIG` overrides this path) **before** opening that workspace:
 
 ```json
 {"revision":1,"session":{"source":"shared","shared_default_project":"/absolute/path/to/workspace"}}
 ```
 
 Use the exact workspace directory. This assigns **all** `default` sessions
-to that directory. Missing or ambiguous mappings and `source: "local"`
+to that directory. Ambiguous mappings and `source: "local"`
 stop startup. Close the session in one client before continuing in another.
 For old history, [check upgrade options](docs/contracts/04-session-store.md#moving-from-revision-5)
 before starting either client.
@@ -749,7 +758,7 @@ nxa server --session-store "${XDG_STATE_HOME:-$HOME/.local/state}/nxa/sessions"
 For a custom
 store (`session.shared_store` or `launch.session_store`), set
 `session.shared_projects` to that server's `projects.json`. Project IDs are
-specific to a catalog, so without it the TUI excludes named shared projects.
+specific to a catalog, so without it the TUI cannot register or open named projects.
 Sessions bound to the reserved `default` project are hidden unless you
 set `shared_default_project`. This maps **all** `default` sessions in the
 source store to one workspace; use it only if they belong to that workspace.

@@ -14,14 +14,21 @@ Linux uses `${XDG_STATE_HOME:-$HOME/.local/state}/nxa/sessions` for the TUI,
 point `--session-store` at this same directory. Headless also accepts
 `--history DIR`. Use absolute XDG paths and a private store (mode `0700`).
 
-Register the TUI workspace in the matching Server project catalog or map
-the reserved startup project explicitly in `tui.json`, for example:
+Interactive TUI startup (local or TUI-launched stdio) reuses the unique
+canonical workspace binding. If none exists, it registers the validated tools
+root in the matching Server catalog. Catalog writers lock and reload before
+publishing changes. A generated ID with existing history cannot be claimed
+by a new workspace. Restore, inspection, migration, direct Headless use and
+binding revalidation never register projects.
+
+To associate the reserved startup project's existing sessions with one
+workspace, explicitly map it in `tui.json` before first use:
 
 ```json
 {"revision":1,"session":{"source":"shared","shared_default_project":"/absolute/workspace"}}
 ```
 
-`source: "local"`, an ambiguous match or a missing mapping stops startup.
+`source: "local"`, an ambiguous match or failed registration stops startup.
 Different sessions can have concurrent writers. Close the owning session
 before continuing it in another client. Restore never replays a tool.
 

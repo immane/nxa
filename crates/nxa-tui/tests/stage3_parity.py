@@ -135,14 +135,15 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
 
 class Tui:
-    def __init__(self, binary, mode, home, workspace, config):
+    def __init__(self, binary, mode, home, workspace, config, *, mapped=True):
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
         self.screen = ProbeScreen(120, 40)
         self.captured = bytearray()
         self.flags = termios.tcgetattr(self.slave)[3] & (termios.ECHO | termios.ICANON)
         prefs = home / "tui.json"
-        prefs.write_text(json.dumps({"revision": 1, "session": {"shared_default_project": str(workspace)}}))
+        if mapped:
+            prefs.write_text(json.dumps({"revision": 1, "session": {"shared_default_project": str(workspace)}}))
         env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / "config"),
                "NXA_TUI_CONFIG": str(prefs),
                "XDG_STATE_HOME": str(home / "state"), "XDG_DATA_HOME": str(home / "data"),
@@ -152,10 +153,12 @@ class Tui:
         command = [str(Path(binary).resolve())]
         if mode == "multicall":
             command.append("tui")
-        elif mode != "installed":
+        elif mode not in ("installed", "bare"):
             command.extend(["--backend", mode])
-        command.extend(["--tools-root", str(workspace), "--strict-tools",
-                        "--network", "disabled"])
+        if mapped:
+            command.extend(["--tools-root", str(workspace)])
+        if mode != "bare":
+            command.extend(["--strict-tools", "--network", "disabled"])
         self.proc = subprocess.Popen(command, stdin=self.slave, stdout=self.slave,
                                      stderr=self.slave, env=env, cwd=workspace,
                                      start_new_session=True)
@@ -484,8 +487,8 @@ def check_onboarding(binary, mode, root):
     print(mode, "onboarding, draft and masked key: PASS")
 
 
-with tempfile.TemporaryDirectory(prefix="nxa-stage3-") as directory:
-    root = Path(directory)
+@contextmanager
+def provider_fixture():
     server = http.server.HTTPServer(("127.0.0.1", 0), Provider)
     Provider.stop = threading.Event()
     Provider.sent = []
@@ -494,6 +497,18 @@ with tempfile.TemporaryDirectory(prefix="nxa-stage3-") as directory:
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
+        yield
+    finally:
+        Provider.stop.set()
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="nxa-stage3-") as directory, provider_fixture():
+        root = Path(directory)
         if sys.argv[2:] == ["--multicall"]:
             modes = ["multicall"]
         elif sys.argv[2:] == ["--installed"]:
@@ -508,9 +523,3 @@ with tempfile.TemporaryDirectory(prefix="nxa-stage3-") as directory:
             check_main(sys.argv[1], mode, root)
             check_save_failure(sys.argv[1], mode, root)
             check_rejected_draft(sys.argv[1], mode, root)
-    finally:
-        Provider.stop.set()
-        server.shutdown()
-        server.server_close()
-        worker.join(timeout=5)
-        assert not worker.is_alive()

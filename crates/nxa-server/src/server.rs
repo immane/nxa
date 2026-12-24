@@ -125,7 +125,7 @@ use crate::auth::{self, AuthToken};
 use crate::http::{self, Request, Response};
 use crate::json;
 use crate::logging;
-use crate::projects::{DEFAULT_PROJECT_ID, ProjectCatalog, ProjectErrorKind};
+use crate::projects::{DEFAULT_PROJECT_ID, ProjectCatalog, ProjectError, ProjectErrorKind};
 
 /// Idle SSE window: a `: ping` comment keeps the stream alive.
 const SSE_IDLE: Duration = Duration::from_secs(15);
@@ -1005,6 +1005,13 @@ struct DesktopLogin {
     expires_at: std::time::Instant,
 }
 
+/// Distinguishes a rejected catalog edit from a lock/load/save failure so
+/// callers keep the existing HTTP status mapping for each stage.
+enum ProjectUpdateError {
+    Rejected(Response),
+    Persist(ProjectError),
+}
+
 /// Session creation failure with its HTTP status and static diagnostic.
 /// Rejected input never echoes caller text.
 pub struct SessionError {
@@ -1170,6 +1177,43 @@ impl Server {
         self.projects_path = path;
     }
 
+    /// Replaces the in-memory snapshot from the persisted catalog. The caller
+    /// must hold the projects mutex so a concurrent server edit cannot be
+    /// overtaken by an older read.
+    fn reload_projects_locked(&self, catalog: &mut ProjectCatalog) -> Result<(), ProjectError> {
+        let Some(path) = self.projects_path.as_deref() else {
+            return Ok(());
+        };
+        *catalog = ProjectCatalog::load(path)?.unwrap_or_default();
+        Ok(())
+    }
+
+    /// Applies one catalog mutation to the latest persisted document under
+    /// the cross-process catalog lock, then publishes the edited snapshot in
+    /// memory. Without a persistence path the edit stays in memory only.
+    fn update_projects<T>(
+        &self,
+        catalog: &mut ProjectCatalog,
+        edit: impl FnOnce(&mut ProjectCatalog) -> Result<T, Response>,
+    ) -> Result<T, ProjectUpdateError> {
+        let (value, updated) = if let Some(path) = self.projects_path.as_deref() {
+            ProjectCatalog::try_update(
+                path,
+                |latest| {
+                    let value = edit(latest).map_err(ProjectUpdateError::Rejected)?;
+                    Ok((value, latest.clone()))
+                },
+                ProjectUpdateError::Persist,
+            )?
+        } else {
+            let mut updated = catalog.clone();
+            let value = edit(&mut updated).map_err(ProjectUpdateError::Rejected)?;
+            (value, updated)
+        };
+        *catalog = updated;
+        Ok(value)
+    }
+
     /// Installs one shared store for subsequently created session runtimes.
     /// Startup-only; existing runtimes are unchanged. Without this opt-in,
     /// source history and tool operations remain ephemeral.
@@ -1253,6 +1297,7 @@ impl Server {
                 .get_mut()
                 .expect("projects lockable")
                 .find(id)
+                .filter(|project| project.available())
                 .ok_or("unknown catalog mount")?;
             let writable = match access {
                 "ro" => false,
@@ -1725,10 +1770,15 @@ impl Server {
                 let root = if id == DEFAULT_PROJECT_ID {
                     None
                 } else {
-                    let catalog = self.projects.lock().expect("projects lockable");
+                    let mut catalog = self.projects.lock().expect("projects lockable");
+                    self.reload_projects_locked(&mut catalog)
+                        .map_err(|_| SessionError::new(503, "project catalog is unavailable"))?;
                     let project = catalog
                         .find(id)
                         .ok_or(SessionError::new(400, "project is unknown"))?;
+                    if !project.available() {
+                        return Err(SessionError::new(400, "project path is unavailable"));
+                    }
                     Some(project.path.clone())
                 };
                 (root, Some(id.to_owned()))
@@ -1971,14 +2021,16 @@ impl Server {
             .project
             .as_deref()
             .filter(|id| *id != DEFAULT_PROJECT_ID)
-            && self
-                .projects
-                .lock()
-                .expect("projects lockable")
-                .find(id)
-                .is_none()
         {
-            return Err(SessionError::new(409, "project was removed"));
+            let mut catalog = self.projects.lock().expect("projects lockable");
+            self.reload_projects_locked(&mut catalog)
+                .map_err(|_| SessionError::new(503, "project catalog is unavailable"))?;
+            let Some(project) = catalog.find(id) else {
+                return Err(SessionError::new(409, "project was removed"));
+            };
+            if !project.available() {
+                return Err(SessionError::new(409, "project path is unavailable"));
+            }
         }
         // A delete may have committed after the runtime loaded the checkpoint.
         // Recheck under the same map lock used by deletion before publishing it.
@@ -2833,12 +2885,16 @@ impl Server {
                         self.default_image_root.clone()
                     }
                     #[cfg(unix)]
-                    _ if self.catalog_root().is_some() => self
-                        .projects
-                        .lock()
-                        .expect("projects lockable")
-                        .find(project)
-                        .map(|entry| entry.path.clone()),
+                    _ if self.catalog_root().is_some() => {
+                        let mut catalog = self.projects.lock().expect("projects lockable");
+                        if self.reload_projects_locked(&mut catalog).is_err() {
+                            return Some(json_response(503, &json::error_body("project catalog is unavailable")));
+                        }
+                        catalog
+                            .find(project)
+                            .filter(|entry| entry.available())
+                            .map(|entry| entry.path.clone())
+                    }
                     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                     ToolsMode::RealFiles { root } if project == DEFAULT_PROJECT_ID => Some(root.clone()),
                     _ => None,
@@ -3092,14 +3148,18 @@ impl Server {
         };
         let saved: std::collections::HashSet<_> =
             saved.iter().map(|item| item.session.as_str()).collect();
-        let catalog = self.projects.lock().expect("projects lockable");
+        let mut catalog = self.projects.lock().expect("projects lockable");
+        if self.reload_projects_locked(&mut catalog).is_err() {
+            return fail(503, "project catalog is unavailable");
+        }
         let mut entries = bindings.entries.clone();
         for (session, value) in requested {
             let Some(project) = value.as_str() else {
                 return fail(400, "invalid project mapping");
             };
             if !saved.contains(session.as_str())
-                || (project != DEFAULT_PROJECT_ID && catalog.find(project).is_none())
+                || (project != DEFAULT_PROJECT_ID
+                    && !catalog.find(project).is_some_and(|entry| entry.available()))
             {
                 return fail(400, "unknown saved session or project");
             }
@@ -3520,7 +3580,14 @@ impl Server {
             document["automatic_commands"] = Value::Bool(self.desktop_launcher);
         }
         if enabled {
-            let projects = self.projects.lock().expect("projects lockable");
+            let mut projects = self.projects.lock().expect("projects lockable");
+            if self.reload_projects_locked(&mut projects).is_err() {
+                return body_json(serde_json::json!({
+                    "enabled": false,
+                    "projects": [],
+                    "error": "project catalog is unavailable"
+                }));
+            }
             if let Some(root) = default_root {
                 let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
                 document["default"] = serde_json::json!({
@@ -3539,6 +3606,7 @@ impl Server {
                         let mut item = serde_json::json!({
                             "id": project.id,
                             "name": project.name,
+                            "available": project.available(),
                         });
                         if mode != "container" {
                             item["path"] = serde_json::json!(project.path_text());
@@ -3618,25 +3686,30 @@ impl Server {
         }
         let project = {
             let mut catalog = self.projects.lock().expect("projects lockable");
-            let mut updated = catalog.clone();
-            let project = match updated.add(name, Path::new(path)) {
-                Ok(project) => project,
-                Err(error) => {
+            match self.update_projects(&mut catalog, |updated| {
+                let project = updated.add(name, Path::new(path)).map_err(|error| {
                     let status = match error.kind() {
                         ProjectErrorKind::Invalid => 400,
                         ProjectErrorKind::Conflict => 409,
                         ProjectErrorKind::Io => 500,
                     };
-                    return json_response(status, &json::error_body(error.message()));
+                    json_response(status, &json::error_body(error.message()))
+                })?;
+                if let Some(store) = self.session_store.as_ref().filter(|s| s.indexed()) {
+                    let scoped = store.project_handle(Some(&project.id))
+                        .map_err(|_| json_response(503, &json::error_body("project history unavailable")))?;
+                    let history = scoped.list_sessions(1)
+                        .map_err(|_| json_response(503, &json::error_body("project history unavailable")))?;
+                    if !history.is_empty() {
+                        return Err(json_response(409, &json::error_body("project ID already has history; restore the matching project catalog")));
+                    }
                 }
-            };
-            if let Some(path) = self.projects_path.as_deref()
-                && let Err(error) = updated.save(path)
-            {
-                return project_save_error(error);
+                Ok(project)
+            }) {
+                Ok(project) => project,
+                Err(ProjectUpdateError::Rejected(response)) => return response,
+                Err(ProjectUpdateError::Persist(error)) => return project_save_error(error),
             }
-            *catalog = updated;
-            project
         };
         let mut reply = serde_json::from_slice::<Value>(&self.projects_body())
             .expect("projects body is valid JSON");
@@ -3667,28 +3740,26 @@ impl Server {
         };
         {
             let mut catalog = self.projects.lock().expect("projects lockable");
-            if id != DEFAULT_PROJECT_ID && catalog.find(id).is_none() {
-                return json_response(404, &json::error_body("project is unknown"));
-            }
-            let mut updated = catalog.clone();
             let startup_root = if id == DEFAULT_PROJECT_ID {
                 root.canonicalize().ok()
             } else {
                 None
             };
-            if let Err(error) = updated.rename(id, name, startup_root) {
-                return json_response(400, &json::error_body(error.message()));
-            }
-            if let Some(path) = self.projects_path.as_deref()
-                && let Err(error) = if id == DEFAULT_PROJECT_ID {
-                    updated.save_startup_label(path)
-                } else {
-                    updated.save(path)
+            let result = self.update_projects(&mut catalog, |updated| {
+                if id != DEFAULT_PROJECT_ID && updated.find(id).is_none() {
+                    return Err(json_response(404, &json::error_body("project is unknown")));
                 }
-            {
-                return project_save_error(error);
+                updated
+                    .rename(id, name, startup_root)
+                    .map_err(|error| json_response(400, &json::error_body(error.message())))
+            });
+            match result {
+                Ok(()) => {}
+                Err(ProjectUpdateError::Rejected(response)) => return response,
+                Err(ProjectUpdateError::Persist(error)) => {
+                    return project_save_error(error);
+                }
             }
-            *catalog = updated;
         }
         json_response(200, &self.projects_body())
     }
@@ -3736,153 +3807,151 @@ impl Server {
                 .lock()
                 .expect("session projects lockable");
             let mut catalog = self.projects.lock().expect("projects lockable");
-            let mut updated = catalog.clone();
-            if let Err(error) = updated.remove(id) {
-                let status = if error.kind() == ProjectErrorKind::Invalid {
-                    404
-                } else {
-                    400
-                };
-                return json_response(status, &json::error_body(error.message()));
-            }
-            let mut affected = std::collections::BTreeSet::new();
-            for (token, session) in sessions.iter() {
-                if session.project.as_deref() != Some(id) {
-                    continue;
-                }
-                if !delete_sessions {
-                    return json_response(
-                        409,
-                        &json::error_body("project is still used by a session"),
-                    );
-                }
-                if Arc::strong_count(session) != 1 || !self.session_is_reclaimable(session) {
-                    return json_response(
-                        409,
-                        &json::error_body("a project session is busy; try again after it finishes"),
-                    );
-                }
-                affected.insert(token.clone());
-            }
-            if let Some(store) = self.session_store.as_ref().filter(|s| s.indexed()) {
-                let Ok(scoped) = store.project_handle(Some(id)) else {
-                    return json_response(503, &json::error_body("project history unavailable"));
-                };
-                loop {
-                    let Ok(page) = scoped.list_sessions(100) else {
-                        return json_response(
-                            503,
-                            &json::error_body("session store is unavailable"),
-                        );
-                    };
-                    if page.is_empty() {
-                        break;
+            let result = self.update_projects(&mut catalog, |updated| {
+                updated.remove(id).map_err(|e| json_response(404, &json::error_body(e.message())))?;
+                let mut affected = std::collections::BTreeSet::new();
+                for (token, session) in sessions.iter() {
+                    if session.project.as_deref() != Some(id) {
+                        continue;
                     }
                     if !delete_sessions {
-                        return json_response(
-                            409,
-                            &json::error_body("project still has saved sessions"),
-                        );
+                        return Err(json_response(409, &json::error_body(
+                            "project is still used by a session",
+                        )));
                     }
-                    for row in page {
-                        let token = row.session.as_str();
-                        let owner = sessions.get(token).and_then(|s| {
-                            s.runtime
-                                .lock()
-                                .expect("runtime lockable")
-                                .session_store_handle()
-                        });
-                        if owner
-                            .as_ref()
-                            .unwrap_or(&scoped)
-                            .delete_session(&row.session)
-                            .is_err()
-                        {
-                            return json_response(
-                                409,
-                                &body_json(
-                                    serde_json::json!({"error":"project removal stopped; session busy or unavailable","deleted_sessions":deleted}),
-                                ),
-                            );
-                        }
-                        sessions.remove(token);
-                        affected.remove(token);
-                        deleted.push(token.to_owned());
+                    if Arc::strong_count(session) != 1 || !self.session_is_reclaimable(session) {
+                        return Err(json_response(409, &json::error_body(
+                            "a project session is busy; try again after it finishes",
+                        )));
                     }
+                    affected.insert(token.clone());
                 }
-            }
-            if delete_sessions {
-                if let Some(bindings) = bindings.as_ref() {
-                    affected.extend(
-                        bindings
-                            .entries
-                            .iter()
-                            .filter(|(_, project)| project.as_deref() == Some(id))
-                            .map(|(token, _)| token.clone()),
-                    );
-                }
-                if let Some(store) = &self.session_store
-                    && !store.indexed()
-                {
-                    let Ok(saved) = store.list_sessions(nxa_core::store::MAX_SESSIONS) else {
-                        return json_response(
+                if let Some(store) = self.session_store.as_ref().filter(|s| s.indexed()) {
+                    let Ok(scoped) = store.project_handle(Some(id)) else {
+                        return Err(json_response(
                             503,
-                            &json::error_body("session store is unavailable"),
-                        );
+                            &json::error_body("project history unavailable"),
+                        ));
                     };
-                    for session in saved
-                        .into_iter()
-                        .filter(|entry| affected.contains(entry.session.as_str()))
+                    loop {
+                        let Ok(page) = scoped.list_sessions(100) else {
+                            return Err(json_response(
+                                503,
+                                &json::error_body("session store is unavailable"),
+                            ));
+                        };
+                        if page.is_empty() {
+                            break;
+                        }
+                        if !delete_sessions {
+                            return Err(json_response(409, &json::error_body(
+                                "project still has saved sessions",
+                            )));
+                        }
+                        for row in page {
+                            let token = row.session.as_str();
+                            let owner = sessions.get(token).and_then(|s| {
+                                s.runtime
+                                    .lock()
+                                    .expect("runtime lockable")
+                                    .session_store_handle()
+                            });
+                            if owner
+                                .as_ref()
+                                .unwrap_or(&scoped)
+                                .delete_session(&row.session)
+                                .is_err()
+                            {
+                                return Err(json_response(
+                                    409,
+                                    &body_json(
+                                        serde_json::json!({"error":"project removal stopped; session busy or unavailable","deleted_sessions":deleted}),
+                                    ),
+                                ));
+                            }
+                            sessions.remove(token);
+                            affected.remove(token);
+                            deleted.push(token.to_owned());
+                        }
+                    }
+                }
+                if delete_sessions {
+                    if let Some(bindings) = bindings.as_ref() {
+                        affected.extend(
+                            bindings
+                                .entries
+                                .iter()
+                                .filter(|(_, project)| project.as_deref() == Some(id))
+                                .map(|(token, _)| token.clone()),
+                        );
+                    }
+                    if let Some(store) = &self.session_store
+                        && !store.indexed()
                     {
-                        if store.delete_session(&session.session).is_err() {
-                            return json_response(
+                        let Ok(saved) = store.list_sessions(nxa_core::store::MAX_SESSIONS) else {
+                            return Err(json_response(
+                                503,
+                                &json::error_body("session store is unavailable"),
+                            ));
+                        };
+                        for session in saved
+                            .into_iter()
+                            .filter(|entry| affected.contains(entry.session.as_str()))
+                        {
+                            if store.delete_session(&session.session).is_err() {
+                                return Err(json_response(
+                                    503,
+                                    &body_json(serde_json::json!({
+                                        "error": "project removal stopped while deleting sessions; some sessions may already have been deleted",
+                                        "deleted_sessions": deleted,
+                                    })),
+                                ));
+                            }
+                            let token = session.session.as_str();
+                            sessions.remove(token);
+                            deleted.push(token.to_owned());
+                        }
+                    }
+                    if let Some(bindings) = bindings.as_mut() {
+                        let mut entries = bindings.entries.clone();
+                        entries.retain(|token, _| !affected.contains(token));
+                        if entries.len() != bindings.entries.len()
+                            && bindings.save(&entries).is_err()
+                        {
+                            return Err(json_response(
                                 503,
                                 &body_json(serde_json::json!({
-                                    "error": "project removal stopped while deleting sessions; some sessions may already have been deleted",
+                                    "error": "project removal stopped while saving session bindings",
                                     "deleted_sessions": deleted,
                                 })),
-                            );
+                            ));
                         }
-                        let token = session.session.as_str();
-                        sessions.remove(token);
-                        deleted.push(token.to_owned());
+                        bindings.entries = entries;
+                    }
+                    for token in affected {
+                        if sessions.remove(&token).is_some() {
+                            deleted.push(token);
+                        }
                     }
                 }
-                if let Some(bindings) = bindings.as_mut() {
-                    let mut entries = bindings.entries.clone();
-                    entries.retain(|token, _| !affected.contains(token));
-                    if entries.len() != bindings.entries.len() && bindings.save(&entries).is_err() {
+                Ok(())
+            });
+            match result {
+                Ok(()) => {}
+                Err(ProjectUpdateError::Rejected(response)) => return response,
+                Err(ProjectUpdateError::Persist(error)) => {
+                    if delete_sessions {
                         return json_response(
-                            503,
+                            500,
                             &body_json(serde_json::json!({
-                                "error": "project removal stopped while saving session bindings",
+                                "error": error.message(),
                                 "deleted_sessions": deleted,
                             })),
                         );
                     }
-                    bindings.entries = entries;
-                }
-                for token in affected {
-                    if sessions.remove(&token).is_some() {
-                        deleted.push(token);
-                    }
+                    return project_save_error(error);
                 }
             }
-            if let Some(path) = self.projects_path.as_deref()
-                && let Err(error) = updated.save(path)
-            {
-                if delete_sessions {
-                    return json_response(
-                        500,
-                        &body_json(serde_json::json!({
-                            "error": error.message(),
-                            "deleted_sessions": deleted,
-                        })),
-                    );
-                }
-                return project_save_error(error);
-            }
-            *catalog = updated;
         }
         let body = self.projects_body();
         if !delete_sessions {
@@ -8188,6 +8257,163 @@ mod tests {
         assert_eq!(restored.startup_name(&folder.canonicalize().unwrap()), None);
         assert_eq!(server.remove_project(DEFAULT_PROJECT_ID).status, 400);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_indexed_history_survives_catalog_edits_and_unavailable_project() {
+        use nxa_core::{
+            ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionStore,
+        };
+        use nxa_session::DirectorySessionStore;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "nxa-shared-project-history-{}-{nonce}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let startup = base.join("startup");
+        let project = base.join("project");
+        let extra = base.join("extra");
+        std::fs::create_dir_all(&startup).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&extra).unwrap();
+        let catalog_path = base.join("projects.json");
+        let mut catalog = ProjectCatalog::default();
+        let project_entry = catalog.add("Project", &project).unwrap();
+        catalog.save(&catalog_path).unwrap();
+
+        let store_root = base.join("sessions");
+        let store = DirectorySessionStore::open_unified(&store_root).unwrap();
+        let mut writer = store.for_project(&project_entry.id).unwrap();
+        let session = SessionId::new("sess-shared-project-history").unwrap();
+        writer
+            .initialize_session(
+                &SessionCheckpoint::new(
+                    session.clone(),
+                    STORE_FORMAT_REVISION,
+                    1,
+                    Vec::new(),
+                    WEB_PROFILE,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        writer
+            .append_source_items(
+                &session,
+                &RunId::new("run-shared-history").unwrap(),
+                &[ModelContextItem::user_text("shared project task").unwrap()],
+            )
+            .unwrap();
+        drop(writer);
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut server = Server::scripted_for_tests(runtime.handle().clone());
+        server.set_auth_token(&"a".repeat(64)).unwrap();
+        server
+            .set_tools_mode(ToolsMode::Development {
+                root: startup.clone(),
+            })
+            .unwrap();
+        server.set_session_store(SessionStoreHandle::new(Box::new(store)));
+        server.set_projects(catalog, Some(catalog_path.clone()));
+
+        // An external TUI/App onboarding write adds another project to the
+        // shared catalog while this Server still holds the startup snapshot.
+        let mut external = ProjectCatalog::load(&catalog_path).unwrap().unwrap();
+        let extra_entry = external.add("Extra", &extra).unwrap();
+        external.save(&catalog_path).unwrap();
+
+        let inventory: Value = serde_json::from_slice(&server.projects_body()).unwrap();
+        let projects = inventory["projects"].as_array().unwrap();
+        assert_eq!(projects.len(), 2, "external addition is visible live");
+        assert_eq!(projects[0]["id"], project_entry.id);
+        assert_eq!(projects[1]["id"], extra_entry.id);
+
+        let listed: Value = serde_json::from_slice(&server.saved_sessions().body).unwrap();
+        let rows = listed["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["session"], session.as_str());
+        assert_eq!(rows[0]["project"], project_entry.id);
+        let history: Value =
+            serde_json::from_slice(&server.saved_history(session.as_str(), 0, 100).body).unwrap();
+        assert_eq!(history["items"][0]["text"], "shared project task");
+
+        // The stale Server edit merges with the external addition and does
+        // not disturb the existing project binding or history.
+        assert_eq!(
+            server
+                .rename_project(
+                    &extra_entry.id,
+                    &serde_json::json!({"name":"Extra renamed"})
+                )
+                .status,
+            200
+        );
+        let saved = ProjectCatalog::load(&catalog_path).unwrap().unwrap();
+        assert_eq!(saved.find(&project_entry.id).unwrap().name, "Project");
+        assert_eq!(saved.find(&extra_entry.id).unwrap().name, "Extra renamed");
+        let restored = server
+            .restore_session(session.as_str(), None, None, Some(&project_entry.id), true)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "shared session restores: HTTP {} {}",
+                    error.status(),
+                    error.message()
+                )
+            });
+        assert_eq!(restored, session.as_str());
+        drop(server);
+        drop(runtime);
+
+        // A missing root keeps its stable ID and saved history, but a new
+        // session cannot use it until the root validates again.
+        std::fs::remove_dir_all(&project).unwrap();
+        let reopened = DirectorySessionStore::open_unified(&store_root).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut server = Server::scripted_for_tests(runtime.handle().clone());
+        server.set_auth_token(&"a".repeat(64)).unwrap();
+        server
+            .set_tools_mode(ToolsMode::Development { root: startup })
+            .unwrap();
+        server.set_session_store(SessionStoreHandle::new(Box::new(reopened)));
+        server.set_projects(
+            ProjectCatalog::load(&catalog_path).unwrap().unwrap(),
+            Some(catalog_path.clone()),
+        );
+
+        let listed: Value = serde_json::from_slice(&server.saved_sessions().body).unwrap();
+        let rows = listed["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["session"], session.as_str());
+        assert_eq!(rows[0]["project"], project_entry.id);
+        let history: Value =
+            serde_json::from_slice(&server.saved_history(session.as_str(), 0, 100).body).unwrap();
+        assert_eq!(history["items"][0]["text"], "shared project task");
+        let refused = server
+            .restore_session(session.as_str(), None, None, Some(&project_entry.id), true)
+            .unwrap_err();
+        assert_eq!(refused.status(), 400);
+        assert!(refused.message().contains("unavailable"));
+        let inventory: Value = serde_json::from_slice(&server.projects_body()).unwrap();
+        assert_eq!(inventory["projects"][0]["id"], project_entry.id);
+        assert_eq!(inventory["projects"][0]["available"], false);
+        assert_eq!(inventory["projects"][1]["id"], extra_entry.id);
+        drop(server);
+        drop(runtime);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

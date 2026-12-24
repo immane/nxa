@@ -1,11 +1,5 @@
-//! Read-only access to an App/Server/Web session store for the TUI.
-//!
-//! The App/Server/Web side keeps its private single-writer store and file
-//! formats unchanged. The TUI reads the published snapshot and append-only
-//! journal opportunistically, filters sessions by the current project, and
-//! copies one selected history into its own local store before continuation.
-//! This module never opens the shared store for writing, breaks its lock, or
-//! repairs its journal.
+//! Project-scoped TUI history. Unified clients open the shared store directly;
+//! legacy snapshot clients only read the shared source and continue a local copy.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -49,10 +43,7 @@ pub struct SharedHistorySource {
 
 impl SharedHistorySource {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub fn open_unified(
-        &self,
-        fallback: &Path,
-    ) -> Result<super::AppendOnlySessionStore, AgentError> {
+    pub fn workspace_binding(&self) -> Result<(&Path, super::ProjectMapping), AgentError> {
         let mapping = super::ProjectMapping {
             catalog: self.projects_path.clone(),
             default_root: self.default_project_root.clone(),
@@ -60,7 +51,33 @@ impl SharedHistorySource {
         let workspace = self
             .workspace_root
             .as_deref()
-            .ok_or_else(|| store_error("set a registered workspace with --tools-root"))?;
+            .ok_or_else(|| store_error("workspace is unavailable; check --tools-root"))?;
+        Ok((workspace, mapping))
+    }
+
+    /// A missing or rolled-back catalog must not let a fresh workspace
+    /// inherit the history of an orphaned project with the same generated ID.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn validate_new_project(&self, id: &str) -> Result<(), AgentError> {
+        let directory = self
+            .directory
+            .as_deref()
+            .ok_or_else(|| store_error("shared store is unavailable"))?;
+        let store = super::DirectorySessionStore::open_unified(directory)?;
+        if !store.for_project(id)?.list_sessions(1)?.is_empty() {
+            return Err(store_error(
+                "project ID already has history; restore the matching project catalog",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn open_unified(
+        &self,
+        fallback: &Path,
+    ) -> Result<super::AppendOnlySessionStore, AgentError> {
+        let (workspace, mapping) = self.workspace_binding()?;
         let project = mapping.resolve(workspace)?;
         Ok(super::DirectorySessionStore::open_unified(
             self.directory.as_deref().unwrap_or(fallback),

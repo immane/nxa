@@ -253,7 +253,7 @@ pub fn application_session_store() -> io::Result<SessionStoreHandle> {
     open_application_store(None)
 }
 
-/// Opens the production store with the same project policy as the stdio child.
+/// Opens an already mapped store without onboarding.
 pub fn application_session_store_with_source(
     config: &SessionConfig,
     shared_store: Option<std::path::PathBuf>,
@@ -266,6 +266,41 @@ pub fn application_session_store_with_source(
         projects_path,
         default_project_root,
     )))
+}
+
+/// Opens the production store for an interactive TUI launch and performs
+/// first-launch workspace onboarding before opening managed history. Returns
+/// whether a project was added to the selected catalog.
+pub fn application_session_store_with_source_and_onboarding(
+    config: &SessionConfig,
+    shared_store: Option<std::path::PathBuf>,
+    projects_path: Option<std::path::PathBuf>,
+    default_project_root: Option<std::path::PathBuf>,
+) -> io::Result<(SessionStoreHandle, bool)> {
+    let source = nxa_session::SharedHistorySource::scoped(
+        shared_store,
+        config.tools_root.as_deref(),
+        projects_path,
+        default_project_root,
+    );
+    let added = onboard_tui_workspace(&source)?;
+    let store = open_application_store(Some(source))?;
+    Ok((store, added))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn onboarding_error(error: AgentError) -> io::Error {
+    io::Error::other(format!("workspace onboarding failed: {error}"))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn onboard_tui_workspace(source: &nxa_session::SharedHistorySource) -> io::Result<bool> {
+    nxa_bootstrap::onboard_tui_workspace(source).map_err(onboarding_error)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn onboard_tui_workspace(_source: &nxa_session::SharedHistorySource) -> io::Result<bool> {
+    Ok(false)
 }
 
 fn open_application_store(
@@ -1220,6 +1255,73 @@ mod tests {
         drop(process);
         drop(local_handle);
         drop(writer);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn onboarding_failure_keeps_the_safe_cause() {
+        let error = AgentError::new(
+            ErrorCategory::StorageFailure,
+            "project catalog is full",
+            RetryGuidance::DoNotRetry,
+        )
+        .expect("static test error");
+        let mapped = onboarding_error(error);
+        assert_eq!(mapped.kind(), io::ErrorKind::Other);
+        assert!(
+            mapped.to_string().contains("project catalog is full"),
+            "{mapped}"
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn onboarding_adds_the_workspace_once_before_opening_the_store() {
+        let nonce = NONCE.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "nxa-tui-local-onboard-{}-{nonce}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        private_dir(&root);
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let workspace = std::fs::canonicalize(workspace).unwrap();
+        let config_path = root.join("config.json");
+        let catalog_path = path_near_config(&config_path);
+        let shared = root.join("shared");
+        let session_config = template(&workspace, &config_path);
+
+        let (first_store, added) = application_session_store_with_source_and_onboarding(
+            &session_config,
+            Some(shared.clone()),
+            Some(catalog_path.clone()),
+            None,
+        )
+        .unwrap();
+        assert!(added, "first launch registers the workspace");
+        let catalog = ProjectCatalog::load(&catalog_path)
+            .unwrap()
+            .expect("catalog was written");
+        assert_eq!(catalog.projects().len(), 1);
+        assert_eq!(catalog.projects()[0].path, workspace);
+        assert_eq!(catalog.projects()[0].name, "workspace");
+        drop(first_store);
+
+        let (second_store, added) = application_session_store_with_source_and_onboarding(
+            &session_config,
+            Some(shared),
+            Some(catalog_path.clone()),
+            None,
+        )
+        .unwrap();
+        assert!(!added, "reopening reuses the existing mapping");
+        let catalog = ProjectCatalog::load(&catalog_path)
+            .unwrap()
+            .expect("catalog still present");
+        assert_eq!(catalog.projects().len(), 1);
+        drop(second_store);
         let _ = std::fs::remove_dir_all(root);
     }
 }

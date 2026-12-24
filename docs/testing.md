@@ -69,8 +69,15 @@ checks with:
 python3 -B scripts/check-release-cli.py /path/to/bin/nxa
 python3 -B crates/nxa-tui/tests/input_pressure.py /path/to/bin/nxa --multicall
 python3 -B crates/nxa-tui/tests/stage3_parity.py /path/to/bin/nxa --multicall
+python3 -B crates/nxa-tui/tests/workspace_onboarding.py /path/to/bin/nxa --multicall
 sh scripts/check-macos-dmg.sh /path/to/package.dmg
 ```
+
+For [22T](tasks/22t-tui-workspace-onboarding.md), build `cargo build
+--locked --offline -p nxa-tui -p nxa-headless` and run `python3 -B
+crates/nxa-tui/tests/workspace_onboarding.py target/debug/nxa-tui` to cover
+both standalone backends. The multicall invocation also exercises the live
+desktop Server and saved-session handoff against a loopback fixture.
 
 The Windows release job builds `nxa-cli.exe` with `release-package` and runs
 `check-release-cli.py` on that executable after extraction. It does not replace
