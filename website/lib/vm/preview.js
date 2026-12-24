@@ -918,11 +918,16 @@ export class GuestPreviewSession {
             continue;
           }
           method = "GET";
+          delete requestHeaders["content-type"];
           body = new Uint8Array(0);
           target = next;
           continue;
         }
-        return await this.#renderResponse(response, target, generation, controller);
+        await this.#renderResponse(response, target, generation, controller);
+        if (!this.disposed && generation === this.generation) {
+          this.onNavigate?.(target, { rendered: true });
+        }
+        return;
       }
       throw new Error("Too many form redirects");
     } catch (error) {
@@ -1352,6 +1357,17 @@ function guestRuntime(config) {
     return result;
   }
 
+  function formParams(data) {
+    const params = new URLSearchParams();
+    for (const [name, value] of data) {
+      if (typeof value !== "string") {
+        throw new TypeError("File fields are unsupported in Preview. Send the file as the fetch body.");
+      }
+      params.append(name, value);
+    }
+    return params;
+  }
+
   async function encodeBody(body) {
     if (body === null || body === undefined) return { bytes: null, contentType: null };
     if (typeof body === "string") {
@@ -1380,10 +1396,7 @@ function guestRuntime(config) {
       };
     }
     if (typeof FormData !== "undefined" && body instanceof FormData) {
-      const params = new URLSearchParams();
-      for (const [name, value] of body) {
-        if (typeof value === "string") params.append(name, value);
-      }
+      const params = formParams(body);
       return {
         bytes: new TextEncoder().encode(params.toString()),
         contentType: "application/x-www-form-urlencoded;charset=UTF-8",
@@ -1721,10 +1734,11 @@ function guestRuntime(config) {
     post({ type: "navigate", path: `${url.pathname}${url.search}` });
   });
 
-  function submitForm(form) {
-    const method = String(form.getAttribute("method") || "GET").toUpperCase();
+  function submitForm(form, submitter = null, event = null) {
+    const method = (submitter?.getAttribute("formmethod") ?? form.getAttribute("method") ?? "GET").toUpperCase();
     if (method === "DIALOG") return;
-    const action = form.getAttribute("action") || baseHref;
+    event?.preventDefault();
+    const action = (submitter?.getAttribute("formaction") ?? form.getAttribute("action")) || baseHref;
     let url;
     try {
       url = new URL(action, baseHref);
@@ -1732,12 +1746,12 @@ function guestRuntime(config) {
       return;
     }
     if (url.protocol !== "http:" || url.origin !== origin) return;
-    const params = new URLSearchParams();
-    if (typeof FormData !== "undefined") {
-      const data = new FormData(form);
-      for (const [name, value] of data) {
-        if (typeof value === "string") params.append(name, value);
-      }
+    let params;
+    try {
+      params = formParams(new FormData(form, submitter));
+    } catch (error) {
+      reportError(error.message);
+      return;
     }
     if (method === "POST") {
       const body = new TextEncoder().encode(params.toString());
@@ -1762,10 +1776,8 @@ function guestRuntime(config) {
   window.addEventListener("submit", (event) => {
     const form = event.target;
     if (typeof HTMLFormElement === "undefined" || !(form instanceof HTMLFormElement)) return;
-    if (String(form.getAttribute("method") || "GET").toUpperCase() === "DIALOG") return;
     if (event.defaultPrevented) return;
-    event.preventDefault();
-    submitForm(form);
+    submitForm(form, event.submitter, event);
   });
 
   if (typeof HTMLFormElement !== "undefined") {

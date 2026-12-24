@@ -425,6 +425,9 @@ test("GuestPreviewSession bridges POST forms and follows same-origin redirects",
     else globalThis.window = previousWindow;
   });
   const sendSubmit = (path, token) => {
+    const navigation = new Promise((resolve) => {
+      session.onNavigate = (path, options) => resolve({ path, ...options });
+    });
     const frameWindow = { postMessage() {} };
     session.frame = { contentWindow: frameWindow, remove() {} };
     session.token = token;
@@ -440,9 +443,9 @@ test("GuestPreviewSession bridges POST forms and follows same-origin redirects",
         body: body.slice().buffer,
       },
     });
+    return navigation;
   };
-  sendSubmit("/api", "token-1");
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(await sendSubmit("/api", "token-1"), { path: "/api", rendered: true });
   assert.deepEqual(requests[0], {
     method: "POST",
     path: "/api",
@@ -454,8 +457,8 @@ test("GuestPreviewSession bridges POST forms and follows same-origin redirects",
   });
   assert.equal(container.children[0].children[1].textContent, "posted");
 
-  sendSubmit("/api-redirect", "token-2");
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(await sendSubmit("/api-redirect", "token-2"), { path: "/done", rendered: true });
+  assert.equal(requests[2].headers["content-type"], undefined);
   assert.deepEqual(
     requests.slice(1).map(({ method, path }) => ({ method, path })),
     [{ method: "POST", path: "/api-redirect" }, { method: "GET", path: "/done" }],

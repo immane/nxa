@@ -237,7 +237,8 @@ flowchart TB
   not available. Requests to `.qjs` endpoints use classic JavaScript only:
   `import`/`export`, Node APIs (`require`, `fs`, `process`), DOM globals, and
   background servers are unavailable. `web.request.form` parses urlencoded
-  POST form bodies; file uploads and other request bodies use `fetch`.
+  POST form bodies. File fields in forms and `FormData` are rejected; send a
+  file directly as the `fetch` body instead.
   Request bodies are capped at 64 KiB and
   responses at 1 MiB. Responses carrying `X-Frame-Options` or CSP
   `frame-ancestors` are refused rather than weakened. Per-page limits are 32

@@ -38,6 +38,7 @@ const busyboxConfig = fs.readFileSync(
 function createGuest({
   env = {},
   stdin = "",
+  closeResult = 0,
   files = new Map(),
   directories = new Set(["/workspace"]),
 } = {}) {
@@ -88,6 +89,7 @@ function createGuest({
         close() {
           files.set(filename, pending.get(filename));
           pending.delete(filename);
+          return closeResult;
         },
       };
     },
@@ -254,6 +256,13 @@ test("QuickJS CGI helper enforces response size and body limits", () => {
     () => vm.runInContext('web.text("a".repeat(1048577))', oversized.context),
     /exceeds 1048576 bytes/,
   );
+});
+
+test("a failed close preserves the last JSON file and removes the temporary file", () => {
+  const original = ["/workspace/data/items.json", "[1]"];
+  const guest = createGuest({ files: new Map([original]), closeResult: -28 });
+  assert.throws(() => guest.context.web.writeJson("items", [2]), /cannot write/);
+  assert.deepEqual([...guest.files], [original]);
 });
 
 test("QuickJS JSON data helper saves atomically and validates names", () => {

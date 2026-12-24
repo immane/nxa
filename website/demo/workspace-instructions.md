@@ -63,7 +63,7 @@ Respect approvals and preserve unrelated work.
   `web.updateJson(name, fallback, fn)`. Writes atomically replace the file;
   avoid concurrent read-modify-write and keep the 16 MiB workspace bounded.
   Pages call endpoints with `fetch("api.qjs", ...)`; GET and urlencoded POST
-  forms work, while file uploads need JavaScript `fetch`.
+  forms work. Send files directly as the `fetch` body, not as `FormData`.
 
 ## Effects outside the preview
 

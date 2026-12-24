@@ -258,8 +258,8 @@
       if (!file) throw new Error("cannot write " + path);
       file.puts(text + "\n");
       const failed = file.error();
-      file.close();
-      if (failed) {
+      const closeResult = file.close();
+      if (failed || closeResult !== 0) {
         os.remove(temporary);
         throw new Error("cannot write " + path);
       }

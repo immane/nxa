@@ -95,7 +95,7 @@ function BrowserPanel({ client, active, t, refreshKey = 0, previewTarget, appear
 
   useEffect(() => {
     if (!refreshKey) return;
-    setApplied((current) => ({ ...current, nonce: current.nonce + 1 }));
+    setApplied((current) => ({ ...current, renderedBy: null, nonce: current.nonce + 1 }));
   }, [refreshKey]);
 
   useEffect(() => {
@@ -116,12 +116,13 @@ function BrowserPanel({ client, active, t, refreshKey = 0, previewTarget, appear
         container,
         port: applied.port,
         title,
-        onNavigate: (nextPath) => {
+        onNavigate: (nextPath, { rendered = false } = {}) => {
           const path = normalizePreviewPath(nextPath);
           setAddress(previewAddress(applied.port, path));
           setApplied((current) => ({
             ...current,
             path,
+            renderedBy: rendered ? next : null,
             nonce: current.nonce + 1,
           }));
         },
@@ -175,6 +176,12 @@ function BrowserPanel({ client, active, t, refreshKey = 0, previewTarget, appear
 
   useEffect(() => {
     if (!session || session.disposed) return undefined;
+    // A form response is already mounted. Only an explicit refresh should GET it.
+    if (applied.renderedBy === session) {
+      setLoading(false);
+      setError("");
+      return undefined;
+    }
     let cancelled = false;
     setLoading(true);
     setError("");
@@ -186,7 +193,7 @@ function BrowserPanel({ client, active, t, refreshKey = 0, previewTarget, appear
       setError(loadError instanceof Error ? loadError.message : String(loadError));
     });
     return () => { cancelled = true; };
-  }, [session, applied.path, applied.nonce]);
+  }, [session, applied.path, applied.nonce, applied.renderedBy]);
 
   if (!hasPorts) {
     return (
@@ -214,7 +221,7 @@ function BrowserPanel({ client, active, t, refreshKey = 0, previewTarget, appear
   const refresh = () => {
     setAddress(previewAddress(applied.port, applied.path));
     setError("");
-    setApplied((current) => ({ ...current, nonce: current.nonce + 1 }));
+    setApplied((current) => ({ ...current, renderedBy: null, nonce: current.nonce + 1 }));
   };
 
   return (
