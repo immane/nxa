@@ -117,7 +117,8 @@ standalone macOS script was tested separately against the signed binary.
 Run the `nxa-session` `release-package` test binary with `--ignored
 --nocapture measure_history_reads` under `/usr/bin/time -l`, in a fresh
 process for each `NXA_BENCH_BATCHES` value. Each batch contains 256
-one-KiB prompts. Cold means a new store handle, not a flushed OS file cache.
+one-KiB prompts. The minimum and default are four batches, enough for ten
+100-record reverse pages. Cold means a new store handle, not a flushed OS file cache.
 Warm tail (64 items) and reverse page (100 items) are means of ten calls.
 Peak RSS includes fixture creation. Single local samples, not CI thresholds.
 

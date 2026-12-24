@@ -37,13 +37,20 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let mut store = None;
     let mut dry = false;
     let mut yes = false;
-    let usage = || {
+    let print_usage = || {
         eprintln!(
             "Usage: nxa sessions COMMAND [--store DIR]
   list [--cursor TOKEN] [--limit N] [--json]
   records ID [--after N] [--limit N] [--json]
   delete-records ID --seq N,... [--dry-run | --yes --if-version GENERATION:OFFSET]"
         );
+    };
+    let help = || {
+        print_usage();
+        ExitCode::SUCCESS
+    };
+    let usage = || {
+        print_usage();
         ExitCode::from(2)
     };
     let command = args.next();
@@ -63,18 +70,14 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                 return usage();
             };
             if matches!(raw.as_str(), "-h" | "--help") {
-                usage();
-                return ExitCode::SUCCESS;
+                return help();
             }
             let Ok(session) = nxa_core::SessionId::new(raw) else {
                 return usage();
             };
             id = Some(session);
         }
-        Some("--help" | "-h") => {
-            usage();
-            return ExitCode::SUCCESS;
-        }
+        Some("--help" | "-h") => return help(),
         _ => return usage(),
     }
     while let Some(arg) = args.next() {
@@ -129,10 +132,7 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                     return usage();
                 }
             }
-            Some("--help" | "-h") => {
-                usage();
-                return ExitCode::SUCCESS;
-            }
+            Some("--help" | "-h") => return help(),
             _ => return usage(),
         }
     }
