@@ -1,6 +1,12 @@
+// Next's webpack development runtime evaluates module source with eval() for
+// fast refresh; production builds do not. Keep 'unsafe-eval' development-only.
+const scriptSrc = ["'self'", "'unsafe-inline'"];
+if (process.env.NODE_ENV === "development") scriptSrc.push("'unsafe-eval'");
+scriptSrc.push("'wasm-unsafe-eval'", "blob:");
+
 const contentSecurityPolicy = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:",
+  `script-src ${scriptSrc.join(" ")}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
@@ -32,6 +38,14 @@ const nextConfig = {
       {
         source: "/webvm-assets/:path*",
         headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+      },
+      {
+        source: "/webvm-assets/br/:path*",
+        headers: [
+          { key: "Cache-Control", value: "public, max-age=31536000, immutable" },
+          { key: "Content-Encoding", value: "br" },
+          { key: "Content-Type", value: "application/octet-stream" },
+        ],
       },
       {
         source: "/webvm/lib/:path*",

@@ -51,9 +51,17 @@ test on each intended platform; unit tests alone do not establish binary
 compatibility.
 
 The Linux archive uses the size-focused `release-linux-package` profile but
-keeps the same `.tar.gz` layout and container feature. Its workflow installs
+keeps the same `.tar.gz` layout and container feature. The Linux archive and
+i686 WebVM package build with esbuild 0.28.2 minifying the embedded Web assets
+by default; the WebVM rootfs keeps the kernel-compatible gzip format (compressed
+with zopfli) and does not require a kernel rebuild. The Linux workflow installs
 into a path with spaces and runs the CLI and both PTY fixtures against the
-installed `nxa`. The macOS workflow verifies and mounts the actual DMG, checks
+installed `nxa`. The WebVM guest QuickJS CGI/JSON helper and the 8 KiB guest
+instruction bound are covered by
+`node --test website/scripts/quickjs-guest.test.mjs`; Brotli package staging
+and raw-fallback wiring are covered by
+`node --test website/scripts/webvm-assets.test.mjs`. The macOS workflow
+verifies and mounts the actual DMG, checks
 the App signature and exercises the copied bundle's CLI and TUI. Repeat these
 checks with:
 
@@ -305,8 +313,9 @@ streaming/cancellation and Stage 3 parity fixtures through `nxa tui` with no
 sibling Headless executable. These tests do not launch the macOS App or
 exercise container isolation.
 
-The macOS packager requires esbuild 0.28.2. To use the same standalone
-binary as release CI on Apple Silicon, run:
+The macOS packager, Linux release archive and i686 WebVM package build require
+esbuild 0.28.2. To use the same standalone binary as release CI on Apple
+Silicon, run:
 
 ```sh
 npm install --prefix "$PWD/target/nxa-build" --ignore-scripts --no-audit --no-fund @esbuild/darwin-arm64@0.28.2
@@ -314,7 +323,11 @@ export NXA_ESBUILD="$PWD/target/nxa-build/node_modules/@esbuild/darwin-arm64/bin
 cargo test -p nxa-server --locked --offline --test behavior web_shell::
 ```
 
-Unset `NXA_ESBUILD` for ordinary development with the original Web sources.
+On Linux, use `@esbuild/linux-x64@0.28.2` and point `NXA_ESBUILD` at
+`node_modules/@esbuild/linux-x64/bin/esbuild`. The WebVM Docker builder installs
+and pins the same tool, and its rootfs archive uses standard gzip compressed by
+zopfli so the existing kernel can decompress it without a rebuild. Unset
+`NXA_ESBUILD` for ordinary development with the original Web sources.
 Use `scripts/package-macos-dmg.sh --five-surface OUT` for a signed local App
 candidate. Both invocations report the repacked size and reject oversized
 images. Run `sh scripts/check-macos-dmg.sh OUT/nxa-macos-arm64.dmg` to verify

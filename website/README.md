@@ -199,27 +199,48 @@ flowchart TB
   authenticated hvc3 channel.
 - **Shell**: xterm.js attached to the guest shell PTY (hvc2), with a localized
   ASCII-art project intro on its first screen.
-- **Preview**: built-in static HTTP preview of fixed allowlisted guest loopback ports
+- **Preview**: built-in HTTP preview of fixed allowlisted guest loopback ports
   (`3000`, `4173`, `5173`, `8000`, `8080`, `8888`; default `8000`). The image's
-  BusyBox `httpd` already serves `/workspace/site` on port 8000, so writing
+  BusyBox `httpd` serves `/workspace/site` on port 8000, so writing
   `/workspace/site/index.html` and reloading the tab previews it without
-  starting a server. On fresh boots only, before workspace recovery, the
+  starting a server. `.qjs` endpoints under `/workspace/site` are run by
+  `/usr/bin/nxa-qjs` through BusyBox CGI in a Bubblewrap sandbox (read-only
+  system files, writable `/workspace`, no network, 15-second CGI timeout).
+  QuickJS exposes globals `web`, `std`, and `os`; `web.request` parses CGI
+  method/query/cookies/headers/body and `web.send`/`web.json`/`web.html`/
+  `web.text`/`web.redirect` write the response. JSON state is stored under
+  `/workspace/data` (`web.readJson`/`web.writeJson`/`web.updateJson`, atomic
+  temp-and-rename) and uses the same workspace export/checkpoint path.
+  The package is served from a Brotli-11 precompressed copy under
+  `/webvm-assets/br/` with `Content-Encoding: br`; the Worker falls back to
+  the raw `/webvm-assets/` URL if a browser cannot decode Brotli or the
+  compressed response fails verification.
+  On fresh boots only, before workspace recovery, the
   website moves the known stock welcome file to `/tmp/nxa-welcome.html`
   so the first edit can create the entry file. The **Preview** tab shows a welcome
   page for a missing `/` on port 8000. Restored snapshots keep their files.
   The parent fetches the entry HTML and same-port CSS,
   classic scripts, images, fonts and media through the VM client, inlines them
   into a self-contained document, and mounts it only inside an opaque-origin
-  sandboxed iframe (`sandbox="allow-scripts"` plus a restrictive inline CSP).
+  sandboxed iframe (`sandbox="allow-scripts allow-forms"` plus a restrictive
+  inline CSP; native form navigation stays blocked by `form-action 'none'` and
+  the runtime intercepts submissions).
   Each preview document has separate in-memory `localStorage` and
   `sessionStorage` substitutes (4096 entries and 524288 UTF-16 code units
   per store). Reloading clears them. The first script loading error, uncaught
   script error, or unhandled rejection appears inside the preview; click it
   to dismiss.
-  Relative links, GET forms and `fetch`/`XMLHttpRequest` calls to the active
-  port are bridged over a token-checked `postMessage` channel; external URLs,
+  Relative links, GET/urlencoded POST forms and `fetch`/`XMLHttpRequest` calls
+  to the active port are bridged over a token-checked `postMessage` channel;
+  external URLs,
   ES module imports, workers, frames, WebSockets and host-origin requests are
-  not available. Responses carrying `X-Frame-Options` or CSP
+  not available. Requests to `.qjs` endpoints use classic JavaScript only:
+  `import`/`export`, Node APIs (`require`, `fs`, `process`), DOM globals, and
+  background servers are unavailable. `web.request.form` parses urlencoded
+  POST form bodies. File fields in forms and `FormData` are rejected; send a
+  file directly as the `fetch` body instead.
+  Request bodies are capped at 64 KiB and
+  responses at 1 MiB. Responses carrying `X-Frame-Options` or CSP
   `frame-ancestors` are refused rather than weakened. Per-page limits are 32
   fetched assets / 8 MiB downloaded, 128 inline references / 12 MiB cumulative
   inline bytes and a 16 MiB transformed document alongside the proxy's 64 KiB
@@ -338,7 +359,9 @@ on purpose.
 ## Security headers
 
 `next.config.mjs` sets a CSP with `worker-src 'self' blob:` and
-`wasm-unsafe-eval` for v86, `frame-ancestors 'self' https://lam.wiki
+`wasm-unsafe-eval` for v86, plus `unsafe-eval` only during Next.js development
+so webpack's development runtime and fast refresh can evaluate module code;
+production builds omit `unsafe-eval`. `frame-ancestors 'self' https://lam.wiki
 https://www.lam.wiki` (the trusted same-origin nxa Web demo shell is framed in
 the Web tab, and `https://lam.wiki` / `https://www.lam.wiki` may embed the
 site; all other origins are blocked. No `X-Frame-Options` header is sent. The
@@ -350,7 +373,8 @@ Guest HTML from the **Preview** tab is never served from the website origin or
 executed in the host document: it is transformed into a self-contained
 sandboxed `srcdoc` document with its own restrictive CSP and communicates only
 through the controlled VM client. `/webvm-assets/*` is served immutable;
-`/webvm/lib/*` revalidates.
+`/webvm-assets/br/*` adds `Content-Encoding: br` and an octet-stream content
+type for precompressed packages; `/webvm/lib/*` revalidates.
 
 ## Deployment
 

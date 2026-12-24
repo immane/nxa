@@ -15,6 +15,13 @@ WORK=/work
 SOURCE_DATE_EPOCH=1797494600
 BUILD_ID=$(tr -d '\r\n' <"$SRC/packaging/webvm/rootfs/etc/nxa-webvm/build-id")
 
+NXA_ESBUILD=${NXA_ESBUILD:-esbuild}
+if [ "$("$NXA_ESBUILD" --version 2>/dev/null || true)" != 0.28.2 ]; then
+    echo 'Set NXA_ESBUILD to the esbuild 0.28.2 executable for Web asset minification.' >&2
+    exit 1
+fi
+export NXA_ESBUILD
+
 TOOLCHAIN_URL=https://musl.cc/i686-linux-musl-cross.tgz
 TOOLCHAIN_SHA256=93bd5504d5d0349258c43d7a668b506acbd627d31c0843a96e4b4c47b27a0180
 LINUX_VERSION=6.18.7
@@ -24,6 +31,9 @@ KERNEL_BZIMAGE_SHA256=76cb0e1b505a8fe8de261ba2a775fb4c2f08c541101ab4e53f8ed91d26
 BUSYBOX_VERSION=1.38.0
 BUSYBOX_URL=https://busybox.net/downloads/busybox-1.38.0.tar.bz2
 BUSYBOX_SOURCE_SHA256=34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2
+QUICKJS_VERSION=2026-06-04
+QUICKJS_URL=https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz
+QUICKJS_SOURCE_SHA256=b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a
 LIBCAP_VERSION=2.78
 LIBCAP_URL=https://www.kernel.org/pub/linux/libs/security/linux-privs/libcap2/libcap-2.78.tar.xz
 LIBCAP_SOURCE_SHA256=0d621e562fd932ccf67b9660fb018e468a683d7b827541df27813228c996bb11
@@ -56,11 +66,13 @@ fetch_pinned() {
 TOOLCHAIN_TARBALL="$CACHE/downloads/i686-linux-musl-cross.tgz"
 LINUX_TARBALL="$CACHE/downloads/linux-$LINUX_VERSION.tar.xz"
 BUSYBOX_TARBALL="$CACHE/downloads/busybox-$BUSYBOX_VERSION.tar.bz2"
+QUICKJS_TARBALL="$CACHE/downloads/quickjs-$QUICKJS_VERSION.tar.xz"
 LIBCAP_TARBALL="$CACHE/downloads/libcap-$LIBCAP_VERSION.tar.xz"
 BWRAP_TARBALL="$CACHE/downloads/bubblewrap-$BUBBLEWRAP_VERSION.tar.xz"
 fetch_pinned "$TOOLCHAIN_TARBALL" "$TOOLCHAIN_URL" "$TOOLCHAIN_SHA256"
 fetch_pinned "$LINUX_TARBALL" "$LINUX_URL" "$LINUX_SOURCE_SHA256"
 fetch_pinned "$BUSYBOX_TARBALL" "$BUSYBOX_URL" "$BUSYBOX_SOURCE_SHA256"
+fetch_pinned "$QUICKJS_TARBALL" "$QUICKJS_URL" "$QUICKJS_SOURCE_SHA256"
 fetch_pinned "$LIBCAP_TARBALL" "$LIBCAP_URL" "$LIBCAP_SOURCE_SHA256"
 fetch_pinned "$BWRAP_TARBALL" "$BUBBLEWRAP_URL" "$BUBBLEWRAP_SOURCE_SHA256"
 
@@ -91,6 +103,17 @@ AGENT="$CACHE/installer/nxa-webvm-agent"
     -o "$AGENT" "$SRC/packaging/webvm/agent/nxa-webvm-agent.c"
 file "$AGENT"
 cp "$AGENT" "$OUT/nxa-webvm-agent"
+
+# --- QuickJS browser-guest runtime -----------------------------------------
+rm -rf "$WORK/quickjs"
+mkdir -p "$WORK/quickjs"
+tar -xJf "$QUICKJS_TARBALL" --strip-components=1 -C "$WORK/quickjs"
+make -C "$WORK/quickjs" CROSS_PREFIX="$CROSS" repl.c >/dev/null
+make -C "$WORK/quickjs" CROSS_PREFIX="$CROSS" \
+    LDFLAGS="-static -no-pie -s" LIBS="-lm -lpthread" qjs >/dev/null
+QJS_BINARY="$WORK/quickjs/qjs"
+test -x "$QJS_BINARY"
+file "$QJS_BINARY"
 
 # --- nxa package (installed by the guest installer, not baked in) ----------
 export RUSTUP_TOOLCHAIN=1.99.0
@@ -235,6 +258,8 @@ grep -q '^CONFIG_STATIC=y$' "$WORK/busybox/.config"
 grep -q '^CONFIG_SCRIPT=y$' "$WORK/busybox/.config"
 grep -q '^CONFIG_VI=y$' "$WORK/busybox/.config"
 grep -q '^CONFIG_HTTPD=y$' "$WORK/busybox/.config"
+grep -q '^CONFIG_FEATURE_HTTPD_CGI=y$' "$WORK/busybox/.config"
+grep -q '^CONFIG_FEATURE_HTTPD_CONFIG_WITH_SCRIPT_INTERPR=y$' "$WORK/busybox/.config"
 if ! make -C "$WORK/busybox" ARCH=i386 CROSS_COMPILE="$CROSS" -j4 \
     >"$CACHE/busybox-build.log" 2>&1; then
     tail -40 "$CACHE/busybox-build.log" >&2
@@ -251,6 +276,9 @@ cp -R "$SRC/packaging/webvm/rootfs/." "$ROOTFS/"
 install -D -m 0755 "$INSTALLER" "$ROOTFS/usr/libexec/nxa-webvm-install"
 install -D -m 0755 "$AGENT" "$ROOTFS/usr/libexec/nxa-webvm-agent"
 install -D -m 0755 "$BWRAP_BINARY" "$ROOTFS/usr/bin/bwrap"
+install -D -m 0755 "$QJS_BINARY" "$ROOTFS/usr/bin/qjs"
+install -D -m 0644 "$WORK/quickjs/LICENSE" "$ROOTFS/usr/share/nxa-webvm/qjs/LICENSE"
+chmod 0755 "$ROOTFS/usr/bin/nxa-qjs"
 # nxa's Linux sandbox probe executes /usr/bin/true inside Bubblewrap.
 ln -sf ../../bin/busybox "$ROOTFS/usr/bin/true"
 chmod 0755 "$ROOTFS/init" "$ROOTFS/etc/init.d/rcS"
@@ -265,8 +293,14 @@ test "$(cat "$ROOTFS/etc/nxa-webvm/build-id" | tr -d '\r\n')" = "$BUILD_ID"
 find "$ROOTFS" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 (
     cd "$ROOTFS"
-    find . -print0 | LC_ALL=C sort -z | cpio --reproducible --null -o -H newc --quiet | gzip -n -9 >"$OUT/nxa-webvm-rootfs.cpio.gz"
+    find . -print0 | LC_ALL=C sort -z | cpio --reproducible --null -o -H newc --quiet >"$WORK/rootfs.cpio"
 )
+# Keep the existing kernel's gzip initramfs format: enabling xz or zstd
+# decompression would require rebuilding the website kernel. Zopfli emits a
+# standard gzip stream, reducing the download without changing the inflate
+# path used at boot.
+zopfli -c "$WORK/rootfs.cpio" >"$OUT/nxa-webvm-rootfs.cpio.gz"
+rm -f "$WORK/rootfs.cpio"
 chmod 0644 "$OUT/nxa-webvm-bzImage" "$OUT/nxa-webvm-rootfs.cpio.gz"
 
 ROOTFS_LIST="$CACHE/rootfs.list"
@@ -281,7 +315,14 @@ grep -qx 'workspace/site/index.html' "$ROOTFS_LIST"
 grep -qx 'etc/httpd.conf' "$ROOTFS_LIST"
 grep -qx 'bin/vi' "$ROOTFS_LIST"
 grep -qx 'usr/bin/bwrap' "$ROOTFS_LIST"
+grep -qx 'usr/bin/qjs' "$ROOTFS_LIST"
+grep -qx 'usr/bin/nxa-qjs' "$ROOTFS_LIST"
+grep -qx 'usr/share/nxa-webvm/qjs/web.js' "$ROOTFS_LIST"
+grep -qx 'usr/share/nxa-webvm/qjs/run.js' "$ROOTFS_LIST"
+grep -qx 'usr/share/nxa-webvm/qjs/LICENSE' "$ROOTFS_LIST"
 grep -qx 'usr/bin/true' "$ROOTFS_LIST"
+test -x "$ROOTFS/usr/bin/nxa-qjs"
+test -x "$ROOTFS/usr/bin/qjs"
 grep -q '^nxa:x:1000:1000:' "$ROOTFS/etc/passwd"
 grep -q '^nxa:x:1000:' "$ROOTFS/etc/group"
 grep -q '^export NXA_WEBVM_PROVIDER_SOCKET=/run/nxa-webvm/provider.sock$' "$ROOTFS/etc/profile"
@@ -306,6 +347,8 @@ python3 -B "$SRC/scripts/webvm/write-manifest.py" \
     --toolchain-sha256 "$TOOLCHAIN_SHA256" \
     --linux-source-sha256 "$LINUX_SOURCE_SHA256" \
     --busybox-source-sha256 "$BUSYBOX_SOURCE_SHA256" \
+    --quickjs-version "$QUICKJS_VERSION" \
+    --quickjs-source-sha256 "$QUICKJS_SOURCE_SHA256" \
     --libcap-version "$LIBCAP_VERSION" \
     --libcap-sha256 "$LIBCAP_SOURCE_SHA256" \
     --bubblewrap-version "$BUBBLEWRAP_VERSION" \

@@ -9,7 +9,7 @@
     "agent": {
       "bytes": 74748,
       "path": "nxa-webvm-agent",
-      "sha256": "aab52389db6245e12d03de6577566032b6270cbb7f743c54a5c921ba41ed97a6"
+      "sha256": "dc83d3c4ba8cc7c3064f7652f700dcac0e1e3561e14c6ca4df62413197a7f463"
     },
     "channels": {
       "installer": "hvc0",
@@ -92,7 +92,7 @@
   },
   "guestBuildId": "nxa-webvm-guest-1-i686-linux6.18.7",
   "image": {
-    "baseBytes": 2276493,
+    "baseBytes": 2808206,
     "baseLimitBytes": 10000000,
     "cmdline": "console=ttyS0,115200 rdinit=/init panic=-1",
     "kernel": {
@@ -102,9 +102,9 @@
     },
     "memoryBytes": 134217728,
     "rootfs": {
-      "bytes": 678541,
+      "bytes": 1210254,
       "path": "nxa-webvm-rootfs.cpio.gz",
-      "sha256": "f23cfe001ea266b5e59b87b317f3bb0cf7628078f0445b907a854059113a257c"
+      "sha256": "e8bb3db2fec7d16877d60f1046749de6403e9bba5bc8c5c610def23c0969fffe"
     }
   },
   "linux": {
@@ -152,6 +152,10 @@
     "notes": "Provider requests are opt-in via NXA_WEBVM_PROVIDER_SOCKET; native nxa keeps direct TLS. hvc0 is reused only after the installer exits; browser Worker forwards admitted HTTPS requests through Direct/Offline bridge.",
     "protocol": 1,
     "socket": "/run/nxa-webvm/provider.sock"
+  },
+  "quickjs": {
+    "sourceSha256": "b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a",
+    "version": "2026-06-04"
   },
   "rust": "1.99.0",
   "schema": 1,

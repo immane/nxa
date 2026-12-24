@@ -183,9 +183,9 @@ try {
   }
   assert(frame, 'nxa Web iframe was not created');
   await frame.waitForFunction(() => document.querySelector('#connection-status')?.dataset.state === 'ok', null, { timeout: 30000 });
-  assert(await frame.evaluate(() => document.documentElement.dataset.theme) === 'ink', 'Ink theme is not active');
+  assert(await frame.evaluate(() => document.documentElement.dataset.theme) === 'matrix', 'Matrix theme is not active');
   assert(await frame.locator('#message').isEnabled(), 'Web composer is disabled');
-  console.log('P5: default Web view connected with Ink theme');
+  console.log('P5: default Web view connected with Matrix theme');
 
   // Zoom is locked and wheel input inside vm-tab-panels never scrolls the page.
   const zoomLocked = await page.evaluate(() => {
@@ -367,8 +367,8 @@ try {
   const refreshButton = browserPanel.locator('button.vm-browser-refresh');
   assert(await refreshButton.getAttribute('aria-label') === 'Refresh',
     'Browser preview is missing its refresh button');
-  assert(await browserPanel.locator('iframe.vm-browser-frame').getAttribute('sandbox') === 'allow-scripts',
-    'Browser preview sandbox is not opaque-origin allow-scripts');
+  assert(await browserPanel.locator('iframe.vm-browser-frame').getAttribute('sandbox') === 'allow-scripts allow-forms',
+    'Unexpected Browser preview sandbox permissions');
   let previewFrame = null;
   for (let attempt = 0; attempt < 80 && !previewFrame; attempt += 1) {
     for (const candidate of page.frames()) {
@@ -388,7 +388,8 @@ try {
     csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content || '',
   }));
   assert(previewState.origin === 'null', `Browser preview iframe is not opaque-origin: ${previewState.origin}`);
-  assert(previewState.csp.includes("default-src 'none'") && previewState.csp.includes("connect-src 'none'"),
+  assert(previewState.csp.includes("default-src 'none'") && previewState.csp.includes("connect-src 'none'")
+    && previewState.csp.includes("form-action 'none'"),
     `Browser preview CSP missing restrictions: ${previewState.csp}`);
   result.flags.browserView = true;
   console.log('P5: Browser tab previewed guest HTTP in an opaque sandboxed iframe');
@@ -414,7 +415,11 @@ try {
     function tick() { face.textContent = new Date().toISOString().slice(11, 19); }
     tick(); setInterval(tick, 1000);
   </script>`.replace(/\s+/g, ' ');
-  await page.keyboard.insertText(`(set -C; echo '${clock}' > /workspace/site/index.html) && echo CLOCK_''CREATED`);
+  const endpoint = `if (web.request.method === "POST") {
+    web.redirect("/form.qjs?action=" + encodeURIComponent(web.form.action), 303);
+  } else if (web.query.action === "save") web.html("<h1>Saved</h1>");
+  else web.text("Unexpected action", 400);`.replace(/\s+/g, ' ');
+  await page.keyboard.insertText(`(set -C; echo '${endpoint}' > /workspace/site/form.qjs && echo '${clock}' > /workspace/site/index.html) && echo CLOCK_''CREATED`);
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.querySelector('#demo-panel-shell .xterm-rows')?.textContent?.includes('CLOCK_CREATED'), null, { timeout: 10000 });
   await page.locator('#demo-tab-browser').click();
@@ -434,6 +439,21 @@ try {
   assert(second !== first && /^\d\d:\d\d:\d\d$/.test(second), 'clock did not tick');
   result.flags.clock = true;
   console.log('P5: created the entry page and verified clock ticks and night mode');
+
+  await preview.locator('body').evaluate((body) => {
+    body.insertAdjacentHTML('beforeend', `<form action="/wrong" method="get">
+      <button name="action" value="cancel">Cancel</button>
+      <button name="action" value="save" formmethod="post" formaction="/form.qjs">Save</button>
+    </form>`);
+  });
+  await preview.getByText('Save', { exact: true }).click();
+  await preview.getByText('Saved', { exact: true }).waitFor({ timeout: 15000 });
+  assert(await addressInput.inputValue() === 'http://localhost:8000/form.qjs?action=save',
+    'Preview address did not follow the submitted button and CGI redirect');
+  await preview.locator('h1').evaluate((heading) => { heading.textContent = 'before refresh'; });
+  await refreshButton.click();
+  await preview.getByText('Saved', { exact: true }).waitFor({ timeout: 15000 });
+  console.log('P5: QuickJS form submitter, redirect and refresh passed');
 
   // No default server proxy: all requests observed by the page are same-origin.
   const origin = new URL(base).origin;

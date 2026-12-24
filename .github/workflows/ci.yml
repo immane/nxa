@@ -132,6 +132,12 @@ jobs:
       - name: Test WebVM release selection and verification
         run: node --test website/scripts/webvm-release.test.mjs
 
+      - name: Test QuickJS guest helper
+        run: node --test website/scripts/quickjs-guest.test.mjs
+
+      - name: Test WebVM package Brotli staging
+        run: node --test website/scripts/webvm-assets.test.mjs
+
       - name: Test nxa Web confirmation build patch
         run: node --test website/scripts/nxa-web-confirm-patch.test.mjs
 

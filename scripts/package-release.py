@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import platform
 import subprocess
@@ -14,10 +15,24 @@ import tomllib
 
 
 FEATURES = "container"
+ESBUILD_VERSION = "0.28.2"
 
 
 def output(argv, root):
     return subprocess.check_output(argv, cwd=root, text=True).strip()
+
+
+def esbuild_executable(root):
+    executable = os.environ.get("NXA_ESBUILD", "esbuild")
+    try:
+        version = output([executable, "--version"], root)
+    except (FileNotFoundError, OSError, subprocess.CalledProcessError) as error:
+        raise RuntimeError(
+            f"set NXA_ESBUILD to the esbuild {ESBUILD_VERSION} executable for Web asset minification"
+        ) from error
+    if version != ESBUILD_VERSION:
+        raise RuntimeError(f"esbuild {ESBUILD_VERSION} is required for Web asset minification; got {version!r}")
+    return executable
 
 
 def native_platform(target):
@@ -119,7 +134,13 @@ def main():
                "--target-dir", str(target_dir), "-p", "nxa-cli", "--features", FEATURES, "--bin", "nxa"]
     if args.offline:
         command.append("--offline")
-    subprocess.run(command, cwd=root, check=True)
+    env = os.environ.copy()
+    if system == "Linux":
+        try:
+            env["NXA_ESBUILD"] = esbuild_executable(root)
+        except RuntimeError as error:
+            parser.exit(2, f"{parser.prog}: error: {error}\n")
+    subprocess.run(command, cwd=root, check=True, env=env)
     archive = create_archive(root, target_dir / target / profile, args.output_dir.resolve(),
                              version, target, provenance)
     print(f"{archive} ({archive.stat().st_size} bytes)")

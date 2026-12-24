@@ -453,6 +453,19 @@ class ReleaseTests(unittest.TestCase):
             tar.extractall(self.root / "extracted", filter="data")
         return next((self.root / "extracted").iterdir())
 
+    def test_linux_esbuild_version_is_pinned(self):
+        with patch.object(package, "output", return_value="0.28.2"), \
+                patch.dict(os.environ, {"NXA_ESBUILD": "/opt/esbuild"}):
+            self.assertEqual(package.esbuild_executable(self.root), "/opt/esbuild")
+        with patch.object(package, "output", return_value="0.27.0"), \
+                patch.dict(os.environ, {"NXA_ESBUILD": "/opt/esbuild"}):
+            with self.assertRaisesRegex(RuntimeError, "0.28.2"):
+                package.esbuild_executable(self.root)
+        with patch.object(package, "output", side_effect=FileNotFoundError("missing")), \
+                patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "NXA_ESBUILD"):
+                package.esbuild_executable(self.root)
+
     def test_deterministic_archive_and_checksum(self):
         first, second = self.archive(), self.archive("second")
         self.assertEqual(first.read_bytes(), second.read_bytes())

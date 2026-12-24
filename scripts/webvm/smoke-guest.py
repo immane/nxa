@@ -111,6 +111,28 @@ def expect_channel_error(callable_fn, needle: str) -> str:
     raise AssertionError(f"expected channel error containing {needle!r}")
 
 
+def exercise_quickjs(shell: PtyChannel, web: WebChannel) -> None:
+    status, body = web.request("GET", "/", port=8000)
+    assert status == 200 and b"<html" in body.lower(), (status, body[:300])
+    shell.line(
+        "echo 'if (web.request.method === \"POST\") {"
+        " web.writeJson(\"smoke\", web.form); web.redirect(\"/smoke.qjs\", 303);"
+        " } else web.json(web.readJson(\"smoke\", null));' > /workspace/site/smoke.qjs"
+        ' && echo QJS_"READY"'
+    )
+    shell.wait_for(b"QJS_READY", 10)
+    post = web.stream(
+        "POST", "/smoke.qjs", b"name=Ada+Lovelace&action=save",
+        {"Content-Type": "application/x-www-form-urlencoded"}, port=8000,
+    )
+    status = post.status(20)
+    body = post.read_all(10)
+    assert status == 303 and post.headers.get("location") == "/smoke.qjs", (status, post.headers, body[:300])
+    status, body = web.request("GET", "/smoke.qjs", port=8000)
+    assert status == 200 and json.loads(body) == {"name": "Ada Lovelace", "action": "save"}, (status, body[:300])
+    print("QuickJS: index, CGI form POST, redirect and persisted JSON GET passed")
+
+
 def exercise_guest_port_proxy(web: WebChannel) -> None:
     status, body = web.request("GET", "/hello", timeout=20, port=18080)
     assert status == 200 and b"guest-hello" in body, (status, body[:300])
@@ -485,6 +507,7 @@ def main() -> int:
         print("PTY TUI: render, resize, detach/re-attach passed")
 
         web = WebChannel(channel=extra_channels[2])
+        exercise_quickjs(shell, web)
         status, health_body = web.request("GET", "/health", timeout=20)
         assert status == 200 and b'"status":"ok"' in health_body.replace(b" ", b""), (status, health_body)
         status, config_body = web.request("GET", "/config", timeout=20)

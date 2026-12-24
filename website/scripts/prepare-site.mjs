@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
 import { downloadWebVmPackage } from './webvm-release.mjs';
 import { patchNxaWebConfirm } from './nxa-web-confirm-patch.mjs';
 
@@ -82,6 +83,15 @@ async function prepareNxaWebShell() {
   );
 }
 
+export function compressWebVmPackage(data) {
+  return brotliCompressSync(data, {
+    params: {
+      [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
+      [zlibConstants.BROTLI_PARAM_SIZE_HINT]: data.length,
+    },
+  });
+}
+
 async function prepareWebVmAssets() {
   const bundled = path.join(websiteRoot, 'vendor', 'webvm');
   const local = path.join(repoRoot, 'dist', 'webvm');
@@ -90,9 +100,11 @@ async function prepareWebVmAssets() {
   const outConfig = path.join(publicRoot, 'webvm', 'config.json');
   const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
   const assetDir = path.join(publicRoot, 'webvm-assets');
+  const brotliDir = path.join(assetDir, 'br');
   await fs.rm(outConfig, { force: true });
   await fs.rm(assetDir, { recursive: true, force: true });
   await fs.mkdir(assetDir, { recursive: true });
+  let packageData;
   if (dist === bundled) {
     const pkg = await downloadWebVmPackage(manifest.package.maxPackageBytes);
     if (!pkg) {
@@ -103,11 +115,22 @@ async function prepareWebVmAssets() {
     manifest.package.bytes = pkg.data.length;
     manifest.package.sha256 = pkg.sha256;
     manifest.package.path = `nxa-i686-linux-musl-${pkg.sha256}`;
+    packageData = pkg.data;
     await fs.writeFile(path.join(assetDir, manifest.package.path), pkg.data);
     console.log(`prepare-site: verified WebVM nxa ${pkg.version}`);
   } else {
-    await fs.copyFile(path.join(dist, 'nxa-i686-linux-musl'), path.join(assetDir, 'nxa-i686-linux-musl'));
+    packageData = await fs.readFile(path.join(dist, 'nxa-i686-linux-musl'));
+    await fs.writeFile(path.join(assetDir, 'nxa-i686-linux-musl'), packageData);
   }
+  if (!packageData) {
+    throw new Error('prepare-site: missing WebVM nxa package');
+  }
+  await fs.mkdir(brotliDir, { recursive: true });
+  const compressed = compressWebVmPackage(packageData);
+  await fs.writeFile(path.join(brotliDir, `${manifest.package.path}.br`), compressed);
+  console.log(
+    `prepare-site: staged WebVM package ${packageData.length} B (Brotli ${compressed.length} B)`,
+  );
   await fs.writeFile(path.join(assetDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   for (const name of ['nxa-webvm-bzImage', 'nxa-webvm-rootfs.cpio.gz']) {
     await fs.copyFile(path.join(dist, name), path.join(assetDir, name));
@@ -139,7 +162,8 @@ async function prepareWebVmAssets() {
     kernelSha256: manifest.image.kernel.sha256,
     initrdSha256: manifest.image.rootfs.sha256,
     package: {
-      url: `/webvm-assets/${manifest.package.path}`,
+      url: `/webvm-assets/br/${manifest.package.path}.br`,
+      fallbackUrl: `/webvm-assets/${manifest.package.path}`,
       bytes: manifest.package.bytes,
       sha256: manifest.package.sha256,
     },
@@ -166,8 +190,10 @@ async function prepareWebVmAssets() {
   console.log('prepare-site: staged WebVM manifest/config and browser assets');
 }
 
-await fs.mkdir(publicRoot, { recursive: true });
-await prepareModules();
-await prepareNxaWebShell();
-await prepareWebVmAssets();
-console.log('prepare-site: public assets ready');
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await fs.mkdir(publicRoot, { recursive: true });
+  await prepareModules();
+  await prepareNxaWebShell();
+  await prepareWebVmAssets();
+  console.log('prepare-site: public assets ready');
+}

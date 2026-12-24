@@ -1,0 +1,10 @@
+#!/bin/sh
+cwd=$(pwd)
+exec /usr/bin/bwrap \
+    --die-with-parent --new-session --unshare-all \
+    --proc /proc --dev /dev \
+    --ro-bind / / --bind /workspace /workspace \
+    --tmpfs /tmp --chdir "$cwd" \
+    /usr/bin/qjs --std \
+    -I /usr/share/nxa-webvm/qjs/web.js \
+    /usr/share/nxa-webvm/qjs/run.js "$@"
