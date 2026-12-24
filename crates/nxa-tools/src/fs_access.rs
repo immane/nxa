@@ -646,7 +646,6 @@ fn preserve_metadata(
     }
     if names_len.is_some() {
         for raw_name in names
-            .as_slice()
             .split(|byte| *byte == 0)
             .filter(|name| !name.is_empty())
         {
