@@ -30,7 +30,7 @@ def check(binary, home):
     for lock in ("index.lock", "session-store.lock", f"locks/{key}.lock"):
         (store / lock).touch()
     (store / "session-index.json").write_text(
-        '[{"revision":6,"epoch":1}\n,{"generation":1,"logical_revision":0,"session":"demo"}\n]\n'
+        '[{"revision":6,"epoch":1}\n,{"generation":1,"logical_revision":0,"session":"demo","title":"remove"}\n]\n'
     )
     (store / "session-projects.json").write_text('{\n"demo":"default"\n}\n')
     events = [

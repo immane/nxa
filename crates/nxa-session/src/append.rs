@@ -287,6 +287,36 @@ impl AppendOnlySessionStore {
         Ok(&mut self.writers.get_mut(id).ok_or_else(invalid)?.log)
     }
 
+    fn append_sources(
+        &mut self,
+        id: &SessionId,
+        encode: impl FnOnce(&Log) -> Result<Vec<u8>, AgentError>,
+    ) -> Result<u64, AgentError> {
+        let log = self.writer(id)?;
+        let bytes = encode(log)?;
+        let Some(title) = log.new_title(&bytes)? else {
+            log.append(&bytes)?;
+            return Ok(log.last);
+        };
+        // Publish the first prompt and its index label in one recoverable transaction.
+        let old = log.entry.clone();
+        let mut after = old.clone();
+        after.title = Some(title);
+        let mut writer = self.writers.remove(id).ok_or_else(invalid)?;
+        let result = self.publish_change(
+            id,
+            Some(&old),
+            Some(after),
+            Some(&bytes),
+            Some(&mut writer.log),
+            None,
+        );
+        writer.log.uncertain = result.is_err();
+        let last = writer.log.last;
+        self.writers.insert(id.clone(), writer);
+        result.map(|_| last)
+    }
+
     /// Called by the owner only after the last storage worker has finished.
     pub fn close_session(&mut self, id: &SessionId) {
         self.provisional.remove(id);
@@ -455,10 +485,13 @@ impl SessionStore for AppendOnlySessionStore {
     }
 
     fn append_source_record(&mut self, record: &SourceRecord) -> Result<(), AgentError> {
-        self.writer(record.session())?.append(&encode_event(
-            "source_batch",
-            Value::Array(vec![source_record_value(record)]),
-        )?)
+        self.append_sources(record.session(), |_| {
+            encode_event(
+                "source_batch",
+                Value::Array(vec![source_record_value(record)]),
+            )
+        })
+        .map(|_| ())
     }
 
     fn append_source_items(
@@ -467,7 +500,10 @@ impl SessionStore for AppendOnlySessionStore {
         run: &RunId,
         items: &[ModelContextItem],
     ) -> Result<u64, AgentError> {
-        self.writer(id)?.append_items(run, items)
+        if items.is_empty() {
+            return Ok(self.writer(id)?.last);
+        }
+        self.append_sources(id, |log| log.encode_items(run, items))
     }
 
     fn last_source_sequence(&self, id: &SessionId) -> Result<u64, AgentError> {

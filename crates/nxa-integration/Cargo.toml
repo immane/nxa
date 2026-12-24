@@ -1,6 +1,6 @@
 [package]
 name = "nxa-integration"
-version = "0.5.2-beta.0"
+version = "0.5.2-beta.1"
 edition = "2024"
 
 [lib]

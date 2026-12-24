@@ -7,23 +7,35 @@ pub(super) struct Entry {
     pub generation: u64,
     pub revision: u64,
     pub project: String,
+    pub title: Option<String>,
 }
 
 impl Entry {
     pub(super) fn value(&self) -> Value {
-        json!({"session":self.id.as_str(),"generation":self.generation,"logical_revision":self.revision,"project":self.project})
+        json!({"session":self.id.as_str(),"generation":self.generation,"logical_revision":self.revision,"project":self.project,"title":self.title})
     }
 
     fn parse(value: &Value) -> Result<Self, AgentError> {
         check_keys(
             value,
-            &["session", "generation", "logical_revision", "project"],
+            &[
+                "session",
+                "generation",
+                "logical_revision",
+                "project",
+                "title",
+            ],
         )?;
         Ok(Self {
             id: SessionId::new(string(field(value, "session")?)?).map_err(|_| invalid())?,
             generation: number(field(value, "generation")?)?,
             revision: number(field(value, "logical_revision")?)?,
             project: project_id(string(field(value, "project")?)?)?,
+            title: match field(value, "title")? {
+                Value::Null => None,
+                Value::String(s) if !s.is_empty() && s.chars().count() <= 81 => Some(s.clone()),
+                _ => return Err(invalid()),
+            },
         })
     }
 }
@@ -103,7 +115,10 @@ impl Index {
             return Ok(None);
         }
         let mut data = document(row.strip_prefix(b",").ok_or_else(invalid)?)?;
-        check_keys(&data, &["session", "generation", "logical_revision"])?;
+        check_keys(
+            &data,
+            &["session", "generation", "logical_revision", "title"],
+        )?;
         let id = string(field(&data, "session")?)?;
         let pair = if self.previous.is_some() {
             binding.strip_prefix(b",").ok_or_else(invalid)?
@@ -351,9 +366,12 @@ impl AppendOnlySessionStore {
                 if old.id == new.id
                     && old.generation == new.generation
                     && old.project == new.project
-                    && old.revision < new.revision =>
+                    && ((old.revision < new.revision && old.title == new.title)
+                        || (old.revision == new.revision
+                            && old.title.is_none()
+                            && new.title.is_some())) =>
             {
-                if !log::recover_checkpoint(&path, old, new, offset)? {
+                if !log::recover_append(&path, old, new, offset)? {
                     if published {
                         return Err(invalid());
                     }
@@ -440,40 +458,43 @@ impl AppendOnlySessionStore {
         cp: Option<&SessionCheckpoint>,
         log: Option<&mut Log>,
     ) -> Result<Option<Entry>, AgentError> {
-        self.publish_change(id, old, cp, log, None)
+        let bytes = cp
+            .map(|c| log::encode_event("checkpoint", checkpoint_value(c)))
+            .transpose()?;
+        let after = cp.map(|cp| Entry {
+            id: id.clone(),
+            generation: old.map_or(0, |e| e.generation),
+            revision: cp.logical_revision(),
+            title: old.and_then(|e| e.title.clone()),
+            project: old.map_or_else(
+                || self.project.clone().unwrap_or_default(),
+                |e| e.project.clone(),
+            ),
+        });
+        self.publish_change(id, old, after, bytes.as_deref(), log, None)
     }
 
     pub(super) fn publish_change(
         &self,
         id: &SessionId,
         old: Option<&Entry>,
-        cp: Option<&SessionCheckpoint>,
+        mut after: Option<Entry>,
+        bytes: Option<&[u8]>,
         mut log: Option<&mut Log>,
         rewrite: Option<&super::log::rewrite::Plan<'_>>,
     ) -> Result<Option<Entry>, AgentError> {
         let dir = self.directory(id);
         let path = dir.join(EVENTS);
         let staged = dir.join(STAGED);
-        let bytes = cp
-            .map(|c| log::encode_event("checkpoint", checkpoint_value(c)))
-            .transpose()?;
         loop {
             let current = self.index()?;
             let epoch = current.epoch;
             let target = epoch.checked_add(1).ok_or_else(invalid)?;
-            let after = cp.map(|cp| Entry {
-                id: id.clone(),
-                generation: if rewrite.is_some() {
-                    target
-                } else {
-                    old.map_or(target, |e| e.generation)
-                },
-                revision: cp.logical_revision(),
-                project: old.map_or_else(
-                    || self.project.clone().unwrap_or_default(),
-                    |e| e.project.clone(),
-                ),
-            });
+            if (old.is_none() || rewrite.is_some())
+                && let Some(entry) = &mut after
+            {
+                entry.generation = target;
+            }
             if after.as_ref().is_some_and(|entry| entry.project.is_empty()) {
                 return Err(store_error("a project is required to create a session"));
             }
@@ -489,7 +510,7 @@ impl AppendOnlySessionStore {
                 }
                 let body = log::initial(
                     after.as_ref().ok_or_else(invalid)?,
-                    bytes.as_deref().ok_or_else(invalid)?,
+                    bytes.ok_or_else(invalid)?,
                 )?;
                 atomic_write(&dir.join(INITIAL), &body, &mut false, sync_directory)?;
             }
@@ -514,7 +535,7 @@ impl AppendOnlySessionStore {
                 sync_directory,
             )?;
             if let Some(log) = log.as_deref_mut() {
-                log.append(bytes.as_deref().ok_or_else(invalid)?)?;
+                log.append(bytes.ok_or_else(invalid)?)?;
             } else if after.is_some() {
                 fs::rename(dir.join(INITIAL), &path).map_err(io_error)?;
             } else {
@@ -550,6 +571,7 @@ impl AppendOnlySessionStore {
         }
         let mut sessions = Vec::new();
         let mut projects = Vec::new();
+        let mut titles = HashMap::new();
         let mut scanned = 0;
         let mut next = None;
         while let Some(entry) = index.next()? {
@@ -558,6 +580,9 @@ impl AppendOnlySessionStore {
             }
             scanned += 1;
             if self.accepts(&entry) {
+                if let Some(title) = entry.title {
+                    titles.insert(entry.id.clone(), title);
+                }
                 projects.push(entry.project);
                 sessions.push(SessionMetadata {
                     session: entry.id.clone(),
@@ -582,6 +607,7 @@ impl AppendOnlySessionStore {
         Ok(SessionPage {
             sessions,
             projects,
+            titles,
             next,
         })
     }
