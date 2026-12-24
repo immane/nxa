@@ -9,19 +9,27 @@
 </p>
 
 <p align="center">
-  <strong>Nano eXecution Agent</strong><br />
-  <em>Pequeno por design.</em>
+  <strong>Execute agentes em qualquer lugar.</strong><br />
+  De pequenos computadores aos navegadores.
+</p>
+
+<p align="center">
+  <strong><a href="https://nxa.lam.wiki/#demo">Experimente o Playground</a></strong> ·
+  <a href="https://github.com/immane/nxa/releases">Baixar</a> ·
+  <a href="#como-começar">Instalar a CLI</a> ·
+  <a href="../index.md">Documentação</a>
 </p>
 
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="disquete nxa rotulado 1.44 MB" width="216" /><br />
-  <strong>Um download para Mac. Cinco formas de executar.</strong><br />
+  <strong>Um agente de programação que cabe em um disquete.</strong><br />
+  Um download para Mac de 1.39 MiB. Cinco formas de executar.<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Licença: MIT" /></a>
-  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.1-orange.svg" alt="Estágio: Beta" /></a>
+  <a href="../releases/v0.5.2-beta.1.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.1-orange.svg" alt="Estágio: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -31,12 +39,156 @@
 
 # nxa
 
-Um único runtime em Rust alimenta um terminal nativo, um cliente Web
-incorporado e iniciadores nativos de desktop para macOS e Windows. Receba
-respostas de modelo em streaming, trabalhe em projetos locais e retome
-conversas salvas sem precisar de uma compilação de frontend separada.
+Peça ao nxa para rastrear um bug, explicar uma base de código ou fazer uma
+alteração e executar as verificações. No terminal, pressione **Tab** para
+alternar entre **Plan** e **Build**. No cliente Web, escolha **Read only** para
+investigar sem edições nem comandos. O mesmo runtime em Rust alimenta ambas as
+interfaces e os aplicativos de desktop.
 
-[Baixar](https://github.com/immane/nxa/releases) · [Início rápido](../../QUICKSTART.md) · [Documentação](../index.md) · [Testes](../testing.md)
+## Experimente o Playground
+
+**[Abra o Playground →](https://nxa.lam.wiki/#demo)** · Sem necessidade de instalação.
+
+Uma VM Linux inicia na aba do seu navegador. As áreas **App**, **Terminal**,
+**Arquivos**, **Shell** e **Prévia** compartilham um único espaço de trabalho.
+No App ou no Terminal, escolha **Free (Auto)** para começar sem chave de API e
+depois cole este prompt:
+
+> Crie um temporizador de foco em `site/index.html` com uma contagem regressiva
+> de 25 minutos, botões de iniciar, pausar e redefinir, e um anel de progresso.
+> Use um único arquivo HTML.
+
+Abra **Prévia** para testar o temporizador, inspecione o código em **Arquivos**
+e depois peça ao nxa para adicionar uma pausa de cinco minutos. Para um exemplo
+do lado do servidor, peça a ele para salvar as sessões concluídas com um
+[endpoint QuickJS `.qjs`](../../website/README.md). Use **Salvar** na barra de
+ferramentas do Playground para manter um ponto de verificação neste navegador.
+
+O código é executado na VM do navegador. As solicitações ao modelo vão para o
+provedor selecionado. O [Free (Auto)](../../QUICKSTART.md#free-auto) envia o
+contexto da conversa, o código e os resultados das ferramentas para a Kilo ou a
+Vireonix, que podem registrá-los ou usá-los para treinamento.
+
+<details>
+<summary>Arquitetura do Playground · O que é executado no seu navegador?</summary>
+
+```mermaid
+flowchart TB
+    subgraph Browser["Aba do navegador"]
+        Views["App · Terminal · Arquivos · Shell · Prévia"]
+        Worker["WebVM Worker · v86"]
+        Storage[("Pontos de verificação locais<br/>OPFS + IndexedDB")]
+        Bridge["Ponte do provedor"]
+
+        subgraph Linux["Linux convidado"]
+            Agent["nxa-webvm-agent"]
+            NXA["nxa server · TUI + Headless"]
+            Shell["Shell"]
+            Site["Servidor de pré-visualização · QuickJS"]
+            Files[("Arquivos compartilhados · /workspace")]
+
+            Agent <--> NXA
+            Agent <--> Shell
+            Agent <--> Site
+            NXA <--> Files
+            Shell <--> Files
+            Site <--> Files
+        end
+
+        Views <-->|"Solicitações da UI e E/S do terminal"| Worker
+        Worker <-->|"Salvar e restaurar"| Storage
+        Worker <-->|"Canais do console virtual"| Agent
+        Worker <-->|"Solicitações e respostas do modelo"| Bridge
+    end
+
+    Bridge <-->|"HTTPS · streaming"| Provider["Provedor de modelo selecionado"]
+```
+
+[Explore os canais da WebVM e os limites do runtime](../../website/README.md#runtime-boundaries)
+
+</details>
+
+## Rápido e pequeno
+
+| O que medimos | Resultado |
+| --- | --- |
+| [DMG para macOS Apple Silicon, v0.5.2-beta.1](https://github.com/immane/nxa/releases/tag/v0.5.2-beta.1) | **1,456,938 bytes** — o App, o cliente Web, o servidor, a CLI e a TUI cabem em um disquete de 1.44 MB. |
+| [Inicialização a quente do terminal, builds de referência M0](../tasks/04-m0-gates.md) | **12.4 ms** no Linux x86_64 · **32.3 ms** no macOS arm64. Mediana do tempo até a primeira resposta de entrada em 30 inicializações por host, excluindo a latência do modelo. |
+| TUI + Headless após 10 turnos em uma VM local do Playground | **3.35 MiB** de tamanho do conjunto proporcional (PSS) · **7.63 MiB** de soma do tamanho do conjunto residente (RSS). |
+
+<details>
+<summary>O que os números de memória incluem</summary>
+
+Executamos o nxa v0.5.2-beta.0 em uma WebVM Linux de 128 MiB no Chrome usando
+o modelo `kilo-auto/free` da Kilo. Após nove prompts curtos de aritmética e uma
+tarefa de leitura de arquivo, `/proc/<pid>/smaps_rollup` informou 1,794 KiB de
+PSS para a TUI e 1,634 KiB para seu processo filho Headless. Isso representa
+**230 KiB a mais** no total do que logo após a seleção do modelo.
+
+O PSS divide as páginas compartilhadas entre os processos. Somar o RSS conta as
+páginas compartilhadas mais de uma vez. Essas são leituras ao final da execução
+para esses dois processos, não o pico de uso nem o custo de memória do Chrome,
+do emulador ou do servidor Web. Históricos mais longos e ferramentas maiores
+podem usar mais memória.
+
+[Mais medições e metodologia](../measurements.md)
+
+</details>
+
+## Telefones e computadores pequenos
+
+**Telefones e tablets.** Em telas estreitas, o cliente Web recolhe a barra
+lateral em uma gaveta e permite alternar entre projetos no campo de mensagem.
+Para acessar o nxa executado em outra máquina, você precisará de um túnel seguro
+até esse host. O [servidor local](#execute-o-cliente-web-localmente) escuta
+apenas em loopback.
+
+**Raspberry Pi.** Testamos o nxa tanto na **Raspberry Pi Zero W v1.1** quanto na
+**Raspberry Pi 3 B+**. As versões atuais não incluem um binário para Raspberry
+Pi.
+
+Em nosso [teste com a Pi 3 B+](../measurements.md#raspberry-pi-3-compatibility-probe),
+uma compilação ARMv7 personalizada da v0.3.0-alpha concluiu uma execução de 11
+turnos com 13 chamadas de ferramentas em uma placa com 927 MiB de RAM. A Pi
+executou o agente e as ferramentas enquanto um provedor remoto executava o
+modelo. O servidor usou **3.58 MiB de RSS em repouso**.
+
+## Veja em ação
+
+<p align="center">
+  <img src="../images/demo.gif" alt="demonstração do terminal nxa" width="45%" /> &nbsp; <img src="../images/tui.png" alt="espaço de trabalho do terminal nxa" width="45%" />
+  <br />
+  <strong>Terminal</strong> — Um espaço de trabalho focado em teclado para programar e revisar mudanças.
+</p>
+
+<p align="center">
+  <img src="../images/web.png" alt="cliente web incorporado do nxa" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="configurações de aparência do nxa" width="45%" />
+  <br />
+  <strong>Web &amp; desktop</strong> — Um espaço de trabalho visual para projetos, conversas e configurações.
+</p>
+
+## O que você pode fazer
+
+- **Revise uma mudança.** Pesquise em um projeto, acompanhe uma chamada entre
+  arquivos e execute verificações com comandos em sandbox. Peça ao nxa para
+  explicar o diff antes de editar.
+- **Escolha seu modelo.** Use o Free, conecte um provedor como DeepSeek,
+  OpenAI, Anthropic ou OpenRouter, ou execute o [Ollama localmente](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end).
+- **Continue trabalhando durante uma execução.** Na Web e no desktop, enfileire
+  uma mensagem de acompanhamento, oriente o próximo turno ou faça uma pergunta
+  avulsa com `/btw`. Em projetos locais compatíveis, os Helpers podem explorar
+  em paralelo ou editar arquivos separados.
+- **Continue de onde parou.** No macOS, feche uma conversa no App e continue na
+  TUI. Restaurar uma sessão nunca repete chamadas de ferramentas.
+- **Automatize uma tarefa.** Envie um [prompt sem ferramentas](../../QUICKSTART.md#run-one-prompt-from-the-command-line)
+  com `nxa run "Explain HTTP 429"`, ou controle uma sessão Headless a partir de
+  [Python](../../extensions/python/README.md) ou [TypeScript](../../extensions/typescript/README.md).
+
+## Como começar
+
+**Atualizando no macOS ou Linux?** [Verifique primeiro seu armazenamento de sessões](../releases/v0.5.2-beta.1.md).
+O novo índice exige um campo de título, inclusive para usuários vindos da
+v0.5.2-beta.0. O script de migração autônomo é exclusivo para macOS.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -50,129 +202,55 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-[Free (Auto)](../../QUICKSTART.md#free-auto) permite usar modelos online sem chave.
-O contexto é enviado à Kilo ou Vireonix. Provedores gratuitos podem registrá-lo ou usá-lo para treinamento.
+No macOS e no Linux, o instalador coloca `nxa` em `~/.local/bin`. Antes de
+iniciar a TUI, registre a pasta do seu projeto no catálogo de projetos do
+servidor ou [mapeie o espaço de trabalho padrão em `tui.json`](../../QUICKSTART.md#tui-shared-and-local-saved-sessions).
+A TUI precisa desse mapeamento para abrir o histórico compartilhado.
 
-Execute `nxa` no seu projeto. Se preferir usar seu próprio provedor, selecione-o, cole sua chave de API e
-pressione Enter. O Ollama local dispensa a chave. Use `/connect` para adicionar
-outro provedor e `:model` para trocar de modelo. [Detalhes do instalador e alternativa para a beta](../../QUICKSTART.md#install-the-terminal).
+Execute `nxa` no seu projeto, escolha **Free (Auto)** ou conecte um provedor e
+depois experimente: *“Rastreie como este projeto inicia e me mostre onde adicionar um teste.”*
+Use `:connect` ou `/connect` para adicionar um provedor e `:model` para alternar
+entre modelos. No macOS e no Linux, `nxa sessions list` mostra as sessões salvas.
 
-> As ferramentas de linha de comando autônomas opcionais para revisão de Git,
-> verificações de projeto, obtenção de documentação, navegação de código
-> multilíngue e uma ponte MCP ficam em
-> [`plugins/`](../../plugins/README.md). O suporte experimental a extensões no
-> nível da aplicação, o host de referência Goal e os SDKs de TypeScript/Python
-> ficam em [`extensions/`](../../extensions/README.md).
+[Detalhes do instalador e alternativa para a beta](../../QUICKSTART.md#install-the-terminal) ·
+[Compilar a partir do código-fonte](../../QUICKSTART.md#start-from-source)
 
-## Veja em ação
+### Desktop e downloads manuais
 
-<p align="center">
-  <img src="../images/demo.gif" alt="demonstração do terminal nxa" width="45%" /> &nbsp; <img src="../images/tui.png" alt="demonstração do terminal nxa" width="45%" />
-  <br />
-  <strong>Terminal</strong> — Um espaço de trabalho focado em teclado para programar e revisar mudanças.
-</p>
-
-<p align="center">
-  <img src="../images/web.png" alt="cliente web incorporado do nxa" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="cliente web incorporado do nxa" width="45%" />
-  <br />
-  <strong>Web &amp; desktop</strong> — Um espaço de trabalho visual para projetos, conversas e configurações.
-</p>
-
-## Rápido e pequeno
-
-| O que medimos | Resultado |
-| --- | --- |
-| Inicialização a quente da TUI até a resposta de entrada no compositor, mediana | **32.3 ms** no macOS arm64 · **12.4 ms** no Linux x86_64 |
-| Build integrado local para macOS arm64 | **1,426,561 bytes** (~1.36 MiB) DMG, incluindo APP / WEB / SERVER / CLI / TUI |
-
-Os números de inicialização vêm de 30 execuções por host de referência e excluem
-a latência do modelo. A verificação de segurança do macOS na primeira execução
-é relatada separadamente. O tamanho do DMG é uma medição local, não uma garantia
-para todos os builds de lançamento.
-[Evidência de inicialização](../tasks/04-m0-gates.md) · [Tamanhos de pacotes e medições de compatibilidade](../measurements.md)
-
-## O que você pode fazer
-
-- **Conecte um modelo.** Receba respostas em streaming com Chat Completions,
-  OpenAI Responses ou Anthropic Messages. As predefinições da Web incluem
-  OpenCode Go, DeepSeek, OpenAI, Ollama, Anthropic e OpenRouter.
-- **Trabalhe em um projeto.** Leia, pesquise e edite arquivos; execute comandos
-  locais em sandbox. Mude para o modo Plan somente leitura para investigar.
-- **Mantenha uma conversa.** Restaure o histórico salvo na TUI ou na
-  Web/desktop com a persistência do servidor ativada. Restaurar o histórico
-  nunca retoma a execução nem repete chamadas de ferramentas.
-- **Continue trabalhando enquanto o agente é executado.** Na Web/desktop,
-  enfileire prompts, oriente no próximo limite seguro de solicitação ao modelo
-  ou faça uma pergunta avulsa com `/btw`. Sessões Build locais elegíveis na
-  Web/desktop podem delegar exploração somente leitura e, por padrão, Edit
-  Helpers que aplicam patches em arquivos disjuntos com propriedade imposta pelo
-  host; a TUI coleta explicitamente os resultados dos auxiliares somente
-  leitura.
-- **Estenda com ferramentas locais.** A Web e o desktop podem importar
-  manifestos JSON de comandos locais em Configurações → Plugins. As ferramentas
-  habilitadas são executadas no sandbox existente do projeto; as chamadas exigem
-  aprovação por padrão, e ferramentas baseadas em sessão podem ser aprovadas
-  para uma tarefa ou para a sessão ativa.
-- **Adicione navegação de código e ferramentas MCP.** Ferramentas opcionais em
-  Node.js adicionam revisão de Git, verificações de projeto, obtenção de
-  documentação, navegação LSP multilíngue e uma ponte para ferramentas MCP
-  stdio selecionadas, avulsas ou baseadas em sessão. Elas não são incluídas nem
-  carregadas automaticamente.
-- **Incorpore o nxa em uma aplicação confiável.** Um plano de controle de
-  extensões instalado pelo host e opcional (`nxa-extensions` mais o adaptador
-  HTTP/SSE opcional do servidor) fornece concessões opacas vinculadas a
-  projeto/modelo, recibos limitados, snapshots, fila/orientação/cancelamento,
-  restauração explícita e observação de eventos projetados. Ele fica desativado
-  por padrão, não é uma ferramenta voltada ao modelo e não expõe nenhuma
-  superfície de aprovação.
-- **Use contêineres quando necessário.** A execução em contêineres é opcional e
-  experimental. A execução local é o padrão.
-
-## Como começar
-
-Para instalação manual, escolha um pacote em [GitHub Releases](https://github.com/immane/nxa/releases).
-Os três incluem o terminal, Server com Web incorporado e Headless.
+Escolha o pacote abaixo em [GitHub Releases](https://github.com/immane/nxa/releases).
+Cada um inclui o terminal, o servidor com cliente Web incorporado e o Headless.
 
 | Plataforma | Download | Iniciar |
 | --- | --- | --- |
 | macOS, Apple Silicon | `.dmg` | Arraste `nxa.app` para Aplicativos. Para o terminal, execute `/Applications/nxa.app/Contents/Resources/nxa tui`. |
-| Linux, x86_64 | `.tar.gz` | Extraia-o, execute `python3 install.py "$HOME/.local/bin"` e depois execute `nxa tui`. Sem iniciador de desktop. |
+| Linux, x86_64 | `.tar.gz` | Na pasta `nxa-…` extraída, execute `python3 install.py "$HOME/.local/bin"`. Inicie `nxa tui` a partir da sua pasta de projeto mapeada. |
 | Windows 11, x64 | `.zip` | Extraia o ZIP inteiro. Execute `.\nxa-cli.exe tui` no PowerShell ou abra `nxa.exe` para a beta de desktop com [WebView2 e MXC](../../packaging/windows/README.md). |
 
-**Beta do Windows:** use o terminal em uma instalação nova. O download fixado do
-MXC para o desktop ainda não foi publicado, portanto a inicialização do desktop
-exige uma instalação verificada existente desse componente.
+**Beta do Windows:** use o terminal em uma instalação nova. O iniciador de
+desktop exige WebView2 e um componente MXC verificado. O download fixado do MXC
+ainda não foi publicado. O terminal funciona sem o MXC.
 
-Os arquivos de código-fonte e os hashes SHA-256 dos pacotes estão listados na
-página de releases. Veja o [Início rápido](../../QUICKSTART.md) para builds a
-partir do código-fonte e configuração. No Unix, `nxa config` abre o assistente
-de provedor e modelo. Para usar o cliente do navegador, execute `nxa server`
-(Windows: `.\nxa-cli.exe server`) e abra `http://127.0.0.1:8471/`. Ferramentas
-reais de projeto exigem configuração explícita; veja
-[Configuração da Web](../design/14-web-client.md).
+### Execute o cliente Web localmente
+
+Execute `nxa server` (`.\nxa-cli.exe server` no ZIP do Windows) e abra
+[http://127.0.0.1:8471/](http://127.0.0.1:8471/) para explorar a interface.
+O servidor inclui o cliente Web. Por padrão, as ferramentas do espaço de
+trabalho ficam desativadas.
+
+Para conversar, inclusive com **Free (Auto)**, defina `NXA_SERVER_TOKEN` com um
+token hexadecimal aleatório de 64 caracteres. Inicie
+`nxa server --auth-token-env NXA_SERVER_TOKEN` e digite o mesmo token em
+**Configurações**. Isso autentica seu navegador no servidor local, não no
+provedor de modelos. Veja [Configuração da Web](../design/14-web-client.md) para
+ferramentas de projeto e permissões.
 
 ## Arquitetura
 
-Um único motor atende a dois transportes. `nxa-bootstrap` resolve configuração,
-credenciais, ferramentas, política e o armazenamento de sessões selecionado,
-depois monta uma sessão e devolve seu handle `nxa-runtime`. O adaptador Server
-HTTP/SSE de loopback atende ao navegador e ao aplicativo de desktop. Builds
-empacotados da TUI controlam um processo Headless filho privado pelo protocolo
-stdio em `nxa-wire`; builds comuns do Cargo mantêm o backend em processo para
-desenvolvimento.
-
-O núcleo define tipos e contratos. O runtime é responsável pela execução e pela
-política; transportes, provedores, ferramentas e armazenamento se conectam por
-interfaces estreitas. O crate opcional `nxa-extensions` é responsável pelo
-domínio de extensões neutro em relação ao transporte: concessões e recibos com
-escopo emitidos pelo host, projeção limitada de eventos, reconciliação e
-auxiliares de protocolo fechados. Seu adaptador HTTP/SSE fica isolado no Server
-e é habilitado apenas por uma API explícita do host; `nxa-headless` mantém seu
-perfil stdio v1 separado e nunca instala esse plano de controle. As versões
-multicall atuais expõem um [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line)
-ativo e sem ferramentas; pacotes mais antigos não. A
-[tarefa do motor compartilhado](../tasks/17-shared-engine-bootstrap.md) registra
-a divisão de transportes e as etapas de empacotamento.
+O terminal empacotado se comunica com um processo filho Headless privado via
+stdio. O navegador e os aplicativos de desktop usam o servidor HTTP/SSE de
+loopback. Ambos os caminhos usam `nxa-bootstrap` para montar o mesmo runtime,
+responsável pela execução, pela política e pelo cancelamento.
+[Como os transportes compartilham um único motor](../tasks/17-shared-engine-bootstrap.md)
 
 ```mermaid
 flowchart TB
@@ -304,102 +382,42 @@ sequenceDiagram
 
 ### Extensões
 
-Ferramentas integradas são executadas no processo ou dentro da carga de
-trabalho quando a execução em contêineres é selecionada. A Web e o desktop podem
-importar manifestos de ferramentas de comando locais em
-**Configurações → Plugins**. Manifestos v2 recebem JSON validado por esquema em
-stdin, plugins são executados com `TMPDIR` e `HOME` privados, e o macOS pode
-conceder a um plugin v2 um diretório de runtime somente leitura. Ferramentas
-baseadas em sessão podem ser aprovadas uma vez, para a tarefa ou para a sessão
-ativa. As concessões têm escopo de uma única ferramenta e não são restauradas do
-histórico.
-
-As ferramentas opcionais em Node.js em [`plugins/`](../../plugins/README.md)
-adicionam revisão de Git, verificações de projeto, obtenção de documentação,
-navegação LSP multilíngue e uma ponte para ferramentas MCP stdio selecionadas.
-O núcleo não implementa suporte MCP geral, e não há API de plugins para código
-do navegador; a automação do navegador está disponível por meio de um serviço
-MCP selecionado. Veja o [guia de plugins](../design/04-tool-plugins.md).
-
-Para controle no nível da aplicação, [`extensions/`](../../extensions/README.md)
-separa o protocolo compartilhado neutro em relação à linguagem do código
-específico de cada linguagem:
-
-- [`extensions/protocol/`](../../extensions/protocol/) contém o esquema
-  versionado e os fixtures de conformidade/wire.
-- [`extensions/typescript/`](../../extensions/typescript/README.md) contém o SDK
-  de TypeScript, o host e a política de referência Goal, auxiliares
-  determinísticos de evidência de programação/verificação e testes em Node.
-- [`extensions/python/`](../../extensions/python/README.md) contém o pacote
-  Python `nxa_sdk` sem dependências para sessões filhas stdio privadas e
-  HTTP/SSE com escopo, com testes apenas da biblioteca padrão.
-
-O crate experimental `nxa-extensions` é um domínio neutro em relação ao
-transporte para concessões emitidas pelo host e vinculadas a projeto/modelo,
-recibos limitados e um livro-razão durável privado opcional, projeção e
-reconciliação de eventos, e auxiliares de protocolo fechados. O Server detém
-apenas o adaptador HTTP/SSE opcional, habilitado por uma API explícita do host;
-fica desativado por padrão, não tem CLI, configuração nem caminho de ativação
-como ferramenta de modelo, e não expõe nenhuma superfície de aprovação.
-`nxa-headless` mantém seu perfil stdio v1 separado. Concessões e tokens
-permanecem apenas em memória; um host confiável pode abrir opcionalmente um
-livro-razão durável privado para recibos limitados e limites inferiores de
-geração. As operações testadas cobrem criação/restauração de sessão, envio
-somente leitura, fila/orientação/cancelamento, snapshots e observação
-projetada.
-
-O exemplo Goal é executado como código local em primeiro plano confiável sobre
-um processo Headless filho privado somente leitura, com recuperação revisada
-explícita e rotação de contexto. Não é um sandbox nem um componente incluído, e
-os auxiliares de manifesto/evidência são blocos de construção respaldados por
-testes, em vez de um carregador automático de terceiros. Veja o
-[design de extensibilidade](../design/17-extensibility.md), o
-[contrato de controle](../contracts/07-extension-control.md) e o
-[registro de tarefas](../tasks/20-extensibility.md).
-
-## Testes e evidências
-
-- **CI:** testes do workspace em macOS e Ubuntu, além de formatação, Clippy,
-  documentação e verificações offline das ferramentas de benchmark.
-- **Verificações separadas:** regressões da Web, testes de plugins de comandos
-  em Node e de extensões em TypeScript, testes do SDK Python, testes offline de
-  empacotamento de releases e testes de fumaça do iniciador do macOS.
-  Verificações do Docker que exigem um ambiente provisionado são opcionais. Veja
-  o [guia de testes](../testing.md).
-- **Cargas de trabalho medidas:** [evidência de referência M0](../tasks/04-m0-gates.md),
-  [histórico de execuções do SWE-bench](../research/agent-benchmarks.md) e o
-  [experimento de contexto de 16K](../tasks/10-small-context-optimization.md#2-evidence-and-limits-of-the-existing-experiments).
-  São resultados com escopo limitado, não uma taxa de sucesso geral.
+- **Adicione ferramentas ao nxa.** Importe um manifesto de comando local em
+  **Configurações → Plugins** na Web ou no desktop. Os
+  [plugins opcionais](../../plugins/README.md) adicionam revisão de Git,
+  verificações de projeto, obtenção de documentação, navegação LSP e uma ponte
+  para ferramentas MCP stdio selecionadas.
+  [Guia de plugins](../design/04-tool-plugins.md)
+- **Adicione o nxa a uma aplicação.** Os
+  [SDKs de extensão](../../extensions/README.md) dão suporte a sessões Headless
+  privadas e a uma API de controle HTTP/SSE experimental, habilitada pelo host.
+  Veja o [exemplo Goal](../../extensions/typescript/README.md), o
+  [protocolo](../../extensions/protocol/) e o
+  [contrato de controle](../contracts/07-extension-control.md).
 
 ## Segurança e confiança
 
 O servidor se vincula a loopback. Provedores configurados e ferramentas reais
-exigem autenticação; a execução de comandos locais exige um sandbox do sistema
-operacional. O modo de desenvolvimento permite operações de projeto/temporárias
-e pergunta antes do acesso externo; `--strict-tools` também confirma mutações e
-comandos. Aprovações de plugins por tarefa e por sessão ficam em memória, têm
-escopo de uma única ferramenta e nunca são restauradas do histórico. O controle
-de extensões no nível da aplicação é instalado pelo host e opcional: as
-concessões são opacas, vinculadas a projeto/modelo, expiram e são verificadas
-novamente antes do despacho e da entrega; eventos, texto do modelo e observações
-não podem instalar nem elevar uma extensão, e não há superfície de aprovação de
-extensões. O host Goal é código confiável do lado do operador, não um sandbox
-para código hostil. A rede das ferramentas está ativada por padrão e pode ser
-desativada independentemente do acesso ao provedor. O cancelamento não é
-rollback, e a execução experimental em contêineres não é um limite de
-isolamento aprovado. Veja [Segurança](../../SECURITY.md) e o
-[design de segurança](../design/06-security.md).
+exigem autenticação. Comandos locais exigem um sandbox do sistema operacional.
+Use `--strict-tools` para confirmar mutações e comandos. A rede das ferramentas
+está ativada por padrão e pode ser desativada independentemente do acesso ao
+provedor. O cancelamento não desfaz alterações. A execução em contêineres é
+experimental. [Segurança](../../SECURITY.md) ·
+[Design de segurança](../design/06-security.md)
 
 ## Status do projeto
 
-**0.5.2-beta.1.** As portas M0–M4 com escopo definido estão concluídas para seus
-ambientes de referência registrados. A fatia de extensibilidade M5 orientada à
-demanda é experimental e opcional: controle de extensões com escopo instalado
-pelo host, fixtures de protocolo/SDK, e o piloto Goal em TypeScript e o SDK
-Python estão implementados e verificados localmente, não um marketplace de
-extensões de terceiros nem uma garantia de isolamento. Não se declara prontidão
-para produção nem para segurança.
-[Status da migração](../tasks/08-architecture-migration.md) · [Contribuir](../../CONTRIBUTING.md)
+**0.5.2-beta.1.** O nxa está em beta. O controle de extensões no nível da
+aplicação é experimental e opcional. Veja as
+[notas de versão](../releases/v0.5.2-beta.1.md), os
+[marcos de desenvolvimento](../tasks/08-architecture-migration.md) e o
+[guia de contribuição](../../CONTRIBUTING.md).
+
+### Testes e evidências
+
+[Guia de testes](../testing.md) · [Medições de desempenho](../measurements.md) ·
+[Histórico de execuções do SWE-bench](../research/agent-benchmarks.md) ·
+[Experimento de contexto de 16K](../tasks/10-small-context-optimization.md#2-evidence-and-limits-of-the-existing-experiments)
 
 ### Visão
 

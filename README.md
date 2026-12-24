@@ -9,19 +9,27 @@
 </p>
 
 <p align="center">
-  <strong>Nano eXecution Agent</strong><br />
-  <em>Small by design.</em>
+  <strong>Run agents anywhere.</strong><br />
+  From tiny computers to browsers.
+</p>
+
+<p align="center">
+  <strong><a href="https://nxa.lam.wiki/#demo">Try the Playground</a></strong> ·
+  <a href="https://github.com/immane/nxa/releases">Download</a> ·
+  <a href="#get-started">Install the CLI</a> ·
+  <a href="docs/index.md">Docs</a>
 </p>
 
 <p align="center">
   <img src="docs/icons/nxa-floppy.svg" alt="nxa floppy disk labeled 1.44 MB" width="216" /><br />
-  <strong>One Mac download. Five ways to run.</strong><br />
+  <strong>A coding agent that fits on a floppy.</strong><br />
+  One 1.39 MiB Mac download. Five ways to run.<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="docs/tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.1-orange.svg" alt="Stage: Beta" /></a>
+  <a href="docs/releases/v0.5.2-beta.1.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.1-orange.svg" alt="Stage: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -31,11 +39,147 @@
 
 # nxa
 
-One Rust runtime powers a native terminal, an embedded Web client, and native
-desktop launchers for macOS and Windows. Stream model responses, work in local
-projects, and pick up saved conversations without a separate frontend build.
+Ask nxa to trace a bug, explain a codebase, or make a change and run the
+checks. In the terminal, press **Tab** to switch between **Plan** and
+**Build**. In the Web client, choose **Read only** to investigate without
+edits or commands. The same Rust runtime powers both interfaces and the
+desktop apps.
 
-[Download](https://github.com/immane/nxa/releases) · [Quickstart](QUICKSTART.md) · [Documentation](docs/index.md) · [Testing](docs/testing.md)
+## Try the Playground
+
+**[Open the Playground →](https://nxa.lam.wiki/#demo)** · No installation needed.
+
+A Linux VM boots in your browser tab. The **App**, **Terminal**, **Files**,
+**Shell**, and **Preview** share one workspace. In App or Terminal, choose
+**Free (Auto)** to start without an API key, then paste this prompt:
+
+> Build a focus timer in `site/index.html` with a 25-minute countdown,
+> start, pause, and reset buttons, and a progress ring. Use one HTML file.
+
+Open **Preview** to try the timer, inspect the code in **Files**, then ask
+nxa to add a five-minute break. For a server-side example, ask it to save
+completed sessions with a [QuickJS `.qjs` endpoint](website/README.md).
+Use **Save** in the Playground toolbar to keep a checkpoint in this browser.
+
+The code runs in the browser VM. Model requests go to the selected provider.
+[Free (Auto)](QUICKSTART.md#free-auto) sends conversation context, code, and
+tool results to Kilo or Vireonix, who may log them or use them for training.
+
+<details>
+<summary>Playground architecture · What runs in your browser?</summary>
+
+```mermaid
+flowchart TB
+    subgraph Browser["Browser tab"]
+        Views["App · Terminal · Files · Shell · Preview"]
+        Worker["WebVM Worker · v86"]
+        Storage[("Local checkpoints<br/>OPFS + IndexedDB")]
+        Bridge["Provider bridge"]
+
+        subgraph Linux["Linux guest"]
+            Agent["nxa-webvm-agent"]
+            NXA["nxa server · TUI + Headless"]
+            Shell["Shell"]
+            Site["Preview server · QuickJS"]
+            Files[("Shared files · /workspace")]
+
+            Agent <--> NXA
+            Agent <--> Shell
+            Agent <--> Site
+            NXA <--> Files
+            Shell <--> Files
+            Site <--> Files
+        end
+
+        Views <-->|"UI requests and terminal I/O"| Worker
+        Worker <-->|"Save and restore"| Storage
+        Worker <-->|"Virtual console channels"| Agent
+        Worker <-->|"Model requests and responses"| Bridge
+    end
+
+    Bridge <-->|"HTTPS · streaming"| Provider["Selected model provider"]
+```
+
+[Explore the WebVM channels and runtime boundaries](website/README.md#runtime-boundaries)
+
+</details>
+
+## Fast and small
+
+| Measurement | Result |
+| --- | --- |
+| [macOS Apple Silicon DMG, v0.5.2-beta.1](https://github.com/immane/nxa/releases/tag/v0.5.2-beta.1) | **1,456,938 bytes** — the App, Web client, server, CLI, and TUI fit on a 1.44 MB floppy. |
+| [Warm terminal startup, M0 reference builds](docs/tasks/04-m0-gates.md) | **12.4 ms** on Linux x86_64 · **32.3 ms** on macOS arm64. Median time to first input response over 30 launches per host, excluding model latency. |
+| TUI + Headless after 10 turns in a local Playground VM | **3.35 MiB** proportional set size (PSS) · **7.63 MiB** summed resident set size (RSS). |
+
+<details>
+<summary>What the memory numbers include</summary>
+
+We ran nxa v0.5.2-beta.0 in a 128 MiB Linux WebVM in Chrome using Kilo's
+`kilo-auto/free` model. After nine short arithmetic prompts and one file-read
+task, `/proc/<pid>/smaps_rollup` reported 1,794 KiB PSS for the TUI and
+1,634 KiB for its Headless child. That's **230 KiB more** in total than
+just after model selection.
+
+PSS divides shared pages among processes. Summing RSS counts shared pages
+more than once. These are end-of-run readings for those two processes, not
+peak usage or the memory cost of Chrome, the emulator, or the Web server.
+Longer histories and larger tools can use more memory.
+
+[More measurements and methodology](docs/measurements.md)
+
+</details>
+
+## Phones and small computers
+
+**Phones and tablets.** On narrow screens, the Web client tucks the sidebar
+into a drawer and lets you switch projects from the message composer. To
+reach nxa running on another machine, you'll need a secure tunnel to that
+host. The [local server](#run-the-web-client-locally) listens on loopback only.
+
+**Raspberry Pi.** We've tested nxa on both the **Raspberry Pi Zero W v1.1**
+and the **Raspberry Pi 3 B+**. Current releases don't include a Raspberry Pi
+binary.
+
+In our [Pi 3 B+ test](docs/measurements.md#raspberry-pi-3-compatibility-probe),
+a custom ARMv7 build of v0.3.0-alpha completed an 11-turn run with 13 tool
+calls on a board with 927 MiB of RAM. The Pi ran the agent and tools while
+a remote provider ran the model. The server used **3.58 MiB RSS at idle**.
+
+## See it in action
+
+<p align="center">
+  <img src="docs/images/demo.gif" alt="nxa terminal demo" width="45%" /> &nbsp; <img src="docs/images/tui.png" alt="nxa terminal workspace" width="45%" />
+  <br />
+  <strong>Terminal</strong> — A keyboard-first workspace for coding and reviewing changes.
+</p>
+
+<p align="center">
+  <img src="docs/images/web.png" alt="nxa embedded web client" width="45%" /> &nbsp; <img src="docs/images/appearance.png" alt="nxa appearance settings" width="45%" />
+  <br />
+  <strong>Web &amp; desktop</strong> — A visual workspace for projects, conversations, and settings.
+</p>
+
+## What you can do
+
+- **Review a change.** Search a project, follow a call across files, and run
+  checks with sandboxed commands. Ask nxa to explain the diff before editing.
+- **Choose your model.** Use Free, connect a provider such as DeepSeek,
+  OpenAI, Anthropic, or OpenRouter, or run [Ollama locally](QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end).
+- **Keep working during a run.** In Web and desktop, queue a follow-up,
+  steer the next turn, or ask a separate `/btw` question. On supported local
+  projects, Helpers can explore in parallel or edit separate files.
+- **Pick up where you left off.** On macOS, close a conversation in the App
+  and continue in the TUI. Restoring a session never replays tool calls.
+- **Automate a task.** Send a [tool-free prompt](QUICKSTART.md#run-one-prompt-from-the-command-line)
+  with `nxa run "Explain HTTP 429"`, or drive a Headless session from [Python](extensions/python/README.md)
+  or [TypeScript](extensions/typescript/README.md).
+
+## Get started
+
+**Upgrading on macOS or Linux?** [Check your session store first](docs/releases/v0.5.2-beta.1.md).
+The new index requires a title field, including for users coming from
+v0.5.2-beta.0. The standalone migration script is macOS-only.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -49,124 +193,52 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-Run `nxa` in your project. Choose [Free (Auto)](QUICKSTART.md#free-auto)
-for anonymous online inference, or choose a provider and paste your API key.
-Free sends context to Kilo or Vireonix; free providers may log prompts
-or use them for training.
-Local Ollama skips the key. Use `/connect` to add another provider
-and `:model` to switch models. [Installer details and beta fallback](QUICKSTART.md#install-the-terminal).
+On macOS and Linux, the installer puts `nxa` in `~/.local/bin`. Before
+starting the TUI, register your project folder in the server's project
+catalog or [map the default workspace in `tui.json`](QUICKSTART.md#tui-shared-and-local-saved-sessions).
+The TUI needs this mapping to open shared history.
 
-> Optional standalone command tools for Git review, project checks, documentation
-fetch, multi-language code navigation, and an MCP bridge live in
-[`plugins/`](plugins/README.md). Experimental application-level extension
-support, the Goal reference host, and TypeScript/Python SDKs live in
-[`extensions/`](extensions/README.md).
+Run `nxa` in your project, choose **Free (Auto)** or connect a provider,
+then try: *“Trace how this project starts and show me where to add a test.”*
+Use `:connect` or `/connect` to add a provider and `:model` to switch models.
+On macOS and Linux, `nxa sessions list` shows saved sessions.
 
-## See it in action
+[Installer details and beta fallback](QUICKSTART.md#install-the-terminal) ·
+[Build from source](QUICKSTART.md#start-from-source)
 
-<p align="center">
-  <img src="docs/images/demo.gif" alt="nxa terminal demo" width="45%" /> &nbsp; <img src="docs/images/tui.png" alt="nxa terminal demo" width="45%" />
-  <br />
-  <strong>Terminal</strong> — A keyboard-first workspace for coding and reviewing changes.
-</p>
+### Desktop and manual downloads
 
-<p align="center">
-  <img src="docs/images/web.png" alt="nxa embedded web client" width="45%" /> &nbsp; <img src="docs/images/appearance.png" alt="nxa embedded web client" width="45%" />
-  <br />
-  <strong>Web &amp; desktop</strong> — A visual workspace for projects, conversations, and settings.
-</p>
-
-## Fast and small
-
-| What we measured | Result |
-| --- | --- |
-| Warm TUI launch to composer input response, median | **32.3 ms** on macOS arm64 · **12.4 ms** on Linux x86_64 |
-| Local integrated macOS arm64 build | **1,426,561 bytes** (~1.36 MiB) DMG, including the APP / WEB / SERVER / CLI / TUI |
-
-Startup figures come from 30 runs per reference host and exclude model latency.
-The macOS first-execution security scan is reported separately. The DMG size is
-a local measurement, not a guarantee for every release build.
-[Startup evidence](docs/tasks/04-m0-gates.md) · [Package sizes and compatibility measurements](docs/measurements.md)
-
-## What you can do
-
-- **Connect a model.** Stream with Chat Completions, OpenAI Responses, or
-  Anthropic Messages. Web presets include OpenCode Go, DeepSeek, OpenAI, Ollama,
-  Anthropic, and OpenRouter.
-- **Work in a project.** Read, search, and edit files; run sandboxed local
-  commands. Switch to read-only Plan mode for investigation.
-- **Keep a conversation.** Restore saved history in the TUI or in Web/desktop
-  with server persistence enabled. Restoring history never resumes execution
-  or replays tool calls.
-- **Keep working while the agent runs.** In Web/desktop, queue prompts, steer
-  at the next safe model-request boundary, or ask a standalone `/btw` question.
-  Eligible local Web/desktop Build sessions can delegate read-only exploration
-  and, by default, Edit Helpers that patch disjoint files with host-enforced
-  ownership; the TUI collects read-only helper results explicitly.
-- **Extend with local tools.** Web and desktop can import JSON manifests of
-  local commands under Settings → Plugins. Enabled tools run in the existing
-  project sandbox; calls require approval by default, and session-based tools
-  can be approved for one task or the live session.
-- **Add code navigation and MCP tools.** Optional Node.js tools add Git review,
-  project checks, documentation fetch, multi-language LSP navigation, and a
-  bridge for selected stdio MCP tools, one-shot or session-based. They are not
-  bundled or loaded automatically.
-- **Embed nxa in a trusted application.** A host-installed, opt-in extension
-  control plane (`nxa-extensions` plus the opt-in Server HTTP/SSE adapter)
-  provides opaque project/model-bound grants, bounded receipts, snapshots,
-  queue/steer/cancel, explicit restore, and projected event observation. It is
-  disabled by default, is not a model-facing tool, and exposes no approval
-  surface.
-- **Use containers when needed.** Container execution is opt-in and experimental.
-  Local execution is the default.
-
-## Get started
-
-For manual installation, choose a package from [GitHub Releases](https://github.com/immane/nxa/releases).
-All three include the terminal, Server with embedded Web, and Headless.
+Choose the package below from [GitHub Releases](https://github.com/immane/nxa/releases).
+Each includes the terminal, server with embedded Web client, and Headless.
 
 | Platform | Download | Start |
 | --- | --- | --- |
 | macOS, Apple Silicon | `.dmg` | Drag `nxa.app` to Applications. For the terminal, run `/Applications/nxa.app/Contents/Resources/nxa tui`. |
-| Linux, x86_64 | `.tar.gz` | Extract it, run `python3 install.py "$HOME/.local/bin"`, then run `nxa tui`. No desktop launcher. |
+| Linux, x86_64 | `.tar.gz` | In the extracted `nxa-…` directory, run `python3 install.py "$HOME/.local/bin"`. Start `nxa tui` from your mapped project folder. |
 | Windows 11, x64 | `.zip` | Extract the whole ZIP. Run `.\nxa-cli.exe tui` in PowerShell, or open `nxa.exe` for the desktop beta with [WebView2 and MXC](packaging/windows/README.md). |
 
-**Linux and macOS:** [map your workspace](QUICKSTART.md#tui-shared-and-local-saved-sessions)
-before launching the TUI. For revision 5 history, read the
-[upgrade instructions](docs/contracts/04-session-store.md#moving-from-revision-5)
-first. The standalone conversion script supports macOS only.
+**Windows beta:** use the terminal on a fresh install. The desktop launcher
+requires WebView2 and a verified MXC component. The pinned MXC download is
+not yet published. The terminal runs without MXC.
 
-**Windows beta:** use the terminal on a fresh install. The desktop's pinned MXC
-download is not published yet, so desktop startup requires an existing verified
-installation of that component.
+### Run the Web client locally
 
-Source archives and the package SHA-256 hashes are listed on the release page.
-See the [Quickstart](QUICKSTART.md) for source builds and setup. On Unix,
-`nxa config` opens the provider and model wizard. To use the browser client,
-run `nxa server` (Windows: `.\nxa-cli.exe server`) and open
-`http://127.0.0.1:8471/`. Real project tools require explicit configuration;
-see [Web setup](docs/design/14-web-client.md).
+Run `nxa server` (`.\nxa-cli.exe server` in the Windows ZIP) and open
+[http://127.0.0.1:8471/](http://127.0.0.1:8471/) to explore the interface.
+The server includes the Web client. By default, workspace tools are off.
+
+To chat, including with **Free (Auto)**, set `NXA_SERVER_TOKEN` to a random
+64-character hexadecimal token. Start `nxa server --auth-token-env NXA_SERVER_TOKEN`
+and enter the same token in **Settings**.
+This authenticates your browser to the local server, not to the model provider.
+See [Web setup](docs/design/14-web-client.md) for project tools and permissions.
 
 ## Architecture
 
-One engine serves two transports. `nxa-bootstrap` resolves configuration,
-credentials, tools, policy, and the selected session store, then assembles a
-session and returns its `nxa-runtime` handle. The loopback HTTP/SSE Server
-adapter serves the browser and the desktop app. Packaged TUI builds drive a
-private Headless child over the stdio protocol in `nxa-wire`; ordinary Cargo
-builds keep the in-process backend for development.
-
-The core defines types and contracts. The runtime owns execution and policy;
-transports, providers, tools, and storage connect through narrow interfaces.
-The optional `nxa-extensions` crate owns the transport-neutral extension
-domain: host-issued scoped grants and receipts, bounded event projection,
-reconciliation, and closed protocol helpers. Its HTTP/SSE adapter is isolated
-in the Server and enabled only through an explicit host API; `nxa-headless`
-keeps its separate v1 stdio profile and never installs that control plane.
-Current multicall releases expose a live, tool-free
-[`nxa run`](QUICKSTART.md#run-one-prompt-from-the-command-line); older
-packages do not. The [shared engine task](docs/tasks/17-shared-engine-bootstrap.md)
-records the transport split and packaging stages.
+The packaged terminal talks to a private Headless child over stdio. The browser and
+desktop apps use the loopback HTTP/SSE server. Both paths use `nxa-bootstrap`
+to assemble the same runtime, which owns execution, policy, and cancellation.
+[How the transports share one engine](docs/tasks/17-shared-engine-bootstrap.md)
 
 ```mermaid
 flowchart TB
@@ -298,92 +370,36 @@ sequenceDiagram
 
 ### Extensions
 
-Built-in tools run in process, or inside the workload when container execution
-is selected. Web and desktop can import local command-tool manifests under
-**Settings → Plugins**. v2 manifests receive schema-validated
-JSON on stdin, plugins run with a private `TMPDIR` and `HOME`, and macOS can
-grant a v2 plugin one read-only runtime directory. Session-based tools can be
-approved once, for the task, or for the live session. Grants are scoped to one
-tool and are not restored from history.
-
-The optional Node.js tools in [`plugins/`](plugins/README.md) add Git review,
-project checks, documentation fetch, multi-language LSP navigation, and a
-bridge for selected stdio MCP tools. The core does not implement general MCP
-support, and there is no browser-code plugin API; browser automation is
-available through a selected MCP service. See the
-[plugin guide](docs/design/04-tool-plugins.md).
-
-For application-level control, [`extensions/`](extensions/README.md) separates
-the shared language-neutral protocol from per-language code:
-
-- [`extensions/protocol/`](extensions/protocol/) holds the revisioned schema
-  and conformance/wire fixtures.
-- [`extensions/typescript/`](extensions/typescript/README.md) holds the
-  TypeScript SDK, reference Goal host and policy, deterministic
-  coding-evidence/verifier helpers, and Node tests.
-- [`extensions/python/`](extensions/python/README.md) holds the dependency-free
-  `nxa_sdk` Python package for private stdio child sessions and scoped
-  HTTP/SSE, with standard-library-only tests.
-
-The experimental `nxa-extensions` crate is a transport-neutral domain for
-host-issued, project/model-bound grants, bounded receipts and an optional
-private durable ledger, event projection and reconciliation, and closed
-protocol helpers. The Server owns only the opt-in HTTP/SSE adapter, enabled
-through an explicit host API; it is disabled by default, has no CLI,
-configuration, or model-tool activation path, and exposes no approval surface.
-`nxa-headless` keeps its separate v1 stdio profile. Grants and tokens remain
-memory-only; a trusted host may optionally open a private durable ledger for
-bounded receipts and generation floors. Tested operations cover session
-create/restore, read-only submit, queue/steer/cancel, snapshots, and projected
-observation.
-
-The Goal example runs as trusted local foreground code over a private read-only
-Headless child with explicit reviewed recovery and context rotation. It is not
-a sandbox or bundled component, and the manifest/evidence helpers are
-test-backed building blocks rather than an automatic third-party loader. See
-the [extensibility design](docs/design/17-extensibility.md),
-[control contract](docs/contracts/07-extension-control.md), and
-[task record](docs/tasks/20-extensibility.md).
-
-## Tests and evidence
-
-- **CI:** workspace tests on macOS and Ubuntu, plus formatting, Clippy, docs,
-  and offline benchmark-tool checks.
-- **Separate checks:** Web regressions, Node command-plugin and TypeScript
-  extension tests, Python SDK tests, offline release-packaging tests, and
-  macOS launcher smoke tests. Docker checks that need a provisioned environment
-  are opt-in. See the [testing guide](docs/testing.md).
-- **Measured workloads:** [M0 reference evidence](docs/tasks/04-m0-gates.md),
-  [SWE-bench run history](docs/research/agent-benchmarks.md), and the
-  [16K context experiment](docs/tasks/10-small-context-optimization.md#2-evidence-and-limits-of-the-existing-experiments).
-  These are scoped results, not an overall success rate.
+- **Add tools to nxa.** Import a local command manifest in **Settings → Plugins**
+  on Web or desktop. [Optional plugins](plugins/README.md) add Git review,
+  project checks, documentation lookup, LSP navigation, and a bridge to
+  selected stdio MCP tools. [Plugin guide](docs/design/04-tool-plugins.md)
+- **Add nxa to an application.** The [extension SDKs](extensions/README.md)
+  support private Headless sessions and an experimental, host-enabled HTTP/SSE
+  control API. See the [Goal example](extensions/typescript/README.md),
+  [protocol](extensions/protocol/), and [control contract](docs/contracts/07-extension-control.md).
 
 ## Safety and Trust
 
 The server binds to loopback. Configured providers and real tools require
-authentication; local command execution requires an OS sandbox. Development
-mode allows project/temp operations and asks before external access;
-`--strict-tools` also confirms mutations and commands. Plugin task and session
-approvals are in-memory, scoped to one tool, and never restored from history.
-Application-level extension control is host-installed and opt-in: grants are
-opaque, project/model-bound, expiring, and rechecked before dispatch and
-delivery; events, model text, and observations cannot install or elevate an
-extension, and there is no extension approval surface. The Goal host is trusted
-operator-side code, not a hostile-code sandbox. Tool networking is on by
-default and can be disabled independently of provider access. Cancellation is
-not rollback, and experimental container execution is not an approved isolation
-boundary. See [Security](SECURITY.md) and the
-[security design](docs/design/06-security.md).
+authentication. Local commands require an OS sandbox. Use `--strict-tools`
+to confirm mutations and commands. Tool networking is on by default and
+can be disabled independently of provider access. Cancellation does not undo
+changes. Container execution is experimental. [Security](SECURITY.md) ·
+[Security design](docs/design/06-security.md)
 
 ## Project Status
 
-**0.5.2-beta.1.** The scoped M0–M4 gates are complete for their recorded reference
-environments. The demand-driven M5 extensibility slice is experimental and
-opt-in: host-installed scoped extension control, protocol/SDK fixtures, and the
-TypeScript Goal pilot and Python SDK are implemented and locally verified, not
-a third-party extension marketplace or isolation guarantee. Production and
-security readiness are not claimed.
-[Migration status](docs/tasks/08-architecture-migration.md) · [Contributing](CONTRIBUTING.md)
+**0.5.2-beta.1.** nxa is in beta. Application-level extension control is
+experimental and opt-in. See the [release notes](docs/releases/v0.5.2-beta.1.md),
+[development milestones](docs/tasks/08-architecture-migration.md), and
+[contributing guide](CONTRIBUTING.md).
+
+### Tests and evidence
+
+[Testing guide](docs/testing.md) · [Performance measurements](docs/measurements.md) ·
+[SWE-bench run history](docs/research/agent-benchmarks.md) ·
+[16K context experiment](docs/tasks/10-small-context-optimization.md#2-evidence-and-limits-of-the-existing-experiments)
 
 ### Vision
 

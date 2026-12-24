@@ -9,19 +9,27 @@
 </p>
 
 <p align="center">
-  <strong>Nano eXecution Agent</strong><br />
-  <em>小巧，源于设计。</em>
+  <strong>随处运行智能体。</strong><br />
+  从小型计算机到浏览器。
+</p>
+
+<p align="center">
+  <strong><a href="https://nxa.lam.wiki/#demo">体验 Playground</a></strong> ·
+  <a href="https://github.com/immane/nxa/releases">下载</a> ·
+  <a href="#开始使用">安装 CLI</a> ·
+  <a href="../index.md">文档</a>
 </p>
 
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="标有 1.44 MB 的 nxa 软盘" width="216" /><br />
-  <strong>一次 Mac 下载。五种运行方式。</strong><br />
+  <strong>一张软盘就能装下的编码智能体。</strong><br />
+  一次 1.39 MiB 的 Mac 下载。五种运行方式。<br />
   <sub>应用 · Web · 服务器 · CLI · TUI</sub>
 </p>
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="许可证：MIT" /></a>
-  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.1-orange.svg" alt="阶段：Beta" /></a>
+  <a href="../releases/v0.5.2-beta.1.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.1-orange.svg" alt="阶段：Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -31,9 +39,112 @@
 
 # nxa
 
-一个 Rust 运行时驱动原生终端、内嵌 Web 客户端，以及面向 macOS 和 Windows 的原生桌面启动器。流式传输模型响应，在本地项目中工作，并接续已保存的对话，无需单独构建前端。
+让 nxa 追踪缺陷、解释代码库，或做出修改并运行检查。在终端中，按 **Tab** 可在 **Plan** 和 **Build** 之间切换。在 Web 客户端中，选择 **Read only** 即可在不编辑文件或执行命令的情况下进行调查。同一个 Rust 运行时同时驱动这两种界面和桌面应用。
 
-[下载](https://github.com/immane/nxa/releases) · [快速开始](../../QUICKSTART.md) · [文档](../index.md) · [测试](../testing.md)
+## 体验 Playground
+
+**[打开 Playground →](https://nxa.lam.wiki/#demo)** · 无需安装。
+
+一个 Linux 虚拟机会在浏览器标签页中启动。**App**、**Terminal**、**Files**、**Shell** 和 **Preview** 共享同一个工作区。在 App 或 Terminal 中选择 **Free (Auto)**，无需 API 密钥即可开始，然后粘贴以下提示词：
+
+> 在 `site/index.html` 中构建一个专注计时器，包含 25 分钟倒计时、
+> 开始、暂停和重置按钮，以及一个进度环。请使用单个 HTML 文件。
+
+打开 **Preview** 试用计时器，在 **Files** 中查看代码，然后让 nxa 添加一个五分钟的休息时间。若需要服务端示例，可以让它使用 [QuickJS `.qjs` 端点](../../website/README.md)保存已完成的会话。使用 Playground 工具栏中的 **Save** 即可在当前浏览器中保留一个检查点。
+
+代码在浏览器虚拟机中运行。模型请求会发送到你选择的提供商。[Free (Auto)](../../QUICKSTART.md#free-auto) 会将对话上下文、代码和工具结果发送给 Kilo 或 Vireonix，它们可能会记录这些内容或将其用于训练。
+
+<details>
+<summary>Playground 架构 · 你的浏览器中运行着什么？</summary>
+
+```mermaid
+flowchart TB
+    subgraph Browser["浏览器标签页"]
+        Views["App · 终端 · 文件 · Shell · 预览"]
+        Worker["WebVM Worker · v86"]
+        Storage[("本地检查点<br/>OPFS + IndexedDB")]
+        Bridge["提供商桥接"]
+
+        subgraph Linux["Linux 客户机"]
+            Agent["nxa-webvm-agent"]
+            NXA["nxa server · TUI + Headless"]
+            Shell["Shell"]
+            Site["预览服务器 · QuickJS"]
+            Files[("共享文件 · /workspace")]
+
+            Agent <--> NXA
+            Agent <--> Shell
+            Agent <--> Site
+            NXA <--> Files
+            Shell <--> Files
+            Site <--> Files
+        end
+
+        Views <-->|"UI 请求与终端 I/O"| Worker
+        Worker <-->|"保存与恢复"| Storage
+        Worker <-->|"虚拟控制台通道"| Agent
+        Worker <-->|"模型请求与响应"| Bridge
+    end
+
+    Bridge <-->|"HTTPS · 流式传输"| Provider["选定的模型提供商"]
+```
+
+[探索 WebVM 通道与运行时边界](../../website/README.md#runtime-boundaries)
+
+</details>
+
+## 快速且小巧
+
+| 测量项目 | 结果 |
+| --- | --- |
+| [macOS Apple Silicon DMG，v0.5.2-beta.1](https://github.com/immane/nxa/releases/tag/v0.5.2-beta.1) | **1,456,938 字节**——App、Web 客户端、服务器、CLI 和 TUI 都能装在一张 1.44 MB 的软盘里。 |
+| [终端热启动，M0 参考构建](../tasks/04-m0-gates.md) | Linux x86_64 上 **12.4 ms** · macOS arm64 上 **32.3 ms**。每个主机 30 次启动中首次输入响应的中位数时间，不包含模型延迟。 |
+| 本地 Playground 虚拟机中 10 轮后的 TUI + Headless | **3.35 MiB** 比例集大小（PSS）· **7.63 MiB** 合计常驻集大小（RSS）。 |
+
+<details>
+<summary>内存数据包含哪些内容</summary>
+
+我们在 Chrome 中的一个 128 MiB Linux WebVM 里运行了 nxa v0.5.2-beta.0，使用 Kilo 的 `kilo-auto/free` 模型。在九条简短算术提示和一项文件读取任务之后，`/proc/<pid>/smaps_rollup` 报告 TUI 的 PSS 为 1,794 KiB，其 Headless 子进程为 1,634 KiB。与刚完成模型选择时相比，总计**多出 230 KiB**。
+
+PSS 会将共享页在进程间分摊。对 RSS 求和会重复计算共享页。这些是上述两个进程在运行结束时的读数，并非峰值占用，也不包含 Chrome、模拟器或 Web 服务器的内存开销。更长的历史记录和更大的工具可能会占用更多内存。
+
+[更多测量数据与方法](../measurements.md)
+
+</details>
+
+## 手机与小型计算机
+
+**手机和平板。** 在窄屏上，Web 客户端会将侧边栏收进抽屉，并允许你从消息输入框切换项目。要访问运行在另一台机器上的 nxa，你需要建立到该主机的安全隧道。[本地服务器](#在本地运行-web-客户端)仅监听回环地址。
+
+**树莓派。** 我们已在 **Raspberry Pi Zero W v1.1** 和 **Raspberry Pi 3 B+** 上测试了 nxa。当前版本不包含树莓派二进制文件。
+
+在我们的[树莓派 3 B+ 测试](../measurements.md#raspberry-pi-3-compatibility-probe)中，使用自定义 ARMv7 构建的 v0.3.0-alpha 在配备 927 MiB RAM 的板子上完成了一次 11 轮、13 次工具调用的运行。树莓派负责运行智能体和工具，远程提供商负责运行模型。服务器空闲时使用 **3.58 MiB RSS**。
+
+## 实际效果
+
+<p align="center">
+  <img src="../images/demo.gif" alt="nxa 终端演示" width="45%" /> &nbsp; <img src="../images/tui.png" alt="nxa 终端工作区" width="45%" />
+  <br />
+  <strong>终端</strong> — 键盘优先的工作区，用于编码和审查变更。
+</p>
+
+<p align="center">
+  <img src="../images/web.png" alt="nxa 内嵌 Web 客户端" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="nxa 外观设置" width="45%" />
+  <br />
+  <strong>Web 与桌面</strong> — 面向项目、对话和设置的可视化工作区。
+</p>
+
+## 你可以做什么
+
+- **审查变更。** 搜索项目，跨文件追踪调用，并用沙箱化命令运行检查。在编辑前让 nxa 解释差异。
+- **选择你的模型。** 使用 Free，连接 DeepSeek、OpenAI、Anthropic 或 OpenRouter 等提供商，或在本地运行 [Ollama](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)。
+- **在运行期间继续工作。** 在 Web 和桌面端，可以排队后续消息、引导下一轮，或提出独立的 `/btw` 问题。在受支持的本地项目中，Helpers 可以并行探索或编辑不同的文件。
+- **从上次中断处继续。** 在 macOS 上，可以在 App 中关闭对话，再到 TUI 中继续。恢复会话绝不会重放工具调用。
+- **自动化任务。** 使用 `nxa run "Explain HTTP 429"` 发送[无工具的提示词](../../QUICKSTART.md#run-one-prompt-from-the-command-line)，或从 [Python](../../extensions/python/README.md) 或 [TypeScript](../../extensions/typescript/README.md) 驱动 Headless 会话。
+
+## 开始使用
+
+**在 macOS 或 Linux 上升级？** [请先检查你的会话存储](../releases/v0.5.2-beta.1.md)。新的索引要求包含标题字段，从 v0.5.2-beta.0 升级的用户也不例外。独立的迁移脚本仅适用于 macOS。
 
 **终端 · macOS Apple Silicon / Linux x86_64**
 
@@ -47,64 +158,34 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-在项目中运行 `nxa`。选择 [Free (Auto)](../../QUICKSTART.md#free-auto) 即可免密钥使用在线模型。上下文会发送给 Kilo 或 Vireonix，免费提供商可能记录这些内容或将其用于训练。也可以选择自己的提供商，粘贴 API 密钥并按 Enter。本地 Ollama 无需密钥。使用 `/connect` 添加其他提供商，使用 `:model` 切换模型。[安装程序详情与 Beta 回退方案](../../QUICKSTART.md#install-the-terminal)。
+在 macOS 和 Linux 上，安装程序会将 `nxa` 放入 `~/.local/bin`。启动 TUI 前，请先在服务器的项目目录中注册你的项目文件夹，或[在 `tui.json` 中映射默认工作区](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)。TUI 需要此映射才能打开共享历史记录。
 
-> 可选的独立命令工具（用于 Git 审查、项目检查、文档获取、多语言代码导航和 MCP 桥接）位于 [`plugins/`](../../plugins/README.md)。实验性的应用级扩展支持、Goal 参考宿主以及 TypeScript/Python SDK 位于 [`extensions/`](../../extensions/README.md)。
+在项目中运行 `nxa`，选择 **Free (Auto)** 或连接提供商，然后试试：*“追踪这个项目的启动流程，并告诉我应该在哪里添加测试。”* 使用 `:connect` 或 `/connect` 添加提供商，使用 `:model` 切换模型。在 macOS 和 Linux 上，`nxa sessions list` 会显示已保存的会话。
 
-## 实际效果
+[安装程序详情与 Beta 回退方案](../../QUICKSTART.md#install-the-terminal) ·
+[从源码构建](../../QUICKSTART.md#start-from-source)
 
-<p align="center">
-  <img src="../images/demo.gif" alt="nxa 终端演示" width="45%" /> &nbsp; <img src="../images/tui.png" alt="nxa 终端演示" width="45%" />
-  <br />
-  <strong>终端</strong> — 键盘优先的工作区，用于编码和审查变更。
-</p>
+### 桌面端与手动下载
 
-<p align="center">
-  <img src="../images/web.png" alt="nxa 内嵌 Web 客户端" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="nxa 内嵌 Web 客户端" width="45%" />
-  <br />
-  <strong>Web 与桌面</strong> — 面向项目、对话和设置的可视化工作区。
-</p>
-
-## 快速且小巧
-
-| 测量项目 | 结果 |
-| --- | --- |
-| TUI 热启动到输入框响应输入的时间（中位数） | macOS arm64 上 **32.3 ms** · Linux x86_64 上 **12.4 ms** |
-| 本地集成的 macOS arm64 构建 | **1,426,561 字节**（约 1.36 MiB）的 DMG，包含 APP / WEB / SERVER / CLI / TUI |
-
-启动数据来自每个参考主机上的 30 次运行，不包含模型延迟。macOS 首次执行的安全扫描单独报告。DMG 大小是本地测量值，不保证每个发布构建都如此。
-[启动证据](../tasks/04-m0-gates.md) · [包大小与兼容性测量](../measurements.md)
-
-## 你可以做什么
-
-- **连接模型。** 支持使用 Chat Completions、OpenAI Responses 或 Anthropic Messages 进行流式传输。Web 预设包括 OpenCode Go、DeepSeek、OpenAI、Ollama、Anthropic 和 OpenRouter。
-- **在项目中工作。** 读取、搜索和编辑文件；运行沙箱化的本地命令。可切换到只读的 Plan 模式进行调查。
-- **保留对话。** 在 TUI 中，或在启用服务器持久化的 Web/桌面端中恢复已保存的历史记录。恢复历史记录绝不会继续执行或重放工具调用。
-- **在智能体运行期间继续工作。** 在 Web/桌面端，可排队提示词、在下一个安全的模型请求边界进行引导，或提出独立的 `/btw` 问题。符合条件的本地 Web/桌面 Build 会话可以委派只读探索，并默认委派 Edit Helpers，由其修补互不重叠的文件，归属关系由宿主强制执行；TUI 会显式收集只读辅助任务的结果。
-- **使用本地工具扩展。** Web 和桌面端可在**设置 → 插件**下导入本地命令工具清单。已启用的工具在现有项目沙箱中运行；调用默认需要审批，基于会话的工具可针对单个任务或当前会话获得批准。
-- **添加代码导航和 MCP 工具。** 可选的 Node.js 工具添加 Git 审查、项目检查、文档获取、多语言 LSP 导航，以及针对选定 stdio MCP 工具的桥接（一次性或基于会话）。它们不会随附提供，也不会自动加载。
-- **将 nxa 嵌入受信任的应用程序。** 由宿主安装、需显式启用的扩展控制平面（`nxa-extensions` 加上需显式启用的 Server HTTP/SSE 适配器）提供不透明、绑定项目/模型的授权、有界回执、快照、排队/引导/取消、显式恢复和投影事件观察。它默认禁用，不是面向模型的工具，也不暴露审批界面。
-- **在需要时使用容器。** 容器执行需显式启用且属于实验性功能。默认使用本地执行。
-
-## 开始使用
-
-手动安装时，请从 [GitHub Releases](https://github.com/immane/nxa/releases) 选择软件包。这三个包均包含终端、带有内嵌 Web 的 Server，以及 Headless。
+从 [GitHub Releases](https://github.com/immane/nxa/releases) 选择下方对应的软件包。每个软件包都包含终端、带有内嵌 Web 客户端的服务器，以及 Headless。
 
 | 平台 | 下载 | 启动 |
 | --- | --- | --- |
 | macOS，Apple Silicon | `.dmg` | 将 `nxa.app` 拖到“应用程序”文件夹。要使用终端，请运行 `/Applications/nxa.app/Contents/Resources/nxa tui`。 |
-| Linux，x86_64 | `.tar.gz` | 解压后，运行 `python3 install.py "$HOME/.local/bin"`，然后运行 `nxa tui`。没有桌面启动器。 |
-| Windows 11，x64 | `.zip` | 解压整个 ZIP。在 PowerShell 中运行 `.\nxa-cli.exe tui`，或打开 `nxa.exe` 以使用桌面 Beta 版（搭配 [WebView2 和 MXC](../../packaging/windows/README.md)）。 |
+| Linux，x86_64 | `.tar.gz` | 在解压后的 `nxa-…` 目录中运行 `python3 install.py "$HOME/.local/bin"`。从已映射的项目文件夹中启动 `nxa tui`。 |
+| Windows 11，x64 | `.zip` | 解压整个 ZIP。在 PowerShell 中运行 `.\nxa-cli.exe tui`，或打开 `nxa.exe` 以使用桌面 Beta 版（需搭配 [WebView2 和 MXC](../../packaging/windows/README.md)）。 |
 
-**Windows Beta 版：** 全新安装后请使用终端。桌面端固定版本的 MXC 下载尚未发布，因此桌面端启动要求该组件已有经过验证的安装。
+**Windows Beta 版：** 全新安装后请使用终端。桌面启动器需要 WebView2 和经过验证的 MXC 组件。固定版本的 MXC 下载尚未发布。终端无需 MXC 即可运行。
 
-源码归档和软件包的 SHA-256 哈希值列在发布页面上。有关源码构建和设置，请参阅[快速开始](../../QUICKSTART.md)。在 Unix 上，`nxa config` 会打开提供商和模型向导。要使用浏览器客户端，请运行 `nxa server`（Windows：`.\nxa-cli.exe server`），然后打开 `http://127.0.0.1:8471/`。真实的项目工具需要显式配置；请参阅 [Web 设置](../design/14-web-client.md)。
+### 在本地运行 Web 客户端
+
+运行 `nxa server`（在 Windows ZIP 中为 `.\nxa-cli.exe server`），然后打开 [http://127.0.0.1:8471/](http://127.0.0.1:8471/) 浏览界面。服务器已包含 Web 客户端。默认情况下，工作区工具处于关闭状态。
+
+若要聊天（包括使用 **Free (Auto)**），请将 `NXA_SERVER_TOKEN` 设置为一个随机的 64 字符十六进制令牌。启动 `nxa server --auth-token-env NXA_SERVER_TOKEN`，并在**设置**中输入相同的令牌。这只会验证你的浏览器与本地服务器之间的身份，而不会验证模型提供商。有关项目工具和权限，请参阅 [Web 设置](../design/14-web-client.md)。
 
 ## 架构
 
-一个引擎服务两种传输。`nxa-bootstrap` 解析配置、凭据、工具、策略和选定的会话存储，然后组装会话并返回其 `nxa-runtime` 句柄。回环 HTTP/SSE Server 适配器为浏览器和桌面应用提供服务。打包的 TUI 构建通过 `nxa-wire` 中的 stdio 协议驱动私有的 Headless 子进程；普通 Cargo 构建在开发时保留进程内后端。
-
-核心定义类型与契约。运行时负责执行与策略；传输层、提供商、工具和存储通过窄接口连接。可选的 `nxa-extensions` crate 负责与传输无关的扩展领域：宿主签发的限定范围授权与回执、有界事件投影、核对，以及封闭的协议辅助函数。其 HTTP/SSE 适配器隔离在 Server 中，仅能通过显式的宿主 API 启用；`nxa-headless` 保留其独立的 v1 stdio 配置，且绝不安装该控制平面。当前的 multicall 发布版本提供现成可用、无需工具的 [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line)；较旧的软件包则不提供。[共享引擎任务](../tasks/17-shared-engine-bootstrap.md)记录了传输拆分和打包阶段。
+打包的终端通过 stdio 与私有的 Headless 子进程通信。浏览器和桌面应用使用回环 HTTP/SSE 服务器。两条路径都通过 `nxa-bootstrap` 组装同一个运行时，由该运行时负责执行、策略和取消。[传输如何共享同一个引擎](../tasks/17-shared-engine-bootstrap.md)
 
 ```mermaid
 flowchart TB
@@ -235,34 +316,23 @@ sequenceDiagram
 
 ### 扩展
 
-内置工具在进程内运行，或在选用容器执行时运行于工作负载内。Web 和桌面端可以在**设置 → 插件**下导入本地命令工具清单。v2 清单从 stdin 接收经 schema 校验的 JSON，插件在私有的 `TMPDIR` 和 `HOME` 下运行，且 macOS 可向 v2 插件授予一个只读运行时目录。基于会话的工具可以审批一次、针对任务审批，或针对当前会话审批。授权的范围限定为单个工具，且不会从历史记录中恢复。
-
-[`plugins/`](../../plugins/README.md) 中的可选 Node.js 工具添加 Git 审查、项目检查、文档获取、多语言 LSP 导航，以及针对选定 stdio MCP 工具的桥接。核心不实现通用 MCP 支持，也不存在浏览器代码插件 API；浏览器自动化可通过选定的 MCP 服务使用。请参阅[插件指南](../design/04-tool-plugins.md)。
-
-对于应用级控制，[`extensions/`](../../extensions/README.md) 将共享的语言无关协议与各语言的代码分离：
-
-- [`extensions/protocol/`](../../extensions/protocol/) 包含带版本的 schema，以及一致性/线格式夹具。
-- [`extensions/typescript/`](../../extensions/typescript/README.md) 包含 TypeScript SDK、参考 Goal 宿主与策略、确定性的编码证据/验证器辅助工具，以及 Node 测试。
-- [`extensions/python/`](../../extensions/python/README.md) 包含无依赖的 `nxa_sdk` Python 包，用于私有 stdio 子会话和限定范围的 HTTP/SSE，并附带仅使用标准库的测试。
-
-实验性的 `nxa-extensions` crate 是一个与传输无关的领域，用于宿主签发的、绑定项目/模型的授权，有界回执与可选的私有持久化账本，事件投影与核对，以及封闭的协议辅助函数。Server 仅拥有需显式启用的 HTTP/SSE 适配器，且只能通过显式的宿主 API 启用；它默认禁用，没有 CLI、配置或模型工具启用路径，也不暴露审批界面。`nxa-headless` 保留其独立的 v1 stdio 配置。授权和令牌仅保存在内存中；受信任的宿主可以选择性地打开一个私有持久化账本，用于有界回执和世代下限。已测试的操作涵盖会话创建/恢复、只读提交、排队/引导/取消、快照和投影观察。
-
-Goal 示例作为受信任的本地前台代码运行，通过私有只读 Headless 子进程，并显式执行经审查的恢复和上下文轮换。它不是沙箱或捆绑组件，清单/证据辅助工具是有测试支撑的构建块，而不是自动的第三方加载器。请参阅[可扩展性设计](../design/17-extensibility.md)、[控制契约](../contracts/07-extension-control.md)和[任务记录](../tasks/20-extensibility.md)。
-
-## 测试与证据
-
-- **CI：** 在 macOS 和 Ubuntu 上运行工作区测试，以及格式、Clippy、文档和离线基准测试工具检查。
-- **独立检查：** Web 回归测试、Node 命令插件与 TypeScript 扩展测试、Python SDK 测试、离线发布打包测试，以及 macOS 启动器冒烟测试。需要预置环境的 Docker 检查需显式启用。请参阅[测试指南](../testing.md)。
-- **测量的工作负载：** [M0 参考证据](../tasks/04-m0-gates.md)、[SWE-bench 运行历史](../research/agent-benchmarks.md)以及 [16K 上下文实验](../tasks/10-small-context-optimization.md#2-evidence-and-limits-of-the-existing-experiments)。这些是限定范围内的结果，而非整体成功率。
+- **为 nxa 添加工具。** 在 Web 或桌面端的**设置 → 插件**中导入本地命令清单。[可选插件](../../plugins/README.md)添加 Git 审查、项目检查、文档获取、LSP 导航，以及针对选定 stdio MCP 工具的桥接。[插件指南](../design/04-tool-plugins.md)
+- **将 nxa 添加到应用程序中。** [扩展 SDK](../../extensions/README.md)支持私有 Headless 会话，以及需由宿主启用的实验性 HTTP/SSE 控制 API。请参阅 [Goal 示例](../../extensions/typescript/README.md)、[协议](../../extensions/protocol/)和[控制契约](../contracts/07-extension-control.md)。
 
 ## 安全与信任
 
-服务器绑定到回环地址。已配置的提供商和真实工具需要身份验证；本地命令执行需要操作系统沙箱。开发模式允许项目/临时操作，并在访问外部资源前询问；`--strict-tools` 还会要求确认变更和命令。插件的任务与会话审批保存在内存中，限定于单个工具，且绝不会从历史记录中恢复。应用级扩展控制由宿主安装且需显式启用：授权是不透明的、绑定项目/模型的、会过期的，并在派发和交付前重新检查；事件、模型文本和观察结果不能安装或提升扩展，且不存在扩展审批界面。Goal 宿主是受信任的操作者端代码，而不是恶意代码沙箱。工具网络访问默认开启，并可独立于提供商访问而禁用。取消不是回滚，实验性容器执行也不是获批的隔离边界。请参阅[安全](../../SECURITY.md)和[安全设计](../design/06-security.md)。
+服务器绑定到回环地址。已配置的提供商和真实工具需要身份验证。本地命令需要操作系统沙箱。使用 `--strict-tools` 确认变更和命令。工具网络访问默认开启，并可独立于提供商访问而禁用。取消不会撤销更改。容器执行属于实验性功能。[安全](../../SECURITY.md) ·
+[安全设计](../design/06-security.md)
 
 ## 项目状态
 
-**0.5.2-beta.1。** 限定范围的 M0–M4 关卡已在其记录的参考环境中完成。按需求驱动的 M5 可扩展性切片仍属实验性且需显式启用：由宿主安装的限定范围扩展控制、协议/SDK 夹具、TypeScript Goal 试点与 Python SDK 均已实现并在本地验证，但不是第三方扩展市场，也不构成隔离保证。不宣称已具备生产与安全就绪状态。
-[迁移状态](../tasks/08-architecture-migration.md) · [参与贡献](../../CONTRIBUTING.md)
+**0.5.2-beta.1。** nxa 处于 Beta 阶段。应用级扩展控制属于实验性功能，需显式启用。请参阅[发布说明](../releases/v0.5.2-beta.1.md)、[开发里程碑](../tasks/08-architecture-migration.md)和[参与贡献指南](../../CONTRIBUTING.md)。
+
+### 测试与证据
+
+[测试指南](../testing.md) · [性能测量](../measurements.md) ·
+[SWE-bench 运行历史](../research/agent-benchmarks.md) ·
+[16K 上下文实验](../tasks/10-small-context-optimization.md#2-evidence-and-limits-of-the-existing-experiments)
 
 ### 愿景
 

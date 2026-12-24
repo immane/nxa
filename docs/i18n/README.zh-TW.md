@@ -9,19 +9,27 @@
 </p>
 
 <p align="center">
-  <strong>Nano eXecution Agent</strong><br />
-  <em>小巧，源於設計。</em>
+  <strong>在任何地方執行代理程式。</strong><br />
+  從小型電腦到瀏覽器。
+</p>
+
+<p align="center">
+  <strong><a href="https://nxa.lam.wiki/#demo">試用 Playground</a></strong> ·
+  <a href="https://github.com/immane/nxa/releases">下載</a> ·
+  <a href="#開始使用">安裝 CLI</a> ·
+  <a href="../index.md">文件</a>
 </p>
 
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="標示 1.44 MB 的 nxa 軟碟" width="216" /><br />
-  <strong>一次 Mac 下載。五種執行方式。</strong><br />
+  <strong>能裝進軟碟的程式碼代理程式。</strong><br />
+  一次 1.39 MiB 的 Mac 下載。五種執行方式。<br />
   <sub>應用程式 · Web · 伺服器 · CLI · TUI</sub>
 </p>
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="授權：MIT" /></a>
-  <a href="../tasks/08-architecture-migration.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.1-orange.svg" alt="階段：Beta" /></a>
+  <a href="../releases/v0.5.2-beta.1.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.1-orange.svg" alt="階段：Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -31,9 +39,112 @@
 
 # nxa
 
-一個 Rust 執行環境驅動原生終端機、內嵌 Web 用戶端，以及適用於 macOS 與 Windows 的原生桌面啟動器。以串流方式接收模型回應，在本機專案中作業，並接續已儲存的對話，無須另外建置前端。
+請 nxa 追查錯誤、解釋程式碼庫，或進行變更並執行檢查。在終端機中，按 **Tab** 可在 **Plan** 與 **Build** 之間切換。在 Web 用戶端中，選擇 **Read only** 即可進行調查，而不會編輯檔案或執行指令。相同的 Rust 執行環境同時驅動這兩種介面與桌面應用程式。
 
-[下載](https://github.com/immane/nxa/releases) · [快速入門](../../QUICKSTART.md) · [文件](../index.md) · [測試](../testing.md)
+## 試用 Playground
+
+**[開啟 Playground →](https://nxa.lam.wiki/#demo)** · 無須安裝。
+
+Linux 虛擬機會在瀏覽器分頁中開機。**App**、**Terminal**、**Files**、**Shell** 與 **Preview** 共用同一個工作區。在 App 或 Terminal 中，選擇 **Free (Auto)** 即可無須 API 金鑰開始，然後貼上這段提示詞：
+
+> 在 `site/index.html` 中建置一個專注計時器，包含 25 分鐘倒數、
+> 開始、暫停與重設按鈕，以及進度環。請使用單一 HTML 檔案。
+
+開啟 **Preview** 試用計時器，在 **Files** 中檢查程式碼，然後請 nxa 加入五分鐘的休息時間。若要看伺服器端範例，請它使用 [QuickJS `.qjs` 端點](../../website/README.md) 儲存已完成的專注時段。使用 Playground 工具列中的 **Save**，即可在此瀏覽器中保留檢查點。
+
+程式碼會在瀏覽器 VM 中執行。模型請求會傳送至所選的供應商。[Free (Auto)](../../QUICKSTART.md#free-auto) 會將對話上下文、程式碼與工具結果傳送給 Kilo 或 Vireonix，他們可能會記錄這些內容或用於訓練。
+
+<details>
+<summary>Playground 架構 · 瀏覽器中執行了什麼？</summary>
+
+```mermaid
+flowchart TB
+    subgraph Browser["瀏覽器分頁"]
+        Views["App · Terminal · Files · Shell · Preview"]
+        Worker["WebVM Worker · v86"]
+        Storage[("本機檢查點<br/>OPFS + IndexedDB")]
+        Bridge["供應商橋接"]
+
+        subgraph Linux["Linux 客體"]
+            Agent["nxa-webvm-agent"]
+            NXA["nxa server · TUI + Headless"]
+            Shell["Shell"]
+            Site["預覽伺服器 · QuickJS"]
+            Files[("共用檔案 · /workspace")]
+
+            Agent <--> NXA
+            Agent <--> Shell
+            Agent <--> Site
+            NXA <--> Files
+            Shell <--> Files
+            Site <--> Files
+        end
+
+        Views <-->|"UI 請求與終端機 I/O"| Worker
+        Worker <-->|"儲存與還原"| Storage
+        Worker <-->|"虛擬主控台通道"| Agent
+        Worker <-->|"模型請求與回應"| Bridge
+    end
+
+    Bridge <-->|"HTTPS · 串流"| Provider["所選模型供應商"]
+```
+
+[探索 WebVM 通道與執行環境邊界](../../website/README.md#runtime-boundaries)
+
+</details>
+
+## 快速且小巧
+
+| 量測項目 | 結果 |
+| --- | --- |
+| [macOS Apple Silicon DMG，v0.5.2-beta.1](https://github.com/immane/nxa/releases/tag/v0.5.2-beta.1) | **1,456,938 位元組** — App、Web 用戶端、伺服器、CLI 與 TUI 可全部放入一張 1.44 MB 的軟碟。 |
+| [終端機暖啟動，M0 參考建置](../tasks/04-m0-gates.md) | Linux x86_64 為 **12.4 ms** · macOS arm64 為 **32.3 ms**（每個主機 30 次啟動，至首次輸入回應的中位數時間，不含模型延遲）。 |
+| 在本機 Playground VM 中經過 10 回合後的 TUI + Headless | **3.35 MiB** 比例集大小（PSS）· **7.63 MiB** 加總常駐集大小（RSS）。 |
+
+<details>
+<summary>記憶體數字包含的內容</summary>
+
+我們在 Chrome 的 128 MiB Linux WebVM 中，使用 Kilo 的 `kilo-auto/free` 模型執行 nxa v0.5.2-beta.0。在九個簡短的算術提示詞與一項檔案讀取任務之後，`/proc/<pid>/smaps_rollup` 回報 TUI 的 PSS 為 1,794 KiB，其 Headless 子處理程序為 1,634 KiB。合計比剛選完模型時多了 **230 KiB**。
+
+PSS 會將共用頁面依比例分攤至各程序。加總 RSS 會重複計算共用頁面。這些是這兩個程序在執行結束時的讀數，並非尖峰用量，也不是 Chrome、模擬器或 Web 伺服器的記憶體成本。更長的歷史紀錄與更大的工具可能會使用更多記憶體。
+
+[更多量測與方法論](../measurements.md)
+
+</details>
+
+## 手機與小型電腦
+
+**手機與平板。** 在窄螢幕上，Web 用戶端會將側邊欄收進抽屜，並讓你可從訊息輸入區切換專案。若要連線到執行於另一台機器上的 nxa，你需要建立通往該主機的安全通道。[本機伺服器](#在本機執行-web-用戶端)僅監聽迴路位址。
+
+**Raspberry Pi。** 我們已在 **Raspberry Pi Zero W v1.1** 與 **Raspberry Pi 3 B+** 上測試 nxa。目前的發行版本不包含 Raspberry Pi 二進位檔。
+
+在我們的 [Pi 3 B+ 測試](../measurements.md#raspberry-pi-3-compatibility-probe)中，以 v0.3.0-alpha 的自訂 ARMv7 建置版本，在配備 927 MiB RAM 的板子上完成了一次 11 回合、13 次工具呼叫的執行。Pi 負責執行代理程式與工具，而遠端供應商負責執行模型。伺服器閒置時使用 **3.58 MiB RSS**。
+
+## 實際效果
+
+<p align="center">
+  <img src="../images/demo.gif" alt="nxa 終端機示範" width="45%" /> &nbsp; <img src="../images/tui.png" alt="nxa 終端機工作區" width="45%" />
+  <br />
+  <strong>終端機</strong> — 鍵盤優先的工作區，用於撰寫程式碼與審查變更。
+</p>
+
+<p align="center">
+  <img src="../images/web.png" alt="nxa 內嵌 Web 用戶端" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="nxa 外觀設定" width="45%" />
+  <br />
+  <strong>Web 與桌面</strong> — 適用於專案、對話與設定的視覺化工作區。
+</p>
+
+## 你可以做什麼
+
+- **審查變更。** 搜尋專案、跨檔案追蹤呼叫，並使用沙箱化指令執行檢查。在編輯前請 nxa 解釋差異。
+- **選擇你的模型。** 使用 Free、連接 DeepSeek、OpenAI、Anthropic 或 OpenRouter 等供應商，或在[本機執行 Ollama](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)。
+- **在代理程式執行期間繼續作業。** 在 Web 與桌面端中，可以將後續提示排入佇列、引導下一個回合，或提出獨立的 `/btw` 問題。在受支援的本機專案上，Helpers 可以平行探索或編輯各自獨立的檔案。
+- **從上次中斷處繼續。** 在 macOS 上，關閉 App 中的對話後，可在 TUI 中繼續。還原工作階段絕不會重播工具呼叫。
+- **自動化任務。** 使用 `nxa run "Explain HTTP 429"` 傳送[無需工具的提示詞](../../QUICKSTART.md#run-one-prompt-from-the-command-line)，或從 [Python](../../extensions/python/README.md) 或 [TypeScript](../../extensions/typescript/README.md) 驅動 Headless 工作階段。
+
+## 開始使用
+
+**在 macOS 或 Linux 上升級？** 請先[檢查你的工作階段儲存](../releases/v0.5.2-beta.1.md)。新的索引需要標題欄位，即使是從 v0.5.2-beta.0 升級的使用者也不例外。獨立遷移指令碼僅適用於 macOS。
 
 **終端機 · macOS Apple Silicon / Linux x86_64**
 
@@ -47,64 +158,34 @@ curl -fsSL https://raw.githubusercontent.com/immane/nxa/main/scripts/get.sh | sh
 irm https://raw.githubusercontent.com/immane/nxa/main/scripts/get.ps1 | iex
 ```
 
-在專案中執行 `nxa`。選擇 [Free (Auto)](../../QUICKSTART.md#free-auto) 即可免金鑰使用線上模型。系統會將上下文傳送至 Kilo 或 Vireonix，免費供應商可能記錄這些內容或用於訓練。也可以選擇自己的供應商，貼上 API 金鑰並按 Enter。本機 Ollama 無須金鑰。使用 `/connect` 新增其他供應商，並使用 `:model` 切換模型。[安裝程式詳細資訊與 Beta 備援方案](../../QUICKSTART.md#install-the-terminal)。
+在 macOS 與 Linux 上，安裝程式會將 `nxa` 放入 `~/.local/bin`。啟動 TUI 之前，請在伺服器的專案清單中註冊你的專案資料夾，或[在 `tui.json` 中對應預設工作區](../../QUICKSTART.md#tui-shared-and-local-saved-sessions)。TUI 需要這項對應才能開啟共用歷史紀錄。
 
-> 選用的獨立指令工具（用於 Git 審查、專案檢查、文件擷取、多語言程式碼導覽，以及 MCP 橋接）位於 [`plugins/`](../../plugins/README.md)。實驗性的應用程式層級擴充功能支援、Goal 參考主機，以及 TypeScript/Python SDK 位於 [`extensions/`](../../extensions/README.md)。
+在專案中執行 `nxa`，選擇 **Free (Auto)** 或連接供應商，然後嘗試：*「追蹤這個專案如何啟動，並告訴我可以在哪裡加入測試。」* 使用 `:connect` 或 `/connect` 新增供應商，並使用 `:model` 切換模型。在 macOS 與 Linux 上，`nxa sessions list` 會顯示已儲存的工作階段。
 
-## 實際效果
+[安裝程式詳細資訊與 Beta 備援方案](../../QUICKSTART.md#install-the-terminal) ·
+[從原始碼建置](../../QUICKSTART.md#start-from-source)
 
-<p align="center">
-  <img src="../images/demo.gif" alt="nxa 終端機示範" width="45%" /> &nbsp; <img src="../images/tui.png" alt="nxa 終端機示範" width="45%" />
-  <br />
-  <strong>終端機</strong> — 鍵盤優先的工作區，用於撰寫程式碼與審查變更。
-</p>
+### 桌面與手動下載
 
-<p align="center">
-  <img src="../images/web.png" alt="nxa 內嵌 Web 用戶端" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="nxa 內嵌 Web 用戶端" width="45%" />
-  <br />
-  <strong>Web 與桌面</strong> — 適用於專案、對話與設定的視覺化工作區。
-</p>
-
-## 快速且小巧
-
-| 量測項目 | 結果 |
-| --- | --- |
-| TUI 暖啟動至輸入框回應輸入的時間（中位數） | macOS arm64 為 **32.3 ms** · Linux x86_64 為 **12.4 ms** |
-| 本機整合的 macOS arm64 建置 | **1,426,561 位元組**（約 1.36 MiB）的 DMG，包含 APP / WEB / SERVER / CLI / TUI |
-
-啟動資料來自每個參考主機的 30 次執行，不包含模型延遲。macOS 首次執行的安全掃描會另行報告。DMG 大小是本機量測值，並非對每個發行建置的保證。
-[啟動證據](../tasks/04-m0-gates.md) · [套件大小與相容性量測](../measurements.md)
-
-## 你可以做什麼
-
-- **連接模型。** 以 Chat Completions、OpenAI Responses 或 Anthropic Messages 進行串流。Web 預設集包含 OpenCode Go、DeepSeek、OpenAI、Ollama、Anthropic 與 OpenRouter。
-- **在專案中作業。** 讀取、搜尋與編輯檔案；執行沙箱化的本機指令。切換至唯讀的 Plan 模式進行調查。
-- **保留對話。** 在 TUI 中，或是在啟用伺服器持續性的 Web/桌面端中還原已儲存的歷史紀錄。還原歷史紀錄絕不會繼續執行或重播工具呼叫。
-- **在代理程式執行期間繼續作業。** 在 Web/桌面端中，可將提示排入佇列、在下一個安全的模型請求邊界進行引導，或提出獨立的 `/btw` 問題。符合條件的本機 Web/桌面 Build 工作階段可委派唯讀探索，並預設委派 Edit Helpers，由其修補互不重疊的檔案，且歸屬關係由主機強制執行；TUI 會明確收集唯讀協助程式的結果。
-- **使用本機工具擴充。** Web 與桌面端可在**設定 → 外掛**下匯入本機指令工具的資訊清單。已啟用的工具會在現有的專案沙箱中執行；呼叫預設需要核准，以工作階段為基礎的工具可針對單一任務或進行中的工作階段取得核准。
-- **新增程式碼導覽與 MCP 工具。** 選用的 Node.js 工具新增 Git 審查、專案檢查、文件擷取、多語言 LSP 導覽，以及針對所選 stdio MCP 工具的橋接（單次或工作階段式）。這些工具不會隨附提供，也不會自動載入。
-- **將 nxa 嵌入受信任的應用程式。** 由主機安裝、需選擇性啟用的擴充功能控制平面（`nxa-extensions` 加上需選擇性啟用的 Server HTTP/SSE 轉接器）提供不透明且繫結專案/模型的授權、有界回執、快照、佇列/引導/取消、明確還原與投影事件觀察。此功能預設停用，並非供模型使用的工具，也不暴露任何核准介面。
-- **需要時使用容器。** 容器執行需選擇性啟用且屬於實驗性功能。預設為本機執行。
-
-## 開始使用
-
-手動安裝時，請從 [GitHub Releases](https://github.com/immane/nxa/releases) 選擇套件。三個套件皆包含終端機、內嵌 Web 的 Server，以及 Headless。
+從 [GitHub Releases](https://github.com/immane/nxa/releases) 選擇下方的套件。每個套件皆包含終端機、內嵌 Web 用戶端的伺服器，以及 Headless。
 
 | 平台 | 下載 | 啟動 |
 | --- | --- | --- |
 | macOS，Apple Silicon | `.dmg` | 將 `nxa.app` 拖移至「應用程式」資料夾。若要使用終端機，請執行 `/Applications/nxa.app/Contents/Resources/nxa tui`。 |
-| Linux，x86_64 | `.tar.gz` | 解壓縮後，執行 `python3 install.py "$HOME/.local/bin"`，然後執行 `nxa tui`。沒有桌面啟動器。 |
+| Linux，x86_64 | `.tar.gz` | 在解壓縮後的 `nxa-…` 目錄中，執行 `python3 install.py "$HOME/.local/bin"`。從已對應的專案資料夾啟動 `nxa tui`。 |
 | Windows 11，x64 | `.zip` | 解壓縮整個 ZIP。在 PowerShell 中執行 `.\nxa-cli.exe tui`，或開啟 `nxa.exe` 以使用桌面 Beta 版（搭配 [WebView2 與 MXC](../../packaging/windows/README.md)）。 |
 
-**Windows Beta 版：** 全新安裝後請使用終端機。桌面端固定版本的 MXC 下載尚未發佈，因此桌面端啟動需要該元件已有經過驗證的安裝。
+**Windows Beta 版：** 全新安裝後請使用終端機。桌面啟動器需要 WebView2 與經過驗證的 MXC 元件。固定版本的 MXC 下載尚未發佈。終端機無須 MXC 即可執行。
 
-原始碼封存檔與套件的 SHA-256 雜湊值列於發行頁面。原始碼建置與設定請參閱[快速入門](../../QUICKSTART.md)。在 Unix 上，`nxa config` 會開啟供應商與模型精靈。若要使用瀏覽器用戶端，請執行 `nxa server`（Windows：`.\nxa-cli.exe server`），並開啟 `http://127.0.0.1:8471/`。實際的專案工具需要明確設定；請參閱 [Web 設定](../design/14-web-client.md)。
+### 在本機執行 Web 用戶端
+
+執行 `nxa server`（Windows ZIP 中為 `.\nxa-cli.exe server`），並開啟 [http://127.0.0.1:8471/](http://127.0.0.1:8471/) 探索介面。伺服器包含 Web 用戶端。依預設，工作區工具為關閉狀態。
+
+若要聊天，包括使用 **Free (Auto)**，請將 `NXA_SERVER_TOKEN` 設為長度為 64 個字元的隨機十六進位權杖。啟動 `nxa server --auth-token-env NXA_SERVER_TOKEN`，並在**設定**中輸入相同的權杖。這會向本機伺服器驗證你的瀏覽器，而非向模型供應商驗證。專案工具與權限請參閱 [Web 設定](../design/14-web-client.md)。
 
 ## 架構
 
-一個引擎服務兩種傳輸。`nxa-bootstrap` 解析設定、憑證、工具、原則與所選的工作階段儲存，然後組裝工作階段並傳回其 `nxa-runtime` 控制代碼。迴路 HTTP/SSE Server 轉接器為瀏覽器與桌面應用程式提供服務。封裝的 TUI 建置會透過 `nxa-wire` 中的 stdio 通訊協定驅動私有的 Headless 子處理程序；一般 Cargo 建置在開發時保留程序內後端。
-
-核心定義型別與契約。執行環境負責執行與原則；傳輸、供應商、工具與儲存透過窄介面連接。選用的 `nxa-extensions` crate 負責與傳輸無關的擴充功能領域：主機簽發的限定範圍授權與回執、有界事件投影、核對，以及封閉的通訊協定輔助函式。其 HTTP/SSE 轉接器隔離在 Server 中，僅能透過明確的主機 API 啟用；`nxa-headless` 保留其獨立的 v1 stdio 設定檔，且絕不安裝該控制平面。目前的 multicall 發行版本提供現行可用、無需工具的 [`nxa run`](../../QUICKSTART.md#run-one-prompt-from-the-command-line)；較舊的套件則未提供。[共用引擎任務](../tasks/17-shared-engine-bootstrap.md)記錄了傳輸拆分與封裝階段。
+封裝的終端機會透過 stdio 與私有的 Headless 子處理程序通訊。瀏覽器與桌面應用程式使用迴路 HTTP/SSE 伺服器。兩條路徑都使用 `nxa-bootstrap` 組裝相同的執行環境；該執行環境負責執行、原則與取消。[傳輸如何共用同一個引擎](../tasks/17-shared-engine-bootstrap.md)
 
 ```mermaid
 flowchart TB
@@ -235,34 +316,23 @@ sequenceDiagram
 
 ### 擴充功能
 
-內建工具會在程序內執行，或在選取容器執行時於工作負載內執行。Web 與桌面端可在**設定 → 外掛**下匯入本機指令工具的資訊清單。v2 資訊清單從 stdin 接收經結構描述驗證的 JSON，外掛在私有的 `TMPDIR` 與 `HOME` 下執行，且 macOS 可授予 v2 外掛一個唯讀的執行時目錄。以工作階段為基礎的工具可以核准一次、針對任務核准，或針對進行中的工作階段核准。授權範圍限於單一工具，且不會從歷史紀錄還原。
-
-[`plugins/`](../../plugins/README.md) 中的選用 Node.js 工具新增 Git 審查、專案檢查、文件擷取、多語言 LSP 導覽，以及針對所選 stdio MCP 工具的橋接。核心並未實作一般 MCP 支援，也沒有瀏覽器程式碼外掛 API；瀏覽器自動化可透過所選的 MCP 服務使用。請參閱[外掛指南](../design/04-tool-plugins.md)。
-
-針對應用程式層級控制，[`extensions/`](../../extensions/README.md) 將共用的語言中立通訊協定與各語言程式碼分離：
-
-- [`extensions/protocol/`](../../extensions/protocol/) 包含具版本編號的結構描述，以及一致性/傳輸格式測試資料。
-- [`extensions/typescript/`](../../extensions/typescript/README.md) 包含 TypeScript SDK、參考 Goal 主機與原則、確定性的程式編寫證據/驗證器輔助工具，以及 Node 測試。
-- [`extensions/python/`](../../extensions/python/README.md) 包含無相依性的 `nxa_sdk` Python 套件，用於私有 stdio 子工作階段與限定範圍的 HTTP/SSE，並具備僅使用標準函式庫的測試。
-
-實驗性的 `nxa-extensions` crate 是一個與傳輸無關的領域，用於主機簽發、繫結專案/模型的授權，有界回執與選用的私有持久化帳本，事件投影與核對，以及封閉的通訊協定輔助函式。Server 僅擁有需選擇性啟用的 HTTP/SSE 轉接器，且透過明確的主機 API 啟用；它預設停用，沒有 CLI、設定或模型工具啟用途徑，也不暴露任何核准介面。`nxa-headless` 保留其獨立的 v1 stdio 設定檔。授權與權杖僅保留在記憶體中；受信任的主機可選擇開啟私有持久化帳本，用於有界回執與世代下限。已測試的操作涵蓋工作階段建立/還原、唯讀提交、佇列/引導/取消、快照與投影觀察。
-
-Goal 範例以受信任的本機前景程式碼執行，透過私有的唯讀 Headless 子處理程序，並明確進行經審查的復原與上下文輪替。它不是沙箱或隨附元件，資訊清單/證據協助程式是有測試支撐的建置區塊，而非自動的第三方載入器。請參閱[擴充性設計](../design/17-extensibility.md)、[控制契約](../contracts/07-extension-control.md)與[任務記錄](../tasks/20-extensibility.md)。
-
-## 測試與證據
-
-- **CI：** 在 macOS 與 Ubuntu 上進行工作區測試，以及格式、Clippy、文件與離線基準測試工具檢查。
-- **個別檢查：** Web 迴歸測試、Node 指令外掛與 TypeScript 擴充功能測試、Python SDK 測試、離線發行封裝測試，以及 macOS 啟動器煙霧測試。需要預先佈建環境的 Docker 檢查為選擇性啟用。請參閱[測試指南](../testing.md)。
-- **量測的工作負載：** [M0 參考證據](../tasks/04-m0-gates.md)、[SWE-bench 執行歷史](../research/agent-benchmarks.md)以及 [16K 上下文實驗](../tasks/10-small-context-optimization.md#2-evidence-and-limits-of-the-existing-experiments)。這些是限定範圍的結果，並非整體成功率。
+- **為 nxa 新增工具。** 在 Web 或桌面端的**設定 → 外掛**中匯入本機指令資訊清單。[選用外掛](../../plugins/README.md)新增 Git 審查、專案檢查、文件查詢、LSP 導覽，以及針對所選 stdio MCP 工具的橋接。[外掛指南](../design/04-tool-plugins.md)
+- **將 nxa 加入應用程式。** [擴充功能 SDK](../../extensions/README.md)支援私有 Headless 工作階段，以及實驗性、由主機啟用的 HTTP/SSE 控制 API。請參閱 [Goal 範例](../../extensions/typescript/README.md)、[通訊協定](../../extensions/protocol/)與[控制契約](../contracts/07-extension-control.md)。
 
 ## 安全與信任
 
-伺服器繫結至迴路位址。已設定的供應商與實際工具需要驗證；本機指令執行需要作業系統沙箱。開發模式允許專案/暫存作業，並在存取外部資源前詢問；`--strict-tools` 也會要求確認變更與指令。外掛的任務與工作階段核准保留在記憶體中，範圍限於單一工具，且絕不會從歷史紀錄還原。應用程式層級擴充功能控制由主機安裝且需選擇性啟用：授權為不透明、繫結專案/模型、會到期，並在派送與交付前重新檢查；事件、模型文字與觀察結果無法安裝或提升擴充功能，且沒有擴充功能核准介面。Goal 主機是受信任的操作者端程式碼，而非惡意程式碼沙箱。工具網路功能預設開啟，並可獨立於供應商存取而停用。取消並非回滾，實驗性容器執行也不是經核准的隔離邊界。請參閱[安全性](../../SECURITY.md)與[安全性設計](../design/06-security.md)。
+伺服器繫結至迴路位址。已設定的供應商與實際工具需要驗證。本機指令需要作業系統沙箱。使用 `--strict-tools` 確認變更與指令。工具網路功能預設開啟，並可獨立於供應商存取而停用。取消不會復原變更。容器執行屬於實驗性功能。[安全性](../../SECURITY.md) ·
+[安全性設計](../design/06-security.md)
 
 ## 專案狀態
 
-**0.5.2-beta.1。** 限定範圍的 M0–M4 關卡已在其記錄的參考環境中完成。由需求驅動的 M5 擴充性切片仍屬實驗性且需選擇性啟用：主機安裝的限定範圍擴充功能控制、通訊協定/SDK 測試資料、TypeScript Goal 先導專案與 Python SDK 均已實作並在本機驗證，但並非第三方擴充功能市集，也不構成隔離保證。未宣稱具備生產與安全就緒狀態。
-[遷移狀態](../tasks/08-architecture-migration.md) · [參與貢獻](../../CONTRIBUTING.md)
+**0.5.2-beta.1。** nxa 目前為 Beta 版。應用程式層級的擴充功能控制屬於實驗性且需選擇性啟用。請參閱[發行說明](../releases/v0.5.2-beta.1.md)、[開發里程碑](../tasks/08-architecture-migration.md)與[參與貢獻指南](../../CONTRIBUTING.md)。
+
+### 測試與證據
+
+[測試指南](../testing.md) · [效能量測](../measurements.md) ·
+[SWE-bench 執行歷史](../research/agent-benchmarks.md) ·
+[16K 上下文實驗](../tasks/10-small-context-optimization.md#2-evidence-and-limits-of-the-existing-experiments)
 
 ### 願景
 
