@@ -108,7 +108,7 @@ pub use store::{
 };
 pub use tui_preferences::{
     TUI_SESSION_SOURCE_ENV, TUI_SHARED_DEFAULT_PROJECT_ENV, TUI_SHARED_PROJECTS_ENV,
-    TUI_SHARED_STORE_ENV, TuiSessionConfig, TuiSessionSource, load_tui_session_config,
-    resolve_tui_config_path,
+    TUI_SHARED_STORE_ENV, TUI_WORKSPACE_ADDED_MARKER, TUI_WORKSPACE_ONBOARD_ENV, TuiSessionConfig,
+    TuiSessionSource, load_tui_session_config, resolve_tui_config_path,
 };
 pub use tui_settings::{ThemeSettings, TuiSettings};

@@ -10,9 +10,19 @@ pub struct ProjectMapping {
 
 impl ProjectMapping {
     pub fn resolve(&self, workspace: &Path) -> Result<String, AgentError> {
+        self.lookup(workspace)?.ok_or_else(|| {
+            store_error("register this workspace in the project catalog or configure session.shared_default_project")
+        })
+    }
+
+    /// Only a valid, unambiguous lookup with no match permits onboarding.
+    pub fn lookup(&self, workspace: &Path) -> Result<Option<String>, AgentError> {
         let workspace = workspace
             .canonicalize()
             .map_err(|_| store_error("workspace is unavailable"))?;
+        if !workspace.is_dir() {
+            return Err(store_error("workspace is unavailable"));
+        }
         let mut id = None;
         if let Some(root) = &self.default_root
             && root.canonicalize().map_err(io_error)? == workspace
@@ -31,7 +41,7 @@ impl ProjectMapping {
                 }
             }
         }
-        id.ok_or_else(||store_error("register this workspace in the project catalog or configure session.shared_default_project"))
+        Ok(id)
     }
 }
 

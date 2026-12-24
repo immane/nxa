@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="docs/releases/v0.5.2-beta.1.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.1-orange.svg" alt="Stage: Beta" /></a>
+  <a href="docs/releases/v0.5.2-beta.2.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.2-orange.svg" alt="Stage: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -177,7 +177,7 @@ a remote provider ran the model. The server used **3.58 MiB RSS at idle**.
 
 ## Get started
 
-**Upgrading on macOS or Linux?** [Check your session store first](docs/releases/v0.5.2-beta.1.md).
+**Upgrading on macOS or Linux?** [Check your session store first](docs/releases/v0.5.2-beta.2.md).
 The new index requires a title field, including for users coming from
 v0.5.2-beta.0. The standalone migration script is macOS-only.
 
@@ -390,8 +390,8 @@ changes. Container execution is experimental. [Security](SECURITY.md) ·
 
 ## Project Status
 
-**0.5.2-beta.1.** nxa is in beta. Application-level extension control is
-experimental and opt-in. See the [release notes](docs/releases/v0.5.2-beta.1.md),
+**0.5.2-beta.2.** nxa is in beta. Application-level extension control is
+experimental and opt-in. See the [release notes](docs/releases/v0.5.2-beta.2.md),
 [development milestones](docs/tasks/08-architecture-migration.md), and
 [contributing guide](CONTRIBUTING.md).
 

@@ -607,6 +607,47 @@ pub fn open_directory_session_store(
     open_directory_session_store_with_source(directory, None)
 }
 
+/// Called only for an interactive TUI launch, never for a history lookup.
+/// Returns true only to the process that published the new catalog entry.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn onboard_tui_workspace(
+    source: &nxa_session::SharedHistorySource,
+) -> Result<bool, nxa_core::AgentError> {
+    use nxa_core::{AgentError, ErrorCategory, RetryGuidance};
+    let failure = |message: &'static str| {
+        AgentError::new(
+            ErrorCategory::StorageFailure,
+            message,
+            RetryGuidance::DoNotRetry,
+        )
+        .expect("static project diagnostic")
+    };
+    let (workspace, mapping) = source.workspace_binding()?;
+    if mapping.lookup(workspace)?.is_some() {
+        return Ok(false);
+    }
+    let path = mapping.catalog.as_deref().ok_or_else(|| {
+        failure("set session.shared_projects to the selected store's project catalog")
+    })?;
+    let catalog_error = |error: ProjectError| failure(error.message());
+    ProjectCatalog::try_update(
+        path,
+        |catalog| {
+            // A concurrent launcher may have registered this root since lookup.
+            if catalog.projects().iter().any(|p| p.path == workspace) {
+                return Ok(false);
+            }
+            let project = catalog.add("", workspace).map_err(catalog_error)?;
+            if project.path != workspace {
+                return Err(failure("workspace changed during registration"));
+            }
+            source.validate_new_project(&project.id)?;
+            Ok(true)
+        },
+        catalog_error,
+    )
+}
+
 /// Both TUI transports use the same store owner for local and shared history.
 pub fn open_directory_session_store_with_source(
     directory: &Path,
@@ -638,6 +679,96 @@ pub fn open_directory_session_store_with_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn onboarding_preserves_bindings_and_rejects_orphaned_history() {
+        use nxa_core::{SessionCheckpoint, SessionId, SessionStore};
+        use nxa_session::SharedHistorySource;
+        use std::fs;
+
+        let root = PathBuf::from(request().config.unwrap());
+        let first = root.join("first");
+        let second = root.join("second");
+        let catalog = root.join("projects.json");
+        let store = root.join("sessions");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        let source = |path: &Path, default| {
+            SharedHistorySource::scoped(
+                Some(store.clone()),
+                Some(path),
+                Some(catalog.clone()),
+                default,
+            )
+        };
+        let a = source(&first, None);
+        let b = source(&second, None);
+        let mapped = source(&first, Some(first.clone()));
+        assert!(!onboard_tui_workspace(&mapped).unwrap());
+        assert!(a.open_unified(&store).is_err());
+        assert!(!catalog.exists());
+        assert!(onboard_tui_workspace(&a).unwrap());
+        assert!(!onboard_tui_workspace(&a).unwrap());
+        assert!(onboard_tui_workspace(&mapped).is_err());
+        let id = SessionId::new("saved").unwrap();
+        let checkpoint = SessionCheckpoint::new(
+            id.clone(),
+            nxa_core::STORE_FORMAT_REVISION,
+            0,
+            vec![],
+            "test",
+        )
+        .unwrap();
+        let mut writer = a.open_unified(&store).unwrap();
+        writer.save_checkpoint(&checkpoint).unwrap();
+        drop(writer);
+        let original = fs::read(&catalog).unwrap();
+        fs::remove_file(&catalog).unwrap();
+        assert!(
+            onboard_tui_workspace(&b)
+                .unwrap_err()
+                .message()
+                .contains("already has history")
+        );
+        assert!(!catalog.exists());
+        fs::write(&catalog, original).unwrap();
+        assert!(onboard_tui_workspace(&b).unwrap());
+        assert!(b.open_unified(&store).unwrap().saved_identity(&id).is_err());
+        let app = nxa_session::DirectorySessionStore::open_unified(&store).unwrap();
+        let mut resumed = app.for_project("project-1").unwrap();
+        resumed.prepare_restore(&id).unwrap();
+        resumed.finish_restore(&id, false);
+        fs::remove_dir(&first).unwrap();
+        assert!(!onboard_tui_workspace(&b).unwrap());
+        assert!(a.open_unified(&store).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn onboarding_requires_a_valid_catalog_and_matching_custom_store() {
+        use nxa_session::SharedHistorySource;
+        use std::fs;
+
+        let root = PathBuf::from(request().config.unwrap());
+        fs::create_dir(&root).unwrap();
+        let catalog = root.join("projects.json");
+        let store = root.join("sessions");
+        let source =
+            |path| SharedHistorySource::scoped(Some(store.clone()), Some(&root), path, None);
+        assert!(
+            onboard_tui_workspace(&source(None))
+                .unwrap_err()
+                .message()
+                .contains("shared_projects")
+        );
+        fs::write(&catalog, b"broken").unwrap();
+        assert!(onboard_tui_workspace(&source(Some(catalog.clone()))).is_err());
+        assert_eq!(fs::read(&catalog).unwrap(), b"broken");
+        assert!(!store.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn request() -> LaunchRequest {
         let absent = std::env::temp_dir().join(format!(

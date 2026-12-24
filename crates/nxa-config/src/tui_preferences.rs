@@ -18,6 +18,10 @@ const TUI_CONFIG_FILE_NAME: &str = "tui.json";
 const TUI_CONFIG_ENV_VAR: &str = "NXA_TUI_CONFIG";
 /// Internal TUI-to-child transport for the selected session source.
 pub const TUI_SESSION_SOURCE_ENV: &str = "NXA_TUI_SESSION_SOURCE";
+/// Explicit interactive launch intent, independent of the selected store.
+pub const TUI_WORKSPACE_ONBOARD_ENV: &str = "NXA_TUI_ONBOARD_WORKSPACE";
+/// Private confirmation on the child's diagnostic stream, never a wire frame.
+pub const TUI_WORKSPACE_ADDED_MARKER: &str = "nxa-headless: workspace added to the project catalog";
 /// Internal TUI-to-child transport for the shared session store directory.
 pub const TUI_SHARED_STORE_ENV: &str = "NXA_TUI_SHARED_STORE";
 /// Internal TUI-to-child transport for the source's project catalog.

@@ -112,7 +112,11 @@
 //!   original adapters and tool roots.
 //! - `GET /projects` reports whether local real tools are enabled, the tool
 //!   mode, the reserved startup workspace, and admitted project roots. It
-//!   exposes no project paths in fake or container mode.
+//!   exposes no project paths in fake or container mode. Each entry reports
+//!   `available`; a persisted entry whose directory disappeared keeps its ID
+//!   and name but cannot bind a session or browse files until it validates
+//!   again. Live reads and session creation reload the persisted catalog so
+//!   additions from other clients are visible without restarting.
 //!   `network_access` reports the startup tool-network setting (`null` for
 //!   fake tools and Windows read/list-only mode); it does not describe
 //!   provider networking or a live toggle.
@@ -120,9 +124,12 @@
 //!   existing canonical directory. The filesystem root, home/ancestor paths,
 //!   and known credential directories are refused. `DELETE /projects/{id}`
 //!   removes an unused project and refuses the startup workspace or a root
-//!   still referenced by a retained session. Projects are stored in
-//!   `projects.json` next to the user configuration with owner-only
-//!   permissions; no path is persisted when no configuration path exists.
+//!   still referenced by a retained session. Add, rename, and remove reload
+//!   and update `projects.json` under a cross-process catalog lock so stale
+//!   server snapshots do not overwrite concurrent external additions.
+//!   Projects are stored in `projects.json` next to the user configuration
+//!   with owner-only permissions; no path is persisted when no configuration
+//!   path exists.
 //!
 //! # Dependency justification
 //!

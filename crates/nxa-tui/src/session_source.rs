@@ -11,8 +11,12 @@ use std::path::{Path, PathBuf};
 
 use nxa_config::{
     LaunchSettings, TUI_SESSION_SOURCE_ENV, TUI_SHARED_DEFAULT_PROJECT_ENV,
-    TUI_SHARED_PROJECTS_ENV, TUI_SHARED_STORE_ENV, TuiSessionConfig, TuiSessionSource,
+    TUI_SHARED_PROJECTS_ENV, TUI_SHARED_STORE_ENV, TUI_WORKSPACE_ONBOARD_ENV, TuiSessionConfig,
+    TuiSessionSource,
 };
+
+/// Brief user-facing confirmation shown only when onboarding added a project.
+pub(crate) const TUI_WORKSPACE_ADDED_NOTICE: &str = "workspace added to the project catalog";
 
 /// Effective store and workspace mapping for one TUI process.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -41,10 +45,17 @@ impl ResolvedSessionSource {
                 OsString::from(TUI_SESSION_SOURCE_ENV),
                 OsString::from(TuiSessionSource::Shared.as_str()),
             ));
+            options.env.push((
+                OsString::from(TUI_WORKSPACE_ONBOARD_ENV),
+                OsString::from("1"),
+            ));
         } else {
             options
                 .env_remove
                 .push(OsString::from(TUI_SESSION_SOURCE_ENV));
+            options
+                .env_remove
+                .push(OsString::from(TUI_WORKSPACE_ONBOARD_ENV));
         }
         for (key, path) in [
             (TUI_SHARED_STORE_ENV, &self.shared_store),
@@ -253,6 +264,10 @@ mod tests {
             OsString::from("shared")
         )));
         assert!(options.env.contains(&(
+            OsString::from(TUI_WORKSPACE_ONBOARD_ENV),
+            OsString::from("1")
+        )));
+        assert!(options.env.contains(&(
             OsString::from(TUI_SHARED_STORE_ENV),
             OsString::from("/shared")
         )));
@@ -284,10 +299,20 @@ mod tests {
             OsString::from(TUI_SESSION_SOURCE_ENV),
             OsString::from("shared")
         )));
+        assert!(no_default.env.contains(&(
+            OsString::from(TUI_WORKSPACE_ONBOARD_ENV),
+            OsString::from("1")
+        )));
 
         let mut local = nxa_wire::SpawnOptions::default();
         ResolvedSessionSource::default().apply_stdio_env(&mut local);
-        assert_eq!(local.env_remove.len(), 4);
+        assert_eq!(local.env_remove.len(), 5);
+        assert!(
+            local
+                .env_remove
+                .contains(&OsString::from(TUI_WORKSPACE_ONBOARD_ENV)),
+            "an inherited onboarding intent must not leak into a local launch"
+        );
         assert!(local.env.is_empty());
     }
 }
