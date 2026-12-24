@@ -26,7 +26,7 @@
   "strip.runtime": "interfaces, one runtime",
   "strip.aria": "Highlights",
   "features.title": "What could a tiny agent do?",
-  "features.intro": "Three ideas built around the same small, general-purpose core.",
+  "features.intro": "Some ideas built around the same small, general-purpose core.",
   "features.evolution": "Software that evolves on its own",
   "features.evolution.body": "The third time you repeat a task, your app asks, “Want a button for that?” An embedded agent writes the code, runs the tests and waits for your approval before adding it to the toolbar.",
   "features.browser": "Thousands of agents in one browser",

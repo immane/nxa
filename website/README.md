@@ -61,6 +61,11 @@ v86 and firmware into `public/webvm/{v86,firmware}` and generates
 `public/webvm/config.json`. A local `../dist/webvm/manifest.json` takes
 precedence for the guest. `NXA_WEBVM_V86_DIR` and `NXA_WEBVM_FIRMWARE_DIR`
 optionally override the bundled emulator and firmware.
+The landing page reads the macOS arm64 DMG size and tag from GitHub Latest
+at build time and revalidates on demand after an hour. If Latest lacks the
+DMG, it checks recent published releases, including betas. If metadata is
+unavailable, the card links to GitHub Releases without a size or version.
+
 For release discovery, CI sets `NXA_WEBVM_GITHUB_TOKEN` to the job's
 read-only token. Only GitHub API metadata requests use it; public asset
 downloads remain anonymous and are checked against the release digest.

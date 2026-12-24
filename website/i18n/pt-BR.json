@@ -26,7 +26,7 @@
   "strip.runtime": "interfaces, um runtime",
   "strip.aria": "Destaques",
   "features.title": "O que um agente minúsculo poderia fazer?",
-  "features.intro": "Três ideias a partir do núcleo leve e versátil do nxa.",
+  "features.intro": "Algumas ideias a partir do núcleo leve e versátil do nxa.",
   "features.evolution": "Software que evolui por conta própria",
   "features.evolution.body": "Na terceira vez que você repete uma tarefa, o aplicativo pergunta: “Quer um botão para isso?” Um agente integrado escreve o código, executa os testes e espera sua aprovação para incluir o botão na barra de ferramentas.",
   "features.browser": "Milhares de agentes em um único navegador",

@@ -26,7 +26,7 @@
   "strip.runtime": "네 가지 인터페이스, 하나의 런타임",
   "strip.aria": "주요 지표",
   "features.title": "작은 에이전트로 무엇을 할 수 있을까요?",
-  "features.intro": "nxa의 작고 범용적인 코어에서 출발한 세 가지 아이디어입니다.",
+  "features.intro": "nxa의 작고 범용적인 코어에서 출발한 몇 가지 아이디어입니다.",
   "features.evolution": "스스로 진화하는 소프트웨어",
   "features.evolution.body": "같은 작업을 세 번째 반복하면 앱이 묻습니다. “버튼으로 만들어 드릴까요?” 내장 에이전트가 코드를 작성하고 테스트를 마친 뒤, 사용자가 승인하면 도구 모음에 버튼을 추가합니다.",
   "features.browser": "브라우저 하나에서 수천 개의 에이전트 실행하기",

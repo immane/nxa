@@ -26,7 +26,7 @@
   "strip.runtime": "四種介面，一個執行環境",
   "strip.aria": "重點",
   "features.title": "小小的 Agent，能做什麼？",
-  "features.intro": "從 nxa 的輕量通用核心出發，想像三種可能。",
+  "features.intro": "從 nxa 的輕量通用核心出發，想像一些可能。",
   "features.evolution": "自我進化的軟體",
   "features.evolution.body": "當你第三次重複同一串操作，軟體問：「要不要把它變成一個按鈕？」內建的 Agent 寫好程式、跑完測試，等你點頭，工具列就多了一個新按鈕。",
   "features.browser": "在一個瀏覽器裡執行數千個 Agent",

@@ -26,7 +26,7 @@
   "strip.runtime": "interfaces, un solo runtime",
   "strip.aria": "Aspectos destacados",
   "features.title": "¿Qué podría hacer un agente diminuto?",
-  "features.intro": "Tres ideas a partir del pequeño y versátil núcleo de nxa.",
+  "features.intro": "Algunas ideas a partir del pequeño y versátil núcleo de nxa.",
   "features.evolution": "Software que evoluciona por sí solo",
   "features.evolution.body": "La tercera vez que repites una tarea, la aplicación pregunta: «¿Quieres un botón para esto?». Un agente integrado escribe el código, ejecuta las pruebas y espera tu aprobación para añadir el botón a la barra de herramientas.",
   "features.browser": "Miles de agentes en un solo navegador",

@@ -6,6 +6,28 @@ import { useI18n, LOCALES } from "./I18n";
 import WebVmWorkspace from "./WebVmWorkspace";
 import { lockZoom } from "./inputGuards";
 
+function HeroAccent({ text }) {
+  return (
+    <span key={text}>
+      {Array.from(text, (letter, index) => letter === " " ? " " : (
+        <i key={index} style={{ "--slot": index }}>{letter}</i>
+      ))}
+    </span>
+  );
+}
+
+function PackageBytes({ size }) {
+  return (
+    <span className="byte-count">
+      {Array.from(size.toLocaleString("en-US"), (digit, index) => digit === "," ? "," : (
+        <i key={index} style={{ "--slot": index }} data-roll={`0\n${(Number(digit) + 3) % 10}\n${digit}`}>
+          {digit}
+        </i>
+      ))}
+    </span>
+  );
+}
+
 function CopyButton({ target, labelKey = "ui.copy", copiedKey = "ui.copied", selectKey = "ui.select", className = "copy" }) {
   const { t } = useI18n();
   const [state, setState] = useState("idle");
@@ -60,7 +82,7 @@ function ProductPreview({ hidden }) {
   );
 }
 
-export default function LandingPage() {
+export default function LandingPage({ dmg }) {
   const { locale, setLocale, t } = useI18n();
   const [appearance, setAppearance] = useState(null);
   const { layout = {}, text = {} } = appearance ?? {};
@@ -97,6 +119,9 @@ export default function LandingPage() {
     }, { rootMargin: "0px 0px -8% 0px" });
     targets.forEach((element) => {
       element.classList.add("reveal");
+      reveal.observe(element);
+    });
+    document.querySelectorAll(".package-size, .features-panel, .features").forEach((element) => {
       reveal.observe(element);
     });
     return () => reveal.disconnect();
@@ -181,7 +206,7 @@ export default function LandingPage() {
           <div className="hero-copy">
             <p className="eyebrow"><span className="dot" aria-hidden="true" />nxa / Rust · MIT · Beta</p>
             <h1 id="hero-title" data-nxa-region="hero.title">
-              {text["hero.title"] ?? <>{t("hero.headline")} <span>{t("hero.accent")}</span></>}
+              {text["hero.title"] ?? <>{t("hero.headline")} <HeroAccent text={t("hero.accent")} /></>}
             </h1>
             <p className="lede" data-nxa-region="hero.intro" hidden={hidden.includes("hero.intro")}>
               {text["hero.intro"] ?? t("hero.lede")}
@@ -207,15 +232,19 @@ export default function LandingPage() {
           <section className="highlights" aria-labelledby="small-title">
             <p className="kicker">02 / nxa</p>
             <h2 id="small-title" data-nxa-region="overview.title">{text["overview.title"] ?? t("hero.tagline")}</h2>
-            <a className="package-size" href="https://github.com/immane/nxa/releases/tag/v0.5.1-beta.3">
+            <a className="package-size" href={`https://github.com/immane/nxa/releases${dmg ? `/tag/${dmg.tag}` : ""}`}>
               <svg viewBox="0 0 32 32" aria-hidden="true" shapeRendering="crispEdges">
                 <path fill="#278351" d="M2 1h24l5 5v25H2z" />
                 <path fill="currentColor" d="M1 1h24l5 5v23H1z" />
                 <path fill="#12271d" d="M6 1h18v12H6zM5 16h21v13H5zM2 25h2v2H2z" />
                 <path className="shutter" fill="#d3f8e0" fillRule="evenodd" d="M9 1h14v11H9zM17 3v7h4V3z" />
+                <path className="disk-light" fill="#154631" d="M26 25h2v2h-2z" />
                 <path fill="currentColor" d="m8 19 4 4-4 4v-3l1-1-1-1zM14 25h7v2h-7z" />
               </svg>
-              <span>1,459,714 B ↗<small>macOS arm64 · DMG · v0.5.1-beta.3</small></span>
+              <span>
+                {dmg ? <><PackageBytes size={dmg.size} /> B</> : "GitHub Releases"} ↗
+                <small>macOS arm64 · DMG{dmg && ` · ${dmg.tag}`}</small>
+              </span>
             </a>
             <p>{t("why.runtime")}</p>
             <p>{t("why.models")}</p>
@@ -229,7 +258,10 @@ export default function LandingPage() {
                 <path fill="#88e8af" d="M10 6h34v3h3v31H7V9h3zM5 44h39v4H5z" />
                 <path fill="#cef9d9" d="M10 6h34v2H10zM7 9h2v30H7zM5 44h39v1H5z" />
                 <path fill="#0b271e" d="M11 10h32v22H11zM31 35h12v2H31zM11 35h3v2h-3zM9 46h4v1H9zm6 0h4v1h-4zm6 0h15v1H21z" />
-                <path fill="currentColor" d="M17 15h3v3h3v3h3v2h-3v3h-3v3h-3v-4h3v-2h2v-2h-2v-2h-3zM27 26h10v3H27zM56 1h2v3h3v2h-3v3h-2V6h-3V4h3zM1 29h2v2H1z" />
+                <path className="boot-line" fill="currentColor" d="M11 20h32v2H11z" />
+                <path className="boot-prompt" fill="currentColor" d="M17 15h3v3h3v3h3v2h-3v3h-3v3h-3v-4h3v-2h2v-2h-2v-2h-3z" />
+                <path className="boot-cursor" fill="currentColor" d="M27 26h10v3H27z" />
+                <path fill="currentColor" d="M56 1h2v3h3v2h-3v3h-2V6h-3V4h3zM1 29h2v2H1z" />
               </svg>
               <p className="kicker">03 / <span>{t("nav.features")}</span></p>
               <h2 id="features-title">{t("features.title", "What could you build with nxa?")}</h2>
@@ -241,7 +273,8 @@ export default function LandingPage() {
                 ["features.browser", "features.browser.body"],
                 ["features.hardware", "features.hardware.body"],
               ].map(([titleKey, bodyKey], index) => (
-                <details name="ideas" key={titleKey}>
+                // Native disclosure can toggle `open` before React hydrates.
+                <details name="ideas" key={titleKey} suppressHydrationWarning>
                   <summary>
                     <span aria-hidden="true">0{index + 1}</span>
                     {t(titleKey, "")}

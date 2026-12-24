@@ -26,7 +26,7 @@
   "strip.runtime": "interfaces, un seul runtime",
   "strip.aria": "Points clés",
   "features.title": "Que pourrait faire un tout petit agent ?",
-  "features.intro": "Trois idées autour du même noyau léger et polyvalent de nxa.",
+  "features.intro": "Quelques idées autour du même noyau léger et polyvalent de nxa.",
   "features.evolution": "Un logiciel qui évolue de lui-même",
   "features.evolution.body": "La troisième fois que vous répétez une tâche, l’application demande : « Vous voulez un bouton pour ça ? » Un agent intégré écrit le code, lance les tests et attend votre accord pour ajouter le bouton à la barre d’outils.",
   "features.browser": "Des milliers d’agents dans un seul navigateur",
