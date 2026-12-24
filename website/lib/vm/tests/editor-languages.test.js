@@ -23,5 +23,6 @@ test("matches mainstream source and config extensions", () => {
 test("uses safe fallbacks and ignores unknown files", () => {
   assert.equal(languageForFilename("a.jsonc")?.name, "JSON");
   assert.equal(languageForFilename("App.svelte")?.name, "HTML");
+  assert.equal(languageForFilename("site/api.qjs")?.name, "JavaScript");
   assert.equal(languageForFilename("notes.unknown"), null);
 });

@@ -7,6 +7,7 @@ const FALLBACK_LANGUAGES = {
   jsonc: "JSON",
   json5: "JSON",
   env: "Shell",
+  qjs: "JavaScript",
 };
 
 export function languageForFilename(filename) {
