@@ -56,7 +56,12 @@ i686 WebVM package build with esbuild 0.28.2 minifying the embedded Web assets
 by default; the WebVM rootfs keeps the kernel-compatible gzip format (compressed
 with zopfli) and does not require a kernel rebuild. The Linux workflow installs
 into a path with spaces and runs the CLI and both PTY fixtures against the
-installed `nxa`. The macOS workflow verifies and mounts the actual DMG, checks
+installed `nxa`. The WebVM guest QuickJS CGI/JSON helper and the 8 KiB guest
+instruction bound are covered by
+`node --test website/scripts/quickjs-guest.test.mjs`; Brotli package staging
+and raw-fallback wiring are covered by
+`node --test website/scripts/webvm-assets.test.mjs`. The macOS workflow
+verifies and mounts the actual DMG, checks
 the App signature and exercises the copied bundle's CLI and TUI. Repeat these
 checks with:
 

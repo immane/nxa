@@ -359,3 +359,106 @@ test("GuestPreviewSession rejects duplicate pending runtime request ids", async 
   assert.ok(duplicate);
   assert.match(duplicate.message, /duplicate/);
 });
+
+test("GuestPreviewSession bridges POST forms and follows same-origin redirects", async (t) => {
+  const previousWindow = globalThis.window;
+  let listener = null;
+  globalThis.window = {
+    addEventListener(type, handler) {
+      if (type === "message") listener = handler;
+    },
+    removeEventListener(type, handler) {
+      if (type === "message" && listener === handler) listener = null;
+    },
+  };
+  const makeNode = () => {
+    const node = {
+      className: "",
+      textContent: "",
+      children: [],
+      ownerDocument: null,
+      append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; },
+    };
+    return node;
+  };
+  const document = {
+    createElement() {
+      const node = makeNode();
+      node.ownerDocument = document;
+      return node;
+    },
+  };
+  const container = makeNode();
+  container.ownerDocument = document;
+  const requests = [];
+  const client = {
+    async openStream(request) {
+      requests.push({
+        method: request.method,
+        path: request.path,
+        headers: request.headers,
+        body: request.body ? new TextDecoder().decode(request.body) : "",
+      });
+      if (request.path === "/api") return streamResponse(200, "text/plain", "posted");
+      if (request.path === "/api-redirect") {
+        let sent = false;
+        return {
+          status: 303,
+          headers: { "content-type": "text/html", location: "/done" },
+          async read() {
+            if (sent) return null;
+            sent = true;
+            return new Uint8Array(0);
+          },
+          async cancel() {},
+        };
+      }
+      if (request.path === "/done") return streamResponse(200, "text/plain", "redirected");
+      return streamResponse(404, "text/plain", "missing");
+    },
+  };
+  const session = new GuestPreviewSession({ client, container, port: 8000 });
+  t.after(() => {
+    session.dispose();
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  });
+  const sendSubmit = (path, token) => {
+    const frameWindow = { postMessage() {} };
+    session.frame = { contentWindow: frameWindow, remove() {} };
+    session.token = token;
+    const body = new TextEncoder().encode("name=Ada");
+    listener({
+      source: frameWindow,
+      data: {
+        __nxaPreview: true,
+        token,
+        type: "submit",
+        path,
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: body.slice().buffer,
+      },
+    });
+  };
+  sendSubmit("/api", "token-1");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(requests[0], {
+    method: "POST",
+    path: "/api",
+    headers: {
+      accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: "name=Ada",
+  });
+  assert.equal(container.children[0].children[1].textContent, "posted");
+
+  sendSubmit("/api-redirect", "token-2");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(
+    requests.slice(1).map(({ method, path }) => ({ method, path })),
+    [{ method: "POST", path: "/api-redirect" }, { method: "GET", path: "/done" }],
+  );
+  assert.equal(container.children[0].children[1].textContent, "redirected");
+});

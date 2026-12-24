@@ -210,6 +210,9 @@ function validateConfig(input) {
       ? input.initrdSha256.toLowerCase() : null,
     package: {
       url: resolveUrl(input.package.url, 'package.url'),
+      fallbackUrl: input.package.fallbackUrl === undefined
+        ? null
+        : resolveUrl(input.package.fallbackUrl, 'package.fallbackUrl'),
       bytes: input.package.bytes,
       sha256: input.package.sha256.toLowerCase(),
     },
@@ -346,10 +349,10 @@ async function bootInitrd(url, instructions) {
   return combined.buffer;
 }
 
-async function fetchPackage(pkg) {
+async function fetchPackageAt(pkg, url) {
   // LAN HTTP previews lack Web Crypto. Require Fetch integrity there; the
   // guest installer independently hashes the received bytes in both modes.
-  let request = assetUrl(pkg.url, pkg.sha256);
+  let request = assetUrl(url, pkg.sha256);
   let digest;
   if (!globalThis.crypto?.subtle) {
     digest = Uint8Array.from(pkg.sha256.match(/../g), (pair) => parseInt(pair, 16));
@@ -366,6 +369,15 @@ async function fetchPackage(pkg) {
     if (hexOf(digest) !== pkg.sha256) throw new Error('package sha256 mismatch');
   }
   return { bytes, digest };
+}
+
+async function fetchPackage(pkg) {
+  try {
+    return await fetchPackageAt(pkg, pkg.url);
+  } catch (error) {
+    if (!pkg.fallbackUrl || pkg.fallbackUrl === pkg.url) throw error;
+    return fetchPackageAt(pkg, pkg.fallbackUrl);
+  }
 }
 
 function validateRequestMessage(message) {

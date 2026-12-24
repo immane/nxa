@@ -3,10 +3,12 @@
 // Guest HTML is never inserted into the host document. The parent fetches the
 // entry document and its same-port static resources through the controlled VM
 // client, inlines them into a self-contained document, and mounts that document
-// in an opaque-origin sandboxed iframe (`sandbox="allow-scripts"` plus a
-// restrictive CSP). Dynamic fetch/XHR requests and same-port link navigations
-// are bridged over a token-checked postMessage channel; the iframe has no
-// network or host-origin access of its own.
+// in an opaque-origin sandboxed iframe (`sandbox="allow-scripts allow-forms"`
+// plus a restrictive CSP; native form actions stay blocked by CSP
+// form-action 'none' and the runtime intercepts submissions). Dynamic
+// fetch/XHR requests, links and GET/urlencoded POST forms are bridged over a
+// token-checked postMessage channel; the iframe has no network or host-origin
+// access of its own.
 
 import { parseSiteAppearance } from "./preview-site.js";
 import { isFramingBlocked, renderGuestResponse } from "./sandbox.js";
@@ -807,12 +809,16 @@ export class GuestPreviewSession {
       },
       { signal: controller.signal, timeoutMs: PREVIEW_LIMITS.LOAD_TIMEOUT_MS },
     );
+    return this.#renderResponse(response, normalized, generation, controller, { allowWelcome: true });
+  }
+
+  async #renderResponse(response, normalized, generation, controller, { allowWelcome = false } = {}) {
     if (this.disposed || generation !== this.generation) {
       throw abortError("guest preview was superseded");
     }
     const contentType = header(response.headers, "content-type").toLowerCase();
     const isHtml = contentType.includes("text/html") || contentType.includes("application/xhtml+xml");
-    const welcome = this.port === 8000 && normalized === "/" && response.status === 404;
+    const welcome = allowWelcome && this.port === 8000 && normalized === "/" && response.status === 404;
     if ((!welcome && (!isHtml || response.status < 200 || response.status >= 300)) || isFramingBlocked(response.headers)) {
       this.frame = null;
       this.token = "";
@@ -841,7 +847,7 @@ export class GuestPreviewSession {
     const iframe = document.createElement("iframe");
     iframe.className = "vm-browser-frame";
     iframe.title = this.title;
-    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.setAttribute("sandbox", "allow-scripts allow-forms");
     iframe.setAttribute("referrerpolicy", "no-referrer");
     iframe.srcdoc = transformed.html;
     this.frame = iframe;
@@ -856,6 +862,80 @@ export class GuestPreviewSession {
       path: normalized,
       assets: transformed.assets,
     };
+  }
+
+  async #submitForm(message) {
+    const path = resolvePreviewPath(this.port, typeof message.path === "string" ? message.path : "", "/");
+    if (!path) return;
+    let headers;
+    try {
+      headers = sanitizeRuntimeHeaders(message.headers ?? {});
+    } catch {
+      return;
+    }
+    let body = new Uint8Array(0);
+    if (message.body !== undefined && message.body !== null) {
+      if (!(message.body instanceof ArrayBuffer) || message.body.byteLength > PREVIEW_LIMITS.MAX_REQUEST_BYTES) {
+        return;
+      }
+      body = new Uint8Array(message.body);
+    }
+    if (this.disposed) return;
+    const generation = ++this.generation;
+    this.loadAbort?.abort();
+    this.#cancelRuntime();
+    this.watchingLayout = false;
+    this.token = "";
+    const controller = new AbortController();
+    this.loadAbort = controller;
+    const requestHeaders = {
+      accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
+      ...headers,
+    };
+    try {
+      let method = "POST";
+      let target = path;
+      for (let hop = 0; hop < 4; hop += 1) {
+        const response = await this.pool.run(
+          {
+            port: this.port,
+            method,
+            path: target,
+            headers: requestHeaders,
+            body: body.byteLength > 0 ? body : undefined,
+          },
+          { signal: controller.signal, timeoutMs: PREVIEW_LIMITS.LOAD_TIMEOUT_MS },
+        );
+        if (this.disposed || generation !== this.generation) return;
+        const redirects = [301, 302, 303, 307, 308];
+        const location = redirects.includes(response.status)
+          ? header(response.headers, "location")
+          : "";
+        const next = location ? resolvePreviewPath(this.port, location, target) : null;
+        if (next) {
+          if (response.status === 307 || response.status === 308) {
+            target = next;
+            continue;
+          }
+          method = "GET";
+          body = new Uint8Array(0);
+          target = next;
+          continue;
+        }
+        return await this.#renderResponse(response, target, generation, controller);
+      }
+      throw new Error("Too many form redirects");
+    } catch (error) {
+      if (this.disposed || generation !== this.generation || error?.name === "AbortError") return;
+      this.frame = null;
+      this.token = "";
+      this.currentPath = path;
+      renderGuestResponse(this.container, {
+        status: 502,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+        body: `Form submission failed: ${error instanceof Error ? error.message : String(error)}`,
+      }, { title: this.title });
+    }
   }
 
   #cancelRuntime() {
@@ -954,6 +1034,10 @@ export class GuestPreviewSession {
       if (typeof message.path !== "string") return;
       const normalized = resolvePreviewPath(this.port, message.path, "/");
       if (normalized && typeof this.onNavigate === "function") this.onNavigate(normalized);
+      return;
+    }
+    if (message.type === "submit") {
+      void this.#submitForm(message);
       return;
     }
     if (message.type === "abort") {
@@ -1295,6 +1379,16 @@ function guestRuntime(config) {
         contentType: body.type || null,
       };
     }
+    if (typeof FormData !== "undefined" && body instanceof FormData) {
+      const params = new URLSearchParams();
+      for (const [name, value] of body) {
+        if (typeof value === "string") params.append(name, value);
+      }
+      return {
+        bytes: new TextEncoder().encode(params.toString()),
+        contentType: "application/x-www-form-urlencoded;charset=UTF-8",
+      };
+    }
     throw new TypeError("Unsupported request body type in guest preview");
   }
 
@@ -1627,36 +1721,58 @@ function guestRuntime(config) {
     post({ type: "navigate", path: `${url.pathname}${url.search}` });
   });
 
-  window.addEventListener("submit", (event) => {
-    const form = event.target;
-    if (typeof HTMLFormElement === "undefined" || !(form instanceof HTMLFormElement)) return;
+  function submitForm(form) {
     const method = String(form.getAttribute("method") || "GET").toUpperCase();
-    if (method !== "GET") {
-      event.preventDefault();
-      return;
-    }
+    if (method === "DIALOG") return;
     const action = form.getAttribute("action") || baseHref;
     let url;
     try {
       url = new URL(action, baseHref);
     } catch {
-      event.preventDefault();
       return;
     }
-    if (url.protocol !== "http:" || url.origin !== origin) {
-      event.preventDefault();
-      return;
-    }
+    if (url.protocol !== "http:" || url.origin !== origin) return;
     const params = new URLSearchParams();
-    const data = new FormData(form);
-    for (const [name, value] of data) {
-      if (typeof value === "string") params.append(name, value);
+    if (typeof FormData !== "undefined") {
+      const data = new FormData(form);
+      for (const [name, value] of data) {
+        if (typeof value === "string") params.append(name, value);
+      }
     }
+    if (method === "POST") {
+      const body = new TextEncoder().encode(params.toString());
+      if (body.byteLength > 64 * 1024) {
+        reportError("Form submission exceeds 64 KiB.");
+        return;
+      }
+      post({
+        type: "submit",
+        path: `${url.pathname}${url.search}`,
+        headers: { "content-type": "application/x-www-form-urlencoded;charset=UTF-8" },
+        body: body.buffer,
+      }, [body.buffer]);
+      return;
+    }
+    if (method !== "GET") return;
     const query = params.toString();
-    event.preventDefault();
     const search = [url.search.replace(/^\?/, ""), query].filter(Boolean).join("&");
     post({ type: "navigate", path: `${url.pathname}${search ? `?${search}` : ""}` });
+  }
+
+  window.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (typeof HTMLFormElement === "undefined" || !(form instanceof HTMLFormElement)) return;
+    if (String(form.getAttribute("method") || "GET").toUpperCase() === "DIALOG") return;
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    submitForm(form);
   });
+
+  if (typeof HTMLFormElement !== "undefined") {
+    HTMLFormElement.prototype.submit = function submit() {
+      submitForm(this);
+    };
+  }
 
   window.history.pushState = function pushState(_state, _title, url) {
     if (url === undefined || url === null) return;

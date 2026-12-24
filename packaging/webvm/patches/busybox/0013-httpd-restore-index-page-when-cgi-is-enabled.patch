@@ -1,0 +1,27 @@
+From: nxa <nxa@localhost>
+Subject: [PATCH] httpd: restore the index page when CGI is enabled
+
+handle_incoming_and_exit() truncates the appended index page when either
+basic auth or CGI is enabled, but only restores it when basic auth is
+enabled.  With CGI enabled and basic auth disabled, "/" becomes an empty
+path and returns 404 even when index.html exists.
+
+Restore the path for the same guard that truncates it.
+
+---
+ networking/httpd.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/networking/httpd.c
++++ b/networking/httpd.c
+@@ -2784,7 +2784,7 @@
+ 	/* !CGI: it can be only GET or HEAD */
+ #endif
+ 
+-#if ENABLE_FEATURE_HTTPD_BASIC_AUTH
++#if ENABLE_FEATURE_HTTPD_BASIC_AUTH || ENABLE_FEATURE_HTTPD_CGI
+ 	/* Restore truncated .../index.html */
+ 	if (urlp[-1] == '/')
+ 		urlp[0] = index_page[0];
+-- 
+2.48.1

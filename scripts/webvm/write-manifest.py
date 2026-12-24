@@ -68,6 +68,8 @@ def main() -> int:
     parser.add_argument("--toolchain-sha256", required=True)
     parser.add_argument("--linux-source-sha256", required=True)
     parser.add_argument("--busybox-source-sha256", required=True)
+    parser.add_argument("--quickjs-version", required=True)
+    parser.add_argument("--quickjs-source-sha256", required=True)
     parser.add_argument("--libcap-version", required=True)
     parser.add_argument("--libcap-sha256", required=True)
     parser.add_argument("--bubblewrap-version", required=True)
@@ -114,6 +116,10 @@ def main() -> int:
         "busybox": {
             "version": "1.38.0",
             "sourceSha256": args.busybox_source_sha256,
+        },
+        "quickjs": {
+            "version": args.quickjs_version,
+            "sourceSha256": args.quickjs_source_sha256,
         },
         "execution": {
             "profile": "A",

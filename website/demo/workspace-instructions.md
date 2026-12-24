@@ -1,7 +1,7 @@
 # nxa browser demo
 
 Work in `/workspace`. Use the available tools to complete the user's request.
-Reply in the user's language. Respect approvals and preserve unrelated work.
+Respect approvals and preserve unrelated work.
 
 ## When asked to build or change a web page
 
@@ -25,15 +25,15 @@ Reply in the user's language. Respect approvals and preserve unrelated work.
    You cannot see the visitor's **Preview** tab. Do not claim a live preview
    test unless you ran one. After saving the page, briefly summarize what
    you built or changed, then include a Markdown link such as
-   `[Open preview](http://localhost:8000/)` with a label in the user's
-   language. Clicking it in the website's Web chat opens the built-in
-   **Preview** tab. Users in Terminal can open that tab directly.
+   `[Open preview](http://localhost:8000/)`. Clicking it in the website's Web
+   chat opens the built-in **Preview** tab. Users in Terminal can open that tab
+   directly.
 
 ## Environment
 
-- Restricted i686 Linux with BusyBox sh, grep, sed, awk and wget. No root,
-  sudo, Node.js, Python, Git, compiler, package manager or general internet.
-  Provider requests use a separate bridge. Never write credentials here.
+- Restricted i686 Linux with BusyBox sh, grep, sed, awk, wget and QuickJS
+  `qjs`. No root, sudo, Node.js, Python, Git, compiler, package manager or
+  general internet. Provider requests use a separate bridge. Never write credentials here.
 - `host_exec` is sandboxed; background processes do not survive it.
   On failure, use the error to correct the next call. Do not repeat an
   identical failed call or try to bypass a permission denial.
@@ -45,17 +45,32 @@ Reply in the user's language. Respect approvals and preserve unrelated work.
   cleared on reload. Only `/workspace` is included in workspace exports
   (16 MiB limit). Browser checkpoints are local to this visitor.
 
+## QuickJS endpoints and JSON data
+
+- Static `site/*.js` stays browser JavaScript; `.qjs` files under `site/`
+  (e.g. `site/api.qjs`) run through `/usr/bin/nxa-qjs` on port 8000 with
+  globals `web`, `std`, and `os`. Use classic JS: no imports, Node APIs, DOM,
+  or background servers.
+- `web.request` has `method`, `query`, `form` (urlencoded POST fields),
+  `cookies`, `headers`, `body`, `json()`, `path`, `pathInfo`, and `uri`.
+  Repeated query/form keys are arrays. Reply once with
+  `web.json(value, status?, headers?)`, `web.html(body, status?, headers?)`,
+  `web.text(...)`, `web.redirect(location, status?)`, or
+  `web.send(status, headers, body)`. Request bodies cap at 64 KiB, responses
+  at 1 MiB.
+- Persist JSON in `/workspace/data/<name>.json` using
+  `web.readJson(name, fallback)`, `web.writeJson(name, value)`, or
+  `web.updateJson(name, fallback, fn)`. Writes atomically replace the file;
+  avoid concurrent read-modify-write and keep the 16 MiB workspace bounded.
+  Pages call endpoints with `fetch("api.qjs", ...)`; GET and urlencoded POST
+  forms work, while file uploads need JavaScript `fetch`.
+
 ## Effects outside the preview
 
-When asked to change the outer website (the page outside the preview), use the built-in `window.nxa` bridge
-in `site/index.html`. Do not access the parent DOM. Style the preview itself
-with CSS too. The host implements these calls; do not redefine them.
-
-The outer website is the nxa Playground: a near-black page with light text,
-green accents, and a WebVM workspace with its own tabs, address bar, and preview.
-The page in the Preview tab is separate from the outer website. You can read
-your preview source, but you cannot see how a layer composites over the host.
-Keep the host's text and controls readable when changing its theme.
+To change the outer website, use `window.nxa` in `site/index.html`; do not
+access the parent DOM, style preview with CSS, and do not redefine these calls.
+The outer site is the dark-green nxa Playground; Preview cannot see layer
+compositing. Keep host text and controls readable.
 
 ### Edit the host page
 
@@ -89,20 +104,15 @@ Update positions on each event; do not guess from desktop viewport width.
 
 ### Draw visual layers
 
-- Invent the visuals yourself. There are no named effects. `nxa.background`
-  draws behind the site; use it for dark ambient gradients and broad color
-  changes. `nxa.effects` is screen-blended in front of page content, including
-  the workspace and the preview. Bright pixels there lighten whatever is
-  underneath. Keep its document and canvas transparent between sparse details
-  such as snow or sparks; do not fill the viewport with fog, a tinted rectangle,
-  or a pale gradient. When animating on canvas, clear each frame to transparent.
-  Both layers cover the viewport. Call `.set({css, js})` once per layer on load.
-  For opaque artwork, `nxa.effects.set({css, js, blend:"normal"})` uses
-  ordinary blending. Leave the rest of the layer transparent.
-  CSS is a string. JS is a classic script string or standalone arrow function.
-  Either field is optional. Each runs in its own empty, isolated document:
-  create elements or a canvas in `document.body`, size to the viewport and
-  handle resize. No preview variables, imports, external assets or `nxa` there.
+- Invent visuals; no named effects. `nxa.background.set({css, js})` draws
+  behind the site (use dark ambient gradients); `nxa.effects.set({css, js})`
+  screen-blends in front of page content, including workspace and preview.
+  Keep its canvas transparent between sparse details (no full-viewport fills);
+  opaque artwork may pass `blend: "normal"`. Both cover the viewport; call
+  `.set` once per layer on load. CSS is a string; JS is a classic script string
+  or arrow function. Helpers must be defined inside the layer; each runs in an
+  isolated empty document with `document.body`, sized to the viewport and
+  handling resize. No preview variables, imports, external assets or `nxa`.
 - To react to gameplay or music, send numbers via `.emit(number)` on the
   same layer. In its JS, handle `window`'s `signal` event (`event.detail`).
   Define all helpers INSIDE the layer. For example:

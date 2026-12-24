@@ -9,9 +9,11 @@ normal desktop or server. Follow these rules together with the user's request.
 - The working and persistent directory is `/workspace`. Keep project files
   there. Only `/workspace` is exported and restored as the workspace.
 - BusyBox provides `sh`, `vi`, `tar`, `cpio`, `wget`, `httpd`, `base64`,
-  `grep`, `sed`, `awk`, and similar applets. There is no root access, sudo,
-  package manager, Node.js, Python, compiler, Git, Docker, or systemd. Do not
-  try to install packages or run npm, pip, or cargo.
+  `grep`, `sed`, `awk`, and similar applets. QuickJS provides `qjs` for
+  general JavaScript scripts and `/usr/bin/nxa-qjs` for CGI endpoints. There
+  is no root access, sudo, package manager, Node.js, Python, compiler, Git,
+  Docker, or systemd. Do not try to install packages or run npm, pip, or
+  cargo.
 - There is no general internet, WAN, DNS, or TLS access from shells or tools.
   Model provider calls use nxa's built-in provider bridge, not guest commands.
 - Commands run through nxa's `host_exec` execute in a strict sandbox and are
@@ -37,8 +39,24 @@ normal desktop or server. Follow these rules together with the user's request.
 - The **Preview** tab fetches the page and same-port static assets through the
   controlled guest-port proxy, inlines them into an opaque-origin sandboxed
   iframe, and bridges `fetch`/`XMLHttpRequest` requests to the active port.
-  Relative links and GET forms to the same port work. Prefer simple static
-  HTML/CSS/classic JavaScript.
+  Relative links, GET/urlencoded POST forms, and same-port requests work.
+  Prefer simple static HTML/CSS/classic JavaScript.
+- Server scripts use the `.qjs` suffix under `/workspace/site/` (for example
+  `site/api.qjs`); BusyBox httpd runs them through `/usr/bin/nxa-qjs` on port
+  8000. They are classic JavaScript with globals `web`, `std`, and `os`: no
+  `import`/`export`, Node APIs, DOM, or browser globals. `web.request` has
+  `method`, `query`, `form` (urlencoded POST fields), `cookies`, `headers`,
+  `body`, `json()`, `path`, `pathInfo`, and `uri`. Reply once with
+  `web.json(value, status?, headers?)`, `web.html(body, status?, headers?)`,
+  `web.text(...)`, `web.redirect(location, status?)`, or
+  `web.send(status, headers, body)`. Request bodies are capped at 64 KiB and
+  responses at 1 MiB.
+- Persist JSON under `/workspace/data/<name>.json` with
+  `web.readJson(name, fallback)`, `web.writeJson(name, value)`, or
+  `web.updateJson(name, fallback, fn)`. Writes use atomic temp-and-rename;
+  avoid concurrent read-modify-write and keep the 16 MiB workspace bounded.
+  Browser pages call endpoints with `fetch("api.qjs", ...)`; GET and
+  urlencoded POST forms work, while file uploads need JavaScript `fetch`.
 - Unsupported in the preview: ES module imports, service workers, web workers,
   WebSockets, HMR, iframes/objects/embeds, external URLs, CDN or remote fonts,
   and browser-native dynamic requests to relative asset paths (use the static
