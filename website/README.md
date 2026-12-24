@@ -20,7 +20,7 @@ No server executes user tasks or proxies model traffic for the demo.
 - Browser-local checkpoints in OPFS/IndexedDB with automatic initial save,
   reload restore and TUI repaint after restore.
 - Ten complete locales with URL, storage and browser-language resolution.
-- The footer theme picker defaults to Auto, selecting Christmas from December 24
+- The footer theme picker defaults to Auto, selecting Christmas from December 20
   through January 7 (local time). Manual choices persist in local storage. Christmas
   adds snowfall, snow on panel edges and a pixel Santa hat on the Playground.
   Reduced motion keeps the decorations static.
