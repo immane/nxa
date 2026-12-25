@@ -1,0 +1,526 @@
+{
+  "schema": "nxa.pi-memory-baseline/1",
+  "recorded_date": "2026-12-25",
+  "collected_at_local": "2026-12-25T10:12:04+0800",
+  "collected_at_unix": 1798164724,
+  "environment": {
+    "host": "Raspberry Pi Zero W Rev 1.1",
+    "architecture": "armv6l (single-core)",
+    "kernel": "Linux 4.19.97+ armv6l",
+    "os": "Raspbian GNU/Linux 10 (buster)",
+    "rust_toolchain": "1.99.0",
+    "nxa_version": "0.5.2-beta.3",
+    "uptime_s": 42843,
+    "loadavg": "0.30 0.29 0.25 1/186 17507"
+  },
+  "session": {
+    "session_id": "sess-tui-1c6e-18f45704ba8e370a-0",
+    "run": "rae096b32e02631e8-1",
+    "title": "帮我写一个俄罗斯方块，然后部署一个service在0.0.0.0:8080",
+    "outcome": "Completed",
+    "data_dropped": false,
+    "terminal_delivery": "Sent",
+    "elapsed_ms": 2847788,
+    "turns": 113,
+    "calls": 130,
+    "tool_intents": {
+      "total": 129,
+      "host_exec": 102,
+      "host_write": 13,
+      "host_patch": 13,
+      "host_list": 1
+    },
+    "tool_outcomes": {
+      "succeeded": 118,
+      "failed": 11,
+      "denied": 1
+    },
+    "output_limit_recovery_used": false,
+    "planning_output_reserve_tokens": 65536,
+    "request_max_output_tokens": 65536,
+    "provider_reported_input_max": 194261,
+    "provider_reported_output_max": 25476,
+    "heuristic_estimated_input_max": 243358,
+    "provider_recovery": {
+      "error_category": "Protocol",
+      "turn_suffix": 12,
+      "attempt": "1/3",
+      "delay_seconds": 1,
+      "recovered": true
+    }
+  },
+  "runtime_timing": {
+    "provider_dispatches": 114,
+    "provider_round_trips_s": 1798,
+    "provider_round_trip_mean_s": 15.77,
+    "provider_round_trip_median_s": 8.5,
+    "provider_round_trip_p90_s": 28,
+    "provider_round_trip_max_s": 148,
+    "post_response_to_next_dispatch_s": 1039,
+    "post_response_gap_median_s": 1,
+    "post_response_gap_p90_s": 33,
+    "post_response_gap_max_s": 139,
+    "estimator_scale_millis": {
+      "min": 1013,
+      "max": 1250,
+      "note": "TokenEstimator calibration per-mille factor; not elapsed time"
+    }
+  },
+  "nxa_tui_memory": {
+    "pid": 7278,
+    "exe": "/home/pi/.local/libexec/nxa/nxa-tui",
+    "process_meta": {
+      "name": "nxa-tui",
+      "state": "S (sleeping)",
+      "ppid": 7158,
+      "threads": 1,
+      "fd_size": 256,
+      "fd_count": 25,
+      "smaps_mapping_count": 82,
+      "voluntary_ctxt_switches": 473798,
+      "nonvoluntary_ctxt_switches": 234912
+    },
+    "status_kb": {
+      "VmPeak": 73948,
+      "VmSize": 9028,
+      "VmLck": 0,
+      "VmPin": 0,
+      "VmHWM": 69260,
+      "VmRSS": 5748,
+      "RssAnon": 3632,
+      "RssFile": 2116,
+      "RssShmem": 0,
+      "VmData": 5956,
+      "VmStk": 132,
+      "VmExe": 2920,
+      "VmLib": 4,
+      "VmPTE": 22,
+      "VmSwap": 32
+    },
+    "smaps_rollup_kb": {
+      "Rss": 5748,
+      "Pss": 5748,
+      "Shared_Clean": 0,
+      "Shared_Dirty": 0,
+      "Private_Clean": 2116,
+      "Private_Dirty": 3632,
+      "Referenced": 5740,
+      "Anonymous": 3632,
+      "LazyFree": 0,
+      "AnonHugePages": 0,
+      "ShmemPmdMapped": 0,
+      "Shared_Hugetlb": 0,
+      "Private_Hugetlb": 0,
+      "Swap": 32,
+      "SwapPss": 32,
+      "Locked": 0
+    },
+    "smaps_by_path_kb": [
+      {
+        "path": "[unnamed]",
+        "maps": 75,
+        "rss_kb": 3076,
+        "pss_kb": 3076,
+        "private_dirty_kb": 3076,
+        "anonymous_kb": 3076,
+        "swap_kb": 16
+      },
+      {
+        "path": "/home/pi/.local/libexec/nxa/nxa-tui",
+        "maps": 2,
+        "rss_kb": 2120,
+        "pss_kb": 2120,
+        "private_dirty_kb": 4,
+        "anonymous_kb": 4,
+        "swap_kb": 0
+      },
+      {
+        "path": "[heap]",
+        "maps": 2,
+        "rss_kb": 508,
+        "pss_kb": 508,
+        "private_dirty_kb": 508,
+        "anonymous_kb": 508,
+        "swap_kb": 0
+      },
+      {
+        "path": "[stack]",
+        "maps": 1,
+        "rss_kb": 44,
+        "pss_kb": 44,
+        "private_dirty_kb": 44,
+        "anonymous_kb": 44,
+        "swap_kb": 16
+      },
+      {
+        "path": "[sigpage]",
+        "maps": 1,
+        "rss_kb": 0,
+        "pss_kb": 0,
+        "private_dirty_kb": 0,
+        "anonymous_kb": 0,
+        "swap_kb": 0
+      },
+      {
+        "path": "[vectors]",
+        "maps": 1,
+        "rss_kb": 0,
+        "pss_kb": 0,
+        "private_dirty_kb": 0,
+        "anonymous_kb": 0,
+        "swap_kb": 0
+      }
+    ],
+    "top_mappings": [
+      {
+        "map": "00010000-002ea000 r-xp 00000000 b3:02 405263     /home/pi/.local/libexec/nxa/nxa-tui",
+        "path": "/home/pi/.local/libexec/nxa/nxa-tui",
+        "rss_kb": 2036,
+        "pss_kb": 2036,
+        "size_kb": 2920,
+        "swap_kb": 0
+      },
+      {
+        "map": "008fb000-0097a000 rw-p 00000000 00:00 0          [heap]",
+        "path": "[heap]",
+        "rss_kb": 508,
+        "pss_kb": 508,
+        "size_kb": 508,
+        "swap_kb": 0
+      },
+      {
+        "map": "b6ea3000-b6f2b000 rw-p 00000000 00:00 0 ",
+        "path": "[unnamed]",
+        "rss_kb": 504,
+        "pss_kb": 504,
+        "size_kb": 544,
+        "swap_kb": 8
+      },
+      {
+        "map": "b6d10000-b6d45000 rw-p 00000000 00:00 0 ",
+        "path": "[unnamed]",
+        "rss_kb": 192,
+        "pss_kb": 192,
+        "size_kb": 212,
+        "swap_kb": 0
+      },
+      {
+        "map": "b6d92000-b6dbd000 rw-p 00000000 00:00 0 ",
+        "path": "[unnamed]",
+        "rss_kb": 168,
+        "pss_kb": 168,
+        "size_kb": 172,
+        "swap_kb": 0
+      },
+      {
+        "map": "b6bf0000-b6c10000 rw-p 00000000 00:00 0 ",
+        "path": "[unnamed]",
+        "rss_kb": 128,
+        "pss_kb": 128,
+        "size_kb": 128,
+        "swap_kb": 0
+      },
+      {
+        "map": "b6cc1000-b6cdd000 rw-p 00000000 00:00 0 ",
+        "path": "[unnamed]",
+        "rss_kb": 112,
+        "pss_kb": 112,
+        "size_kb": 112,
+        "swap_kb": 0
+      },
+      {
+        "map": "b6e4e000-b6e68000 rw-p 00000000 00:00 0 ",
+        "path": "[unnamed]",
+        "rss_kb": 104,
+        "pss_kb": 104,
+        "size_kb": 104,
+        "swap_kb": 0
+      },
+      {
+        "map": "002ea000-00300000 rw-p 002d9000 b3:02 405263     /home/pi/.local/libexec/nxa/nxa-tui",
+        "path": "/home/pi/.local/libexec/nxa/nxa-tui",
+        "rss_kb": 84,
+        "pss_kb": 84,
+        "size_kb": 88,
+        "swap_kb": 0
+      },
+      {
+        "map": "b6ab9000-b6ad5000 rw-p 00000000 00:00 0 ",
+        "path": "[unnamed]",
+        "rss_kb": 84,
+        "pss_kb": 84,
+        "size_kb": 112,
+        "swap_kb": 0
+      },
+      {
+        "map": "b6d78000-b6d91000 rw-p 00000000 00:00 0 ",
+        "path": "[unnamed]",
+        "rss_kb": 76,
+        "pss_kb": 76,
+        "size_kb": 100,
+        "swap_kb": 8
+      },
+      {
+        "map": "b6dde000-b6def000 rw-p 00000000 00:00 0 ",
+        "path": "[unnamed]",
+        "rss_kb": 68,
+        "pss_kb": 68,
+        "size_kb": 68,
+        "swap_kb": 0
+      },
+      {
+        "map": "b6c5c000-b6c6c000 rw-p 00000000 00:00 0 ",
+        "path": "[unnamed]",
+        "rss_kb": 64,
+        "pss_kb": 64,
+        "size_kb": 64,
+        "swap_kb": 0
+      },
+      {
+        "map": "b6ce7000-b6cf7000 rw-p 00000000 00:00 0 ",
+        "path": "[unnamed]",
+        "rss_kb": 64,
+        "pss_kb": 64,
+        "size_kb": 64,
+        "swap_kb": 0
+      },
+      {
+        "map": "b6aa5000-b6ab5000 rw-p 00000000 00:00 0 ",
+        "path": "[unnamed]",
+        "rss_kb": 60,
+        "pss_kb": 60,
+        "size_kb": 64,
+        "swap_kb": 0
+      }
+    ],
+    "cpu_at_collection": {
+      "elapsed_s": 6895.19,
+      "utime_s": 1244.43,
+      "stime_s": 44.58,
+      "total_cpu_s": 1289.01,
+      "avg_one_core_percent": 18.69,
+      "voluntary_ctxt_switches": null,
+      "nonvoluntary_ctxt_switches": null
+    },
+    "idle_cpu_sample": {
+      "duration_s": 10,
+      "ticks": 58,
+      "clock_ticks_per_s": 100,
+      "one_core_percent": 5.8,
+      "voluntary_ctxt_switches": 806,
+      "nonvoluntary_ctxt_switches": 53
+    }
+  },
+  "system_memory": {
+    "meminfo_kb": {
+      "MemTotal": 442820,
+      "MemFree": 74568,
+      "MemAvailable": 262512,
+      "Buffers": 10812,
+      "Cached": 225340,
+      "SwapCached": 1996,
+      "Active": 226652,
+      "Inactive": 89832,
+      "SwapTotal": 102396,
+      "SwapFree": 42748,
+      "AnonPages": 78592,
+      "Mapped": 36540,
+      "Shmem": 13412,
+      "Slab": 35508,
+      "SReclaimable": 20460,
+      "SUnreclaim": 15048,
+      "KernelStack": 1488,
+      "PageTables": 3736,
+      "VmallocTotal": 573440,
+      "VmallocUsed": 0
+    },
+    "top_processes_by_rss": [
+      {
+        "pid": 682,
+        "name": "mysqld",
+        "rss_kb": 39196,
+        "vm_hwm_kb": 53680,
+        "swap_kb": 4824,
+        "cmdline": "/usr/sbin/mysqld --basedir=/usr --datadir=/var/lib/mysql --plugin-dir=/usr/lib/arm-linux-gnueabihf/mariadb18/plugin --user=mysql --skip-log-error --pid-file=/var/run/mysqld/mysqld."
+      },
+      {
+        "pid": 459,
+        "name": "Xorg",
+        "rss_kb": 24384,
+        "vm_hwm_kb": 61828,
+        "swap_kb": 10100,
+        "cmdline": "/usr/lib/xorg/Xorg :0 -seat seat0 -auth /var/run/lightdm/root/:0 -nolisten tcp vt7 -novtswitch"
+      },
+      {
+        "pid": 989,
+        "name": "lxpanel",
+        "rss_kb": 13412,
+        "vm_hwm_kb": 28764,
+        "swap_kb": 4120,
+        "cmdline": "lxpanel --profile LXDE-pi"
+      },
+      {
+        "pid": 11518,
+        "name": "python3",
+        "rss_kb": 12996,
+        "vm_hwm_kb": 13016,
+        "swap_kb": 0,
+        "cmdline": "/usr/bin/python3 /home/pi/Development/python/test-project/server.py --host 0.0.0.0 --port 8080 --pid-file /home/pi/Development/python/test-project/.run/service.pid"
+      },
+      {
+        "pid": 991,
+        "name": "pcmanfm",
+        "rss_kb": 10276,
+        "vm_hwm_kb": 41584,
+        "swap_kb": 4644,
+        "cmdline": "pcmanfm --desktop --profile LXDE-pi"
+      },
+      {
+        "pid": 430,
+        "name": "apache2",
+        "rss_kb": 8192,
+        "vm_hwm_kb": 18172,
+        "swap_kb": 1524,
+        "cmdline": "/usr/sbin/apache2 -k start"
+      },
+      {
+        "pid": 305,
+        "name": "udisksd",
+        "rss_kb": 6740,
+        "vm_hwm_kb": 10764,
+        "swap_kb": 1032,
+        "cmdline": "/usr/lib/udisks2/udisksd"
+      },
+      {
+        "pid": 17495,
+        "name": "sshd",
+        "rss_kb": 6308,
+        "vm_hwm_kb": 6308,
+        "swap_kb": 0,
+        "cmdline": "sshd: pi [priv]"
+      },
+      {
+        "pid": 371,
+        "name": "polkitd",
+        "rss_kb": 5828,
+        "vm_hwm_kb": 8248,
+        "swap_kb": 872,
+        "cmdline": "/usr/lib/policykit-1/polkitd --no-debug"
+      },
+      {
+        "pid": 7278,
+        "name": "nxa-tui",
+        "rss_kb": 5748,
+        "vm_hwm_kb": 69260,
+        "swap_kb": 32,
+        "cmdline": "/home/pi/.local/bin/../libexec/nxa/nxa-tui"
+      }
+    ],
+    "top_processes_by_swap": [
+      {
+        "pid": 459,
+        "name": "Xorg",
+        "rss_kb": 24384,
+        "vm_hwm_kb": 61828,
+        "swap_kb": 10100,
+        "cmdline": "/usr/lib/xorg/Xorg :0 -seat seat0 -auth /var/run/lightdm/root/:0 -nolisten tcp vt7 -novtswitch"
+      },
+      {
+        "pid": 682,
+        "name": "mysqld",
+        "rss_kb": 39196,
+        "vm_hwm_kb": 53680,
+        "swap_kb": 4824,
+        "cmdline": "/usr/sbin/mysqld --basedir=/usr --datadir=/var/lib/mysql --plugin-dir=/usr/lib/arm-linux-gnueabihf/mariadb18/plugin --user=mysql --skip-log-error --pid-file=/var/run/mysqld/mysqld."
+      },
+      {
+        "pid": 991,
+        "name": "pcmanfm",
+        "rss_kb": 10276,
+        "vm_hwm_kb": 41584,
+        "swap_kb": 4644,
+        "cmdline": "pcmanfm --desktop --profile LXDE-pi"
+      },
+      {
+        "pid": 989,
+        "name": "lxpanel",
+        "rss_kb": 13412,
+        "vm_hwm_kb": 28764,
+        "swap_kb": 4120,
+        "cmdline": "lxpanel --profile LXDE-pi"
+      },
+      {
+        "pid": 985,
+        "name": "openbox",
+        "rss_kb": 3088,
+        "vm_hwm_kb": 14856,
+        "swap_kb": 2012,
+        "cmdline": "openbox --config-file /home/pi/.config/openbox/lxde-pi-rc.xml"
+      },
+      {
+        "pid": 430,
+        "name": "apache2",
+        "rss_kb": 8192,
+        "vm_hwm_kb": 18172,
+        "swap_kb": 1524,
+        "cmdline": "/usr/sbin/apache2 -k start"
+      },
+      {
+        "pid": 8433,
+        "name": "apache2",
+        "rss_kb": 3244,
+        "vm_hwm_kb": 5680,
+        "swap_kb": 1524,
+        "cmdline": "/usr/sbin/apache2 -k start"
+      },
+      {
+        "pid": 8434,
+        "name": "apache2",
+        "rss_kb": 3256,
+        "vm_hwm_kb": 5680,
+        "swap_kb": 1512,
+        "cmdline": "/usr/sbin/apache2 -k start"
+      },
+      {
+        "pid": 8435,
+        "name": "apache2",
+        "rss_kb": 3256,
+        "vm_hwm_kb": 5680,
+        "swap_kb": 1512,
+        "cmdline": "/usr/sbin/apache2 -k start"
+      },
+      {
+        "pid": 8436,
+        "name": "apache2",
+        "rss_kb": 3256,
+        "vm_hwm_kb": 5680,
+        "swap_kb": 1512,
+        "cmdline": "/usr/sbin/apache2 -k start"
+      }
+    ]
+  },
+  "file_bytes": {
+    "tui_binary": 3075024,
+    "server_binary": 3320704,
+    "headless_binary": 2423712,
+    "config_binary": 28204,
+    "tui_runtime_log": 162707,
+    "session_index": 539,
+    "session_projects": 147,
+    "latest_events": 1040356
+  },
+  "observed_deployed_service": {
+    "pid": 11518,
+    "listen": "0.0.0.0:8080",
+    "rss_kb": 12996,
+    "get_root_status": 200,
+    "get_root_bytes": 8795
+  },
+  "caveats": [
+    "Single post-run snapshot plus process VmHWM/VmPeak; no allocation profile or active-run smaps time series was captured.",
+    "The 67.6 MiB peak RSS cannot be attributed to a specific mapping retrospectively; sample smaps_rollup during a run before optimizing.",
+    "The 5.8% idle CPU figure is one 10-second sample; its cause was not profiled.",
+    "Post-response gaps include tool execution, local processing, persistence, rendering and request preparation; the probe did not decompose them.",
+    "estimate_scale_millis is a token-estimate calibration factor, not elapsed time; token-estimation CPU cost was not isolated."
+  ]
+}
