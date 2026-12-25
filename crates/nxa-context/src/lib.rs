@@ -275,7 +275,7 @@ impl TokenEstimator {
 /// Desired generation headroom, independently capped from response bytes.
 #[must_use]
 pub fn output_reserve_tokens(window: u64) -> u64 {
-    (window / 4).clamp(1, 16_384)
+    (window / 4).clamp(1, 65_536)
 }
 
 /// Recent-token retention policy for summary selection. Medium/large windows
@@ -2871,7 +2871,7 @@ mod tests {
 
     #[test]
     fn trigger_and_model_notice_are_explicit_but_unknown_windows_stay_unknown() {
-        assert_eq!(output_reserve_tokens(94_208), 16_384);
+        assert_eq!(output_reserve_tokens(94_208), 23_552);
         assert_eq!(output_reserve_tokens(4_096), 1_024);
         let headroom = compaction_safety_headroom_tokens(1_000_000);
         assert!(!needs_compaction(799_999, 1_000_000, 80, 16_384, headroom));

@@ -200,10 +200,20 @@ fn events_until_terminal(port: u16, session: &str, run: &str) -> Vec<Value> {
         .expect("SSE subscribes");
     let mut buffer = Vec::new();
     let mut events = Vec::new();
+    let mut terminal_seen = false;
     loop {
         let mut chunk = [0u8; 4096];
-        let read = stream.read(&mut chunk).expect("stream reads");
-        assert!(read > 0, "stream stays open until the terminal event");
+        let read = match stream.read(&mut chunk) {
+            Ok(0) => {
+                assert!(terminal_seen, "stream stays open until the terminal event");
+                return events;
+            }
+            Ok(read) => read,
+            Err(error) if terminal_seen && error.kind() == std::io::ErrorKind::ConnectionReset => {
+                return events;
+            }
+            Err(error) => panic!("stream reads: {error}"),
+        };
         buffer.extend_from_slice(&chunk[..read]);
         while let Some(end) = buffer
             .windows(2)
@@ -217,11 +227,8 @@ fn events_until_terminal(port: u16, session: &str, run: &str) -> Vec<Value> {
                     continue;
                 };
                 let event: Value = serde_json::from_str(payload).expect("event JSON");
-                let terminal = event["terminal"] == true;
+                terminal_seen |= event["terminal"] == true;
                 events.push(event);
-                if terminal {
-                    return events;
-                }
             }
         }
     }

@@ -52,11 +52,14 @@ window is unknown. For known windows, generation headroom is at least the larger
 of the configured cap and the legacy window-based reserve; compaction and summary
 adoption use that same headroom. A cap at or above the known window is invalid.
 Summary generation remains independently capped at 4,096 tokens. These are local
-request budgets, not proof of the model's actual serving limits.
+request budgets, not proof of the model's actual serving limits. Without an
+explicit cap, the default generation reserve is `(window / 4).clamp(1, 65_536)`
+tokens; a larger configured `max_output_tokens` remains effective.
 
 Summary requests also carry an optional `ReasoningEffort::Low` hint. The
-OpenAI-compatible adapter sends `reasoning_effort: "low"` to detected Ollama
-and official DeepSeek Chat Completions endpoints. For DeepSeek it also explicitly
+OpenAI-compatible adapter sends `reasoning_effort: "low"` to detected Ollama,
+official DeepSeek Chat Completions and the verified OpenCode Go route below.
+For the official DeepSeek endpoint it also explicitly
 enables thinking for this hint. This is a provider-defined effort preference,
 not a hard reasoning-token budget or a guarantee that the model will spend
 fewer tokens.
@@ -91,7 +94,27 @@ record payload sizes and discarded-candidate counts, not raw reasoning. Existing
 source-history storage does not archive rejected partial provider payloads.
 The runtime emits a correlated `ModelResponseDiscarded` event for abandoned
 task responses so frontends can distinguish visible partial output from
-accepted assistant progress.
+accepted assistant progress. It carries an optional `OutputLimitNotice`
+classification (`reasoning`, `text`, `tool`, `oversized_edit`, or `empty`) and
+whether one bounded recovery retry is planned; unclassified discards omit both
+and readers default a missing retry to `false`.
+
+For task output limits, tool progress or candidates take precedence over
+partial text, then reasoning alone, then empty output. Whitespace does not
+count as an answer. Diagnostics retain mixed byte counts, request cap (unknown
+if delegated to the adapter), previous failure class and recovery decision.
+A complete oversized edit remains a separate split-edit case. Tool truncation
+requests one small fresh call; text and empty output request a concise response.
+
+Reasoning-only exhaustion requires a run-bound adapter that can request lower
+effort without overriding explicit task settings. Otherwise the run stops
+immediately with guidance. A fresh attempt requests `low` on official
+DeepSeek Chat Completions or the exact OpenCode Go Chat Completions base
+`https://opencode.ai/inference/go/openai/v1` with `deepseek-v4.1-flash`.
+Go's [model catalog](https://opencode.ai/inference/go/v1/models) advertises
+`low`, `high`, `max` for this model, not an off switch. The hint does not
+increase the generation ceiling or carry into subsequent accepted task turns.
+The summary retry policy and user-configurable task defaults remain separate.
 
 `nxa_context::estimated_input_tokens` includes instruction/note payloads,
 conversation and reasoning, call/result metadata, tool definitions, and framing

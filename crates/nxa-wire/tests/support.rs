@@ -140,7 +140,11 @@ pub fn payloads() -> Vec<EventPayload> {
             turn: turn(),
             response_validated: true,
         },
-        EventPayload::ModelResponseDiscarded { turn: turn() },
+        EventPayload::ModelResponseDiscarded {
+            turn: turn(),
+            output_limit: None,
+            retry: false,
+        },
         EventPayload::ToolCallPreview {
             item_key: "item-call".to_owned(),
         },

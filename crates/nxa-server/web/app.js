@@ -4308,9 +4308,22 @@ function handleEvent(event, checkStreamGap = true) {
       );
       markStreamingDone();
       break;
-    case 'model-response-discarded':
-      addNotice('warning', 'An incomplete model response was discarded.', 'response-discarded');
+    case 'model-response-discarded': {
+      let text = 'An incomplete model response was discarded after a provider stream or protocol failure.';
+      const causes = {
+        reasoning: 'The model reached its output limit during reasoning.',
+        text: 'The model reached its output limit mid-answer.',
+        tool: 'The model reached its output limit while proposing a tool call.',
+        oversized_edit: 'The edit exceeded the tool argument byte limit.',
+        empty: 'The model reached its output limit without returning content.',
+      };
+      if (typeof detail.output_limit === 'string' && Object.hasOwn(causes, detail.output_limit)) {
+        text = `${causes[detail.output_limit]} Response discarded. No proposed actions ran.`;
+        text += detail.retry === true ? ' Retry planned.' : ' No retry.';
+      }
+      addNotice('warning', text, 'response-discarded');
       break;
+    }
     case 'model-request-retrying':
       setRunStatus('Retrying model request ({attempt}/{max}) in {seconds}s…', 'busy', {
         attempt: Number(detail.attempt) || 1,

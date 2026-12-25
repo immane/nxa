@@ -271,7 +271,11 @@ mod cov_transport_private {
             ),
             (
                 "ModelResponseDiscarded",
-                EventPayload::ModelResponseDiscarded { turn: turn.clone() },
+                EventPayload::ModelResponseDiscarded {
+                    turn: turn.clone(),
+                    output_limit: None,
+                    retry: false,
+                },
             ),
             (
                 "ModelRequestRetrying",

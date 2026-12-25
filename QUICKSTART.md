@@ -38,7 +38,7 @@ optional Unix `nxa config` wizard (Python 3).
 ## Status snapshot
 
 - See `git status` and `git log` for the current worktree and revision.
-- Implementation stage: **0.5.2-beta.2**, built on the M0 runtime:
+- Implementation stage: **0.5.2-beta.3**, built on the M0 runtime:
   Chat Completions, OpenAI Responses, and Anthropic Messages adapters
   (`nxa-openai`, HTTP or
   HTTPS through verified TLS) and development-mode file
@@ -960,9 +960,16 @@ run usage. It includes instructions, runtime notes, conversation/reasoning, and
 tool schemas. Output tokens have a separate ceiling from response/tool bytes;
 runtime reserves generation headroom rather than always requesting the legacy
 byte-derived token limit. Normal turns reserve up to one quarter of the window,
-capped at 16,384 output tokens; internal summaries default to at most 4,096
+capped at 65,536 output tokens; internal summaries default to at most 4,096
 output tokens (configurable with `summary_max_output_tokens`) and 8 KiB of
 retained derived memory. A single generation can still reach its output limit.
+
+If a model spends its entire output budget on reasoning, nxa can request
+`low` effort once on the official DeepSeek Chat endpoint or OpenCode Go's
+`deepseek-v4.1-flash` Chat endpoint. It keeps your output cap. If lowering
+effort is unavailable, already configured, or the retry also runs out,
+try a narrower task or switch models. A discarded response never authorizes
+its proposed actions. Hiding reasoning only changes the display.
 
 The initial input estimate has a 25% safety margin, increased when final
 per-request provider input usage shows underestimation. Summary calls consume

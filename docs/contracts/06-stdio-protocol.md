@@ -342,7 +342,10 @@ run's terminal event and shows its existing diagnostics notice once.
 - Payload names and fields follow the event table in the
   [command/event contract](03-command-events.md). The encoding round-trips:
   decoding an encoded event yields an equal `RunEvent`. Fixtures pin each
-  payload.
+  payload. `model-response-discarded` omits `output_limit` and `retry` for
+  unclassified discards; when present, `output_limit` is one of `reasoning`,
+  `text`, `tool`, `oversized_edit`, or `empty`, and a missing `retry` defaults
+  to `false`. These optional fields are additive within wire revision 1.
 - `seq` is the runtime-assigned per-run sequence, not a stream counter. The
   client routes each event to the slot that owns `session`, applies only the
   run it adopted from an `accepted` submit reply, and rejects stale runs.
@@ -387,9 +390,10 @@ cancelled, never approved.
 
 - One-shot Mode (`nxa-headless "<task>"`), its `rev=m0-test-1` records and its
   exit codes are unchanged. `--stdio` is a separate mode.
-- The HTTP/SSE JSON shapes are unchanged. Equivalent configurations must give
-  equal replies, effects and terminal states over both transports, not equal
-  bytes.
+- The HTTP/SSE JSON shapes are backward-compatible; optional
+  `model-response-discarded` fields are additive and older clients ignore them.
+  Equivalent configurations must give equal replies, effects and terminal
+  states over both transports, not equal bytes.
 - A future wire revision adds capabilities; it does not change the meaning
   of revision-1 frames.
 

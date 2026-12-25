@@ -1254,6 +1254,13 @@ pub type ContextWindowDiscovery = Box<dyn FnOnce() -> Option<crate::ContextWindo
 /// that emit or consume continuation state override them to match their
 /// continuation labels.
 pub trait ProviderPort {
+    /// Whether the bound task adapter can request lower reasoning effort on
+    /// a fresh output-limit retry without overriding an explicit user choice.
+    /// Local capability lookup only; unknown adapters must not receive a hint.
+    fn can_reduce_reasoning(&self, _run: &RunId) -> bool {
+        false
+    }
+
     /// Describes known capabilities without network discovery.
     fn capabilities(&self) -> ProviderCapabilities;
 

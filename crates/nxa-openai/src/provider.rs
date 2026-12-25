@@ -703,6 +703,12 @@ impl OpenAiProvider {
             && self.base_path == "/inference/go/openai/v1"
     }
 
+    // Go's catalog lists low/high/max, not a thinking toggle. Do not
+    // infer support from a DeepSeek model name on arbitrary gateways.
+    fn supports_go_low_effort(&self) -> bool {
+        self.is_opencode_go_endpoint() && self.model == "deepseek-v4.1-flash"
+    }
+
     /// Whether the frontend should attempt automatic metadata discovery.
     #[must_use]
     pub fn supports_context_discovery(&self) -> bool {
@@ -1034,7 +1040,9 @@ impl OpenAiProvider {
                         body["reasoning_effort"] = json!("low");
                     }
                 }
-            } else if self.is_ollama_endpoint() {
+            } else if self.is_ollama_endpoint()
+                || (self.supports_go_low_effort() && effort == nxa_core::ReasoningEffort::Low)
+            {
                 body["reasoning_effort"] = Value::String(effort.as_str().to_owned());
             }
         }
@@ -2905,9 +2913,15 @@ fn finalize_sse(acc: &SseAccum, recover_missing_tool_id: bool) -> Vec<ProviderEv
         // means fragments never arrived, which is a different vendor shape
         // problem than a malformed identifier. No values are echoed.
         if call.id.is_empty() {
-            if recover_missing_tool_id && acc.reason == "length" {
-                // The token limit can cut off a tool call before its identity
-                // arrives. Keep the output-limit outcome and discard all calls.
+            if acc.reason == "length" {
+                // Preserve progress, never candidates, when truncation cuts
+                // off the identity. Otherwise this can look reasoning-only.
+                events.extend(acc.fragments.values().enumerate().map(|(i, fragment)| {
+                    ProviderEvent::ToolCallDelta {
+                        item_key: format!("item-{}", i + 1),
+                        assembled_bytes: fragment.arguments.len(),
+                    }
+                }));
                 ready.clear();
                 break;
             }
@@ -3656,7 +3670,7 @@ mod deepseek_stream_tests {
             .unwrap();
         assert!(matches!(
             batch.as_slice(),
-            [ProviderEvent::ReasoningDelta { .. }, ProviderEvent::TurnFinished(finished)]
+            [ProviderEvent::ReasoningDelta { .. }, ProviderEvent::ToolCallDelta { assembled_bytes: 2, .. }, ProviderEvent::ToolCallDelta { assembled_bytes: 2, .. }, ProviderEvent::TurnFinished(finished)]
                 if finished.reason() == FinishReason::OutputLimit
         ));
     }
@@ -4795,6 +4809,11 @@ fn events_for_json(body: &[u8]) -> Vec<ProviderEvent> {
 }
 
 impl ProviderPort for OpenAiProvider {
+    fn can_reduce_reasoning(&self, _run: &nxa_core::RunId) -> bool {
+        self.task_reasoning_effort.is_none()
+            && (self.is_deepseek_endpoint() || self.supports_go_low_effort())
+    }
+
     fn context_management(&self) -> nxa_core::ContextManagementSettings {
         self.context_management
     }
@@ -5141,7 +5160,7 @@ mod opencode_go_tests {
 mod reasoning_effort_tests {
     use super::OpenAiProvider;
     use nxa_config::{AdapterKind, CredentialRef, ProtocolKind, ProviderProfile};
-    use nxa_core::{ModelContextItem, ModelRequest, ReasoningEffort, RunId, TurnId};
+    use nxa_core::{ModelContextItem, ModelRequest, ProviderPort, ReasoningEffort, RunId, TurnId};
 
     fn request(with_effort: bool) -> ModelRequest {
         let request = ModelRequest::new(
@@ -5189,8 +5208,54 @@ mod reasoning_effort_tests {
     }
 
     #[test]
+    fn go_output_limit_hint_is_scoped_to_the_verified_chat_route() {
+        let endpoint = "https://opencode.ai/inference/go/openai/v1";
+        let model = "deepseek-v4.1-flash";
+        let retry = request(true).with_max_output_tokens(16_384).unwrap();
+        for (url, name, supported) in [
+            (endpoint, model, true),
+            (endpoint, "another-model", false),
+            ("https://opencode.ai/v1", model, false),
+            ("https://other.example/inference/go/openai/v1", model, false),
+        ] {
+            let profile = profile(url, ProtocolKind::ChatCompletions);
+            let adapter = OpenAiProvider::from_profile(&profile, name).unwrap();
+            assert_eq!(adapter.can_reduce_reasoning(retry.run()), supported);
+            let regular = adapter.request_body(&request(false)).unwrap();
+            assert!(regular.get("reasoning_effort").is_none());
+            let body = adapter.request_body(&retry).unwrap();
+            assert_eq!(
+                body["reasoning_effort"].as_str(),
+                supported.then_some("low")
+            );
+            assert_eq!(body["max_tokens"], 16_384);
+            assert!(body.get("thinking").is_none());
+            let disabled = request(false).with_reasoning_effort(ReasoningEffort::Disabled);
+            assert!(
+                adapter
+                    .request_body(&disabled)
+                    .unwrap()
+                    .get("reasoning_effort")
+                    .is_none()
+            );
+        }
+        let responses = profile(endpoint, ProtocolKind::OpenAiResponses);
+        assert!(
+            !OpenAiProvider::from_profile(&responses, model)
+                .unwrap()
+                .can_reduce_reasoning(retry.run())
+        );
+    }
+
+    #[test]
     fn official_deepseek_thinking_controls_are_explicit_and_opt_in() {
         let mut profile = profile("https://api.deepseek.com/v1", ProtocolKind::ChatCompletions);
+        let run = RunId::new("output-limit").unwrap();
+        assert!(
+            OpenAiProvider::from_profile(&profile, "deepseek-flash")
+                .unwrap()
+                .can_reduce_reasoning(&run)
+        );
         let body = OpenAiProvider::from_profile(&profile, "deepseek-flash")
             .unwrap()
             .request_body(&request(false))
@@ -5199,6 +5264,11 @@ mod reasoning_effort_tests {
         assert!(body.get("reasoning_effort").is_none());
 
         profile.task_reasoning_effort = Some(ReasoningEffort::Low);
+        assert!(
+            !OpenAiProvider::from_profile(&profile, "deepseek-flash")
+                .unwrap()
+                .can_reduce_reasoning(&run)
+        );
         let body = OpenAiProvider::from_profile(&profile, "deepseek-flash")
             .unwrap()
             .request_body(&request(false))
@@ -5208,6 +5278,7 @@ mod reasoning_effort_tests {
 
         profile.task_reasoning_effort = Some(ReasoningEffort::Disabled);
         let provider = OpenAiProvider::from_profile(&profile, "deepseek-flash").unwrap();
+        assert!(!provider.can_reduce_reasoning(&run));
         let body = provider.request_body(&request(false)).unwrap();
         assert_eq!(body["thinking"]["type"], "disabled");
         assert!(body.get("reasoning_effort").is_none());
@@ -5963,7 +6034,7 @@ mod retry_policy_tests {
                 );
             } else {
                 assert!(
-                    matches!(events.as_slice(), [ProviderEvent::TurnFinished(finished)]
+                    matches!(events.as_slice(), [ProviderEvent::ToolCallDelta { assembled_bytes: 2, .. }, ProviderEvent::TurnFinished(finished)]
                     if finished.reason() == FinishReason::OutputLimit),
                     "{events:?}"
                 );

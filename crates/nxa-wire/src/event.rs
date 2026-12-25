@@ -7,9 +7,10 @@ use nxa_core::{
     AgentError, ApprovalNotice, AssistantText, CallCandidate, CallId, CommandReply,
     CommandResponse, ContextCompactionStrategy, ContextReductionMethod, CorrelationData,
     EffectState, EventPayload, Evidence, ExecutionStatus, ModelContextItem, ModelRequestPurpose,
-    NormalizedArgs, OutcomeSummary, PersistenceState, RequestId, RunEvent, RunFinished, RunId,
-    RunLifecycle, RunOutcome, SessionId, SessionMetadata, Snapshot, TextContent, ToolCall,
-    ToolFinishedInfo, ToolId, ToolOutcome, ToolProgress, ToolStartedInfo, Usage, UsageFinality,
+    NormalizedArgs, OutcomeSummary, OutputLimitNotice, PersistenceState, RequestId, RunEvent,
+    RunFinished, RunId, RunLifecycle, RunOutcome, SessionId, SessionMetadata, Snapshot,
+    TextContent, ToolCall, ToolFinishedInfo, ToolId, ToolOutcome, ToolProgress, ToolStartedInfo,
+    Usage, UsageFinality,
 };
 use serde_json::{Map, Value, json};
 
@@ -144,8 +145,19 @@ fn encode_payload(payload: &EventPayload) -> Value {
             "turn": turn.as_str(),
             "response_validated": response_validated,
         }),
-        EventPayload::ModelResponseDiscarded { turn } => {
-            json!({ "type": "model-response-discarded", "turn": turn.as_str() })
+        EventPayload::ModelResponseDiscarded {
+            turn,
+            output_limit,
+            retry,
+        } => {
+            let mut value = json!({ "type": "model-response-discarded", "turn": turn.as_str() });
+            if let Some(output_limit) = output_limit {
+                value["output_limit"] = json!(output_limit.as_str());
+                value["retry"] = json!(*retry);
+            } else if *retry {
+                value["retry"] = json!(true);
+            }
+            value
         }
         EventPayload::ModelRequestRetrying {
             turn,
@@ -266,6 +278,11 @@ fn decode_payload(value: &Value) -> Result<EventPayload, DecodeError> {
         }),
         "model-response-discarded" => Ok(EventPayload::ModelResponseDiscarded {
             turn: parse_turn(map, "turn")?,
+            output_limit: match optional_str(map, "output_limit")? {
+                Some(name) => Some(parse_output_limit(name)?),
+                None => None,
+            },
+            retry: optional_bool(map, "retry")?.unwrap_or(false),
         }),
         "model-request-retrying" => Ok(EventPayload::ModelRequestRetrying {
             turn: parse_turn(map, "turn")?,
@@ -985,6 +1002,17 @@ fn parse_purpose(name: &str) -> Result<ModelRequestPurpose, DecodeError> {
         "task" => Ok(ModelRequestPurpose::Task),
         "summary" => Ok(ModelRequestPurpose::Summary),
         _ => Err(DecodeError::InvalidField("purpose")),
+    }
+}
+
+fn parse_output_limit(name: &str) -> Result<OutputLimitNotice, DecodeError> {
+    match name {
+        "reasoning" => Ok(OutputLimitNotice::Reasoning),
+        "text" => Ok(OutputLimitNotice::Text),
+        "tool" => Ok(OutputLimitNotice::Tool),
+        "oversized_edit" => Ok(OutputLimitNotice::OversizedEdit),
+        "empty" => Ok(OutputLimitNotice::Empty),
+        _ => Err(DecodeError::InvalidField("output_limit")),
     }
 }
 

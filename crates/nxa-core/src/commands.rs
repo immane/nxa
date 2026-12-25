@@ -604,6 +604,35 @@ pub enum ModelRequestPurpose {
     Summary,
 }
 
+/// Classification of an abandoned response that reached an output limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputLimitNotice {
+    /// Only reasoning was emitted before the output limit.
+    Reasoning,
+    /// Visible assistant text was present at the output limit.
+    Text,
+    /// Tool call proposals or argument progress were present at the output limit.
+    Tool,
+    /// An oversized edit proposal exceeded the output limit.
+    OversizedEdit,
+    /// No output content was emitted before the output limit.
+    Empty,
+}
+
+impl OutputLimitNotice {
+    /// Stable snake_case machine-readable name for event consumers.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Reasoning => "reasoning",
+            Self::Text => "text",
+            Self::Tool => "tool",
+            Self::OversizedEdit => "oversized_edit",
+            Self::Empty => "empty",
+        }
+    }
+}
+
 /// Mechanism that produced a committed context reduction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextReductionMethod {
@@ -713,6 +742,11 @@ pub enum EventPayload {
     ModelResponseDiscarded {
         /// Provider turn identity matching `ModelRequestStarted`.
         turn: TurnId,
+        /// Output-limit classification when the response stopped at an output
+        /// ceiling; `None` for an unclassified incomplete discard.
+        output_limit: Option<OutputLimitNotice>,
+        /// Whether the runtime plans one bounded recovery retry.
+        retry: bool,
     },
     /// A provider request will be retried after a transient failure. This is
     /// progress only and never means partial output was accepted.
@@ -1256,6 +1290,29 @@ mod tests {
         assert_eq!(usage.output_tokens(), None);
         let payload = EventPayload::UsageUpdated(usage);
         assert!(matches!(payload, EventPayload::UsageUpdated(_)));
+    }
+
+    #[test]
+    fn output_limit_notice_names_are_snake_case() {
+        for (notice, name) in [
+            (OutputLimitNotice::Reasoning, "reasoning"),
+            (OutputLimitNotice::Text, "text"),
+            (OutputLimitNotice::Tool, "tool"),
+            (OutputLimitNotice::OversizedEdit, "oversized_edit"),
+            (OutputLimitNotice::Empty, "empty"),
+        ] {
+            assert_eq!(notice.as_str(), name);
+            assert!(
+                name.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_'),
+                "snake_case wire name: {name}"
+            );
+        }
+        let notice = EventPayload::ModelResponseDiscarded {
+            turn: TurnId::new("turn-1").expect("valid turn"),
+            output_limit: Some(OutputLimitNotice::Reasoning),
+            retry: true,
+        };
+        assert!(notice.validate().is_ok());
     }
 }
 

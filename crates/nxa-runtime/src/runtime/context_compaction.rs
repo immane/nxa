@@ -877,7 +877,9 @@ fn normal_projection(
 
 fn task_context_note(active: &ActiveRun, context_note: &str) -> String {
     let mut note = context_note.to_owned();
-    if active.output_limit_recovery_used {
+    if active.pending_output_retry == Some(nxa_core::OutputLimitNotice::Tool) {
+        note.push_str("\nThe previous response reached its output limit while proposing tools. It was discarded; no proposed tool ran. Use one small tool call with short arguments. Split long edits into focused patches; do not continue partial arguments.");
+    } else if active.output_limit_recovery_used {
         note.push_str("\nAn earlier model response reached its output limit and was discarded as incomplete. Keep responses concise. Choose the next small actionable step from the accepted conversation; do not reconstruct or continue incomplete tool calls. This notice is not evidence that any action executed.");
     }
     if let Some(recovery) = active.response_recovery_note {
@@ -4095,11 +4097,11 @@ mod tests {
         let mut active = context_run();
         active.context_management.window =
             Some(ContextWindow::new(1_000_000, ContextWindowSource::Configured).unwrap());
-        assert_eq!(compaction_target(&active, 1_000_000, 10), 98_361);
+        assert_eq!(compaction_target(&active, 1_000_000, 10), 93_446);
         assert_eq!(summary_recent_retention(&active, 1_000_000, 16_384), 19_200);
         active.context_management.window =
             Some(ContextWindow::new(131_072, ContextWindowSource::Configured).unwrap());
-        assert_eq!(compaction_target(&active, 131_072, 10), 11_468);
+        assert_eq!(compaction_target(&active, 131_072, 10), 9_830);
         let retention = summary_recent_retention(&active, 131_072, 16_384);
         assert!((12_000..=19_200).contains(&retention));
     }
@@ -4948,7 +4950,14 @@ mod tests {
             headroom
         ));
         assert!(!needs_compaction(
-            950_000,
+            926_271,
+            1_000_000,
+            99,
+            output_reserve,
+            headroom
+        ));
+        assert!(needs_compaction(
+            926_272,
             1_000_000,
             99,
             output_reserve,
@@ -4961,8 +4970,8 @@ mod tests {
             output_reserve,
             headroom
         ));
-        assert_eq!(reserve(100_000), 16384);
-        assert_eq!(reserve(128_000), 16_384);
+        assert_eq!(reserve(100_000), 25_000);
+        assert_eq!(reserve(128_000), 32_000);
     }
 
     #[test]

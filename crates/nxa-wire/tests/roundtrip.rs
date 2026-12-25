@@ -1,6 +1,6 @@
 use nxa_wire::{
-    decode, decode_agent_error, decode_command_response, decode_snapshot, encode,
-    encode_agent_error, encode_command_response, encode_snapshot,
+    DecodeError, Frame, decode, decode_agent_error, decode_command_response, decode_snapshot,
+    encode, encode_agent_error, encode_command_response, encode_snapshot,
 };
 use serde_json::Value;
 
@@ -256,4 +256,53 @@ fn every_event_payload_round_trips() {
     for event in events {
         round_trip(&nxa_wire::Frame::Event(event));
     }
+}
+
+#[test]
+fn discarded_response_preserves_legacy_shape_and_validates_limit_details() {
+    use nxa_core::{EventPayload, OutputLimitNotice, RunEvent, TurnId};
+    let frame = |output_limit, retry| {
+        Frame::Event(RunEvent::new(
+            support::session(),
+            support::run(),
+            8,
+            EventPayload::ModelResponseDiscarded {
+                turn: TurnId::new("turn-1").unwrap(),
+                output_limit,
+                retry,
+            },
+        ))
+    };
+    let legacy = frame(None, false);
+    assert_eq!(
+        encode(&legacy)["payload"],
+        serde_json::json!({"type":"model-response-discarded", "turn":"turn-1"})
+    );
+    round_trip(&legacy);
+    for kind in [
+        OutputLimitNotice::Reasoning,
+        OutputLimitNotice::Text,
+        OutputLimitNotice::Tool,
+        OutputLimitNotice::OversizedEdit,
+        OutputLimitNotice::Empty,
+    ] {
+        for retry in [false, true] {
+            round_trip(&frame(Some(kind), retry));
+        }
+    }
+    let mut encoded = encode(&legacy);
+    encoded["payload"]["output_limit"] = Value::from("reasoning");
+    let parse = |value: &Value| decode(value.as_object().unwrap().clone());
+    assert_eq!(
+        parse(&encoded),
+        Ok(frame(Some(OutputLimitNotice::Reasoning), false))
+    );
+    encoded["payload"]["retry"] = Value::from("yes");
+    assert_eq!(parse(&encoded), Err(DecodeError::InvalidField("retry")));
+    encoded["payload"]["retry"] = Value::from(false);
+    encoded["payload"]["output_limit"] = Value::from("unknown");
+    assert_eq!(
+        parse(&encoded),
+        Err(DecodeError::InvalidField("output_limit"))
+    );
 }

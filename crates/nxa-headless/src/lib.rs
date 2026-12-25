@@ -1043,8 +1043,21 @@ fn format_event(event: &RunEvent) -> String {
         } => {
             format!("{head}model-response response-validated={response_validated}")
         }
-        EventPayload::ModelResponseDiscarded { turn } => {
-            format!("{head}model-response-discarded turn={}", turn.as_str())
+        EventPayload::ModelResponseDiscarded {
+            turn,
+            output_limit,
+            retry,
+        } => {
+            let mut line = format!("{head}model-response-discarded turn={}", turn.as_str());
+            if let Some(output_limit) = output_limit {
+                line.push_str(" output-limit=");
+                line.push_str(output_limit.as_str());
+                line.push_str(" retry=");
+                line.push_str(if *retry { "true" } else { "false" });
+            } else if *retry {
+                line.push_str(" retry=true");
+            }
+            line
         }
         EventPayload::ModelRequestRetrying {
             turn,
@@ -2541,6 +2554,57 @@ mod cov_topup_private {
         );
         // The raw preview text is never emitted, only its decoded length.
         assert!(!output.contains("half"));
+    }
+
+    #[test]
+    fn discarded_response_records_output_limit_cause_and_retry_plan() {
+        let turn = TurnId::new("t1-0").expect("valid turn");
+        let generic = format_event(&event(
+            1,
+            EventPayload::ModelResponseDiscarded {
+                turn: turn.clone(),
+                output_limit: None,
+                retry: false,
+            },
+        ));
+        assert_eq!(
+            generic,
+            "rev=m0-test-1 type=event seq=1 run=run-1 kind=model-response-discarded turn=t1-0"
+        );
+        for (cause, name) in [
+            (nxa_core::OutputLimitNotice::Reasoning, "reasoning"),
+            (nxa_core::OutputLimitNotice::Text, "text"),
+            (nxa_core::OutputLimitNotice::Tool, "tool"),
+            (nxa_core::OutputLimitNotice::OversizedEdit, "oversized_edit"),
+            (nxa_core::OutputLimitNotice::Empty, "empty"),
+        ] {
+            let line = format_event(&event(
+                2,
+                EventPayload::ModelResponseDiscarded {
+                    turn: turn.clone(),
+                    output_limit: Some(cause),
+                    retry: true,
+                },
+            ));
+            assert_eq!(
+                line,
+                format!(
+                    "rev=m0-test-1 type=event seq=2 run=run-1 kind=model-response-discarded turn=t1-0 output-limit={name} retry=true"
+                )
+            );
+        }
+        let stopped = format_event(&event(
+            3,
+            EventPayload::ModelResponseDiscarded {
+                turn,
+                output_limit: Some(nxa_core::OutputLimitNotice::Empty),
+                retry: false,
+            },
+        ));
+        assert!(
+            stopped.ends_with("output-limit=empty retry=false"),
+            "{stopped}"
+        );
     }
 
     #[test]

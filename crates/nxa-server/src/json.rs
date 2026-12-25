@@ -212,8 +212,19 @@ pub fn event_json(event: &RunEvent) -> Value {
             "model-request-finished",
             json!({ "turn": turn.as_str(), "response_validated": response_validated }),
         ),
-        EventPayload::ModelResponseDiscarded { turn } => {
-            ("model-response-discarded", json!({ "turn": turn.as_str() }))
+        EventPayload::ModelResponseDiscarded {
+            turn,
+            output_limit,
+            retry,
+        } => {
+            let mut detail = json!({ "turn": turn.as_str() });
+            if let Some(output_limit) = output_limit {
+                detail["output_limit"] = json!(output_limit.as_str());
+                detail["retry"] = json!(*retry);
+            } else if *retry {
+                detail["retry"] = json!(true);
+            }
+            ("model-response-discarded", detail)
         }
         EventPayload::ModelRequestRetrying {
             turn,

@@ -593,7 +593,7 @@ contracts:
 | `reasoning-redacted` | Compatibility status for older servers; no hidden content |
 | `model-request-started/finished` | Waiting/status transitions; a task request's estimate updates the context meter |
 | `model-request-retrying` | Retry status with attempt, maximum attempts, and delay; no provisional output is implied |
-| `model-response-discarded` | Warning notice |
+| `model-response-discarded` | Warning notice naming the output-limit cause and whether a recovery retry is planned when present; generic notice otherwise |
 | `context-reduced` | Informational notice |
 | `tool-call-preview` | Preparing-tool status |
 | `tool-started` | Tool card with safe arguments preview; adjacent commands in the same run reuse one row, showing the latest command until the group ends, then the command count |

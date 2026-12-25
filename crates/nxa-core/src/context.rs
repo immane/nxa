@@ -151,7 +151,7 @@ impl ContextManagementSettings {
     #[must_use]
     pub fn output_reserve_tokens(&self, window: u64) -> u64 {
         (window / 4)
-            .clamp(1, 16_384)
+            .clamp(1, 65_536)
             .max(u64::from(self.max_output_tokens.unwrap_or(0)))
     }
 
@@ -215,7 +215,7 @@ mod tests {
     #[test]
     fn known_window_trigger_uses_tokens_and_headroom_not_a_fixed_byte_ceiling() {
         let mut settings = ContextManagementSettings::default();
-        assert_eq!(settings.compaction_trigger_tokens(131_072), 104_857);
+        assert_eq!(settings.compaction_trigger_tokens(131_072), 90_112);
         assert_eq!(settings.compaction_trigger_tokens(1_000_000), 800_000);
         assert_eq!(
             settings.max_conversation_bytes(),
@@ -238,13 +238,21 @@ mod tests {
     #[test]
     fn output_reserve_preserves_defaults_and_covers_explicit_cap() {
         let mut settings = ContextManagementSettings::default();
-        for (window, reserve) in [(0, 1), (3, 1), (32_768, 8_192), (131_072, 16_384)] {
+        for (window, reserve) in [
+            (0, 1),
+            (3, 1),
+            (32_768, 8_192),
+            (65_536, 16_384),
+            (131_072, 32_768),
+            (262_144, 65_536),
+            (1_000_000, 65_536),
+        ] {
             assert_eq!(settings.output_reserve_tokens(window), reserve);
         }
-        settings.max_output_tokens = Some(32_768);
-        assert_eq!(settings.output_reserve_tokens(131_072), 32_768);
+        settings.max_output_tokens = Some(100_000);
+        assert_eq!(settings.output_reserve_tokens(1_000_000), 100_000);
         settings.max_output_tokens = Some(1);
-        assert_eq!(settings.output_reserve_tokens(131_072), 16_384);
+        assert_eq!(settings.output_reserve_tokens(131_072), 32_768);
     }
 
     #[test]
