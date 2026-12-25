@@ -80,8 +80,11 @@ model kept thinking or whether its reasoning repeated.
   candidate/progress counts, classification, the runtime request cap when
   known (adapter-delegated defaults stay unknown), adjustment action and the
   previous failure class. No raw reasoning, prompts, credentials or argument
-  contents are logged. Repeating exhaustion is still bounded by the single
-  consecutive recovery; no separate cross-run loop detector was introduced.
+  contents are logged. Provider access-recovery diagnostics also record the
+  error category, safe error message, correlation phase and HTTP status when
+  present; partial output and request content stay unlogged. Repeating
+  exhaustion is still bounded by the single consecutive recovery; no separate
+  cross-run loop detector was introduced.
 
 ## Verification (22U recovery baseline, before 64K follow-up)
 

@@ -4309,7 +4309,7 @@ function handleEvent(event, checkStreamGap = true) {
       markStreamingDone();
       break;
     case 'model-response-discarded': {
-      let text = 'An incomplete model response was discarded.';
+      let text = 'An incomplete model response was discarded after a provider stream or protocol failure.';
       const causes = {
         reasoning: 'The model reached its output limit during reasoning.',
         text: 'The model reached its output limit mid-answer.',

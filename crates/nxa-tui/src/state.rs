@@ -1418,8 +1418,9 @@ impl AppState {
                     format!("{reason}; response discarded, no proposed actions ran; {plan}")
                 } else {
                     format!(
-                        "model response {} was discarded as incomplete; its partial text and proposed actions were not accepted",
-                        turn.as_str()
+                        "model response {} was discarded as incomplete after a provider stream or protocol failure; its partial text and proposed actions were not accepted{}",
+                        turn.as_str(),
+                        if *retry { "; retry planned" } else { "" }
                     )
                 };
                 self.push_system(notice);
@@ -3742,23 +3743,27 @@ mod tests {
 
     #[test]
     fn discarded_model_response_is_visibly_marked_in_transcript() {
-        let mut state = AppState::new();
-        assert!(state.apply_event(&started(0)));
-        let (session, run) = session_run();
-        assert!(state.apply_event(&RunEvent::new(
-            session,
-            run,
-            1,
-            EventPayload::ModelResponseDiscarded {
-                turn: nxa_core::TurnId::new("t1-0").expect("valid"),
-                output_limit: None,
-                retry: false,
-            },
-        )));
-        let notice = render_entry_lines(state.entries.back().unwrap(), 200).join("\n");
-        assert!(notice.contains("discarded as incomplete"));
-        assert!(notice.contains("partial text and proposed actions were not accepted"));
-        assert!(!notice.contains("output limit"));
+        for retry in [false, true] {
+            let mut state = AppState::new();
+            assert!(state.apply_event(&started(0)));
+            let (session, run) = session_run();
+            assert!(state.apply_event(&RunEvent::new(
+                session,
+                run,
+                1,
+                EventPayload::ModelResponseDiscarded {
+                    turn: nxa_core::TurnId::new("t1-0").expect("valid"),
+                    output_limit: None,
+                    retry,
+                },
+            )));
+            let notice = render_entry_lines(state.entries.back().unwrap(), 200).join("\n");
+            assert!(notice.contains("discarded as incomplete"));
+            assert!(notice.contains("provider stream or protocol failure"));
+            assert!(notice.contains("partial text and proposed actions were not accepted"));
+            assert_eq!(notice.contains("retry planned"), retry);
+            assert!(!notice.contains("output limit"));
+        }
     }
 
     #[test]

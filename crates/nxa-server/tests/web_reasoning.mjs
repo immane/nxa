@@ -71,7 +71,7 @@ test('discarded responses explain the limit without claiming execution or a succ
     handleEvent({seq: 3, kind: 'model-response-discarded', detail: {turn: 'legacy'}});`);
   assert.match(run('notices[0]'), /during reasoning.*Retry planned/);
   assert.match(run('notices[1]'), /tool call.*No proposed actions ran.*No retry/);
-  assert.equal(run('notices[2]'), 'An incomplete model response was discarded.');
+  assert.equal(run('notices[2]'), 'An incomplete model response was discarded after a provider stream or protocol failure.');
 });
 
 test('live thinking starts collapsed, batches literal text and follows the last line', () => {

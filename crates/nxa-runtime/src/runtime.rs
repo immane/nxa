@@ -3585,13 +3585,24 @@ impl Runtime {
                     _ => Terminal::failed(error),
                 })
         };
+        let phase = error
+            .correlation()
+            .iter()
+            .find(|(key, _)| key == "phase")
+            .map_or("none", |(_, value)| value.as_str());
+        let http_status = error
+            .correlation()
+            .iter()
+            .find(|(key, _)| key == "http_status")
+            .map_or("none", |(_, value)| value.as_str());
         self.shared.diagnostic(format_args!(
-            "nxa-runtime: provider access recovery run={} turn={} attempt={}/{} delay_seconds={} error_category={category:?}",
+            "nxa-runtime: provider access recovery run={} turn={} attempt={}/{} delay_seconds={} error_category={category:?} phase={phase} http_status={http_status} message={}",
             run.as_str(),
             turn.as_str(),
             attempt.saturating_add(1),
             MAX_PROVIDER_RECOVERY_ATTEMPTS.saturating_add(1),
             delay.as_secs(),
+            error.message(),
         ));
         loop {
             if let Some(terminal) = self.active_terminal(run).await {
@@ -13540,15 +13551,20 @@ mod cov_runtime_topup_private {
         );
         assert_eq!(provider_recovery_delay(usize::MAX).as_secs(), 60);
         let failure = || {
+            let mut correlation = nxa_core::CorrelationData::new();
+            correlation
+                .push("phase", "response_stream")
+                .expect("static phase is safe");
             vec![
                 ProviderEvent::TextDelta {
                     item_key: "partial".into(),
                     text: "private partial output".into(),
                 },
                 ProviderEvent::Failed(
-                    AgentError::new(
+                    AgentError::with_correlation(
                         ErrorCategory::Protocol,
-                        "private transport detail",
+                        "provider stream ended without termination",
+                        correlation,
                         RetryGuidance::RetryAfterBackoff,
                     )
                     .unwrap(),
@@ -13605,6 +13621,9 @@ mod cov_runtime_topup_private {
         assert!(log.contains("delay_seconds=1 error_category=Protocol"));
         assert!(log.contains("attempt=2/3"));
         assert!(log.contains("delay_seconds=2 error_category=Protocol"));
+        assert!(log.contains(
+            "phase=response_stream http_status=none message=provider stream ended without termination"
+        ));
         assert!(!log.contains("private"));
         let requests = bed.provider.requests.lock().unwrap();
         assert_eq!(requests.len(), 3);
