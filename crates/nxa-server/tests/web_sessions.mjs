@@ -222,6 +222,38 @@ test('selecting saved or parked sessions changes the highlight without reorderin
   assert.match(rows()[1].textContent, /Different local title/);
 });
 
+test('starting a task moves its session to the top while selection leaves order unchanged', () => {
+  const { state, dom, run, evaluate, storage } = fixture();
+  state.savedSessions = [
+    { session: 'sess-a', title: 'First task', messages: 9, project: 'proj-a' },
+    { session: 'sess-b', title: 'Second task', messages: 4, project: 'proj-a' },
+    { session: 'sess-c', title: 'Third task', messages: 1, project: 'proj-a' },
+  ];
+  run();
+  const order = () => dom.sidebarTree.querySelectorAll('.tree-session').map(row => row.dataset.session);
+  assert.deepEqual(order(), ['sess-a', 'sess-b', 'sess-c']);
+
+  evaluate("markSessionActivity('sess-c')");
+  state.session = 'sess-b';
+  state.sessionProjectId = 'proj-a';
+  run();
+  assert.deepEqual(order(), ['sess-c', 'sess-a', 'sess-b'], 'selection does not move the row');
+
+  evaluate("markSessionActivity('sess-b')");
+  run();
+  assert.deepEqual(order(), ['sess-b', 'sess-c', 'sess-a']);
+  assert.ok(JSON.parse(storage.get('nxa.session-activity'))['sess-b'] > 0);
+
+  const restored = fixture();
+  restored.storage.set('nxa.session-activity', storage.get('nxa.session-activity'));
+  restored.state.savedSessions = state.savedSessions;
+  restored.run();
+  assert.deepEqual(
+    restored.dom.sidebarTree.querySelectorAll('.tree-session').map(row => row.dataset.session),
+    ['sess-b', 'sess-c', 'sess-a'],
+  );
+});
+
 test('projects collapse without losing session entries', () => {
   const { state, dom, run, setIndex } = fixture();
   state.savedSessions = [{ session: 'sess-a', title: 'First task', messages: 9, active: false }];

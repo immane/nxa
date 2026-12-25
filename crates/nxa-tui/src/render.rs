@@ -604,7 +604,7 @@ fn render_overlay(state: &AppState, area: Rect, buf: &mut Buffer) {
             let Some(choice) = state.session_choices().get(*index) else {
                 continue;
             };
-            sanitize(&format!("{} · {}", choice.label, choice.id))
+            sanitize(&choice.label)
         } else {
             let Some(choice) = state.model_choices().get(*index) else {
                 continue;
@@ -615,7 +615,7 @@ fn render_overlay(state: &AppState, area: Rect, buf: &mut Buffer) {
             }
             label
         };
-        // Hard-truncate to the popup width so long ids cannot overflow.
+        // Hard-truncate to the popup width so long labels cannot overflow.
         label = label
             .chars()
             .take(inner.width.saturating_sub(2) as usize)
@@ -3470,6 +3470,30 @@ mod cov_render_private {
             rows.iter().any(|row| row.contains("▸")),
             "the cursor names its row: {rows:?}"
         );
+    }
+
+    #[test]
+    fn session_picker_shows_labels_without_session_ids() {
+        let mut state = AppState::new();
+        state.open_session_picker(vec![
+            crate::state::SessionChoice {
+                id: "sess-live-id".to_owned(),
+                label: "s1 [active] · Ready".to_owned(),
+                saved: false,
+            },
+            crate::state::SessionChoice {
+                id: "sess-saved-id".to_owned(),
+                label: "saved · revision 3".to_owned(),
+                saved: true,
+            },
+        ]);
+        let area = Rect::new(0, 0, 80, 24);
+        let rows = rows_of(area, |buf| render_overlay(&state, area, buf));
+        let frame = rows.join("\n");
+        assert!(frame.contains("s1 [active] · Ready"), "{rows:?}");
+        assert!(frame.contains("saved · revision 3"), "{rows:?}");
+        assert!(!frame.contains("sess-live-id"), "{rows:?}");
+        assert!(!frame.contains("sess-saved-id"), "{rows:?}");
     }
 
     #[test]

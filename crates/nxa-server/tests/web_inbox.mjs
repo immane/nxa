@@ -54,6 +54,7 @@ function fixture() {
   const messages = [];
   const children = [];
   const pendingRows = [];
+  const marks = [];
   const state = { session: 'session', run: 'first', active: true, connected: true };
   const dom = {
     message: { value: 'second task' },
@@ -90,6 +91,8 @@ function fixture() {
     }),
     renderChildCompletion: item => children.push(item),
     appendUserMessage: text => messages.push(text),
+    markSessionActivity: id => marks.push(id),
+    renderSidebarTree() {},
     ensureSession: async () => {},
     savedSessionCanSend: () => true,
     attachStream: async () => {},
@@ -100,7 +103,7 @@ function fixture() {
     renderMarkdown: (element, answer) => { element.textContent = answer; },
   });
   vm.runInContext(functions, context);
-  return { state, dom, inbox, submitted, rendered, messages, children, pendingRows, run: code => vm.runInContext(code, context) };
+  return { state, dom, inbox, submitted, rendered, messages, children, pendingRows, marks, run: code => vm.runInContext(code, context) };
 }
 
 test('sending while active queues without displaying the waiting prompt as a user turn', async () => {
@@ -119,6 +122,7 @@ test('sending while active queues without displaying the waiting prompt as a use
   assert.equal(f.rendered[0].items[0].input, 'second task');
   assert.equal(row.removed, true);
   assert.deepEqual(f.messages, []);
+  assert.deepEqual(f.marks, [], 'queueing waits for the run to start before reordering');
 });
 
 test('the next accepted inbox run is adopted once without submitting it again', async () => {
@@ -132,6 +136,7 @@ test('the next accepted inbox run is adopted once without submitting it again', 
   assert.equal(f.state.active, true);
   assert.deepEqual(f.messages, ['second task']);
   assert.equal(f.submitted.length, 0);
+  assert.deepEqual(f.marks, ['session'], 'an adopted run becomes the latest task start');
 });
 
 test('an adopted child follow-up is displayed without a fabricated user turn', async () => {
@@ -148,6 +153,7 @@ test('an adopted child follow-up is displayed without a fabricated user turn', a
   assert.deepEqual(f.messages, []);
   assert.equal(f.children.length, 1);
   assert.equal(f.children[0].job_id, 'job-1');
+  assert.deepEqual(f.marks, ['session']);
 });
 
 test('/btw opens a separate answer without queueing or adding a user turn', async () => {

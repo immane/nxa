@@ -7,6 +7,7 @@
 //! directly. Sequence numbers are assigned after text batching so published
 //! events stay contiguous.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::error::{AgentError, ErrorCategory, RetryGuidance, is_bounded_safe_text};
@@ -223,6 +224,7 @@ pub struct CommandResponse {
     error: Option<AgentError>,
     run: Option<RunId>,
     listing: Option<crate::store::SessionListing>,
+    session_titles: HashMap<SessionId, String>,
     restored_session: Option<crate::SessionId>,
     restored_history: Vec<crate::provider::ModelContextItem>,
     restored_omitted_items: usize,
@@ -239,6 +241,7 @@ impl CommandResponse {
             error: None,
             run,
             listing: None,
+            session_titles: HashMap::new(),
             restored_session: None,
             restored_history: Vec::new(),
             restored_omitted_items: 0,
@@ -285,6 +288,19 @@ impl CommandResponse {
     pub fn with_session_listing(mut self, listing: crate::store::SessionListing) -> Self {
         self.listing = Some(listing);
         self
+    }
+
+    /// Attaches indexed first-prompt labels for listed saved sessions.
+    #[must_use]
+    pub fn with_session_titles(mut self, titles: HashMap<SessionId, String>) -> Self {
+        self.session_titles = titles;
+        self
+    }
+
+    /// Returns the display titles that accompany a session listing.
+    #[must_use]
+    pub fn session_titles(&self) -> &HashMap<SessionId, String> {
+        &self.session_titles
     }
 
     #[must_use]
@@ -1392,6 +1408,7 @@ mod cov_commands_private {
             error: None,
             run: None,
             listing: None,
+            session_titles: HashMap::new(),
             restored_session: None,
             restored_history: Vec::new(),
             restored_omitted_items: 0,

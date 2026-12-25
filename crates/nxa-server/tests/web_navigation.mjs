@@ -97,6 +97,7 @@ function fixture(respond, streams) {
   const messages = [];
   const rendered = [];
   const statuses = [];
+  const activityMarks = [];
   const timers = new Map();
   let nextTimer = 0;
   const makeNode = (tag, css, text) => ({
@@ -130,6 +131,7 @@ function fixture(respond, streams) {
     },
     savedSessionMeta: () => ({}), rememberSession() {}, rememberCurrentSession() {},
     stopSessionStream() {}, ensureProjectExpanded() {}, renderSidebarTree() {},
+    markSessionActivity: (id) => activityMarks.push(id),
     updateSessionDisplay() {}, populateModels() {}, renderPromptInbox(inbox) { state.inbox = inbox; },
     refreshSavedSessions: async () => {}, setRunStatus: (label) => statuses.push(label),
     projectImageObserver: undefined, observeProjectImages() {},
@@ -209,7 +211,8 @@ function fixture(respond, streams) {
     ]) vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);
   }
   return {
-    state, dom, requests, notices, messages, rendered, statuses, run: (code) => vm.runInContext(code, context),
+    state, dom, requests, notices, messages, rendered, statuses, activityMarks,
+    run: (code) => vm.runInContext(code, context),
     tick() {
       for (const [id, fn] of [...timers]) if (timers.delete(id)) fn();
     },
@@ -749,6 +752,7 @@ test('sending immediately shows one pending user message and confirms it after r
   assert.equal(f.messages.length, 1);
   assert.equal(status.removed, true);
   assert.deepEqual(f.notices, []);
+  assert.deepEqual(f.activityMarks, ['old']);
 });
 
 for (const { name, fail, requests, message, unknown = false, saved = true } of [

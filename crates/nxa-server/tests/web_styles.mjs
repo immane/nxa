@@ -59,6 +59,11 @@ test('collapsed command summaries stay on one line and only open summaries wrap'
   assert.ok(wrapping[0].selectors.split(',').every((selector) => selector.includes('[open]')));
 });
 
+test('text selection follows the active theme accent', () => {
+  assert.match(rule('::selection'), /background:\s*color-mix\(in srgb,\s*var\(--accent\)\s+\d+%,\s*transparent\)\s*;/);
+  assert.doesNotMatch(css, /:root\[data-theme="[^"]+"\]\s*::selection/);
+});
+
 test('only dropdown controls render without a border', () => {
   assert.match(rule('select'), /border-color:\s*transparent\s*;/);
   assert.doesNotMatch(css, /border-color:\s*transparent\s*!important/);

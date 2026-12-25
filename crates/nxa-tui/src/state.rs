@@ -881,7 +881,7 @@ pub struct ModelChoice {
 pub struct SessionChoice {
     /// Exact session identity, never a display label or numeric index.
     pub id: String,
-    /// Safe display label including live status or saved revision.
+    /// Safe display label including live status or saved title.
     pub label: String,
     /// Saved sessions must be explicitly restored before use.
     pub saved: bool,

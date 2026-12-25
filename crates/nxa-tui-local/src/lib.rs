@@ -134,21 +134,24 @@ impl InProcessSession {
             let result = tokio::task::spawn_blocking(move || {
                 let mut cursor = None;
                 let mut entries = Vec::new();
+                let mut titles = HashMap::new();
                 loop {
                     let page = store.list_page(cursor.as_ref(), limit)?;
                     entries.extend(page.sessions);
+                    titles.extend(page.titles);
                     cursor = page.next;
                     if cursor.is_none() {
-                        return Ok::<_, AgentError>(entries);
+                        return Ok::<_, AgentError>((entries, titles));
                     }
                 }
             })
             .await
             .unwrap_or_else(|_| Err(missing_store_error()));
             return match result {
-                Ok(entries) => {
+                Ok((entries, titles)) => {
                     CommandResponse::new(request, nxa_core::CommandReply::Accepted, None)
                         .with_sessions(entries)
+                        .with_session_titles(titles)
                 }
                 Err(e) => CommandResponse::new(request, nxa_core::CommandReply::Rejected, None)
                     .with_error(e),

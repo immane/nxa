@@ -963,6 +963,8 @@ function plainTitle(text) {
 }
 
 function compareSessionEntries(left, right) {
+  const activity = (right.activityAt || 0) - (left.activityAt || 0);
+  if (activity) return activity;
   const messages = (right.messages || 0) - (left.messages || 0);
   if (messages) return messages;
   return left.title.localeCompare(right.title) || left.session.localeCompare(right.session);
@@ -999,6 +1001,7 @@ function buildSessionGroups() {
       session: saved.session,
       title: plainTitle(saved.title || (typeof meta.title === 'string' ? meta.title : '')) || 'Saved session',
       messages: Number(saved.messages) || 0,
+      activityAt: sessionActivityAt(saved.session),
       active: saved.active === true,
       current: false,
       saved: true,
@@ -1008,10 +1011,11 @@ function buildSessionGroups() {
   for (const [id, view] of state.parkedSessions || []) {
     const found = entries.get(id);
     const activity = view.activity;
-    if (found) Object.assign(found, { activity, outcome: view.outcome });
+    if (found) Object.assign(found, { activity, outcome: view.outcome, activityAt: sessionActivityAt(id) });
     else entries.set(id, {
       session: id, title: view.fields.sessionTitle || 'New conversation', messages: 0,
       activity, outcome: view.outcome, active: false, current: false, saved: false,
+      activityAt: sessionActivityAt(id),
       project: enabled ? view.fields.sessionProjectId || '' : '',
     });
   }
@@ -1022,6 +1026,7 @@ function buildSessionGroups() {
       // Keep the sort title stable; the row can display the current view's title.
       title: listed?.title || state.sessionTitle || 'New conversation',
       messages: listed?.messages || 0,
+      activityAt: sessionActivityAt(state.session),
       active: state.active,
       current: true,
       saved: listed?.saved === true,
@@ -2401,6 +2406,64 @@ function rememberSession(id, changes = {}) {
   writeSessionIndex(index);
 }
 
+// Task starts order the sidebar per browser. Selection alone never touches it.
+const SESSION_ACTIVITY_KEY = 'nxa.session-activity';
+const SESSION_ACTIVITY_LIMIT = 256;
+
+function readSessionActivity() {
+  if (state.sessionActivity instanceof Map) return state.sessionActivity;
+  const activity = new Map();
+  try {
+    const value = JSON.parse(localStorage.getItem(SESSION_ACTIVITY_KEY) || '{}');
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      for (const [id, stamp] of Object.entries(value)) {
+        if (typeof stamp === 'number' && Number.isFinite(stamp) && stamp > 0) {
+          activity.set(id, stamp);
+        }
+      }
+    }
+  } catch {
+    // Ordering remains in memory when browser storage is unavailable.
+  }
+  state.sessionActivity = activity;
+  return activity;
+}
+
+function writeSessionActivity(activity) {
+  try {
+    const kept = [...activity.entries()]
+      .sort((left, right) => right[1] - left[1])
+      .slice(0, SESSION_ACTIVITY_LIMIT);
+    localStorage.setItem(SESSION_ACTIVITY_KEY, JSON.stringify(Object.fromEntries(kept)));
+  } catch {
+    // Ordering remains in memory when browser storage is unavailable.
+  }
+}
+
+function sessionActivityAt(id) {
+  const stamp = readSessionActivity().get(id);
+  return typeof stamp === 'number' ? stamp : 0;
+}
+
+function markSessionActivity(id) {
+  if (!id) return;
+  const activity = readSessionActivity();
+  let latest = 0;
+  for (const stamp of activity.values()) {
+    if (stamp > latest) latest = stamp;
+  }
+  const stamp = Math.max(Date.now(), latest + 1, (activity.get(id) || 0) + 1);
+  activity.delete(id);
+  activity.set(id, stamp);
+  if (activity.size > SESSION_ACTIVITY_LIMIT) {
+    const oldest = [...activity.entries()]
+      .sort((left, right) => left[1] - right[1])
+      .slice(0, activity.size - SESSION_ACTIVITY_LIMIT);
+    for (const [oldId] of oldest) activity.delete(oldId);
+  }
+  writeSessionActivity(activity);
+}
+
 let desktopSelectionWrite = Promise.resolve();
 
 function rememberCurrentSession(id) {
@@ -3697,6 +3760,7 @@ async function refreshPromptInbox(session = state.session, { adopt = false, foll
           : previousRun === null ? recent.find(item => item.run === inbox.active_run)
             : recent.find(item => item.kind === 'child-completion' && item.parent_run === previousRun);
         if (next) {
+          markSessionActivity(session);
           if (view) {
             view.events.push({ start: next });
             view.run = next.run;
@@ -3708,6 +3772,7 @@ async function refreshPromptInbox(session = state.session, { adopt = false, foll
           } else {
             startDisplayingRun(next.run, next.input, inboxImageRetry(next));
             if (next.kind === 'child-completion') renderChildCompletion(next);
+            renderSidebarTree();
           }
           return;
         }
@@ -3915,9 +3980,11 @@ async function sendMessage({ steer = false } = {}) {
     }
 
     if (queued) pending.root.remove();
+    markSessionActivity(state.session);
     startDisplayingRun(reply.run, display, imageFiles.length ? {
       text: draft, files: textFiles,
     } : null, queued ? null : pending);
+    renderSidebarTree();
   } catch (error) {
     if (error instanceof ApiError) {
       pending.root.remove();
