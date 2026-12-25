@@ -502,9 +502,9 @@ body {
   background: transparent;
 }
 
-:root[data-theme="matrix"] ::selection {
-  background: rgb(61 255 127 / 30%);
-  color: #effff3;
+/* Text selection follows the active palette instead of a fixed system blue. */
+::selection {
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
 }
 
 [hidden] {
