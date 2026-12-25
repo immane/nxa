@@ -5036,7 +5036,7 @@ fn draw(
     terminal
         .draw(|frame| {
             if let Some(dialog) = &front.connect {
-                dialog.draw(frame);
+                dialog.draw(frame, &front.state.settings().theme);
             } else {
                 render(&mut front.state, frame.size(), frame.buffer_mut(), focus);
             }
