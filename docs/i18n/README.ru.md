@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Лицензия: MIT" /></a>
-  <a href="../releases/v0.5.2-beta.3.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.3-orange.svg" alt="Стадия: Beta" /></a>
+  <a href="../releases/v0.5.2-beta.4.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.4-orange.svg" alt="Стадия: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -199,7 +199,7 @@ Pi.
 ## Начало работы
 
 **Обновляетесь на macOS или Linux?** [Сначала проверьте хранилище
-сессий](../releases/v0.5.2-beta.3.md). Новый индекс требует поля `title`, в том
+сессий](../releases/v0.5.2-beta.4.md). Новый индекс требует поля `title`, в том
 числе для пользователей, переходящих с v0.5.2-beta.0. Отдельный скрипт миграции
 доступен только для macOS.
 
@@ -422,9 +422,9 @@ sequenceDiagram
 
 ## Статус проекта
 
-**0.5.2-beta.3.** nxa находится на стадии беты. Управление расширениями на уровне
+**0.5.2-beta.4.** nxa находится на стадии беты. Управление расширениями на уровне
 приложений экспериментально и включается по желанию. См. [примечания к
-выпуску](../releases/v0.5.2-beta.3.md), [этапы
+выпуску](../releases/v0.5.2-beta.4.md), [этапы
 разработки](../tasks/08-architecture-migration.md) и [руководство по участию в
 проекте](../../CONTRIBUTING.md).
 
