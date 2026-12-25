@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   GuestPreviewSession,
   GuestRequestPool,
+  PREVIEW_BASE_ORIGIN,
+  PREVIEW_CSP,
   PREVIEW_LIMITS,
   PreviewAssets,
   processCss,
@@ -45,6 +47,12 @@ function poolWith(routes, requests) {
     },
   };
 }
+
+test("preview documents resolve relative URLs against a synthetic invalid base, never the outer site", () => {
+  assert.equal(new URL(PREVIEW_BASE_ORIGIN).hostname.endsWith(".invalid"), true);
+  assert.ok(PREVIEW_CSP.includes(`base-uri ${PREVIEW_BASE_ORIGIN}`));
+  assert.equal(PREVIEW_CSP.includes("base-uri 'none'"), false);
+});
 
 test("PreviewAssets bounds repeated inline references by cumulative bytes", async () => {
   const requests = [];

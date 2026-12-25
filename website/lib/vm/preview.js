@@ -32,6 +32,14 @@ export const PREVIEW_LIMITS = Object.freeze({
   LOAD_TIMEOUT_MS: 30000,
 });
 
+const PREVIEW_LOAD_CHECK_MS = 250;
+
+// `srcdoc` documents inherit the embedding page's base URL, so relative
+// navigations would otherwise resolve to the outer site and nest it in the
+// preview iframe. Give the guest its own unresolvable base and map requests
+// built from it back to the guest port in the runtime.
+export const PREVIEW_BASE_ORIGIN = "http://nxa-preview.invalid";
+
 export const PREVIEW_CSP = [
   "default-src 'none'",
   "script-src 'unsafe-inline'",
@@ -45,7 +53,7 @@ export const PREVIEW_CSP = [
   "worker-src 'none'",
   "manifest-src 'none'",
   "form-action 'none'",
-  "base-uri 'none'",
+  `base-uri ${PREVIEW_BASE_ORIGIN}`,
 ].join("; ");
 
 const FORBIDDEN_REQUEST_HEADERS = new Set([
@@ -701,10 +709,20 @@ async function transformHtml(html, { port, path, assets, token }) {
   const csp = documentNode.createElement("meta");
   csp.setAttribute("http-equiv", "Content-Security-Policy");
   csp.setAttribute("content", PREVIEW_CSP);
+  const base = documentNode.createElement("base");
+  base.setAttribute("href", `${PREVIEW_BASE_ORIGIN}${path}`);
   const runtime = documentNode.createElement("script");
   runtime.setAttribute("data-nxa-preview-runtime", "");
-  runtime.textContent = buildRuntimeScript({ port, path, token, scriptError: scriptError?.slice(0, 300) });
+  runtime.textContent = buildRuntimeScript({
+    port,
+    path,
+    token,
+    baseOrigin: PREVIEW_BASE_ORIGIN,
+    hostOrigin: typeof globalThis.location?.origin === "string" ? globalThis.location.origin : "",
+    scriptError: scriptError?.slice(0, 300),
+  });
   head.insertBefore(runtime, head.firstChild);
+  head.insertBefore(base, head.firstChild);
   head.insertBefore(csp, head.firstChild);
   const transformedHtml = `<!doctype html>\n${root.outerHTML}`;
   if (utf8ByteLength(transformedHtml) > PREVIEW_LIMITS.MAX_DOCUMENT_BYTES) {
@@ -767,6 +785,7 @@ export class GuestPreviewSession {
     this.currentPath = "/";
     this.loadAbort = null;
     this.runtime = new Map();
+    this.loadCheck = null;
     this.disposed = false;
     this.onMessage = (event) => this.#handleMessage(event);
     window.addEventListener("message", this.onMessage);
@@ -854,6 +873,7 @@ export class GuestPreviewSession {
     this.token = token;
     this.visualsPaused = false;
     this.currentPath = normalized;
+    iframe.addEventListener("load", () => this.#verifyFrame(iframe, generation, token));
     this.container.replaceChildren(iframe);
     return {
       rendered: true,
@@ -862,6 +882,48 @@ export class GuestPreviewSession {
       path: normalized,
       assets: transformed.assets,
     };
+  }
+
+  #verifyFrame(frame, generation, token) {
+    if (
+      this.disposed
+      || this.frame !== frame
+      || this.token !== token
+      || generation !== this.generation
+    ) return;
+    clearTimeout(this.loadCheck?.timer);
+    const timer = setTimeout(() => {
+      if (
+        this.disposed
+        || this.frame !== frame
+        || this.token !== token
+        || generation !== this.generation
+      ) return;
+      this.loadCheck = null;
+      this.#blockGuestNavigation();
+    }, PREVIEW_LOAD_CHECK_MS);
+    this.loadCheck = { frame, token, timer };
+    try {
+      frame.contentWindow?.postMessage({ __nxaPreview: true, token, type: "ping" }, "*");
+    } catch {
+      // The timeout replaces a frame that no longer runs the preview runtime.
+    }
+  }
+
+  #blockGuestNavigation() {
+    const frame = this.frame;
+    this.frame = null;
+    this.token = "";
+    this.generation += 1;
+    this.loadAbort?.abort();
+    this.loadAbort = null;
+    this.#cancelRuntime();
+    frame?.remove();
+    renderGuestResponse(this.container, {
+      status: 403,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+      body: "Preview blocked navigation outside the guest port.",
+    }, { title: this.title });
   }
 
   async #submitForm(message) {
@@ -944,6 +1006,8 @@ export class GuestPreviewSession {
   }
 
   #cancelRuntime() {
+    clearTimeout(this.loadCheck?.timer);
+    this.loadCheck = null;
     this.clearVisuals();
     for (const controller of this.runtime.values()) {
       try {
@@ -993,6 +1057,13 @@ export class GuestPreviewSession {
     const message = event.data;
     if (!message || typeof message !== "object" || message.__nxaPreview !== true) return;
     if (!this.token || message.token !== this.token) return;
+    if (message.type === "pong") {
+      if (this.loadCheck?.token === this.token) {
+        clearTimeout(this.loadCheck.timer);
+        this.loadCheck = null;
+      }
+      return;
+    }
     if (message.type === "effect") {
       if (!this.visualsPaused) this.effects?.handle(message);
       return;
@@ -1225,13 +1296,10 @@ function guestRuntime(config) {
   if (config.scriptError) reportError(config.scriptError);
 
   const origin = `http://127.0.0.1:${config.port}`;
-  const hostOrigin = (() => {
-    try {
-      return new URL(document.baseURI).origin;
-    } catch {
-      return null;
-    }
-  })();
+  const previewBaseOrigin = typeof config.baseOrigin === "string" ? config.baseOrigin : "";
+  const hostOrigin = typeof config.hostOrigin === "string" && config.hostOrigin
+    ? config.hostOrigin
+    : null;
   const token = config.token;
   let baseHref = new URL(config.path || "/", origin).href;
   let nextId = 1;
@@ -1301,6 +1369,10 @@ function guestRuntime(config) {
       || message.__nxaPreview !== true
       || message.token !== token
     ) return;
+    if (message.type === "ping") {
+      post({ type: "pong" });
+      return;
+    }
     if (message.type === "site-layout") {
       lastLayout = message.layout;
       for (const listener of layoutListeners) listener(lastLayout);
@@ -1323,9 +1395,13 @@ function guestRuntime(config) {
       return null;
     }
     if (url.protocol === "http:" && url.origin === origin) return url;
-    // URL/Request objects resolved against the host document's base URL still
-    // address the guest preview document's same-origin paths.
-    if (hostOrigin && url.origin === hostOrigin) {
+    // URL/Request objects resolved against the preview document's synthetic
+    // base or the host document's base URL still address guest port paths.
+    if (
+      url.protocol === "http:"
+      && ((previewBaseOrigin && url.origin === previewBaseOrigin)
+        || (hostOrigin && url.origin === hostOrigin))
+    ) {
       try {
         return new URL(`${origin}${url.pathname}${url.search}${url.hash}`);
       } catch {
@@ -1710,8 +1786,18 @@ function guestRuntime(config) {
   window.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0
       || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    const target = event.target;
-    const anchor = target && typeof target.closest === "function" ? target.closest("a[href]") : null;
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+    let anchor = null;
+    for (const node of path) {
+      if (node && typeof node.matches === "function" && node.matches("a[href]")) {
+        anchor = node;
+        break;
+      }
+    }
+    if (!anchor) {
+      const target = event.target;
+      anchor = target && typeof target.closest === "function" ? target.closest("a[href]") : null;
+    }
     if (!anchor) return;
     if (anchor.target && anchor.target.toLowerCase() !== "_self") {
       event.preventDefault();
@@ -1732,7 +1818,7 @@ function guestRuntime(config) {
     }
     event.preventDefault();
     post({ type: "navigate", path: `${url.pathname}${url.search}` });
-  });
+  }, true);
 
   function submitForm(form, submitter = null, event = null) {
     const method = (submitter?.getAttribute("formmethod") ?? form.getAttribute("method") ?? "GET").toUpperCase();
