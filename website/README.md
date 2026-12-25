@@ -205,7 +205,9 @@ flowchart TB
   `MessageChannel` bridge. A failed startup retries once, then shows the
   failing stage (`VM /health`, `Web bridge`, `Web client`) with **Reconnect**
   without resetting the VM. The guest server remains behind the Worker's
-  authenticated hvc3 channel.
+  authenticated hvc3 channel. Same-origin link, form and scripted navigations
+  back to the outer site are blocked inside the iframe so the demo cannot nest
+  the site inside itself.
 - **Shell**: xterm.js attached to the guest shell PTY (hvc2), with a localized
   ASCII-art project intro on its first screen.
 - **Preview**: built-in HTTP preview of fixed allowlisted guest loopback ports
@@ -243,7 +245,9 @@ flowchart TB
   to the active port are bridged over a token-checked `postMessage` channel;
   external URLs,
   ES module imports, workers, frames, WebSockets and host-origin requests are
-  not available. Requests to `.qjs` endpoints use classic JavaScript only:
+  not available. Relative document URLs resolve against a synthetic invalid
+  base instead of the outer site, and a frame that navigates away from the
+  preview runtime is replaced with a blocked-navigation notice. Requests to `.qjs` endpoints use classic JavaScript only:
   `import`/`export`, Node APIs (`require`, `fs`, `process`), DOM globals, and
   background servers are unavailable. `web.request.form` parses urlencoded
   POST form bodies. File fields in forms and `FormData` are rejected; send a

@@ -136,6 +136,67 @@ export function lockZoom(view) {
   };
 }
 
+// The embedded nxa Web shell is same-origin with the outer site. Block
+// navigations that would load an outer-site document inside the iframe and
+// nest the site in itself; same-document fragment links stay usable.
+function outerSiteNavigation(view, reference) {
+  const current = view?.location;
+  if (!current || typeof current.href !== "string") return null;
+  let url;
+  try {
+    url = new URL(String(reference ?? ""), current.href);
+  } catch {
+    return null;
+  }
+  if (url.origin !== current.origin) return null;
+  if (url.pathname === current.pathname && url.search === current.search) return null;
+  return url;
+}
+
+function eventAnchor(event) {
+  const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+  for (const node of path) {
+    if (node?.nodeType === 1 && node.matches?.("a[href]")) return node;
+  }
+  return targetElement(event.target)?.closest?.("a[href]") ?? null;
+}
+
+export function guardOwnOriginNavigation(view) {
+  const doc = view?.document;
+  if (!doc?.addEventListener || !doc?.removeEventListener) return () => {};
+  const onClick = (event) => {
+    if (event.defaultPrevented || (event.type === "auxclick" && event.button !== 1)) return;
+    const anchor = eventAnchor(event);
+    if (!anchor) return;
+    const href = anchor.href || anchor.getAttribute?.("href");
+    if (href && outerSiteNavigation(view, href)) event.preventDefault();
+  };
+  const onSubmit = (event) => {
+    if (event.defaultPrevented) return;
+    const form = targetElement(event.target);
+    if (!form || form.tagName?.toLowerCase() !== "form") return;
+    const submitter = event.submitter;
+    const action = submitter?.getAttribute?.("formaction") ?? form.getAttribute?.("action");
+    if (action && outerSiteNavigation(view, action)) event.preventDefault();
+  };
+  doc.addEventListener("click", onClick, { capture: true });
+  doc.addEventListener("auxclick", onClick, { capture: true });
+  doc.addEventListener("submit", onSubmit, { capture: true });
+
+  const navigation = view.navigation;
+  const onNavigate = (event) => {
+    if (event.cancelable === false || !event.destination?.url) return;
+    if (outerSiteNavigation(view, event.destination.url)) event.preventDefault();
+  };
+  navigation?.addEventListener?.("navigate", onNavigate);
+  return () => {
+    doc.removeEventListener("click", onClick, { capture: true });
+    doc.removeEventListener("auxclick", onClick, { capture: true });
+    doc.removeEventListener("submit", onSubmit, { capture: true });
+    navigation?.removeEventListener?.("navigate", onNavigate);
+  };
+}
+
 export function guardEmbeddedView(frame) {
   let view;
   try {
@@ -156,7 +217,9 @@ export function guardEmbeddedView(frame) {
     (doc.head || doc.documentElement)?.appendChild(style);
     const releaseWheel = containWheel(view);
     const unlockZoom = lockZoom(view);
+    const releaseNavigation = guardOwnOriginNavigation(view);
     return () => {
+      releaseNavigation();
       releaseWheel();
       unlockZoom();
       style.remove();
