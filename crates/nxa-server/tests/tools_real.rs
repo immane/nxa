@@ -538,7 +538,7 @@ fn exploration_delivery_fixture(queue: bool) {
                         tool(
                             "delegate_start",
                             "unsupported",
-                            json!({"role":"explore","task":"must not start","model":"child","thinking":"off"}),
+                            json!({"role":"explore","task":"must not start","model":"child","thinking":"OFF"}),
                         )
                     }
                     2 => {
@@ -549,7 +549,7 @@ fn exploration_delivery_fixture(queue: bool) {
                         tool(
                             "delegate_start",
                             "start",
-                            json!({"role":"explore","task":"read fixture file","model":"child","delivery":if queue { "queue" } else { "await" }}),
+                            json!({"role":"Explore","task":"read fixture file","model":"child","delivery":if queue { "queue" } else { "await" }}),
                         )
                     }
                     3 => {

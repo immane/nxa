@@ -113,7 +113,7 @@ impl Controls {
             (
                 "delegate_start",
                 format!(
-                    "{prefix} Explore can answer directly or investigate the project. Propose suggests one exact text replacement and requires delegate_await. Omit thinking to inherit configured settings; use off or low only on direct Ollama or official DeepSeek Chat Completions endpoints."
+                    "{prefix} Role must be explore or propose (case-insensitive). Explore can answer directly or investigate the project. Propose suggests one exact text replacement and requires delegate_await. thinking accepts inherit, off, or low. Omit thinking to inherit configured settings; use off or low only on direct Ollama or official DeepSeek Chat Completions endpoints."
                 ),
                 json!({
                     "type": "object",
@@ -213,11 +213,17 @@ impl Control {
                     controls.supports_child_completion && parent.supports_child_completion,
                 )
             };
-            let role = match args["role"].as_str() {
+            let role_text = args
+                .get("role")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase);
+            let role = match role_text.as_deref() {
                 Some("explore") => ExplorationRole::Explore,
                 Some("propose") => ExplorationRole::Propose,
                 Some("edit") if controls.can_edit() => ExplorationRole::Edit,
-                _ => return Err("unsupported exploration role".into()),
+                _ => {
+                    return Err("unsupported exploration role; use explore or propose".into());
+                }
             };
             let task = args["task"].as_str().ok_or("missing exploration task")?;
             let delivery = match args.get("delivery") {
@@ -247,12 +253,20 @@ impl Control {
             };
             let thinking = match args.get("thinking") {
                 None => ExplorationThinking::Inherit,
-                Some(value) => match value.as_str() {
-                    Some("inherit") => ExplorationThinking::Inherit,
-                    Some("off") => ExplorationThinking::Off,
-                    Some("low") => ExplorationThinking::Low,
-                    _ => return Err("invalid exploration thinking".into()),
-                },
+                Some(value) => {
+                    let value = value.as_str().map(str::to_ascii_lowercase);
+                    match value.as_deref() {
+                        Some("inherit") => ExplorationThinking::Inherit,
+                        Some("off") => ExplorationThinking::Off,
+                        Some("low") => ExplorationThinking::Low,
+                        _ => {
+                            return Err(
+                                "invalid exploration thinking; use inherit, off, or low (or omit thinking)"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
             };
             let model = args
                 .get("model")

@@ -24,6 +24,8 @@ Real tools default to **development mode**. Reads, listings, searches, writes, p
 
 External development approvals offer allow once, allow the displayed directory for this session, or deny. Directory grants include read/write access to descendants and can be reused by exec only when its `write_dir` explicitly names an authorized directory. They are runtime-owned, bound to the live notice, limited to 64 directories per session / 128 sessions per runtime, and never persisted or restored. A grant cannot override protected paths or read-only agent mode. Root-wide session grants are not offered. A read-only run never executes writes, patches, or exec, even where development policy would otherwise auto-approve them.
 
+**Recorded follow-up (2026-12-25):** The [tool call failure diagnosis](../review/TOOL_CALL_FAILURE_ANALYSIS_2026-12-25.md) found repeated model attempts to call `host_exec` and mutation tools during read-only runs: 56 denied calls across 12 of 29 sampled sessions. This is a model-visible tool-availability gap, not a reason to relax dispatch enforcement. A later change may filter immutable tool definitions per run access mode or add a stronger read-only notice, while preserving deny-at-dispatch as the security boundary. No behavior change is made by this record.
+
 The loopback server includes `session_directory` in approval JSON (`null` when unavailable). `POST /sessions/{session}/runs/{run}/approve` accepts the existing `approval` and `call` identities plus optional `scope`: `once` (default) or `session-directory`. It accepts no client-selected directory; the runtime resolves the offered directory from the pending call. Stale, consumed, cancelled, or changed targets cannot create a directory grant.
 
 ## Loopback HTTP server trust boundary

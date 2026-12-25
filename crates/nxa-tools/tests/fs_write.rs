@@ -245,6 +245,7 @@ fn missing_parents_are_failed_never_created() {
         &context(4096, false),
     );
     assert_eq!(outcome.status(), ExecutionStatus::Failed);
+    assert_eq!(outcome.content(), "parent directory does not exist");
     assert!(root.read("no/such/dir.txt").is_none());
     assert!(!root.0.join("no").exists(), "no directories are created");
 }
@@ -278,6 +279,10 @@ fn directories_are_never_overwritten() {
         &context(4096, false),
     );
     assert_eq!(outcome.status(), ExecutionStatus::Failed);
+    assert_eq!(
+        outcome.content(),
+        "path is a directory; host_write writes files only"
+    );
     assert!(root.0.join("sub").is_dir(), "the directory survives");
 }
 

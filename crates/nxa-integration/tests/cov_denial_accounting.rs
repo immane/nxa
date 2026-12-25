@@ -227,8 +227,11 @@ fn invalid_argument_denials_each_consume_a_run_budget_slot() {
         assert_limit_terminal(&finished, "tool call budget for run exhausted");
         assert_eq!(
             denial_contents(&ordered(&data, &control)),
-            vec!["invalid tool arguments".to_owned(); 2],
-            "both malformed candidates are refused with the same static reason"
+            vec![
+                "arguments are not valid JSON".to_owned(),
+                "arguments contain a duplicate object key".to_owned(),
+            ],
+            "each malformed candidate reports its static validation reason"
         );
         let denials = outcomes(&ordered(&data, &control));
         assert_denial_invariants(&denials);
@@ -453,7 +456,7 @@ fn mixed_denial_kinds_share_one_budget_and_one_accounting() {
             denial_contents(&ordered(&data, &control)),
             vec![
                 "unknown tool".to_owned(),
-                "invalid tool arguments".to_owned(),
+                "arguments are not valid JSON".to_owned(),
                 "approval refused".to_owned(),
                 "approval refused".to_owned(),
             ],

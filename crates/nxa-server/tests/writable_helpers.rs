@@ -305,7 +305,7 @@ fn writable_helpers_default_on_for_eligible_tasks_and_opt_out_is_checked_on_queu
     let next = f.request();
     assert_eq!(next.model(), "parent");
     assert!(
-        next.last().contains("invalid tool arguments"),
+        next.last().contains("argument has an undeclared property"),
         "{}",
         next.last()
     );

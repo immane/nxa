@@ -31,14 +31,22 @@ fn exec_spec(development: bool, network_access: bool) -> ToolSpec {
     } else {
         "disabled"
     };
-    let permissions = if development {
-        "Project and temporary writes are automatic; declare write_dir for an approved external directory. Other files are broadly readable except protected paths."
+    let (permissions, environment) = if development {
+        (
+            "Project and temporary writes are automatic; declare an existing write_dir for an approved external directory. Other files are broadly readable except protected paths.",
+            "Only PATH is passed from the host; HOME is unavailable and TMPDIR is set.",
+        )
     } else {
-        "Project read/write. Requires approval."
+        (
+            "Project read/write. Requires approval.",
+            "Only a fixed PATH is provided; HOME is unavailable.",
+        )
     };
     ToolSpec::new(
         ToolId::new(HOST_EXEC_TOOL, M0_REVISION).expect("static tool id"),
-        format!("Run argv without a shell in a mandatory OS filesystem sandbox. Network {network}. {permissions}"),
+        format!(
+            "Run argv without a shell in a mandatory OS filesystem sandbox. Network {network}. {permissions} {environment} A non-zero exit fails with `exit status N` before captured output."
+        ),
         if development { DEVELOPMENT_EXEC_SCHEMA } else { EXEC_SCHEMA },
     ).expect("static exec description")
 }
@@ -604,7 +612,7 @@ impl SandboxedExecutor {
         if status.success() {
             Ok((text, truncated))
         } else {
-            Err(Failure::Exit(text, truncated))
+            Err(Failure::Exit(text, truncated, status.code()))
         }
     }
 
@@ -1092,7 +1100,7 @@ enum Failure {
     Input,
     Cancelled,
     TimedOut,
-    Exit(String, bool),
+    Exit(String, bool, Option<i32>),
     SessionBusy,
     SessionLost,
     SessionRevoked,
@@ -1190,13 +1198,19 @@ impl SandboxedExecutor {
                 "command timed out; effects may have occurred".to_owned(),
                 false,
             ),
-            Err(Failure::Exit(output, truncated)) => (
-                ExecutionStatus::Failed,
-                EffectState::Unknown,
-                Evidence::HostObserved,
-                output,
-                truncated,
-            ),
+            Err(Failure::Exit(output, truncated, code)) => {
+                let header = code.map_or_else(
+                    || "command failed".to_owned(),
+                    |code| format!("exit status {code}"),
+                );
+                (
+                    ExecutionStatus::Failed,
+                    EffectState::Unknown,
+                    Evidence::HostObserved,
+                    format!("{header}\n{output}"),
+                    truncated,
+                )
+            }
             Err(Failure::SessionClosed(output)) => (
                 ExecutionStatus::Failed,
                 EffectState::Unknown,

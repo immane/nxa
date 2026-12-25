@@ -631,7 +631,7 @@ fn thinking_multiple_calls_denials_followups_and_same_session_runs() {
             )
         })
         .collect();
-    assert_eq!(results["bad"], "invalid tool arguments");
+    assert_eq!(results["bad"], "arguments must be an object");
     assert_eq!(results["unknown"], "unknown tool");
     assert_eq!(
         results["write"],

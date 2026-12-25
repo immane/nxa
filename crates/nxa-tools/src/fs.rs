@@ -109,8 +109,21 @@ impl ScopedReader {
         } else {
             self.root.join(path)
         };
-        let canonical = std::fs::canonicalize(&joined)
-            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be read"))?;
+        let canonical = match std::fs::canonicalize(&joined) {
+            Ok(path) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(tool_error(
+                    ErrorCategory::ToolFailure,
+                    "file does not exist",
+                ));
+            }
+            Err(_) => {
+                return Err(tool_error(
+                    ErrorCategory::ToolFailure,
+                    "file cannot be read",
+                ));
+            }
+        };
         if !canonical.starts_with(&self.root) {
             return Err(tool_error(
                 ErrorCategory::PermissionDenied,
@@ -131,6 +144,12 @@ impl ScopedReader {
         context: &ToolContext,
     ) -> Result<(String, bool), AgentError> {
         context.check_active()?;
+        if path.is_dir() {
+            return Err(tool_error(
+                ErrorCategory::InvalidInput,
+                "path is a directory; use host_list",
+            ));
+        }
         let mut file = self
             .access
             .open_file(path)
@@ -166,11 +185,17 @@ impl ScopedReader {
         }
         let more = bytes.len() > capacity;
         bytes.truncate(capacity);
+        let misaligned_offset = offset > 0
+            && bytes
+                .first()
+                .is_some_and(|byte| (0x80..=0xBF).contains(byte));
         let Some(text) = utf8_prefix(bytes, more) else {
-            return Err(tool_error(
-                ErrorCategory::InvalidInput,
-                "file is not valid text",
-            ));
+            let message = if misaligned_offset {
+                "read offset is not on a UTF-8 boundary; use next_offset"
+            } else {
+                "file is not valid text"
+            };
+            return Err(tool_error(ErrorCategory::InvalidInput, message));
         };
         context.check_active()?;
         if more {
@@ -190,7 +215,7 @@ impl ScopedReader {
             let Some((offset, limit)) = read_page(args) else {
                 return Self::failed(tool_error(
                     ErrorCategory::InvalidInput,
-                    "tool arguments are invalid",
+                    "read arguments are invalid; limit must be 4..16384 and offset must be non-negative",
                 ));
             };
             if context.check_active().is_err() {
@@ -233,20 +258,13 @@ impl ScopedReader {
             ErrorCategory::Cancelled => (ExecutionStatus::Cancelled, EffectState::Unknown),
             _ => (ExecutionStatus::Failed, EffectState::Unknown),
         };
-        ToolOutcome::new(
-            status,
-            effect,
-            Evidence::Uncertain,
-            match error.category() {
-                ErrorCategory::PermissionDenied => "path escapes the tool root",
-                ErrorCategory::Cancelled => "tool call was cancelled",
-                ErrorCategory::InvalidInput => "tool input is invalid",
-                ErrorCategory::ResourceLimit => "read output budget is too small",
-                _ => "file cannot be read",
-            },
-            false,
-        )
-        .expect("static safe failure builds")
+        let message = match error.category() {
+            ErrorCategory::PermissionDenied => "path escapes the tool root",
+            ErrorCategory::Cancelled => "tool call was cancelled",
+            _ => error.message(),
+        };
+        ToolOutcome::new(status, effect, Evidence::Uncertain, message, false)
+            .expect("static safe failure builds")
     }
 
     /// Maps a jail refusal to a denial: never executed, never started.
@@ -355,10 +373,12 @@ impl ScopedLister {
         context: &ToolContext,
     ) -> Result<(String, bool), AgentError> {
         if !path.is_dir() {
-            return Err(tool_error(
-                ErrorCategory::ToolFailure,
-                "directory cannot be listed",
-            ));
+            let message = if path.is_file() {
+                "path is a file; use host_read or host_search"
+            } else {
+                "path is not a directory"
+            };
+            return Err(tool_error(ErrorCategory::InvalidInput, message));
         }
         let mut entries = Vec::new();
         let directory = self
@@ -522,7 +542,12 @@ impl ScopedSearcher {
         context: &ToolContext,
     ) -> Result<(String, bool), AgentError> {
         let (directory, query) = parse_path_query(call.args().as_str())?;
-        let base = resolve_path(&self.root, &directory)?;
+        let base = resolve_path(
+            &self.root,
+            &directory,
+            "path does not exist",
+            "search cannot be completed",
+        )?;
         self.execute_search(
             &base,
             &query,
@@ -543,14 +568,14 @@ impl ScopedSearcher {
         if query.is_empty() {
             return Err(tool_error(
                 ErrorCategory::InvalidInput,
-                "tool input is invalid",
+                "search query must be a non-empty string",
             ));
         }
         if !base.is_dir() {
             if !base.is_file() {
                 return Err(tool_error(
                     ErrorCategory::InvalidInput,
-                    "tool input is invalid",
+                    "path is not a regular file or directory",
                 ));
             }
             if self
@@ -669,7 +694,7 @@ impl ScopedSearcher {
             .map_err(|_| tool_error(ErrorCategory::ToolFailure, "search cannot be completed"))?;
         let relative = path
             .file_name()
-            .ok_or_else(|| tool_error(ErrorCategory::InvalidInput, "tool input is invalid"))?
+            .ok_or_else(|| tool_error(ErrorCategory::InvalidInput, "path is not a regular file"))?
             .to_string_lossy();
         let file = self
             .access
@@ -799,22 +824,38 @@ fn parse_path_query(args: &str) -> Result<(String, String), AgentError> {
         .get("query")
         .and_then(serde_json::Value::as_str)
         .filter(|s| !s.is_empty());
-    match (path, query) {
-        (Some(path), Some(query)) => Ok((path.to_owned(), query.to_owned())),
-        _ => Err(tool_error(
+    let Some(path) = path else {
+        return Err(tool_error(
             ErrorCategory::InvalidInput,
-            "tool arguments are invalid",
-        )),
-    }
+            "search path is invalid",
+        ));
+    };
+    let Some(query) = query else {
+        return Err(tool_error(
+            ErrorCategory::InvalidInput,
+            "search query must be a non-empty string",
+        ));
+    };
+    Ok((path.to_owned(), query.to_owned()))
 }
-fn resolve_path(root: &Path, path: &str) -> Result<PathBuf, AgentError> {
+fn resolve_path(
+    root: &Path,
+    path: &str,
+    missing: &'static str,
+    unreadable: &'static str,
+) -> Result<PathBuf, AgentError> {
     let joined = if Path::new(path).is_absolute() {
         PathBuf::from(path)
     } else {
         root.join(path)
     };
-    let canonical = std::fs::canonicalize(joined)
-        .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be read"))?;
+    let canonical = match std::fs::canonicalize(joined) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(tool_error(ErrorCategory::ToolFailure, missing));
+        }
+        Err(_) => return Err(tool_error(ErrorCategory::ToolFailure, unreadable)),
+    };
     if !canonical.starts_with(root) {
         return Err(tool_error(
             ErrorCategory::PermissionDenied,
@@ -831,7 +872,12 @@ fn resolve_existing(root: &Path, args: &str) -> Result<PathBuf, AgentError> {
         .and_then(serde_json::Value::as_str)
         .filter(|s| !s.is_empty() && !s.contains('\0'))
         .ok_or_else(|| tool_error(ErrorCategory::InvalidInput, "tool arguments are invalid"))?;
-    resolve_path(root, path)
+    resolve_path(
+        root,
+        path,
+        "directory does not exist",
+        "directory cannot be listed",
+    )
 }
 fn read_result(
     result: Result<(String, bool), AgentError>,
@@ -1005,13 +1051,24 @@ impl ScopedPatcher {
         let path = get("path")?;
         let old_text = get("old_text")?;
         let new_text = get("new_text")?;
-        if path.is_empty() || path.contains('\0') || old_text.is_empty() {
+        if path.is_empty() || path.contains('\0') {
             return Err(tool_error(
                 ErrorCategory::InvalidInput,
-                "tool arguments are invalid",
+                "tool path is invalid",
             ));
         }
-        let target = resolve_path(&self.root, path)?;
+        if old_text.is_empty() {
+            return Err(tool_error(
+                ErrorCategory::InvalidInput,
+                "patch old_text cannot be empty",
+            ));
+        }
+        let target = resolve_path(
+            &self.root,
+            path,
+            "file does not exist",
+            "file cannot be patched",
+        )?;
         self.apply_resolved(&target, old_text, new_text, context, &mut None)
     }
 
@@ -1078,14 +1135,14 @@ impl ScopedPatcher {
         if old_text.is_empty() {
             return Err(tool_error(
                 ErrorCategory::InvalidInput,
-                "tool arguments are invalid",
+                "patch old_text cannot be empty",
             ));
         }
         let text = read_patch_text(source, context)?;
         let Some(index) = text.find(old_text) else {
             return Err(tool_error(
                 ErrorCategory::InvalidInput,
-                "patch did not match exactly once",
+                "patch did not match exactly once: old_text was not found",
             ));
         };
         // Start just past the first character, not the whole match: an
@@ -1099,7 +1156,7 @@ impl ScopedPatcher {
         if text[next..].contains(old_text) {
             return Err(tool_error(
                 ErrorCategory::InvalidInput,
-                "patch did not match exactly once",
+                "patch did not match exactly once: old_text matched more than once",
             ));
         }
         context.check_active()?;
@@ -1212,13 +1269,15 @@ impl ScopedPatcher {
             }
             Err(error)
                 if error.category() == ErrorCategory::InvalidInput
-                    && error.message() == "patch did not match exactly once" =>
+                    && error
+                        .message()
+                        .starts_with("patch did not match exactly once") =>
             {
                 ToolOutcome::new(
                     ExecutionStatus::Failed,
                     EffectState::KnownNotApplied,
                     Evidence::HostObserved,
-                    "patch did not match exactly once",
+                    error.message(),
                     false,
                 )
                 .expect("static patch refusal builds")
@@ -1271,13 +1330,15 @@ impl ToolPort for ScopedPatcher {
             }
             Err(error)
                 if error.category() == ErrorCategory::InvalidInput
-                    && error.message() == "patch did not match exactly once" =>
+                    && error
+                        .message()
+                        .starts_with("patch did not match exactly once") =>
             {
                 ToolOutcome::new(
                     ExecutionStatus::Failed,
                     EffectState::KnownNotApplied,
                     Evidence::HostObserved,
-                    "patch did not match exactly once",
+                    error.message(),
                     false,
                 )
                 .expect("static patch refusal builds")
@@ -1438,10 +1499,12 @@ impl ScopedWriter {
                 ));
             }
             if !target.is_file() {
-                return Err(tool_error(
-                    ErrorCategory::ToolFailure,
-                    "file cannot be written",
-                ));
+                let message = if target.is_dir() {
+                    "path is a directory; host_write writes files only"
+                } else {
+                    "path is not a regular file"
+                };
+                return Err(tool_error(ErrorCategory::InvalidInput, message));
             }
             (
                 target.parent().ok_or_else(invalid)?.to_path_buf(),
@@ -1455,8 +1518,21 @@ impl ScopedWriter {
             let parent = candidate
                 .parent()
                 .ok_or_else(|| tool_error(ErrorCategory::InvalidInput, "tool path is invalid"))?;
-            let canonical = std::fs::canonicalize(parent)
-                .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be written"))?;
+            let canonical = match std::fs::canonicalize(parent) {
+                Ok(path) => path,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(tool_error(
+                        ErrorCategory::ToolFailure,
+                        "parent directory does not exist",
+                    ));
+                }
+                Err(_) => {
+                    return Err(tool_error(
+                        ErrorCategory::ToolFailure,
+                        "file cannot be written",
+                    ));
+                }
+            };
             if !canonical.starts_with(&self.root) {
                 return Err(tool_error(
                     ErrorCategory::PermissionDenied,
@@ -1609,19 +1685,13 @@ impl ScopedWriter {
             ErrorCategory::Cancelled => (ExecutionStatus::Cancelled, EffectState::Unknown),
             _ => (ExecutionStatus::Failed, EffectState::Unknown),
         };
-        ToolOutcome::new(
-            status,
-            effect,
-            Evidence::Uncertain,
-            match error.category() {
-                ErrorCategory::PermissionDenied => "path escapes the tool root",
-                ErrorCategory::Cancelled => "tool call was cancelled",
-                ErrorCategory::InvalidInput => "tool input is invalid",
-                _ => "file cannot be written",
-            },
-            false,
-        )
-        .expect("static safe failure builds")
+        let message = match error.category() {
+            ErrorCategory::PermissionDenied => "path escapes the tool root",
+            ErrorCategory::Cancelled => "tool call was cancelled",
+            _ => error.message(),
+        };
+        ToolOutcome::new(status, effect, Evidence::Uncertain, message, false)
+            .expect("static safe failure builds")
     }
 
     /// Maps a jail refusal to a denial: never executed, never started.

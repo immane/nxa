@@ -53,11 +53,14 @@ pub fn resolve_child_provider(
     requested: Option<&str>,
     thinking: &str,
 ) -> Result<Arc<dyn ProviderPort + Send + Sync>, &'static str> {
-    let thinking = match thinking {
+    let thinking = thinking.to_ascii_lowercase();
+    let thinking = match thinking.as_str() {
         "inherit" => ExplorationThinking::Inherit,
         "off" => ExplorationThinking::Off,
         "low" => ExplorationThinking::Low,
-        _ => return Err("invalid delegation thinking"),
+        _ => {
+            return Err("invalid delegation thinking; use inherit, off, or low (or omit thinking)");
+        }
     };
     let parent = active_model
         .and_then(|id| config.model(id))
@@ -131,7 +134,7 @@ impl Controls {
             let (name, description, schema) = if start {
                 (
                     "delegate_start",
-                    "Start a read-only background task. Explore can answer directly or investigate the project. Propose suggests one exact text replacement. Collect the result with delegate_await. Omit thinking to inherit configured settings; use off or low only on direct Ollama or official DeepSeek Chat Completions endpoints.",
+                    "Start a read-only background task. Role must be explore or propose (case-insensitive). Explore can answer directly or investigate the project. Propose suggests one exact text replacement. Collect the result with delegate_await. thinking accepts inherit, off, or low. Omit thinking to inherit configured settings; use off or low only on direct Ollama or official DeepSeek Chat Completions endpoints.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -214,10 +217,14 @@ impl Control {
             .deadline()
             .ok_or("delegation deadline is unavailable")?;
         if self.start {
-            let role = match args["role"].as_str() {
+            let role_text = args
+                .get("role")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase);
+            let role = match role_text.as_deref() {
                 Some("explore") => ExplorationRole::Explore,
                 Some("propose") => ExplorationRole::Propose,
-                _ => return Err("unsupported delegation role"),
+                _ => return Err("unsupported delegation role; use explore or propose"),
             };
             let task = args["task"].as_str().ok_or("missing delegation task")?;
             let model = args
@@ -227,10 +234,11 @@ impl Control {
             let thinking = args
                 .get("thinking")
                 .and_then(Value::as_str)
-                .unwrap_or("inherit");
+                .unwrap_or("inherit")
+                .to_ascii_lowercase();
             let provider = controls
                 .models
-                .child_provider(call.run(), model, thinking)?;
+                .child_provider(call.run(), model, &thinking)?;
             let job_id =
                 RequestId::new(call.call().as_str()).map_err(|_| "invalid job identity")?;
             let tools = controls
@@ -438,6 +446,8 @@ mod tests {
         let specs = controls.registrations().map(|tool| tool.port().describe());
         assert_eq!(specs[0].id().name(), "delegate_start");
         assert_eq!(specs[1].id().name(), "delegate_await");
+        assert!(specs[0].description().contains("explore or propose"));
+        assert!(specs[0].description().contains("inherit, off, or low"));
         let start: Value = serde_json::from_str(specs[0].input_schema_json()).unwrap();
         assert!(start["properties"].get("delivery").is_none());
         let awaited: Value = serde_json::from_str(specs[1].input_schema_json()).unwrap();

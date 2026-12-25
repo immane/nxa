@@ -133,7 +133,7 @@ fn missing_files_fail_without_disclosure() {
     assert_eq!(outcome.status(), ExecutionStatus::Failed);
     assert_eq!(outcome.effect(), EffectState::Unknown);
     assert_eq!(outcome.evidence(), Evidence::Uncertain);
-    assert_eq!(outcome.content(), "file cannot be read");
+    assert_eq!(outcome.content(), "file does not exist");
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn empty_and_nul_paths_are_refused() {
     for arguments in [r#"{"path":""}"#, "{\"path\":\"a\\u0000b\"}"] {
         let outcome = reader_for(&root).execute(&call(arguments), &context(4096, false));
         assert_eq!(outcome.status(), ExecutionStatus::Failed);
-        assert_eq!(outcome.content(), "tool input is invalid");
+        assert_eq!(outcome.content(), "tool path is invalid");
     }
 }
 
@@ -272,7 +272,35 @@ fn non_utf8_content_fails_without_mangling() {
     let outcome =
         reader_for(&root).execute(&call(r#"{"path":"binary.bin"}"#), &context(4096, false));
     assert_eq!(outcome.status(), ExecutionStatus::Failed);
-    assert_eq!(outcome.content(), "tool input is invalid");
+    assert_eq!(outcome.content(), "file is not valid text");
+}
+
+#[test]
+fn directory_paths_suggest_list_and_misaligned_offsets_suggest_next_offset() {
+    let root = TempRoot::new();
+    std::fs::create_dir(root.0.join("sub")).expect("subdir builds");
+    let reader = reader_for(&root);
+    let directory = reader.execute(&call(r#"{"path":"sub"}"#), &context(4096, false));
+    assert_eq!(directory.status(), ExecutionStatus::Failed);
+    assert_eq!(directory.content(), "path is a directory; use host_list");
+
+    root.file("cjk.txt", "a中文b".as_bytes());
+    let misaligned = reader.execute(
+        &call(r#"{"path":"cjk.txt","offset":2,"limit":4}"#),
+        &context(4096, false),
+    );
+    assert_eq!(misaligned.status(), ExecutionStatus::Failed);
+    assert_eq!(
+        misaligned.content(),
+        "read offset is not on a UTF-8 boundary; use next_offset"
+    );
+
+    let bad_args = reader.execute(
+        &call(r#"{"path":"cjk.txt","limit":3}"#),
+        &context(4096, false),
+    );
+    assert_eq!(bad_args.status(), ExecutionStatus::Failed);
+    assert!(bad_args.content().contains("limit must be 4..16384"));
 }
 
 #[test]

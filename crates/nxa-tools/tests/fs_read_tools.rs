@@ -350,6 +350,29 @@ fn list_entry_limit_does_not_change_search_coverage() {
 }
 
 #[test]
+fn list_reports_missing_paths_and_file_targets_distinctly() {
+    let root = Root::new();
+    std::fs::write(root.0.join("file.txt"), b"content").unwrap();
+    let tool = ScopedLister::with_root(&root.0).unwrap();
+    let missing = tool.execute(&call("host_list", r#"{"path":"missing"}"#), &context(100));
+    assert_eq!(missing.status(), ExecutionStatus::Failed);
+    assert_eq!(missing.content(), "directory does not exist");
+    let file = tool.execute(&call("host_list", r#"{"path":"file.txt"}"#), &context(100));
+    assert_eq!(file.status(), ExecutionStatus::Failed);
+    assert_eq!(
+        file.content(),
+        "path is a file; use host_read or host_search"
+    );
+    let search = ScopedSearcher::with_root(&root.0).unwrap();
+    let missing = search.execute(
+        &call("host_search", r#"{"path":"missing","query":"x"}"#),
+        &context(100),
+    );
+    assert_eq!(missing.status(), ExecutionStatus::Failed);
+    assert_eq!(missing.content(), "path does not exist");
+}
+
+#[test]
 fn adapters_and_factories_reject_invalid_operational_settings() {
     let root = Root::new();
     for settings in [

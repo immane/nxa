@@ -20,7 +20,7 @@ const REVISION: u32 = M0_REVISION + 2;
 const MAX_ARGUMENT_BYTES: usize = 32 * 1024;
 const SCHEMA: &str = r#"{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string","minLength":1},"minItems":1},"shell_command":{"type":"string","minLength":1,"maxLength":32757}},"minProperties":1,"maxProperties":1,"additionalProperties":false}"#;
 pub(crate) const SHELL_PATH: &str = "/bin/bash";
-const DESCRIPTION: &str = "Run argv directly or shell_command via /bin/bash -c in the existing container at /workspace. Both use the same container boundary, deadline, cancellation, and output limit. No TTY; results may be uncertain if the Docker CLI is interrupted.";
+const DESCRIPTION: &str = "Run argv directly or shell_command via /bin/bash -c in the existing container at /workspace. Both use the same container boundary, deadline, cancellation, and output limit. A non-zero exit fails with `exit status N` before captured output. No TTY; results may be uncertain if the Docker CLI is interrupted.";
 
 pub(crate) struct ContainerExecTool<T = DockerExecTransport> {
     session: Arc<ContainerSession<T>>,
