@@ -63,6 +63,17 @@ function fixture() {
   };
 }
 
+test('discarded responses explain the limit without claiming execution or a successful retry', () => {
+  const { run } = fixture();
+  run(`const notices = []; addNotice = (_, text) => notices.push(text);
+    handleEvent({seq: 1, kind: 'model-response-discarded', detail: {output_limit: 'reasoning', retry: true}});
+    handleEvent({seq: 2, kind: 'model-response-discarded', detail: {output_limit: 'tool', retry: false}});
+    handleEvent({seq: 3, kind: 'model-response-discarded', detail: {turn: 'legacy'}});`);
+  assert.match(run('notices[0]'), /during reasoning.*Retry planned/);
+  assert.match(run('notices[1]'), /tool call.*No proposed actions ran.*No retry/);
+  assert.equal(run('notices[2]'), 'An incomplete model response was discarded.');
+});
+
 test('live thinking starts collapsed, batches literal text and follows the last line', () => {
   const { cards, run, flush } = fixture();
   run(`appendReasoning({ turn: 't', item: 'r', text: 'first line\\n' });`);

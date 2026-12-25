@@ -42,6 +42,11 @@ the TUI in a valid directory without first adding
 it in the App or editing `tui.json`. Use the effective tools root as the
 project root; Git discovery and parent-directory matching are out of scope.
 
+[22U: reasoning budget and output-limit recovery](22u-reasoning-budget-and-output-limit-recovery.md)
+was implemented and verified before 23A. Include its classification, bounded
+retry and regression fixtures in the 23A baseline; record any separately
+authorized live-gateway validation outside the offline suite.
+
 23C is the common integration point. Native storage work and fixtures in
 22W-A through C can be developed independently. Start 22W-D/E once both
 inputs are ready. Validate each track separately before the combined check.

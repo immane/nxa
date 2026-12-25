@@ -79,6 +79,15 @@ crates/nxa-tui/tests/workspace_onboarding.py target/debug/nxa-tui` to cover
 both standalone backends. The multicall invocation also exercises the live
 desktop Server and saved-session handoff against a loopback fixture.
 
+For [22U](tasks/22u-reasoning-budget-and-output-limit-recovery.md), build
+`cargo build --locked --offline -p nxa-tui -p nxa-headless -p nxa-server`.
+Run `python3 -B crates/nxa-tui/tests/output_limit_recovery.py target/debug/nxa-tui`
+to check both TUI backends and Server with isolated stores and a loopback SSE
+provider. A generic endpoint must stop after reasoning-only exhaustion and
+retry partial text once. For the supported route, run `cargo test --locked
+--offline --lib -p nxa-runtime -p nxa-openai output_limit` to verify the
+recorded Pi response sizes, request caps and adapter encoding without inference.
+
 The Windows release job builds `nxa-cli.exe` with `release-package` and runs
 `check-release-cli.py` on that executable after extraction. It does not replace
 interactive Windows console or WebView2/MXC acceptance. The macOS job likewise

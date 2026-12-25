@@ -57,7 +57,7 @@ fn legacy_documents_and_constructors_keep_default_settings() {
         );
         assert!(settings.window.is_none());
         assert_eq!(settings.max_output_tokens, None);
-        assert_eq!(settings.output_reserve_tokens(131_072), 16_384);
+        assert_eq!(settings.output_reserve_tokens(131_072), 32_768);
         assert_eq!(
             config
                 .context_management_for("acme", Some("default"))

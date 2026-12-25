@@ -44,7 +44,7 @@ use nxa_core::{
     CommandReply, CommandResponse, ContinuationData, DenyCommand, EffectState, ErrorCategory,
     EventPayload, Evidence, ExecutionStatus, FinishReason, GetSnapshotCommand, ItemKey, Limits,
     ListSessionsCommand, ModelContextItem, ModelInstructions, ModelRequest, OutcomeSummary,
-    PersistenceState, ProviderContext, ProviderEvent, ProviderPort, RequestId,
+    OutputLimitNotice, PersistenceState, ProviderContext, ProviderEvent, ProviderPort, RequestId,
     RestoreSessionCommand, RetryGuidance, RunEvent, RunFinished, RunId, RunLifecycle, RunOutcome,
     STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionMetadata, SessionStore, Snapshot,
     SourceRecord, SubmitCommand, ToolAccess, ToolCall, ToolContext, ToolFinishedInfo, ToolId,
@@ -435,6 +435,7 @@ struct CurrentCall {
 /// publish each prefix exactly once instead of replaying it.
 #[derive(Default)]
 struct StreamedPrefix {
+    request_cap: Option<u32>,
     /// Text already published per item, used to validate and append the
     /// authoritative batch suffix without replaying or hiding mismatches.
     text: HashMap<String, String>,
@@ -508,7 +509,7 @@ struct ActiveRun {
     calls_used: u32,
     /// Fresh task requests may replace discarded responses, never resume them.
     output_limit_recovery_used: bool,
-    task_output_limit_recovery_attempts: u8,
+    pending_output_retry: Option<OutputLimitNotice>,
     response_recovery_note: Option<&'static str>,
     access_failure_attempts: usize,
     continuation: Option<ContinuationData>,
@@ -1572,7 +1573,7 @@ impl Runtime {
             turns_used: 0,
             calls_used: 0,
             output_limit_recovery_used: false,
-            task_output_limit_recovery_attempts: 0,
+            pending_output_retry: None,
             response_recovery_note: None,
             access_failure_attempts: 0,
             continuation: None,
@@ -2924,6 +2925,15 @@ impl Runtime {
                 nxa_core::ModelRequestPurpose::Task
             };
             let summary_call = matches!(purpose, nxa_core::ModelRequestPurpose::Summary);
+            // A compaction may intervene before a task retry. Its provider
+            // and reasoning policy are independent of the discarded turn.
+            let request = if !summary_call
+                && active.pending_output_retry == Some(OutputLimitNotice::Reasoning)
+            {
+                request.with_reasoning_effort(nxa_core::ReasoningEffort::Low)
+            } else {
+                request
+            };
             let context_settings = if summary_call {
                 active.summary_context_management()
             } else {
@@ -3092,7 +3102,10 @@ impl Runtime {
                     provider.stream(&worker_request, &worker_context)
                 }
             });
-            let mut prefix = StreamedPrefix::default();
+            let mut prefix = StreamedPrefix {
+                request_cap: request.max_output_tokens(),
+                ..Default::default()
+            };
             let mut cancelled_first = false;
             let joined = loop {
                 if self.active_terminal(run).await.is_some() {
@@ -4155,6 +4168,92 @@ impl Runtime {
                 FinishReason::Incomplete | FinishReason::OutputLimit
             ),
         };
+        let continuation = terminal
+            .as_ref()
+            .ok()
+            .and_then(|finished| finished.continuation());
+        let continuation_compatible = continuation.is_none_or(|continuation| {
+            let adapter = self.provider().adapter_identity();
+            let scope = self.provider().continuation_scope(&active.profile);
+            continuation.is_compatible_with(adapter, &scope)
+        });
+        let mut output_limit = None;
+        let mut recovery_attempted = false;
+        if oversized_edit
+            || matches!(&terminal, Ok(finished) if finished.reason() == FinishReason::OutputLimit)
+        {
+            let mut progress = HashMap::<&str, usize>::new();
+            let mut candidate_count = 0;
+            for event in &events {
+                match event {
+                    ProviderEvent::ToolCallDelta {
+                        item_key,
+                        assembled_bytes,
+                    } => {
+                        let bytes = progress.entry(item_key).or_default();
+                        *bytes = (*bytes).max(*assembled_bytes);
+                    }
+                    ProviderEvent::ToolCallReady(_) => candidate_count += 1,
+                    _ => {}
+                }
+            }
+            let argument_progress_bytes = progress
+                .values()
+                .copied()
+                .fold(0usize, usize::saturating_add);
+            let text_bytes = text_items.iter().map(|(_, text)| text.len()).sum::<usize>();
+            let kind = if oversized_edit {
+                OutputLimitNotice::OversizedEdit
+            } else if candidate_count > 0 || !progress.is_empty() || !prefix.preview_keys.is_empty()
+            {
+                OutputLimitNotice::Tool
+            } else if text_items.iter().any(|(_, text)| !text.trim().is_empty()) {
+                OutputLimitNotice::Text
+            } else if !reasoning.trim().is_empty() {
+                OutputLimitNotice::Reasoning
+            } else {
+                OutputLimitNotice::Empty
+            };
+            output_limit = Some(kind);
+            recovery_attempted = active.pending_output_retry.is_none()
+                && active.continuation.is_none()
+                && continuation.is_none()
+                && continuation_compatible
+                && !active.cancelled
+                && !active.token.is_cancelled()
+                && StdInstant::now() < active.deadline
+                && self
+                    .shared
+                    .limits
+                    .check_model_turns(active.turns_used + 1)
+                    .is_ok()
+                && (kind != OutputLimitNotice::Reasoning
+                    || self.provider().can_reduce_reasoning(run));
+            let adjustment = match (recovery_attempted, kind) {
+                (false, _) => "stop",
+                (true, OutputLimitNotice::Reasoning) => "lower_reasoning",
+                (true, OutputLimitNotice::OversizedEdit) => "split_edit",
+                (true, OutputLimitNotice::Tool) => "smaller_call",
+                (true, _) => "concise",
+            };
+            self.shared.diagnostic(format_args!(
+                "model output limit: run={} turn={} text_bytes={text_bytes} reasoning_bytes={} candidate_count={candidate_count} argument_progress_bytes={argument_progress_bytes} recovery_attempted={recovery_attempted} oversized_edit={oversized_edit} class={} cap={:?} adjustment={adjustment} previous={:?}",
+                run.as_str(), turn.as_str(), reasoning.len(), kind.as_str(), prefix.request_cap, active.pending_output_retry,
+            ));
+        }
+        if let Some(previous) = active.pending_output_retry {
+            self.shared.diagnostic(format_args!(
+                "model output retry: run={} turn={} previous={} cap={:?} finish={:?}",
+                run.as_str(),
+                turn.as_str(),
+                previous.as_str(),
+                prefix.request_cap,
+                terminal
+                    .as_ref()
+                    .map(|t| t.reason())
+                    .map_err(|e| e.category())
+            ));
+        }
         if discarded || oversized_edit {
             // Both the drained streamed prefix and any authoritative batch
             // suffix must precede this marker, even for non-streaming providers.
@@ -4162,7 +4261,11 @@ impl Runtime {
                 &self.shared,
                 active,
                 run,
-                EventPayload::ModelResponseDiscarded { turn: turn.clone() },
+                EventPayload::ModelResponseDiscarded {
+                    turn: turn.clone(),
+                    output_limit,
+                    retry: recovery_attempted,
+                },
             );
             apply_control_outcome(active, outcome);
             if active.terminal.is_some() {
@@ -4202,51 +4305,7 @@ impl Runtime {
             }
             Ok(finished) => {
                 active.turns_used += 1;
-                let continuation_compatible = finished.continuation().is_none_or(|continuation| {
-                    let adapter = self.provider().adapter_identity();
-                    let scope = self.provider().continuation_scope(&active.profile);
-                    continuation.is_compatible_with(adapter, &scope)
-                });
-                if oversized_edit || finished.reason() == FinishReason::OutputLimit {
-                    let recovery_attempted = active.task_output_limit_recovery_attempts < 1
-                        && active.continuation.is_none()
-                        && finished.continuation().is_none()
-                        && continuation_compatible
-                        && !active.cancelled
-                        && !active.token.is_cancelled()
-                        && StdInstant::now() < active.deadline
-                        && self
-                            .shared
-                            .limits
-                            .check_model_turns(active.turns_used)
-                            .is_ok();
-                    let mut argument_progress = HashMap::<&str, usize>::new();
-                    for event in &events {
-                        if let ProviderEvent::ToolCallDelta {
-                            item_key,
-                            assembled_bytes,
-                        } = event
-                        {
-                            let bytes = argument_progress.entry(item_key).or_default();
-                            *bytes = (*bytes).max(*assembled_bytes);
-                        }
-                    }
-                    let argument_progress_bytes = argument_progress
-                        .values()
-                        .fold(0usize, |sum, bytes| sum.saturating_add(*bytes));
-                    self.shared.diagnostic(format_args!(
-                        "model output limit: run={} turn={} text_bytes={} reasoning_bytes={} candidate_count={} argument_progress_bytes={} recovery_attempted={} oversized_edit={}",
-                        run.as_str(),
-                        turn.as_str(),
-                        text_items
-                            .iter()
-                            .fold(0usize, |sum, (_, text)| sum.saturating_add(text.len())),
-                        reasoning.len(),
-                        events.iter().filter(|e| matches!(e, ProviderEvent::ToolCallReady(_))).count(),
-                        argument_progress_bytes,
-                        recovery_attempted,
-                        oversized_edit,
-                    ));
+                if let Some(kind) = output_limit {
                     if !continuation_compatible {
                         return Err(Terminal::failed(runtime_error(
                             ErrorCategory::UnsupportedCapability,
@@ -4270,13 +4329,20 @@ impl Runtime {
                         } else {
                             active.output_limit_recovery_used = true;
                         }
-                        active.task_output_limit_recovery_attempts += 1;
+                        active.pending_output_retry = Some(kind);
                         return Ok(RunState::CallingModel);
                     }
                     if oversized_edit {
                         return Err(Terminal::limit(
                             "tool arguments exceed the configured byte limit; split the edit into smaller patches",
                         ));
+                    }
+                    if kind == OutputLimitNotice::Reasoning {
+                        return Err(Terminal::limit(if active.pending_output_retry.is_some() {
+                            "model output limit reached during reasoning on retry; simplify the task or switch models"
+                        } else {
+                            "model output limit reached during reasoning; no safe retry available, simplify the task or switch models"
+                        }));
                     }
                     return Err(Terminal::limit("model output limit reached"));
                 }
@@ -4309,7 +4375,7 @@ impl Runtime {
                 }
                 match finished.reason() {
                     FinishReason::Stop => {
-                        active.task_output_limit_recovery_attempts = 0;
+                        active.pending_output_retry = None;
                         if text_items.iter().all(|(_, text)| text.is_empty())
                             && !reasoning.is_empty()
                         {
@@ -4343,7 +4409,7 @@ impl Runtime {
                             candidates,
                             if has_text { "" } else { &reasoning },
                         )?;
-                        active.task_output_limit_recovery_attempts = 0;
+                        active.pending_output_retry = None;
                         Ok(RunState::ValidatingTools)
                     }
                 }
@@ -6858,7 +6924,7 @@ fn control_event_bytes(event: &RunEvent) -> usize {
         } => method.as_str().len() + 5 * std::mem::size_of::<usize>(),
         EventPayload::ModelRequestStarted { turn, .. } => turn.as_str().len() + 64,
         EventPayload::ModelRequestFinished { turn, .. }
-        | EventPayload::ModelResponseDiscarded { turn }
+        | EventPayload::ModelResponseDiscarded { turn, .. }
         | EventPayload::ModelRequestRetrying { turn, .. } => turn.as_str().len() + 32,
         EventPayload::ToolCallPreview { item_key } => item_key.len(),
         EventPayload::ApprovalRequired(notice) => {
@@ -10813,7 +10879,7 @@ mod cov_runtime_private {
             turns_used: 0,
             calls_used: 0,
             output_limit_recovery_used: false,
-            task_output_limit_recovery_attempts: 0,
+            pending_output_retry: None,
             response_recovery_note: None,
             access_failure_attempts: 0,
             continuation: None,
@@ -12405,6 +12471,7 @@ mod cov_runtime_topup_private {
     /// Scripted provider double: one complete event batch per call, with an
     /// optional gate that keeps a worker deterministically live.
     struct ScriptedProvider {
+        reduce_reasoning: AtomicBool,
         calls: AtomicUsize,
         requests: StdMutex<Vec<ModelRequest>>,
         script: StdMutex<VecDeque<Vec<ProviderEvent>>>,
@@ -12414,6 +12481,7 @@ mod cov_runtime_topup_private {
     impl ScriptedProvider {
         fn new(script: Vec<Vec<ProviderEvent>>) -> Self {
             Self {
+                reduce_reasoning: AtomicBool::new(false),
                 calls: AtomicUsize::new(0),
                 requests: StdMutex::new(Vec::new()),
                 script: StdMutex::new(script.into()),
@@ -12423,6 +12491,7 @@ mod cov_runtime_topup_private {
 
         fn gated(script: Vec<Vec<ProviderEvent>>, gate: Gate) -> Self {
             Self {
+                reduce_reasoning: AtomicBool::new(false),
                 calls: AtomicUsize::new(0),
                 requests: StdMutex::new(Vec::new()),
                 script: StdMutex::new(script.into()),
@@ -12436,6 +12505,10 @@ mod cov_runtime_topup_private {
     }
 
     impl ProviderPort for ScriptedProvider {
+        fn can_reduce_reasoning(&self, _: &RunId) -> bool {
+            self.reduce_reasoning.load(Ordering::Relaxed)
+        }
+
         fn capabilities(&self) -> ProviderCapabilities {
             ProviderCapabilities {
                 text: true,
@@ -12759,7 +12832,7 @@ mod cov_runtime_topup_private {
             turns_used: 0,
             calls_used: 0,
             output_limit_recovery_used: false,
-            task_output_limit_recovery_attempts: 0,
+            pending_output_retry: None,
             response_recovery_note: None,
             access_failure_attempts: 0,
             continuation: None,
@@ -13328,7 +13401,7 @@ mod cov_runtime_topup_private {
                 let discarded_turn = events
                     .iter()
                     .find_map(|event| match event.payload() {
-                        EventPayload::ModelResponseDiscarded { turn } => Some(turn.clone()),
+                        EventPayload::ModelResponseDiscarded { turn, .. } => Some(turn.clone()),
                         _ => None,
                     })
                     .expect("discard marker");
@@ -13637,6 +13710,184 @@ mod cov_runtime_topup_private {
     }
 
     #[test]
+    fn reasoning_output_limit_replays_pi_measurements_without_replaying_content() {
+        let truncated = |bytes, input| {
+            vec![
+                ProviderEvent::ReasoningDelta {
+                    text: "r".repeat(bytes),
+                },
+                ProviderEvent::TurnFinished(TurnFinished::new(
+                    FinishReason::OutputLimit,
+                    Usage::new(Some(input), Some(16_384), UsageFinality::Final),
+                    None,
+                )),
+            ]
+        };
+        for (supported, succeeds, window, cap, expected_cap) in [
+            (true, false, 1_000_000, Some(16_384), 16_384),
+            (false, false, 1_000_000, Some(16_384), 16_384),
+            (true, true, 1_000_000, None, 65_536),
+            (true, true, 4096, Some(512), 512),
+        ] {
+            let limited = if cap == Some(512) {
+                vec![
+                    ProviderEvent::ReasoningDelta {
+                        text: "private".into(),
+                    },
+                    output_limit_turn().pop().unwrap(),
+                ]
+            } else {
+                truncated(55_221, 1534)
+            };
+            let second = if succeeds {
+                stop_turn("accepted")
+            } else {
+                truncated(58_294, 1582)
+            };
+            let mut bed = make_bed(Limits::m0_test(), true, vec![limited, second], None, None);
+            bed.provider
+                .reduce_reasoning
+                .store(supported, Ordering::Relaxed);
+            let capture = DiagnosticCapture::default();
+            let runtime = bed.runtime.clone().with_diagnostic_writer(capture.clone());
+            let run = run_id("reasoning-limit");
+            test_rt().block_on(async {
+                let mut active = active_for(&run);
+                active.context_management.window = Some(
+                    nxa_core::ContextWindow::new(window, nxa_core::ContextWindowSource::Configured)
+                        .unwrap(),
+                );
+                active.context_management.max_output_tokens = cap;
+                active
+                    .conversation
+                    .push(ModelContextItem::user_text("task").unwrap());
+                install(&bed, active).await;
+                let first = runtime.on_calling_model(&run).await;
+                let result = if supported {
+                    assert!(matches!(first, Ok(RunState::CallingModel)));
+                    runtime.on_calling_model(&run).await
+                } else {
+                    first
+                };
+                let end = result.unwrap_err();
+                if succeeds {
+                    assert_eq!(end.outcome, RunOutcome::Completed);
+                } else {
+                    assert_eq!(end.outcome, RunOutcome::LimitReached);
+                    assert!(end.error.unwrap().message().contains("during reasoning"));
+                }
+                assert_eq!(
+                    inspect(&bed, |a| a.turns_used).await,
+                    Some(if supported { 2 } else { 1 })
+                );
+                assert_eq!(
+                    inspect(&bed, |a| a.conversation.len()).await,
+                    Some(if succeeds { 2 } else { 1 })
+                );
+            });
+            let requests = bed.provider.requests.lock().unwrap();
+            assert_eq!(requests.len(), if supported { 2 } else { 1 });
+            assert_eq!(requests[0].reasoning_effort(), None);
+            for request in requests.iter() {
+                assert_eq!(request.max_output_tokens(), Some(expected_cap));
+                assert_eq!(request.conversation(), requests[0].conversation());
+            }
+            if supported {
+                assert_eq!(
+                    requests[1].reasoning_effort(),
+                    Some(nxa_core::ReasoningEffort::Low)
+                );
+            }
+            let mut retries = Vec::new();
+            while let Ok(event) = bed.control.try_recv() {
+                if let EventPayload::ModelResponseDiscarded {
+                    output_limit,
+                    retry,
+                    ..
+                } = event.payload()
+                {
+                    assert_eq!(*output_limit, Some(OutputLimitNotice::Reasoning));
+                    retries.push(*retry);
+                }
+            }
+            assert_eq!(
+                retries,
+                if supported && !succeeds {
+                    vec![true, false]
+                } else {
+                    vec![supported]
+                }
+            );
+            let log = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+            assert!(
+                log.contains(if supported {
+                    "adjustment=lower_reasoning"
+                } else {
+                    "adjustment=stop"
+                }),
+                "{log}"
+            );
+            if supported && !succeeds {
+                assert!(
+                    log.contains("reasoning_bytes=58294")
+                        && log.contains("previous=Some(Reasoning)")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn output_limit_distinguishes_progress_text_and_empty_batches() {
+        let text = ProviderEvent::TextDelta {
+            item_key: "answer".into(),
+            text: "fragment".into(),
+        };
+        let progress = ProviderEvent::ToolCallDelta {
+            item_key: "call".into(),
+            assembled_bytes: 21,
+        };
+        for (kind, mut batch) in [
+            (OutputLimitNotice::Empty, vec![]),
+            (OutputLimitNotice::Text, vec![text.clone()]),
+            (OutputLimitNotice::Tool, vec![progress.clone()]),
+            (
+                OutputLimitNotice::Tool,
+                vec![
+                    ProviderEvent::ReasoningDelta {
+                        text: "private".into(),
+                    },
+                    text,
+                    progress,
+                ],
+            ),
+        ] {
+            let mut bed = make_bed(Limits::m0_test(), true, vec![], None, None);
+            let run = run_id("limit-kind");
+            batch.extend(output_limit_turn());
+            test_rt().block_on(async {
+                install(&bed, active_for(&run)).await;
+                let result = bed
+                    .runtime
+                    .ingest_model_batch(
+                        &run,
+                        &turn_id("cut"),
+                        batch,
+                        &mut StreamedPrefix::default(),
+                    )
+                    .await;
+                assert!(matches!(result, Ok(RunState::CallingModel)));
+                assert_eq!(
+                    inspect(&bed, |a| a.pending_output_retry).await,
+                    Some(Some(kind))
+                );
+                assert_eq!(inspect(&bed, |a| a.call_seq).await, Some(0));
+            });
+            assert!(std::iter::from_fn(|| bed.control.try_recv().ok()).any(|event| matches!(event.payload(),
+                EventPayload::ModelResponseDiscarded {output_limit: Some(actual), retry: true, ..} if *actual == kind)));
+        }
+    }
+
+    #[test]
     fn repeated_output_limit_recovery_stops_after_one_retry() {
         let mut limits = Limits::m0_test();
         limits.max_model_turns_per_run = 3;
@@ -13887,8 +14138,8 @@ mod cov_runtime_topup_private {
                 ErrorCategory::ResourceLimit
             );
             assert_eq!(
-                inspect(&bed, |active| active.task_output_limit_recovery_attempts).await,
-                Some(1)
+                inspect(&bed, |active| active.pending_output_retry).await,
+                Some(Some(OutputLimitNotice::Empty))
             );
             assert!(
                 inspect(&bed, |active| active.output_limit_recovery_used)
@@ -14144,10 +14395,7 @@ mod cov_runtime_topup_private {
                     _ => ErrorCategory::ResourceLimit,
                 };
                 assert_eq!(terminal.error.unwrap().category(), category);
-                assert_eq!(
-                    inspect(&bed, |a| a.task_output_limit_recovery_attempts).await,
-                    Some(0)
-                );
+                assert_eq!(inspect(&bed, |a| a.pending_output_retry).await, Some(None));
                 assert_eq!(inspect(&bed, |a| a.call_seq).await, Some(0));
             });
         }

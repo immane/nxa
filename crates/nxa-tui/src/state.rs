@@ -1349,7 +1349,11 @@ impl AppState {
                 self.push_system("Additional user input was accepted.".to_owned());
             }
             EventPayload::ChildDelivered(result) => {
-                self.push_system(format!("Explore {} · {}", result.job().as_str(), result.status().as_str()));
+                self.push_system(format!(
+                    "Explore {} · {}",
+                    result.job().as_str(),
+                    result.status().as_str()
+                ));
             }
             EventPayload::AssistantTextDelta(fragment) => {
                 self.streaming = true;
@@ -1390,10 +1394,36 @@ impl AppState {
             }
             EventPayload::ModelRequestStarted { .. } => {}
             EventPayload::ModelRequestFinished { .. } => {}
-            EventPayload::ModelResponseDiscarded { turn } => self.push_system(format!(
-                "model response {} was discarded as incomplete; its partial text and proposed actions were not accepted",
-                turn.as_str()
-            )),
+            EventPayload::ModelResponseDiscarded {
+                turn,
+                output_limit,
+                retry,
+            } => {
+                let notice = if let Some(cause) = output_limit {
+                    use nxa_core::OutputLimitNotice::*;
+                    let reason = match cause {
+                        Reasoning => {
+                            "model hit the output limit during reasoning, before answering"
+                        }
+                        Text => "model hit the output limit mid-answer",
+                        Tool => "model hit the output limit while proposing a tool call",
+                        OversizedEdit => "proposed edit exceeded the tool argument byte limit",
+                        Empty => "model hit the output limit without returning content",
+                    };
+                    let plan = match (retry, cause) {
+                        (true, Reasoning) => "retry planned with lower reasoning effort",
+                        (true, _) => "retry planned with a smaller step",
+                        (false, _) => "no retry",
+                    };
+                    format!("{reason}; response discarded, no proposed actions ran; {plan}")
+                } else {
+                    format!(
+                        "model response {} was discarded as incomplete; its partial text and proposed actions were not accepted",
+                        turn.as_str()
+                    )
+                };
+                self.push_system(notice);
+            }
             EventPayload::ModelRequestRetrying {
                 attempt,
                 max_attempts,
@@ -1506,7 +1536,10 @@ impl AppState {
                         })
                         .and_then(|entry| entry.tool_name.as_ref())
                         .map(|tool| tool.name());
-                if self.file_tools.iter().any(|tool| tool.call == progress.call)
+                if self
+                    .file_tools
+                    .iter()
+                    .any(|tool| tool.call == progress.call)
                     || name.is_some_and(is_path_only_tool)
                     || (name.is_none() && self.file_tools_overflowed)
                 {
@@ -1567,7 +1600,12 @@ impl AppState {
                         .map(|tool| tool.path.as_str())
                         .or_else(|| {
                             source
-                                .filter(|entry| entry.tool_name.as_ref().is_some_and(|tool| is_path_only_tool(tool.name())))
+                                .filter(|entry| {
+                                    entry
+                                        .tool_name
+                                        .as_ref()
+                                        .is_some_and(|tool| is_path_only_tool(tool.name()))
+                                })
                                 .and_then(|entry| entry.lines.first().map(String::as_str))
                         })
                         .unwrap_or("path: [unavailable]");
@@ -1639,7 +1677,9 @@ impl AppState {
                     )
                 });
                 if finished.session_size_warning {
-                    self.push_system("Session history reached 256 MiB. Saving continues.".to_owned());
+                    self.push_system(
+                        "Session history reached 256 MiB. Saving continues.".to_owned(),
+                    );
                 }
                 let persistence = match finished.persistence() {
                     nxa_core::PersistenceState::Ephemeral => "memory-only history",
@@ -3711,11 +3751,60 @@ mod tests {
             1,
             EventPayload::ModelResponseDiscarded {
                 turn: nxa_core::TurnId::new("t1-0").expect("valid"),
+                output_limit: None,
+                retry: false,
             },
         )));
         let notice = render_entry_lines(state.entries.back().unwrap(), 200).join("\n");
         assert!(notice.contains("discarded as incomplete"));
         assert!(notice.contains("partial text and proposed actions were not accepted"));
+        assert!(!notice.contains("output limit"));
+    }
+
+    #[test]
+    fn discarded_model_response_names_output_limit_cause_and_retry_plan() {
+        for (cause, label) in [
+            (nxa_core::OutputLimitNotice::Reasoning, "reasoning"),
+            (nxa_core::OutputLimitNotice::Text, "mid-answer"),
+            (nxa_core::OutputLimitNotice::Tool, "tool"),
+            (
+                nxa_core::OutputLimitNotice::OversizedEdit,
+                "argument byte limit",
+            ),
+            (
+                nxa_core::OutputLimitNotice::Empty,
+                "without returning content",
+            ),
+        ] {
+            for retry in [false, true] {
+                let mut state = AppState::new();
+                assert!(state.apply_event(&started(0)));
+                let (session, run) = session_run();
+                assert!(state.apply_event(&RunEvent::new(
+                    session,
+                    run,
+                    1,
+                    EventPayload::ModelResponseDiscarded {
+                        turn: nxa_core::TurnId::new("t1-0").expect("valid"),
+                        output_limit: Some(cause),
+                        retry,
+                    },
+                )));
+                let notice = render_entry_lines(state.entries.back().unwrap(), 200).join("\n");
+                assert!(notice.contains("no proposed actions ran"));
+                assert!(notice.contains(label), "{label} missing from {notice}");
+                assert_eq!(
+                    notice.contains("output limit"),
+                    cause != nxa_core::OutputLimitNotice::OversizedEdit
+                );
+                if retry {
+                    assert!(notice.contains("retry planned"), "{notice}");
+                } else {
+                    assert!(notice.contains("no retry"), "{notice}");
+                    assert!(!notice.contains("retry planned"), "{notice}");
+                }
+            }
+        }
     }
 
     fn started_run(run: &str, seq: u64) -> RunEvent {

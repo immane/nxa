@@ -568,6 +568,12 @@ impl Default for PerRunProvider {
 }
 
 impl ProviderPort for PerRunProvider {
+    fn can_reduce_reasoning(&self, run: &RunId) -> bool {
+        let current = self.current.lock().expect("live provider lockable");
+        current.run.as_ref() == Some(run)
+            && matches!(&current.provider, ActiveProvider::Live(adapter) if adapter.can_reduce_reasoning(run))
+    }
+
     fn capabilities(&self) -> ProviderCapabilities {
         self.capabilities.clone()
     }

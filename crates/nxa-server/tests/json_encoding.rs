@@ -809,6 +809,49 @@ fn event_json_usage_keeps_unknown_counters_null_never_zero() {
 }
 
 #[test]
+fn event_json_model_response_discarded_carries_cause_and_retry_only_when_relevant() {
+    let generic = event_json(&event(
+        11,
+        EventPayload::ModelResponseDiscarded {
+            turn: turn(),
+            output_limit: None,
+            retry: false,
+        },
+    ));
+    assert_eq!(generic["kind"], "model-response-discarded");
+    assert_eq!(generic["terminal"], false);
+    assert_eq!(generic["detail"], json!({ "turn": "turn-1" }));
+
+    for (cause, name) in [
+        (nxa_core::OutputLimitNotice::Reasoning, "reasoning"),
+        (nxa_core::OutputLimitNotice::Text, "text"),
+        (nxa_core::OutputLimitNotice::Tool, "tool"),
+        (nxa_core::OutputLimitNotice::OversizedEdit, "oversized_edit"),
+        (nxa_core::OutputLimitNotice::Empty, "empty"),
+    ] {
+        for retry in [false, true] {
+            let encoded = event_json(&event(
+                12,
+                EventPayload::ModelResponseDiscarded {
+                    turn: turn(),
+                    output_limit: Some(cause),
+                    retry,
+                },
+            ));
+            assert_eq!(
+                encoded["detail"],
+                json!({
+                    "turn": "turn-1",
+                    "output_limit": name,
+                    "retry": retry,
+                }),
+                "cause {name} retry {retry}"
+            );
+        }
+    }
+}
+
+#[test]
 fn event_json_run_finished_carries_the_terminal_record() {
     let finished = terminal(RunOutcome::LimitReached).with_error(typed_error(
         ErrorCategory::ResourceLimit,
@@ -898,6 +941,15 @@ fn every_payload_kind_has_a_distinct_name_and_only_run_finished_is_terminal() {
                 category: ErrorCategory::Protocol,
             },
             "model-request-retrying",
+            false,
+        ),
+        (
+            EventPayload::ModelResponseDiscarded {
+                turn: turn(),
+                output_limit: None,
+                retry: false,
+            },
+            "model-response-discarded",
             false,
         ),
         (
@@ -1013,6 +1065,7 @@ fn every_payload_kind_has_a_distinct_name_and_only_run_finished_is_terminal() {
             "model-request-started",
             "model-request-finished",
             "model-request-retrying",
+            "model-response-discarded",
             "tool-call-preview",
             "approval-required",
             "tool-started",
@@ -1021,7 +1074,7 @@ fn every_payload_kind_has_a_distinct_name_and_only_run_finished_is_terminal() {
             "usage",
             "run-finished",
         ],
-        "all thirteen payload kinds are covered"
+        "all fourteen listed payload kinds are covered"
     );
 }
 

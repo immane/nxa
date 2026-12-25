@@ -2049,6 +2049,15 @@ fn protocol_identity(code: u8) -> &'static str {
 }
 
 impl ProviderPort for LiveRunProvider {
+    fn can_reduce_reasoning(&self, run: &RunId) -> bool {
+        self.state
+            .lock()
+            .expect("live provider lockable")
+            .active
+            .get(run)
+            .is_some_and(|adapter| adapter.can_reduce_reasoning(run))
+    }
+
     fn capabilities(&self) -> ProviderCapabilities {
         self.capabilities.clone()
     }

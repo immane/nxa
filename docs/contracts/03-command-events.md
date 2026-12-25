@@ -87,6 +87,7 @@ The runtime is the sole publisher of authoritative ordering; adapters report thr
 | `AssistantTextDelta` | Ordered presentation fragment for an identified turn/item |
 | `ModelRequestStarted` | Complete request is ready for provider dispatch; identifies turn/purpose, runtime input estimate, configured/discovered window, output ceiling, and count of projected tool results |
 | `ModelRequestFinished` | Provider batch protocol validation result; a valid response may still be refused, fail runtime admission, or be unsuitable as a summary |
+| `ModelResponseDiscarded` | Abandoned provider response whose partial output and candidates were not accepted; optional output-limit cause and whether a bounded recovery retry is planned |
 | `ContextReduced` | A committed reduction of the active view, with a typed method and retained/removed representation counts |
 | `ToolCallPreview` | Optional, non-executable progress for a proposed call |
 | `ApprovalRequired` | Exact approval identity, safe action summary, expiry, and optional bounded canonical `session_directory` |
@@ -104,8 +105,15 @@ estimated input is heuristic, and missing output ceilings remain unknown.
 
 `ModelRequestStarted`, `ModelRequestFinished`, and `ContextReduced` travel on the
 bounded control channel so caller-side collection can correlate usage and retain
-committed-reduction observations. They consume normal per-run event sequence
-numbers. `ModelRequestFinished.response_validated` reports only protocol batch
+committed-reduction observations. `ModelResponseDiscarded` also travels on the
+control channel: it always carries `turn`; when the response stopped at an output
+limit it carries `output_limit` (`reasoning`, `text`, `tool`, `oversized_edit`, or
+`empty`) and `retry` (whether one bounded recovery retry is planned). For
+unclassified discards these optional fields are omitted; readers default a
+missing `output_limit` to unknown and a missing `retry` to `false`. A planned
+retry is intent, not evidence that any action ran or that recovery succeeded.
+These fields are additive within wire revision 1. These events consume normal
+per-run event sequence numbers. `ModelRequestFinished.response_validated` reports only protocol batch
 validation; it does not report runtime admission, summary adoption, or task
 progress. Summary adoption is observed through a committed `ContextReduced`
 method of `summarize`. A finished event may be absent when the process/provider
