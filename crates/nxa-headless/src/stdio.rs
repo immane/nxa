@@ -2706,7 +2706,8 @@ async fn history_list(
             Err(_) => return history_failure(id),
         };
         let response = nxa_core::CommandResponse::new(request, CommandReply::Accepted, None)
-            .with_sessions(page.sessions);
+            .with_sessions(page.sessions)
+            .with_session_titles(page.titles);
         let mut result = nxa_wire::encode_command_response(&response);
         if let Some(next) = page.next {
             result["cursor"] = json!(next.encode())

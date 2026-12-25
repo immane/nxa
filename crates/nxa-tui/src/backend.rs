@@ -4,6 +4,7 @@
 //! through the default `in-process` feature. This module keeps the stdio
 //! transport and the enum dispatch the presentation layer programs against.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1162,6 +1163,7 @@ impl StdioSession {
             Command::ListSessions(command) => {
                 let mut cursor = None;
                 let mut entries = Vec::new();
+                let mut titles = HashMap::new();
                 loop {
                     let operation = Op::HistoryList {
                         command: command.clone(),
@@ -1186,8 +1188,14 @@ impl StdioSession {
                         return decoded;
                     }
                     entries.extend_from_slice(decoded.sessions());
+                    titles.extend(
+                        decoded
+                            .session_titles()
+                            .iter()
+                            .map(|(id, title)| (id.clone(), title.clone())),
+                    );
                     if next.is_none() {
-                        return decoded.with_sessions(entries);
+                        return decoded.with_sessions(entries).with_session_titles(titles);
                     }
                     if cursor == next {
                         return CommandResponse::new(

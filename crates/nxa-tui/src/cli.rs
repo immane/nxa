@@ -3102,6 +3102,7 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                             .state
                             .notice(PARTIAL_HISTORY_NOTICE);
                     }
+                    let titles = reply.session_titles();
                     for entry in reply.sessions() {
                         if choices
                             .iter()
@@ -3111,7 +3112,11 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                         }
                         choices.push(nxa_tui::state::SessionChoice {
                             id: entry.session.as_str().to_owned(),
-                            label: format!("saved · revision {}", entry.logical_revision),
+                            label: titles
+                                .get(&entry.session)
+                                .filter(|title| !title.is_empty())
+                                .cloned()
+                                .unwrap_or_else(|| "Saved session".to_owned()),
                             saved: true,
                         });
                     }
@@ -3254,6 +3259,7 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                         },
                     );
                 } else {
+                    let titles = reply.session_titles();
                     for entry in reply.sessions() {
                         if sessions
                             .slots
@@ -3262,10 +3268,14 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                         {
                             continue;
                         }
+                        let label = titles
+                            .get(&entry.session)
+                            .filter(|title| !title.is_empty())
+                            .map(String::as_str)
+                            .unwrap_or("Saved session");
                         sessions.active_mut().front.state.notice(&format!(
                             "saved {} (revision {})",
-                            entry.session.as_str(),
-                            entry.logical_revision
+                            label, entry.logical_revision
                         ));
                     }
                 }
@@ -7687,7 +7697,10 @@ mod cov_main_topup {
         use nxa_core::SessionStore;
 
         let directory = session_store_test_directory();
-        let mut store = nxa_session::DirectorySessionStore::open(&directory).unwrap();
+        let mut store = nxa_session::DirectorySessionStore::open_unified(&directory)
+            .unwrap()
+            .for_project("default")
+            .unwrap();
         let checkpoint = saved_checkpoint("sess-saved-picker");
         store.initialize_session(&checkpoint).unwrap();
         store
@@ -7697,6 +7710,7 @@ mod cov_main_topup {
                 &[nxa_core::provider::ModelContextItem::user_text("saved conversation").unwrap()],
             )
             .unwrap();
+        store.close_session(checkpoint.session());
         let store = SessionStoreHandle::new(Box::new(store));
         let mut sessions = registry();
         let (runtime, streams, _) =
@@ -7708,6 +7722,7 @@ mod cov_main_topup {
         execute_session_command(&mut sessions, &SessionArgs::Pick).await;
         let front = &mut sessions.active_mut().front;
         assert_eq!(front.state.session_choices().len(), 2);
+        assert_eq!(front.state.session_choices()[1].label, "saved conversation");
         for character in "saved-picker".chars() {
             front.state.picker_push(character);
         }
@@ -7724,7 +7739,12 @@ mod cov_main_topup {
             SessionArgs::Restore("sess-saved-picker".to_owned())
         );
         execute_session_command(&mut sessions, &command).await;
-        assert_eq!(sessions.active().front.session, *checkpoint.session());
+        assert_eq!(
+            sessions.active().front.session,
+            *checkpoint.session(),
+            "{}",
+            transcript(&sessions.active().front)
+        );
         assert!(transcript(&sessions.active().front).contains("saved conversation"));
         execute_session_command(&mut sessions, &SessionArgs::Pick).await;
         let choices = sessions.active().front.state.session_choices();

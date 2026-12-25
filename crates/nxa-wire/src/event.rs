@@ -1,5 +1,6 @@
 //! Lossless event, snapshot, response, and diagnostic mappings.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use nxa_core::provider::{ChildCompletion, ChildStatus, ImageInput};
@@ -569,6 +570,7 @@ pub fn encode_command_response(response: &CommandResponse) -> Value {
         if response.shared_history_unavailable() {
             map.insert("shared_unavailable".to_owned(), Value::Bool(true));
         }
+        let titles = response.session_titles();
         map.insert(
             "sessions".to_owned(),
             Value::Array(
@@ -576,10 +578,14 @@ pub fn encode_command_response(response: &CommandResponse) -> Value {
                     .sessions()
                     .iter()
                     .map(|session| {
-                        json!({
+                        let mut value = json!({
                             "session": session.session.as_str(),
                             "logical_revision": session.logical_revision,
-                        })
+                        });
+                        if let Some(title) = titles.get(&session.session) {
+                            value["title"] = json!(title);
+                        }
+                        value
                     })
                     .collect(),
             ),
@@ -631,21 +637,33 @@ pub fn decode_command_response(value: &Value) -> Result<CommandResponse, DecodeE
         response = response.with_error(decode_agent_error(error)?);
     }
     if let Some(value) = map.get("sessions") {
-        let sessions = value
+        let mut sessions = Vec::new();
+        let mut titles = HashMap::new();
+        for entry in value
             .as_array()
             .ok_or(DecodeError::InvalidField("sessions"))?
-            .iter()
-            .map(decode_session_metadata)
-            .collect::<Result<Vec<_>, _>>()?;
+        {
+            let metadata = decode_session_metadata(entry)?;
+            if let Some(title) = entry
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|title| !title.is_empty())
+            {
+                titles.insert(metadata.session.clone(), title.to_owned());
+            }
+            sessions.push(metadata);
+        }
         let shared_unavailable = match map.get("shared_unavailable") {
             Some(Value::Bool(value)) => *value,
             None => false,
             _ => return Err(DecodeError::InvalidField("shared_unavailable")),
         };
-        response = response.with_session_listing(nxa_core::store::SessionListing {
-            sessions,
-            shared_unavailable,
-        });
+        response = response
+            .with_session_listing(nxa_core::store::SessionListing {
+                sessions,
+                shared_unavailable,
+            })
+            .with_session_titles(titles);
     }
     if let Some(value) = map.get("restored_session")
         && !value.is_null()
