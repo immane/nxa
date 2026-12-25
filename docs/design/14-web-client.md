@@ -250,7 +250,9 @@ single `*`/`_` characters.
 
 The sidebar follows a flat thread-list layout: a New session row, then projects
 as folder rows with their sessions indented as single-line titles. Selecting a
-session highlights its row without moving it. A running session shows a spinner,
+session highlights its row without moving it. Starting a task run moves its
+session to the top of its project group (most recent task start first), and the
+browser keeps that order across refreshes. A running session shows a spinner,
 and a saved session whose runtime is still loaded on the server shows a small dot.
 Model and status text stay in the row tooltip and accessible name. Add and delete
 actions appear on hover or focus. A project's action menu stays available while a
