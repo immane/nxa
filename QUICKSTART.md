@@ -38,7 +38,7 @@ optional Unix `nxa config` wizard (Python 3).
 ## Status snapshot
 
 - See `git status` and `git log` for the current worktree and revision.
-- Implementation stage: **0.5.2-beta.2**, built on the M0 runtime:
+- Implementation stage: **0.5.2-beta.3**, built on the M0 runtime:
   Chat Completions, OpenAI Responses, and Anthropic Messages adapters
   (`nxa-openai`, HTTP or
   HTTPS through verified TLS) and development-mode file
