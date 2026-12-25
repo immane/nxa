@@ -25,7 +25,7 @@ pub use crate::contract::{LIST_SCHEMA, READ_SCHEMA, SEARCH_SCHEMA, valid_read_ar
 pub const HOST_READ_TOOL: &str = "host_read";
 /// Tool name for listing direct children of a jailed directory.
 pub const HOST_LIST_TOOL: &str = "host_list";
-/// Tool name for searching text files under a jailed directory.
+/// Tool name for searching text files inside a jailed root.
 pub const HOST_SEARCH_TOOL: &str = "host_search";
 /// Tool name for approval-gated exact text replacement.
 pub const HOST_PATCH_TOOL: &str = "host_patch";
@@ -442,7 +442,9 @@ impl ScopedLister {
     }
 }
 
-/// Root-jailed recursive UTF-8 text search. Results contain relative path, line number and matching line.
+/// Root-jailed UTF-8 text search over a directory tree or a single file.
+/// Results contain the base-relative path (the file name for a single file),
+/// line number, and matching line.
 pub struct ScopedSearcher {
     root: PathBuf,
     access: BoundRoot,
@@ -453,6 +455,18 @@ pub struct ScopedSearcher {
     total_read_bytes: u64,
 }
 
+struct SearchOutput {
+    output: String,
+    truncated: bool,
+    read_remaining: u64,
+}
+
+enum SearchFileOutcome {
+    Continue,
+    ReadBudget,
+    OutputFull,
+}
+
 impl ScopedSearcher {
     /// Bind the tool to an existing directory root.
     pub fn with_root(root: &Path) -> Result<Self, AgentError> {
@@ -461,7 +475,7 @@ impl ScopedSearcher {
             .map_err(|_| tool_error(ErrorCategory::InvalidInput, "tool root is invalid"))?;
         let spec = ToolSpec::new(
             ToolId::new(HOST_SEARCH_TOOL, M0_REVISION).expect("static tool identity builds"),
-            "Search UTF-8 text files beneath a directory inside the tool root",
+            "Search UTF-8 text in a directory tree or a single file inside the tool root. Each result line is the path relative to the searched directory (the file name when searching a file), the line number, and the matching line.",
             SEARCH_SCHEMA,
         )
         .map_err(|_| tool_error(ErrorCategory::Internal, "tool description is invalid"))?;
@@ -526,17 +540,38 @@ impl ScopedSearcher {
         scan_limit: usize,
         total_read_bytes: u64,
     ) -> Result<(String, bool), AgentError> {
-        if !base.is_dir() || query.is_empty() {
+        if query.is_empty() {
             return Err(tool_error(
                 ErrorCategory::InvalidInput,
                 "tool input is invalid",
             ));
         }
+        if !base.is_dir() {
+            if !base.is_file() {
+                return Err(tool_error(
+                    ErrorCategory::InvalidInput,
+                    "tool input is invalid",
+                ));
+            }
+            if self
+                .protected
+                .as_ref()
+                .is_some_and(|policy| policy.is_protected(base))
+            {
+                return Err(tool_error(
+                    ErrorCategory::PermissionDenied,
+                    "path is protected",
+                ));
+            }
+            return self.execute_single_file(base, query, context, total_read_bytes);
+        }
         let mut stack = vec![base.to_path_buf()];
-        let mut output = String::new();
-        let mut truncated = false;
+        let mut state = SearchOutput {
+            output: String::new(),
+            truncated: false,
+            read_remaining: total_read_bytes,
+        };
         let mut scanned = 0usize;
-        let mut read_remaining = total_read_bytes;
         let mut stop = None;
         'search: while let Some(dir) = stack.pop() {
             context.check_active()?;
@@ -589,64 +624,126 @@ impl ScopedSearcher {
                 {
                     continue;
                 }
-                if read_remaining == 0 {
+                if state.read_remaining == 0 {
                     stop = Some(SEARCH_READ_BUDGET_STOP);
                     break 'search;
                 }
                 let Ok(file) = self.access.open_file(&path) else {
                     continue;
                 };
-                let limit = (self.file_bytes + 1).min(read_remaining);
-                let mut limited = file.take(limit);
-                let mut bytes = Vec::new();
-                if limited.read_to_end(&mut bytes).is_err() {
-                    continue;
-                }
-                read_remaining -= bytes.len() as u64;
-                let file_truncated = bytes.len() as u64 > self.file_bytes;
-                let stopped_by_total =
-                    read_remaining == 0 && limit < self.file_bytes + 1 && metadata.len() > limit;
-                if file_truncated {
-                    truncated = true;
-                    bytes.truncate(self.file_bytes as usize);
-                }
-                let text = match std::str::from_utf8(&bytes) {
-                    Ok(text) => text,
-                    Err(error) if file_truncated && error.error_len().is_none() => {
-                        std::str::from_utf8(&bytes[..error.valid_up_to()])
-                            .expect("validated UTF-8 prefix")
+                let relative = path.strip_prefix(base).unwrap_or(&path).to_string_lossy();
+                match self.search_open_file(
+                    file,
+                    &relative,
+                    metadata.len(),
+                    query,
+                    context,
+                    &mut state,
+                )? {
+                    SearchFileOutcome::Continue => {}
+                    SearchFileOutcome::ReadBudget => {
+                        stop = Some(SEARCH_READ_BUDGET_STOP);
+                        break 'search;
                     }
-                    Err(_) => {
-                        if stopped_by_total {
-                            stop = Some(SEARCH_READ_BUDGET_STOP);
-                            break 'search;
-                        }
-                        continue;
+                    SearchFileOutcome::OutputFull => {
+                        return Ok((state.output, state.truncated));
                     }
-                };
-                for (index, line) in text.lines().enumerate() {
-                    if line.contains(query) {
-                        let relative = path.strip_prefix(base).unwrap_or(&path).to_string_lossy();
-                        let record = format!("{relative}:{}:{line}\n", index + 1);
-                        if output.len().saturating_add(record.len()) > context.output_budget_bytes()
-                        {
-                            truncated = true;
-                            return Ok((output, truncated));
-                        }
-                        output.push_str(&record);
-                    }
-                }
-                if stopped_by_total {
-                    stop = Some(SEARCH_READ_BUDGET_STOP);
-                    break 'search;
                 }
             }
         }
         if let Some(marker) = stop {
-            output.push_str(marker);
-            truncated = true;
+            state.output.push_str(marker);
+            state.truncated = true;
         }
-        Ok((output, truncated))
+        Ok((state.output, state.truncated))
+    }
+
+    fn execute_single_file(
+        &self,
+        path: &Path,
+        query: &str,
+        context: &ToolContext,
+        total_read_bytes: u64,
+    ) -> Result<(String, bool), AgentError> {
+        let metadata = std::fs::metadata(path)
+            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "search cannot be completed"))?;
+        let relative = path
+            .file_name()
+            .ok_or_else(|| tool_error(ErrorCategory::InvalidInput, "tool input is invalid"))?
+            .to_string_lossy();
+        let file = self
+            .access
+            .open_file(path)
+            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "search cannot be completed"))?;
+        let mut state = SearchOutput {
+            output: String::new(),
+            truncated: false,
+            read_remaining: total_read_bytes,
+        };
+        match self.search_open_file(file, &relative, metadata.len(), query, context, &mut state)? {
+            SearchFileOutcome::ReadBudget => {
+                state.output.push_str(SEARCH_READ_BUDGET_STOP);
+                state.truncated = true;
+            }
+            SearchFileOutcome::Continue | SearchFileOutcome::OutputFull => {}
+        }
+        Ok((state.output, state.truncated))
+    }
+
+    fn search_open_file(
+        &self,
+        file: File,
+        relative: &str,
+        file_size: u64,
+        query: &str,
+        context: &ToolContext,
+        state: &mut SearchOutput,
+    ) -> Result<SearchFileOutcome, AgentError> {
+        if state.read_remaining == 0 {
+            return Ok(SearchFileOutcome::ReadBudget);
+        }
+        let limit = (self.file_bytes + 1).min(state.read_remaining);
+        let mut limited = file.take(limit);
+        let mut bytes = Vec::new();
+        if limited.read_to_end(&mut bytes).is_err() {
+            return Ok(SearchFileOutcome::Continue);
+        }
+        state.read_remaining -= bytes.len() as u64;
+        let file_truncated = bytes.len() as u64 > self.file_bytes;
+        let stopped_by_total =
+            state.read_remaining == 0 && limit < self.file_bytes + 1 && file_size > limit;
+        if file_truncated {
+            state.truncated = true;
+            bytes.truncate(self.file_bytes as usize);
+        }
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(text) => text,
+            Err(error) if file_truncated && error.error_len().is_none() => {
+                std::str::from_utf8(&bytes[..error.valid_up_to()]).expect("validated UTF-8 prefix")
+            }
+            Err(_) => {
+                return Ok(if stopped_by_total {
+                    SearchFileOutcome::ReadBudget
+                } else {
+                    SearchFileOutcome::Continue
+                });
+            }
+        };
+        for (index, line) in text.lines().enumerate() {
+            if line.contains(query) {
+                let record = format!("{relative}:{}:{line}\n", index + 1);
+                if state.output.len().saturating_add(record.len()) > context.output_budget_bytes() {
+                    state.truncated = true;
+                    return Ok(SearchFileOutcome::OutputFull);
+                }
+                state.output.push_str(&record);
+            }
+        }
+        Ok(if stopped_by_total {
+            SearchFileOutcome::ReadBudget
+        } else {
+            SearchFileOutcome::Continue
+        })
     }
 
     pub(crate) fn execute_resolved(

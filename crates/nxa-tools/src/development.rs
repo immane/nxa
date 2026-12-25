@@ -262,7 +262,7 @@ impl DevelopmentOperation {
             ),
             Self::Search(port) => (
                 port.describe(),
-                "Search UTF-8 text files beneath a runtime-authorized directory. Protected credential paths are omitted.",
+                "Search UTF-8 text in a runtime-authorized directory tree or single file. Protected credential paths are omitted.",
             ),
             Self::Write(port) => (
                 port.describe(),
@@ -463,6 +463,16 @@ mod tests {
             assert!(!result.content().contains(".env"));
             assert!(!result.content().contains("secret-alias"));
             assert!(!result.content().contains("needle outside"));
+        }
+        let file = run("host_search", "plain.txt");
+        assert_eq!(file.status(), ExecutionStatus::Succeeded);
+        assert_eq!(file.content(), "plain.txt:1:needle inside\n");
+        for path in ["escape", ".env", "secret-alias"] {
+            assert_eq!(
+                run("host_search", path).status(),
+                ExecutionStatus::Denied,
+                "{path}"
+            );
         }
     }
 
