@@ -1,11 +1,13 @@
 //! Private input surface: credentials never pass through the composer or wire.
 use super::Frontend;
+use crate::theme::color;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nxa_config::presets::{FREE, PRESETS, ProviderPreset, add_default_model};
-use nxa_config::{AdapterKind, CredentialRef, ProviderProfile, UserConfig};
+use nxa_config::{AdapterKind, CredentialRef, ProviderProfile, ThemeSettings, UserConfig};
 use ratatui::{
     Frame,
-    style::{Color, Style},
+    style::{Modifier, Style},
+    text::{Line, Span},
     widgets::Paragraph,
 };
 use tokio::sync::oneshot;
@@ -41,6 +43,37 @@ fn detected(preset: ProviderPreset) -> Option<&'static str> {
     preset
         .env
         .filter(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+}
+
+/// Styles `<Key>` tokens in one dialog line while preserving the surrounding
+/// text. Hints and key-bearing errors use angle brackets so key names stay
+/// distinct from the descriptions they control.
+fn styled_line(text: &str, base: Style, theme: &ThemeSettings) -> Line<'static> {
+    let key_style = Style::default()
+        .fg(color(&theme.info))
+        .add_modifier(Modifier::BOLD);
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        if start > 0 {
+            spans.push(Span::styled(rest[..start].to_owned(), base));
+        }
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('>') {
+            spans.push(Span::styled(
+                rest[start..start + end + 2].to_owned(),
+                key_style,
+            ));
+            rest = &after[end + 1..];
+        } else {
+            spans.push(Span::styled(rest[start..].to_owned(), base));
+            return Line::from(spans);
+        }
+    }
+    if !rest.is_empty() {
+        spans.push(Span::styled(rest.to_owned(), base));
+    }
+    Line::from(spans)
 }
 
 pub(super) fn open(front: &mut Frontend) {
@@ -92,23 +125,23 @@ impl Dialog {
         if input.len() + self.token.len() > nxa_config::MAX_CREDENTIAL_BYTES
             || input.chars().any(char::is_control)
         {
-            self.error = "Invalid key. Ctrl+U to clear.";
+            self.error = "Invalid key. <Ctrl+U> to clear.";
             self.overflow = true;
         } else {
             self.token.push_str(input);
         }
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame<'_>) {
+    pub(super) fn draw(&self, frame: &mut Frame<'_>, theme: &ThemeSettings) {
         let preset = self.preset();
         let area = frame.size();
-        let mut lines = vec!["nxa  /  Connect a provider".to_owned()];
+        let mut lines = vec!["nxa  /  Connect a provider".to_owned(), String::new()];
         let mut highlight = None;
         let hint = match &self.page {
             Page::Providers => {
-                let count = usize::from(area.height.saturating_sub(4)).clamp(1, 12);
+                let count = usize::from(area.height.saturating_sub(6)).clamp(1, 12);
                 let start = self.provider.saturating_sub(count - 1);
-                highlight = Some(1 + self.provider - start);
+                highlight = Some(2 + self.provider - start);
                 let choices = self
                     .saved
                     .iter()
@@ -126,18 +159,18 @@ impl Dialog {
                         if self.provider == i { ">" } else { " " }
                     ));
                 }
-                "↑↓ Choose   Enter Select   Esc Skip"
+                "<↑/↓> Choose   <Enter> Select   <Esc> Skip"
             }
             Page::FreeNotice => {
                 lines.push("Free sends history, code and tool results to Kilo or Vireonix.".into());
                 lines.push(
                     "Free providers may log or use them for training. Avoid private data.".into(),
                 );
-                "Enter Allow and find a model   Esc Back"
+                "<Enter> Allow and find a model   <Esc> Back"
             }
             Page::FreeLoading(_) => {
                 lines.push("Checking Free models on Kilo and Vireonix…".into());
-                "Esc Cancel"
+                "<Esc> Cancel"
             }
             Page::Key => {
                 lines.push(format!("{}  ·  {}", preset.name, preset.endpoint));
@@ -145,37 +178,39 @@ impl Dialog {
                 if self.token.is_empty()
                     && let Some(name) = detected(preset)
                 {
-                    lines.push(format!("Enter uses {name}; paste to override"));
+                    lines.push(format!("<Enter> uses {name}; paste to override"));
                 }
-                "Enter Connect   Ctrl+U Clear   Esc Back"
+                "<Enter> Connect   <Ctrl+U> Clear   <Esc> Back"
             }
             Page::Loading(_) => {
                 lines.push(format!("Loading {} models…", preset.name));
-                "Esc Cancel"
+                "<Esc> Cancel"
             }
             Page::Models(models) => {
-                let count = usize::from(area.height.saturating_sub(5)).clamp(1, 10);
+                let count = usize::from(area.height.saturating_sub(7)).clamp(1, 10);
                 let start = self
                     .selected
                     .saturating_sub(count / 2)
                     .min(models.len().saturating_sub(count));
-                highlight = Some(1 + self.selected - start);
+                highlight = Some(2 + self.selected - start);
                 for (i, model) in models.iter().enumerate().skip(start).take(count) {
                     lines.push(format!(
                         "{} {model}",
                         if self.selected == i { ">" } else { " " }
                     ));
                 }
-                "↑↓ Choose model   Enter Use   Esc Back"
+                "<↑/↓> Choose model   <Enter> Use   <Esc> Back"
             }
             Page::Manual(name) => {
                 lines.push(format!("{} model ID: {name}", preset.name));
-                "Enter Save without verification   Esc Back"
+                "<Enter> Save without verification   <Esc> Back"
             }
         };
         if !self.error.is_empty() {
+            lines.push(String::new());
             lines.push(self.error.to_owned());
         }
+        lines.push(String::new());
         lines.push(hint.to_owned());
         let y = area.height.saturating_sub(lines.len() as u16) / 2;
         let x = area.width.saturating_sub(72) / 2;
@@ -185,15 +220,16 @@ impl Dialog {
                 break;
             }
             let style = if highlight == Some(i) || i == 0 {
-                Style::default().fg(Color::Green)
-            } else if text == self.error {
-                Style::default().fg(Color::Yellow)
+                Style::default().fg(color(&theme.accent))
+            } else if !self.error.is_empty() && text == self.error {
+                Style::default().fg(color(&theme.warning))
             } else {
                 Style::default()
             };
+            let line = styled_line(text, style, theme);
             frame.render_widget(
-                Paragraph::new(text.as_str()).style(style),
-                ratatui::layout::Rect::new(x, row, area.width - x, 1),
+                Paragraph::new(line),
+                ratatui::layout::Rect::new(x, row, area.width.saturating_sub(x), 1),
             );
         }
     }
@@ -215,7 +251,7 @@ impl Dialog {
             || token.len() > nxa_config::MAX_CREDENTIAL_BYTES
             || token.chars().any(char::is_control)
         {
-            self.error = "Invalid key. Ctrl+U to clear.";
+            self.error = "Invalid key. <Ctrl+U> to clear.";
             return;
         }
         self.error = "";
@@ -312,7 +348,7 @@ pub(super) fn key(front: &mut Frontend, key: KeyEvent) -> bool {
                         field.push(c);
                     } else {
                         dialog.overflow = true;
-                        dialog.error = "Input too long. Ctrl+U to clear.";
+                        dialog.error = "Input too long. <Ctrl+U> to clear.";
                     }
                 }
                 _ => {}
@@ -322,8 +358,8 @@ pub(super) fn key(front: &mut Frontend, key: KeyEvent) -> bool {
     false
 }
 
-const DISCOVERY_FAILED: &str = "Cannot load models. Enter retries; Tab enters a model ID.";
-const NO_MODELS: &str = "No models available. Enter retries; Tab enters a model ID.";
+const DISCOVERY_FAILED: &str = "Cannot load models. <Enter> retries; <Tab> enters a model ID.";
+const NO_MODELS: &str = "No models available. <Enter> retries; <Tab> enters a model ID.";
 
 pub(super) fn poll(front: &mut Frontend) -> bool {
     let Some(dialog) = front.connect.as_mut() else {
@@ -510,7 +546,74 @@ fn save(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn every_dialog_page_separates_hints_and_highlights_key_names() {
+        let theme = ThemeSettings::default();
+        let (free_tx, free_rx) = oneshot::channel();
+        let (load_tx, load_rx) = oneshot::channel();
+        let dialogs = [
+            Dialog::default(),
+            Dialog {
+                page: Page::FreeNotice,
+                ..Dialog::default()
+            },
+            Dialog {
+                page: Page::FreeLoading(free_rx),
+                ..Dialog::default()
+            },
+            Dialog {
+                page: Page::Key,
+                ..Dialog::default()
+            },
+            Dialog {
+                page: Page::Loading(load_rx),
+                ..Dialog::default()
+            },
+            Dialog {
+                page: Page::Models(vec!["m1".into(), "m2".into()]),
+                ..Dialog::default()
+            },
+            Dialog {
+                page: Page::Manual("m1".into()),
+                ..Dialog::default()
+            },
+        ];
+        for dialog in &dialogs {
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|frame| dialog.draw(frame, &theme)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let rows: Vec<String> = (0..24)
+                .map(|y| {
+                    (0..80)
+                        .map(|x| buffer.get(x, y).symbol().to_owned())
+                        .collect()
+                })
+                .collect();
+            let title = rows
+                .iter()
+                .position(|row| row.contains("Connect a provider"))
+                .unwrap();
+            assert!(rows[title + 1].trim().is_empty());
+            let hint = rows
+                .iter()
+                .rposition(|row| {
+                    row.contains('<')
+                        && ["Back", "Skip", "Cancel", "Connect"]
+                            .iter()
+                            .any(|word| row.contains(word))
+                })
+                .unwrap();
+            assert!(rows[hint - 1].trim().is_empty());
+            let key = rows[hint].find('<').unwrap() as u16;
+            let cell = buffer.get(key, hint as u16);
+            assert_eq!(cell.fg, color(&theme.info));
+            assert!(cell.modifier.contains(Modifier::BOLD));
+        }
+        drop((free_tx, load_tx));
+    }
 
     #[tokio::test]
     async fn preset_discovery_saves_only_a_reference_and_preserves_the_first_key() {
