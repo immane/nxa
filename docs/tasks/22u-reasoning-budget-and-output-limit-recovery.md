@@ -197,6 +197,17 @@ single-retry bound is still required.
   isolated six-case fixture passed against `~/.local/libexec/nxa/nxa-tui`,
   confirming the new default (`max_tokens: 65536`) on ARMv6 with retained
   configuration and history.
+- **Live ARMv6/Pi long session (2026-12-25):** the installed build completed a
+  Tetris build-and-deploy run (`rae096b32e02631e8-1`, 113 turns, 130 calls) in
+  47 min 27.8 s with `data_dropped=false`. All 114 dispatches used the 65,536
+  planning reserve and request cap; no output limit occurred and
+  `output_limit_recovery_used=false`. One turn-12 `Protocol` failure recovered
+  on its first retry (1 s delay), and the deployed service answered `GET /`
+  with 200. Memory and timing details, including the 67.6 MiB TUI peak RSS and
+  the post-run 5.8% idle CPU sample, are recorded in the
+  [Pi Zero W long-session probe](../measurements.md#raspberry-pi-zero-w-long-session-probe-052-beta3).
+  This is a single provider-dependent observation, not a soak or efficiency
+  acceptance.
 - **Packaging (64K follow-up):** rebuilt the signed multicall and DMG from the
   verified tree with the same Swift overlay, esbuild 0.28.2 and signing.
 

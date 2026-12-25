@@ -262,6 +262,72 @@ LAN test used a separate header-rewriting proxy because the server accepts only
 loopback Host/Origin. LAN HTTP was unencrypted and did not provide a secure
 context for PWA installation.
 
+## Raspberry Pi Zero W long-session probe (0.5.2-beta.3)
+
+Recorded on **2026-12-25** on one Raspberry Pi Zero W Rev 1.1 (ARMv6 single-core,
+432 MiB RAM, Raspbian GNU/Linux 10 Buster, Linux 4.19.97+), using the installed
+`0.5.2-beta.3` ARMv6 build. These are post-run observations from one live
+113-turn session, not a controlled benchmark or a memory-leak verdict.
+
+Session `sess-tui-1c6e-18f45704ba8e370a-0` (Tetris build and HTTP service
+deployment) ran `rae096b32e02631e8-1`:
+
+| Measurement | Result |
+| --- | ---: |
+| Outcome | `Completed`; `data_dropped=false`; terminal delivered |
+| Wall time | 2,847,788 ms (47 min 27.8 s) |
+| Turns / calls | 113 / 130 |
+| Tool intents persisted | 129: `host_exec` 102, `host_write` 13, `host_patch` 13, `host_list` 1 |
+| Tool outcomes persisted | 118 succeeded, 11 failed, 1 denied |
+| Output-limit recovery | Not used; no `LimitReached` |
+| Planning reserve / request cap | 65,536 / 65,536 tokens |
+| Provider-reported input / output maximum | 194,261 / 25,476 tokens |
+| Heuristic estimated input maximum | 243,358 tokens |
+| Provider access recovery | One turn-12 `Protocol` failure; first retry (1 s delay) recovered and the run completed |
+| Provider round trips | 114 requests; 1,798 s total (mean 15.77 s, median 8.5 s, p90 28 s, max 148 s) |
+| Post-response to next dispatch | 1,039 s total (median 1 s, p90 33 s, max 139 s) |
+| `nxa-tui` RSS / PSS after completion | 5,748 / 5,748 KiB; one thread; 32 KiB `VmSwap` |
+| `nxa-tui` peak RSS `VmHWM` / `VmPeak` | 69,260 / 73,948 KiB |
+| `nxa-tui` CPU | 1,289.0 s over 6,895 s process elapsed (18.7% of one core); 10 s idle sample after completion: 5.8% of one core |
+| System memory after completion | 432 MiB total, ~106 MiB used, ~256 MiB available; ~58 of 100 MiB swap used system-wide |
+| Deployed Python service | `0.0.0.0:8080`, `GET /` 200 OK, 8,795 B page; RSS 12,996 KiB |
+| Session event file | 1,040,356 B (`events.jsonl`, 505 lines) |
+
+The system-wide swap in use was dominated by other desktop services, not this
+process. The TUI's 32 KiB swap and the later 5.6 MiB RSS show no retained
+memory growth in this session, while the 67.6 MiB peak is an observed transient
+worth leaving headroom for on 432 MiB systems.
+
+Provider latency and post-response work account for most wall time; the Pi was
+mainly waiting. The post-response-to-dispatch gaps include tool execution,
+local processing, persistence, rendering and request preparation, and were not
+decomposed. The log field `estimate_scale_millis` (1,013–1,250 here) is a
+token-estimate calibration factor, not elapsed time; token-estimation CPU cost
+was not isolated. The idle 5.6 MiB RSS breaks down into 2,120 KiB of mapped
+executable text (`nxa-tui`), 508 KiB of heap, 3,076 KiB across 75 unnamed
+anonymous mappings, and 44 KiB of stack. The 10 s idle sample after the run
+recorded 58 CPU ticks (5.8% of one core) and 80.6 voluntary context switches/s.
+Together with the loop's 50 ms tick and 20 ms input poll, idle wakeup frequency
+is a candidate, but the cause was not profiled; this is not proof of a
+steady-state cost or a battery/always-on acceptance.
+
+The raw memory snapshot, per-mapping aggregation, system process/swap tables,
+file sizes, session/timing metadata and collection caveats are in the
+[Pi Zero W memory baseline evidence](tasks/evidence/pi-zero-w-memory-baseline-2026-12-25.json).
+That evidence contains only a post-run snapshot plus historical `VmHWM`/`VmPeak`;
+it does not attribute the 67.6 MiB peak to a mapping. Capture active-run
+`smaps_rollup` samples before optimizing that peak.
+
+Sources: `~/.local/state/nxa/logs/tui-runtime.log`, the session's
+`events.jsonl`, `/proc/<pid>/status`, `/proc/<pid>/stat`,
+`/proc/<pid>/smaps`, `/proc/<pid>/smaps_rollup`, `/proc/meminfo`, and loopback
+requests to the deployed service. Limitations: one live session,
+provider-dependent latency, no reboot or service auto-start test, no
+multi-session soak, and no interactive typing or display latency measurement.
+The installed build predates the follow-up provider recovery observability
+change, so the log records the error category but not the later phase, HTTP
+status and safe message fields.
+
 ## Task 17 Stage 2: stdio backend (macOS arm64)
 
 Measured on 2026-12-06 on one local Apple Silicon host. The affected revision was
