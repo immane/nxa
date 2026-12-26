@@ -41,6 +41,14 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use nxa_bootstrap::inbox::CHILD_RESULT_RETENTION;
+use nxa_bootstrap::inbox::{
+    Decision as InboxDecision, InboxInput, PendingPrompt, PromptInbox, PromptReceipt,
+    PromptReceiptState,
+};
+#[cfg(test)]
+use nxa_bootstrap::inbox::{MAX_WAITING_PROMPT_BYTES, MAX_WAITING_PROMPTS};
 use nxa_config::ToolsSettings;
 use nxa_config::settings::{ProviderSettings, ServerSettings};
 use nxa_config::{
@@ -66,7 +74,7 @@ use nxa_runtime::{Policy, Runtime, SessionStoreHandle};
 ))]
 use nxa_tools::ProjectImageReader;
 #[cfg(unix)]
-use nxa_tools::{ScopedReader, skills::SkillId};
+use nxa_tools::ScopedReader;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -102,10 +110,6 @@ mod exploration;
 mod extension;
 #[cfg(unix)]
 mod plugins;
-
-// This platform cannot admit a Skill into the shared prompt queue.
-#[cfg(not(unix))]
-type SkillId = std::convert::Infallible;
 
 /// Validates the bearer-token syntax used by the server binary.
 ///
@@ -271,7 +275,7 @@ pub struct Session {
     delivery: Mutex<Vec<SseDelivery>>,
     last_activity: Mutex<Instant>,
     last_run: Mutex<Option<RunId>>,
-    inbox: Mutex<PromptInbox>,
+    inbox: Mutex<SessionInbox>,
     attachments: Mutex<crate::attachments::DraftAttachments>,
     /// Present only for a session created by the experimental extension
     /// adapter. It binds access to the exact live session instance, so a
@@ -288,24 +292,9 @@ pub struct Session {
     extension_runs: Mutex<VecDeque<(RunId, ExtensionQueueScope)>>,
 }
 
-const MAX_WAITING_PROMPTS: usize = 16;
 const MAX_EXTENSION_RUNS: usize = 32;
-const MAX_WAITING_PROMPT_BYTES: usize = 128 * 1024;
-const MAX_PROMPT_RECEIPTS: usize = 32;
-const MAX_PROMPT_RECEIPT_BYTES: usize = 128 * 1024;
-#[cfg(unix)]
-const CHILD_RESULT_RETENTION: Duration = Duration::from_secs(60);
 
-#[derive(Default)]
-struct PromptInbox {
-    waiting: VecDeque<PendingPrompt>,
-    receipts: VecDeque<PromptReceipt>,
-    watching: Option<RunId>,
-    ready: bool,
-    paused: Option<&'static str>,
-    expired_children: usize,
-}
-
+/// Per-session extension ownership carried by queued user prompts.
 #[derive(Clone)]
 struct ExtensionQueueScope {
     token: String,
@@ -313,379 +302,141 @@ struct ExtensionQueueScope {
     session: String,
 }
 
-struct PendingPrompt {
-    id: RequestId,
-    input: InboxInput,
-    steer_run: Option<RunId>,
-    steering: Option<nxa_runtime::runtime::SteeringReceipt>,
-    expires: Option<Instant>,
-    extension_scope: Option<ExtensionQueueScope>,
-}
+type SessionInbox = PromptInbox<ExtensionQueueScope>;
 
-#[derive(Clone)]
-enum InboxInput {
-    User(SubmitCommand, Option<SkillId>, bool),
-    #[cfg(unix)]
-    Child(nxa_core::provider::ChildCompletion),
-}
-
-impl InboxInput {
-    fn text_bytes(&self) -> usize {
-        match self {
-            Self::User(command, ..) => command.input.len(),
-            #[cfg(unix)]
-            Self::Child(result) => {
-                result.text().len() + result.job().as_str().len() + result.parent().as_str().len()
+fn inbox_input_json(input: &InboxInput, id: &RequestId) -> Value {
+    match input {
+        InboxInput::User(command, skill, allow_helper_edits) => {
+            let mut value = serde_json::json!({"id": id.as_str(), "input": command.input});
+            if command.read_only {
+                value["mode"] = serde_json::json!("read_only");
             }
-        }
-    }
-
-    fn image_bytes(&self) -> usize {
-        match self {
-            Self::User(command, ..) => command
-                .images
-                .iter()
-                .map(|image| image.base64().len())
-                .sum(),
-            #[cfg(unix)]
-            Self::Child(_) => 0,
-        }
-    }
-
-    fn json(&self, id: &RequestId) -> Value {
-        match self {
-            Self::User(command, skill, allow_helper_edits) => {
-                let mut value = serde_json::json!({"id": id.as_str(), "input": command.input});
-                if command.read_only {
-                    value["mode"] = serde_json::json!("read_only");
-                }
-                if *allow_helper_edits {
-                    value["allow_helper_edits"] = Value::Bool(true);
-                }
-                if let Some(skill) = skill {
-                    value["skill_id"] = serde_json::json!(skill.to_string());
-                }
-                if !command.images.is_empty() {
-                    value["input"] = Value::String(format!(
-                        "{}\n[Image attachments: {}]",
-                        command.input,
-                        command.images.len()
-                    ));
-                }
-                value
+            if *allow_helper_edits {
+                value["allow_helper_edits"] = Value::Bool(true);
             }
-            // The bounded result text lets the Web client show what an
-            // adopted follow-up run is about; it is the same untrusted text
-            // saved history already returns.
-            #[cfg(unix)]
-            Self::Child(result) => serde_json::json!({
-                "id":id.as_str(), "kind":"child-completion", "job_id":result.job().as_str(),
-                "parent_run":result.parent().as_str(), "status":result.status().as_str(),
-                "text":result.text(), "truncated":result.truncated(),
-            }),
-        }
-    }
-}
-
-struct PromptReceipt {
-    id: RequestId,
-    // Keep the original identity but not the text of a removed prompt.
-    state: PromptReceiptState,
-}
-
-enum PromptReceiptState {
-    Removed,
-    Steered {
-        command: SubmitCommand,
-        target: RunId,
-    },
-    Started {
-        input: InboxInput,
-        run: RunId,
-        stream_done: bool,
-        steer_run: Option<RunId>,
-    },
-}
-
-impl PromptReceiptState {
-    fn bytes(&self) -> usize {
-        match self {
-            Self::Removed => 0,
-            Self::Started { input, .. } => input.text_bytes() + input.image_bytes(),
-            Self::Steered { command, .. } => command.input.len() + command.profile.len(),
-        }
-    }
-}
-
-impl PromptInbox {
-    fn remember(&mut self, id: RequestId, state: PromptReceiptState) {
-        let mut bytes = state.bytes()
-            + self
-                .receipts
-                .iter()
-                .map(|entry| entry.state.bytes())
-                .sum::<usize>();
-        while self.receipts.len() >= MAX_PROMPT_RECEIPTS || bytes > MAX_PROMPT_RECEIPT_BYTES {
-            let Some(oldest) = self.receipts.pop_front() else {
-                break;
-            };
-            bytes -= oldest.state.bytes();
-        }
-        self.receipts.push_back(PromptReceipt { id, state });
-    }
-
-    fn repeat(
-        &self,
-        id: &RequestId,
-        command: &SubmitCommand,
-        skill: Option<&SkillId>,
-        target: Option<&RunId>,
-        allow_helper_edits: bool,
-    ) -> Option<Response> {
-        let same_input = |previous: &SubmitCommand| {
-            previous.input == command.input
-                && previous.profile == command.profile
-                && previous.images == command.images
-                && previous.read_only == command.read_only
-        };
-        if let Some(entry) = self.waiting.iter().find(|entry| &entry.id == id) {
-            return Some(
-                if matches!(&entry.input, InboxInput::User(previous, prior_skill, previous_edits) if same_input(previous) && prior_skill.as_ref() == skill && *previous_edits == allow_helper_edits)
-                    && entry.steer_run.as_ref() == target
-                {
-                    if entry.steering.is_some() {
-                        Self::steering(id)
-                    } else {
-                        Self::queued(id)
-                    }
-                } else {
-                    Self::conflicting_id()
-                },
-            );
-        }
-        self.receipts
-            .iter()
-            .find(|entry| &entry.id == id)
-            .map(|entry| match &entry.state {
-                PromptReceiptState::Started {
-                    input: InboxInput::User(previous, prior_skill, previous_edits),
-                    run,
-                    steer_run,
-                    ..
-                } if same_input(previous)
-                    && steer_run.as_ref() == target
-                    && prior_skill.as_ref() == skill
-                    && *previous_edits == allow_helper_edits =>
-                {
-                    json_response(
-                        201,
-                        &body_json(serde_json::json!({ "reply": "accepted", "run": run.as_str() })),
-                    )
-                }
-                PromptReceiptState::Steered {
-                    command: previous,
-                    target: run,
-                } if skill.is_none()
-                    && !allow_helper_edits
-                    && same_input(previous)
-                    && Some(run) == target =>
-                {
-                    Self::steering(id)
-                }
-                PromptReceiptState::Removed => json_response(
-                    409,
-                    &json::error_body("submission was removed; use a new id"),
-                ),
-                _ => Self::conflicting_id(),
-            })
-    }
-
-    fn conflicting_id() -> Response {
-        json_response(
-            409,
-            &json::error_body("submission id already identifies another input"),
-        )
-    }
-
-    fn queued(id: &RequestId) -> Response {
-        json_response(
-            202,
-            &body_json(serde_json::json!({ "reply": "queued", "id": id.as_str() })),
-        )
-    }
-
-    fn steering(id: &RequestId) -> Response {
-        json_response(
-            202,
-            &body_json(serde_json::json!({ "reply": "steering", "id": id.as_str() })),
-        )
-    }
-
-    fn has_room(&self, input_bytes: usize) -> bool {
-        let bytes: usize = self
-            .waiting
-            .iter()
-            .map(|entry| entry.input.text_bytes())
-            .sum();
-        self.waiting.len() < MAX_WAITING_PROMPTS && bytes + input_bytes <= MAX_WAITING_PROMPT_BYTES
-    }
-
-    fn push(
-        &mut self,
-        id: RequestId,
-        input: InboxInput,
-        extension_scope: Option<ExtensionQueueScope>,
-    ) -> Response {
-        let pending_images: usize = self
-            .waiting
-            .iter()
-            .map(|entry| entry.input.image_bytes())
-            .sum();
-        if pending_images + input.image_bytes() > nxa_core::provider::MAX_PROMPT_IMAGE_BASE64 {
-            return json_response(
-                409,
-                &json::error_body(
-                    "the inbox's image budget is full; wait for a queued image to start",
-                ),
-            );
-        }
-        if !self.has_room(input.text_bytes()) {
-            return json_response(409, &json::error_body("session inbox is full"));
-        }
-        let reply = Self::queued(&id);
-        self.waiting.push_back(PendingPrompt {
-            id,
-            input,
-            steer_run: None,
-            steering: None,
-            expires: None,
-            extension_scope,
-        });
-        reply
-    }
-
-    fn list(&self, active_run: Option<&RunId>, pending_handoffs: usize) -> Response {
-        let items: Vec<_> = self
-            .waiting
-            .iter()
-            .filter(|entry| {
-                !entry
-                    .steering
-                    .as_ref()
-                    .is_some_and(|receipt| receipt.consumed())
-            })
-            .map(|entry| {
-                let mut item = entry.input.json(&entry.id);
-                if entry.steering.is_some() {
-                    item["delivery"] = Value::String("steer".into());
-                }
-                item
-            })
-            .collect();
-        let recent: Vec<_> = self
-            .receipts
-            .iter()
-            .filter_map(|entry| match &entry.state {
-                PromptReceiptState::Started { input, run, .. } => {
-                    let mut item = input.json(&entry.id);
-                    item["run"] = serde_json::json!(run.as_str());
-                    match input {
-                        InboxInput::User(command, ..) if !command.images.is_empty() => {
-                            item["image_prompt"] = serde_json::json!(command.input);
-                        }
-                        _ => {}
-                    }
-                    Some(item)
-                }
-                PromptReceiptState::Removed | PromptReceiptState::Steered { .. } => None,
-            })
-            .collect();
-        json_response(
-            200,
-            &body_json(serde_json::json!({
-            "items": items, "recent": recent, "paused": self.paused,
-            "active_run": active_run.map(RunId::as_str),
-            "pending_child_results": pending_handoffs,
-            "expired_child_results": self.expired_children,
-            })),
-        )
-    }
-
-    fn remove(&mut self, id: &str) -> Response {
-        if let Some(index) = self
-            .waiting
-            .iter()
-            .position(|entry| entry.id.as_str() == id)
-        {
-            if self.waiting[index]
-                .steering
-                .as_ref()
-                .is_some_and(|receipt| !receipt.withdraw())
-            {
-                return json_response(
-                    409,
-                    &json::error_body("steering input was already delivered"),
-                );
+            if let Some(skill) = skill {
+                value["skill_id"] = serde_json::json!(skill.to_string());
             }
-            let entry = self.waiting.remove(index).expect("located waiting entry");
-            self.remember(entry.id, PromptReceiptState::Removed);
+            if !command.images.is_empty() {
+                value["input"] = Value::String(format!(
+                    "{}\n[Image attachments: {}]",
+                    command.input,
+                    command.images.len()
+                ));
+            }
+            value
         }
-        if self.waiting.is_empty() {
-            self.ready = false;
-            self.paused = None;
-        }
-        json_response(200, &body_json(serde_json::json!({ "reply": "removed" })))
+        // The bounded result text lets the Web client show what an adopted
+        // follow-up run is about; it is the same untrusted text saved history
+        // already returns.
+        #[cfg(unix)]
+        InboxInput::Child(result) => serde_json::json!({
+            "id":id.as_str(), "kind":"child-completion", "job_id":result.job().as_str(),
+            "parent_run":result.parent().as_str(), "status":result.status().as_str(),
+            "text":result.text(), "truncated":result.truncated(),
+        }),
     }
+}
 
-    fn expire_children(&mut self, now: Instant) {
-        let before = self.waiting.len();
-        self.waiting
-            .retain(|entry| entry.expires.is_none_or(|expires| expires > now));
-        self.expired_children = self
-            .expired_children
-            .saturating_add(before - self.waiting.len());
-        if self.waiting.is_empty() {
-            self.paused = None;
-            self.ready = false;
-        }
-    }
-
-    fn settle_steering(&mut self, terminal: bool) {
-        let mut pending = VecDeque::new();
-        for mut entry in std::mem::take(&mut self.waiting) {
-            if entry
+fn inbox_list(
+    inbox: &SessionInbox,
+    active_run: Option<&RunId>,
+    pending_handoffs: usize,
+) -> Response {
+    let items: Vec<_> = inbox
+        .waiting
+        .iter()
+        .filter(|entry| {
+            !entry
                 .steering
                 .as_ref()
                 .is_some_and(|receipt| receipt.consumed())
-            {
-                self.remember(
-                    entry.id,
-                    PromptReceiptState::Steered {
-                        command: match entry.input {
-                            InboxInput::User(command, ..) => command,
-                            #[cfg(unix)]
-                            InboxInput::Child(_) => unreachable!(
-                                "child queue entries do not use user steering receipts"
-                            ),
-                        },
-                        target: entry.steer_run.expect("steered entry has a target"),
-                    },
-                );
-                continue;
+        })
+        .map(|entry| {
+            let mut item = inbox_input_json(&entry.input, &entry.id);
+            if entry.steering.is_some() {
+                item["delivery"] = Value::String("steer".into());
             }
-            if terminal {
-                // An unconsumed scoped steer expires instead of becoming an
-                // unscoped or unquotaed follow-up run. Legacy steering retains
-                // its existing queue behavior; queued follow-ups are unaffected.
-                if entry.extension_scope.is_some() && entry.steer_run.is_some() {
-                    self.remember(entry.id, PromptReceiptState::Removed);
-                    continue;
+            item
+        })
+        .collect();
+    let recent: Vec<_> = inbox
+        .receipts
+        .iter()
+        .filter_map(|entry| match &entry.state {
+            PromptReceiptState::Started { input, run, .. } => {
+                let mut item = inbox_input_json(input, &entry.id);
+                item["run"] = serde_json::json!(run.as_str());
+                match input {
+                    InboxInput::User(command, ..) if !command.images.is_empty() => {
+                        item["image_prompt"] = serde_json::json!(command.input);
+                    }
+                    _ => {}
                 }
-                entry.steering = None;
+                Some(item)
             }
-            pending.push_back(entry);
+            PromptReceiptState::Removed | PromptReceiptState::Steered { .. } => None,
+        })
+        .collect();
+    json_response(
+        200,
+        &body_json(serde_json::json!({
+        "items": items, "recent": recent, "paused": inbox.paused,
+        "active_run": active_run.map(RunId::as_str),
+        "pending_child_results": pending_handoffs,
+        "expired_child_results": inbox.expired_children,
+        })),
+    )
+}
+
+fn inbox_conflicting_id() -> Response {
+    json_response(
+        409,
+        &json::error_body("submission id already identifies another input"),
+    )
+}
+
+fn inbox_queued(id: &RequestId) -> Response {
+    json_response(
+        202,
+        &body_json(serde_json::json!({"reply": "queued", "id": id.as_str()})),
+    )
+}
+
+fn inbox_steering(id: &RequestId) -> Response {
+    json_response(
+        202,
+        &body_json(serde_json::json!({"reply": "steering", "id": id.as_str()})),
+    )
+}
+
+fn inbox_decision_response(id: Option<&RequestId>, decision: InboxDecision) -> Response {
+    match decision {
+        InboxDecision::Queued => inbox_queued(id.expect("queued decision carries a submission id")),
+        InboxDecision::Steering => {
+            inbox_steering(id.expect("steering decision carries a submission id"))
         }
-        self.waiting = pending;
+        InboxDecision::Started(run) => json_response(
+            201,
+            &body_json(serde_json::json!({"reply": "accepted", "run": run.as_str()})),
+        ),
+        InboxDecision::Removed => {
+            json_response(200, &body_json(serde_json::json!({"reply": "removed"})))
+        }
+        InboxDecision::Conflict => inbox_conflicting_id(),
+        InboxDecision::AlreadyRemoved => json_response(
+            409,
+            &json::error_body("submission was removed; use a new id"),
+        ),
+        InboxDecision::AlreadyDelivered => json_response(
+            409,
+            &json::error_body("steering input was already delivered"),
+        ),
+        InboxDecision::Full => json_response(409, &json::error_body("session inbox is full")),
+        InboxDecision::ImagesFull => json_response(
+            409,
+            &json::error_body("the inbox's image budget is full; wait for a queued image to start"),
+        ),
     }
 }
 
@@ -1965,7 +1716,7 @@ impl Server {
             delivery: Mutex::new(Vec::new()),
             last_activity: Mutex::new(Instant::now()),
             last_run: Mutex::new(None),
-            inbox: Mutex::new(PromptInbox::default()),
+            inbox: Mutex::new(SessionInbox::default()),
             attachments: Mutex::new(crate::attachments::DraftAttachments::default()),
             extension_owner: Mutex::new(extension_owner.map(str::to_owned)),
             scoped_observed: Mutex::new(VecDeque::new()),
@@ -2760,13 +2511,15 @@ impl Server {
                         snapshot.lifecycle() == nxa_core::RunLifecycle::Active
                     })
                 });
-                Some(inbox.list(
+                Some(inbox_list(
+                    &inbox,
                     active.as_ref(),
                     entry.pending_handoffs.load(Ordering::Acquire),
                 ))
             }),
             Route::RemoveInbox { session, id } => self.with_session(session, |entry| {
-                let response = entry.inbox.lock().expect("inbox lockable").remove(id);
+                let decision = entry.inbox.lock().expect("inbox lockable").remove(id);
+                let response = inbox_decision_response(None, decision);
                 entry.inbox_changed.notify_waiters();
                 Some(response)
             }),
@@ -4716,7 +4469,7 @@ impl Server {
         let mut inbox = session.inbox.lock().expect("inbox lockable");
         inbox.settle_steering(false);
         if let Some(id) = &queue_id
-            && let Some(reply) = inbox.repeat(
+            && let Some(decision) = inbox.repeat(
                 id,
                 &command,
                 skill.as_ref(),
@@ -4724,7 +4477,7 @@ impl Server {
                 allow_helper_edits,
             )
         {
-            return Some(reply);
+            return Some(inbox_decision_response(Some(id), decision));
         }
         if let Err(response) = prepare_new_work() {
             return Some(response);
@@ -4748,15 +4501,17 @@ impl Server {
                     &json::error_body("the run no longer accepts steering; send again to queue"),
                 ));
             };
-            let response = PromptInbox::steering(&id);
-            inbox.waiting.push_back(PendingPrompt {
-                id,
-                input: InboxInput::User(command, None, false),
-                steer_run: Some(run),
-                steering: Some(receipt),
-                expires: None,
-                extension_scope: extension_scope.clone(),
-            });
+            let response = inbox_steering(&id);
+            inbox
+                .waiting
+                .push_back(PendingPrompt::<ExtensionQueueScope> {
+                    id,
+                    input: InboxInput::User(command, None, false),
+                    steer_run: Some(run),
+                    steering: Some(receipt),
+                    expires: None,
+                    extension_scope: extension_scope.clone(),
+                });
             self.watch_inbox_run(session, &mut inbox);
             return Some(response);
         }
@@ -4765,11 +4520,12 @@ impl Server {
         {
             let response = match queue_id {
                 Some(id) => {
-                    let response = inbox.push(
-                        id,
+                    let decision = inbox.push(
+                        id.clone(),
                         InboxInput::User(command, skill, allow_helper_edits),
                         extension_scope.clone(),
                     );
+                    let response = inbox_decision_response(Some(&id), decision);
                     if response.status == 202 {
                         self.watch_inbox_run(session, &mut inbox);
                     }
@@ -4852,26 +4608,20 @@ impl Server {
             extension_scope,
         );
         if response.status == 201 {
-            inbox.waiting.pop_front();
+            inbox.started_head();
             session.inbox_changed.notify_waiters();
-            inbox.ready = false;
-            inbox.paused = None;
             self.watch_inbox_run(session, &mut inbox);
         }
         response
     }
 
-    fn watch_inbox_run(self: &Arc<Self>, session: &Arc<Session>, inbox: &mut PromptInbox) {
-        if inbox.waiting.is_empty() || inbox.paused.is_some() || inbox.ready {
-            return;
-        }
+    fn watch_inbox_run(self: &Arc<Self>, session: &Arc<Session>, inbox: &mut SessionInbox) {
         let Some(run) = session.last_run.lock().expect("last run lockable").clone() else {
             return;
         };
-        if inbox.watching.as_ref() == Some(&run) {
+        if !inbox.watch(&run) {
             return;
         }
-        inbox.watching = Some(run.clone());
         let runtime = session.runtime.lock().expect("runtime lockable").clone();
         let session_id = session.session.as_str().to_owned();
         let session = Arc::downgrade(session);
@@ -4890,19 +4640,10 @@ impl Server {
                 }
                 let session = entry;
                 let mut inbox = session.inbox.lock().expect("inbox lockable");
-                if inbox.watching.as_ref() != Some(&run) {
-                    return;
-                }
-                inbox.watching = None;
-                inbox.settle_steering(true);
-                if inbox.waiting.is_empty() {
-                    return;
-                }
-                if outcome == Some(nxa_core::RunOutcome::Completed) {
-                    inbox.ready = true;
+                let ready = inbox.terminal(&run, outcome);
+                if ready {
                     server.drain_inbox_locked(&session, &mut inbox);
-                } else {
-                    inbox.paused = Some("Previous run did not complete successfully.");
+                } else if inbox.paused.is_some() {
                     logging::event(
                         "inbox.paused",
                         format_args!(
@@ -5044,19 +4785,7 @@ impl Server {
             if let Some(usage) = result.usage {
                 child = child.with_usage(usage);
             }
-            let input = InboxInput::Child(child);
-            if !inbox.has_room(input.text_bytes()) {
-                return false;
-            }
-            inbox.waiting.push_back(PendingPrompt {
-                id,
-                input,
-                steer_run: None,
-                steering: None,
-                expires: Some(expires),
-                extension_scope: None,
-            });
-            true
+            inbox.admit_child(id, child, expires)
         });
         if claim == nxa_runtime::ExplorationClaim::Accepted {
             self.watch_inbox_run(session, &mut inbox);
@@ -5065,7 +4794,7 @@ impl Server {
         claim == nxa_runtime::ExplorationClaim::Deferred
     }
 
-    fn drain_inbox_locked(self: &Arc<Self>, session: &Arc<Session>, inbox: &mut PromptInbox) {
+    fn drain_inbox_locked(self: &Arc<Self>, session: &Arc<Session>, inbox: &mut SessionInbox) {
         inbox.expire_children(Instant::now());
         if !inbox.ready || *session.streaming.lock().expect("stream flag lockable") {
             return;
@@ -5093,7 +4822,7 @@ impl Server {
             entry.extension_scope.clone(),
         );
         if response.status == 201 {
-            inbox.waiting.pop_front();
+            inbox.started_head();
             session.inbox_changed.notify_waiters();
             self.watch_inbox_run(session, inbox);
         } else {
@@ -5118,7 +4847,7 @@ impl Server {
         session: &Arc<Session>,
         model: Option<String>,
         input: InboxInput,
-        inbox: &mut PromptInbox,
+        inbox: &mut SessionInbox,
         queue_id: Option<RequestId>,
         queue_if_busy: bool,
         extension_scope: Option<ExtensionQueueScope>,
@@ -5180,7 +4909,8 @@ impl Server {
             {
                 if snapshot.lifecycle() == nxa_core::RunLifecycle::Active {
                     if queue_if_busy && let Some(id) = queue_id {
-                        let response = inbox.push(id, input, extension_scope.clone());
+                        let decision = inbox.push(id.clone(), input, extension_scope.clone());
+                        let response = inbox_decision_response(Some(&id), decision);
                         drop(runtime);
                         if response.status == 202 {
                             self.watch_inbox_run(session, inbox);
@@ -5340,7 +5070,8 @@ impl Server {
             && reply.reply() == CommandReply::Busy
             && let (Some(id), Some(input @ InboxInput::User(..))) = (&queue_id, &original)
         {
-            let response = inbox.push(id.clone(), input.clone(), extension_scope);
+            let decision = inbox.push(id.clone(), input.clone(), extension_scope);
+            let response = inbox_decision_response(Some(id), decision);
             drop(run_models);
             drop(runtime);
             if response.status == 202 {
@@ -5622,9 +5353,7 @@ impl Server {
             ));
         }
         let admission = session.inbox.lock().expect("inbox lockable");
-        let admitted_with_inbox = admission.receipts.iter().any(|entry| {
-            matches!(&entry.state, PromptReceiptState::Started { run: started, stream_done: false, .. } if started == &run)
-        });
+        let admitted_with_inbox = admission.stream_pending(&run);
         // Refuse unknown/evicted run ids before claiming the subscriber or
         // touching shared event receivers. Only active and most-recent runs
         // remain observable in Runtime's existing snapshot contract.
@@ -5804,19 +5533,11 @@ impl Server {
             ),
         );
         if delivered {
-            let mut inbox = session.inbox.lock().expect("inbox lockable");
-            for receipt in &mut inbox.receipts {
-                if let PromptReceiptState::Started {
-                    run: started,
-                    stream_done,
-                    ..
-                } = &mut receipt.state
-                    && started == &run
-                {
-                    *stream_done = true;
-                    break;
-                }
-            }
+            session
+                .inbox
+                .lock()
+                .expect("inbox lockable")
+                .stream_done(&run);
         }
         None
     }
@@ -8769,7 +8490,7 @@ mod tests {
         assert_eq!(server.start_inbox_head(&session, "prompt-b").status, 409);
         {
             let mut inbox = session.inbox.lock().unwrap();
-            let reply: Value = serde_json::from_slice(&inbox.list(None, 0).body).unwrap();
+            let reply: Value = serde_json::from_slice(&inbox_list(&inbox, None, 0).body).unwrap();
             assert_eq!(
                 reply["items"],
                 serde_json::json!([
@@ -8777,7 +8498,8 @@ mod tests {
                     { "id": "prompt-c", "input": "third" },
                 ])
             );
-            assert_eq!(inbox.remove("prompt-b").status, 200);
+            let decision = inbox.remove("prompt-b");
+            assert_eq!(inbox_decision_response(None, decision).status, 200);
         }
         assert_eq!(submit("prompt-b", "second").status, 409);
         assert_eq!(
@@ -8815,7 +8537,7 @@ mod tests {
 
     #[test]
     fn inbox_limits_waiting_text_and_entry_count() {
-        let mut inbox = PromptInbox::default();
+        let mut inbox = SessionInbox::default();
         let session = SessionId::new("session-inbox-bounds").unwrap();
         let command = |input: String| {
             SubmitCommand::new(
@@ -8827,52 +8549,52 @@ mod tests {
             .unwrap()
         };
         for id in 0..MAX_WAITING_PROMPTS {
+            let request = RequestId::new(format!("req-{id}")).unwrap();
+            let decision = inbox.push(
+                request.clone(),
+                InboxInput::User(command("a".into()), None, false),
+                None,
+            );
             assert_eq!(
-                inbox
-                    .push(
-                        RequestId::new(format!("req-{id}")).unwrap(),
-                        InboxInput::User(command("a".into()), None, false),
-                        None
-                    )
-                    .status,
+                inbox_decision_response(Some(&request), decision).status,
                 202
             );
         }
+        let overflow = RequestId::new("overflow").unwrap();
+        let decision = inbox.push(
+            overflow.clone(),
+            InboxInput::User(command("a".into()), None, false),
+            None,
+        );
         assert_eq!(
-            inbox
-                .push(
-                    RequestId::new("overflow").unwrap(),
-                    InboxInput::User(command("a".into()), None, false),
-                    None
-                )
-                .status,
+            inbox_decision_response(Some(&overflow), decision).status,
             409
         );
         inbox.waiting.clear();
         for id in ["one", "two"] {
+            let request = RequestId::new(id).unwrap();
+            let decision = inbox.push(
+                request.clone(),
+                InboxInput::User(
+                    command("a".repeat(MAX_WAITING_PROMPT_BYTES / 2)),
+                    None,
+                    false,
+                ),
+                None,
+            );
             assert_eq!(
-                inbox
-                    .push(
-                        RequestId::new(id).unwrap(),
-                        InboxInput::User(
-                            command("a".repeat(MAX_WAITING_PROMPT_BYTES / 2)),
-                            None,
-                            false
-                        ),
-                        None
-                    )
-                    .status,
+                inbox_decision_response(Some(&request), decision).status,
                 202
             );
         }
+        let overflow = RequestId::new("overflow").unwrap();
+        let decision = inbox.push(
+            overflow.clone(),
+            InboxInput::User(command("a".into()), None, false),
+            None,
+        );
         assert_eq!(
-            inbox
-                .push(
-                    RequestId::new("overflow").unwrap(),
-                    InboxInput::User(command("a".into()), None, false),
-                    None
-                )
-                .status,
+            inbox_decision_response(Some(&overflow), decision).status,
             409
         );
     }
@@ -8881,7 +8603,7 @@ mod tests {
     fn expired_child_results_leave_the_queue_without_becoming_user_input() {
         use nxa_core::provider::{ChildCompletion, ChildStatus};
 
-        let mut inbox = PromptInbox::default();
+        let mut inbox = SessionInbox::default();
         let now = Instant::now();
         let child = ChildCompletion::new(
             RunId::new("parent-run").unwrap(),
@@ -8891,17 +8613,19 @@ mod tests {
             false,
         )
         .unwrap();
-        inbox.waiting.push_back(PendingPrompt {
-            id: RequestId::new("child-item").unwrap(),
-            input: InboxInput::Child(child),
-            steer_run: None,
-            steering: None,
-            expires: Some(now + Duration::from_secs(60)),
-            extension_scope: None,
-        });
+        inbox
+            .waiting
+            .push_back(PendingPrompt::<ExtensionQueueScope> {
+                id: RequestId::new("child-item").unwrap(),
+                input: InboxInput::Child(child),
+                steer_run: None,
+                steering: None,
+                expires: Some(now + Duration::from_secs(60)),
+                extension_scope: None,
+            });
         inbox.expire_children(now);
         assert_eq!(inbox.expired_children, 0);
-        let listed: Value = serde_json::from_slice(&inbox.list(None, 0).body).unwrap();
+        let listed: Value = serde_json::from_slice(&inbox_list(&inbox, None, 0).body).unwrap();
         assert_eq!(listed["items"][0]["kind"], "child-completion");
         assert_eq!(listed["items"][0]["job_id"], "job-one");
         assert!(listed["items"][0].get("input").is_none());

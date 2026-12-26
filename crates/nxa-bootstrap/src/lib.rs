@@ -27,6 +27,7 @@ use nxa_runtime::SessionStoreHandle;
 use nxa_session::FileSessionStore;
 
 pub mod delegation;
+pub mod inbox;
 pub mod instructions;
 pub mod session;
 

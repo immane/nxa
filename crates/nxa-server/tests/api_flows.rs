@@ -431,6 +431,157 @@ fn inbox_automatically_runs_queued_prompts_one_at_a_time() {
 }
 
 #[test]
+fn cancelled_run_pauses_queue_and_manual_start_resumes_fifo_without_duplicates() {
+    let port = spawn_server();
+    let session = create_session(port);
+    let path = format!("/sessions/{session}/inbox");
+    let first = submit(port, &session, r#"{"input":"first"}"#);
+    let mut stream = Stream::attach(port, &session, &first);
+    let _ = stream.take_until(|event| event["kind"] == "approval-required");
+
+    let mut queued = Vec::new();
+    for id in ["second", "third", "fourth"] {
+        let body = serde_json::json!({
+            "input": id, "delivery": "queue", "submission_id": id
+        })
+        .to_string();
+        let (status, reply) = post(port, &runs_path(&session), &body);
+        assert_eq!(status, 202, "{reply}");
+        assert_eq!(reply["reply"], "queued");
+        assert_eq!(reply["id"], id);
+        queued.push((body, reply));
+    }
+
+    assert_eq!(post(port, &cancel_path(&session, &first), "{}").0, 200);
+    let events = stream.drive_to_terminal(|_| {});
+    assert_eq!(terminal_event(&events)["detail"]["outcome"], "cancelled");
+    let deadline = std::time::Instant::now() + REQUEST_TIMEOUT;
+    loop {
+        let (status, inbox) = get(port, &path);
+        assert_eq!(status, 200);
+        if inbox["paused"].is_string() {
+            assert_eq!(
+                inbox["items"],
+                serde_json::json!([
+                    { "id": "second", "input": "second" },
+                    { "id": "third", "input": "third" },
+                    { "id": "fourth", "input": "fourth" },
+                ])
+            );
+            assert!(inbox["active_run"].is_null());
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cancelled run did not pause the queue: {inbox}"
+        );
+        std::thread::yield_now();
+    }
+    for (body, reply) in &queued {
+        let (status, retried) = post(port, &runs_path(&session), body);
+        assert_eq!(status, 202);
+        assert_eq!(&retried, reply);
+    }
+    let (status, conflict) = post(
+        port,
+        &runs_path(&session),
+        &serde_json::json!({
+            "input": "changed", "delivery": "queue", "submission_id": "second"
+        })
+        .to_string(),
+    );
+    assert_eq!(status, 409, "{conflict}");
+    let (_, inbox) = get(port, &path);
+    assert_eq!(inbox["items"].as_array().expect("items").len(), 3);
+
+    let (status, started) = post(port, &format!("{path}/second/start"), "{}");
+    assert_eq!(status, 201, "{started}");
+    let second = started["run"].as_str().expect("run").to_owned();
+    assert_ne!(second, first);
+    let (_, inbox) = get(port, &path);
+    assert!(inbox["paused"].is_null(), "{inbox}");
+    assert_eq!(inbox["active_run"], second.as_str());
+    assert_eq!(
+        inbox["items"],
+        serde_json::json!([
+            { "id": "third", "input": "third" },
+            { "id": "fourth", "input": "fourth" },
+        ])
+    );
+    let (status, replay) = post(port, &runs_path(&session), &queued[0].0);
+    assert_eq!(status, 201, "{replay}");
+    assert_eq!(replay["run"], second.as_str());
+    let (status, replay) = post(port, &runs_path(&session), &queued[1].0);
+    assert_eq!(status, 202);
+    assert_eq!(replay, queued[1].1);
+    let mut stream = Stream::attach(port, &session, &second);
+    let events = drive_granted(port, &session, &second, &mut stream);
+    assert_eq!(terminal_event(&events)["detail"]["outcome"], "completed");
+
+    let find_start = |id: &str| {
+        let deadline = std::time::Instant::now() + REQUEST_TIMEOUT;
+        loop {
+            let (status, inbox) = get(port, &path);
+            assert_eq!(status, 200);
+            if let Some(run) = inbox["recent"]
+                .as_array()
+                .expect("recent")
+                .iter()
+                .find(|entry| entry["id"] == id)
+                .and_then(|entry| entry["run"].as_str())
+            {
+                return run.to_owned();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "queued {id} did not start after its predecessor completed: {inbox}"
+            );
+            std::thread::yield_now();
+        }
+    };
+    let third = find_start("third");
+    assert_ne!(third, second);
+    let (_, inbox) = get(port, &path);
+    assert_eq!(
+        inbox["items"],
+        serde_json::json!([{ "id": "fourth", "input": "fourth" }])
+    );
+    let (status, replay) = post(port, &runs_path(&session), &queued[1].0);
+    assert_eq!(status, 201, "{replay}");
+    assert_eq!(replay["run"], third.as_str());
+    let mut stream = Stream::attach(port, &session, &third);
+    let events = drive_granted(port, &session, &third, &mut stream);
+    assert_eq!(terminal_event(&events)["detail"]["outcome"], "completed");
+
+    let fourth = find_start("fourth");
+    assert_ne!(fourth, second);
+    assert_ne!(fourth, third);
+    let (_, inbox) = get(port, &path);
+    assert_eq!(inbox["items"], serde_json::json!([]));
+    let (status, replay) = post(port, &runs_path(&session), &queued[2].0);
+    assert_eq!(status, 201, "{replay}");
+    assert_eq!(replay["run"], fourth.as_str());
+    let mut stream = Stream::attach(port, &session, &fourth);
+    let events = drive_granted(port, &session, &fourth, &mut stream);
+    assert_eq!(terminal_event(&events)["detail"]["outcome"], "completed");
+
+    let (_, inbox) = get(port, &path);
+    assert_eq!(inbox["items"], serde_json::json!([]));
+    assert!(inbox["paused"].is_null());
+    let recent = inbox["recent"].as_array().expect("recent");
+    let ids: Vec<_> = recent
+        .iter()
+        .map(|entry| entry["id"].as_str().expect("recent id"))
+        .collect();
+    assert_eq!(ids, ["second", "third", "fourth"]);
+    let runs: Vec<_> = recent
+        .iter()
+        .map(|entry| entry["run"].as_str().expect("recent run"))
+        .collect();
+    assert_eq!(runs, [second.as_str(), third.as_str(), fourth.as_str()]);
+}
+
+#[test]
 fn steering_waits_for_approval_and_enters_the_same_run_once() {
     let port = spawn_server();
     let session = create_session(port);

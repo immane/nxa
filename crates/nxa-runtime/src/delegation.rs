@@ -833,6 +833,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn handoff_requires_parent_success_and_expires_only_unclaimed_results() {
+        for collect_first in [false, true] {
+            let job = Job::new();
+            let handoff = ExplorationHandoff::new(job.clone());
+            job.finish(stopped(RunOutcome::Completed, false));
+            assert_eq!(
+                handoff.offer(|_| panic!("parent is still active")),
+                ExplorationClaim::Deferred
+            );
+            assert!(!handoff.expire());
+            job.parent_completed.send_replace(true);
+            assert!(handoff.ready().await);
+            assert_eq!(handoff.offer(|_| false), ExplorationClaim::Deferred);
+            if collect_first {
+                assert!(matches!(job.take().await, ExplorationWait::Finished(_)));
+            }
+            assert_eq!(handoff.expire(), !collect_first);
+            assert!(!handoff.ready().await);
+            assert!(!handoff.expire());
+            assert_eq!(job.take().await, ExplorationWait::Collected);
+        }
+    }
+
+    #[tokio::test]
     async fn exploration_claim_races_explicit_wait_without_delivering_twice() {
         let job = Job::new();
         let waiter = tokio::spawn({
