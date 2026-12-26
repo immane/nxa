@@ -84,7 +84,9 @@ def check(binary, home):
     torn = snapshot()
     run("list", "--json")
     run("records", "demo", "--json")
-    run(*delete, "--dry-run")
+    # Listing and records can use the committed prefix, but a rewrite
+    # preview must reject an incomplete log rather than repair it.
+    run(*delete, "--dry-run", code=1)
     assert snapshot() == torn, "inspection must not repair a tail or publish metadata"
     log.write_bytes(original)
     run(*delete, code=1)
