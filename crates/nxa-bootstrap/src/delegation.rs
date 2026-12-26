@@ -1,26 +1,31 @@
-//! Host composition for read-only background delegation.
+//! Host-composed background delegation controls shared by transports.
 //!
-//! Transports have no session inbox, so they expose explicit collection only:
-//! `delegate_start` starts a job and `delegate_await` consumes its result.
-//! No automatic Steer or Queue delivery is offered. The host supplies the
-//! project read tools, and each backend supplies its per-run model binding
-//! through [`ChildModels`].
+//! `Controls::new` is the explicit-collection interface used by Headless and
+//! TUI: no automatic delivery, Edit or handoff is registered. `Controls::with_host`
+//! adds the Server host's provider-selected automatic delivery, Edit lease and
+//! handoff hook without weakening the stdio grants or argument checks.
 
+use std::borrow::Cow;
 use std::future::Future;
 use std::path::Path;
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use nxa_config::{ConfigError, CredentialRef, ExplorationThinking, ProviderSettings, UserConfig};
+use nxa_config::{ConfigError, CredentialRef, ProviderSettings, UserConfig};
 use nxa_core::{
     EffectState, Evidence, ExecutionStatus, M0_REVISION, NormalizedArgs, ProviderPort, RequestId,
     RunId, ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort, ToolRegistration, ToolSpec,
 };
+#[cfg(unix)]
+use nxa_runtime::EditOutcome;
 use nxa_runtime::runtime::WeakRuntime;
 use nxa_runtime::{
-    ExplorationDelivery, ExplorationProposal, ExplorationRole, ExplorationWait, Runtime,
+    EditEffect, ExplorationDelivery, ExplorationHandoff, ExplorationProposal, ExplorationRole,
+    ExplorationWait, Runtime,
 };
+#[cfg(unix)]
+use nxa_tools::EditProject;
 use serde_json::{Value, json};
 
 use crate::session::resolve_provider_credential;
@@ -39,6 +44,13 @@ pub trait ChildModels: Send + Sync {
         requested: Option<&str>,
         thinking: &str,
     ) -> Result<Arc<dyn ProviderPort + Send + Sync>, &'static str>;
+
+    /// Reports whether `parent` currently allows automatic delivery and
+    /// writable Edit-granted Helpers. The default keeps explicit-only hosts
+    /// closed to both.
+    fn grants(&self, _parent: &RunId) -> Result<(bool, bool), &'static str> {
+        Ok((false, false))
+    }
 }
 
 /// Production child resolution shared by transports: select an allowed
@@ -53,15 +65,6 @@ pub fn resolve_child_provider(
     requested: Option<&str>,
     thinking: &str,
 ) -> Result<Arc<dyn ProviderPort + Send + Sync>, &'static str> {
-    let thinking = thinking.to_ascii_lowercase();
-    let thinking = match thinking.as_str() {
-        "inherit" => ExplorationThinking::Inherit,
-        "off" => ExplorationThinking::Off,
-        "low" => ExplorationThinking::Low,
-        _ => {
-            return Err("invalid delegation thinking; use inherit, off, or low (or omit thinking)");
-        }
-    };
     let parent = active_model
         .and_then(|id| config.model(id))
         .and_then(|entry| {
@@ -69,20 +72,15 @@ pub fn resolve_child_provider(
                 .provider(&entry.provider)
                 .map(|profile| (profile, entry))
         });
-    let selected = config
-        .exploration_model(parent, requested, allowed_models, thinking)
-        .map_err(|error| error.message())?;
-    let adapter = nxa_openai::OpenAiProvider::for_exploration(&selected, provider_settings)
-        .map_err(|error| {
-            if error.category() == nxa_core::ErrorCategory::UnsupportedCapability
-                && !matches!(thinking, ExplorationThinking::Inherit)
-            {
-                "Selected endpoint does not support explicit thinking. Omit thinking to inherit settings if acceptable."
-            } else {
-                "delegation model or inherited thinking is unsupported"
-            }
-        })?;
-    let credential = resolve_credential(config, config_path, &selected.provider.credential)
+    let (adapter, reference) = crate::session::prepare_child_provider(
+        config,
+        parent,
+        allowed_models,
+        requested,
+        thinking,
+        provider_settings,
+    )?;
+    let credential = resolve_credential(config, config_path, &reference)
         .map_err(|_| "delegation provider credential is unavailable")?;
     Ok(Arc::new(adapter.with_resolved_credential(credential))
         as Arc<dyn ProviderPort + Send + Sync>)
@@ -99,17 +97,32 @@ fn resolve_credential(
     resolve_provider_credential(config, config_path, credential)
 }
 
-/// Binds the two explicit-collection controls to one session runtime.
+fn allowed_roles(edit: bool) -> &'static str {
+    if edit {
+        "explore, propose, or edit"
+    } else {
+        "explore or propose"
+    }
+}
+
+type HandoffHandler = dyn Fn(RunId, RequestId, ExplorationHandoff) + Send + Sync;
+
+/// Binds the delegation controls to one session runtime.
 pub struct Controls {
     handle: tokio::runtime::Handle,
     runtime: OnceLock<WeakRuntime>,
     models: Arc<dyn ChildModels>,
     reads: Vec<ToolRegistration>,
+    automatic: bool,
+    direct: bool,
+    #[cfg(unix)]
+    edit_project: Option<Arc<EditProject>>,
+    handoff: OnceLock<Box<HandoffHandler>>,
 }
 
 impl Controls {
-    /// Builds the controls for one session. `reads` must already be
-    /// project-jailed; they are the only tools a Helper receives.
+    /// Builds explicit-collection controls for Headless/TUI. `reads` must
+    /// already be project-jailed; they are the only tools a Helper receives.
     pub fn new(
         handle: tokio::runtime::Handle,
         models: Arc<dyn ChildModels>,
@@ -120,6 +133,33 @@ impl Controls {
             runtime: OnceLock::new(),
             models,
             reads,
+            automatic: false,
+            direct: false,
+            #[cfg(unix)]
+            edit_project: None,
+            handoff: OnceLock::new(),
+        })
+    }
+
+    /// Builds Server controls whose host resolves provider selection and
+    /// per-run delivery/Edit grants. Unix only because Edit is project-bound.
+    #[cfg(unix)]
+    pub fn with_host(
+        handle: tokio::runtime::Handle,
+        reads: Vec<ToolRegistration>,
+        models: Arc<dyn ChildModels>,
+        automatic: bool,
+        edit_project: Option<Arc<EditProject>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            handle,
+            runtime: OnceLock::new(),
+            models,
+            reads,
+            automatic,
+            direct: true,
+            edit_project,
+            handoff: OnceLock::new(),
         })
     }
 
@@ -128,49 +168,112 @@ impl Controls {
         assert!(self.runtime.set(runtime.downgrade()).is_ok());
     }
 
-    /// Returns the two explicit-collection tool registrations.
-    pub fn registrations(self: &Arc<Self>) -> [ToolRegistration; 2] {
+    /// Installs the Server-only callback that adopts a deferred child result.
+    pub fn bind_handoff(
+        &self,
+        handler: impl Fn(RunId, RequestId, ExplorationHandoff) + Send + Sync + 'static,
+    ) {
+        self.handoff.get_or_init(|| Box::new(handler));
+    }
+
+    /// Number of delegation tool registrations per runtime.
+    pub const REGISTRATION_COUNT: usize = 2;
+
+    /// Reports whether the current Edit project binding is still current.
+    pub fn can_edit(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.edit_project
+                .as_ref()
+                .is_some_and(|project| project.is_current())
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    /// Returns the Edit-enabled start schema when the host supplied a
+    /// project-bound Edit capability.
+    pub fn edit_schema(&self) -> Option<ToolSpec> {
+        #[cfg(unix)]
+        {
+            self.edit_project.is_some().then(|| self.spec(true, true))
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    /// Returns the delegation tool registrations.
+    pub fn registrations(self: &Arc<Self>) -> [ToolRegistration; Self::REGISTRATION_COUNT] {
         [true, false].map(|start| {
-            let (name, description, schema) = if start {
-                (
-                    "delegate_start",
-                    "Start a read-only background task. Role must be explore or propose (case-insensitive). Explore can answer directly or investigate the project. Propose suggests one exact text replacement. Collect the result with delegate_await. thinking accepts inherit, off, or low. Omit thinking to inherit configured settings; use off or low only on direct Ollama or official DeepSeek Chat Completions endpoints.",
-                    json!({
-                        "type": "object",
-                        "properties": {
-                            "role": {"type":"string"},
-                            "task": {"type":"string"},
-                            "model": {"type":"string"},
-                            "thinking": {"type":"string"}
-                        },
-                        "required": ["role","task"],
-                        "additionalProperties": false
-                    }),
-                )
-            } else {
-                (
-                    "delegate_await",
-                    "Wait for and collect one background task result started in this run.",
-                    json!({
-                        "type": "object",
-                        "properties": {"job_id":{"type":"string"}},
-                        "required": ["job_id"],
-                        "additionalProperties": false
-                    }),
-                )
-            };
-            let spec = ToolSpec::new(
-                ToolId::new(name, M0_REVISION).expect("static tool id"),
-                description,
-                schema.to_string(),
-            )
-            .expect("static delegation definition");
+            let spec = self.spec(start, false);
             ToolRegistration::read(Arc::new(Control {
                 controls: self.clone(),
                 start,
                 spec,
             }))
         })
+    }
+
+    fn spec(&self, start: bool, edit: bool) -> ToolSpec {
+        let (name, mut description, mut schema) = if start {
+            let prefix = if edit {
+                "Start a background Helper."
+            } else {
+                "Start a read-only background task."
+            };
+            let roles = allowed_roles(edit);
+            (
+                "delegate_start",
+                format!(
+                    "{prefix} Role must be {roles} (case-insensitive). Explore can answer directly or investigate the project. Propose suggests one exact text replacement and requires delegate_await. thinking accepts inherit, off, or low. Omit thinking to inherit configured settings; use off or low only on direct Ollama or official DeepSeek Chat Completions endpoints."
+                ),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "role": {"type":"string"},
+                        "task": {"type":"string"},
+                        "model": {"type":"string"},
+                        "thinking": {"type":"string"}
+                    },
+                    "required": ["role","task"],
+                    "additionalProperties": false
+                }),
+            )
+        } else {
+            (
+                "delegate_await",
+                "Wait for and collect one background task result started in this run.".to_owned(),
+                json!({
+                    "type": "object",
+                    "properties": {"job_id":{"type":"string"}},
+                    "required": ["job_id"],
+                    "additionalProperties": false
+                }),
+            )
+        };
+        if start && (edit || self.automatic) {
+            schema["properties"]["delivery"] = json!({"type":"string"});
+        }
+        if start && self.automatic {
+            description.push_str(" Explore delivery defaults to steer, or choose queue to defer. Set delivery to await when collecting with delegate_await. Propose only supports await.");
+        }
+        if edit {
+            schema["properties"]["files"] = json!({
+                "type":"array", "minItems":1, "maxItems":8,
+                "items":{"type":"string","minLength":1,"maxLength":1024},
+            });
+            description.push_str(" The user also authorized Edit for this task: use role edit with files (1–8 distinct existing project-relative paths, Edit only). Edit requires Collect with delegate_await; do not run commands or plugins that could write assigned files until Collect. Use Propose if external writers are active. Edit receipts are host evidence; cancellation is not rollback.");
+        }
+        ToolSpec::new(
+            ToolId::new(name, M0_REVISION).expect("static tool id"),
+            description,
+            schema.to_string(),
+        )
+        .expect("static exploration definition")
     }
 }
 
@@ -188,7 +291,7 @@ impl ToolPort for Control {
     fn execute(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome {
         match self.execute_control(call, context) {
             Ok((body, truncated)) => outcome(ExecutionStatus::Succeeded, &body, truncated, context),
-            Err(message) => outcome(ExecutionStatus::Failed, message, false, context),
+            Err(message) => outcome(ExecutionStatus::Failed, message.as_ref(), false, context),
         }
     }
 }
@@ -198,96 +301,240 @@ impl Control {
         &self,
         call: &ToolCall,
         context: &ToolContext,
-    ) -> Result<(String, bool), &'static str> {
+    ) -> Result<(String, bool), Cow<'static, str>> {
         let controls = &self.controls;
+        let inactive = if controls.direct {
+            "exploration call is not active or authorized"
+        } else {
+            "delegation call is not active or authorized"
+        };
         if context.scope().as_str() != "delegate:explore"
             || context.run() != Some(call.run())
             || context.check_active().is_err()
         {
-            return Err("delegation call is not active or authorized");
+            return Err(Cow::Borrowed(inactive));
         }
         let runtime = controls
             .runtime
             .get()
             .and_then(WeakRuntime::upgrade)
-            .ok_or("delegation runtime is unavailable")?;
-        let args: Value = serde_json::from_str(call.args().as_str())
-            .map_err(|_| "invalid delegation arguments")?;
-        let deadline = context
-            .deadline()
-            .ok_or("delegation deadline is unavailable")?;
+            .ok_or(if controls.direct {
+                "exploration runtime is unavailable"
+            } else {
+                "delegation runtime is unavailable"
+            })?;
+        let args: Value = serde_json::from_str(call.args().as_str()).map_err(|_| {
+            if controls.direct {
+                "invalid exploration arguments"
+            } else {
+                "invalid delegation arguments"
+            }
+        })?;
+        let deadline = context.deadline().ok_or(if controls.direct {
+            "missing exploration deadline"
+        } else {
+            "delegation deadline is unavailable"
+        })?;
         if self.start {
+            let (grant_auto, grant_edit) = controls.models.grants(call.run())?;
+            let supports_child_completion = controls.automatic && grant_auto;
             let role_text = args
                 .get("role")
                 .and_then(Value::as_str)
                 .map(str::to_ascii_lowercase);
+            let can_edit = grant_edit && controls.can_edit();
             let role = match role_text.as_deref() {
                 Some("explore") => ExplorationRole::Explore,
                 Some("propose") => ExplorationRole::Propose,
-                _ => return Err("unsupported delegation role; use explore or propose"),
+                Some("edit") if can_edit => ExplorationRole::Edit,
+                _ => {
+                    return Err(Cow::Owned(format!(
+                        "unsupported exploration role; use {}",
+                        allowed_roles(can_edit)
+                    )));
+                }
             };
-            let task = args["task"].as_str().ok_or("missing delegation task")?;
+            let task = args["task"].as_str().ok_or("missing exploration task")?;
+            let delivery = match args.get("delivery") {
+                None if supports_child_completion && role == ExplorationRole::Explore => {
+                    ExplorationDelivery::Steer
+                }
+                None => ExplorationDelivery::Await,
+                Some(value)
+                    if (controls.automatic || can_edit) && value.as_str() == Some("await") =>
+                {
+                    ExplorationDelivery::Await
+                }
+                Some(value) if supports_child_completion && value.as_str() == Some("steer") => {
+                    ExplorationDelivery::Steer
+                }
+                Some(value) if supports_child_completion && value.as_str() == Some("queue") => {
+                    ExplorationDelivery::Queue
+                }
+                Some(_) => return Err(Cow::Borrowed("unsupported exploration delivery")),
+            };
+            if role != ExplorationRole::Explore && delivery != ExplorationDelivery::Await {
+                return Err(Cow::Borrowed("this Helper requires explicit collection"));
+            }
+            let files = match args.get("files") {
+                Some(Value::Array(files)) if role == ExplorationRole::Edit => files
+                    .iter()
+                    .map(|file| file.as_str().ok_or(Cow::Borrowed("invalid edit file path")))
+                    .collect::<Result<Vec<_>, _>>()?,
+                None if role != ExplorationRole::Edit => Vec::new(),
+                _ => return Err(Cow::Borrowed("only Edit takes a required files list")),
+            };
+            #[cfg(not(unix))]
+            let _ = files;
+            let thinking =
+                match args.get("thinking") {
+                    None => "inherit",
+                    Some(Value::String(s)) if s.eq_ignore_ascii_case("inherit") => "inherit",
+                    Some(Value::String(s)) if s.eq_ignore_ascii_case("off") => "off",
+                    Some(Value::String(s)) if s.eq_ignore_ascii_case("low") => "low",
+                    _ => return Err(
+                        "invalid exploration thinking; use inherit, off, or low (or omit thinking)"
+                            .into(),
+                    ),
+                };
             let model = args
                 .get("model")
-                .map(|value| value.as_str().ok_or("invalid delegation model"))
+                .map(|value| {
+                    value
+                        .as_str()
+                        .ok_or(Cow::Borrowed("invalid exploration model"))
+                })
                 .transpose()?;
-            let thinking = args
-                .get("thinking")
-                .and_then(Value::as_str)
-                .unwrap_or("inherit")
-                .to_ascii_lowercase();
             let provider = controls
                 .models
-                .child_provider(call.run(), model, &thinking)?;
+                .child_provider(call.run(), model, thinking)?;
             let job_id =
                 RequestId::new(call.call().as_str()).map_err(|_| "invalid job identity")?;
+            let mut accepted = json!({"job_id": job_id.as_str(), "status":"accepted"});
+            if role == ExplorationRole::Edit {
+                accepted["role"] = json!("edit");
+            }
+            let accepted = bounded_json(accepted, context.output_budget_bytes())?;
             let tools = controls
                 .reads
                 .iter()
                 .map(|tool| ToolRegistration::read(tool.port().clone()))
                 .collect();
-            let accepted = bounded_json(
-                json!({"job_id": job_id.as_str(), "status":"accepted"}),
-                context.output_budget_bytes(),
-            )?;
-            let runtime = runtime.clone();
-            let parent = call.run().clone();
-            let task = task.to_owned();
-            let job = job_id.clone();
-            let start = async move {
-                runtime
-                    .start_exploration_with_delivery_until(
-                        &parent,
-                        job,
-                        &task,
-                        provider,
-                        tools,
-                        ExplorationDelivery::Await,
-                        role,
-                        Some(deadline),
-                    )
-                    .await
-                    .map(|_| ())
-            };
-            wait_on(&controls.handle, start, deadline)
-                .map_err(|_| "delegation could not start")?
-                .map_err(|_| "delegation could not start")?;
+            if role == ExplorationRole::Edit {
+                #[cfg(unix)]
+                {
+                    let project = controls
+                        .edit_project
+                        .as_ref()
+                        .ok_or("Edit is unavailable")?;
+                    let edit = project
+                        .prepare(&files, context)
+                        .map_err(|error| Cow::Owned(error.message().to_owned()))?;
+                    // Reserve the largest possible encoding of the mandatory
+                    // receipt before granting write access, including JSON escapes.
+                    let mut maximum = edit.1.effects();
+                    for row in &mut maximum {
+                        row.applied_patches = u32::MAX;
+                        row.last_outcome = EditOutcome::Unconfirmed;
+                    }
+                    bounded_json(
+                        json!({"job_id":job_id.as_str(),"status":"limit-reached","text":"","truncated":false,
+                            "input_tokens":u64::MAX,"output_tokens":u64::MAX,"edits":edits_json(&maximum)}),
+                        context.output_budget_bytes(),
+                    )?;
+                    controls.handle.block_on(async {
+                        context
+                            .check_active()
+                            .map_err(|_| Cow::Borrowed("exploration call stopped"))?;
+                        runtime
+                            .start_helper_edit(context, job_id, task, provider, tools, edit)
+                            .await
+                            .map_err(|error| Cow::Owned(error.message().to_owned()))
+                    })?;
+                    return Ok(accepted);
+                }
+                #[cfg(not(unix))]
+                {
+                    return Err(Cow::Borrowed("Edit is unavailable"));
+                }
+            }
+            if controls.direct {
+                let handoff = controls.handle.block_on(async {
+                    context
+                        .check_active()
+                        .map_err(|_| Cow::Borrowed("exploration call stopped"))?;
+                    runtime
+                        .start_exploration_with_delivery_until(
+                            call.run(),
+                            job_id.clone(),
+                            task,
+                            provider,
+                            tools,
+                            delivery,
+                            role,
+                            Some(deadline),
+                        )
+                        .await
+                        .map_err(|_| Cow::Borrowed("exploration could not start"))
+                })?;
+                if let Some(handoff) = handoff
+                    && let Some(handler) = controls.handoff.get()
+                {
+                    handler(call.run().clone(), job_id, handoff);
+                }
+            } else {
+                let runtime = runtime.clone();
+                let parent = call.run().clone();
+                let task = task.to_owned();
+                let job = job_id.clone();
+                let start = async move {
+                    runtime
+                        .start_exploration_with_delivery_until(
+                            &parent,
+                            job,
+                            &task,
+                            provider,
+                            tools,
+                            delivery,
+                            role,
+                            Some(deadline),
+                        )
+                        .await
+                        .map(|_| ())
+                };
+                wait_on(&controls.handle, start, deadline)
+                    .map_err(|_| Cow::Borrowed("delegation could not start"))?
+                    .map_err(|_| Cow::Borrowed("delegation could not start"))?;
+            }
             return Ok(accepted);
         }
         let id = args["job_id"].as_str().ok_or("missing job identity")?;
         let job = RequestId::new(id).map_err(|_| "invalid job identity")?;
-        let runtime = runtime.clone();
-        let parent = call.run().clone();
-        let awaited = job.clone();
-        let result = wait_on(
-            &controls.handle,
-            async move {
-                runtime
-                    .await_exploration_until(&parent, &awaited, Some(deadline))
-                    .await
-            },
-            deadline,
+        bounded_json(
+            json!({"job_id":id,"status":"limit-reached","text":"","truncated":false}),
+            context.output_budget_bytes(),
         )?;
+        let result = if controls.direct {
+            controls.handle.block_on(runtime.await_exploration_until(
+                call.run(),
+                &job,
+                Some(deadline),
+            ))
+        } else {
+            let runtime = runtime.clone();
+            let parent = call.run().clone();
+            let awaited = job.clone();
+            wait_on(
+                &controls.handle,
+                async move {
+                    runtime
+                        .await_exploration_until(&parent, &awaited, Some(deadline))
+                        .await
+                },
+                deadline,
+            )
+            .map_err(Cow::Borrowed)?
+        };
         let value = match result {
             ExplorationWait::Finished(result) => {
                 let status = result.status().as_str();
@@ -296,32 +543,67 @@ impl Control {
                         .proposal()
                         .ok_or("child returned an invalid proposal")?;
                     if !proposal_matches_project(&controls.reads, &proposal, call, context) {
-                        return Err(
+                        return Err(Cow::Borrowed(
                             "proposal target is stale, ambiguous, unavailable, or too large to verify",
-                        );
+                        ));
                     }
-                    json!({
-                        "job_id": id, "status": status, "proposal": {
-                            "path":proposal.path, "old_text":proposal.old_text, "new_text":proposal.new_text,
-                        },
-                        "input_tokens":result.usage.and_then(|usage| usage.input_tokens()),
-                        "output_tokens":result.usage.and_then(|usage| usage.output_tokens()),
-                    })
-                } else {
-                    json!({
-                        "job_id": id, "status": status, "text": result.text, "truncated": result.truncated,
-                        "input_tokens":result.usage.and_then(|usage| usage.input_tokens()),
-                        "output_tokens":result.usage.and_then(|usage| usage.output_tokens()),
-                    })
+                    return bounded_json(
+                        json!({
+                            "job_id": id, "status": status, "proposal": {
+                                "path":proposal.path, "old_text":proposal.old_text, "new_text":proposal.new_text,
+                            },
+                            "input_tokens":result.usage.and_then(|usage| usage.input_tokens()),
+                            "output_tokens":result.usage.and_then(|usage| usage.output_tokens()),
+                        }),
+                        context.output_budget_bytes(),
+                    )
+                    .map_err(Cow::Borrowed);
                 }
+                let mut value = json!({
+                    "job_id": id, "status": status, "text": result.text, "truncated": result.truncated,
+                    "input_tokens":result.usage.and_then(|usage| usage.input_tokens()),
+                    "output_tokens":result.usage.and_then(|usage| usage.output_tokens()),
+                });
+                if result.role == ExplorationRole::Edit {
+                    value["edits"] = edits_json(&result.edits);
+                }
+                value
             }
             ExplorationWait::Collected => json!({"job_id":id,"status":"collected"}),
-            ExplorationWait::Unknown => return Err("delegation job does not belong to this run"),
-            ExplorationWait::ParentStopped => return Err("parent run stopped"),
-            ExplorationWait::TimedOut => return Err("delegation wait timed out"),
+            ExplorationWait::Unknown => {
+                return Err(if controls.direct {
+                    Cow::Borrowed("exploration job does not belong to this run")
+                } else {
+                    Cow::Borrowed("delegation job does not belong to this run")
+                });
+            }
+            ExplorationWait::ParentStopped => return Err(Cow::Borrowed("parent run stopped")),
+            ExplorationWait::TimedOut => {
+                return Err(if controls.direct {
+                    Cow::Borrowed("exploration wait timed out")
+                } else {
+                    Cow::Borrowed("delegation wait timed out")
+                });
+            }
         };
-        bounded_json(value, context.output_budget_bytes())
+        bounded_json(value, context.output_budget_bytes()).map_err(Cow::Borrowed)
     }
+}
+
+/// Encodes host-observed Edit receipts for tool results and previews.
+#[must_use]
+pub fn edits_json(rows: &[EditEffect]) -> Value {
+    Value::Array(
+        rows.iter()
+            .map(|row| {
+                json!({
+                    "path":row.path,
+                    "applied_patches":row.applied_patches,
+                    "last_outcome":row.last_outcome.as_str(),
+                })
+            })
+            .collect(),
+    )
 }
 
 /// Waits for a runtime future without nesting `block_on` on a current-thread
@@ -423,6 +705,9 @@ fn outcome(
         .expect("static delegation error")
     })
 }
+
+#[cfg(test)]
+mod contract;
 
 #[cfg(test)]
 mod tests {

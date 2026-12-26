@@ -617,6 +617,41 @@ where
     })
 }
 
+/// Check the frozen parent binding against the host's current allowlist.
+/// Return the credential reference separately so a host can release its
+/// configuration lock before consulting private storage.
+pub fn prepare_child_provider(
+    config: &UserConfig,
+    parent: Option<(&ProviderProfile, &ModelEntry)>,
+    allowed_models: &[String],
+    requested: Option<&str>,
+    thinking: &str,
+    settings: &ProviderSettings,
+) -> Result<(OpenAiProvider, CredentialRef), &'static str> {
+    use nxa_config::ExplorationThinking;
+    let thinking = match thinking.to_ascii_lowercase().as_str() {
+        "inherit" => ExplorationThinking::Inherit,
+        "off" => ExplorationThinking::Off,
+        "low" => ExplorationThinking::Low,
+        _ => {
+            return Err("invalid delegation thinking; use inherit, off, or low (or omit thinking)");
+        }
+    };
+    let selected = config
+        .exploration_model(parent, requested, allowed_models, thinking)
+        .map_err(|error| error.message())?;
+    let adapter = OpenAiProvider::for_exploration(&selected, settings).map_err(|error| {
+        if error.category() == nxa_core::ErrorCategory::UnsupportedCapability
+            && !matches!(thinking, ExplorationThinking::Inherit)
+        {
+            "Selected endpoint does not support explicit thinking. Omit thinking to inherit settings if acceptable."
+        } else {
+            "delegation model or inherited thinking is unsupported"
+        }
+    })?;
+    Ok((adapter, selected.provider.credential))
+}
+
 /// Prepares a configured or Free provider without context discovery.
 /// Authorization (for example Free's local authentication requirement),
 /// credential resolution, and discovery timing remain host-owned.

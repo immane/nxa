@@ -2774,6 +2774,16 @@ fn restored_workspace_session_accepts_an_explicit_live_model() {
     finish_run(&mut child, run);
     assert_eq!(mock.models(), ["a-model", "b-model"]);
     let captured = mock.requests.lock().expect("requests lockable");
+    let tools = captured[1]["tools"].as_array().expect("restored tools");
+    assert!(
+        tools.iter().all(|tool| {
+            !tool["function"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("delegate_")
+        }),
+        "restore must not install Helper tools implicitly: {tools:?}"
+    );
     let messages = captured[1]["messages"].as_array().expect("messages");
     assert!(
         messages
@@ -3069,6 +3079,51 @@ fn helpers_run_read_only_over_stdio_with_explicit_collection() {
     assert!(
         !workspace.path.join("mutated.txt").exists(),
         "the mutation tool had no effect"
+    );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn late_model_resolves_explicit_helpers_after_create_without_a_model() {
+    let mock = MockChat::spawn_scripted(helper_script);
+    let workspace = TempDir::new("late-helpers-workspace");
+    std::fs::write(workspace.path.join("notes.txt"), "project evidence")
+        .expect("workspace file writes");
+    let config_dir = TempDir::new("late-helpers-config");
+    let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let base = write_exploration_base(&config_dir, &["model-b"]);
+    let mut child = StdioChild::spawn(
+        "late-helpers",
+        &[
+            "--config",
+            config.to_str().expect("config path"),
+            "--base-config",
+            base.to_str().expect("base config path"),
+            "--tools-root",
+            workspace.path.to_str().expect("workspace path"),
+        ],
+        &[("NXA_STDIO_TEST_KEY", "test-key")],
+    );
+    child.handshake();
+    child.send_value(&request(
+        "create-late",
+        "session.create",
+        json!({"helpers": true}),
+    ));
+    let created = child.wait_for_reply("create-late", WAIT);
+    let session = session_of(&created);
+    assert_eq!(created["result"]["helpers"], true, "{created:?}");
+    assert!(created["result"]["model"].is_null(), "{created:?}");
+    assert!(mock.requests.lock().expect("requests lockable").is_empty());
+    let reply = submit_with_model(&mut child, "submit-late", &session, Some("model-a"));
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    assert_eq!(reply["result"]["model"], "model-a", "{reply:?}");
+    finish_run(&mut child, reply["result"]["run"].as_str().expect("run"));
+    let requests = mock.requests.lock().expect("requests lockable").clone();
+    assert!(
+        requests.iter().any(|request| request["model"] == "b-model"),
+        "late model selection must let explicit Helpers resolve their child: {requests:?}"
     );
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));

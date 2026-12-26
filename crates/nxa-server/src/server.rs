@@ -5273,10 +5273,13 @@ impl Server {
         // for the matching run's binding instead of exposing a newer choice
         // to an older worker (or adopting settings on a rejected submission).
         #[cfg(unix)]
-        let mut parent_slot = session
-            .exploration
-            .as_ref()
-            .map(|controls| controls.parent.lock().expect("parent model lockable"));
+        let mut parent_slot = session.exploration.as_ref().map(|controls| {
+            controls
+                .models
+                .parent
+                .lock()
+                .expect("parent model lockable")
+        });
         #[cfg(unix)]
         let allows_helper_edits = matches!(&input, InboxInput::User(_, _, true));
         #[cfg(unix)]
