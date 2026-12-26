@@ -749,9 +749,9 @@ struct SessionEntry {
     /// Per-run live provider for a session created with a model. `None` for
     /// scripted or no-model sessions, which keep their existing provider.
     live_provider: Option<Arc<LiveRunProvider>>,
-    /// Serializes model preparation and submission so one accepted run owns
-    /// exactly one prepared binding.
-    submit_lock: tokio::sync::Mutex<()>,
+    /// Serializes model preparation, submission and close so one accepted run
+    /// owns exactly one prepared binding and no closed entry can admit work.
+    submit_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Shared {
@@ -904,7 +904,9 @@ fn test_hold_requests_path(scripted_provider: bool) -> Option<PathBuf> {
 #[derive(Default)]
 struct ActiveInner {
     active: HashSet<(SessionId, RunId)>,
-    finished: HashSet<RunId>,
+    /// One pending registration per session (`submit_lock` serializes them):
+    /// `None` while admission runs, `Some(run)` if its terminal came first.
+    pending: HashMap<SessionId, Option<RunId>>,
 }
 
 struct ActiveState {
@@ -920,22 +922,55 @@ impl ActiveState {
         }
     }
 
-    fn register(&self, session: SessionId, run: RunId) {
+    fn begin_admission(&self, session: &SessionId) {
+        self.inner
+            .lock()
+            .expect("active state lockable")
+            .pending
+            .insert(session.clone(), None);
+    }
+
+    fn abandon_admission(&self, session: &SessionId) {
         let mut inner = self.inner.lock().expect("active state lockable");
-        if inner.finished.remove(&run) {
-            return;
-        }
-        inner.active.insert((session, run));
+        inner.pending.remove(session);
         drop(inner);
         self.notify.notify_waiters();
     }
 
-    fn finish(&self, session: &SessionId, run: &RunId) {
+    /// Registers an admitted run. Returns whether its terminal arrived early.
+    fn register(&self, session: SessionId, run: RunId) -> bool {
         let mut inner = self.inner.lock().expect("active state lockable");
-        inner.active.remove(&(session.clone(), run.clone()));
-        inner.finished.insert(run.clone());
+        let early = inner
+            .pending
+            .remove(&session)
+            .flatten()
+            .is_some_and(|finished| finished == run);
+        if !early {
+            inner.active.insert((session, run));
+        }
         drop(inner);
         self.notify.notify_waiters();
+        early
+    }
+
+    fn finish(&self, session: &SessionId, run: &RunId) {
+        let mut inner = self.inner.lock().expect("active state lockable");
+        if !inner.active.remove(&(session.clone(), run.clone()))
+            && let Some(early) = inner.pending.get_mut(session)
+        {
+            *early = Some(run.clone());
+        }
+        drop(inner);
+        self.notify.notify_waiters();
+    }
+
+    fn has_session(&self, session: &SessionId) -> bool {
+        self.inner
+            .lock()
+            .expect("active state lockable")
+            .active
+            .iter()
+            .any(|(active, _)| active == session)
     }
 
     fn snapshot(&self) -> Vec<(SessionId, RunId)> {
@@ -1569,7 +1604,7 @@ async fn create_session(
         last_run: Mutex::new(None),
         model: model.clone(),
         live_provider: assembled.live.clone(),
-        submit_lock: tokio::sync::Mutex::new(()),
+        submit_lock: Arc::new(tokio::sync::Mutex::new(())),
     });
     {
         // Keep the reservation lock order (`pending_creates` then `sessions`)
@@ -2503,13 +2538,36 @@ fn spawn_forwarder(
     });
 }
 
+/// Locks the session entry shared by close and submit, then verifies the
+/// session map still points at that exact entry so a removed or replaced
+/// session can never admit or close work.
+async fn lock_session_entry(
+    shared: &Arc<Shared>,
+    session: &SessionId,
+) -> Option<(Arc<SessionEntry>, tokio::sync::OwnedMutexGuard<()>)> {
+    let entry = shared
+        .sessions
+        .lock()
+        .expect("sessions lockable")
+        .get(session)
+        .cloned()?;
+    let guard = Arc::clone(&entry.submit_lock).lock_owned().await;
+    let current = shared
+        .sessions
+        .lock()
+        .expect("sessions lockable")
+        .get(session)
+        .cloned();
+    current
+        .is_some_and(|current| Arc::ptr_eq(&current, &entry))
+        .then_some((entry, guard))
+}
+
 async fn close_session(shared: &Arc<Shared>, id: &str, session: &SessionId) -> Value {
-    if shared
-        .active
-        .snapshot()
-        .iter()
-        .any(|(active, _)| active == session)
-    {
+    let Some((_, _lock)) = lock_session_entry(shared, session).await else {
+        return stale_reply(id, "session is unknown");
+    };
+    if shared.active.has_session(session) {
         return reply(
             id,
             CommandReply::Rejected,
@@ -2540,16 +2598,9 @@ async fn submit(
     skill: Option<String>,
     model: Option<String>,
 ) -> Value {
-    let Some(entry) = shared
-        .sessions
-        .lock()
-        .expect("sessions lockable")
-        .get(&command.session)
-        .cloned()
-    else {
+    let Some((entry, _lock)) = lock_session_entry(shared, &command.session).await else {
         return stale_reply(id, "session is unknown");
     };
-    let _submitting = entry.submit_lock.lock().await;
     let run_model = model.or_else(|| entry.model.clone());
     let live_binding = match (entry.live_provider.as_ref(), run_model.as_deref()) {
         (Some(live), Some(requested)) => Some((live, requested)),
@@ -2610,6 +2661,7 @@ async fn submit(
         }
     }
     let session = command.session.clone();
+    shared.active.begin_admission(&session);
     let response = match skill_body.as_ref() {
         Some((skill_id, body)) => {
             entry
@@ -2627,10 +2679,16 @@ async fn submit(
             live_accept(&entry, run);
         }
         *entry.last_run.lock().expect("last run lockable") = Some(run.clone());
-        shared.active.register(session, run.clone());
+        let ended_early = shared.active.register(session, run.clone());
+        if ended_early {
+            live_release(&entry, run);
+        }
         result = Some(json!({ "run": run.as_str(), "model": run_model }));
-    } else if prepared_owned {
-        live_discard(&entry);
+    } else {
+        shared.active.abandon_admission(&session);
+        if prepared_owned {
+            live_discard(&entry);
+        }
     }
     response_reply(id, response, result)
 }
@@ -2644,6 +2702,12 @@ fn live_accept(entry: &SessionEntry, run: &RunId) {
 fn live_discard(entry: &SessionEntry) {
     if let Some(live) = &entry.live_provider {
         live.discard();
+    }
+}
+
+fn live_release(entry: &SessionEntry, run: &RunId) {
+    if let Some(live) = &entry.live_provider {
+        live.release(run);
     }
 }
 
@@ -2829,7 +2893,7 @@ async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> 
         last_run: Mutex::new(None),
         model: None,
         live_provider: assembled.live.clone(),
-        submit_lock: tokio::sync::Mutex::new(()),
+        submit_lock: Arc::new(tokio::sync::Mutex::new(())),
     });
     let inserted = {
         let mut pending = shared.pending_creates.lock().expect("sessions lockable");
@@ -3880,5 +3944,384 @@ mod tests {
             "reopening reuses the existing catalog entry"
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    struct TestRoot(PathBuf);
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_shared() -> (Arc<Shared>, mpsc::Receiver<WriterMsg>) {
+        static NEXT_TEST: AtomicU64 = AtomicU64::new(1);
+        let root = std::env::temp_dir().join(format!(
+            "nxa-stdio-patch2-{}-{}",
+            std::process::id(),
+            NEXT_TEST.fetch_add(1, Ordering::SeqCst)
+        ));
+        let cleanup = TestRoot(root.clone());
+        std::fs::create_dir_all(&root).unwrap();
+        let base = root.join("base.json");
+        std::fs::write(&base, br#"{"revision":1}"#).unwrap();
+        let options = Options {
+            config: Some(
+                root.join("missing-config.json")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            base_config: Some(base),
+            scripted_provider: true,
+            ..Options::default()
+        };
+        let loaded = load_configuration(&options).expect("test configuration loads");
+        let shared = Shared::new(loaded, &options, None, None, false);
+        let (data, receiver) = mpsc::channel(64);
+        shared
+            .forwarder_data
+            .set(data)
+            .expect("forwarder channel installs");
+        drop(cleanup);
+        (Arc::new(shared), receiver)
+    }
+
+    async fn create_test_session(shared: &Arc<Shared>) -> SessionId {
+        let reply = create_session(shared, "create-test", None, None, false).await;
+        assert_eq!(reply["reply"], "accepted", "{reply:?}");
+        let id = reply["result"]["session"].as_str().expect("session id");
+        SessionId::new(id).expect("valid session id")
+    }
+
+    async fn cancel_and_wait(shared: &Arc<Shared>, session: &SessionId, run: &str) {
+        let entry = shared
+            .sessions
+            .lock()
+            .expect("sessions lockable")
+            .get(session)
+            .cloned()
+            .expect("session remains open");
+        let response = entry
+            .runtime
+            .cancel(CancelCommand {
+                request: RequestId::new("req-test-cancel").expect("request id"),
+                run: RunId::new(run).expect("run id"),
+            })
+            .await;
+        assert_eq!(response.reply(), CommandReply::Accepted);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let notified = shared.active.notify.notified();
+                if shared.active.snapshot().is_empty() {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("cancelled run reaches its terminal");
+    }
+
+    #[test]
+    fn active_retention_is_bounded_and_tracks_both_terminal_orders() {
+        let active = ActiveState::new();
+        let session = SessionId::new("sess-retention").expect("session id");
+        let normal = RunId::new("run-normal").expect("run id");
+        active.begin_admission(&session);
+        assert!(!active.register(session.clone(), normal.clone()));
+        active.finish(&session, &normal);
+        {
+            let inner = active.inner.lock().expect("active state lockable");
+            assert!(inner.active.is_empty());
+            assert!(inner.pending.is_empty());
+        }
+
+        let early = RunId::new("run-early").expect("run id");
+        active.begin_admission(&session);
+        active.finish(&session, &early);
+        {
+            let inner = active.inner.lock().expect("active state lockable");
+            assert_eq!(inner.pending.get(&session), Some(&Some(early.clone())));
+        }
+        assert!(active.register(session.clone(), early));
+        assert!(active.snapshot().is_empty());
+        {
+            let inner = active.inner.lock().expect("active state lockable");
+            assert!(inner.active.is_empty());
+            assert!(inner.pending.is_empty());
+        }
+
+        // A terminal outside an admission cannot ever be registered.
+        let stale = RunId::new("run-stale").expect("run id");
+        active.finish(&session, &stale);
+        assert!(
+            active
+                .inner
+                .lock()
+                .expect("active state lockable")
+                .pending
+                .is_empty()
+        );
+
+        // An abandoned admission clears its early terminal.
+        let abandoned = RunId::new("run-abandoned").expect("run id");
+        active.begin_admission(&session);
+        active.finish(&session, &abandoned);
+        assert_eq!(
+            active
+                .inner
+                .lock()
+                .expect("active state lockable")
+                .pending
+                .len(),
+            1
+        );
+        active.abandon_admission(&session);
+        assert!(
+            active
+                .inner
+                .lock()
+                .expect("active state lockable")
+                .pending
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn many_sequential_runs_keep_retained_terminal_ids_bounded() {
+        let active = ActiveState::new();
+        let session = SessionId::new("sess-many").expect("session id");
+        let mut high_water = 0usize;
+        for index in 0..10_000u32 {
+            let run = RunId::new(format!("run-{index}")).expect("run id");
+            active.begin_admission(&session);
+            if index % 2 == 0 {
+                assert!(!active.register(session.clone(), run.clone()));
+                assert_eq!(active.snapshot().len(), 1);
+                assert!(
+                    active
+                        .inner
+                        .lock()
+                        .expect("active state lockable")
+                        .pending
+                        .is_empty()
+                );
+                active.finish(&session, &run);
+            } else {
+                active.finish(&session, &run);
+                let pending_len = active
+                    .inner
+                    .lock()
+                    .expect("active state lockable")
+                    .pending
+                    .len();
+                high_water = high_water.max(pending_len);
+                assert!(active.register(session.clone(), run.clone()));
+            }
+            let inner = active.inner.lock().expect("active state lockable");
+            assert!(inner.active.is_empty());
+            assert!(inner.pending.is_empty());
+        }
+        assert!(
+            high_water <= 1,
+            "at most one early terminal can await one admission: {high_water}"
+        );
+    }
+
+    fn prepared_live_run(model: &str) -> PreparedRun {
+        let adapter = OpenAiProvider::new(
+            "http://127.0.0.1:1/v1",
+            nxa_config::CredentialRef::EnvVar {
+                var: "NXA_TEST_KEY".to_owned(),
+            },
+            model,
+        )
+        .expect("test adapter builds");
+        PreparedRun {
+            adapter: Arc::new(adapter),
+            settings: ContextManagementSettings::default(),
+            discovery: None,
+            protocol: ProtocolKind::ChatCompletions,
+            parent: ParentSelection {
+                config: UserConfig::default_config(),
+                config_path: None,
+                provider_settings: ProviderSettings::default(),
+                active_model: model.to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn early_terminal_before_live_accept_is_cleared_by_admission_release() {
+        let live = LiveRunProvider::new(Vec::new());
+        let run = RunId::new("run-cancelled-before-provider").expect("run id");
+        assert!(live.prepare(prepared_live_run("model-a")));
+        live.release(&run);
+        {
+            let state = live.state.lock().expect("live provider lockable");
+            assert!(
+                state.pending.is_some(),
+                "an early terminal cannot identify the unconsumed binding"
+            );
+            assert!(state.pending_run.is_none());
+        }
+        live.accept(&run);
+        live.release(&run);
+        {
+            let state = live.state.lock().expect("live provider lockable");
+            assert!(state.pending.is_none());
+            assert!(state.pending_run.is_none());
+            assert!(state.parents.is_empty());
+            assert!(state.active.is_empty());
+        }
+
+        let next = RunId::new("run-next").expect("run id");
+        assert!(live.prepare(prepared_live_run("model-b")));
+        live.accept(&next);
+        live.release(&run);
+        assert!(live.adapter_for_run(&next).is_some());
+        let state = live.state.lock().expect("live provider lockable");
+        assert!(state.pending.is_none());
+        assert!(state.pending_run.is_none());
+        assert!(state.parents.contains_key(&next));
+        assert!(state.active.contains_key(&next));
+    }
+
+    #[test]
+    fn old_run_late_terminal_does_not_clear_a_new_live_binding() {
+        for release_after_new_accept in [false, true] {
+            let live = LiveRunProvider::new(Vec::new());
+            let old = RunId::new("run-old").expect("run id");
+            assert!(live.prepare(prepared_live_run("model-old")));
+            live.accept(&old);
+            assert!(live.adapter_for_run(&old).is_some());
+
+            let new = RunId::new("run-new").expect("run id");
+            assert!(live.prepare(prepared_live_run("model-new")));
+            if release_after_new_accept {
+                live.accept(&new);
+            }
+            live.release(&old);
+            {
+                let state = live.state.lock().expect("live provider lockable");
+                assert!(state.pending.is_some(), "new pending binding survives");
+                assert!(!state.parents.contains_key(&old));
+                assert!(!state.active.contains_key(&old));
+                if release_after_new_accept {
+                    assert_eq!(state.pending_run.as_ref(), Some(&new));
+                    assert!(state.parents.contains_key(&new));
+                } else {
+                    assert!(state.pending_run.is_none());
+                }
+            }
+            if !release_after_new_accept {
+                live.accept(&new);
+            }
+            assert!(live.adapter_for_run(&new).is_some());
+            let state = live.state.lock().expect("live provider lockable");
+            assert!(state.pending.is_none());
+            assert!(state.parents.contains_key(&new));
+            assert!(state.active.contains_key(&new));
+        }
+    }
+
+    #[test]
+    fn accepted_run_terminal_before_adapter_consumption_clears_pending() {
+        let live = LiveRunProvider::new(Vec::new());
+        let run = RunId::new("run-accepted-cancel").expect("run id");
+        assert!(live.prepare(prepared_live_run("model-a")));
+        live.accept(&run);
+        live.release(&run);
+        let state = live.state.lock().expect("live provider lockable");
+        assert!(state.pending.is_none());
+        assert!(state.pending_run.is_none());
+        assert!(state.parents.is_empty());
+        assert!(state.active.is_empty());
+    }
+
+    #[test]
+    fn close_and_submit_serialize_on_the_session_entry() {
+        use std::future::Future;
+        use std::task::{Context, Waker};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("test runtime builds");
+        runtime.block_on(async {
+            for submit_first in [true, false] {
+                let (shared, mut data) = test_shared();
+                let drain = tokio::spawn(async move { while data.recv().await.is_some() {} });
+                let session = create_test_session(&shared).await;
+                let entry = shared
+                    .sessions
+                    .lock()
+                    .expect("sessions lockable")
+                    .get(&session)
+                    .cloned()
+                    .expect("session entry");
+                let held = Arc::clone(&entry.submit_lock).lock_owned().await;
+
+                let close_fut = close_session(&shared, "close-1", &session);
+                tokio::pin!(close_fut);
+                let submit_fut = submit(
+                    &shared,
+                    "submit-1",
+                    SubmitCommand::new(
+                        RequestId::new("req-submit-1").expect("request id"),
+                        session.clone(),
+                        "approval",
+                        "default",
+                    )
+                    .expect("submit command"),
+                    None,
+                    None,
+                );
+                tokio::pin!(submit_fut);
+                let mut context = Context::from_waker(Waker::noop());
+                if submit_first {
+                    assert!(submit_fut.as_mut().poll(&mut context).is_pending());
+                    assert!(close_fut.as_mut().poll(&mut context).is_pending());
+                } else {
+                    assert!(close_fut.as_mut().poll(&mut context).is_pending());
+                    assert!(submit_fut.as_mut().poll(&mut context).is_pending());
+                }
+                drop(held);
+                let (submit_reply, close_reply) = tokio::join!(submit_fut, close_fut);
+                if submit_first {
+                    assert_eq!(submit_reply["reply"], "accepted", "{submit_reply:?}");
+                    assert_eq!(close_reply["reply"], "rejected", "{close_reply:?}");
+                    assert_eq!(close_reply["error"]["code"], "run-active");
+                    assert!(
+                        shared
+                            .sessions
+                            .lock()
+                            .expect("sessions lockable")
+                            .contains_key(&session)
+                    );
+                    let active = shared.active.snapshot();
+                    assert!(
+                        active
+                            .iter()
+                            .any(|(active_session, _)| active_session == &session),
+                        "accepted work remains owned by an open session: {active:?}"
+                    );
+                    let run = submit_reply["result"]["run"].as_str().expect("run id");
+                    cancel_and_wait(&shared, &session, run).await;
+                } else {
+                    assert_eq!(close_reply["reply"], "accepted", "{close_reply:?}");
+                    assert_eq!(submit_reply["reply"], "stale", "{submit_reply:?}");
+                    assert!(
+                        !shared
+                            .sessions
+                            .lock()
+                            .expect("sessions lockable")
+                            .contains_key(&session)
+                    );
+                    assert!(shared.active.snapshot().is_empty());
+                }
+                drain.abort();
+            }
+        });
     }
 }
