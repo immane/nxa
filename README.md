@@ -146,6 +146,13 @@ a custom ARMv7 build of v0.3.0-alpha completed an 11-turn run with 13 tool
 calls on a board with 927 MiB of RAM. The Pi ran the agent and tools while
 a remote provider ran the model. The server used **3.58 MiB RSS at idle**.
 
+A [Pi Zero W live coding session](docs/measurements.md#raspberry-pi-zero-w-live-coding-session-2026-12-26)
+completed a 201-turn build and deployment of a C++/Web game in 6h15m (6h47m
+session wall time after one manual resume following a provider timeout). The
+TUI stayed near 10.6 MiB RSS after 201 turns and 99.1% prompt-cache hits; the
+deployed game service used 4.9 MiB. The measurements also record swap pressure
+from on-device compilation and headless browser checks.
+
 ## See it in action
 
 <p align="center">

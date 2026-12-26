@@ -54,7 +54,7 @@ From `~/.local/state/nxa/logs/tui-runtime.log` and the session `events.jsonl`:
 | 13:20:04 | Exactly 600 s later: provider usage telemetry records `input_tokens=unknown output_tokens=unknown cache_read_input_tokens=unknown`; run finishes `outcome=Failed error_category=Some(Timeout) source_persistence=Saved adapter=unknown-adapter turns=31 calls=54 elapsed_ms=1774983 output_limit_recovery_used=false data_dropped=false terminal_delivery=Sent`. |
 | 13:22:25 | New run `r69058ff6f03c31e9-2` starts from durable history after a user `user_text` input `继续` (`events.jsonl` sequence 110). |
 | 13:24:17 | Run 2 turn 0 completes: `input_tokens=141411`, `cache_read_input_tokens=141312`, `output_tokens=25222` (112 s). Turns 1–4 complete in 9–48 s each. |
-| 13:26–14:01 | Run 2 continues normally (latest logged usage: turn `t...-2-22`, `input_tokens=191925`, at 13:59:53; process still running at 14:01). No second timeout was logged as of this writing. |
+| 13:26–19:37 | Run 2 continues without another timeout and completes at 19:37:45: `run finished ... outcome=Completed error_category=None ... turns=201 calls=377 elapsed_ms=22520469` (6h15m20s). It recorded 11 pre-compaction prunings (all `summary call skipped`) and 7 recovered `Protocol` retries. Final service: `0.0.0.0:8080`, `/health` `{"ok":true}`. See the [Pi Zero W live coding session](../measurements.md#raspberry-pi-zero-w-live-coding-session-2026-12-26) and [evidence](../tasks/evidence/pi-zero-w-live-session-2026-12-26.json). |
 
 Key log lines:
 
@@ -62,6 +62,7 @@ Key log lines:
 timestamp_unix_s=1798261804 nxa-runtime: context budget run=r69058ff6f03c31e9-1 turn=t69058ff6f03c31e9-1-31 stage=dispatch purpose=Task window_tokens=Some(1000000) ... raw_estimated_input_tokens=159431 estimated_input_tokens=175056 ...
 timestamp_unix_s=1798262404 nxa-runtime: provider usage telemetry run=r69058ff6f03c31e9-1 turn=t69058ff6f03c31e9-1-31 purpose=Task input_tokens=unknown output_tokens=unknown cache_read_input_tokens=unknown ...
 timestamp_unix_s=1798262404 nxa-runtime: run finished run=r69058ff6f03c31e9-1 outcome=Failed error_category=Some(Timeout) source_persistence=Saved adapter=unknown-adapter turns=31 calls=54 elapsed_ms=1774983 output_limit_recovery_used=false data_dropped=false terminal_delivery=Sent
+timestamp_unix_s=1798285065 nxa-runtime: run finished run=r69058ff6f03c31e9-2 outcome=Completed error_category=None source_persistence=Saved adapter=unknown-adapter turns=201 calls=377 elapsed_ms=22520469 output_limit_recovery_used=false data_dropped=false terminal_delivery=Sent
 ```
 
 The accepted `events.jsonl` history ends with the tool result for
@@ -150,9 +151,12 @@ environment, credential, or store failure.
   last completed tool call; the discarded response contributed no message and
   no tool action; the session legitimately resumed with `继续`.
 - **Operational impact:** one manual `继续` was required after ~29.6 minutes of
-  work (31 completed turns, 54 tool calls). The same failure will recur on any
-  similarly long single response until either the timeout policy changes or the
-  configured timeout is raised.
+  work (31 completed turns, 54 tool calls), followed by a 2m21s gap. Run 2 then
+  completed all 201 turns and delivered the game service in 6h15m20s without
+  another timeout; total session wall time was 6h47m16s. The single failure
+  therefore cost one manual resume plus the stalled 600 s call, not the work
+  itself. The same failure will recur on any similarly long single response
+  until either the timeout policy changes or the configured timeout is raised.
 
 ## 6. Cross-harness comparison
 
@@ -214,7 +218,10 @@ accepted) or keep the completed output and prompt to continue.
   `/home/pi/.local/state/nxa/logs/tui-runtime.log` and the session
   `events.jsonl`; process list, `free -m`, `df -h`, `/var/log/syslog` window
   13:09–13:20, `ping`/`curl` to `opencode.ai`. No files or settings on the Pi
-  were modified.
+  were modified. Final run 2 outcome, token/cache totals, timing gaps, memory
+  and deployed-service state are recorded in the
+  [Pi Zero W live coding session](../measurements.md#raspberry-pi-zero-w-live-coding-session-2026-12-26)
+  and its [evidence snapshot](../tasks/evidence/pi-zero-w-live-session-2026-12-26.json).
 - **nxa source:** [`crates/nxa-openai/src/provider.rs`](../../crates/nxa-openai/src/provider.rs),
   [`crates/nxa-runtime/src/runtime.rs`](../../crates/nxa-runtime/src/runtime.rs),
   [`crates/nxa-tui/src/state.rs`](../../crates/nxa-tui/src/state.rs),
