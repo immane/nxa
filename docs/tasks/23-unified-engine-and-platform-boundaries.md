@@ -1,6 +1,6 @@
 # Task 23: Unified engine and platform boundaries
 
-**Status: 23A verified; 23B in progress, 2026-12-26.** The
+**Status: 23A–B verified; 23C in progress, 2026-12-26.** The
 [Server / Headless audit](../review/SERVER_HEADLESS_AUDIT.md) is the starting
 evidence. See the [verification ledger](#verification-ledger). This plan does
 not grant new client capabilities or authorize conversion of Windows history.
@@ -178,6 +178,7 @@ module map in Command Line Tools. Headroom excludes the forbidden limit.
 | --- | ---: | ---: | ---: | ---: |
 | Before 23A `5f0743d8` | 4,427,376 | 1,467,474 | — | 7,085 |
 | 23A `1532c94` | 4,427,392 | 1,469,158 | +1,684 | 5,401 |
+| 23B `988cec3` | 4,410,896 | 1,466,294 | −2,864 | 8,265 |
 
 At `5f0743d8`, `CreatePlan::build` passes no mutation ownership,
 `ActiveState::finish` records even registered IDs and `close_session` can
@@ -202,6 +203,7 @@ it is not a count of retained stdio IDs.
 | --- | ---: | ---: | ---: | ---: |
 | `5f0743d8` | 21.768 | 8,372,224 | 13,549,568 | +2,031,616 |
 | `1532c94` | 48.587 | 8,372,224 | 13,402,112 | +2,179,072 |
+| `988cec3` | 34.866 | 8,372,224 | 13,320,192 | +1,916,928 |
 
 On macOS and Linux arm64 (`rust:1.99-bookworm`, rustc 1.99.1, offline
 container with loopback only, archived `5f0743d8`), `workspace_onboarding.py` passed on both standalone backends
@@ -248,3 +250,24 @@ The extracted launcher passed CLI, onboarding, Stage 3 and input pressure.
   15-pair alternating `/health` probe measured 13.279 ms median before and
   12.684 ms after, paired median difference −0.800 ms; the earlier startup
   gap did not reproduce. This does not establish a speedup.
+- Linux arm64 on `5e24952`: 33 Bootstrap and 66 Headless library tests
+  and all five parity tests passed in a clean offline container build.
+  Reusing the prior bind-mounted debug target had failed to locate serde
+  artifacts; the clean check used container-local build output.
+
+### 23B assembly
+
+`988cec3` shares provider preparation, built-ins, policy, instructions,
+Runtime/store construction and idle restore. Server retains authentication,
+plugins, session binding and launch refresh. Stdio reserves through restore
+and freezes each accepted selection; a still-pending adapter returns Busy
+instead of admitting a different model. The real store test rejects a second
+writer, retries after release and checks that restore starts no run.
+
+macOS: fmt, strict all-target Clippy and Nextest (Bootstrap, Server,
+Headless, Wire: 550 passed); container-feature Server/Bootstrap Clippy
+and 13 selected Server tests passed. Coverage includes no-model selection,
+offline Free preparation, disabled providers, credentials, scoped Skill,
+strict/Plan, failed reservations and restore. Mounted checks including
+packaged PTY, fresh approval after restore and picker freeze passed.
+The 20-run store delta was 9,028 bytes.
