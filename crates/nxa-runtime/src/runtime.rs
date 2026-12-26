@@ -2064,8 +2064,31 @@ impl Runtime {
         delivery: crate::ExplorationDelivery,
         role: crate::ExplorationRole,
     ) -> Result<Option<crate::ExplorationHandoff>, AgentError> {
-        self.start_background_job(parent, job_id, brief, provider, tools, delivery, role, None)
-            .await
+        self.start_exploration_with_delivery_until(
+            parent, job_id, brief, provider, tools, delivery, role, None,
+        )
+        .await
+    }
+
+    /// Starts a Helper only if admission commits before `deadline`. The
+    /// deadline bounds the start call itself; the child still receives the
+    /// parent run's remaining deadline.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_exploration_with_delivery_until(
+        &self,
+        parent: &RunId,
+        job_id: RequestId,
+        brief: &str,
+        provider: Arc<dyn ProviderPort + Send + Sync>,
+        tools: Vec<ToolRegistration>,
+        delivery: crate::ExplorationDelivery,
+        role: crate::ExplorationRole,
+        deadline: Option<StdInstant>,
+    ) -> Result<Option<crate::ExplorationHandoff>, AgentError> {
+        self.start_background_job(
+            parent, job_id, brief, provider, tools, delivery, role, None, deadline,
+        )
+        .await
     }
 
     /// The sole writable launch path: the host supplies a prepared, project-
@@ -2110,6 +2133,7 @@ impl Runtime {
                 authority,
                 admission,
             }),
+            None,
         )
         .await
         .map(|_| ())
@@ -2126,6 +2150,7 @@ impl Runtime {
         delivery: crate::ExplorationDelivery,
         role: crate::ExplorationRole,
         edit: Option<HelperEditLaunch<'_>>,
+        admission_deadline: Option<StdInstant>,
     ) -> Result<Option<crate::ExplorationHandoff>, AgentError> {
         use crate::delegation::{Job, MAX_BRIEF_BYTES};
         if (role == crate::ExplorationRole::Edit) != edit.is_some()
@@ -2170,6 +2195,12 @@ impl Runtime {
             })
         };
         let state = self.shared.state.lock().await;
+        if admission_deadline.is_some_and(|deadline| StdInstant::now() >= deadline) {
+            return Err(runtime_error(
+                ErrorCategory::Timeout,
+                "exploration deadline already elapsed",
+            ));
+        }
         let parent_deadline = state
             .active
             .as_ref()
@@ -2256,7 +2287,10 @@ impl Runtime {
                 "exploration id already exists",
             ));
         }
-        if StdInstant::now() >= deadline {
+        let admit_time = StdInstant::now();
+        if admit_time >= deadline
+            || admission_deadline.is_some_and(|deadline| admit_time >= deadline)
+        {
             return Err(runtime_error(
                 ErrorCategory::Timeout,
                 "exploration deadline already elapsed",
@@ -5792,6 +5826,7 @@ impl Runtime {
                 tokio::spawn(async move {
                     let _ = handle.await;
                     shared.state.lock().await.release_quarantine(quarantine_id);
+                    shared.terminal_changed.notify_waiters();
                 });
             }
         }
@@ -6188,6 +6223,7 @@ impl Runtime {
             }
             let mut state = shared.state.lock().await;
             state.release_quarantine(quarantine_id);
+            shared.terminal_changed.notify_waiters();
         });
     }
 

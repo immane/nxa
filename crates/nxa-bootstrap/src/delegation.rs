@@ -256,7 +256,7 @@ impl Control {
             let job = job_id.clone();
             let start = async move {
                 runtime
-                    .start_exploration_with_delivery(
+                    .start_exploration_with_delivery_until(
                         &parent,
                         job,
                         &task,
@@ -264,6 +264,7 @@ impl Control {
                         tools,
                         ExplorationDelivery::Await,
                         role,
+                        Some(deadline),
                     )
                     .await
                     .map(|_| ())
@@ -280,7 +281,11 @@ impl Control {
         let awaited = job.clone();
         let result = wait_on(
             &controls.handle,
-            async move { runtime.await_exploration(&parent, &awaited).await },
+            async move {
+                runtime
+                    .await_exploration_until(&parent, &awaited, Some(deadline))
+                    .await
+            },
             deadline,
         )?;
         let value = match result {
@@ -422,7 +427,16 @@ fn outcome(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex as StdMutex;
+    use std::sync::mpsc;
     use std::time::Duration;
+
+    use nxa_core::{
+        ApprovedScope, CallId, CancelCommand, CancellationToken, CommandReply, FinishReason,
+        Limits, ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent, RunOutcome,
+        SessionId, SubmitCommand, TurnFinished, TurnId, Usage, UsageFinality,
+    };
+    use nxa_runtime::{EventStreams, Policy, RuntimeConfig};
 
     struct NoModels;
 
@@ -481,5 +495,461 @@ mod tests {
         });
         worker.join().expect("worker joins");
         assert_eq!(result, Ok(7));
+    }
+
+    fn stop_events(text: &str) -> Vec<ProviderEvent> {
+        vec![
+            ProviderEvent::TextDelta {
+                item_key: "answer".into(),
+                text: text.into(),
+            },
+            ProviderEvent::TurnFinished(TurnFinished::new(
+                FinishReason::Stop,
+                Usage::new(None, None, UsageFinality::Final),
+                None,
+            )),
+        ]
+    }
+
+    fn text_capabilities() -> ProviderCapabilities {
+        ProviderCapabilities {
+            text: true,
+            streaming: true,
+            tool_calls: true,
+            structured_output: false,
+            usage_reporting: true,
+            max_context_items: None,
+            max_output_bytes: None,
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum ChildEvent {
+        Started(RunId),
+        Dropped,
+    }
+
+    struct Gate(Option<mpsc::Sender<()>>);
+
+    impl Gate {
+        fn new() -> (Self, mpsc::Receiver<()>) {
+            let (sender, receiver) = mpsc::channel();
+            (Self(Some(sender)), receiver)
+        }
+
+        fn open(&mut self) {
+            self.0 = None;
+        }
+    }
+
+    struct GatedParentProvider {
+        release: StdMutex<mpsc::Receiver<()>>,
+    }
+
+    impl ProviderPort for GatedParentProvider {
+        fn capabilities(&self) -> ProviderCapabilities {
+            text_capabilities()
+        }
+
+        fn stream(&self, _: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+            let _ = self.release.lock().expect("parent gate lock").recv();
+            stop_events("parent complete")
+        }
+    }
+
+    struct GatedChildProvider {
+        events: tokio::sync::mpsc::UnboundedSender<ChildEvent>,
+        release: StdMutex<Option<mpsc::Receiver<()>>>,
+        text: &'static str,
+    }
+
+    impl ProviderPort for GatedChildProvider {
+        fn capabilities(&self) -> ProviderCapabilities {
+            text_capabilities()
+        }
+
+        fn stream(&self, request: &ModelRequest, context: &ProviderContext) -> Vec<ProviderEvent> {
+            let _ = self.events.send(ChildEvent::Started(request.run().clone()));
+            let release = self
+                .release
+                .lock()
+                .expect("child gate lock")
+                .take()
+                .expect("child stream starts once");
+            let _ = release.recv();
+            if let Err(error) = context.check_active() {
+                return vec![ProviderEvent::Failed(error)];
+            }
+            stop_events(self.text)
+        }
+    }
+
+    impl Drop for GatedChildProvider {
+        fn drop(&mut self) {
+            let _ = self.events.send(ChildEvent::Dropped);
+        }
+    }
+
+    struct TestChildModels {
+        events: tokio::sync::mpsc::UnboundedSender<ChildEvent>,
+        release: StdMutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl ChildModels for TestChildModels {
+        fn child_provider(
+            &self,
+            _: &RunId,
+            _: Option<&str>,
+            _: &str,
+        ) -> Result<Arc<dyn ProviderPort + Send + Sync>, &'static str> {
+            let release = self
+                .release
+                .lock()
+                .expect("child gate lock")
+                .take()
+                .ok_or("child already started")?;
+            Ok(Arc::new(GatedChildProvider {
+                events: self.events.clone(),
+                release: StdMutex::new(Some(release)),
+                text: "child evidence",
+            }))
+        }
+    }
+
+    struct Harness {
+        runtime: Runtime,
+        tools: [ToolRegistration; 2],
+        parent: RunId,
+        session: SessionId,
+        parent_gate: Gate,
+        child_gate: Gate,
+        child_events: tokio::sync::mpsc::UnboundedReceiver<ChildEvent>,
+    }
+
+    fn setup(
+        executor: &tokio::runtime::Runtime,
+        session: &str,
+        request: &str,
+    ) -> (Harness, EventStreams) {
+        let (parent_gate, parent_rx) = Gate::new();
+        let (child_gate, child_rx) = Gate::new();
+        let (events, child_events) = tokio::sync::mpsc::unbounded_channel();
+        let (runtime, streams) = Runtime::new(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(GatedParentProvider {
+                release: StdMutex::new(parent_rx),
+            }),
+            Vec::new(),
+        );
+        let controls = Controls::new(
+            executor.handle().clone(),
+            Arc::new(TestChildModels {
+                events,
+                release: StdMutex::new(Some(child_rx)),
+            }),
+            Vec::new(),
+        );
+        controls.bind(&runtime);
+        let tools = controls.registrations();
+        let session_id = SessionId::new(session).expect("valid test session");
+        let submitted = executor.block_on(
+            runtime.submit(
+                SubmitCommand::new(
+                    RequestId::new(request).expect("valid test request"),
+                    session_id.clone(),
+                    "parent task",
+                    "profile",
+                )
+                .expect("valid test submit"),
+            ),
+        );
+        assert_eq!(submitted.reply(), CommandReply::Accepted);
+        let parent = submitted.run().expect("accepted parent run").clone();
+        (
+            Harness {
+                runtime,
+                tools,
+                parent,
+                session: session_id,
+                parent_gate,
+                child_gate,
+                child_events,
+            },
+            streams,
+        )
+    }
+
+    impl Harness {
+        fn release_child(&mut self) {
+            self.child_gate.open();
+        }
+
+        async fn child_event(&mut self) -> ChildEvent {
+            tokio::time::timeout(Duration::from_secs(5), self.child_events.recv())
+                .await
+                .expect("child event deadline")
+                .expect("child event")
+        }
+
+        async fn start_job(&mut self, call: &str) -> String {
+            let (worker, result) = run_in_worker(
+                self.tools[0].port().clone(),
+                tool_call(
+                    &self.parent,
+                    call,
+                    "delegate_start",
+                    json!({"role": "explore", "task": "inspect the project"}),
+                ),
+                self.parent.clone(),
+                self.session.clone(),
+                Duration::from_secs(5),
+            );
+            let outcome = result.await.expect("start worker reports");
+            worker.join().expect("start worker joins");
+            assert_eq!(
+                outcome.status(),
+                ExecutionStatus::Succeeded,
+                "{}",
+                outcome.content()
+            );
+            let accepted: Value = serde_json::from_str(outcome.content()).expect("start response");
+            let job = accepted["job_id"]
+                .as_str()
+                .expect("start returns a job id")
+                .to_owned();
+            match self.child_event().await {
+                ChildEvent::Started(_) => job,
+                other => panic!("unexpected child event: {other:?}"),
+            }
+        }
+
+        async fn await_job(&mut self, call: &str, job: &str, timeout: Duration) -> ToolOutcome {
+            let (worker, result) = run_in_worker(
+                self.tools[1].port().clone(),
+                tool_call(&self.parent, call, "delegate_await", json!({"job_id": job})),
+                self.parent.clone(),
+                self.session.clone(),
+                timeout,
+            );
+            let outcome = result.await.expect("await worker reports");
+            worker.join().expect("await worker joins");
+            outcome
+        }
+
+        async fn finish_parent(&mut self, expected: RunOutcome) {
+            self.parent_gate.open();
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(5),
+                self.runtime.wait_for_terminal(&self.parent),
+            )
+            .await
+            .expect("parent terminal deadline");
+            assert_eq!(outcome, Some(expected));
+        }
+    }
+
+    fn context(
+        parent: &RunId,
+        session: &SessionId,
+        token: &CancellationToken,
+        deadline: Instant,
+    ) -> ToolContext {
+        ToolContext::new(
+            4096,
+            Duration::ZERO,
+            false,
+            ApprovedScope::new("delegate:explore").expect("valid test scope"),
+        )
+        .expect("valid test context")
+        .with_control(token.clone(), deadline)
+        .with_source_scope(session.clone(), parent.clone())
+    }
+
+    fn tool_call(parent: &RunId, call: &str, tool: &str, args: Value) -> ToolCall {
+        ToolCall::new(
+            parent.clone(),
+            TurnId::new("parent-turn").expect("valid test turn"),
+            CallId::new(call).expect("valid test call"),
+            ToolId::new(tool, M0_REVISION).expect("static test tool"),
+            NormalizedArgs::new(args.to_string()).expect("valid test args"),
+        )
+    }
+
+    fn run_in_worker(
+        tool: Arc<dyn ToolPort + Send + Sync>,
+        call: ToolCall,
+        parent: RunId,
+        session: SessionId,
+        timeout: Duration,
+    ) -> (
+        std::thread::JoinHandle<()>,
+        tokio::sync::oneshot::Receiver<ToolOutcome>,
+    ) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let worker = std::thread::spawn(move || {
+            let token = CancellationToken::new();
+            let deadline = Instant::now() + timeout;
+            let outcome = tool.execute(&call, &context(&parent, &session, &token, deadline));
+            let _ = tx.send(outcome);
+        });
+        (worker, rx)
+    }
+
+    #[test]
+    fn delegate_await_timeout_keeps_a_late_result_for_the_next_await() {
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("current-thread runtime");
+        let (mut harness, _streams) =
+            setup(&executor, "await-timeout-session", "await-timeout-parent");
+        executor.block_on(async {
+            let job = harness.start_job("job-await-timeout").await;
+            let timed_out = harness
+                .await_job("await-timeout", &job, Duration::from_millis(200))
+                .await;
+            assert_eq!(
+                timed_out.status(),
+                ExecutionStatus::Failed,
+                "{}",
+                timed_out.content()
+            );
+            assert!(
+                timed_out.content().contains("timed out"),
+                "{}",
+                timed_out.content()
+            );
+
+            harness.release_child();
+            assert_eq!(harness.child_event().await, ChildEvent::Dropped);
+            harness.finish_parent(RunOutcome::Completed).await;
+
+            let late = harness
+                .await_job("await-late", &job, Duration::from_secs(5))
+                .await;
+            assert_eq!(
+                late.status(),
+                ExecutionStatus::Succeeded,
+                "{}",
+                late.content()
+            );
+            let value: Value = serde_json::from_str(late.content()).expect("late await response");
+            assert_eq!(value["status"], "completed", "{value}");
+            assert_eq!(value["text"], "child evidence", "{value}");
+        });
+    }
+
+    #[test]
+    fn delegate_start_deadline_prevents_late_registration() {
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("current-thread runtime");
+        let (mut harness, _streams) = setup(&executor, "late-start-session", "late-start-parent");
+        executor.block_on(async {
+            let start_tool = harness.tools[0].port().clone();
+            let call = tool_call(
+                &harness.parent,
+                "job-late-start",
+                "delegate_start",
+                json!({"role": "explore", "task": "inspect the project"}),
+            );
+            let parent = harness.parent.clone();
+            let session = harness.session.clone();
+            let (result_tx, result_rx) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let token = CancellationToken::new();
+                let deadline = Instant::now() + Duration::from_millis(200);
+                let outcome =
+                    start_tool.execute(&call, &context(&parent, &session, &token, deadline));
+                let _ = result_tx.send(outcome);
+            });
+            // Keep the current-thread executor unpolled until the tool deadline expires.
+            let outcome = result_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("start worker reports");
+            worker.join().expect("start worker joins");
+
+            let event = harness.child_event().await;
+            let preview = harness
+                .runtime
+                .exploration_preview(&harness.parent, &RequestId::new("job-late-start").unwrap())
+                .await;
+            if matches!(&event, ChildEvent::Started(_)) {
+                harness.release_child();
+                assert_eq!(harness.child_event().await, ChildEvent::Dropped);
+            }
+            harness.finish_parent(RunOutcome::Completed).await;
+
+            assert_eq!(
+                outcome.status(),
+                ExecutionStatus::Failed,
+                "{}",
+                outcome.content()
+            );
+            assert_eq!(
+                event,
+                ChildEvent::Dropped,
+                "a timed-out delegate_start registered a late Helper"
+            );
+            assert!(
+                preview.is_none(),
+                "a timed-out delegate_start started a late Helper"
+            );
+        });
+    }
+
+    #[test]
+    fn delegate_await_cancel_reports_stopped_and_does_not_claim_a_late_result() {
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("current-thread runtime");
+        let (mut harness, _streams) = setup(&executor, "cancel-session", "cancel-parent-request");
+        executor.block_on(async {
+            let job = harness.start_job("job-cancel").await;
+            let (worker, result) = run_in_worker(
+                harness.tools[1].port().clone(),
+                tool_call(
+                    &harness.parent,
+                    "await-cancel",
+                    "delegate_await",
+                    json!({"job_id": job}),
+                ),
+                harness.parent.clone(),
+                harness.session.clone(),
+                Duration::from_secs(5),
+            );
+            let cancelled = harness
+                .runtime
+                .cancel(CancelCommand {
+                    request: RequestId::new("cancel-parent").unwrap(),
+                    run: harness.parent.clone(),
+                })
+                .await;
+            assert_eq!(cancelled.reply(), CommandReply::Accepted);
+            let stopped = result.await.expect("cancel await worker reports");
+            worker.join().expect("cancel await worker joins");
+            harness.release_child();
+            harness.finish_parent(RunOutcome::Cancelled).await;
+            assert_eq!(harness.child_event().await, ChildEvent::Dropped);
+            let late = harness
+                .await_job("await-after-cancel", &job, Duration::from_secs(5))
+                .await;
+
+            assert_eq!(
+                stopped.status(),
+                ExecutionStatus::Failed,
+                "{}",
+                stopped.content()
+            );
+            assert_eq!(stopped.content(), "parent run stopped");
+            assert_eq!(late.status(), ExecutionStatus::Failed, "{}", late.content());
+            assert_eq!(late.content(), "parent run stopped");
+        });
     }
 }
