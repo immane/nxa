@@ -1,8 +1,8 @@
 # Task 23: Unified engine and platform boundaries
 
-**Status: planned milestone, 2026-12-24.** The
+**Status: 23A in progress, 2026-12-26.** The
 [Server / Headless audit](../review/SERVER_HEADLESS_AUDIT.md) is the starting
-evidence. Implementation and platform acceptance are pending. This plan does
+evidence. See the [verification ledger](#verification-ledger). This plan does
 not grant new client capabilities or authorize conversion of Windows history.
 
 ## Goal
@@ -134,6 +134,19 @@ opener does not establish NTFS durability or replace that acceptance.
   assumes an accepted submit. Keep older peers explicit-only. Do not expose
   automatic Steer without a policy for results arriving after the parent ends.
 
+## Handoff to Task 24
+
+Session task scheduling is a proposed follow-up. At 23E, document where a
+session acquires and releases its tools, how the inbox claims a result and
+how the host rejects stale delivery. Carry forward the measured package
+and memory baselines. Record which delivery modes each transport can
+actually support after 23F.
+
+Keep Helpers run-owned. A later session-owned command may reuse admission
+and delivery decisions without sharing the Helper executor or changing
+Helper lifetimes. Task 23 does not introduce background command tools,
+new permissions or a general scheduler.
+
 ## Completion and size gates
 
 Use the [audit verification plan](../review/SERVER_HEADLESS_AUDIT.md#verification-plan)
@@ -152,3 +165,50 @@ For **22W**, zero macOS DMG growth is mandatory against a fresh pre-Windows
 baseline. If shared work advances in parallel, compare the same shared
 revision with and without the Windows changes. Savings from another slice
 cannot offset a Windows regression. Verify mounted behavior as well as size.
+
+## Verification ledger
+
+macOS 26.3.1 arm64, rustc 1.99.0 (`b940084d7`), esbuild 0.28.2,
+`scripts/package-macos-dmg.sh --five-surface`, offline, same checkout,
+assets, locales, container feature, ad-hoc signing and ULMO repack. As in
+22T, a temporary Swift VFS overlay masks the duplicate `SwiftBridging`
+module map in Command Line Tools. Headroom excludes the forbidden limit.
+
+| Slice / source | Signed multicall (bytes) | DMG (bytes) | DMG vs previous | Usable headroom |
+| --- | ---: | ---: | ---: | ---: |
+| Before 23A `5f0743d8` | 4,427,376 | 1,467,474 | — | 7,085 |
+
+At `5f0743d8`, `CreatePlan::build` passes no mutation ownership,
+`ActiveState::finish` records even registered IDs and `close_session` can
+remove an entry during preparation. Bootstrap's receiver timeout leaves
+`await_exploration` running without a claim deadline.
+
+`check-macos-dmg.sh` passed image and copied-App signature verification,
+offline store maintenance, CLI dispatch, PTY input pressure and Stage 3
+parity (approval, restore, model freeze, Plan and failed persistence).
+`workspace_onboarding.py --multicall` on the signed binary passed the
+zero-config, catalog failure and race cases and the desktop Server handoff
+(foreign restore 409, original project 200, no inference replay).
+
+Signed multicall Server, isolated homes, tool network disabled, loopback
+provider: seven launches to readiness, one second idle, no startup model
+traffic. Four concurrent Helpers crossed both barriers, each with a project
+read and completed receipt. Peak is whole-process `wait4` high water. The
+20-run settled RSS change includes session history and allocator effects;
+it is not a count of retained stdio IDs.
+
+| Source | Median startup (ms) | Median idle RSS (bytes) | Four-Helper peak (bytes) | Settled delta (bytes) |
+| --- | ---: | ---: | ---: | ---: |
+| `5f0743d8` | 21.768 | 8,372,224 | 13,549,568 | +2,031,616 |
+
+On macOS and Linux arm64 (`rust:1.99-bookworm`, rustc 1.99.1, offline
+container with loopback only, archived `5f0743d8`), `workspace_onboarding.py` passed on both standalone backends
+and debug multicall. `output_limit_recovery.py` passed all six cases:
+reasoning-only exhaustion stops and partial text retries once on the
+generic route, across in-process TUI, stdio and Server.
+The `output_limit` filter passed 14 Runtime and two OpenAI tests, including
+Pi-size replay, classification and bounded retries. The original four
+Headless parity scenarios passed (completion, denial, approval and cancel).
+The offline Linux arm64 `package-release.py` archive measured 2,359,040
+bytes (multicall 4,723,856 bytes, cached x64 esbuild 0.28.2 under emulation).
+The extracted launcher passed CLI, onboarding, Stage 3 and input pressure.
