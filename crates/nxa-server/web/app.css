@@ -467,6 +467,11 @@
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
+/* Keep the App's native overlay width and the sidebar's own thin width. */
+:where(.macos-app, .macos-app *) {
+  scrollbar-width: auto;
+}
+
 @supports not (scrollbar-color: auto) {
   * {
     /* Reset thin so ::-webkit-scrollbar is not disabled in WebKit versions
