@@ -444,7 +444,9 @@ After the workspace test run ended, all 34 macOS cases passed in 3.974 s.
   exclusions passed 3,441 tests across 142 targets, counting the nested
   parity subprocess only once. `reasoning_echo` stalled at `_dyld_start`
   before entering Rust. After terminating that process, its separate
-  all-feature run passed 3/3. Total: **3,444 passed**. Seven exclusions:
+  all-feature run passed 3/3. Total: **3,444 passed**. A separate Nextest
+  rerun with two workers passed 52/52, including all seven prior failures
+  and ten interruptions, matched by target and test name. Seven exclusions:
   five Docker fixture cases, live catalog discovery and native MXC media.
 - The pre-23F TUI with the new Headless and the new TUI with the pre-23F
   Headless passed onboarding, first selection without automatic Helper
