@@ -183,6 +183,10 @@ and the [22W handoff](tasks/22w-windows-session-store.md) for proposed Windows w
 plans shared session assembly and store resolution, followed by Helper and
 inbox consolidation. The storage milestone is the integration point for 22W.
 
+[Task 24: Session task scheduling](tasks/24-session-task-scheduling.md)
+proposes bounded background commands for live sessions, with explicit task
+controls first and optional completion delivery through the shared inbox.
+
 ## Reading Order
 
 1. Read the overview and accepted decisions for confirmed scope and defaults.

@@ -134,6 +134,19 @@ opener does not establish NTFS durability or replace that acceptance.
   assumes an accepted submit. Keep older peers explicit-only. Do not expose
   automatic Steer without a policy for results arriving after the parent ends.
 
+## Handoff to Task 24
+
+[Session task scheduling](24-session-task-scheduling.md) is a proposed
+follow-up. At 23E, document where a session acquires and releases its tools,
+how the inbox claims a result and how the host rejects stale delivery.
+Carry forward the measured package and memory baselines. Record which
+delivery modes each transport can actually support after 23F.
+
+Keep Helpers run-owned. A later session-owned command may reuse admission
+and delivery decisions without sharing the Helper executor or changing
+Helper lifetimes. Task 23 does not introduce background command tools,
+new permissions or a general scheduler.
+
 ## Completion and size gates
 
 Use the [audit verification plan](../review/SERVER_HEADLESS_AUDIT.md#verification-plan)
