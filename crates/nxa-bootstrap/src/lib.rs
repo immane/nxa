@@ -833,6 +833,77 @@ mod tests {
         resolve_launch(&loaded, config)
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn assembled_restore_competes_for_a_session_lease_without_starting_a_run() {
+        use crate::session::{
+            SessionAssembly, SessionToolsRequest, ToolsMode, prepare_provider, restore_history,
+        };
+        use nxa_core::{CommandReply, RequestId, SessionCheckpoint, SessionId, SessionStore};
+        use std::sync::Arc;
+
+        let fixture = Fixture::new("assembly");
+        let store =
+            nxa_session::DirectorySessionStore::open_unified(&fixture.path("store")).unwrap();
+        let session = SessionId::new("saved").unwrap();
+        let mut writer = store.for_project("default").unwrap();
+        let checkpoint = SessionCheckpoint::new(
+            session.clone(),
+            nxa_core::STORE_FORMAT_REVISION,
+            0,
+            vec![],
+            "test",
+        )
+        .unwrap();
+        writer.save_checkpoint(&checkpoint).unwrap();
+        let history = SessionStoreHandle::new(Box::new(store.for_project("default").unwrap()));
+        let assemble = || {
+            let limits = nxa_config::SettingsProfile::Server.default_limits();
+            let (adapter, binding) = prepare_provider(
+                &nxa_config::UserConfig::default_config(),
+                nxa_config::presets::FREE.id,
+                Some("free/Vireonix/auto"),
+                &nxa_config::ProviderSettings::default(),
+                &limits,
+                |_, _| panic!("Free must not resolve operator credentials"),
+            )
+            .unwrap();
+            assert!(binding.is_none());
+            SessionAssembly::prepare(SessionToolsRequest {
+                mode: &ToolsMode::Fakes,
+                project_root: None,
+                settings: &nxa_config::ToolsSettings::default(),
+                mutation_ownership: None,
+                desktop_launcher: false,
+            })
+            .unwrap()
+            .build(limits, Arc::new(adapter), Some(history.clone()), "", None)
+            .unwrap()
+        };
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        executor.block_on(async {
+            let (first, _events) = assemble();
+            let (second, _other_events) = assemble();
+            let restore = async |runtime: &nxa_runtime::Runtime, request: &str| {
+                let response =
+                    restore_history(runtime, RequestId::new(request).unwrap(), session.clone())
+                        .await;
+                assert!(response.run().is_none());
+                assert!(!runtime.has_unconfirmed_work().await);
+                response.reply()
+            };
+            assert_eq!(restore(&first, "busy").await, CommandReply::Rejected);
+            drop(writer);
+            assert_eq!(restore(&first, "retry").await, CommandReply::Accepted);
+            assert_eq!(restore(&second, "compete").await, CommandReply::Rejected);
+            drop(first);
+            assert_eq!(restore(&second, "handoff").await, CommandReply::Accepted);
+        });
+    }
+
     fn failure(result: Result<ResolvedLaunch, BootstrapError>) -> BootstrapError {
         match result {
             Ok(_) => panic!("expected a bootstrap failure"),

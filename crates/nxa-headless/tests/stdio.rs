@@ -2533,6 +2533,22 @@ fn write_two_model_config(directory: &TempDir, endpoint: &str, credential_env: &
     path
 }
 
+fn spawn_live_child(
+    label: &str,
+    config: &std::path::Path,
+    workspace: &std::path::Path,
+    extra: &[&str],
+) -> StdioChild {
+    let mut args = vec![
+        "--config",
+        config.to_str().expect("config path"),
+        "--tools-root",
+        workspace.to_str().expect("workspace path"),
+    ];
+    args.extend_from_slice(extra);
+    StdioChild::spawn(label, &args, &[("NXA_STDIO_TEST_KEY", "test-key")])
+}
+
 fn write_exploration_base(directory: &TempDir, allowed: &[&str]) -> PathBuf {
     let path = directory.path.join("base.json");
     let document = json!({
@@ -2708,7 +2724,25 @@ fn restored_workspace_session_accepts_an_explicit_live_model() {
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 
     let mut child = StdioChild::spawn("restore-model-second", &args, &env);
-    child.handshake();
+    child.send_value(&hello(1, 1));
+    let ready = child.wait_for_kind("ready", WAIT);
+    assert_eq!(ready["protocol"], 1);
+    let capacity = ready["limits"]["max_sessions"]
+        .as_u64()
+        .expect("max_sessions") as usize;
+    for index in 0..=capacity {
+        let failed = send_reply(
+            &mut child,
+            &format!("missing-{index}"),
+            "history.restore",
+            json!({ "target": format!("sess-missing-{index}") }),
+        );
+        assert_target_reply(&failed, "stale", "unknown-target");
+    }
+    let (fresh, created) =
+        create_session_with_model(&mut child, "create-after-failed-restores", "model-a");
+    assert_eq!(created["result"]["model"], "model-a", "{created:?}");
+    assert_ne!(fresh, session);
     let restored = send_reply(
         &mut child,
         "restore",
@@ -2720,6 +2754,12 @@ fn restored_workspace_session_accepts_an_explicit_live_model() {
         mock.models(),
         ["a-model"],
         "restore never calls the provider"
+    );
+    assert!(
+        child
+            .next_frame_or_eof(Duration::from_millis(100))
+            .is_none(),
+        "restore starts no run and grants no default model"
     );
 
     let missing = submit_with_model(&mut child, "missing-model", &session, None);
@@ -3159,6 +3199,193 @@ fn missing_submit_credential_is_authentication_and_starts_no_run() {
     assert!(
         mock.models().is_empty(),
         "a missing credential must not reach the provider"
+    );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn disabled_provider_submit_is_rejected_without_run_or_request() {
+    let mock = MockChat::spawn();
+    let workspace = TempDir::new("disabled-provider-workspace");
+    let config_dir = TempDir::new("disabled-provider-config");
+    let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let mut document: Value =
+        serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    document["providers"][0]["enabled"] = json!(false);
+    std::fs::write(&config, document.to_string()).unwrap();
+    let mut child = spawn_live_child("disabled-provider", &config, &workspace.path, &[]);
+    child.handshake();
+    let session = create_session(&mut child, "create-disabled");
+    let reply = submit_with_model(&mut child, "submit-disabled", &session, Some("model-a"));
+    assert_eq!(reply["reply"], "rejected", "{reply:?}");
+    assert_eq!(reply["error"]["category"], "invalid-input", "{reply:?}");
+    assert_eq!(reply["error"]["code"], "model-unavailable", "{reply:?}");
+    assert_eq!(
+        reply["error"]["message"], "selected provider is disabled",
+        "{reply:?}"
+    );
+    assert!(reply.get("result").is_none(), "{reply:?}");
+    if let Some(frame) = child.next_frame_or_eof(Duration::from_millis(250)) {
+        panic!("disabled provider started a frame: {frame:?}");
+    }
+    assert!(
+        mock.models().is_empty(),
+        "disabled provider must not be called"
+    );
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn strict_policy_denies_write_and_rejects_model_switch_during_approval() {
+    let mock = MockChat::spawn_scripted(|request| {
+        let has_result = request["messages"]
+            .as_array()
+            .is_some_and(|messages| messages.iter().any(|message| message["role"] == "tool"));
+        if has_result {
+            text_sse("done")
+        } else {
+            tool_call_sse(
+                "write",
+                "host_write",
+                &json!({"path": "out.txt", "content": "changed"}),
+            )
+        }
+    });
+    let workspace = TempDir::new("strict-plan-workspace");
+    std::fs::write(workspace.path.join("out.txt"), "before").expect("fixture file");
+    let config_dir = TempDir::new("strict-plan-config");
+    let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let mut strict = spawn_live_child(
+        "strict-policy",
+        &config,
+        &workspace.path,
+        &["--strict-tools"],
+    );
+    strict.handshake();
+    let (session, _) = create_session_with_model(&mut strict, "create-strict", "model-a");
+    let run = submit(&mut strict, "submit-strict", &session, "write");
+    let notice = strict.wait_for_event("approval-required", WAIT);
+    assert_eq!(notice["run"], run);
+
+    let busy = submit_with_model(&mut strict, "submit-switch-busy", &session, Some("model-b"));
+    assert_eq!(busy["reply"], "busy", "{busy:?}");
+    assert!(busy.get("result").is_none(), "{busy:?}");
+    assert_eq!(
+        mock.requests.lock().expect("requests lockable").len(),
+        1,
+        "a busy submission must not start inference"
+    );
+
+    let approval = notice["payload"]["approval"]
+        .as_str()
+        .expect("approval")
+        .to_owned();
+    let call = notice["payload"]["call"].as_str().expect("call").to_owned();
+    strict.send_value(&request(
+        "deny-strict",
+        "deny",
+        json!({
+            "request": "req-deny-strict",
+            "run": notice["run"],
+            "call": call,
+            "approval": approval,
+        }),
+    ));
+    assert_eq!(
+        strict.wait_for_reply("deny-strict", WAIT)["reply"],
+        "accepted"
+    );
+    let events = collect_run_events(&mut strict, &run);
+    let denied = |events: &[Map<String, Value>]| {
+        events.iter().any(|event| {
+            event["payload"]["type"] == "tool-finished"
+                && event["payload"]["outcome"]["status"] == "Denied"
+                && event["payload"]["outcome"]["effect"] == "NotStarted"
+        })
+    };
+    assert!(denied(&events), "{events:?}");
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("out.txt")).expect("fixture file"),
+        "before"
+    );
+    strict.close_stdin();
+    assert_eq!(strict.wait_exit(WAIT).code(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn submit_skill_is_scoped_to_user_catalog_and_its_run() {
+    let mock = MockChat::spawn();
+    let workspace = TempDir::new("skill-scope-workspace");
+    let config_dir = TempDir::new("skill-scope-config");
+    let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    for (root, marker) in [
+        (config_dir.path.join("skills/review"), "USER_SKILL_MARKER"),
+        (
+            workspace.path.join(".agents/skills/review"),
+            "PROJECT_SKILL_MARKER",
+        ),
+    ] {
+        std::fs::create_dir_all(&root).expect("skill directory");
+        std::fs::write(
+            root.join("SKILL.md"),
+            format!("---\nname: review\ndescription: Review changes\n---\n{marker}"),
+        )
+        .expect("skill body");
+    }
+    let mut child = spawn_live_child("skill-scope", &config, &workspace.path, &[]);
+    child.handshake();
+    let (session, _) = create_session_with_model(&mut child, "create-skill", "model-a");
+    let rejected = send_reply(
+        &mut child,
+        "submit-project-skill",
+        "submit",
+        json!({
+            "session": session,
+            "request": "req-project-skill",
+            "input": "no",
+            "profile": "stdio-test",
+            "skill": "project:review",
+        }),
+    );
+    assert_eq!(rejected["reply"], "rejected", "{rejected:?}");
+    assert_eq!(
+        rejected["error"]["code"], "skill-unavailable",
+        "{rejected:?}"
+    );
+    assert!(mock.models().is_empty());
+    if let Some(frame) = child.next_frame_or_eof(Duration::from_millis(200)) {
+        panic!("rejected project skill started a frame: {frame:?}");
+    }
+    let accepted = send_reply(
+        &mut child,
+        "submit-user-skill",
+        "submit",
+        json!({
+            "session": session,
+            "request": "req-user-skill",
+            "input": "use skill",
+            "profile": "stdio-test",
+            "skill": "user:review",
+        }),
+    );
+    assert_eq!(accepted["reply"], "accepted", "{accepted:?}");
+    let run = accepted["result"]["run"].as_str().expect("run").to_owned();
+    finish_run(&mut child, &run);
+    let follow_up = submit(&mut child, "submit-no-skill", &session, "follow up");
+    finish_run(&mut child, &follow_up);
+    let requests = mock.requests.lock().expect("requests lockable").clone();
+    assert_eq!(requests.len(), 2);
+    let first = requests[0].to_string();
+    assert!(
+        first.contains("USER_SKILL_MARKER") && !first.contains("PROJECT_SKILL_MARKER"),
+        "selected user skill must reach only its run: {first}"
+    );
+    assert!(
+        !requests[1].to_string().contains("USER_SKILL_MARKER"),
+        "skill body must not leak into a later run"
     );
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));

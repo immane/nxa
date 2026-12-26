@@ -28,8 +28,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nxa_bootstrap::session::{
-    SessionBuildError, SessionBuildErrorKind, SessionToolsRequest, ToolsMode, select_provider,
-    session_tools,
+    HelperRegistration, SessionAssembly, SessionBuildError, SessionBuildErrorKind,
+    SessionToolsRequest, ToolsMode, prepare_provider, restore_history,
 };
 use nxa_bootstrap::{
     BootstrapError, LaunchRequest, LoadedConfiguration, open_directory_session_store_with_source,
@@ -40,13 +40,14 @@ use nxa_config::{
     TUI_SHARED_STORE_ENV, ToolsSettings, UpdateError, UserConfig, parse_tool_network,
 };
 #[cfg(any(test, feature = "testing"))]
+use nxa_core::ToolRegistration;
+#[cfg(any(test, feature = "testing"))]
 use nxa_core::provider::ModelContextItem;
 use nxa_core::{
     AgentError, CancelCommand, Command, CommandReply, ContextManagementSettings, ContextWindow,
-    ContextWindowDiscovery, ErrorCategory, Limits, ListSessionsCommand, ModelInstructions,
-    ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort, RequestId,
-    RestoreSessionCommand, RetryGuidance, RunEvent, RunId, SessionId, SubmitCommand,
-    ToolRegistration,
+    ContextWindowDiscovery, ErrorCategory, Limits, ListSessionsCommand, ModelRequest,
+    ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort, RequestId, RetryGuidance,
+    RunEvent, RunId, SessionId, SubmitCommand,
 };
 #[cfg(any(test, feature = "testing"))]
 use nxa_core::{
@@ -59,7 +60,7 @@ use nxa_openai::OpenAiProvider;
 use nxa_runtime::transport::{
     EventStreams, ORDERED_EVENT_BUFFER_CAPACITY, OrderedEventConsumer, is_control_payload,
 };
-use nxa_runtime::{Policy, Runtime, RuntimeConfig, SessionStoreHandle};
+use nxa_runtime::{Runtime, SessionStoreHandle};
 use nxa_wire::{
     Frame, FrameError, Op, ProtocolRange, WIRE_REVISION, WireError, encode, read_frame, write_frame,
 };
@@ -754,6 +755,87 @@ struct SessionEntry {
     submit_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
+/// Admission slot reserved before blocking session assembly. Dropping the
+/// guard releases the slot on every failure path without changing lock order.
+struct SessionReservation {
+    shared: Arc<Shared>,
+    committed: bool,
+}
+
+impl SessionReservation {
+    fn reserve(shared: &Arc<Shared>) -> Option<Self> {
+        let mut pending = shared.pending_creates.lock().expect("sessions lockable");
+        let sessions = shared.sessions.lock().expect("sessions lockable");
+        if sessions.len() + *pending >= MAX_SESSIONS {
+            return None;
+        }
+        *pending += 1;
+        Some(Self {
+            shared: Arc::clone(shared),
+            committed: false,
+        })
+    }
+
+    fn commit(mut self, session: SessionId, model: Option<String>, built: BuiltSession) -> bool {
+        let entry = Arc::new(SessionEntry {
+            runtime: built.runtime,
+            last_run: Mutex::new(None),
+            model,
+            live_provider: built.live.clone(),
+            submit_lock: Arc::new(tokio::sync::Mutex::new(())),
+        });
+        let mut pending = self
+            .shared
+            .pending_creates
+            .lock()
+            .expect("sessions lockable");
+        let mut sessions = self.shared.sessions.lock().expect("sessions lockable");
+        *pending -= 1;
+        self.committed = true;
+        if sessions.contains_key(&session) {
+            return false;
+        }
+        sessions.insert(session.clone(), entry);
+        drop(sessions);
+        drop(pending);
+        spawn_forwarder(
+            session,
+            built.streams,
+            Arc::clone(&self.shared.active),
+            self.shared.data_clone_for_forwarder(),
+            built.live,
+        );
+        true
+    }
+}
+
+impl Drop for SessionReservation {
+    fn drop(&mut self) {
+        if !self.committed {
+            let mut pending = self
+                .shared
+                .pending_creates
+                .lock()
+                .expect("sessions lockable");
+            *pending -= 1;
+        }
+    }
+}
+
+fn session_limit_reply(id: &str) -> Value {
+    reply(
+        id,
+        CommandReply::Rejected,
+        Some(static_error(
+            ErrorCategory::ResourceLimit,
+            "session-limit",
+            "session capacity is full",
+            RetryGuidance::RetryAfterBackoff,
+        )),
+        None,
+    )
+}
+
 impl Shared {
     fn new(
         loaded: LoadedConfiguration,
@@ -805,6 +887,8 @@ impl Shared {
             tools_settings: self.tools_settings.clone(),
             #[cfg(unix)]
             mutation_ownership: self.mutation_ownership.clone(),
+            limits: self.limits,
+            history: self.history.clone(),
             exploration_models: self.exploration_models.clone(),
             tools_root: self.tools_root.clone(),
             strict_tools: self.strict_tools,
@@ -1578,55 +1662,20 @@ async fn create_session(
     }
     let session = SessionId::new(format!("sess-stdio-{:032x}", u128::from_be_bytes(bytes)))
         .expect("random session id is valid");
-    {
-        let mut pending = shared.pending_creates.lock().expect("sessions lockable");
-        let sessions = shared.sessions.lock().expect("sessions lockable");
-        if sessions.len() + *pending >= MAX_SESSIONS {
-            return reply(
-                id,
-                CommandReply::Rejected,
-                Some(static_error(
-                    ErrorCategory::ResourceLimit,
-                    "session-limit",
-                    "session capacity is full",
-                    RetryGuidance::RetryAfterBackoff,
-                )),
-                None,
-            );
-        }
-        *pending += 1;
-    }
+    let reservation = match SessionReservation::reserve(shared) {
+        Some(reservation) => reservation,
+        None => return session_limit_reply(id),
+    };
     // A project opened before onboarding can receive a model on a later submit.
     let live = model.is_some() || (!shared.scripted_provider && shared.tools_root.is_some());
     let assembled = match assemble_session(shared, live, project_root, helpers).await {
         Ok(assembled) => assembled,
-        Err(error) => {
-            *shared.pending_creates.lock().expect("sessions lockable") -= 1;
-            return create_failure(id, error);
-        }
+        Err(error) => return create_failure(id, error),
     };
-    let entry = Arc::new(SessionEntry {
-        runtime: assembled.runtime,
-        last_run: Mutex::new(None),
-        model: model.clone(),
-        live_provider: assembled.live.clone(),
-        submit_lock: Arc::new(tokio::sync::Mutex::new(())),
-    });
-    {
-        // Keep the reservation lock order (`pending_creates` then `sessions`)
-        // consistent with the admission block above.
-        let mut pending = shared.pending_creates.lock().expect("sessions lockable");
-        let mut sessions = shared.sessions.lock().expect("sessions lockable");
-        *pending -= 1;
-        sessions.insert(session.clone(), Arc::clone(&entry));
+    let (writable, helpers) = (assembled.writable, assembled.helpers);
+    if !reservation.commit(session.clone(), model.clone(), assembled) {
+        return already_open_reply(id);
     }
-    spawn_forwarder(
-        session.clone(),
-        assembled.streams,
-        Arc::clone(&shared.active),
-        shared.data_clone_for_forwarder(),
-        assembled.live,
-    );
     reply(
         id,
         CommandReply::Accepted,
@@ -1634,20 +1683,10 @@ async fn create_session(
         Some(json!({
             "session": session.as_str(),
             "model": model,
-            "writable": assembled.writable,
-            "helpers": assembled.helpers,
+            "writable": writable,
+            "helpers": helpers,
         })),
     )
-}
-
-/// Runtime and forwarding state for one admitted session. The caller owns
-/// registration so a failed restore never leaves a live session behind.
-struct AssembledSession {
-    runtime: Runtime,
-    streams: EventStreams,
-    live: Option<Arc<LiveRunProvider>>,
-    writable: bool,
-    helpers: bool,
 }
 
 async fn assemble_session(
@@ -1655,78 +1694,19 @@ async fn assemble_session(
     live_provider: bool,
     project_root: Option<String>,
     helpers: bool,
-) -> Result<AssembledSession, CreateFailure> {
+) -> Result<BuiltSession, CreateFailure> {
     let plan = shared.session_plan(live_provider, project_root, helpers);
-    let built = tokio::task::spawn_blocking(move || plan.build()).await;
-    let built = match built {
-        Ok(Ok(built)) => built,
-        Ok(Err(error)) => return Err(error),
-        Err(_) => return Err(CreateFailure::internal("session assembly failed")),
-    };
-    let BuiltSession {
-        provider,
-        live,
-        policy,
-        mut tools,
-        writable,
-        delegation_root,
-        instructions,
-        helpers,
-    } = built;
-    let mut config = RuntimeConfig {
-        limits: shared.limits,
-        policy,
-        has_approval_handler: true,
-    };
-    let controls = if helpers {
-        let root = delegation_root
-            .as_deref()
-            .ok_or_else(|| CreateFailure::internal("helper project root is unavailable"))?;
-        let reads = nxa_tools::project_read_tools(root, &shared.tools_settings)
-            .map_err(|_| CreateFailure::internal("helper tool wiring is invalid"))?;
-        let handle = tokio::runtime::Handle::try_current()
-            .map_err(|_| CreateFailure::internal("helper runtime is unavailable"))?;
-        let live = live
-            .as_ref()
-            .ok_or_else(|| CreateFailure::internal("helper model binding is unavailable"))?;
-        let live_handle: Arc<LiveRunProvider> = Arc::clone(live);
-        let models: Arc<dyn nxa_bootstrap::delegation::ChildModels> = live_handle;
-        let controls = nxa_bootstrap::delegation::Controls::new(handle, models, reads);
-        tools.extend(controls.registrations());
-        config.policy = config.policy.with_exploration();
-        Some(controls)
-    } else {
-        None
-    };
-    let runtime = match &shared.history {
-        Some(store) => Runtime::try_new_with_session_store_handle(
-            config,
-            provider,
-            tools,
-            instructions,
-            store.clone(),
-        ),
-        None => Runtime::try_new_with_instructions(config, provider, tools, instructions),
-    };
-    let (runtime, streams) =
-        runtime.map_err(|_| CreateFailure::internal("runtime registration failed"))?;
-    if let Some(controls) = controls {
-        controls.bind(&runtime);
-    }
+    let runtime_handle = tokio::runtime::Handle::try_current().ok();
+    let mut built = tokio::task::spawn_blocking(move || plan.build_with_handle(runtime_handle))
+        .await
+        .map_err(|_| CreateFailure::internal("session assembly failed"))??;
     if shared.local_reasoning {
-        runtime.enable_local_reasoning();
+        built.runtime.enable_local_reasoning();
     }
-    let runtime = match &shared.diagnostics {
-        Some(log) => runtime.with_diagnostic_writer(log.clone()),
-        None => runtime,
-    };
-    Ok(AssembledSession {
-        runtime,
-        streams,
-        live,
-        writable,
-        helpers,
-    })
+    if let Some(log) = &shared.diagnostics {
+        built.runtime = built.runtime.with_diagnostic_writer(log.clone());
+    }
+    Ok(built)
 }
 
 // The forwarder channel is captured when the writer starts; these helpers
@@ -1744,6 +1724,8 @@ struct CreatePlan {
     tools_settings: ToolsSettings,
     #[cfg(unix)]
     mutation_ownership: nxa_tools::MutationOwnership,
+    limits: Limits,
+    history: Option<SessionStoreHandle>,
     exploration_models: Vec<String>,
     tools_root: Option<PathBuf>,
     strict_tools: bool,
@@ -1762,15 +1744,13 @@ struct CreatePlan {
 }
 
 struct BuiltSession {
-    provider: Arc<dyn ProviderPort + Send + Sync>,
+    runtime: Runtime,
+    streams: EventStreams,
     live: Option<Arc<LiveRunProvider>>,
-    policy: Policy,
-    tools: Vec<ToolRegistration>,
     writable: bool,
-    /// Canonical project root available to read-only Helpers, when any.
-    delegation_root: Option<PathBuf>,
-    instructions: ModelInstructions,
     helpers: bool,
+    #[cfg(all(test, unix))]
+    tools: Vec<ToolRegistration>,
 }
 
 /// Typed session-assembly failure for this transport.
@@ -1874,43 +1854,41 @@ fn prepare_live_run(
     limits: &Limits,
     model: &str,
 ) -> Result<PreparedRun, WireError> {
-    let (adapter, binding) = if nxa_config::presets::free_model(model).is_some() {
-        (
-            nxa_bootstrap::session::free_provider(model, provider_settings, limits)
-                .map_err(submit_model_error)?,
-            None,
-        )
+    let provider_id = if nxa_config::presets::free_model(model).is_some() {
+        nxa_config::presets::FREE.id
     } else {
-        let entry = config.model(model).cloned().ok_or_else(|| {
-            static_error(
-                ErrorCategory::InvalidInput,
-                "model-unavailable",
-                "selected model is unknown",
-                RetryGuidance::DoNotRetry,
-            )
-        })?;
-        let provider = entry.provider.clone();
-        let selected = select_provider(
-            config,
-            &provider,
-            Some(model),
-            provider_settings,
-            limits,
-            |config, credential| {
-                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-                if config_path.is_none()
-                    && let Some(root) = _project
-                    && let nxa_config::CredentialRef::Stored { provider } = credential
-                {
-                    return nxa_config::WindowsConfigStore::open_for_project(root)?
-                        .resolve_stored(config, provider);
-                }
-                crate::resolve_credential(config, config_path, credential)
-            },
-        )
-        .map_err(submit_model_error)?;
-        selected.into_parts()
+        config
+            .model(model)
+            .ok_or_else(|| {
+                static_error(
+                    ErrorCategory::InvalidInput,
+                    "model-unavailable",
+                    "selected model is unknown",
+                    RetryGuidance::DoNotRetry,
+                )
+            })?
+            .provider
+            .as_str()
     };
+    let (adapter, binding) = prepare_provider(
+        config,
+        provider_id,
+        Some(model),
+        provider_settings,
+        limits,
+        |config, credential| {
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            if config_path.is_none()
+                && let Some(root) = _project
+                && let nxa_config::CredentialRef::Stored { provider } = credential
+            {
+                return nxa_config::WindowsConfigStore::open_for_project(root)?
+                    .resolve_stored(config, provider);
+            }
+            crate::resolve_credential(config, config_path, credential)
+        },
+    )
+    .map_err(submit_model_error)?;
     let settings = adapter.context_management();
     let protocol = binding
         .as_ref()
@@ -2266,16 +2244,36 @@ impl ProviderPort for LiveRunProvider {
 }
 
 impl CreatePlan {
-    fn build(self) -> Result<BuiltSession, CreateFailure> {
+    fn build_with_handle(
+        self,
+        runtime_handle: Option<tokio::runtime::Handle>,
+    ) -> Result<BuiltSession, CreateFailure> {
+        let CreatePlan {
+            tools_settings,
+            #[cfg(unix)]
+            mutation_ownership,
+            limits,
+            history,
+            exploration_models,
+            tools_root,
+            strict_tools,
+            execution,
+            gateway_image: _gateway_image,
+            workload_image: _workload_image,
+            scripted_provider,
+            live_provider,
+            project_root,
+            helpers: requested_helpers,
+        } = self;
         let (provider, live): (
             Arc<dyn ProviderPort + Send + Sync>,
             Option<Arc<LiveRunProvider>>,
-        ) = if self.live_provider {
+        ) = if live_provider {
             // The model is resolved before each accepted submit so a picker
             // change applies to later runs. Assembly only wires the provider.
-            let live = Arc::new(LiveRunProvider::new(self.exploration_models.clone()));
+            let live = Arc::new(LiveRunProvider::new(exploration_models.clone()));
             (live.clone(), Some(live))
-        } else if self.scripted_provider {
+        } else if scripted_provider {
             #[cfg(any(test, feature = "testing"))]
             {
                 (Arc::new(PerRunProvider::new()), None)
@@ -2287,20 +2285,17 @@ impl CreatePlan {
         } else {
             (Arc::new(NoModelProvider::new()), None)
         };
-        let mode = match self.execution {
+        let mode = match execution {
             ExecutionMode::Container => {
                 #[cfg(feature = "container")]
                 {
-                    let root = self
-                        .tools_root
+                    let root = tools_root
                         .clone()
                         .ok_or_else(|| CreateFailure::invalid(CONTAINER_WORKSPACE_REQUIRED))?;
-                    let gateway_image = self
-                        .gateway_image
+                    let gateway_image = _gateway_image
                         .clone()
                         .ok_or_else(|| CreateFailure::invalid(CONTAINER_IMAGES_REQUIRED))?;
-                    let workload_image = self
-                        .workload_image
+                    let workload_image = _workload_image
                         .clone()
                         .ok_or_else(|| CreateFailure::invalid(CONTAINER_IMAGES_REQUIRED))?;
                     ToolsMode::Container {
@@ -2314,42 +2309,26 @@ impl CreatePlan {
                     return Err(CreateFailure::unavailable(CONTAINER_FEATURE_DISABLED));
                 }
             }
-            ExecutionMode::Local => match self.tools_root.as_deref() {
-                Some(root) if self.strict_tools => ToolsMode::RealFiles {
+            ExecutionMode::Local => match tools_root.as_deref() {
+                Some(root) if strict_tools => ToolsMode::RealFiles {
                     root: root.to_owned(),
                 },
                 Some(root) => ToolsMode::Development {
                     root: root.to_owned(),
                 },
-                None if self.scripted_provider || !self.live_provider => ToolsMode::Fakes,
+                None if scripted_provider || !live_provider => ToolsMode::Fakes,
                 None => {
                     return Err(CreateFailure::invalid("session tools require --tools-root"));
                 }
             },
         };
         let writable = !matches!(mode, ToolsMode::Fakes);
-        let delegation_root =
-            if let ToolsMode::Development { root } | ToolsMode::RealFiles { root } = &mode {
-                Some(
-                    self.project_root
-                        .as_deref()
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| root.clone()),
-                )
-            } else {
-                // Fakes and container modes do not offer Helpers.
-                None
-            };
-        let helpers = self.helpers
-            && !self.scripted_provider
-            && self.live_provider
-            && delegation_root.is_some();
-        let (policy, tools) = session_tools(SessionToolsRequest {
+        let assembly = SessionAssembly::prepare(SessionToolsRequest {
             mode: &mode,
-            project_root: self.project_root.as_deref().map(Path::new),
-            settings: &self.tools_settings,
+            project_root: project_root.as_deref().map(Path::new),
+            settings: &tools_settings,
             #[cfg(unix)]
-            mutation_ownership: Some(&self.mutation_ownership),
+            mutation_ownership: Some(&mutation_ownership),
             #[cfg(all(
                 target_os = "windows",
                 target_arch = "x86_64",
@@ -2360,36 +2339,69 @@ impl CreatePlan {
             desktop_launcher: false,
         })?;
         #[cfg(any(test, feature = "testing"))]
-        let mut tools = tools;
+        let mut assembly = assembly;
         // Test-only hook, active only with `--scripted-provider` in fake mode:
         // the `eof-block` script calls this tool so a test can observe EOF
         // while a tool is still executing. Production configurations never
         // register it.
         #[cfg(any(test, feature = "testing"))]
-        if self.scripted_provider && !self.live_provider && matches!(mode, ToolsMode::Fakes) {
-            tools.extend(nxa_fakes::session_tools());
-            tools.push(ToolRegistration::new(Arc::new(BlockingTestTool::new())));
+        if scripted_provider && !live_provider && matches!(mode, ToolsMode::Fakes) {
+            assembly.tools.extend(nxa_fakes::session_tools());
+            assembly
+                .tools
+                .push(ToolRegistration::new(Arc::new(BlockingTestTool::new())));
         }
-        let instructions = if helpers {
-            ModelInstructions::new("", nxa_bootstrap::delegation::DELEGATION_NOTE)
-                .map_err(|_| CreateFailure::internal("helper instructions are invalid"))?
+        #[cfg(all(test, unix))]
+        let tools = assembly
+            .tools
+            .iter()
+            .map(|tool| ToolRegistration::classified(Arc::clone(tool.port()), tool.access()))
+            .collect::<Vec<_>>();
+        let workspace = assembly.workspace.as_deref();
+        let helpers =
+            requested_helpers && !scripted_provider && live_provider && workspace.is_some();
+        let (controls, helper_registration) = if helpers {
+            let root = workspace
+                .ok_or_else(|| CreateFailure::internal("helper project root is unavailable"))?;
+            let reads = nxa_tools::project_read_tools(root, &tools_settings)
+                .map_err(|_| CreateFailure::internal("helper tool wiring is invalid"))?;
+            let handle = runtime_handle
+                .ok_or_else(|| CreateFailure::internal("helper runtime is unavailable"))?;
+            let live = live
+                .as_ref()
+                .ok_or_else(|| CreateFailure::internal("helper model binding is unavailable"))?;
+            let live_handle: Arc<LiveRunProvider> = Arc::clone(live);
+            let models: Arc<dyn nxa_bootstrap::delegation::ChildModels> = live_handle;
+            let controls = nxa_bootstrap::delegation::Controls::new(handle, models, reads);
+            let registration = HelperRegistration {
+                tools: controls.registrations(),
+                note: nxa_bootstrap::delegation::DELEGATION_NOTE,
+                edit_schema: None,
+            };
+            (Some(controls), Some(registration))
         } else {
-            ModelInstructions::default()
+            (None, None)
         };
-        let instructions = nxa_bootstrap::instructions::with_workspace_instructions(
-            delegation_root.as_deref(),
-            instructions,
-        );
+        let (runtime, streams) = assembly
+            .build(limits, provider, history, "", helper_registration)
+            .map_err(CreateFailure::from)?;
+        if let Some(controls) = controls {
+            controls.bind(&runtime);
+        }
         Ok(BuiltSession {
-            provider,
+            runtime,
+            streams,
             live,
-            policy,
-            tools,
             writable,
-            delegation_root,
-            instructions,
             helpers,
+            #[cfg(all(test, unix))]
+            tools,
         })
+    }
+
+    #[cfg(all(test, unix))]
+    fn build(self) -> Result<BuiltSession, CreateFailure> {
+        self.build_with_handle(None)
     }
 }
 
@@ -2660,7 +2672,15 @@ async fn submit(
             )
         };
         match prepared {
-            Ok(prepared) => prepared_owned = live.prepare(prepared),
+            Ok(prepared) => {
+                if !live.prepare(prepared) {
+                    // The previous accepted run still owns its unconsumed
+                    // binding until its terminal is forwarded. Admitting now
+                    // could silently bind the new run to the wrong model.
+                    return reply(id, CommandReply::Busy, None, None);
+                }
+                prepared_owned = true;
+            }
             Err(error) => {
                 return reply(id, CommandReply::Rejected, Some(error), None);
             }
@@ -2850,78 +2870,29 @@ async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> 
     {
         return already_open_reply(id);
     }
-    {
-        let mut pending = shared.pending_creates.lock().expect("sessions lockable");
-        let sessions = shared.sessions.lock().expect("sessions lockable");
-        if sessions.len() + *pending >= MAX_SESSIONS {
-            return reply(
-                id,
-                CommandReply::Rejected,
-                Some(static_error(
-                    ErrorCategory::ResourceLimit,
-                    "session-limit",
-                    "session capacity is full",
-                    RetryGuidance::RetryAfterBackoff,
-                )),
-                None,
-            );
-        }
-        *pending += 1;
-    }
+    let reservation = match SessionReservation::reserve(shared) {
+        Some(reservation) => reservation,
+        None => return session_limit_reply(id),
+    };
     // A restore has no default model. Wire the workspace's live provider so
     // a later explicit submit can choose one without resolving it on restore.
     let live_provider = !shared.scripted_provider && shared.tools_root.is_some();
     let assembled = match assemble_session(shared, live_provider, None, false).await {
         Ok(assembled) => assembled,
-        Err(error) => {
-            *shared.pending_creates.lock().expect("sessions lockable") -= 1;
-            return create_failure(id, error);
-        }
+        Err(error) => return create_failure(id, error),
     };
     let request = RequestId::new(format!(
         "req-restore-{}",
         shared.next_request.fetch_add(1, Ordering::SeqCst)
     ))
     .expect("counter request id is valid");
-    let response = assembled
-        .runtime
-        .restore_before_model_selection(RestoreSessionCommand {
-            request,
-            session: target.clone(),
-        })
-        .await;
+    let response = restore_history(&assembled.runtime, request, target.clone()).await;
     if response.reply() != CommandReply::Accepted {
-        *shared.pending_creates.lock().expect("sessions lockable") -= 1;
         return history_error_reply(id, response.error());
     }
-    let entry = Arc::new(SessionEntry {
-        runtime: assembled.runtime,
-        last_run: Mutex::new(None),
-        model: None,
-        live_provider: assembled.live.clone(),
-        submit_lock: Arc::new(tokio::sync::Mutex::new(())),
-    });
-    let inserted = {
-        let mut pending = shared.pending_creates.lock().expect("sessions lockable");
-        let mut sessions = shared.sessions.lock().expect("sessions lockable");
-        *pending -= 1;
-        if sessions.contains_key(target) {
-            false
-        } else {
-            sessions.insert(target.clone(), Arc::clone(&entry));
-            true
-        }
-    };
-    if !inserted {
+    if !reservation.commit(target.clone(), None, assembled) {
         return already_open_reply(id);
     }
-    spawn_forwarder(
-        target.clone(),
-        assembled.streams,
-        Arc::clone(&shared.active),
-        shared.data_clone_for_forwarder(),
-        assembled.live,
-    );
     history_restore_reply(id, target, &response)
 }
 
@@ -3960,10 +3931,12 @@ mod tests {
         }
     }
 
-    fn test_shared() -> (Arc<Shared>, mpsc::Receiver<WriterMsg>) {
+    fn test_shared_with_config(
+        config: Option<Value>,
+    ) -> (Arc<Shared>, mpsc::Receiver<WriterMsg>, TestRoot) {
         static NEXT_TEST: AtomicU64 = AtomicU64::new(1);
         let root = std::env::temp_dir().join(format!(
-            "nxa-stdio-patch2-{}-{}",
+            "nxa-stdio-session-{}-{}",
             std::process::id(),
             NEXT_TEST.fetch_add(1, Ordering::SeqCst)
         ));
@@ -3971,12 +3944,26 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let base = root.join("base.json");
         std::fs::write(&base, br#"{"revision":1}"#).unwrap();
-        let options = Options {
-            config: Some(
+        let config = match config {
+            Some(document) => {
+                let path = root.join("config.json");
+                std::fs::write(
+                    &path,
+                    serde_json::to_vec(&document).expect("config encodes"),
+                )
+                .expect("config writes");
+                std::fs::write(root.join("credentials.json"), br#"{"mock":"test-key"}"#)
+                    .expect("credentials write");
+                Some(path.to_string_lossy().into_owned())
+            }
+            None => Some(
                 root.join("missing-config.json")
                     .to_string_lossy()
                     .into_owned(),
             ),
+        };
+        let options = Options {
+            config,
             base_config: Some(base),
             scripted_provider: true,
             ..Options::default()
@@ -3988,8 +3975,13 @@ mod tests {
             .forwarder_data
             .set(data)
             .expect("forwarder channel installs");
+        (Arc::new(shared), receiver, cleanup)
+    }
+
+    fn test_shared() -> (Arc<Shared>, mpsc::Receiver<WriterMsg>) {
+        let (shared, receiver, cleanup) = test_shared_with_config(None);
         drop(cleanup);
-        (Arc::new(shared), receiver)
+        (shared, receiver)
     }
 
     async fn create_test_session(shared: &Arc<Shared>) -> SessionId {
@@ -4132,6 +4124,22 @@ mod tests {
             high_water <= 1,
             "at most one early terminal can await one admission: {high_water}"
         );
+    }
+
+    #[test]
+    fn free_selection_needs_no_configured_model_or_credential() {
+        let model = "free/Vireonix/auto";
+        let prepared = prepare_live_run(
+            &UserConfig::default_config(),
+            None,
+            None,
+            &ProviderSettings::default(),
+            &nxa_config::SettingsProfile::Tui.default_limits(),
+            model,
+        )
+        .expect("reviewed Free selection prepares offline");
+        assert_eq!(prepared.parent.active_model, model);
+        assert!(prepared.discovery.is_none());
     }
 
     fn prepared_live_run(model: &str) -> PreparedRun {
@@ -4328,6 +4336,187 @@ mod tests {
                 }
                 drain.abort();
             }
+        });
+    }
+
+    #[test]
+    fn session_reservations_count_and_release_failed_slots() {
+        let (shared, _data) = test_shared();
+        let mut reservations = Vec::new();
+        for _ in 0..MAX_SESSIONS {
+            reservations.push(
+                SessionReservation::reserve(&shared).expect("reservation fits the session limit"),
+            );
+        }
+        assert_eq!(
+            *shared.pending_creates.lock().expect("sessions lockable"),
+            MAX_SESSIONS
+        );
+        assert!(
+            SessionReservation::reserve(&shared).is_none(),
+            "pending reservations count against the session limit"
+        );
+        reservations.pop();
+        assert_eq!(
+            *shared.pending_creates.lock().expect("sessions lockable"),
+            MAX_SESSIONS - 1
+        );
+        let replacement =
+            SessionReservation::reserve(&shared).expect("dropped reservation releases its slot");
+        assert_eq!(
+            *shared.pending_creates.lock().expect("sessions lockable"),
+            MAX_SESSIONS
+        );
+        drop(replacement);
+        drop(reservations);
+        assert_eq!(
+            *shared.pending_creates.lock().expect("sessions lockable"),
+            0,
+            "failed or abandoned reservations always release"
+        );
+        assert!(
+            shared
+                .sessions
+                .lock()
+                .expect("sessions lockable")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn failed_session_assembly_releases_its_reservation() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("test runtime builds");
+        runtime.block_on(async {
+            let (shared, _data) = test_shared();
+            let failed = create_session(
+                &shared,
+                "failed-create",
+                None,
+                Some("forbidden-project".to_owned()),
+                false,
+            )
+            .await;
+            assert_eq!(failed["reply"], "rejected", "{failed:?}");
+            assert_eq!(
+                failed["error"]["code"], "session-create-failed",
+                "{failed:?}"
+            );
+            assert_eq!(
+                *shared.pending_creates.lock().expect("sessions lockable"),
+                0
+            );
+            assert!(
+                shared
+                    .sessions
+                    .lock()
+                    .expect("sessions lockable")
+                    .is_empty()
+            );
+
+            let created = create_session(&shared, "next-create", None, None, false).await;
+            assert_eq!(created["reply"], "accepted", "{created:?}");
+            assert_eq!(
+                *shared.pending_creates.lock().expect("sessions lockable"),
+                0
+            );
+            assert_eq!(shared.sessions.lock().expect("sessions lockable").len(), 1);
+        });
+    }
+
+    // This fixture uses the Unix credentials.json store.
+    #[cfg(unix)]
+    #[test]
+    fn busy_live_pending_submit_does_not_admit_or_rebind_the_next_run() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("test runtime builds");
+        runtime.block_on(async {
+            let config = json!({
+                "revision": 2,
+                "providers": [{
+                    "id": "mock",
+                    "display_name": "Mock",
+                    "adapter": "direct",
+                    "protocol": "chat_completions",
+                    "endpoint": "http://127.0.0.1:1/v1",
+                    "credential": { "stored": "mock" },
+                    "default_model": "a-model"
+                }],
+                "models": [
+                    { "id": "model-a", "provider": "mock", "name": "a-model" },
+                    { "id": "model-b", "provider": "mock", "name": "b-model" }
+                ]
+            });
+            let (shared, _data, _cleanup) = test_shared_with_config(Some(config));
+            let created = create_session(
+                &shared,
+                "create-live",
+                Some("model-a".to_owned()),
+                None,
+                false,
+            )
+            .await;
+            assert_eq!(created["reply"], "accepted", "{created:?}");
+            let session =
+                SessionId::new(created["result"]["session"].as_str().expect("session id"))
+                    .expect("valid session id");
+            let entry = shared
+                .sessions
+                .lock()
+                .expect("sessions lockable")
+                .get(&session)
+                .cloned()
+                .expect("session entry");
+            let live = Arc::clone(entry.live_provider.as_ref().expect("live provider"));
+            let old = RunId::new("run-old-pending").expect("run id");
+            assert!(live.prepare(prepared_live_run("model-a")));
+            live.accept(&old);
+
+            let command = SubmitCommand::new(
+                RequestId::new("req-busy-submit").expect("request id"),
+                session.clone(),
+                "hello",
+                "default",
+            )
+            .expect("submit command");
+            let reply = submit(
+                &shared,
+                "submit-busy",
+                command,
+                None,
+                Some("model-b".to_owned()),
+            )
+            .await;
+            assert_eq!(reply["reply"], "busy", "{reply:?}");
+            assert!(reply.get("result").is_none(), "{reply:?}");
+            assert!(reply.get("error").is_none(), "{reply:?}");
+            let state = live.state.lock().expect("live provider lockable");
+            assert_eq!(
+                state
+                    .pending
+                    .as_ref()
+                    .map(|pending| pending.parent.active_model.as_str()),
+                Some("model-a"),
+                "the old unconsumed binding must remain unchanged"
+            );
+            assert_eq!(state.pending_run.as_ref(), Some(&old));
+            assert!(state.parents.contains_key(&old));
+            drop(state);
+            assert!(
+                shared.active.snapshot().is_empty(),
+                "busy submit must not admit a runtime run"
+            );
+            assert!(entry.last_run.lock().expect("last run lockable").is_none());
+
+            live.release(&old);
+            assert!(
+                live.prepare(prepared_live_run("model-b")),
+                "forwarding the old terminal releases the binding"
+            );
         });
     }
 }
