@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="ライセンス: MIT" /></a>
-  <a href="../releases/v0.5.2-beta.4.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.4-orange.svg" alt="ステージ: ベータ" /></a>
+  <a href="../releases/v0.5.2-beta.5.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.5-orange.svg" alt="ステージ: ベータ" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -152,7 +152,7 @@ PSS は共有ページをプロセス間で按分します。RSS を合算する
 
 ## はじめに
 
-**macOS または Linux でアップグレードしますか？** まず[セッションストアを確認](../releases/v0.5.2-beta.4.md)してください。新しいインデックスには title フィールドが必要で、v0.5.2-beta.0 から移行するユーザーも対象です。スタンドアロンの移行スクリプトは macOS 専用です。
+**macOS または Linux でアップグレードしますか？** まず[セッションストアを確認](../releases/v0.5.2-beta.5.md)してください。新しいインデックスには title フィールドが必要で、v0.5.2-beta.0 から移行するユーザーも対象です。スタンドアロンの移行スクリプトは macOS 専用です。
 
 **ターミナル · macOS Apple Silicon / Linux x86_64**
 
@@ -332,7 +332,7 @@ sequenceDiagram
 
 ## プロジェクトの状態
 
-**0.5.2-beta.4.** nxa はベータ版です。アプリケーションレベルの拡張制御は実験的でオプトインです。[リリースノート](../releases/v0.5.2-beta.4.md)、[開発マイルストーン](../tasks/08-architecture-migration.md)、[コントリビュートガイド](../../CONTRIBUTING.md)を参照してください。
+**0.5.2-beta.5.** nxa はベータ版です。アプリケーションレベルの拡張制御は実験的でオプトインです。[リリースノート](../releases/v0.5.2-beta.5.md)、[開発マイルストーン](../tasks/08-architecture-migration.md)、[コントリビュートガイド](../../CONTRIBUTING.md)を参照してください。
 
 ### テストとエビデンス
 
