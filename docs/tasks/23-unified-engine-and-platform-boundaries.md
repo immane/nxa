@@ -1,6 +1,6 @@
 # Task 23: Unified engine and platform boundaries
 
-**Status: 23A in progress, 2026-12-26.** The
+**Status: 23A verified; 23B in progress, 2026-12-26.** The
 [Server / Headless audit](../review/SERVER_HEADLESS_AUDIT.md) is the starting
 evidence. See the [verification ledger](#verification-ledger). This plan does
 not grant new client capabilities or authorize conversion of Windows history.
@@ -177,6 +177,7 @@ module map in Command Line Tools. Headroom excludes the forbidden limit.
 | Slice / source | Signed multicall (bytes) | DMG (bytes) | DMG vs previous | Usable headroom |
 | --- | ---: | ---: | ---: | ---: |
 | Before 23A `5f0743d8` | 4,427,376 | 1,467,474 | — | 7,085 |
+| 23A `1532c94` | 4,427,392 | 1,469,158 | +1,684 | 5,401 |
 
 At `5f0743d8`, `CreatePlan::build` passes no mutation ownership,
 `ActiveState::finish` records even registered IDs and `close_session` can
@@ -200,6 +201,7 @@ it is not a count of retained stdio IDs.
 | Source | Median startup (ms) | Median idle RSS (bytes) | Four-Helper peak (bytes) | Settled delta (bytes) |
 | --- | ---: | ---: | ---: | ---: |
 | `5f0743d8` | 21.768 | 8,372,224 | 13,549,568 | +2,031,616 |
+| `1532c94` | 48.587 | 8,372,224 | 13,402,112 | +2,179,072 |
 
 On macOS and Linux arm64 (`rust:1.99-bookworm`, rustc 1.99.1, offline
 container with loopback only, archived `5f0743d8`), `workspace_onboarding.py` passed on both standalone backends
@@ -212,3 +214,37 @@ Headless parity scenarios passed (completion, denial, approval and cancel).
 The offline Linux arm64 `package-release.py` archive measured 2,359,040
 bytes (multicall 4,723,856 bytes, cached x64 esbuild 0.28.2 under emulation).
 The extracted launcher passed CLI, onboarding, Stage 3 and input pressure.
+
+### 23A reliability
+
+- `0035adf`: a held Edit lease previously allowed a same-file write
+  (`Succeeded` instead of `Denied`). Both session plans now use the same
+  process-local table. Disjoint writes, cancellation and reuse pass.
+- `58cfa23`: submit and close share a lock and revalidate entry identity
+  after waiting. Both forced lock orders pass. Across 10,000 alternating
+  terminal/registration orders at most one early terminal per admitting
+  session remains, zero after registration. Early cancellation releases
+  the live model binding.
+- `8af0030`: a late await previously returned `collected`, and a timed-out
+  start could still register. Both now check deadlines at admission/claim.
+  Cancellation also exposed a missing wakeup when provider quarantine
+  drained: both terminal events arrived but the Helper supervisor held its
+  provider. Provider and summary cleanup now notify waiters.
+- First package `8af0030`: 4,427,408 / 1,470,262 bytes (+2,788 DMG).
+  `1532c94` replaces specialized hash tables with small lists for the
+  eight-session host, recovering 1,104 compressed bytes. Startup varied
+  across probes (baseline rerun 29.139 ms; first 23A build 63.907 ms);
+  recheck at completion. Each 20-run probe added 9,028 store bytes.
+- `353cdc7`: HTTP/stdio loopback Explore parity covers tool schemas, scoped
+  child reads, one successful claim followed by `collected`, effects,
+  per-turn and child usage, sequence and terminal routing. Run the Server
+  fixture with an isolated HOME: an authenticated Server otherwise sees
+  operator plugins. Provisional usage may cross the request-finished event;
+  compare its ordered values separately from final usage.
+- `cargo fmt --all --check`, all-target Clippy (`-D warnings`) and offline
+  Nextest for Headless, Wire, Bootstrap and Runtime passed (741 passed,
+  three skipped). An initial mounted CLI launch timed out during concurrent
+  test discovery; standalone `check-macos-dmg.sh` passed unchanged. A
+  15-pair alternating `/health` probe measured 13.279 ms median before and
+  12.684 ms after, paired median difference −0.800 ms; the earlier startup
+  gap did not reproduce. This does not establish a speedup.
