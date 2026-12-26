@@ -1,5 +1,21 @@
 # Development tests
 
+## CI selection
+
+[CI](../.github/workflows/ci.yml) compares the PR merge result with its base,
+or the entire push with the previous `main` tip. The `changes` job combines
+the checks for all changed paths, including both sides of renames:
+
+- Root guides, Markdown under `docs/`, `docs/images/` and issue templates
+  only need path selection.
+- Website and translation checker changes run `website`; `tools/perf/` runs `perf`.
+- Rust workspace, extension and benchmark changes run `fmt`, `clippy`,
+  the Linux/macOS `test` matrix and `doc` (Rust API documentation).
+- Server web assets, server JavaScript tests and WebVM scripts or packaging
+  also run `website`.
+
+Unclassified paths, unavailable comparisons and manual runs select all checks.
+
 ## Normal workflow
 
 The optional [TypeScript Goal profile](../extensions/typescript/README.md) has
