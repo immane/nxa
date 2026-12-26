@@ -1,6 +1,6 @@
 # Task 23: Unified engine and platform boundaries
 
-**Status: 23A–B verified; 23C in progress, 2026-12-26.** The
+**Status: 23A–C verified; 23D in progress, 2026-12-26.** The
 [Server / Headless audit](../review/SERVER_HEADLESS_AUDIT.md) is the starting
 evidence. See the [verification ledger](#verification-ledger). This plan does
 not grant new client capabilities or authorize conversion of Windows history.
@@ -122,6 +122,32 @@ x64 MSVC with local NTFS at 22W-D/E. The [22W handoff](22w-windows-session-store
 owns native fixtures, compatibility choices and release evidence. A common
 opener does not establish NTFS durability or replace that acceptance.
 
+### 22W-D/E integration boundary
+
+- `nxa_bootstrap::open_server_history(None)` means explicitly ephemeral.
+  A requested directory opens a multi-project metadata handle after tool
+  root validation. Resolve non-default IDs with `project_workspace` against
+  the current catalog, then `project_history` derives a session handle.
+  Server checks the same path before publishing and before dispatch from
+  a persisted catalog. A stale binding rejects dispatch (409).
+- Local TUI and stdio pass the directory override, scoped source (actual
+  tools root, store, catalog and explicit default mapping), and interactive
+  launch intent to `open_workspace_history`. Here `None` for the directory
+  means **requested platform default**; ephemeral stdio skips the call.
+  Only an interactive launch with a shared source may register. The host
+  keeps `WorkspaceHistory.local_directory` for local legacy status and
+  returns no private path to the UI. Unsupported defaults and failed opens
+  are errors. Busy restore is retryable; it never falls back to a new store.
+- Unix `DirectorySessionStore::open_unix` accepts `Normal`, `Inspect` or
+  `Maintenance`. The offline CLI is an operator for the selected whole
+  store, not a project session. Preview and inspection require existing
+  private locks; a rewrite requires explicit confirmation and a matching
+  version. No provider, tools or Runtime are constructed.
+- 22W supplies the verified checkout identity and private native handles
+  behind these operations. Keep the Windows desktop snapshot owner and
+  existing compatibility gate until the native codec/IO and release checks
+  pass. No NTFS or migration guarantees follow from the Unix checks.
+
 ## Decisions before widening stdio access
 
 - Specify whether late model selection or restore may request Helpers.
@@ -179,6 +205,7 @@ module map in Command Line Tools. Headroom excludes the forbidden limit.
 | Before 23A `5f0743d8` | 4,427,376 | 1,467,474 | — | 7,085 |
 | 23A `1532c94` | 4,427,392 | 1,469,158 | +1,684 | 5,401 |
 | 23B `988cec3` | 4,410,896 | 1,466,294 | −2,864 | 8,265 |
+| 23C `6c40161` | 4,410,912 | 1,467,090 | +796 | 7,469 |
 
 At `5f0743d8`, `CreatePlan::build` passes no mutation ownership,
 `ActiveState::finish` records even registered IDs and `close_session` can
@@ -204,6 +231,7 @@ it is not a count of retained stdio IDs.
 | `5f0743d8` | 21.768 | 8,372,224 | 13,549,568 | +2,031,616 |
 | `1532c94` | 48.587 | 8,372,224 | 13,402,112 | +2,179,072 |
 | `988cec3` | 34.866 | 8,372,224 | 13,320,192 | +1,916,928 |
+| `6c40161` | 58.767 | 8,437,760 | 12,369,920 | +1,294,336 |
 
 On macOS and Linux arm64 (`rust:1.99-bookworm`, rustc 1.99.1, offline
 container with loopback only, archived `5f0743d8`), `workspace_onboarding.py` passed on both standalone backends
@@ -271,3 +299,29 @@ offline Free preparation, disabled providers, credentials, scoped Skill,
 strict/Plan, failed reservations and restore. Mounted checks including
 packaged PTY, fresh approval after restore and picker freeze passed.
 The 20-run store delta was 9,028 bytes.
+
+### 23C store resolution
+
+- `6c40161`: macOS fmt and all-target Clippy passed. Across nine packages
+  Nextest passed 1,756/1,760, 16 skipped. Two handshake timeouts passed on
+  rerun; two Server startup errors exposed opening the listener too early.
+  After restoring store errors before bind, all 528 Server, CLI, Headless
+  and Wire tests passed. A worker retaining a real Runtime store handle
+  blocks competing restore and delete after client drop until release.
+  A removed or reassigned catalog ID rejects dispatch until the original
+  root returns. Stdio rejects conflicting selectors and persistent cross-root
+  overrides, retaining ephemeral override support.
+- `230575a` (test only): a torn log permits committed-prefix reads but
+  rejects rewrite planning. The fresh snapshot check confirms no change
+  to files or timestamps. Missing locks fail without creation. Mounted
+  checks including PTY and stale versions passed. Store growth: 9,028 bytes.
+- Both macOS and offline Linux arm64 passed `workspace_onboarding.py`
+  (local, stdio and multicall), including concurrent registration, ambiguous
+  or unavailable catalog failures and Desktop → TUI → Desktop → direct
+  stdio → Desktop. Four turns appeared once each; the approved write was
+  not replayed. Linux storage, parity and 15 Runtime store cases passed.
+  Three CLI `ETXTBSY` failures passed serially (11/11), the unwritable
+  config case passed as `nobody` instead of root. Linux Server was 182/183:
+  the writable Helper workflow reached its final parent exec but the
+  container lacks the required sandbox program. No sandbox bypass.
+  Native Windows is deferred to 22W as specified above.
