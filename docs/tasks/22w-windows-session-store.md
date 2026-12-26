@@ -225,7 +225,8 @@ binding, generation, source sequence, operation evidence and visible list.
 ## 4. Client cutover
 
 Coordinate 22W-D/E with [Task 23C: shared store resolution](23-unified-engine-and-platform-boundaries.md#23c-shared-store-resolution).
-Use that common entry point once 22W-A through C supply the native backend.
+Use the [23C integration boundary](23-unified-engine-and-platform-boundaries.md#22w-de-integration-boundary)
+once 22W-A through C supply the native backend.
 The Windows cutover does not depend on Helper or inbox changes. Keep the
 pre-Windows package comparison separate from concurrent engine refactoring.
 

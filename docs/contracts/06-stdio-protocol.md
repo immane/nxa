@@ -36,10 +36,15 @@ nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE
                      [--scripted-provider]
 ```
 
-`--history DIR` opens that directory store with its writer lock; without it
-the child keeps no history. `--history-default` uses the child's own platform
+Omitting both history options requests an ephemeral child. `--history DIR`
+selects an explicit store; `--history-default` uses the child's own platform
 default history directory (the same one the in-process TUI uses) and is the
 form the TUI passes, so the client does not need session-storage path helpers.
+The options are mutually exclusive. A requested store that cannot be opened
+fails startup. On macOS and Linux the writer lease is per session. With
+history enabled, `session.create.project_root` must resolve to the launch
+workspace; it cannot select a different tools root for the same history.
+Ephemeral sessions retain their existing per-session override behavior.
 `--scripted-provider` is test-only: it allows
 `session.create` without a model to use the scripted offline provider. Without
 the flag, `session.create` without a model still succeeds. A workspace session

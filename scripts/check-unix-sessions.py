@@ -46,14 +46,52 @@ def check(binary, home):
         }]})
     (body / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
     assert json.loads(run("list", "--json"))["sessions"][0]["session"] == "demo"
-    before = json.loads(run("records", "demo", "--json"))
     delete = ["delete-records", "demo", "--seq", "1"]
+    lock = store / "locks" / f"{key}.lock"
+    index_lock = store / "index.lock"
+    legacy_lock = store / "session-store.lock"
+    migration_lock = home / "sessions.migration.lock"
+    before = json.loads(run("records", "demo", "--json"))
+    for path in (index_lock, legacy_lock, migration_lock):
+        path.unlink()
+        run("list", "--json", code=1)
+        assert not path.exists()
+        path.touch(mode=0o600)
+    lock.unlink()
+    assert json.loads(run("list", "--json"))["sessions"][0]["session"] == "demo"
+    assert not lock.exists()
+    run("records", "demo", "--json", code=1)
+    run(*delete, "--dry-run", code=1)
+    run(*delete, "--yes", "--if-version", before["version"], code=1)
+    assert not lock.exists()
+    locks = store / "locks"
+    locks.rmdir()
+    assert json.loads(run("list", "--json"))["sessions"][0]["session"] == "demo"
+    assert not locks.exists()
+    run("records", "demo", "--json", code=1)
+    run(*delete, "--dry-run", code=1)
+    assert not locks.exists()
+    locks.mkdir(mode=0o700)
+    lock.touch(mode=0o600)
     preview = json.loads(run(*delete, "--dry-run"))
     assert preview["sequences"] == [1] and before["version"] == preview["version"]
+    log = body / "events.jsonl"
+    original = log.read_bytes()
+    log.write_bytes(original + b'{"kind":"source_batch"')
+    def snapshot():
+        return {p: (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                for p in home.rglob("*")}
+    torn = snapshot()
+    run("list", "--json")
+    run("records", "demo", "--json")
+    run(*delete, "--dry-run")
+    assert snapshot() == torn, "inspection must not repair a tail or publish metadata"
+    log.write_bytes(original)
     run(*delete, code=1)
     run(*delete, "--yes", code=2)
     apply = [*delete, "--yes", "--if-version", preview["version"]]
     run(*apply)
+    assert lock.is_file() and index_lock.is_file()
     run(*apply, code=1)
     after = json.loads(run("records", "demo", "--json"))
     assert [(r["sequence"], r["preview"]) for r in after["records"]] == [(1, "keep")]

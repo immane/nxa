@@ -31,9 +31,7 @@ use nxa_bootstrap::session::{
     HelperRegistration, SessionAssembly, SessionBuildError, SessionBuildErrorKind,
     SessionToolsRequest, ToolsMode, prepare_provider, restore_history,
 };
-use nxa_bootstrap::{
-    BootstrapError, LaunchRequest, LoadedConfiguration, open_directory_session_store_with_source,
-};
+use nxa_bootstrap::{BootstrapError, LaunchRequest, LoadedConfiguration, open_workspace_history};
 use nxa_config::{
     ConfigError, ExecutionMode, ProtocolKind, ProviderProfile, ProviderSettings, SettingsProfile,
     TUI_SESSION_SOURCE_ENV, TUI_SHARED_DEFAULT_PROJECT_ENV, TUI_SHARED_PROJECTS_ENV,
@@ -143,11 +141,13 @@ pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
         });
         return 1;
     }
-    if options.history_default {
-        options.history = nxa_session::default_data_dir();
-    }
+    let history_requested = options.history.is_some() || options.history_default;
     if options.diagnostics_default {
         options.diagnostics_log = nxa_session::diagnostics::DiagnosticLog::default_file_path();
+    }
+    #[cfg(unix)]
+    if let Some(canonical) = canonical_tools_root_path(options.tools_root.as_deref()) {
+        options.tools_root = Some(canonical);
     }
     let hello_timeout = env_timeout("NXA_STDIO_HELLO_TIMEOUT_MS", HELLO_TIMEOUT);
     let stall_timeout = env_timeout("NXA_STDIO_STALL_TIMEOUT_MS", STALL_TIMEOUT);
@@ -176,7 +176,7 @@ pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
         },
     };
 
-    let source = match tui_history_source(&options) {
+    let source = match tui_history_source(history_requested, options.tools_root.as_deref()) {
         Ok(source) => source,
         Err(message) => {
             write_stderr_line(&format!("nxa-headless: {message}"));
@@ -189,7 +189,7 @@ pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
         }
     };
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let onboarding_requested = match tui_workspace_onboarding_requested() {
+    let interactive = match tui_workspace_onboarding_requested() {
         Ok(requested) => requested,
         Err(message) => {
             write_stderr_line(&format!("nxa-headless: {message}"));
@@ -201,13 +201,17 @@ pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
             return 1;
         }
     };
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let workspace_added =
-        match onboard_tui_workspace_if_requested(source.as_ref(), onboarding_requested) {
-            Ok(added) => added,
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let interactive = false;
+    let (history, workspace_added) = if history_requested {
+        match open_workspace_history(options.history.as_deref(), source, interactive) {
+            Ok(opened) => {
+                options.history = Some(opened.local_directory);
+                (Some(opened.handle), opened.added)
+            }
             Err(error) => {
-                let message = format!("workspace onboarding failed: {}", error.message());
-                write_stderr_line(&format!("nxa-headless: {message}"));
+                let message = error.to_string();
+                write_stderr_line(&format!("nxa-headless: history store failed: {message}"));
                 write_direct(&Frame::ProtocolError {
                     code: "startup-failed".to_owned(),
                     message: Some(message),
@@ -215,26 +219,9 @@ pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
                 });
                 return 1;
             }
-        };
-    let history = match options.history.as_deref() {
-        None => None,
-        Some(directory) => match open_directory_session_store_with_source(directory, source) {
-            Ok(store) => Some(store),
-            Err(error) => {
-                write_stderr_line(&format!("nxa-headless: history store failed: {error:?}"));
-                write_direct(&Frame::ProtocolError {
-                    code: "startup-failed".to_owned(),
-                    message: Some(match &error {
-                        BootstrapError::DirectorySessionStoreUnavailable { detail } => {
-                            detail.clone()
-                        }
-                        _ => "startup failed".to_owned(),
-                    }),
-                    supported: None,
-                });
-                return 1;
-            }
-        },
+        }
+    } else {
+        (None, false)
     };
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -252,7 +239,6 @@ pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
             return 1;
         }
     };
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if workspace_added {
         // Stderr is the diagnostic stream; stdout stays protocol-only.
         write_stderr_line(nxa_config::TUI_WORKSPACE_ADDED_MARKER);
@@ -385,13 +371,13 @@ fn parse_args(args: &[String], fixtures: bool) -> Result<Options, ()> {
                 options.network_access = Some(parse_tool_network(&value).ok_or(())?);
             }
             "--history" => {
-                if options.history.is_some() {
+                if options.history.is_some() || options.history_default {
                     return Err(());
                 }
                 options.history = Some(PathBuf::from(next_value(args, &mut index)?));
             }
             "--history-default" => {
-                if options.history_default {
+                if options.history_default || options.history.is_some() {
                     return Err(());
                 }
                 options.history_default = true;
@@ -844,6 +830,14 @@ impl Shared {
         diagnostics: Option<nxa_session::diagnostics::DiagnosticLog>,
         diagnostics_failed: bool,
     ) -> Self {
+        #[cfg(unix)]
+        let workspace_root = options
+            .tools_root
+            .as_deref()
+            .filter(|root| root.is_dir())
+            .and_then(|root| root.to_str().map(str::to_owned));
+        #[cfg(not(unix))]
+        let workspace_root = canonical_tools_root(options.tools_root.as_deref());
         Self {
             config: Mutex::new(ConfigState {
                 config: loaded.config().clone(),
@@ -857,7 +851,7 @@ impl Shared {
             mutation_ownership: nxa_tools::MutationOwnership::default(),
             exploration_models: loaded.settings().server().exploration_models.clone(),
             tools_root: options.tools_root.clone(),
-            workspace_root: canonical_tools_root(options.tools_root.as_deref()),
+            workspace_root,
             strict_tools: options.strict_tools,
             execution: options.execution.unwrap_or(ExecutionMode::Local),
             gateway_image: options.gateway_image.clone(),
@@ -911,19 +905,6 @@ fn tui_workspace_onboarding_requested() -> Result<bool, &'static str> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn onboard_tui_workspace_if_requested(
-    source: Option<&nxa_session::SharedHistorySource>,
-    requested: bool,
-) -> Result<bool, AgentError> {
-    // Only an interactive TUI launch carries this intent. Direct Headless
-    // starts never request automatic project registration.
-    match (requested, source) {
-        (true, Some(source)) => nxa_bootstrap::onboard_tui_workspace(source),
-        _ => Ok(false),
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn parse_tui_workspace_onboarding(value: Option<&std::ffi::OsStr>) -> Result<bool, &'static str> {
     match value {
         None => Ok(false),
@@ -937,7 +918,8 @@ fn parse_tui_workspace_onboarding(value: Option<&std::ffi::OsStr>) -> Result<boo
 /// their existing local-only behavior. An unknown explicit value fails
 /// startup instead of silently ignoring a parent request.
 fn tui_history_source(
-    options: &Options,
+    history_requested: bool,
+    workspace_root: Option<&Path>,
 ) -> Result<Option<nxa_session::SharedHistorySource>, &'static str> {
     let Some(source) = std::env::var_os(TUI_SESSION_SOURCE_ENV) else {
         return Ok(None);
@@ -950,7 +932,7 @@ fn tui_history_source(
         Some(nxa_config::TuiSessionSource::Shared) => {}
         None => return Err("invalid TUI session source environment"),
     }
-    if options.history.is_none() {
+    if !history_requested {
         return Ok(None);
     }
     let path = |name: &str| {
@@ -960,14 +942,20 @@ fn tui_history_source(
     };
     let shared = nxa_session::SharedHistorySource::scoped(
         path(TUI_SHARED_STORE_ENV),
-        options.tools_root.as_deref(),
+        workspace_root,
         path(TUI_SHARED_PROJECTS_ENV),
         path(TUI_SHARED_DEFAULT_PROJECT_ENV),
     );
     Ok(Some(shared))
 }
 
-/// Canonical presentation of the `--tools-root` the child jails tools to.
+fn canonical_tools_root_path(root: Option<&Path>) -> Option<PathBuf> {
+    let root = root?;
+    let canonical = std::fs::canonicalize(root).ok()?;
+    canonical.is_dir().then_some(canonical)
+}
+
+#[cfg(not(unix))]
 fn canonical_tools_root(root: Option<&Path>) -> Option<String> {
     let root = root?;
     std::fs::canonicalize(root)
@@ -2265,6 +2253,32 @@ impl CreatePlan {
             project_root,
             helpers: requested_helpers,
         } = self;
+        let project_root = match project_root {
+            Some(requested) if history.is_some() => {
+                #[cfg(unix)]
+                let effective = tools_root
+                    .clone()
+                    .ok_or_else(|| CreateFailure::invalid("session workspace is unavailable"))?;
+                #[cfg(not(unix))]
+                let effective = canonical_tools_root_path(tools_root.as_deref())
+                    .ok_or_else(|| CreateFailure::invalid("session workspace is unavailable"))?;
+                let canonical = std::fs::canonicalize(&requested)
+                    .map_err(|_| CreateFailure::invalid("session project root is unavailable"))?;
+                let Some(canonical_text) = canonical.to_str() else {
+                    return Err(CreateFailure::invalid(
+                        "session project root does not match the workspace",
+                    ));
+                };
+                if canonical != effective || !canonical.is_dir() {
+                    return Err(CreateFailure::invalid(
+                        "session project root does not match the workspace",
+                    ));
+                }
+                Some(canonical_text.to_owned())
+            }
+            Some(requested) => Some(requested),
+            None => None,
+        };
         let (provider, live): (
             Arc<dyn ProviderPort + Send + Sync>,
             Option<Arc<LiveRunProvider>>,
@@ -3879,7 +3893,7 @@ mod tests {
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
-    fn onboarding_requires_both_the_tui_intent_and_a_source() {
+    fn onboarding_requires_interactive_intent_and_a_source() {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock after epoch")
@@ -3893,33 +3907,41 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         let catalog = root.join("projects.json");
         let store = root.join("sessions");
-        let source = nxa_session::SharedHistorySource::scoped(
-            Some(store),
-            Some(&workspace),
-            Some(catalog.clone()),
-            None,
-        );
+        let local_store = root.join("local-sessions");
+        let source = || {
+            nxa_session::SharedHistorySource::scoped(
+                Some(store.clone()),
+                Some(&workspace),
+                Some(catalog.clone()),
+                None,
+            )
+        };
 
+        let refused = open_workspace_history(Some(&store), Some(source()), false);
+        assert!(refused.is_err());
         assert!(
-            !onboard_tui_workspace_if_requested(Some(&source), false).unwrap(),
+            !catalog.exists(),
             "a direct Headless start never registers a project"
         );
-        assert!(!catalog.exists(), "no catalog write without TUI intent");
+
+        let local = open_workspace_history(Some(&local_store), None, true).unwrap();
         assert!(
-            !onboard_tui_workspace_if_requested(None, true).unwrap(),
+            !local.added,
             "a launch without a shared source registers nothing"
         );
         assert!(!catalog.exists());
+        drop(local);
 
+        let first = open_workspace_history(Some(&store), Some(source()), true).unwrap();
         assert!(
-            onboard_tui_workspace_if_requested(Some(&source), true).unwrap(),
+            first.added,
             "the TUI launch registers a fresh workspace once"
         );
         assert!(catalog.exists());
-        assert!(
-            !onboard_tui_workspace_if_requested(Some(&source), true).unwrap(),
-            "reopening reuses the existing catalog entry"
-        );
+        drop(first);
+        let second = open_workspace_history(Some(&store), Some(source()), true).unwrap();
+        assert!(!second.added, "reopening reuses the existing catalog entry");
+        drop(second);
         let _ = std::fs::remove_dir_all(root);
     }
 

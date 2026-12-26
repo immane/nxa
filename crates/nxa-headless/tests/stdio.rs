@@ -633,6 +633,8 @@ fn usage_errors_exit_two_with_empty_stdout() {
             "local",
         ],
         vec!["--stdio", "--strict-tools", "--strict-tools"],
+        vec!["--stdio", "--history", ".", "--history-default"],
+        vec!["--stdio", "--history-default", "--history", "."],
     ] {
         let output = Command::new(bin())
             .args(&args)
@@ -2925,6 +2927,66 @@ fn workspace_rules_reach_the_provider_without_history_or_helpers() {
             .contains("default-workspace-rule")
     );
     drop(requests);
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn wire_project_root_cannot_retarget_a_history_workspace() {
+    let workspace = TempDir::new("history-root-workspace");
+    let other = TempDir::new("history-root-other");
+    let history = TempDir::new("history-root-store");
+    let workspace_root = workspace
+        .path
+        .canonicalize()
+        .expect("canonical workspace root");
+    let other_root = other.path.canonicalize().expect("canonical other root");
+    let history_arg = history.path.to_str().expect("history path");
+    let mut child = StdioChild::spawn(
+        "history-root",
+        &[
+            "--scripted-provider",
+            "--history",
+            history_arg,
+            "--tools-root",
+            workspace_root.to_str().expect("workspace path"),
+        ],
+        &[],
+    );
+    child.handshake();
+    let rejected = send_reply(
+        &mut child,
+        "create-other",
+        "session.create",
+        json!({"project_root": other_root.to_str().expect("other path")}),
+    );
+    assert_eq!(rejected["reply"], "rejected", "{rejected:?}");
+    assert_eq!(
+        rejected["error"]["category"], "invalid-input",
+        "{rejected:?}"
+    );
+    assert_eq!(
+        rejected["error"]["code"], "session-create-failed",
+        "{rejected:?}"
+    );
+    assert!(rejected.get("result").is_none(), "{rejected:?}");
+
+    let listed = send_reply(
+        &mut child,
+        "list-after-reject",
+        "history.list",
+        json!({"request": "req-after-reject", "limit": 10}),
+    );
+    assert_eq!(listed["reply"], "accepted", "{listed:?}");
+    assert_eq!(listed["result"]["sessions"], json!([]));
+
+    let created = send_reply(
+        &mut child,
+        "create-same",
+        "session.create",
+        json!({"project_root": workspace_root.to_str().expect("workspace path")}),
+    );
+    assert_eq!(created["reply"], "accepted", "{created:?}");
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }

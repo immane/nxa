@@ -246,6 +246,8 @@ pub struct Session {
     /// Project id selected at creation, when the client supplied one. The
     /// root is already captured by the session's tool registrations.
     project: Option<String>,
+    /// A catalog edit must not retarget an already assembled session.
+    project_root: Option<PathBuf>,
     /// Whether the client asked for background delegation. Eligibility is
     /// still decided by the host; `exploration` is the effective result.
     delegation: bool,
@@ -1771,13 +1773,11 @@ impl Server {
                     let mut catalog = self.projects.lock().expect("projects lockable");
                     self.reload_projects_locked(&mut catalog)
                         .map_err(|_| SessionError::new(503, "project catalog is unavailable"))?;
-                    let project = catalog
-                        .find(id)
-                        .ok_or(SessionError::new(400, "project is unknown"))?;
-                    if !project.available() {
-                        return Err(SessionError::new(400, "project path is unavailable"));
-                    }
-                    Some(project.path.clone())
+                    Some(
+                        nxa_bootstrap::project_workspace(&catalog, id)
+                            .map_err(|message| SessionError::new(400, message))?
+                            .to_owned(),
+                    )
                 };
                 (root, Some(id.to_owned()))
             }
@@ -1874,14 +1874,9 @@ impl Server {
             #[cfg(not(any(test, feature = "testing")))]
             None => return Err(SessionError::new(400, "provider required")),
         };
-        let store = match &self.session_store {
-            Some(store) => Some(
-                store
-                    .project_handle(Some(bound_project.as_deref().unwrap_or(DEFAULT_PROJECT_ID)))
-                    .map_err(|_| SessionError::new(503, "project history unavailable"))?,
-            ),
-            None => None,
-        };
+        let store =
+            nxa_bootstrap::project_history(self.session_store.as_ref(), bound_project.as_deref())
+                .map_err(|_| SessionError::new(503, "project history unavailable"))?;
         let (runtime, streams) = assembly
             .build(self.limits, provider, store, image_note, helpers)
             .map_err(SessionError::from)?;
@@ -1954,6 +1949,7 @@ impl Server {
             model: bound_model,
             discovery_adapter: Mutex::new(discovery_adapter),
             project: bound_project,
+            project_root,
             delegation,
             #[cfg(any(
                 unix,
@@ -1990,7 +1986,7 @@ impl Server {
             let Some(project) = catalog.find(id) else {
                 return Err(SessionError::new(409, "project was removed"));
             };
-            if !project.available() {
+            if entry.project_root.as_ref() != Some(&project.path) || !project.available() {
                 return Err(SessionError::new(409, "project path is unavailable"));
             }
         }
@@ -5127,6 +5123,19 @@ impl Server {
         queue_if_busy: bool,
         extension_scope: Option<ExtensionQueueScope>,
     ) -> Response {
+        // Do not acquire the projects mutex under the inbox lock. In-memory
+        // catalogs cannot remove live bindings; persisted ones can change
+        // independently through another process.
+        if let (Some(path), Some(id), Some(root)) = (
+            self.projects_path.as_deref(),
+            session.project.as_deref(),
+            session.project_root.as_deref(),
+        ) && !ProjectCatalog::load(path).is_ok_and(|snapshot| {
+            snapshot
+                .is_some_and(|catalog| nxa_bootstrap::project_workspace(&catalog, id) == Ok(root))
+        }) {
+            return json_response(409, &json::error_body("project binding changed"));
+        }
         if matches!(&input, InboxInput::User(_, _, true)) && !self.helper_edits_eligible(session) {
             if !queue_if_busy {
                 inbox.paused = Some(
