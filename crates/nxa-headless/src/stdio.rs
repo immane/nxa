@@ -701,6 +701,9 @@ struct Shared {
     provider_settings: ProviderSettings,
     limits: Limits,
     tools_settings: ToolsSettings,
+    /// Process-local coordination shared by every local development session.
+    #[cfg(unix)]
+    mutation_ownership: nxa_tools::MutationOwnership,
     /// Additional configured model IDs allowed for background Helpers.
     exploration_models: Vec<String>,
     tools_root: Option<PathBuf>,
@@ -768,6 +771,8 @@ impl Shared {
             provider_settings: loaded.settings().provider().clone(),
             limits: loaded.settings().limits(),
             tools_settings: loaded.settings().tools().clone(),
+            #[cfg(unix)]
+            mutation_ownership: nxa_tools::MutationOwnership::default(),
             exploration_models: loaded.settings().server().exploration_models.clone(),
             tools_root: options.tools_root.clone(),
             workspace_root: canonical_tools_root(options.tools_root.as_deref()),
@@ -787,6 +792,29 @@ impl Shared {
             next_request: AtomicU64::new(1),
             active: Arc::new(ActiveState::new()),
             forwarder_data: OnceLock::new(),
+        }
+    }
+
+    fn session_plan(
+        &self,
+        live_provider: bool,
+        project_root: Option<String>,
+        helpers: bool,
+    ) -> CreatePlan {
+        CreatePlan {
+            tools_settings: self.tools_settings.clone(),
+            #[cfg(unix)]
+            mutation_ownership: self.mutation_ownership.clone(),
+            exploration_models: self.exploration_models.clone(),
+            tools_root: self.tools_root.clone(),
+            strict_tools: self.strict_tools,
+            execution: self.execution,
+            gateway_image: self.gateway_image.clone(),
+            workload_image: self.workload_image.clone(),
+            scripted_provider: self.scripted_provider,
+            live_provider,
+            project_root,
+            helpers,
         }
     }
 }
@@ -1587,19 +1615,7 @@ async fn assemble_session(
     project_root: Option<String>,
     helpers: bool,
 ) -> Result<AssembledSession, CreateFailure> {
-    let plan = CreatePlan {
-        tools_settings: shared.tools_settings.clone(),
-        exploration_models: shared.exploration_models.clone(),
-        tools_root: shared.tools_root.clone(),
-        strict_tools: shared.strict_tools,
-        execution: shared.execution,
-        gateway_image: shared.gateway_image.clone(),
-        workload_image: shared.workload_image.clone(),
-        scripted_provider: shared.scripted_provider,
-        live_provider,
-        project_root,
-        helpers,
-    };
+    let plan = shared.session_plan(live_provider, project_root, helpers);
     let built = tokio::task::spawn_blocking(move || plan.build()).await;
     let built = match built {
         Ok(Ok(built)) => built,
@@ -1685,6 +1701,8 @@ impl Shared {
 
 struct CreatePlan {
     tools_settings: ToolsSettings,
+    #[cfg(unix)]
+    mutation_ownership: nxa_tools::MutationOwnership,
     exploration_models: Vec<String>,
     tools_root: Option<PathBuf>,
     strict_tools: bool,
@@ -2290,7 +2308,7 @@ impl CreatePlan {
             project_root: self.project_root.as_deref().map(Path::new),
             settings: &self.tools_settings,
             #[cfg(unix)]
-            mutation_ownership: None,
+            mutation_ownership: Some(&self.mutation_ownership),
             #[cfg(all(
                 target_os = "windows",
                 target_arch = "x86_64",
@@ -3629,6 +3647,139 @@ impl ToolPort for BlockingTestTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn sessions_share_process_local_mutation_ownership() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "nxa-stdio-ownership-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let workspace = std::fs::canonicalize(&workspace).unwrap();
+        std::fs::write(workspace.join("front.txt"), "before").unwrap();
+        std::fs::write(workspace.join("back.txt"), "before").unwrap();
+        let base = root.join("base.json");
+        std::fs::write(&base, br#"{"revision":1}"#).unwrap();
+        let options = Options {
+            config: Some(
+                root.join("missing-config.json")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            base_config: Some(base),
+            tools_root: Some(workspace.clone()),
+            scripted_provider: true,
+            ..Options::default()
+        };
+        let loaded = load_configuration(&options).expect("test configuration loads");
+        let shared = Shared::new(loaded, &options, None, None, false);
+        let first = match shared.session_plan(false, None, false).build() {
+            Ok(session) => session,
+            Err(failure) => panic!("first session builds: {}", failure.message),
+        };
+        let second = match shared.session_plan(false, None, false).build() {
+            Ok(session) => session,
+            Err(failure) => panic!("second session builds: {}", failure.message),
+        };
+        let owner = nxa_tools::EditProject::bind(&workspace, shared.mutation_ownership.clone())
+            .expect("owner binds to the shared table");
+        let helper_context = nxa_core::ToolContext::new(
+            4096,
+            Duration::ZERO,
+            false,
+            nxa_core::ApprovedScope::new("helper:patch").expect("helper scope"),
+        )
+        .expect("helper context");
+        let (_, lease) = owner
+            .prepare(&["front.txt"], &helper_context)
+            .expect("lease prepares");
+        lease
+            .activate(Instant::now() + Duration::from_secs(5))
+            .expect("held claim activates");
+
+        let invoke = |session: &BuiltSession, file: &str, content: &str, cancelled: bool| {
+            let tool = session
+                .tools
+                .iter()
+                .find(|tool| tool.port().describe().id().name() == "host_write")
+                .expect("host_write tool");
+            let target = workspace.join(file);
+            let scope = format!("path:{}", target.display());
+            let context = nxa_core::ToolContext::new(
+                4096,
+                Duration::ZERO,
+                cancelled,
+                nxa_core::ApprovedScope::new(scope).expect("path scope"),
+            )
+            .expect("tool context");
+            let call = nxa_core::ToolCall::new(
+                RunId::new("run-ownership").unwrap(),
+                nxa_core::TurnId::new("turn-ownership").unwrap(),
+                nxa_core::CallId::new("call-ownership").unwrap(),
+                ToolId::new("host_write", M0_REVISION).unwrap(),
+                nxa_core::NormalizedArgs::new(
+                    json!({"path": file, "content": content}).to_string(),
+                )
+                .unwrap(),
+            );
+            tool.port().execute(&call, &context)
+        };
+
+        // The held lease belongs to the same process-local table used by both
+        // independently assembled sessions.
+        for session in [&first, &second] {
+            let outcome = invoke(session, "front.txt", "blocked", false);
+            assert_eq!(outcome.status(), ExecutionStatus::Denied);
+        }
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("front.txt")).unwrap(),
+            "before"
+        );
+
+        // A disjoint target remains available while the claim is held.
+        let disjoint = invoke(&second, "back.txt", "back-session", false);
+        assert_eq!(disjoint.status(), ExecutionStatus::Succeeded);
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("back.txt")).unwrap(),
+            "back-session"
+        );
+
+        // A cancelled call neither writes nor leaves a claim behind.
+        let cancelled = invoke(&second, "cancelled.txt", "never", true);
+        assert_eq!(cancelled.status(), ExecutionStatus::Cancelled);
+        assert!(!workspace.join("cancelled.txt").exists());
+        let reused = invoke(&second, "cancelled.txt", "reused", false);
+        assert_eq!(reused.status(), ExecutionStatus::Succeeded);
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("cancelled.txt")).unwrap(),
+            "reused"
+        );
+
+        // Revoking the holder releases the entry for both sessions.
+        lease.revoke();
+        let after_drain = invoke(&first, "front.txt", "first-after-drain", false);
+        assert_eq!(after_drain.status(), ExecutionStatus::Succeeded);
+        let second_after_drain = invoke(&second, "front.txt", "second-after-drain", false);
+        assert_eq!(second_after_drain.status(), ExecutionStatus::Succeeded);
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("front.txt")).unwrap(),
+            "second-after-drain"
+        );
+    }
 
     /// The control channel is drained with priority. A `Stop` queued behind a
     /// terminal event must not cause the writer to exit before writing the
