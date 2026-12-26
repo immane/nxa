@@ -903,10 +903,18 @@ fn test_hold_requests_path(scripted_provider: bool) -> Option<PathBuf> {
 
 #[derive(Default)]
 struct ActiveInner {
-    active: HashSet<(SessionId, RunId)>,
+    // At most eight sessions. Lookup by either ID already requires a scan.
+    active: Vec<(SessionId, RunId)>,
     /// One pending registration per session (`submit_lock` serializes them):
     /// `None` while admission runs, `Some(run)` if its terminal came first.
-    pending: HashMap<SessionId, Option<RunId>>,
+    pending: Vec<(SessionId, Option<RunId>)>,
+}
+
+impl ActiveInner {
+    fn end_admission(&mut self, session: &SessionId) -> Option<RunId> {
+        let index = self.pending.iter().position(|(id, _)| id == session)?;
+        self.pending.swap_remove(index).1
+    }
 }
 
 struct ActiveState {
@@ -927,12 +935,12 @@ impl ActiveState {
             .lock()
             .expect("active state lockable")
             .pending
-            .insert(session.clone(), None);
+            .push((session.clone(), None));
     }
 
     fn abandon_admission(&self, session: &SessionId) {
         let mut inner = self.inner.lock().expect("active state lockable");
-        inner.pending.remove(session);
+        inner.end_admission(session);
         drop(inner);
         self.notify.notify_waiters();
     }
@@ -940,13 +948,9 @@ impl ActiveState {
     /// Registers an admitted run. Returns whether its terminal arrived early.
     fn register(&self, session: SessionId, run: RunId) -> bool {
         let mut inner = self.inner.lock().expect("active state lockable");
-        let early = inner
-            .pending
-            .remove(&session)
-            .flatten()
-            .is_some_and(|finished| finished == run);
+        let early = inner.end_admission(&session).as_ref() == Some(&run);
         if !early {
-            inner.active.insert((session, run));
+            inner.active.push((session, run));
         }
         drop(inner);
         self.notify.notify_waiters();
@@ -955,9 +959,13 @@ impl ActiveState {
 
     fn finish(&self, session: &SessionId, run: &RunId) {
         let mut inner = self.inner.lock().expect("active state lockable");
-        if !inner.active.remove(&(session.clone(), run.clone()))
-            && let Some(early) = inner.pending.get_mut(session)
+        if let Some(index) = inner
+            .active
+            .iter()
+            .position(|(id, active)| id == session && active == run)
         {
+            inner.active.swap_remove(index);
+        } else if let Some((_, early)) = inner.pending.iter_mut().find(|(id, _)| id == session) {
             *early = Some(run.clone());
         }
         drop(inner);
@@ -978,9 +986,7 @@ impl ActiveState {
             .lock()
             .expect("active state lockable")
             .active
-            .iter()
-            .cloned()
-            .collect()
+            .clone()
     }
 
     fn session_for_run(&self, run: &RunId) -> Option<SessionId> {
@@ -4041,7 +4047,7 @@ mod tests {
         active.finish(&session, &early);
         {
             let inner = active.inner.lock().expect("active state lockable");
-            assert_eq!(inner.pending.get(&session), Some(&Some(early.clone())));
+            assert_eq!(inner.pending, [(session.clone(), Some(early.clone()))]);
         }
         assert!(active.register(session.clone(), early));
         assert!(active.snapshot().is_empty());
