@@ -563,6 +563,41 @@ mod tests {
         );
         assert!(searched.content().contains("ordinary data"));
         assert!(!searched.content().contains("hidden data"));
+        let missing = policy.resolve("missing.txt").unwrap();
+        let missing_scope = format!("path:{}", missing.display());
+        for (tool, args, expected) in [
+            (
+                "host_read",
+                serde_json::json!({"path":"missing.txt"}),
+                "file does not exist",
+            ),
+            (
+                "host_list",
+                serde_json::json!({"path":"missing.txt"}),
+                "directory does not exist",
+            ),
+            (
+                "host_search",
+                serde_json::json!({"path":"missing.txt", "query":"data"}),
+                "path does not exist",
+            ),
+            (
+                "host_patch",
+                serde_json::json!({
+                    "path":"missing.txt", "old_text":"data", "new_text":"changed"
+                }),
+                "file does not exist",
+            ),
+        ] {
+            let result = run(tool, args, missing_scope.clone());
+            assert_eq!(
+                result.status(),
+                ExecutionStatus::Failed,
+                "{tool}: {}",
+                result.content()
+            );
+            assert_eq!(result.content(), expected, "{tool}");
+        }
         let new = policy.resolve("new.txt").unwrap();
         let written = run(
             "host_write",

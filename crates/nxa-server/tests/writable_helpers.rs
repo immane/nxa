@@ -292,8 +292,18 @@ fn writable_helpers_default_on_for_eligible_tasks_and_opt_out_is_checked_on_queu
     let run = f.submit(&session, json!({"input":"default"}));
     let request = f.request();
     assert!(request.offers_edits());
-    request.answer();
-    f.drain(&session, &run, 0);
+    request.calls(vec![call(
+        "invalid-role-enabled",
+        "delegate_start",
+        json!({"role":"invalid","task":"test role guidance"}),
+    )]);
+    let next = f.request();
+    assert_eq!(
+        next.last(),
+        "unsupported exploration role; use explore, propose, or edit"
+    );
+    next.answer();
+    f.drain(&session, &run, 1);
 
     let run = f.submit(
         &session,
@@ -301,13 +311,22 @@ fn writable_helpers_default_on_for_eligible_tasks_and_opt_out_is_checked_on_queu
     );
     let request = f.request();
     assert!(!request.offers_edits());
-    request.calls(vec![start("forged", "front", &["a"])]);
+    request.calls(vec![
+        start("forged", "front", &["a"]),
+        call(
+            "edit-role-disabled",
+            "delegate_start",
+            json!({"role":"EDIT","task":"test role guidance"}),
+        ),
+    ]);
     let next = f.request();
     assert_eq!(next.model(), "parent");
-    assert!(
-        next.last().contains("argument has an undeclared property"),
-        "{}",
-        next.last()
+    assert!(next.1["messages"].as_array().unwrap().iter().any(|row| {
+        row["role"] == "tool" && row["content"] == "argument has an undeclared property"
+    }));
+    assert_eq!(
+        next.last(),
+        "unsupported exploration role; use explore or propose"
     );
     let waiting = json!({"input":"next","delivery":"queue","submission_id":"once"});
     assert_eq!(f.post(&runs, waiting.clone()).0, 202);
@@ -318,7 +337,7 @@ fn writable_helpers_default_on_for_eligible_tasks_and_opt_out_is_checked_on_queu
     let (_, inbox) = f.get(&format!("/sessions/{session}/inbox"), 'a');
     assert_eq!(inbox["items"][0]["allow_helper_edits"], true);
     next.answer();
-    f.drain(&session, &run, 1);
+    f.drain(&session, &run, 2);
     let queued = f.request();
     assert!(queued.offers_edits());
     queued.answer();

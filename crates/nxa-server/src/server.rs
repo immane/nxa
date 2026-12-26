@@ -5326,6 +5326,8 @@ impl Server {
             .as_ref()
             .map(|controls| controls.parent.lock().expect("parent model lockable"));
         #[cfg(unix)]
+        let allows_helper_edits = matches!(&input, InboxInput::User(_, _, true));
+        #[cfg(unix)]
         let reply = self.handle.block_on(async {
             match input {
                 InboxInput::User(command, skill, allow_helper_edits) => match (skill, skill_body) {
@@ -5374,6 +5376,7 @@ impl Server {
                 run: run.clone(),
                 binding,
                 supports_child_completion,
+                allows_helper_edits,
             });
         }
         #[cfg(unix)]

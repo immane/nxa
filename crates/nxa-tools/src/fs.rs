@@ -150,10 +150,14 @@ impl ScopedReader {
                 "path is a directory; use host_list",
             ));
         }
-        let mut file = self
-            .access
-            .open_file(path)
-            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be read"))?;
+        let mut file = self.access.open_file(path).map_err(|error| {
+            let message = if error.kind() == io::ErrorKind::NotFound {
+                "file does not exist"
+            } else {
+                "file cannot be read"
+            };
+            tool_error(ErrorCategory::ToolFailure, message)
+        })?;
         // Reserve the largest possible continuation header before reading so
         // later budget enforcement cannot remove source bytes behind a cursor.
         let Some(capacity) = read_page_capacity(offset, limit, context.output_budget_bytes())
@@ -375,6 +379,10 @@ impl ScopedLister {
         if !path.is_dir() {
             let message = if path.is_file() {
                 "path is a file; use host_read or host_search"
+            } else if std::fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            {
+                "directory does not exist"
             } else {
                 "path is not a directory"
             };
@@ -573,6 +581,14 @@ impl ScopedSearcher {
         }
         if !base.is_dir() {
             if !base.is_file() {
+                if std::fs::symlink_metadata(base)
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                {
+                    return Err(tool_error(
+                        ErrorCategory::ToolFailure,
+                        "path does not exist",
+                    ));
+                }
                 return Err(tool_error(
                     ErrorCategory::InvalidInput,
                     "path is not a regular file or directory",
@@ -657,14 +673,18 @@ impl ScopedSearcher {
                     continue;
                 };
                 let relative = path.strip_prefix(base).unwrap_or(&path).to_string_lossy();
-                match self.search_open_file(
+                let outcome = match self.search_open_file(
                     file,
                     &relative,
                     metadata.len(),
                     query,
                     context,
                     &mut state,
-                )? {
+                ) {
+                    Ok(outcome) => outcome,
+                    Err(_) => continue,
+                };
+                match outcome {
                     SearchFileOutcome::Continue => {}
                     SearchFileOutcome::ReadBudget => {
                         stop = Some(SEARCH_READ_BUDGET_STOP);
@@ -700,12 +720,34 @@ impl ScopedSearcher {
             .access
             .open_file(path)
             .map_err(|_| tool_error(ErrorCategory::ToolFailure, "search cannot be completed"))?;
+        self.search_single_file(
+            file,
+            &relative,
+            metadata.len(),
+            query,
+            context,
+            total_read_bytes,
+        )
+    }
+
+    fn search_single_file(
+        &self,
+        file: impl Read,
+        relative: &str,
+        file_size: u64,
+        query: &str,
+        context: &ToolContext,
+        total_read_bytes: u64,
+    ) -> Result<(String, bool), AgentError> {
         let mut state = SearchOutput {
             output: String::new(),
             truncated: false,
             read_remaining: total_read_bytes,
         };
-        match self.search_open_file(file, &relative, metadata.len(), query, context, &mut state)? {
+        match self
+            .search_open_file(file, relative, file_size, query, context, &mut state)
+            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "search cannot be completed"))?
+        {
             SearchFileOutcome::ReadBudget => {
                 state.output.push_str(SEARCH_READ_BUDGET_STOP);
                 state.truncated = true;
@@ -717,22 +759,20 @@ impl ScopedSearcher {
 
     fn search_open_file(
         &self,
-        file: File,
+        file: impl Read,
         relative: &str,
         file_size: u64,
         query: &str,
         context: &ToolContext,
         state: &mut SearchOutput,
-    ) -> Result<SearchFileOutcome, AgentError> {
+    ) -> io::Result<SearchFileOutcome> {
         if state.read_remaining == 0 {
             return Ok(SearchFileOutcome::ReadBudget);
         }
         let limit = (self.file_bytes + 1).min(state.read_remaining);
         let mut limited = file.take(limit);
         let mut bytes = Vec::new();
-        if limited.read_to_end(&mut bytes).is_err() {
-            return Ok(SearchFileOutcome::Continue);
-        }
+        limited.read_to_end(&mut bytes)?;
         state.read_remaining -= bytes.len() as u64;
         let file_truncated = bytes.len() as u64 > self.file_bytes;
         let stopped_by_total =
@@ -1087,7 +1127,13 @@ impl ScopedPatcher {
             .and_then(|name| name.to_str())
             .ok_or_else(failed)?;
         let parent_fd = self.access.open_directory(parent).map_err(|_| failed())?;
-        let source = open_patch_source(&parent_fd, name.as_ref()).map_err(|_| failed())?;
+        let source = open_patch_source(&parent_fd, name.as_ref()).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                tool_error(ErrorCategory::ToolFailure, "file does not exist")
+            } else {
+                failed()
+            }
+        })?;
         let stamp = FileStamp::read(&source).map_err(|_| failed())?;
         *claim = self
             .ownership
@@ -1752,5 +1798,36 @@ impl ToolPort for ScopedWriter {
                 "tool output could not be bounded",
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nxa_core::ApprovedScope;
+    use std::time::Duration;
+
+    struct FailingReader;
+
+    impl Read for FailingReader {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("synthetic read failure"))
+        }
+    }
+
+    #[test]
+    fn single_file_search_propagates_read_errors() {
+        let searcher = ScopedSearcher::with_current_dir().expect("current directory opens");
+        let context = ToolContext::new(
+            1024,
+            Duration::ZERO,
+            false,
+            ApprovedScope::new("read:test").expect("scope builds"),
+        )
+        .expect("context builds");
+        let error = searcher
+            .search_single_file(FailingReader, "file", 10, "needle", &context, 100)
+            .expect_err("single-file read failure must not be reported as success");
+        assert_eq!(error.message(), "search cannot be completed");
     }
 }
