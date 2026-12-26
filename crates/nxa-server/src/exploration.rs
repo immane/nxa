@@ -22,6 +22,14 @@ use serde_json::{Value, json};
 
 type HandoffHandler = dyn Fn(RunId, RequestId, ExplorationHandoff) + Send + Sync;
 
+fn allowed_roles(edit: bool) -> &'static str {
+    if edit {
+        "explore, propose, or edit"
+    } else {
+        "explore or propose"
+    }
+}
+
 pub(super) struct Controls {
     handle: tokio::runtime::Handle,
     runtime: OnceLock<WeakRuntime>,
@@ -40,6 +48,7 @@ pub(super) struct ParentModel {
     pub(super) run: RunId,
     pub(super) binding: Option<(ProviderProfile, ModelEntry)>,
     pub(super) supports_child_completion: bool,
+    pub(super) allows_helper_edits: bool,
 }
 
 impl Controls {
@@ -110,10 +119,11 @@ impl Controls {
             } else {
                 "Start a read-only background task."
             };
+            let roles = allowed_roles(edit);
             (
                 "delegate_start",
                 format!(
-                    "{prefix} Explore can answer directly or investigate the project. Propose suggests one exact text replacement and requires delegate_await. Omit thinking to inherit configured settings; use off or low only on direct Ollama or official DeepSeek Chat Completions endpoints."
+                    "{prefix} Role must be {roles} (case-insensitive). Explore can answer directly or investigate the project. Propose suggests one exact text replacement and requires delegate_await. thinking accepts inherit, off, or low. Omit thinking to inherit configured settings; use off or low only on direct Ollama or official DeepSeek Chat Completions endpoints."
                 ),
                 json!({
                     "type": "object",
@@ -202,7 +212,7 @@ impl Control {
         let args: Value = serde_json::from_str(call.args().as_str())
             .map_err(|_| "invalid exploration arguments")?;
         if self.start {
-            let (binding, supports_child_completion) = {
+            let (binding, supports_child_completion, allows_helper_edits) = {
                 let parent = controls.parent.lock().expect("parent model lockable");
                 let parent = parent
                     .as_ref()
@@ -211,13 +221,25 @@ impl Control {
                 (
                     parent.binding.clone(),
                     controls.supports_child_completion && parent.supports_child_completion,
+                    parent.allows_helper_edits,
                 )
             };
-            let role = match args["role"].as_str() {
+            let role_text = args
+                .get("role")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase);
+            let can_edit = allows_helper_edits && controls.can_edit();
+            let role = match role_text.as_deref() {
                 Some("explore") => ExplorationRole::Explore,
                 Some("propose") => ExplorationRole::Propose,
-                Some("edit") if controls.can_edit() => ExplorationRole::Edit,
-                _ => return Err("unsupported exploration role".into()),
+                Some("edit") if can_edit => ExplorationRole::Edit,
+                _ => {
+                    return Err(format!(
+                        "unsupported exploration role; use {}",
+                        allowed_roles(can_edit)
+                    )
+                    .into());
+                }
             };
             let task = args["task"].as_str().ok_or("missing exploration task")?;
             let delivery = match args.get("delivery") {
@@ -247,12 +269,20 @@ impl Control {
             };
             let thinking = match args.get("thinking") {
                 None => ExplorationThinking::Inherit,
-                Some(value) => match value.as_str() {
-                    Some("inherit") => ExplorationThinking::Inherit,
-                    Some("off") => ExplorationThinking::Off,
-                    Some("low") => ExplorationThinking::Low,
-                    _ => return Err("invalid exploration thinking".into()),
-                },
+                Some(value) => {
+                    let value = value.as_str().map(str::to_ascii_lowercase);
+                    match value.as_deref() {
+                        Some("inherit") => ExplorationThinking::Inherit,
+                        Some("off") => ExplorationThinking::Off,
+                        Some("low") => ExplorationThinking::Low,
+                        _ => {
+                            return Err(
+                                "invalid exploration thinking; use inherit, off, or low (or omit thinking)"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
             };
             let model = args
                 .get("model")
@@ -501,4 +531,63 @@ fn outcome(
         )
         .expect("static exploration error")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nxa_config::{ProviderSettings, ToolsSettings, UserConfig};
+    use nxa_tools::MutationOwnership;
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn helper_descriptions_list_only_authorized_roles() {
+        let root =
+            std::env::temp_dir().join(format!("nxa-exploration-roles-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let _cleanup = Cleanup(root.clone());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let controls = Controls::new(
+            runtime.handle().clone(),
+            Arc::new(Mutex::new(UserConfig::default_config())),
+            Vec::new(),
+            ProviderSettings::default(),
+            None,
+            &root,
+            &ToolsSettings::default(),
+            false,
+            Some(MutationOwnership::default()),
+        )
+        .unwrap();
+        let read_only = controls.registrations()[0].port().describe();
+        assert!(
+            read_only
+                .description()
+                .contains("Role must be explore or propose (case-insensitive).")
+        );
+        assert!(
+            !read_only
+                .description()
+                .contains("explore, propose, or edit")
+        );
+        let edit = controls.edit_schema().expect("edit schema is available");
+        assert!(
+            edit.description()
+                .contains("Role must be explore, propose, or edit (case-insensitive).")
+        );
+        assert!(
+            !edit
+                .description()
+                .contains("Role must be explore or propose")
+        );
+        assert!(edit.description().contains("use role edit with files"));
+    }
 }

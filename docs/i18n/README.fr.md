@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Licence : MIT" /></a>
-  <a href="../releases/v0.5.2-beta.3.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.3-orange.svg" alt="Phase : Bêta" /></a>
+  <a href="../releases/v0.5.2-beta.4.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.4-orange.svg" alt="Phase : Bêta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -195,7 +195,7 @@ modèle. Le serveur utilisait **3.58 MiB RSS au repos**.
 ## Premiers pas
 
 **Vous effectuez une mise à niveau sous macOS ou Linux ?** [Vérifiez d'abord
-votre stockage de sessions](../releases/v0.5.2-beta.3.md). Le nouvel index exige
+votre stockage de sessions](../releases/v0.5.2-beta.4.md). Le nouvel index exige
 un champ de titre, y compris pour les utilisateurs venant de v0.5.2-beta.0. Le
 script de migration autonome n'est disponible que sous macOS.
 
@@ -417,9 +417,9 @@ pas les modifications. L'exécution en conteneur est expérimentale.
 
 ## État du projet
 
-**0.5.2-beta.3.** nxa est en bêta. Le contrôle d'extensions au niveau application
+**0.5.2-beta.4.** nxa est en bêta. Le contrôle d'extensions au niveau application
 est expérimental et optionnel. Voir les
-[notes de version](../releases/v0.5.2-beta.3.md), les
+[notes de version](../releases/v0.5.2-beta.4.md), les
 [jalons de développement](../tasks/08-architecture-migration.md) et le
 [guide de contribution](../../CONTRIBUTING.md).
 

@@ -128,7 +128,7 @@ fn await_reply(
         }
         match response.recv_timeout(TICK) {
             Ok(result) => {
-                if !matches!(result, Ok(_) | Err(Failure::Exit(_, _))) {
+                if !matches!(result, Ok(_) | Err(Failure::Exit(..))) {
                     slot.as_mut().expect("worker exists").send.take();
                 }
                 return result;
@@ -183,7 +183,7 @@ fn serve(
         let result = executor
             .check_grant(true)
             .and_then(|()| process.exchange(id, &request.frame, &request.context, grant));
-        let keep = matches!(result, Ok(_) | Err(Failure::Exit(_, _)));
+        let keep = matches!(result, Ok(_) | Err(Failure::Exit(..)));
         if request.reply.send(result).is_err() || !keep {
             return;
         }
@@ -301,7 +301,7 @@ impl SessionProcess {
                             return Err(Failure::SessionLost);
                         }
                         let result = decode(id, &frame);
-                        self.in_flight = !matches!(result, Ok(_) | Err(Failure::Exit(_, _)));
+                        self.in_flight = !matches!(result, Ok(_) | Err(Failure::Exit(..)));
                         return result;
                     }
                 }
@@ -375,7 +375,7 @@ fn decode(id: u64, frame: &[u8]) -> Reply {
     }
     match status.as_str() {
         "ok" => Ok((output, false)),
-        "error" => Err(Failure::Exit(output, false)),
+        "error" => Err(Failure::Exit(output, false, None)),
         "closed" => Err(Failure::SessionClosed(output)),
         _ => Err(Failure::SessionLost),
     }

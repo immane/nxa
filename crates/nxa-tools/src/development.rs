@@ -262,7 +262,7 @@ impl DevelopmentOperation {
             ),
             Self::Search(port) => (
                 port.describe(),
-                "Search UTF-8 text files beneath a runtime-authorized directory. Protected credential paths are omitted.",
+                "Search UTF-8 text in a runtime-authorized directory tree or single file. Protected credential paths are omitted.",
             ),
             Self::Write(port) => (
                 port.describe(),
@@ -464,6 +464,16 @@ mod tests {
             assert!(!result.content().contains("secret-alias"));
             assert!(!result.content().contains("needle outside"));
         }
+        let file = run("host_search", "plain.txt");
+        assert_eq!(file.status(), ExecutionStatus::Succeeded);
+        assert_eq!(file.content(), "plain.txt:1:needle inside\n");
+        for path in ["escape", ".env", "secret-alias"] {
+            assert_eq!(
+                run("host_search", path).status(),
+                ExecutionStatus::Denied,
+                "{path}"
+            );
+        }
     }
 
     #[test]
@@ -553,6 +563,41 @@ mod tests {
         );
         assert!(searched.content().contains("ordinary data"));
         assert!(!searched.content().contains("hidden data"));
+        let missing = policy.resolve("missing.txt").unwrap();
+        let missing_scope = format!("path:{}", missing.display());
+        for (tool, args, expected) in [
+            (
+                "host_read",
+                serde_json::json!({"path":"missing.txt"}),
+                "file does not exist",
+            ),
+            (
+                "host_list",
+                serde_json::json!({"path":"missing.txt"}),
+                "directory does not exist",
+            ),
+            (
+                "host_search",
+                serde_json::json!({"path":"missing.txt", "query":"data"}),
+                "path does not exist",
+            ),
+            (
+                "host_patch",
+                serde_json::json!({
+                    "path":"missing.txt", "old_text":"data", "new_text":"changed"
+                }),
+                "file does not exist",
+            ),
+        ] {
+            let result = run(tool, args, missing_scope.clone());
+            assert_eq!(
+                result.status(),
+                ExecutionStatus::Failed,
+                "{tool}: {}",
+                result.content()
+            );
+            assert_eq!(result.content(), expected, "{tool}");
+        }
         let new = policy.resolve("new.txt").unwrap();
         let written = run(
             "host_write",

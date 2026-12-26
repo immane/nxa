@@ -129,6 +129,13 @@ mod tests {
             &ToolsSettings::default(),
         );
         assert!(full["content"].as_str().unwrap().contains("late"));
+        let single = execute(
+            "host_search",
+            json!({"path":"a","query":"early"}),
+            &ToolsSettings::default(),
+        );
+        assert_eq!(single["status"], "Succeeded");
+        assert_eq!(single["content"], "a:1:early\n");
         std::fs::remove_file(root.join("a")).unwrap();
         std::fs::remove_file(root.join("b")).unwrap();
         std::fs::remove_dir(&directory).unwrap();

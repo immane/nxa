@@ -529,6 +529,15 @@ fn workspace_search_is_bounded_and_omits_protected_entries() -> io::Result<()> {
                 search("src", "needle", &context(1024)).content(),
                 "main.txt:2:needle café\n"
             );
+            assert_eq!(
+                search("src/main.txt", "needle", &context(1024)).content(),
+                "main.txt:2:needle café\n"
+            );
+            let binary = search("src/binary.txt", "needle", &context(1024));
+            assert_eq!(binary.status(), ExecutionStatus::Succeeded);
+            assert_eq!(binary.content(), "");
+            assert_denied(search(".env", "needle", &context(1024)));
+            assert_denied(search("src/alias.txt", "needle", &context(1024)));
             assert_denied(search("portal", "needle", &context(1024)));
             assert_denied(search("../outside", "needle", &context(1024)));
             assert_ne!(

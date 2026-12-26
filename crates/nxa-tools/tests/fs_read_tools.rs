@@ -79,6 +79,69 @@ fn search_returns_relative_path_line_and_skips_binary_content() {
 }
 
 #[test]
+fn search_accepts_a_single_file_path_and_ignores_siblings() {
+    let root = Root::new();
+    std::fs::create_dir(root.0.join("sub")).unwrap();
+    std::fs::write(root.0.join("sub/file.txt"), b"first\nneedle here\nlast").unwrap();
+    std::fs::write(root.0.join("sub/other.txt"), b"needle elsewhere").unwrap();
+    let tool = ScopedSearcher::with_root(&root.0).unwrap();
+    let result = tool.execute(
+        &call("host_search", r#"{"path":"sub/file.txt","query":"needle"}"#),
+        &context(100),
+    );
+    assert_eq!(result.status(), ExecutionStatus::Succeeded);
+    assert_eq!(result.content(), "file.txt:2:needle here\n");
+    assert!(!result.is_truncated());
+
+    let absolute = root.0.join("sub/file.txt");
+    let args = serde_json::json!({"path": absolute, "query": "first"}).to_string();
+    let result = tool.execute(&call("host_search", &args), &context(100));
+    assert_eq!(result.status(), ExecutionStatus::Succeeded);
+    assert_eq!(result.content(), "file.txt:1:first\n");
+
+    let missing = tool.execute(
+        &call(
+            "host_search",
+            r#"{"path":"sub/missing.txt","query":"needle"}"#,
+        ),
+        &context(100),
+    );
+    assert_eq!(missing.status(), ExecutionStatus::Failed);
+}
+
+#[test]
+fn single_file_search_respects_file_and_read_budgets() {
+    let root = Root::new();
+    std::fs::write(root.0.join("file"), "needle\n雪tail").unwrap();
+    let settings = ToolsSettings {
+        search_file_bytes: 8,
+        ..ToolsSettings::default()
+    };
+    let tool = ScopedSearcher::with_root(&root.0)
+        .unwrap()
+        .with_settings(&settings)
+        .unwrap();
+    let result = tool.execute(
+        &call("host_search", r#"{"path":"file","query":"needle"}"#),
+        &context(100),
+    );
+    assert_eq!(result.status(), ExecutionStatus::Succeeded);
+    assert_eq!(result.content(), "file:1:needle\n");
+    assert!(result.is_truncated());
+
+    let tool = ScopedSearcher::with_root(&root.0)
+        .unwrap()
+        .with_search_budgets(0, 0);
+    let result = tool.execute(
+        &call("host_search", r#"{"path":"file","query":"needle"}"#),
+        &context(100),
+    );
+    assert_eq!(result.status(), ExecutionStatus::Succeeded);
+    assert_eq!(result.content(), "[search stopped: read budget reached]\n");
+    assert!(result.is_truncated());
+}
+
+#[test]
 fn list_and_search_refuse_paths_outside_the_root() {
     let root = Root::new();
     for result in [
@@ -284,6 +347,29 @@ fn list_entry_limit_does_not_change_search_coverage() {
         3
     );
     assert!(!result.is_truncated());
+}
+
+#[test]
+fn list_reports_missing_paths_and_file_targets_distinctly() {
+    let root = Root::new();
+    std::fs::write(root.0.join("file.txt"), b"content").unwrap();
+    let tool = ScopedLister::with_root(&root.0).unwrap();
+    let missing = tool.execute(&call("host_list", r#"{"path":"missing"}"#), &context(100));
+    assert_eq!(missing.status(), ExecutionStatus::Failed);
+    assert_eq!(missing.content(), "directory does not exist");
+    let file = tool.execute(&call("host_list", r#"{"path":"file.txt"}"#), &context(100));
+    assert_eq!(file.status(), ExecutionStatus::Failed);
+    assert_eq!(
+        file.content(),
+        "path is a file; use host_read or host_search"
+    );
+    let search = ScopedSearcher::with_root(&root.0).unwrap();
+    let missing = search.execute(
+        &call("host_search", r#"{"path":"missing","query":"x"}"#),
+        &context(100),
+    );
+    assert_eq!(missing.status(), ExecutionStatus::Failed);
+    assert_eq!(missing.content(), "path does not exist");
 }
 
 #[test]

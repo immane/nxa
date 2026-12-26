@@ -83,7 +83,7 @@ pub(crate) fn container_file_tools_with_handler<T: WorkerTransport>(
         ),
         search: port(
             HOST_SEARCH_TOOL,
-            "Search text files inside the container workspace",
+            "Search text in a file or directory inside the container workspace",
             SEARCH_SCHEMA,
         ),
         write: port(

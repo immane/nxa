@@ -883,3 +883,22 @@ fn development_external_writes_require_a_bound_declared_directory() {
     );
     assert!(exists);
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox and C compiler"
+)]
+fn nonzero_exit_reports_status_before_captured_output() {
+    let root = TempRoot::new();
+    let executor = SandboxedExecutor::development(&root.0).unwrap();
+    let args = serde_json::json!({"argv": ["/bin/sh", "-c", "printf failure-output; exit 3"]});
+    let result = executor.execute(
+        &call(&args.to_string()),
+        &context_with_scope("exec:workspace"),
+    );
+    assert_eq!(result.status(), ExecutionStatus::Failed);
+    assert_eq!(result.content(), "exit status 3\nfailure-output");
+    assert!(!result.is_truncated());
+}

@@ -35,7 +35,7 @@ pub fn windows_workspace_search_tool_with_budgets(
         .map_err(|_| error(ErrorCategory::InvalidInput, "tools settings are invalid"))?;
     let spec = ToolSpec::new(
         ToolId::new("host_search", M0_REVISION).expect("static tool identity"),
-        "Search UTF-8 text recursively for a case-sensitive literal. Use a project-relative directory or . for the root. Returns search-relative paths and line numbers. Protected paths, reparse points and hard-linked files are unavailable. A truncated result is not exhaustive.",
+        "Search UTF-8 text for a case-sensitive literal in a project-relative directory tree or single file. Use . for the whole project root. Returns paths relative to the searched directory (the file name when searching a file) and line numbers. Protected paths, reparse points and hard-linked files are unavailable. A truncated result is not exhaustive.",
         SEARCH_SCHEMA,
     )?;
     Ok(ToolRegistration::read(Arc::new(ProjectSearch {
@@ -75,6 +75,18 @@ impl ToolPort for ProjectSearch {
     }
 }
 
+struct ScanState {
+    output: String,
+    read_bytes: u64,
+    truncated: bool,
+}
+
+enum ScanFileOutcome {
+    Continue,
+    ReadBudget,
+    OutputFull,
+}
+
 impl ProjectSearch {
     fn run(
         &self,
@@ -105,16 +117,50 @@ impl ProjectSearch {
         if protection.blocks_path(path) {
             return Err(denied());
         }
-        let base_handle = project.open_directory(path).map_err(file_error)?;
+        let mut state = ScanState {
+            output: String::new(),
+            read_bytes: total_read_bytes,
+            truncated: false,
+        };
+        let base_handle = match project.open_directory(path) {
+            Ok(handle) => handle,
+            Err(directory_error) => {
+                let Ok(file) = project.open_file(path) else {
+                    return Err(file_error(directory_error));
+                };
+                let actual = file.actual_path().map_err(file_error)?;
+                drop(file);
+                let relative = actual
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.replace('\\', "/"))
+                    .ok_or_else(denied)?;
+                match self.scan_file(
+                    &project,
+                    &home,
+                    &protection,
+                    path,
+                    &actual,
+                    &relative,
+                    query,
+                    context,
+                    &mut state,
+                )? {
+                    ScanFileOutcome::ReadBudget => {
+                        state.output.push_str(SEARCH_READ_BUDGET_STOP);
+                        state.truncated = true;
+                    }
+                    ScanFileOutcome::Continue | ScanFileOutcome::OutputFull => {}
+                }
+                return Ok((state.output, state.truncated));
+            }
+        };
         let base = base_handle.actual_path().map_err(file_error)?;
         if protection.blocks(&base, base_handle.identity()) {
             return Err(denied());
         }
         let mut pending = vec![base.clone()];
         let mut remaining = scan_entries;
-        let mut read_bytes = total_read_bytes;
-        let mut output = String::new();
-        let mut truncated = false;
         let mut stop = None;
         'search: while let Some(path) = pending.pop() {
             context.check_active()?;
@@ -122,7 +168,7 @@ impl ProjectSearch {
                 stop = Some(SEARCH_SCAN_BUDGET_STOP);
                 break;
             }
-            if read_bytes == 0 {
+            if state.read_bytes == 0 {
                 stop = Some(SEARCH_READ_BUDGET_STOP);
                 break;
             }
@@ -135,7 +181,7 @@ impl ProjectSearch {
                 return Err(denied());
             }
             let scan_exhausted = listing.truncated;
-            truncated |= scan_exhausted;
+            state.truncated |= scan_exhausted;
             remaining -= listing.scanned;
             listing.entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
             for entry in listing.entries {
@@ -155,89 +201,45 @@ impl ProjectSearch {
                     pending.push(entry_path);
                     continue;
                 }
-                if read_bytes == 0 {
+                if state.read_bytes == 0 {
                     stop = Some(SEARCH_READ_BUDGET_STOP);
                     break 'search;
                 }
-                let limit = (self.file_bytes as u64 + 1).min(read_bytes);
-                let result = read_verified(
+                let relative = entry_path
+                    .strip_prefix(&base)
+                    .map_err(|_| denied())?
+                    .to_str()
+                    .ok_or_else(denied)?
+                    .replace('\\', "/");
+                let outcome = self.scan_file(
                     &project,
                     &home,
-                    &entry_path,
                     &protection,
+                    &entry_path,
+                    &entry_path,
+                    &relative,
+                    query,
                     context,
-                    |file, actual| {
-                        if actual != entry_path {
-                            return Err(denied());
-                        }
-                        let file_size = file.seek(SeekFrom::End(0)).map_err(file_error)?;
-                        file.seek(SeekFrom::Start(0)).map_err(file_error)?;
-                        let mut bytes = Vec::new();
-                        let mut chunk = [0u8; 8192];
-                        while (bytes.len() as u64) < limit {
-                            context.check_active()?;
-                            let length = chunk.len().min(
-                                usize::try_from(limit - bytes.len() as u64).unwrap_or(usize::MAX),
-                            );
-                            let count = file.read(&mut chunk[..length]).map_err(file_error)?;
-                            if count == 0 {
-                                break;
-                            }
-                            read_bytes -= count as u64;
-                            bytes.extend_from_slice(&chunk[..count]);
-                        }
-                        Ok((bytes, file_size))
-                    },
+                    &mut state,
                 );
-                context.check_active()?;
-                let Ok((mut bytes, file_size)) = result else {
-                    continue;
-                };
-                let partial = bytes.len() as u64 == limit;
-                let stopped_by_total =
-                    read_bytes == 0 && limit < self.file_bytes as u64 + 1 && file_size > limit;
-                truncated |= partial;
-                bytes.truncate(self.file_bytes);
-                // A byte-limited cut can end inside a UTF-8 code point.
-                let text = match std::str::from_utf8(&bytes) {
-                    Ok(text) => text,
-                    Err(error) if partial && error.error_len().is_none() => {
-                        std::str::from_utf8(&bytes[..error.valid_up_to()]).expect("valid prefix")
-                    }
-                    Err(_) => {
-                        if stopped_by_total {
-                            stop = Some(SEARCH_READ_BUDGET_STOP);
-                            break 'search;
-                        }
-                        continue;
-                    }
-                };
-                if text.contains('\0') {
-                    if stopped_by_total {
+                match outcome {
+                    Ok(ScanFileOutcome::Continue) => {}
+                    Ok(ScanFileOutcome::ReadBudget) => {
                         stop = Some(SEARCH_READ_BUDGET_STOP);
                         break 'search;
                     }
-                    continue;
-                }
-                let relative = entry_path.strip_prefix(&base).map_err(|_| denied())?;
-                let relative = relative.to_str().ok_or_else(denied)?.replace('\\', "/");
-                for (index, line) in text.lines().enumerate() {
-                    context.check_active()?;
-                    if !line.contains(query) {
-                        continue;
+                    Ok(ScanFileOutcome::OutputFull) => {
+                        return Ok((state.output, state.truncated));
                     }
-                    let prefix = format!("{relative}:{}:", index + 1);
-                    if output.len() + prefix.len() + line.len() + 1 > context.output_budget_bytes()
+                    Err(error)
+                        if matches!(
+                            error.category(),
+                            ErrorCategory::Cancelled | ErrorCategory::Timeout
+                        ) =>
                     {
-                        return Ok((output, true));
+                        return Err(error);
                     }
-                    output.push_str(&prefix);
-                    output.push_str(line);
-                    output.push('\n');
-                }
-                if stopped_by_total {
-                    stop = Some(SEARCH_READ_BUDGET_STOP);
-                    break 'search;
+                    Err(_) => continue,
                 }
             }
             if scan_exhausted {
@@ -246,9 +248,105 @@ impl ProjectSearch {
             }
         }
         if let Some(marker) = stop {
-            output.push_str(marker);
-            truncated = true;
+            state.output.push_str(marker);
+            state.truncated = true;
         }
-        Ok((output, truncated))
+        Ok((state.output, state.truncated))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_file(
+        &self,
+        project: &BoundRoot,
+        home: &BoundRoot,
+        protection: &Protection,
+        file_path: &Path,
+        expected_actual: &Path,
+        relative: &str,
+        query: &str,
+        context: &ToolContext,
+        state: &mut ScanState,
+    ) -> Result<ScanFileOutcome, AgentError> {
+        if state.read_bytes == 0 {
+            return Ok(ScanFileOutcome::ReadBudget);
+        }
+        let limit = (self.file_bytes as u64 + 1).min(state.read_bytes);
+        let read_bytes = &mut state.read_bytes;
+        let result = read_verified(
+            project,
+            home,
+            file_path,
+            protection,
+            context,
+            |file, actual| {
+                if actual != expected_actual {
+                    return Err(denied());
+                }
+                let file_size = file.seek(SeekFrom::End(0)).map_err(file_error)?;
+                file.seek(SeekFrom::Start(0)).map_err(file_error)?;
+                let mut bytes = Vec::new();
+                let mut chunk = [0u8; 8192];
+                while (bytes.len() as u64) < limit {
+                    context.check_active()?;
+                    let length = chunk
+                        .len()
+                        .min(usize::try_from(limit - bytes.len() as u64).unwrap_or(usize::MAX));
+                    let count = file.read(&mut chunk[..length]).map_err(file_error)?;
+                    if count == 0 {
+                        break;
+                    }
+                    *read_bytes -= count as u64;
+                    bytes.extend_from_slice(&chunk[..count]);
+                }
+                Ok((bytes, file_size))
+            },
+        );
+        let (mut bytes, file_size) = result?;
+        context.check_active()?;
+        let partial = bytes.len() as u64 == limit;
+        let stopped_by_total =
+            state.read_bytes == 0 && limit < self.file_bytes as u64 + 1 && file_size > limit;
+        state.truncated |= partial;
+        bytes.truncate(self.file_bytes);
+        // A byte-limited cut can end inside a UTF-8 code point.
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(text) => text,
+            Err(error) if partial && error.error_len().is_none() => {
+                std::str::from_utf8(&bytes[..error.valid_up_to()]).expect("valid prefix")
+            }
+            Err(_) => {
+                return Ok(if stopped_by_total {
+                    ScanFileOutcome::ReadBudget
+                } else {
+                    ScanFileOutcome::Continue
+                });
+            }
+        };
+        if text.contains('\0') {
+            return Ok(if stopped_by_total {
+                ScanFileOutcome::ReadBudget
+            } else {
+                ScanFileOutcome::Continue
+            });
+        }
+        for (index, line) in text.lines().enumerate() {
+            context.check_active()?;
+            if !line.contains(query) {
+                continue;
+            }
+            let prefix = format!("{relative}:{}:", index + 1);
+            if state.output.len() + prefix.len() + line.len() + 1 > context.output_budget_bytes() {
+                state.truncated = true;
+                return Ok(ScanFileOutcome::OutputFull);
+            }
+            state.output.push_str(&prefix);
+            state.output.push_str(line);
+            state.output.push('\n');
+        }
+        Ok(if stopped_by_total {
+            ScanFileOutcome::ReadBudget
+        } else {
+            ScanFileOutcome::Continue
+        })
     }
 }

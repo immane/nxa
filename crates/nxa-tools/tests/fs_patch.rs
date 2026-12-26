@@ -71,14 +71,20 @@ fn absent_or_ambiguous_match_fails_without_modifying_file() {
     let original = "OLD and OLD";
     std::fs::write(root.0.join("note.txt"), original).unwrap();
     let patcher = ScopedPatcher::with_root(&root.0).unwrap();
-    for args in [
-        r#"{"path":"note.txt","old_text":"MISSING","new_text":"NEW"}"#,
-        r#"{"path":"note.txt","old_text":"OLD","new_text":"NEW"}"#,
+    for (args, expected) in [
+        (
+            r#"{"path":"note.txt","old_text":"MISSING","new_text":"NEW"}"#,
+            "patch did not match exactly once: old_text was not found",
+        ),
+        (
+            r#"{"path":"note.txt","old_text":"OLD","new_text":"NEW"}"#,
+            "patch did not match exactly once: old_text matched more than once",
+        ),
     ] {
         let result = patcher.execute(&call(args), &context(false));
         assert_eq!(result.status(), ExecutionStatus::Failed);
         assert_eq!(result.effect(), EffectState::KnownNotApplied);
-        assert_eq!(result.content(), "patch did not match exactly once");
+        assert_eq!(result.content(), expected);
         assert_eq!(
             std::fs::read_to_string(root.0.join("note.txt")).unwrap(),
             original
@@ -100,6 +106,7 @@ fn patch_never_creates_files_or_changes_files_outside_the_root() {
         &context(false),
     );
     assert_eq!(missing.status(), ExecutionStatus::Failed);
+    assert_eq!(missing.content(), "file does not exist");
     assert!(!root.0.join("new.txt").exists());
     let args = format!(
         r#"{{"path":{},"old_text":"OUTSIDE","new_text":"CHANGED"}}"#,

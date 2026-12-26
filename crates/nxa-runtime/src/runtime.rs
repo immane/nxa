@@ -4493,9 +4493,8 @@ impl Runtime {
                 self.shared.limits.max_arg_assembly_bytes,
             ) {
                 Ok(args) => args,
-                Err(_) => {
-                    let outcome =
-                        bound_outcome(&self.shared, denied_outcome("invalid tool arguments"));
+                Err(error) => {
+                    let outcome = bound_outcome(&self.shared, denied_outcome(error.message()));
                     denied_results.push(denied_context(
                         active,
                         &candidate,
@@ -8774,7 +8773,7 @@ mod tests {
                 let outcome = outcomes.values().next().unwrap();
                 assert_eq!(outcome.status(), ExecutionStatus::Denied);
                 assert_eq!(outcome.effect(), EffectState::NotStarted);
-                assert_eq!(outcome.content(), "tool path cannot be resolved");
+                assert_eq!(outcome.content(), "parent directory does not exist");
                 assert!(!events.control.iter().any(|event| matches!(
                     event.payload(),
                     EventPayload::ApprovalRequired(_) | EventPayload::ToolStarted(_)

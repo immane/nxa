@@ -489,11 +489,11 @@ impl ToolPort for ProjectPatch {
                 "patched assigned file",
             ),
             Err(error) => {
-                let conflict = matches!(
-                    error.message(),
-                    "assigned file changed since its last confirmed version"
-                        | "patch did not match exactly once"
-                );
+                let conflict = error.message()
+                    == "assigned file changed since its last confirmed version"
+                    || error
+                        .message()
+                        .starts_with("patch did not match exactly once");
                 attempt.failed(if conflict {
                     EditOutcome::Conflict
                 } else {

@@ -25,7 +25,7 @@ pub use crate::contract::{LIST_SCHEMA, READ_SCHEMA, SEARCH_SCHEMA, valid_read_ar
 pub const HOST_READ_TOOL: &str = "host_read";
 /// Tool name for listing direct children of a jailed directory.
 pub const HOST_LIST_TOOL: &str = "host_list";
-/// Tool name for searching text files under a jailed directory.
+/// Tool name for searching text files inside a jailed root.
 pub const HOST_SEARCH_TOOL: &str = "host_search";
 /// Tool name for approval-gated exact text replacement.
 pub const HOST_PATCH_TOOL: &str = "host_patch";
@@ -109,8 +109,21 @@ impl ScopedReader {
         } else {
             self.root.join(path)
         };
-        let canonical = std::fs::canonicalize(&joined)
-            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be read"))?;
+        let canonical = match std::fs::canonicalize(&joined) {
+            Ok(path) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(tool_error(
+                    ErrorCategory::ToolFailure,
+                    "file does not exist",
+                ));
+            }
+            Err(_) => {
+                return Err(tool_error(
+                    ErrorCategory::ToolFailure,
+                    "file cannot be read",
+                ));
+            }
+        };
         if !canonical.starts_with(&self.root) {
             return Err(tool_error(
                 ErrorCategory::PermissionDenied,
@@ -131,10 +144,20 @@ impl ScopedReader {
         context: &ToolContext,
     ) -> Result<(String, bool), AgentError> {
         context.check_active()?;
-        let mut file = self
-            .access
-            .open_file(path)
-            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be read"))?;
+        if path.is_dir() {
+            return Err(tool_error(
+                ErrorCategory::InvalidInput,
+                "path is a directory; use host_list",
+            ));
+        }
+        let mut file = self.access.open_file(path).map_err(|error| {
+            let message = if error.kind() == io::ErrorKind::NotFound {
+                "file does not exist"
+            } else {
+                "file cannot be read"
+            };
+            tool_error(ErrorCategory::ToolFailure, message)
+        })?;
         // Reserve the largest possible continuation header before reading so
         // later budget enforcement cannot remove source bytes behind a cursor.
         let Some(capacity) = read_page_capacity(offset, limit, context.output_budget_bytes())
@@ -166,11 +189,17 @@ impl ScopedReader {
         }
         let more = bytes.len() > capacity;
         bytes.truncate(capacity);
+        let misaligned_offset = offset > 0
+            && bytes
+                .first()
+                .is_some_and(|byte| (0x80..=0xBF).contains(byte));
         let Some(text) = utf8_prefix(bytes, more) else {
-            return Err(tool_error(
-                ErrorCategory::InvalidInput,
-                "file is not valid text",
-            ));
+            let message = if misaligned_offset {
+                "read offset is not on a UTF-8 boundary; use next_offset"
+            } else {
+                "file is not valid text"
+            };
+            return Err(tool_error(ErrorCategory::InvalidInput, message));
         };
         context.check_active()?;
         if more {
@@ -190,7 +219,7 @@ impl ScopedReader {
             let Some((offset, limit)) = read_page(args) else {
                 return Self::failed(tool_error(
                     ErrorCategory::InvalidInput,
-                    "tool arguments are invalid",
+                    "read arguments are invalid; limit must be 4..16384 and offset must be non-negative",
                 ));
             };
             if context.check_active().is_err() {
@@ -233,20 +262,13 @@ impl ScopedReader {
             ErrorCategory::Cancelled => (ExecutionStatus::Cancelled, EffectState::Unknown),
             _ => (ExecutionStatus::Failed, EffectState::Unknown),
         };
-        ToolOutcome::new(
-            status,
-            effect,
-            Evidence::Uncertain,
-            match error.category() {
-                ErrorCategory::PermissionDenied => "path escapes the tool root",
-                ErrorCategory::Cancelled => "tool call was cancelled",
-                ErrorCategory::InvalidInput => "tool input is invalid",
-                ErrorCategory::ResourceLimit => "read output budget is too small",
-                _ => "file cannot be read",
-            },
-            false,
-        )
-        .expect("static safe failure builds")
+        let message = match error.category() {
+            ErrorCategory::PermissionDenied => "path escapes the tool root",
+            ErrorCategory::Cancelled => "tool call was cancelled",
+            _ => error.message(),
+        };
+        ToolOutcome::new(status, effect, Evidence::Uncertain, message, false)
+            .expect("static safe failure builds")
     }
 
     /// Maps a jail refusal to a denial: never executed, never started.
@@ -355,10 +377,16 @@ impl ScopedLister {
         context: &ToolContext,
     ) -> Result<(String, bool), AgentError> {
         if !path.is_dir() {
-            return Err(tool_error(
-                ErrorCategory::ToolFailure,
-                "directory cannot be listed",
-            ));
+            let message = if path.is_file() {
+                "path is a file; use host_read or host_search"
+            } else if std::fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            {
+                "directory does not exist"
+            } else {
+                "path is not a directory"
+            };
+            return Err(tool_error(ErrorCategory::InvalidInput, message));
         }
         let mut entries = Vec::new();
         let directory = self
@@ -442,7 +470,9 @@ impl ScopedLister {
     }
 }
 
-/// Root-jailed recursive UTF-8 text search. Results contain relative path, line number and matching line.
+/// Root-jailed UTF-8 text search over a directory tree or a single file.
+/// Results contain the base-relative path (the file name for a single file),
+/// line number, and matching line.
 pub struct ScopedSearcher {
     root: PathBuf,
     access: BoundRoot,
@@ -453,6 +483,18 @@ pub struct ScopedSearcher {
     total_read_bytes: u64,
 }
 
+struct SearchOutput {
+    output: String,
+    truncated: bool,
+    read_remaining: u64,
+}
+
+enum SearchFileOutcome {
+    Continue,
+    ReadBudget,
+    OutputFull,
+}
+
 impl ScopedSearcher {
     /// Bind the tool to an existing directory root.
     pub fn with_root(root: &Path) -> Result<Self, AgentError> {
@@ -461,7 +503,7 @@ impl ScopedSearcher {
             .map_err(|_| tool_error(ErrorCategory::InvalidInput, "tool root is invalid"))?;
         let spec = ToolSpec::new(
             ToolId::new(HOST_SEARCH_TOOL, M0_REVISION).expect("static tool identity builds"),
-            "Search UTF-8 text files beneath a directory inside the tool root",
+            "Search UTF-8 text in a directory tree or a single file inside the tool root. Each result line is the path relative to the searched directory (the file name when searching a file), the line number, and the matching line.",
             SEARCH_SCHEMA,
         )
         .map_err(|_| tool_error(ErrorCategory::Internal, "tool description is invalid"))?;
@@ -508,7 +550,12 @@ impl ScopedSearcher {
         context: &ToolContext,
     ) -> Result<(String, bool), AgentError> {
         let (directory, query) = parse_path_query(call.args().as_str())?;
-        let base = resolve_path(&self.root, &directory)?;
+        let base = resolve_path(
+            &self.root,
+            &directory,
+            "path does not exist",
+            "search cannot be completed",
+        )?;
         self.execute_search(
             &base,
             &query,
@@ -526,17 +573,46 @@ impl ScopedSearcher {
         scan_limit: usize,
         total_read_bytes: u64,
     ) -> Result<(String, bool), AgentError> {
-        if !base.is_dir() || query.is_empty() {
+        if query.is_empty() {
             return Err(tool_error(
                 ErrorCategory::InvalidInput,
-                "tool input is invalid",
+                "search query must be a non-empty string",
             ));
         }
+        if !base.is_dir() {
+            if !base.is_file() {
+                if std::fs::symlink_metadata(base)
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                {
+                    return Err(tool_error(
+                        ErrorCategory::ToolFailure,
+                        "path does not exist",
+                    ));
+                }
+                return Err(tool_error(
+                    ErrorCategory::InvalidInput,
+                    "path is not a regular file or directory",
+                ));
+            }
+            if self
+                .protected
+                .as_ref()
+                .is_some_and(|policy| policy.is_protected(base))
+            {
+                return Err(tool_error(
+                    ErrorCategory::PermissionDenied,
+                    "path is protected",
+                ));
+            }
+            return self.execute_single_file(base, query, context, total_read_bytes);
+        }
         let mut stack = vec![base.to_path_buf()];
-        let mut output = String::new();
-        let mut truncated = false;
+        let mut state = SearchOutput {
+            output: String::new(),
+            truncated: false,
+            read_remaining: total_read_bytes,
+        };
         let mut scanned = 0usize;
-        let mut read_remaining = total_read_bytes;
         let mut stop = None;
         'search: while let Some(dir) = stack.pop() {
             context.check_active()?;
@@ -589,64 +665,150 @@ impl ScopedSearcher {
                 {
                     continue;
                 }
-                if read_remaining == 0 {
+                if state.read_remaining == 0 {
                     stop = Some(SEARCH_READ_BUDGET_STOP);
                     break 'search;
                 }
                 let Ok(file) = self.access.open_file(&path) else {
                     continue;
                 };
-                let limit = (self.file_bytes + 1).min(read_remaining);
-                let mut limited = file.take(limit);
-                let mut bytes = Vec::new();
-                if limited.read_to_end(&mut bytes).is_err() {
-                    continue;
-                }
-                read_remaining -= bytes.len() as u64;
-                let file_truncated = bytes.len() as u64 > self.file_bytes;
-                let stopped_by_total =
-                    read_remaining == 0 && limit < self.file_bytes + 1 && metadata.len() > limit;
-                if file_truncated {
-                    truncated = true;
-                    bytes.truncate(self.file_bytes as usize);
-                }
-                let text = match std::str::from_utf8(&bytes) {
-                    Ok(text) => text,
-                    Err(error) if file_truncated && error.error_len().is_none() => {
-                        std::str::from_utf8(&bytes[..error.valid_up_to()])
-                            .expect("validated UTF-8 prefix")
-                    }
-                    Err(_) => {
-                        if stopped_by_total {
-                            stop = Some(SEARCH_READ_BUDGET_STOP);
-                            break 'search;
-                        }
-                        continue;
-                    }
+                let relative = path.strip_prefix(base).unwrap_or(&path).to_string_lossy();
+                let outcome = match self.search_open_file(
+                    file,
+                    &relative,
+                    metadata.len(),
+                    query,
+                    context,
+                    &mut state,
+                ) {
+                    Ok(outcome) => outcome,
+                    Err(_) => continue,
                 };
-                for (index, line) in text.lines().enumerate() {
-                    if line.contains(query) {
-                        let relative = path.strip_prefix(base).unwrap_or(&path).to_string_lossy();
-                        let record = format!("{relative}:{}:{line}\n", index + 1);
-                        if output.len().saturating_add(record.len()) > context.output_budget_bytes()
-                        {
-                            truncated = true;
-                            return Ok((output, truncated));
-                        }
-                        output.push_str(&record);
+                match outcome {
+                    SearchFileOutcome::Continue => {}
+                    SearchFileOutcome::ReadBudget => {
+                        stop = Some(SEARCH_READ_BUDGET_STOP);
+                        break 'search;
                     }
-                }
-                if stopped_by_total {
-                    stop = Some(SEARCH_READ_BUDGET_STOP);
-                    break 'search;
+                    SearchFileOutcome::OutputFull => {
+                        return Ok((state.output, state.truncated));
+                    }
                 }
             }
         }
         if let Some(marker) = stop {
-            output.push_str(marker);
-            truncated = true;
+            state.output.push_str(marker);
+            state.truncated = true;
         }
-        Ok((output, truncated))
+        Ok((state.output, state.truncated))
+    }
+
+    fn execute_single_file(
+        &self,
+        path: &Path,
+        query: &str,
+        context: &ToolContext,
+        total_read_bytes: u64,
+    ) -> Result<(String, bool), AgentError> {
+        let metadata = std::fs::metadata(path)
+            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "search cannot be completed"))?;
+        let relative = path
+            .file_name()
+            .ok_or_else(|| tool_error(ErrorCategory::InvalidInput, "path is not a regular file"))?
+            .to_string_lossy();
+        let file = self
+            .access
+            .open_file(path)
+            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "search cannot be completed"))?;
+        self.search_single_file(
+            file,
+            &relative,
+            metadata.len(),
+            query,
+            context,
+            total_read_bytes,
+        )
+    }
+
+    fn search_single_file(
+        &self,
+        file: impl Read,
+        relative: &str,
+        file_size: u64,
+        query: &str,
+        context: &ToolContext,
+        total_read_bytes: u64,
+    ) -> Result<(String, bool), AgentError> {
+        let mut state = SearchOutput {
+            output: String::new(),
+            truncated: false,
+            read_remaining: total_read_bytes,
+        };
+        match self
+            .search_open_file(file, relative, file_size, query, context, &mut state)
+            .map_err(|_| tool_error(ErrorCategory::ToolFailure, "search cannot be completed"))?
+        {
+            SearchFileOutcome::ReadBudget => {
+                state.output.push_str(SEARCH_READ_BUDGET_STOP);
+                state.truncated = true;
+            }
+            SearchFileOutcome::Continue | SearchFileOutcome::OutputFull => {}
+        }
+        Ok((state.output, state.truncated))
+    }
+
+    fn search_open_file(
+        &self,
+        file: impl Read,
+        relative: &str,
+        file_size: u64,
+        query: &str,
+        context: &ToolContext,
+        state: &mut SearchOutput,
+    ) -> io::Result<SearchFileOutcome> {
+        if state.read_remaining == 0 {
+            return Ok(SearchFileOutcome::ReadBudget);
+        }
+        let limit = (self.file_bytes + 1).min(state.read_remaining);
+        let mut limited = file.take(limit);
+        let mut bytes = Vec::new();
+        limited.read_to_end(&mut bytes)?;
+        state.read_remaining -= bytes.len() as u64;
+        let file_truncated = bytes.len() as u64 > self.file_bytes;
+        let stopped_by_total =
+            state.read_remaining == 0 && limit < self.file_bytes + 1 && file_size > limit;
+        if file_truncated {
+            state.truncated = true;
+            bytes.truncate(self.file_bytes as usize);
+        }
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(text) => text,
+            Err(error) if file_truncated && error.error_len().is_none() => {
+                std::str::from_utf8(&bytes[..error.valid_up_to()]).expect("validated UTF-8 prefix")
+            }
+            Err(_) => {
+                return Ok(if stopped_by_total {
+                    SearchFileOutcome::ReadBudget
+                } else {
+                    SearchFileOutcome::Continue
+                });
+            }
+        };
+        for (index, line) in text.lines().enumerate() {
+            if line.contains(query) {
+                let record = format!("{relative}:{}:{line}\n", index + 1);
+                if state.output.len().saturating_add(record.len()) > context.output_budget_bytes() {
+                    state.truncated = true;
+                    return Ok(SearchFileOutcome::OutputFull);
+                }
+                state.output.push_str(&record);
+            }
+        }
+        Ok(if stopped_by_total {
+            SearchFileOutcome::ReadBudget
+        } else {
+            SearchFileOutcome::Continue
+        })
     }
 
     pub(crate) fn execute_resolved(
@@ -702,22 +864,38 @@ fn parse_path_query(args: &str) -> Result<(String, String), AgentError> {
         .get("query")
         .and_then(serde_json::Value::as_str)
         .filter(|s| !s.is_empty());
-    match (path, query) {
-        (Some(path), Some(query)) => Ok((path.to_owned(), query.to_owned())),
-        _ => Err(tool_error(
+    let Some(path) = path else {
+        return Err(tool_error(
             ErrorCategory::InvalidInput,
-            "tool arguments are invalid",
-        )),
-    }
+            "search path is invalid",
+        ));
+    };
+    let Some(query) = query else {
+        return Err(tool_error(
+            ErrorCategory::InvalidInput,
+            "search query must be a non-empty string",
+        ));
+    };
+    Ok((path.to_owned(), query.to_owned()))
 }
-fn resolve_path(root: &Path, path: &str) -> Result<PathBuf, AgentError> {
+fn resolve_path(
+    root: &Path,
+    path: &str,
+    missing: &'static str,
+    unreadable: &'static str,
+) -> Result<PathBuf, AgentError> {
     let joined = if Path::new(path).is_absolute() {
         PathBuf::from(path)
     } else {
         root.join(path)
     };
-    let canonical = std::fs::canonicalize(joined)
-        .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be read"))?;
+    let canonical = match std::fs::canonicalize(joined) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(tool_error(ErrorCategory::ToolFailure, missing));
+        }
+        Err(_) => return Err(tool_error(ErrorCategory::ToolFailure, unreadable)),
+    };
     if !canonical.starts_with(root) {
         return Err(tool_error(
             ErrorCategory::PermissionDenied,
@@ -734,7 +912,12 @@ fn resolve_existing(root: &Path, args: &str) -> Result<PathBuf, AgentError> {
         .and_then(serde_json::Value::as_str)
         .filter(|s| !s.is_empty() && !s.contains('\0'))
         .ok_or_else(|| tool_error(ErrorCategory::InvalidInput, "tool arguments are invalid"))?;
-    resolve_path(root, path)
+    resolve_path(
+        root,
+        path,
+        "directory does not exist",
+        "directory cannot be listed",
+    )
 }
 fn read_result(
     result: Result<(String, bool), AgentError>,
@@ -908,13 +1091,24 @@ impl ScopedPatcher {
         let path = get("path")?;
         let old_text = get("old_text")?;
         let new_text = get("new_text")?;
-        if path.is_empty() || path.contains('\0') || old_text.is_empty() {
+        if path.is_empty() || path.contains('\0') {
             return Err(tool_error(
                 ErrorCategory::InvalidInput,
-                "tool arguments are invalid",
+                "tool path is invalid",
             ));
         }
-        let target = resolve_path(&self.root, path)?;
+        if old_text.is_empty() {
+            return Err(tool_error(
+                ErrorCategory::InvalidInput,
+                "patch old_text cannot be empty",
+            ));
+        }
+        let target = resolve_path(
+            &self.root,
+            path,
+            "file does not exist",
+            "file cannot be patched",
+        )?;
         self.apply_resolved(&target, old_text, new_text, context, &mut None)
     }
 
@@ -933,7 +1127,13 @@ impl ScopedPatcher {
             .and_then(|name| name.to_str())
             .ok_or_else(failed)?;
         let parent_fd = self.access.open_directory(parent).map_err(|_| failed())?;
-        let source = open_patch_source(&parent_fd, name.as_ref()).map_err(|_| failed())?;
+        let source = open_patch_source(&parent_fd, name.as_ref()).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                tool_error(ErrorCategory::ToolFailure, "file does not exist")
+            } else {
+                failed()
+            }
+        })?;
         let stamp = FileStamp::read(&source).map_err(|_| failed())?;
         *claim = self
             .ownership
@@ -981,14 +1181,14 @@ impl ScopedPatcher {
         if old_text.is_empty() {
             return Err(tool_error(
                 ErrorCategory::InvalidInput,
-                "tool arguments are invalid",
+                "patch old_text cannot be empty",
             ));
         }
         let text = read_patch_text(source, context)?;
         let Some(index) = text.find(old_text) else {
             return Err(tool_error(
                 ErrorCategory::InvalidInput,
-                "patch did not match exactly once",
+                "patch did not match exactly once: old_text was not found",
             ));
         };
         // Start just past the first character, not the whole match: an
@@ -1002,7 +1202,7 @@ impl ScopedPatcher {
         if text[next..].contains(old_text) {
             return Err(tool_error(
                 ErrorCategory::InvalidInput,
-                "patch did not match exactly once",
+                "patch did not match exactly once: old_text matched more than once",
             ));
         }
         context.check_active()?;
@@ -1115,13 +1315,15 @@ impl ScopedPatcher {
             }
             Err(error)
                 if error.category() == ErrorCategory::InvalidInput
-                    && error.message() == "patch did not match exactly once" =>
+                    && error
+                        .message()
+                        .starts_with("patch did not match exactly once") =>
             {
                 ToolOutcome::new(
                     ExecutionStatus::Failed,
                     EffectState::KnownNotApplied,
                     Evidence::HostObserved,
-                    "patch did not match exactly once",
+                    error.message(),
                     false,
                 )
                 .expect("static patch refusal builds")
@@ -1174,13 +1376,15 @@ impl ToolPort for ScopedPatcher {
             }
             Err(error)
                 if error.category() == ErrorCategory::InvalidInput
-                    && error.message() == "patch did not match exactly once" =>
+                    && error
+                        .message()
+                        .starts_with("patch did not match exactly once") =>
             {
                 ToolOutcome::new(
                     ExecutionStatus::Failed,
                     EffectState::KnownNotApplied,
                     Evidence::HostObserved,
-                    "patch did not match exactly once",
+                    error.message(),
                     false,
                 )
                 .expect("static patch refusal builds")
@@ -1341,10 +1545,12 @@ impl ScopedWriter {
                 ));
             }
             if !target.is_file() {
-                return Err(tool_error(
-                    ErrorCategory::ToolFailure,
-                    "file cannot be written",
-                ));
+                let message = if target.is_dir() {
+                    "path is a directory; host_write writes files only"
+                } else {
+                    "path is not a regular file"
+                };
+                return Err(tool_error(ErrorCategory::InvalidInput, message));
             }
             (
                 target.parent().ok_or_else(invalid)?.to_path_buf(),
@@ -1358,8 +1564,21 @@ impl ScopedWriter {
             let parent = candidate
                 .parent()
                 .ok_or_else(|| tool_error(ErrorCategory::InvalidInput, "tool path is invalid"))?;
-            let canonical = std::fs::canonicalize(parent)
-                .map_err(|_| tool_error(ErrorCategory::ToolFailure, "file cannot be written"))?;
+            let canonical = match std::fs::canonicalize(parent) {
+                Ok(path) => path,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(tool_error(
+                        ErrorCategory::ToolFailure,
+                        "parent directory does not exist",
+                    ));
+                }
+                Err(_) => {
+                    return Err(tool_error(
+                        ErrorCategory::ToolFailure,
+                        "file cannot be written",
+                    ));
+                }
+            };
             if !canonical.starts_with(&self.root) {
                 return Err(tool_error(
                     ErrorCategory::PermissionDenied,
@@ -1512,19 +1731,13 @@ impl ScopedWriter {
             ErrorCategory::Cancelled => (ExecutionStatus::Cancelled, EffectState::Unknown),
             _ => (ExecutionStatus::Failed, EffectState::Unknown),
         };
-        ToolOutcome::new(
-            status,
-            effect,
-            Evidence::Uncertain,
-            match error.category() {
-                ErrorCategory::PermissionDenied => "path escapes the tool root",
-                ErrorCategory::Cancelled => "tool call was cancelled",
-                ErrorCategory::InvalidInput => "tool input is invalid",
-                _ => "file cannot be written",
-            },
-            false,
-        )
-        .expect("static safe failure builds")
+        let message = match error.category() {
+            ErrorCategory::PermissionDenied => "path escapes the tool root",
+            ErrorCategory::Cancelled => "tool call was cancelled",
+            _ => error.message(),
+        };
+        ToolOutcome::new(status, effect, Evidence::Uncertain, message, false)
+            .expect("static safe failure builds")
     }
 
     /// Maps a jail refusal to a denial: never executed, never started.
@@ -1585,5 +1798,36 @@ impl ToolPort for ScopedWriter {
                 "tool output could not be bounded",
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nxa_core::ApprovedScope;
+    use std::time::Duration;
+
+    struct FailingReader;
+
+    impl Read for FailingReader {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("synthetic read failure"))
+        }
+    }
+
+    #[test]
+    fn single_file_search_propagates_read_errors() {
+        let searcher = ScopedSearcher::with_current_dir().expect("current directory opens");
+        let context = ToolContext::new(
+            1024,
+            Duration::ZERO,
+            false,
+            ApprovedScope::new("read:test").expect("scope builds"),
+        )
+        .expect("context builds");
+        let error = searcher
+            .search_single_file(FailingReader, "file", 10, "needle", &context, 100)
+            .expect_err("single-file read failure must not be reported as success");
+        assert_eq!(error.message(), "search cannot be completed");
     }
 }

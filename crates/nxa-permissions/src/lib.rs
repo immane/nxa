@@ -214,7 +214,13 @@ impl DirectoryPolicy {
                     .parent()
                     .ok_or("tool path cannot be resolved")?
                     .canonicalize()
-                    .map_err(|_| "tool path cannot be resolved")?;
+                    .map_err(|error| {
+                        if error.kind() == std::io::ErrorKind::NotFound {
+                            "parent directory does not exist"
+                        } else {
+                            "tool path cannot be resolved"
+                        }
+                    })?;
                 parent.join(name)
             }
         };
@@ -342,7 +348,10 @@ mod tests {
                 .all(|path| policy.is_automatic(path))
         );
         assert!(policy.resolve(".env").is_err());
-        assert!(policy.resolve("missing-parent/new-file").is_err());
+        assert_eq!(
+            policy.resolve("missing-parent/new-file"),
+            Err("parent directory does not exist")
+        );
         assert!(policy.resolve("\0").is_err());
         assert!(policy.directory(Path::new("/")).is_err());
     }
