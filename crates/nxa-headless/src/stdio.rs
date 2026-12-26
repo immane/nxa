@@ -2597,7 +2597,7 @@ async fn lock_session_entry(
 }
 
 async fn close_session(shared: &Arc<Shared>, id: &str, session: &SessionId) -> Value {
-    let Some((_, _lock)) = lock_session_entry(shared, session).await else {
+    let Some((entry, _lock)) = lock_session_entry(shared, session).await else {
         return stale_reply(id, "session is unknown");
     };
     if shared.active.has_session(session) {
@@ -2613,6 +2613,10 @@ async fn close_session(shared: &Arc<Shared>, id: &str, session: &SessionId) -> V
             None,
         );
     }
+    // A successful parent may leave explicit-only children running. No
+    // future await can reach them after close. Workers retain their own
+    // leases until they actually drain.
+    entry.runtime.stop_explorations();
     let removed = shared
         .sessions
         .lock()
@@ -2675,6 +2679,11 @@ async fn submit(
     };
     let mut prepared_owned = false;
     if let Some((live, requested)) = live_binding {
+        // Preparing another protocol changes adapter_identity. The submit
+        // lock covers registration, but not the accepted run's later turns.
+        if shared.active.has_session(&command.session) {
+            return reply(id, CommandReply::Busy, None, None);
+        }
         let prepared = {
             let state = shared.config.lock().expect("configuration lockable");
             prepare_live_run(
@@ -3381,6 +3390,16 @@ impl Shared {
 }
 
 async fn shutdown(context: &Context, budget: Duration, wait_for_delivery: bool) -> i32 {
+    // The active-run snapshot excludes Helpers whose parent already ended.
+    for entry in context
+        .shared
+        .sessions
+        .lock()
+        .expect("sessions lockable")
+        .values()
+    {
+        entry.runtime.stop_explorations();
+    }
     if wait_for_delivery {
         let deadline = Instant::now() + budget;
         loop {
@@ -4517,24 +4536,46 @@ mod tests {
             assert_eq!(reply["reply"], "busy", "{reply:?}");
             assert!(reply.get("result").is_none(), "{reply:?}");
             assert!(reply.get("error").is_none(), "{reply:?}");
-            let state = live.state.lock().expect("live provider lockable");
-            assert_eq!(
-                state
-                    .pending
-                    .as_ref()
-                    .map(|pending| pending.parent.active_model.as_str()),
-                Some("model-a"),
-                "the old unconsumed binding must remain unchanged"
-            );
-            assert_eq!(state.pending_run.as_ref(), Some(&old));
-            assert!(state.parents.contains_key(&old));
-            drop(state);
+            {
+                let state = live.state.lock().expect("live provider lockable");
+                assert_eq!(
+                    state
+                        .pending
+                        .as_ref()
+                        .map(|pending| pending.parent.active_model.as_str()),
+                    Some("model-a"),
+                    "the old unconsumed binding must remain unchanged"
+                );
+                assert_eq!(state.pending_run.as_ref(), Some(&old));
+                assert!(state.parents.contains_key(&old));
+            }
             assert!(
                 shared.active.snapshot().is_empty(),
                 "busy submit must not admit a runtime run"
             );
             assert!(entry.last_run.lock().expect("last run lockable").is_none());
 
+            // Once the first request consumes the pending adapter, an
+            // overlapping submit must still leave the live protocol alone.
+            live.release(&old);
+            let mut responses = prepared_live_run("model-a");
+            responses.protocol = ProtocolKind::OpenAiResponses;
+            assert!(live.prepare(responses));
+            live.accept(&old);
+            assert!(live.adapter_for_run(&old).is_some());
+            shared.active.begin_admission(&session);
+            assert!(!shared.active.register(session.clone(), old.clone()));
+            let command = SubmitCommand::new(
+                RequestId::new("overlap").unwrap(),
+                session.clone(),
+                "hello",
+                "default",
+            )
+            .unwrap();
+            let reply = submit(&shared, "overlap", command, None, Some("model-b".into())).await;
+            assert_eq!(reply["reply"], "busy");
+            assert_eq!(live.adapter_identity(), "openai-responses-v1");
+            shared.active.finish(&session, &old);
             live.release(&old);
             assert!(
                 live.prepare(prepared_live_run("model-b")),

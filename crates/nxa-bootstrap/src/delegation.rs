@@ -619,13 +619,21 @@ fn wait_on<T: Send + 'static>(
         return Err("delegation deadline elapsed");
     }
     let (tx, rx) = sync_channel(1);
-    handle.spawn(async move {
+    let task = handle.spawn(async move {
         let _ = tx.send(future.await);
     });
-    rx.recv_timeout(remaining).map_err(|error| match error {
-        RecvTimeoutError::Timeout => "delegation wait timed out",
-        RecvTimeoutError::Disconnected => "delegation worker stopped",
-    })
+    match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(value) => Ok(value),
+        Err(RecvTimeoutError::Disconnected) => Err("delegation worker stopped"),
+        Err(RecvTimeoutError::Timeout) => {
+            // Runtime checks the original deadline inside the claim/start.
+            // Cancel pending polls, but allow an already committed final poll
+            // to publish its result within the tool cleanup window.
+            task.abort();
+            rx.recv_timeout(std::time::Duration::from_millis(100))
+                .map_err(|_| "delegation wait timed out")
+        }
+    }
 }
 
 fn proposal_matches_project(

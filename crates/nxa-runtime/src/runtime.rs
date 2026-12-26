@@ -2301,8 +2301,14 @@ impl Runtime {
         let worker = self
             .shared
             .exploration_workers
-            .track(parent.clone(), job_id.clone(), job.clone(), deadline)
-            .map_err(|message| runtime_error(ErrorCategory::PermissionDenied, message))?;
+            .track(
+                parent.clone(),
+                job_id.clone(),
+                job.clone(),
+                deadline,
+                admission_deadline,
+            )
+            .map_err(|(category, message)| runtime_error(category, message))?;
         active.explorations.insert(job_id, job.clone(), delivery);
         tokio::spawn(job.run(child, streams, command, deadline, worker, role));
         Ok(handoff)
