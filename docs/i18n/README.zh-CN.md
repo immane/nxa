@@ -41,6 +41,20 @@
 
 让 nxa 追踪缺陷、解释代码库，或做出修改并运行检查。在终端中，按 **Tab** 可在 **Plan** 和 **Build** 之间切换。在 Web 客户端中，选择 **Read only** 即可在不编辑文件或执行命令的情况下进行调查。同一个 Rust 运行时同时驱动这两种界面和桌面应用。
 
+## 实际效果
+
+<p align="center">
+  <img src="../images/demo.gif" alt="nxa 终端演示" width="45%" /> &nbsp; <img src="../images/tui.png" alt="nxa 终端工作区" width="45%" />
+  <br />
+  <strong>终端</strong> — 键盘优先的工作区，用于编码和审查变更。
+</p>
+
+<p align="center">
+  <img src="../images/web.png" alt="nxa 内嵌 Web 客户端" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="nxa 外观设置" width="45%" />
+  <br />
+  <strong>Web 与桌面</strong> — 面向项目、对话和设置的可视化工作区。
+</p>
+
 ## 体验 Playground
 
 **[打开 Playground →](https://nxa.lam.wiki/#demo)** · 无需安装。
@@ -120,19 +134,20 @@ PSS 会将共享页在进程间分摊。对 RSS 求和会重复计算共享页�
 
 在我们的[树莓派 3 B+ 测试](../measurements.md#raspberry-pi-3-compatibility-probe)中，使用自定义 ARMv7 构建的 v0.3.0-alpha 在配备 927 MiB RAM 的板子上完成了一次 11 轮、13 次工具调用的运行。树莓派负责运行智能体和工具，远程提供商负责运行模型。服务器空闲时使用 **3.58 MiB RSS**。
 
-## 实际效果
+在 Raspberry Pi Zero W 上，两次真实会话构建并本地化了 [Microcosm](https://github.com/immane/microcosm)：一款受 WorldBox 启发的文明模拟游戏，拥有零第三方依赖的 C++17 引擎与 Canvas/Web 客户端。最初的 [201 轮实时编程会话](../measurements.md#raspberry-pi-zero-w-live-coding-session-2026-12-26)耗时 6h15m（在提供商超时后手动恢复一次，session 总墙钟 6h47m），TUI 内存约 10.6 MiB RSS，游戏服务约 4.9 MiB。
+
+<details>
+<summary>第二次 i18n 后续会话 · 指标、发现与演示视频</summary>
+
+第二次 [i18n 后续会话](../measurements.md#i18n-follow-up-2026-12-26)用 2h32m52s（289 轮，外加一次 2m57s 的重启跟进使其上线）加入了默认英语、可切换中文的界面，使项目达到约 1.13 万行 C++ 与 Web 源码，两次会话按标价估算的提供商总费用约 $1.10。测量还记录了设备端编译带来的 swap 压力、无头浏览器检查，以及这些运行暴露的 harness 问题：600 秒超时且不自动重试、i18n 运行后线上服务未更新、以及假 DOM smoke 测试卡住约 32 分钟。
+
+https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 <p align="center">
-  <img src="../images/demo.gif" alt="nxa 终端演示" width="45%" /> &nbsp; <img src="../images/tui.png" alt="nxa 终端工作区" width="45%" />
-  <br />
-  <strong>终端</strong> — 键盘优先的工作区，用于编码和审查变更。
+  <sub><strong>Microcosm</strong> — 由 nxa 在 Raspberry Pi Zero W 上构建并本地化 · <a href="https://github.com/immane/microcosm">源码</a> · <a href="https://github.com/immane/microcosm/blob/main/media/microcosm-intro-16x9.mp4">1080p MP4（48.8 秒）</a></sub>
 </p>
 
-<p align="center">
-  <img src="../images/web.png" alt="nxa 内嵌 Web 客户端" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="nxa 外观设置" width="45%" />
-  <br />
-  <strong>Web 与桌面</strong> — 面向项目、对话和设置的可视化工作区。
-</p>
+</details>
 
 ## 你可以做什么
 

@@ -328,6 +328,127 @@ The installed build predates the follow-up provider recovery observability
 change, so the log records the error category but not the later phase, HTTP
 status and safe message fields.
 
+## Raspberry Pi Zero W live coding session (2026-12-26)
+
+Recorded on **2026-12-26** on the same Raspberry Pi Zero W Rev 1.1 (ARMv6
+single-core, 432 MiB RAM, Raspbian GNU/Linux 10 Buster, Linux 4.19.97+), using
+the installed nxa binaries dated 2026-12-24/25. These are post-run
+observations from one live coding session, not a controlled benchmark. The
+session built and deployed a WorldBox-like 2D civilization
+simulation (`world-box`: C++17 simulation engine + HTTP server + Canvas web
+client) and ended with the game serving on `0.0.0.0:8080`.
+
+The canonical single task prompt (English) was:
+
+> Build an ambitious miniature civilization simulator inspired by WorldBox on this Raspberry Pi Zero W.
+>
+> Create a living procedural world with autonomous inhabitants, resource gathering, settlements, reproduction, trade, civilization development, and dynamic interactions. Allow players to observe and influence the world through a beautiful, interactive browser-based interface.
+>
+> The simulation engine must run on the Raspberry Pi itself, while the browser handles rendering and player interaction.
+>
+> Host the game on port 8080, binding to 0.0.0.0 so I can access it from another device on my local network. Provide the actual access URL when finished. Do not expose it to the public internet.
+>
+> You have complete creative and technical freedom. Choose the architecture, language, game mechanics, and visual style yourself.
+>
+> Optimize for the Pi's limited CPU and memory. Include an in-game performance panel showing actual server CPU usage, memory consumption, simulation tick rate, and population size.
+>
+> Test, debug, and optimize autonomously until the game is playable. Leave the game server running after completion.
+>
+> Surprise me with what this tiny computer can do.
+
+Session `sess-tui-34fd-18f4b482dc8e07d9-0` (project `world-box`):
+
+| Measurement | Result |
+| --- | ---: |
+| Run 1 (`r69058ff6f03c31e9-1`) | `Failed (Timeout)` after 1,774,983 ms (29m35s); 31 completed turns + timed-out turn 31; 54 calls |
+| Manual resume | User input `go on`; 2m21s inter-run gap |
+| Run 2 (`r69058ff6f03c31e9-2`) | `Completed`; 201 turns; 377 calls; `elapsed_ms=22,520,469` (**6h15m20s**) |
+| Session wall time | **6h47m16s** (12:50:29–19:37:45 CST); `data_dropped=false`; terminal delivered |
+| Persisted intents (both runs) | 430: `host_patch` 255, `host_exec` 152, `host_write` 22, `host_list` 1 |
+| Run 2 tool outcomes | 349 succeeded, 27 failed (run 1: 52 succeeded, 2 failed); no denials |
+| Provider round trips (run 2) | 201 dispatches; 3,922 s total wait (mean 19.5 s, median 12 s; 113.7 output tokens/s) |
+| Post-response → next dispatch (run 2) | 18,598 s (5h09m58s; 82.6% of run time); 54 gaps >60 s totaling 17,993 s; longest 644 s after turn 185 |
+| Transient retries | 7 `Protocol` retries (1–5 s backoff) all recovered; one run-1 `Timeout` failure was terminal (600 s cap) |
+| Pre-compaction pruning | 11 events, all `summary call skipped`; no LLM summary call |
+| Run 2 provider tokens | input 79,517,804 (cache read 78,955,776; fresh 562,028; **99.29%** hit), output 445,766; peak input 662,713 tokens |
+| Run 1 provider tokens (31 usage rows) | input 1,497,638 (cache 1,366,784; fresh 130,854; 91.26% hit), output 125,477; timed-out turn unknown |
+| Combined two runs | input 81,015,442 (fresh 692,882), output 571,243; cache hit **99.14%**; est. list cost ≈ **$0.69** |
+| Run 2 limits used | 201/500 turns, 377/4,096 calls, 6h15m/24h duration |
+| `nxa-tui` memory at end | RSS 10,640 KiB; VmHWM 69,580 KiB; VmPeak 74,192 KiB; VmSwap 616 KiB; 1 thread; lifetime CPU 37.3% of one core |
+| `worldbox` service memory | RSS 4,912 KiB; VmHWM 4,964 KiB; VmSwap 0 KiB; lifetime CPU 4.9% |
+| System memory at end | 432 MiB total, 285 MiB available; swap ~99 of 100 MiB used (earlier compile/Chromium peaks plus desktop services) |
+| Deployed service | `0.0.0.0:8080`; `GET /` 200 (21,733 B); `/health` `{"ok":true}`; year 43.9, population 547, 16 settlements, 8 kingdoms; tick 2.61 ms, 10.0 tps, 4.8 MiB reported RSS |
+
+Wall time was dominated by local execution on the single-core Pi: run 2
+provider waits were only 1h05m, while 5h10m went to tool/local gaps. Heavy
+operations included 38 shell commands referencing `g++`/`make` (full rebuilds
+of six C++ translation units with `-O2`, ~2–4 minutes each), 28 `wbtest`
+simulation regressions (multi-seed, 23-year presim loops), 22 headless
+Chromium runs (page ready observed at 30–74 s), 16 `node --check` runs and 42
+Python analysis invocations. Headless Chromium and compilation peaks also
+explain the near-full system swap; `nxa-tui` itself ended at 10.6 MiB RSS and
+the game process at 4.9 MiB.
+
+The temporary deploy files (`deploy/start.sh`, `deploy/microcosm.service`)
+launch `worldbox --port 8080 --host 0.0.0.0 --web web` as a transient
+`microcosm-world` unit (`Restart=always`) through the user's systemd manager
+(`DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/user/1000/bus`). It was active and
+running at collection, but is not boot-enabled; after a reboot run
+`deploy/start.sh` or install the unit. The built artifacts on the Pi total
+224,084 bytes of C++ sources and header (six `.cpp` translation units
+including `server.cpp`, plus `world.hpp`) and 262,700 bytes of Web assets;
+`worldbox` is 322,660 bytes.
+
+The run 1 provider timeout, root cause, and cross-harness comparison are in
+the [provider timeout incident review](review/PROVIDER_TIMEOUT_INCIDENT_REVIEW_2026-12-26.md).
+The raw aggregated snapshot, per-run token/cache totals, timing gaps, memory
+and service state are in the
+[Pi Zero W live-session evidence](tasks/evidence/pi-zero-w-live-session-2026-12-26.json).
+
+Limitations: one live session on provider-dependent latency; timing gaps were
+not decomposed per tool; cost is an estimate at list prices rather than
+subscription billing; `output_tokens` does not separate reasoning. A later
+follow-up session, titled `Add i18n to the whole game with English as the
+default language`, adds English-default localization; it is recorded separately
+below and later showcase work is outside these numbers.
+
+### i18n follow-up (2026-12-26)
+
+Follow-up session `sess-tui-34fd-18f4cbb5eb4fdc5c-1`, titled `Add i18n to the
+whole game with English as the default language`, ran on the same Pi Zero W
+and provider route. It added English-default localization (with Chinese
+switchable) across the C++ engine server and the Canvas Web client.
+
+| Measurement | Result |
+| --- | ---: |
+| Run 1 (`r95c9b6a74d64dfc-1`) | `Completed`; 289 turns; 397 calls; `elapsed_ms=9,172,397` (**2h32m52s**; 19:56:07–22:28:59 CST) |
+| Run 1 persisted intents / outcomes | 397 (`host_exec` 216, `host_patch` 131, `host_read` 25, `host_write` 23, `host_list` 1, `host_search` 1); 380 succeeded, 17 failed |
+| Run 1 provider tokens | input 75,326,451 (cache read 74,921,984; fresh 404,467; **99.46%** hit), output 193,264; peak input 410,966 tokens |
+| Run 1 timing | provider wait 3,115 s (mean 10.8 s, median 9 s); post-response gaps 6,057 s (16 gaps >60 s totaling 5,093 s; longest 1,926 s after turn 235 during a hung smoke test) |
+| Run 1 cost / resilience | est. list cost ≈ $0.40; 0 pre-compaction prunings, 0 provider retries; no `LimitReached` |
+| Deployment follow-up (`r95c9b6a74d64dfc-2`) | `Completed` in 2m57s (7 turns, 6 `host_exec` calls) after user input `帮我重启吧`; restarted `microcosm-world`, verified live 8080 (PID 4549) |
+| Follow-up tokens | input 2,901,676 (cache 2,896,128; 99.81% hit), output 3,188; ≈ $0.01 |
+| Combined two runs | input 78,228,127 (fresh 410,015; 99.48% hit), output 196,452; est. cost ≈ $0.41 |
+| Code changes | +`src/i18n.cpp` (785 lines), +`src/i18n.hpp` (115), +`web/i18n.js` (502); totals now 6,114 lines C++/headers and 5,181 lines Web JS/CSS/HTML; `README.md` 111 lines; `worldbox` 310,580 B (22:24) |
+| Localization model | default `en`; `zh` toggle; `?lang=` → `localStorage` (`microcosm.lang`) → default; 280 English entries keyed by Chinese msgid, 88 static Chinese fallbacks, 277 `app.js` keys with 0 missing; server `lang` query and localized API payloads |
+| Verification | new binary on test ports 8079/8078: `/`, `/i18n.js`, `/app.js` 200; headless DOM en (`html lang=en`, World, Microcosm) and zh (`zh-CN`, 世界, 方寸纪元); live 8080 after restart: `/i18n.js` 200 `application/javascript`, `/api/state?lang=en` English names/events vs `lang=zh` Chinese |
+
+The first i18n run self-verified on test ports but ended without restarting the
+live 8080 unit (still PID 14381 with the old binary), leaving the new
+`index.html` referencing a `/i18n.js` the old server answered with `404
+text/plain`; the user-triggered follow-up run restarted `deploy/start.sh` and
+verified the live English deployment. Details and lessons are in the
+[i18n follow-up review](review/I18N_FOLLOW_UP_REVIEW_2026-12-26.md); the
+aggregated snapshot is in the
+[Pi Zero W i18n evidence](tasks/evidence/pi-zero-w-i18n-session-2026-12-26.json).
+
+Limitations: one follow-up session; translation quality was checked by scripted
+key parity, HTTP and headless DOM checks, not by human review of every string;
+helper scripts (`/tmp/gen_i18n_js.py`, `/tmp/smoke_client.js`) were not added to
+the project; the `-O3 -pipe` full rebuild took about 10 minutes on the Zero W
+and kept system swap near full; the transient service unit is not boot-enabled
+and a restart resets the in-memory world.
+
 ## Task 17 Stage 2: stdio backend (macOS arm64)
 
 Measured on 2026-12-06 on one local Apple Silicon host. The affected revision was

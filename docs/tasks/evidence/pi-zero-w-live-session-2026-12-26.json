@@ -1,0 +1,339 @@
+{
+  "schema": "nxa.pi-live-session/1",
+  "recorded_date": "2026-12-26",
+  "collected_at_local": "2026-12-26T19:40:53+0800",
+  "collected_at_unix": 1798285253,
+  "environment": {
+    "host": "Raspberry Pi Zero W Rev 1.1",
+    "architecture": "armv6l (single-core)",
+    "kernel": "Linux 4.19.97+ armv6l",
+    "os": "Raspbian GNU/Linux 10 (buster)",
+    "memory_total_mib": 432,
+    "nxa_install": "Installed binaries under /home/pi/.local/libexec/nxa dated 2026-12-24/25 (nxa-tui 3,075,024 B; nxa-server 3,320,704 B; nxa-headless 2,423,712 B; nxa-config 28,204 B). The installed CLI does not expose a --version string.",
+    "provider": {
+      "id": "opencode-go",
+      "protocol": "chat_completions",
+      "endpoint": "https://opencode.ai/inference/go/openai/v1",
+      "model": "deepseek-v4-1-flash",
+      "discovered_context_window_tokens": 1000000,
+      "planning_output_reserve_tokens": 65536,
+      "request_max_output_tokens": 65536
+    }
+  },
+  "session": {
+    "session_id": "sess-tui-34fd-18f4b482dc8e07d9-0",
+    "project": "world-box",
+    "project_path": "/home/pi/Development/python/world-box",
+    "task_summary": "Build a WorldBox-like 2D civilization simulation game on the Raspberry Pi Zero W (C++17 simulation engine + HTTP server + Canvas web UI), with live CPU/memory/tick/population monitoring, and serve it on 0.0.0.0:8080.",
+    "task_prompt": "Build an ambitious miniature civilization simulator inspired by WorldBox on this Raspberry Pi Zero W.\n\nCreate a living procedural world with autonomous inhabitants, resource gathering, settlements, reproduction, trade, civilization development, and dynamic interactions. Allow players to observe and influence the world through a beautiful, interactive browser-based interface.\n\nThe simulation engine must run on the Raspberry Pi itself, while the browser handles rendering and player interaction.\n\nHost the game on port 8080, binding to 0.0.0.0 so I can access it from another device on my local network. Provide the actual access URL when finished. Do not expose it to the public internet.\n\nYou have complete creative and technical freedom. Choose the architecture, language, game mechanics, and visual style yourself.\n\nOptimize for the Pi's limited CPU and memory. Include an in-game performance panel showing actual server CPU usage, memory consumption, simulation tick rate, and population size.\n\nTest, debug, and optimize autonomously until the game is playable. Leave the game server running after completion.\n\nSurprise me with what this tiny computer can do.",
+    "started_at_local": "2026-12-26T12:50:29+0800",
+    "completed_at_local": "2026-12-26T19:37:45+0800",
+    "session_wall_time_ms": 24436000,
+    "inter_run_gap_s": 141,
+    "status": "completed_with_one_manual_resume",
+    "runs": {
+      "run_1": {
+        "run": "r69058ff6f03c31e9-1",
+        "outcome": "Failed",
+        "error_category": "Timeout",
+        "error_message": "provider response timed out",
+        "elapsed_ms": 1774983,
+        "turns": 31,
+        "calls": 54,
+        "data_dropped": false,
+        "source_persistence": "Saved",
+        "terminal_delivery": "Sent",
+        "failed_turn": "t69058ff6f03c31e9-1-31",
+        "failed_turn_waited_s": 600,
+        "output_limit_recovery_used": false
+      },
+      "run_2": {
+        "run": "r69058ff6f03c31e9-2",
+        "started_by_user_text": "继续",
+        "outcome": "Completed",
+        "error_category": null,
+        "elapsed_ms": 22520469,
+        "elapsed_human": "6h15m20.469s",
+        "turns": 201,
+        "calls": 377,
+        "data_dropped": false,
+        "source_persistence": "Saved",
+        "terminal_delivery": "Sent",
+        "output_limit_recovery_used": false
+      }
+    }
+  },
+  "tool_activity": {
+    "persisted_intents_total": 430,
+    "by_tool": {
+      "host_exec": 152,
+      "host_patch": 255,
+      "host_write": 22,
+      "host_list": 1
+    },
+    "by_run": {
+      "run_1": {
+        "total": 54,
+        "host_exec": 34,
+        "host_patch": 15,
+        "host_write": 4,
+        "host_list": 1,
+        "outcomes": {
+          "succeeded": 52,
+          "failed": 2
+        }
+      },
+      "run_2": {
+        "total": 376,
+        "host_exec": 118,
+        "host_patch": 240,
+        "host_write": 18,
+        "outcomes": {
+          "succeeded": 349,
+          "failed": 27
+        }
+      }
+    },
+    "outcomes_total": {
+      "succeeded": 401,
+      "failed": 29,
+      "denied": 0
+    },
+    "run_2_shell_command_counts": {
+      "note": "Counts are host_exec command strings that reference these tools; several commands combine multiple tools.",
+      "g++_or_make": 38,
+      "wbtest_simulation_regression": 28,
+      "headless_chromium": 22,
+      "node_check": 16,
+      "python3": 42
+    }
+  },
+  "token_usage": {
+    "note": "input_tokens includes cache_read_input_tokens; fresh = input - cache_read. Run 1 timed-out turn 31 has unknown usage and is excluded from token sums. Cost is a list-price estimate, not subscription billing.",
+    "pricing_assumptions_usd_per_million": {
+      "fresh_input": 0.15,
+      "cache_read": 0.003,
+      "output": 0.6
+    },
+    "run_1": {
+      "usage_rows": 32,
+      "unknown_rows": 1,
+      "input_tokens": 1497638,
+      "cache_read_input_tokens": 1366784,
+      "fresh_input_tokens": 130854,
+      "cache_hit_percent": 91.26,
+      "output_tokens": 125477,
+      "max_output_tokens": {
+        "turn": "t69058ff6f03c31e9-1-17",
+        "value": 54404
+      },
+      "estimate_cost_usd": 0.099
+    },
+    "run_2": {
+      "usage_rows": 201,
+      "unknown_rows": 0,
+      "input_tokens": 79517804,
+      "cache_read_input_tokens": 78955776,
+      "fresh_input_tokens": 562028,
+      "cache_hit_percent": 99.29,
+      "output_tokens": 445766,
+      "output_tokens_per_provider_wait_second": 113.7,
+      "peak_input_tokens": {
+        "turn": "t69058ff6f03c31e9-2-196",
+        "value": 662713
+      },
+      "peak_output_tokens": {
+        "turn": "t69058ff6f03c31e9-2-103",
+        "value": 40836
+      },
+      "estimate_cost_usd": 0.589
+    },
+    "combined_two_runs": {
+      "input_tokens": 81015442,
+      "cache_read_input_tokens": 80322560,
+      "fresh_input_tokens": 692882,
+      "cache_hit_percent": 99.14,
+      "output_tokens": 571243,
+      "estimate_cost_usd": 0.688
+    }
+  },
+  "runtime_timing": {
+    "note": "Provider wait is dispatch-to-usage-telemetry time. Inter-turn gaps are previous usage telemetry to next dispatch and include tool execution, local processing, persistence, rendering and request preparation; not decomposed per tool.",
+    "run_1": {
+      "elapsed_ms": 1774983,
+      "provider_dispatches": 32,
+      "provider_wait_s": 1373,
+      "provider_wait_mean_s": 42.9,
+      "provider_wait_median_s": 5.0,
+      "provider_wait_includes_timeout_turn_s": 600,
+      "inter_turn_tool_gap_s": 391,
+      "gaps_over_60s": 1,
+      "gaps_over_60s_sum_s": 243
+    },
+    "run_2": {
+      "elapsed_ms": 22520469,
+      "provider_dispatches": 201,
+      "provider_wait_s": 3922,
+      "provider_wait_human": "1h05m22s",
+      "provider_wait_mean_s": 19.5,
+      "provider_wait_median_s": 12.0,
+      "inter_turn_tool_gap_s": 18598,
+      "inter_turn_tool_gap_human": "5h09m58s",
+      "tool_gap_share_percent": 82.58,
+      "gaps_over_60s": 54,
+      "gaps_over_60s_sum_s": 17993,
+      "top_gaps_s": [
+        {"after_turn": 185, "gap_s": 644},
+        {"after_turn": 93, "gap_s": 609},
+        {"after_turn": 88, "gap_s": 591},
+        {"after_turn": 82, "gap_s": 469},
+        {"after_turn": 84, "gap_s": 461}
+      ]
+    }
+  },
+  "context_management": {
+    "window_tokens": 1000000,
+    "run_1_peak_estimated_input_tokens": 175056,
+    "run_1_peak_actual_input_tokens": {
+      "turn": "t69058ff6f03c31e9-1-30",
+      "value": 127287
+    },
+    "run_2_peak_dispatch_estimated_input_tokens": 735106,
+    "run_2_peak_before_reduction_estimated_input_tokens": 809344,
+    "run_2_peak_actual_input_tokens": {
+      "turn": "t69058ff6f03c31e9-2-196",
+      "value": 662713
+    },
+    "run_2_final_actual_input_tokens": {
+      "turn": "t69058ff6f03c31e9-2-200",
+      "value": 494480
+    },
+    "pre_compaction_pruning_events": 11,
+    "summary_calls": 0,
+    "example_pruning_estimated": {
+      "turn": "t69058ff6f03c31e9-2-200",
+      "before": 809344,
+      "after": 628451
+    },
+    "example_pruning_actual": {
+      "before_turn": "t69058ff6f03c31e9-2-184",
+      "before_input_tokens": 643319,
+      "after_turn": "t69058ff6f03c31e9-2-185",
+      "after_input_tokens": 469442,
+      "drop_tokens": 173877
+    },
+    "provider_protocol_retries": 7,
+    "provider_protocol_retry_categories": ["Protocol"],
+    "provider_timeout_failures": 1,
+    "output_limit_recovery_used": false
+  },
+  "limits_used_run_2": {
+    "max_model_turns_per_run": 500,
+    "turns_used": 201,
+    "max_tool_calls_per_run": 4096,
+    "calls_logged": 377,
+    "max_tool_calls_per_turn": 64,
+    "run_duration_s": 86400,
+    "run_elapsed_s": 22520.469
+  },
+  "memory_at_collection": {
+    "collected_at_local": "2026-12-26T19:40:53+0800",
+    "nxa_tui": {
+      "pid": 13565,
+      "elapsed_s": 24493,
+      "cpu_percent_lifetime": 37.3,
+      "VmPeak_kb": 74192,
+      "VmHWM_kb": 69580,
+      "VmRSS_kb": 10640,
+      "VmSwap_kb": 616,
+      "threads": 1
+    },
+    "worldbox_service": {
+      "pid": 14381,
+      "VmRSS_kb": 4912,
+      "VmHWM_kb": 4964,
+      "VmSwap_kb": 0,
+      "cpu_percent_lifetime": 4.9
+    },
+    "system_meminfo_kb": {
+      "MemTotal": 442820,
+      "MemFree": 178952,
+      "MemAvailable": 291928,
+      "Buffers": 5680,
+      "Cached": 151816,
+      "SwapTotal": 102396,
+      "SwapFree": 712
+    },
+    "note": "Swap was nearly full system-wide (~99 MiB used), largely from repeated g++/link and headless Chromium peaks plus pre-existing desktop services; nxa-tui VmSwap was 616 KiB and worldbox VmSwap was 0 KiB at collection."
+  },
+  "deployed_service": {
+    "url_lan": "http://192.168.31.30:8080/",
+    "listen": "0.0.0.0:8080",
+    "process": "/home/pi/Development/python/world-box/worldbox --port 8080 --host 0.0.0.0 --web /home/pi/Development/python/world-box/web",
+    "launch": "bash deploy/start.sh -> systemd-run --system --unit=microcosm-world --collect --property=Restart=always ... with DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/user/1000/bus (talks to systemd --user, PID 743)",
+    "unit": {
+      "name": "microcosm-world",
+      "ActiveState": "active",
+      "SubState": "running",
+      "Restart": "always",
+      "MainPID": 14381,
+      "boot_enabled": false,
+      "note": "Transient unit under systemd --user; re-run deploy/start.sh after reboot or install deploy/microcosm.service."
+    },
+    "http_checks": {
+      "GET_/": "200 OK, text/html, Content-Length 21733, title 方寸纪元 · 微缩文明模拟",
+      "GET_/health": {"ok": true},
+      "GET_/api/state_v": 3
+    },
+    "world_state_at_collection": {
+      "world_year": 43.92,
+      "pop": 547,
+      "settlements": 16,
+      "kingdoms": 8,
+      "wars": 0,
+      "caravans": 4,
+      "armies": 0,
+      "techs": 39,
+      "births": 737,
+      "deaths": 144,
+      "buildings": 298,
+      "event_seq": 456,
+      "tps": 10.0,
+      "tick_ms": 2.61,
+      "reported_rss_mb": 4.8,
+      "temp_c": 52.5,
+      "clients": 1,
+      "uptime_s": 323
+    },
+    "world_init_ms": [4486, 4721]
+  },
+  "artifacts_world_box_bytes": {
+    "README.md": 6582,
+    "Makefile": 428,
+    "worldbox": 322660,
+    "src/server.cpp": 37812,
+    "src/sim_ai.cpp": 47912,
+    "src/sim_core.cpp": 44963,
+    "src/sim_econ.cpp": 27105,
+    "src/sim_powers.cpp": 19491,
+    "src/worldgen.cpp": 30708,
+    "src/world.hpp": 16093,
+    "web/app.js": 188916,
+    "web/index.html": 21733,
+    "web/styles.css": 51041,
+    "web/favicon.svg": 1010,
+    "deploy/microcosm.service": 511,
+    "deploy/start.sh": 1800,
+    "worldbox.log": 460
+  },
+  "caveats": [
+    "Single live session, not a controlled benchmark or a multi-session soak.",
+    "Run 1's timed-out turn 31 reported unknown usage; provider tokens for that call may exist on the billing side.",
+    "Post-response-to-dispatch gaps include tool execution, local processing, persistence, rendering and request preparation; they were not decomposed per tool.",
+    "Cost uses deepseek-v4.1-flash list prices as an estimate; OpenCode Go subscription billing may differ.",
+    "nxa output_tokens does not separate reasoning tokens.",
+    "The deployed game service is a transient systemd --user unit with Restart=always, not a boot-enabled unit.",
+    "Headless Chromium page-ready times observed during development were 30-74 s on the Pi Zero W; this reflects the Pi and browser test setup, not the final serving path.",
+    "System swap was full at collection from earlier compile/Chromium peaks and desktop services; no OOM was observed, but memory headroom for heavy local tooling is limited."
+  ]
+}

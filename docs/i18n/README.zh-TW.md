@@ -41,6 +41,20 @@
 
 請 nxa 追查錯誤、解釋程式碼庫，或進行變更並執行檢查。在終端機中，按 **Tab** 可在 **Plan** 與 **Build** 之間切換。在 Web 用戶端中，選擇 **Read only** 即可進行調查，而不會編輯檔案或執行指令。相同的 Rust 執行環境同時驅動這兩種介面與桌面應用程式。
 
+## 實際效果
+
+<p align="center">
+  <img src="../images/demo.gif" alt="nxa 終端機示範" width="45%" /> &nbsp; <img src="../images/tui.png" alt="nxa 終端機工作區" width="45%" />
+  <br />
+  <strong>終端機</strong> — 鍵盤優先的工作區，用於撰寫程式碼與審查變更。
+</p>
+
+<p align="center">
+  <img src="../images/web.png" alt="nxa 內嵌 Web 用戶端" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="nxa 外觀設定" width="45%" />
+  <br />
+  <strong>Web 與桌面</strong> — 適用於專案、對話與設定的視覺化工作區。
+</p>
+
 ## 試用 Playground
 
 **[開啟 Playground →](https://nxa.lam.wiki/#demo)** · 無須安裝。
@@ -120,19 +134,20 @@ PSS 會將共用頁面依比例分攤至各程序。加總 RSS 會重複計算�
 
 在我們的 [Pi 3 B+ 測試](../measurements.md#raspberry-pi-3-compatibility-probe)中，以 v0.3.0-alpha 的自訂 ARMv7 建置版本，在配備 927 MiB RAM 的板子上完成了一次 11 回合、13 次工具呼叫的執行。Pi 負責執行代理程式與工具，而遠端供應商負責執行模型。伺服器閒置時使用 **3.58 MiB RSS**。
 
-## 實際效果
+在 Raspberry Pi Zero W 上，兩次真實工作階段建置並在地化了 [Microcosm](https://github.com/immane/microcosm)：一款受 WorldBox 啟發的文明模擬遊戲，具備零第三方相依的 C++17 引擎與 Canvas/Web 用戶端。最初的 [201 回合即時編碼工作階段](../measurements.md#raspberry-pi-zero-w-live-coding-session-2026-12-26)耗時 6h15m（供應商逾時後手動恢復一次，工作階段總牆鐘 6h47m），TUI 記憶體約 10.6 MiB RSS，遊戲服務約 4.9 MiB。
+
+<details>
+<summary>第二次 i18n 後續工作階段 · 指標、發現與示範影片</summary>
+
+第二次 [i18n 後續工作階段](../measurements.md#i18n-follow-up-2026-12-26)以 2h32m52s（289 回合，外加一次 2m57s 的重啟跟進使其上線）加入預設英文、可切換中文的介面，使專案達到約 1.13 萬行 C++ 與 Web 原始碼，兩次工作階段按標價估算的供應商總費用約 $1.10。測量記錄還包括裝置端編譯帶來的 swap 壓力、無頭瀏覽器檢查，以及這些執行暴露的 harness 問題：600 秒逾時且不自動重試、i18n 執行後線上服務未更新、以及假 DOM smoke 測試卡住約 32 分鐘。
+
+https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 <p align="center">
-  <img src="../images/demo.gif" alt="nxa 終端機示範" width="45%" /> &nbsp; <img src="../images/tui.png" alt="nxa 終端機工作區" width="45%" />
-  <br />
-  <strong>終端機</strong> — 鍵盤優先的工作區，用於撰寫程式碼與審查變更。
+  <sub><strong>Microcosm</strong> — 由 nxa 在 Raspberry Pi Zero W 上建置並在地化 · <a href="https://github.com/immane/microcosm">原始碼</a> · <a href="https://github.com/immane/microcosm/blob/main/media/microcosm-intro-16x9.mp4">1080p MP4（48.8 秒）</a></sub>
 </p>
 
-<p align="center">
-  <img src="../images/web.png" alt="nxa 內嵌 Web 用戶端" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="nxa 外觀設定" width="45%" />
-  <br />
-  <strong>Web 與桌面</strong> — 適用於專案、對話與設定的視覺化工作區。
-</p>
+</details>
 
 ## 你可以做什麼
 
