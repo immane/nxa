@@ -1,6 +1,6 @@
 # Task 23: Unified engine and platform boundaries
 
-**Status: 23A–D verified; 23E in progress, 2026-12-26.** The
+**Status: 23A–E verified; 23F in progress, 2026-12-26.** The
 [Server / Headless audit](../review/SERVER_HEADLESS_AUDIT.md) is the starting
 evidence. See the [verification ledger](#verification-ledger). This plan does
 not grant new client capabilities or authorize conversion of Windows history.
@@ -162,11 +162,20 @@ opener does not establish NTFS durability or replace that acceptance.
 
 ## Handoff to Task 24
 
-Session task scheduling is a proposed follow-up. At 23E, document where a
-session acquires and releases its tools, how the inbox claims a result and
-how the host rejects stale delivery. Carry forward the measured package
-and memory baselines. Record which delivery modes each transport can
-actually support after 23F.
+Session task scheduling is a proposed follow-up. Session assembly installs
+the scoped tool registrations into Runtime on new/restore. The registry
+owns the live session; close or eviction releases that owner. Last worker
+release, not disconnect, retires retained handles. Controls reference the
+Runtime weakly. The Server counts pending handoffs against reclamation.
+
+The host checks registry identity and takes the session inbox lock before
+offering a successful parent's result. Runtime arbitrates one claim against
+explicit await. Only admission of typed child input consumes the offer;
+capacity refusal permits retry until expiry (60 seconds). The watcher
+checks both the session allocation and watched run. Dispatch checks project,
+extension and Edit eligibility again, waits for stream release and pauses
+on failure. Restoring history cannot reconstruct this queue. Use the
+package and memory tables below as the comparison points.
 
 Keep Helpers run-owned. A later session-owned command may reuse admission
 and delivery decisions without sharing the Helper executor or changing
@@ -207,6 +216,7 @@ module map in Command Line Tools. Headroom excludes the forbidden limit.
 | 23B `988cec3` | 4,410,896 | 1,466,294 | −2,864 | 8,265 |
 | 23C `6c40161` | 4,410,912 | 1,467,090 | +796 | 7,469 |
 | 23D `92d38a9` | 4,394,432 | 1,460,250 | −6,840 | 14,309 |
+| 23E `cf317b6` | 4,394,448 | 1,460,514 | +264 | 14,045 |
 
 At `5f0743d8`, `CreatePlan::build` passes no mutation ownership,
 `ActiveState::finish` records even registered IDs and `close_session` can
@@ -234,6 +244,7 @@ it is not a count of retained stdio IDs.
 | `988cec3` | 34.866 | 8,372,224 | 13,320,192 | +1,916,928 |
 | `6c40161` | 58.767 | 8,437,760 | 12,369,920 | +1,294,336 |
 | `92d38a9` | 35.120 | 8,355,840 | 13,303,808 | +2,228,224 |
+| `cf317b6` | 28.891 | 8,421,376 | 13,500,416 | +1,900,544 |
 
 On macOS and Linux arm64 (`rust:1.99-bookworm`, rustc 1.99.1, offline
 container with loopback only, archived `5f0743d8`), `workspace_onboarding.py` passed on both standalone backends
@@ -344,3 +355,15 @@ Coverage includes stale and ambiguous proposals, UTF-8 budgets, Edit
 receipts, denied roles, delayed model selection with explicitly installed
 tools, restore without registration, timeout and claim-once parity.
 Mounted smoke and packaged PTY passed. Store growth: 9,028 bytes.
+
+### 23E inbox
+
+`cf317b6`: macOS fmt, strict Clippy, 812 Bootstrap/Runtime/Server tests
+(three skipped), 15 Web inbox tests and the mounted PTY checks passed.
+Cancellation at an approval barrier pauses three entries. Manual head
+start resumes FIFO once each, with stable retries before and after start.
+Tests cover stale watches, expiry versus explicit claim, full queues,
+extension revocation and stream completion/reconnect. As before, the
+128 KiB receipt eviction budget keeps the newest receipt even if larger
+for image retry identity; the separate prompt image limit bounds it.
+Store growth: 9,028 bytes.
