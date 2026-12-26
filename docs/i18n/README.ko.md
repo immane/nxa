@@ -50,6 +50,20 @@
 
 nxa에 버그 추적을 요청하거나, 코드베이스를 설명하게 하거나, 변경을 적용하고 검사를 실행하게 하세요. 터미널에서는 **Tab**을 눌러 **Plan**과 **Build** 사이를 전환합니다. Web 클라이언트에서는 **Read only**를 선택해 편집이나 명령 없이 조사할 수 있습니다. 동일한 Rust 런타임이 두 인터페이스와 데스크톱 앱을 구동합니다.
 
+## 실제 동작 보기
+
+<p align="center">
+  <img src="../images/demo.gif" alt="nxa 터미널 데모" width="45%" /> &nbsp; <img src="../images/tui.png" alt="nxa 터미널 워크스페이스" width="45%" />
+  <br />
+  <strong>터미널</strong> — 코딩과 변경 사항 리뷰를 위한 키보드 우선 워크스페이스.
+</p>
+
+<p align="center">
+  <img src="../images/web.png" alt="nxa 내장 웹 클라이언트" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="nxa 외관 설정" width="45%" />
+  <br />
+  <strong>Web &amp; 데스크톱</strong> — 프로젝트, 대화, 설정을 위한 시각적 워크스페이스.
+</p>
+
 ## Playground 사용해 보기
 
 **[Playground 열기 →](https://nxa.lam.wiki/#demo)** · 설치가 필요 없습니다.
@@ -137,19 +151,31 @@ v0.3.0-alpha의 맞춤 ARMv7 빌드가 927 MiB RAM이 장착된 보드에서 13�
 원격 프로바이더가 모델을 실행했습니다. 서버는 유휴 상태에서 **3.58 MiB RSS**를
 사용했습니다.
 
-## 실제 동작 보기
+Raspberry Pi Zero W에서는 두 번의 라이브 세션이
+[Microcosm](https://github.com/immane/microcosm)을 구축하고 현지화했습니다. WorldBox에서 영감을 받은
+문명 시뮬레이션으로, 외부 의존성이 없는 C++17 엔진과 Canvas/Web 클라이언트를 갖추고 있습니다.
+최초의 [201턴 라이브 코딩 세션](../measurements.md#raspberry-pi-zero-w-live-coding-session-2026-12-26)은
+6h15m(프로바이더 타임아웃 후 수동으로 한 번 재개했으며, 세션 총 실경과 시간은 6h47m)에 완료되었고,
+TUI는 약 10.6 MiB RSS, 게임 서비스는 4.9 MiB를 사용했습니다.
+
+<details>
+<summary>두 번째 i18n 후속 세션 · 지표, 발견 사항, 데모 영상</summary>
+
+두 번째 [i18n 후속 세션](../measurements.md#i18n-follow-up-2026-12-26)은 2h32m52s(289턴, 서비스에 반영하기
+위한 2m57s 재시작 후속 작업 포함) 동안 영어 기본 및 중국어 전환 가능 UI를 추가해 C++ 및 Web
+소스를 약 11.3k 줄로 늘렸으며, 두 세션의 정가 기준 추정 프로바이더 비용은 총 약 $1.10입니다.
+측정 기록에는 온디바이스 컴파일로 인한 스왑 압박, 헤드리스 브라우저 점검, 그리고 이번 실행에서
+드러난 하네스 문제도 포함됩니다. 600초 타임아웃 후 자동 재시도가 없는 점, i18n 실행 후
+라이브 서비스가 이전 버전으로 남아 있던 점, 가짜 DOM smoke 테스트가 약 32분 동안 멈춰 있던
+점입니다.
+
+https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 <p align="center">
-  <img src="../images/demo.gif" alt="nxa 터미널 데모" width="45%" /> &nbsp; <img src="../images/tui.png" alt="nxa 터미널 워크스페이스" width="45%" />
-  <br />
-  <strong>터미널</strong> — 코딩과 변경 사항 리뷰를 위한 키보드 우선 워크스페이스.
+  <sub><strong>Microcosm</strong> — nxa가 Raspberry Pi Zero W에서 구축 및 현지화 · <a href="https://github.com/immane/microcosm">소스</a> · <a href="https://github.com/immane/microcosm/blob/main/media/microcosm-intro-16x9.mp4">1080p MP4(48.8초)</a></sub>
 </p>
 
-<p align="center">
-  <img src="../images/web.png" alt="nxa 내장 웹 클라이언트" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="nxa 외관 설정" width="45%" />
-  <br />
-  <strong>Web &amp; 데스크톱</strong> — 프로젝트, 대화, 설정을 위한 시각적 워크스페이스.
-</p>
+</details>
 
 ## 할 수 있는 일
 

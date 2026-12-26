@@ -45,6 +45,20 @@ alternar entre **Plan** e **Build**. No cliente Web, escolha **Read only** para
 investigar sem edições nem comandos. O mesmo runtime em Rust alimenta ambas as
 interfaces e os aplicativos de desktop.
 
+## Veja em ação
+
+<p align="center">
+  <img src="../images/demo.gif" alt="demonstração do terminal nxa" width="45%" /> &nbsp; <img src="../images/tui.png" alt="espaço de trabalho do terminal nxa" width="45%" />
+  <br />
+  <strong>Terminal</strong> — Um espaço de trabalho focado em teclado para programar e revisar mudanças.
+</p>
+
+<p align="center">
+  <img src="../images/web.png" alt="cliente web incorporado do nxa" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="configurações de aparência do nxa" width="45%" />
+  <br />
+  <strong>Web &amp; desktop</strong> — Um espaço de trabalho visual para projetos, conversas e configurações.
+</p>
+
 ## Experimente o Playground
 
 **[Abra o Playground →](https://nxa.lam.wiki/#demo)** · Sem necessidade de instalação.
@@ -153,19 +167,32 @@ turnos com 13 chamadas de ferramentas em uma placa com 927 MiB de RAM. A Pi
 executou o agente e as ferramentas enquanto um provedor remoto executava o
 modelo. O servidor usou **3.58 MiB de RSS em repouso**.
 
-## Veja em ação
+Na Pi Zero W, duas sessões ao vivo construíram e localizaram o
+[Microcosm](https://github.com/immane/microcosm), uma simulação de civilização inspirada no WorldBox
+com um motor C++17 sem dependências e um cliente Canvas/Web. A
+[sessão original de programação ao vivo de 201 turnos](../measurements.md#raspberry-pi-zero-w-live-coding-session-2026-12-26)
+levou 6h15m (6h47m de tempo total de sessão após uma retomada manual depois de um tempo limite do
+provedor), com a TUI perto de 10.6 MiB RSS e o serviço do jogo em 4.9 MiB.
+
+<details>
+<summary>Um segundo acompanhamento de i18n · Métricas, descobertas e vídeo de demonstração</summary>
+
+Um segundo [acompanhamento de i18n](../measurements.md#i18n-follow-up-2026-12-26) adicionou uma interface em
+inglês por padrão e alternável para chinês em 2h32m52s (289 turnos, além de um acompanhamento de
+reinício de 2m57s para colocá-la no ar), levando o projeto a ~11.3k linhas de código C++ e Web e o
+custo total estimado do provedor para as duas sessões a ~$1.10 nos preços de tabela. As medições
+também registram a pressão de swap da compilação no dispositivo, verificações em navegador headless e
+os problemas de harness que essas execuções revelaram: um tempo limite de 600 s sem nova tentativa
+automática, um serviço ao vivo desatualizado após a execução de i18n e um teste smoke com DOM falso
+que ficou travado por ~32 minutos.
+
+https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 <p align="center">
-  <img src="../images/demo.gif" alt="demonstração do terminal nxa" width="45%" /> &nbsp; <img src="../images/tui.png" alt="espaço de trabalho do terminal nxa" width="45%" />
-  <br />
-  <strong>Terminal</strong> — Um espaço de trabalho focado em teclado para programar e revisar mudanças.
+  <sub><strong>Microcosm</strong> — criado e localizado pelo nxa em uma Raspberry Pi Zero W · <a href="https://github.com/immane/microcosm">código-fonte</a> · <a href="https://github.com/immane/microcosm/blob/main/media/microcosm-intro-16x9.mp4">MP4 1080p (48.8 s)</a></sub>
 </p>
 
-<p align="center">
-  <img src="../images/web.png" alt="cliente web incorporado do nxa" width="45%" /> &nbsp; <img src="../images/appearance.png" alt="configurações de aparência do nxa" width="45%" />
-  <br />
-  <strong>Web &amp; desktop</strong> — Um espaço de trabalho visual para projetos, conversas e configurações.
-</p>
+</details>
 
 ## O que você pode fazer
 
