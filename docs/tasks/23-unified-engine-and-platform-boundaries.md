@@ -1,6 +1,6 @@
 # Task 23: Unified engine and platform boundaries
 
-**Status: 23A–E verified; 23F in progress, 2026-12-26.** The
+**Status: 23A–F implemented and verified offline, 2026-12-27.** The
 [Server / Headless audit](../review/SERVER_HEADLESS_AUDIT.md) is the starting
 evidence. See the [verification ledger](#verification-ledger). This plan does
 not grant new client capabilities or authorize conversion of Windows history.
@@ -241,6 +241,7 @@ the measured revisions and their replacements:
 | 23C `6c40161` | 4,410,912 | 1,467,090 | +796 | 7,469 |
 | 23D `92d38a9` | 4,394,432 | 1,460,250 | −6,840 | 14,309 |
 | 23E `cf317b6` | 4,394,448 | 1,460,514 | +264 | 14,045 |
+| 23F + review `cb0e13e` | 4,394,464 | 1,461,714 | +1,200 | 12,845 |
 
 At `5f0743d8`, `CreatePlan::build` passes no mutation ownership,
 `ActiveState::finish` records even registered IDs and `close_session` can
@@ -269,6 +270,7 @@ it is not a count of retained stdio IDs.
 | `6c40161` | 58.767 | 8,437,760 | 12,369,920 | +1,294,336 |
 | `92d38a9` | 35.120 | 8,355,840 | 13,303,808 | +2,228,224 |
 | `cf317b6` | 28.891 | 8,421,376 | 13,500,416 | +1,900,544 |
+| `cb0e13e` | 61.862 | 8,437,760 | 13,516,800 | +1,376,256 |
 
 On macOS and Linux arm64 (`rust:1.99-bookworm`, rustc 1.99.1, offline
 container with loopback only, archived `5f0743d8`), `workspace_onboarding.py` passed on both standalone backends
@@ -417,3 +419,59 @@ Independent offline checks: 244 Web Node tests, 14 WebVM staging/guest
 tests, 140 benchmark unit tests and the Python schema freshness check
 passed. All 36 local file references in this task, the 22W handoff and
 the stdio contract resolved.
+
+`scripts/test-get.py` passed on macOS and Linux. The offline Linux
+Python 3.12.13 image passed all 34 `test-release.py` cases; the Rust
+image's Python 3.11.2 lacks the test's tar extraction filter. On macOS
+the initial run and a retry with `TMPDIR` on the checkout volume reported
+11 launcher timeouts. All 11 retry errors were `TimeoutExpired` (10 s).
+An independent fresh `#!/bin/sh` file containing only `exit 0` took
+33.398 s on first execution and 0.006 s on second execution; `/usr/bin/true`
+took 0.006 s. Launcher, installer and release test sources match the base.
+No timeout or system security setting was changed.
+After the workspace test run ended, all 34 macOS cases passed in 3.974 s.
+
+### Final acceptance
+
+- Source `cb0e13e`, based on `5f0743d8`. Workspace `cargo fmt --all
+  --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  Rustdoc with warnings denied and the four debug binaries passed.
+  Nextest discovered 3,444 applicable tests in 143 targets. Process
+  startup delays affected seven container fixtures. Switching to the
+  native harness interrupted ten more tests. All 17 passed in the batch.
+  `cargo test --workspace --all-features --tests --no-fail-fast --locked
+  --offline -- --include-ignored --test-threads=4` with the same offline
+  exclusions passed 3,441 tests across 142 targets, counting the nested
+  parity subprocess only once. `reasoning_echo` stalled at `_dyld_start`
+  before entering Rust. After terminating that process, its separate
+  all-feature run passed 3/3. Total: **3,444 passed**. Seven exclusions:
+  five Docker fixture cases, live catalog discovery and native MXC media.
+- The pre-23F TUI with the new Headless and the new TUI with the pre-23F
+  Headless passed onboarding, first selection without automatic Helper
+  registration, approval, restore, model switching and Plan PTY checks.
+  The new pair explicitly advertises and requests late registration; its
+  first loopback request includes both delegation tools without files or
+  delivery options. Five transport parity checks, TypeScript 44/44,
+  Python SDK 20/20, migration 12/12, Unix inspection, input pressure,
+  Stage 3, onboarding and all six 22U loopbacks passed. No paid inference.
+- The final mounted DMG passed verification, copied app signing, CLI,
+  storage maintenance and packaged PTY. The signed multicall passed the
+  four-turn cross-client handoff. Relative to baseline: signed −32,912
+  bytes, DMG −5,760, idle RSS +65,536, parallel peak −32,768 and settled
+  delta −655,360. Twenty runs added 9,028 bytes to the store. The slower
+  isolated startup sample did not reproduce across 15 alternating pairs:
+  readiness median 13.390 → 12.408 ms, p95 16.363 → 15.207 ms; the final
+  build was faster in 9/15 pairs. No consistent speedup is inferred.
+- Linux arm64, network disabled: Bootstrap, Wire, local TUI, Headless
+  (including the non-root config case), parity, Server (98 unit + 183
+  behavior) and nine Runtime delegation tests passed. The previously
+  documented sandbox-dependent Server case was excluded. Both standalone
+  backends passed onboarding, Stage 3 and 22U. Installed in a path with
+  spaces, the release passed CLI, multicall onboarding, Desktop handoff,
+  Stage 3 and input pressure. Archive 2,345,944 bytes (−13,096);
+  multicall 4,658,320 bytes (−65,536).
+- Native Windows x64 MSVC/NTFS and managed credential behavior remain
+  unverified. In particular, the shared child resolver does not receive
+  a Windows managed credential store; tool registration does not establish
+  that a stored credential can be resolved there. No Windows history
+  migration, new command scheduler or automatic stdio follow-up was added.
