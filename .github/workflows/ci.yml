@@ -10,11 +10,62 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Only PRs recheck the cumulative diff. Each main push covers its own range.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.select.outputs.rust }}
+      website: ${{ steps.select.outputs.website }}
+      perf: ${{ steps.select.outputs.perf }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Includes the base parent of the PR merge commit.
+          fetch-depth: 2
+      - id: select
+        name: Select checks by changed paths
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          rust=false
+          website=false
+          perf=false
+          paths="$RUNNER_TEMP/ci-paths"
+          # Multi-commit pushes may start outside the shallow checkout.
+          if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]] &&
+             { git cat-file -e "$BASE^{commit}" || git fetch --no-tags --depth=1 origin "$BASE"; } &&
+             git diff --no-renames --name-only -z "$BASE" HEAD > "$paths"; then
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                docs/*.md|docs/images/*|README.md|QUICKSTART.md|CONTRIBUTING.md|SECURITY.md|AGENTS.md|.github/ISSUE_TEMPLATE/*) ;;
+                website/*|scripts/check-website-i18n.py) website=true ;;
+                tools/perf/*) perf=true ;;
+                crates/nxa-server/web/*|crates/nxa-server/tests/*.mjs|packaging/webvm/*|scripts/webvm/*)
+                  rust=true
+                  website=true ;;
+                crates/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|.config/*|extensions/*|tools/benchmarks/*)
+                  rust=true ;;
+                *) rust=true; website=true; perf=true ;;
+              esac
+            done < "$paths"
+          else
+            # Manual dispatch, new branch or unavailable comparison.
+            rust=true
+            website=true
+            perf=true
+          fi
+          printf 'rust=%s\nwebsite=%s\nperf=%s\n' "$rust" "$website" "$perf" | tee -a "$GITHUB_OUTPUT"
+
   fmt:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
@@ -29,6 +80,8 @@ jobs:
         run: cargo fmt --all -- --check
 
   clippy:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
@@ -45,6 +98,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -111,14 +166,16 @@ jobs:
           python3 -B scripts/test-get.py
           python3 -B scripts/test-migrate-macos-sessions.py
 
-      - name: Website translations (offline)
-        run: python3 -B scripts/check-website-i18n.py
-
   website:
+    needs: changes
+    if: needs.changes.outputs.website == 'true'
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      - name: Website translations (offline)
+        run: python3 -B scripts/check-website-i18n.py
 
       - uses: actions/setup-node@v4
         with:
@@ -156,6 +213,8 @@ jobs:
         run: npm run test:vm --prefix website
 
   doc:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
@@ -172,6 +231,8 @@ jobs:
         run: cargo doc --workspace --no-deps --locked
 
   perf:
+    needs: changes
+    if: needs.changes.outputs.perf == 'true'
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
