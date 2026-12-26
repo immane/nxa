@@ -87,6 +87,15 @@ test('keyboard focus uses local cues instead of an outer ring', () => {
   assert.match(rows.body, /box-shadow:\s*inset 3px 0 var\(--accent\)\s*;/);
 });
 
+test('scrollbars keep a transparent track so hover and drag show only the thumb', () => {
+  assert.match(css, /--scrollbar-thumb:\s*color-mix\(in srgb, var\(--fg\) 38%, transparent\)\s*;/);
+  assert.match(css, /\*\s*\{[^}]*scrollbar-width:\s*thin\s*;[^}]*scrollbar-color:\s*var\(--scrollbar-thumb\)\s+transparent\s*;/);
+  const fallback = css.slice(css.indexOf('@supports not (scrollbar-color: auto)'));
+  assert.match(fallback, /scrollbar-width:\s*auto\s*;/);
+  assert.match(fallback, /\*::-webkit-scrollbar-thumb\s*\{[^}]*background:\s*var\(--scrollbar-thumb\)\s+padding-box\s*;/);
+  assert.match(fallback, /\*::-webkit-scrollbar-track,\s*\*::-webkit-scrollbar-corner,\s*\*::-webkit-scrollbar-button\s*\{[^}]*background:\s*transparent\s*;/);
+});
+
 test('framed controls keep their normal border', () => {
   assert.match(rule('button,\nselect,\ninput'), /border:\s*1px solid var\(--line\)\s*;/);
   assert.match(rule('.composer'), /border:\s*1px solid var\(--line\)\s*;/);
