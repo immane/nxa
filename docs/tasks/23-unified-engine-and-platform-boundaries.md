@@ -1,6 +1,6 @@
 # Task 23: Unified engine and platform boundaries
 
-**Status: 23A–C verified; 23D in progress, 2026-12-26.** The
+**Status: 23A–D verified; 23E in progress, 2026-12-26.** The
 [Server / Headless audit](../review/SERVER_HEADLESS_AUDIT.md) is the starting
 evidence. See the [verification ledger](#verification-ledger). This plan does
 not grant new client capabilities or authorize conversion of Windows history.
@@ -206,6 +206,7 @@ module map in Command Line Tools. Headroom excludes the forbidden limit.
 | 23A `1532c94` | 4,427,392 | 1,469,158 | +1,684 | 5,401 |
 | 23B `988cec3` | 4,410,896 | 1,466,294 | −2,864 | 8,265 |
 | 23C `6c40161` | 4,410,912 | 1,467,090 | +796 | 7,469 |
+| 23D `92d38a9` | 4,394,432 | 1,460,250 | −6,840 | 14,309 |
 
 At `5f0743d8`, `CreatePlan::build` passes no mutation ownership,
 `ActiveState::finish` records even registered IDs and `close_session` can
@@ -232,6 +233,7 @@ it is not a count of retained stdio IDs.
 | `1532c94` | 48.587 | 8,372,224 | 13,402,112 | +2,179,072 |
 | `988cec3` | 34.866 | 8,372,224 | 13,320,192 | +1,916,928 |
 | `6c40161` | 58.767 | 8,437,760 | 12,369,920 | +1,294,336 |
+| `92d38a9` | 35.120 | 8,355,840 | 13,303,808 | +2,228,224 |
 
 On macOS and Linux arm64 (`rust:1.99-bookworm`, rustc 1.99.1, offline
 container with loopback only, archived `5f0743d8`), `workspace_onboarding.py` passed on both standalone backends
@@ -325,3 +327,20 @@ The 20-run store delta was 9,028 bytes.
   the writable Helper workflow reached its final parent exec but the
   container lacks the required sandbox program. No sandbox bypass.
   Native Windows is deferred to 22W as specified above.
+
+### 23D Helper controls
+
+`92d38a9` moves both hosts to the same tool schemas, argument checks,
+provider selection, proposal verifier, scoped Edit preparation and receipt
+encoder. Server supplies current run grants under the parent binding lock,
+fresh configuration, project ownership and a weak-session handoff. Stdio
+and local TUI use frozen selections, explicit collection and an executor
+bridge for current-thread runtimes. The Edit deadline reaches admission.
+
+macOS: 14 targeted Runtime/config tests and 1,041 affected tests passed
+(three skipped). After rejecting unadvertised fields, fmt, strict Clippy
+and 560 Bootstrap, Server, Headless, Wire and local TUI tests passed.
+Coverage includes stale and ambiguous proposals, UTF-8 budgets, Edit
+receipts, denied roles, delayed model selection with explicitly installed
+tools, restore without registration, timeout and claim-once parity.
+Mounted smoke and packaged PTY passed. Store growth: 9,028 bytes.
