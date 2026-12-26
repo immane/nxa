@@ -538,7 +538,7 @@ try {
   assert(pumpError === null, `port pump failed: ${pumpError}`);
 
   const cli = await command('uname -m; nxa -V; nxa --help | head -1; echo P0_CLI_DONE', 'P0_CLI_DONE');
-  if (!cli.includes('i686') || !cli.includes('nxa 0.5.2-beta.4') || !cli.includes('Usage: nxa')) {
+  if (!cli.includes('i686') || !cli.includes('nxa 0.5.2-beta.5') || !cli.includes('Usage: nxa')) {
     throw new Error('CLI assertion failed: ' + cli.slice(-1000));
   }
   console.log('CLI: i686 nxa version and help passed');
