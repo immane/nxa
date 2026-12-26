@@ -148,17 +148,27 @@ opener does not establish NTFS durability or replace that acceptance.
   existing compatibility gate until the native codec/IO and release checks
   pass. No NTFS or migration guarantees follow from the Unix checks.
 
-## Decisions before widening stdio access
+## 23F capability decision
 
-- Specify whether late model selection or restore may request Helpers.
-  Distinguish negotiated support, installed tools and per-run permission.
-- Define the trusted launcher policy and user opt-out for Edit. Read-only
-  runs, child follow-ups and restored history cannot grant write authority.
-  Edit and Propose retain explicit collection.
-- Define adoption, model selection, usage attribution, cancellation and EOF
-  for host-started follow-ups. [Stdio v1](../contracts/06-stdio-protocol.md#events)
-  assumes an accepted submit. Keep older peers explicit-only. Do not expose
-  automatic Steer without a policy for results arriving after the parent ends.
+[Stdio v1](../contracts/06-stdio-protocol.md#handshake) remains additive.
+`helpers-late-model-v1` describes the existing explicit registration path
+tested in 23D. Clients also require `helpers` and `submit-model`. A create
+reply confirms installation, not model availability, tool permission or
+authority to write. Restore does not request Helpers. No launcher is
+authorized for stdio Helper Edit, even if parent writes are available.
+Approval for a parent call cannot be reused by a child. Future Edit would
+need separate revocable opt-in, with explicit collection.
+
+| Host | Delivery and adoption |
+| --- | --- |
+| Server | Explore can steer the original run or queue with adapter support. A late result requires parent success and a single inbox claim. The Web client adopts the accepted run from the inbox before attaching SSE. Follow-ups use the session model with read-only, tool-free input. Propose and authorized Edit use await. |
+| Stdio, including packaged TUI | Explore and Propose use await. Each subsequent turn requires client submit and acceptance before event merge. No host-started runs, Edit, Steer or Queue. Unknown capability names confer nothing. |
+| In-process TUI | Local live selection at construction, explicit collection only. The process owns the Runtime and run binding. |
+| Restricted SDK clients | Read-only profile, no Helper request or automatic delivery. Extension HTTP scopes are independent. |
+
+There is no unsolicited-run adoption message. A future automatic delivery
+proposal needs independently negotiated origin, model, usage, cancellation,
+queue controls and shutdown semantics. Late output cannot become user text.
 
 ## Handoff to Task 24
 
@@ -208,6 +218,20 @@ macOS 26.3.1 arm64, rustc 1.99.0 (`b940084d7`), esbuild 0.28.2,
 assets, locales, container feature, ad-hoc signing and ULMO repack. As in
 22T, a temporary Swift VFS overlay masks the duplicate `SwiftBridging`
 module map in Command Line Tools. Headroom excludes the forbidden limit.
+
+The measurements below retain their original revision IDs. An external
+branch split removed unrelated documentation during final validation;
+`git diff` excluding README and docs confirmed identical source for
+the measured revisions and their replacements:
+
+| Slice | Measured / tested | On `task23-unified-engine` |
+| --- | --- | --- |
+| 23A compact registry, parity | `1532c94`, `353cdc7` | `238ca4d`, `ee539d3` |
+| 23B | `988cec3` | `5e56699` |
+| 23C, preview test | `6c40161`, `230575a` | `aa07e29`, `49d11f2` |
+| 23D | `92d38a9` | `8eb6b45` |
+| 23E | `cf317b6` | `6397cf3` |
+| 23F, review fixes | `de52045`, `a375c2d` | `25a9727`, `cb0e13e` |
 
 | Slice / source | Signed multicall (bytes) | DMG (bytes) | DMG vs previous | Usable headroom |
 | --- | ---: | ---: | ---: | ---: |
@@ -367,3 +391,29 @@ extension revocation and stream completion/reconnect. As before, the
 128 KiB receipt eviction budget keeps the newest receipt even if larger
 for image retry identity; the separate prompt image limit bounds it.
 Store growth: 9,028 bytes.
+
+### 23F protocol and independent review
+
+`0255206` defines the v1 decision before `25a9727` advertises it. Strict
+Clippy and 878 Headless/Wire/TUI tests passed (12 skipped); eight targeted
+all-feature tests cover capability combinations, duplicate submit,
+adoption and stale events. Loopback gates release an old child while the
+next turn is active. Unknown authority fields at create and restore cannot
+install Edit, automatic delivery or restored Helpers. The SDK compatibility
+tests inspect requests and reject missing read-only support even with the
+new capability.
+
+`cb0e13e`: review found that a competing model submit could change the
+active protocol identity after adapter consumption. The serialized submit
+now checks active ownership before preparing a binding. Close and shutdown
+signal outstanding Helpers even after parent completion. Worker registration
+checks admission under the worker lock and after lease activation; expiry
+revokes the lease without shortening a successfully admitted child. The
+current-thread bridge cancels pending work at timeout and allows up to
+100 ms for an already committed poll to return. This does not guarantee
+receipt delivery under an indefinitely stalled executor or broken pipe.
+The five-package rerun passed fmt, Clippy and 1,052 tests (three skipped).
+Independent offline checks: 244 Web Node tests, 14 WebVM staging/guest
+tests, 140 benchmark unit tests and the Python schema freshness check
+passed. All 36 local file references in this task, the 22W handoff and
+the stdio contract resolved.

@@ -118,7 +118,8 @@ through `diagnostics.status`.
 
 Revision-1 capabilities: `sessions`, `submit`, `submit-model`, `submit-read-only`, `helpers`,
 `helpers-late-model-v1`, `skills`, `skills-catalog`, `project-complete`, `cancel`, `approvals`,
-`snapshot`, `config`, `diagnostics`, and `history` (only with `--history`).
+`snapshot`, `config`, `diagnostics`, and `history` (only after opening a
+store with `--history` or `--history-default`).
 The client must not send an
 operation whose capability is absent. If it does, the child replies `rejected`
 with `error.category` `unsupported-capability` (for example
@@ -155,7 +156,7 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `op` | Fields | `result` on `accepted` |
 | --- | --- | --- |
 | `session.create` | `model?`, `project_root?`, `helpers?` | `session`, `model`, `writable`, `helpers` |
-| `session.close` | `session` | none. Rejected while a run is active |
+| `session.close` | `session` | none. Rejected while a run is active. Accepted close signals any remaining Helpers to stop; it does not imply worker exit or immediate lease release. |
 | `submit` | `session`, `request`, `input`, `profile`, `read_only?`, `images?`, `skill?`, `model?` | `run`, `model` |
 | `cancel` | `request`, `run` | none |
 | `approve` / `approve-session-directory` / `deny` | `request`, `run`, `call`, `approval` | none |
