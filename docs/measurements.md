@@ -338,12 +338,30 @@ session built and deployed a WorldBox-like 2D civilization
 simulation (`world-box`: C++17 simulation engine + HTTP server + Canvas web
 client) and ended with the game serving on `0.0.0.0:8080`.
 
+The canonical single task prompt (English) was:
+
+> Build an ambitious miniature civilization simulator inspired by WorldBox on this Raspberry Pi Zero W.
+>
+> Create a living procedural world with autonomous inhabitants, resource gathering, settlements, reproduction, trade, civilization development, and dynamic interactions. Allow players to observe and influence the world through a beautiful, interactive browser-based interface.
+>
+> The simulation engine must run on the Raspberry Pi itself, while the browser handles rendering and player interaction.
+>
+> Host the game on port 8080, binding to 0.0.0.0 so I can access it from another device on my local network. Provide the actual access URL when finished. Do not expose it to the public internet.
+>
+> You have complete creative and technical freedom. Choose the architecture, language, game mechanics, and visual style yourself.
+>
+> Optimize for the Pi's limited CPU and memory. Include an in-game performance panel showing actual server CPU usage, memory consumption, simulation tick rate, and population size.
+>
+> Test, debug, and optimize autonomously until the game is playable. Leave the game server running after completion.
+>
+> Surprise me with what this tiny computer can do.
+
 Session `sess-tui-34fd-18f4b482dc8e07d9-0` (project `world-box`):
 
 | Measurement | Result |
 | --- | ---: |
 | Run 1 (`r69058ff6f03c31e9-1`) | `Failed (Timeout)` after 1,774,983 ms (29m35s); 31 completed turns + timed-out turn 31; 54 calls |
-| Manual resume | User input `继续`; 2m21s inter-run gap |
+| Manual resume | User input `go on`; 2m21s inter-run gap |
 | Run 2 (`r69058ff6f03c31e9-2`) | `Completed`; 201 turns; 377 calls; `elapsed_ms=22,520,469` (**6h15m20s**) |
 | Session wall time | **6h47m16s** (12:50:29–19:37:45 CST); `data_dropped=false`; terminal delivered |
 | Persisted intents (both runs) | 430: `host_patch` 255, `host_exec` 152, `host_write` 22, `host_list` 1 |
@@ -389,8 +407,10 @@ and service state are in the
 
 Limitations: one live session on provider-dependent latency; timing gaps were
 not decomposed per tool; cost is an estimate at list prices rather than
-subscription billing; `output_tokens` does not separate reasoning. Later
-localization or showcase work is not included in these numbers.
+subscription billing; `output_tokens` does not separate reasoning. A later
+follow-up session, titled `Add i18n to the whole game with English as the
+default language`, adds English-default localization; it and later showcase
+work are not included in these numbers.
 
 ## Task 17 Stage 2: stdio backend (macOS arm64)
 
