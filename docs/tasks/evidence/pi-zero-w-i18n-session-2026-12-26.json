@@ -1,0 +1,253 @@
+{
+  "schema": "nxa.pi-i18n-follow-up/1",
+  "recorded_date": "2026-12-26",
+  "collected_at_local": "2026-12-26T22:37:00+0800",
+  "collected_at_unix": 1798295820,
+  "environment": {
+    "host": "Raspberry Pi Zero W Rev 1.1 (same device as pi-zero-w-live-session-2026-12-26.json)",
+    "architecture": "armv6l (single-core)",
+    "kernel": "Linux 4.19.97+ armv6l",
+    "os": "Raspbian GNU/Linux 10 (buster)",
+    "memory_total_mib": 432,
+    "nxa_install": "installed binaries dated 2026-12-24/25 under /home/pi/.local/libexec/nxa",
+    "provider": {
+      "id": "opencode-go",
+      "protocol": "chat_completions",
+      "endpoint": "https://opencode.ai/inference/go/openai/v1",
+      "model": "deepseek-v4-1-flash",
+      "discovered_context_window_tokens": 1000000
+    }
+  },
+  "session": {
+    "session_id": "sess-tui-34fd-18f4cbb5eb4fdc5c-1",
+    "project": "world-box",
+    "project_path": "/home/pi/Development/python/world-box",
+    "title": "Add i18n to the whole game with English as the default language",
+    "user_text": "帮我整个游戏增加i18n, 默认语言是英语",
+    "started_at_local": "2026-12-26T19:56:07+0800",
+    "completed_at_local": "2026-12-26T22:36:41+0800",
+    "note": "Run 1 delivered and self-tested the i18n implementation (Completed at 22:28:59), but the live 8080 process was still the pre-i18n binary. A follow-up run 2, started by user text 帮我重启吧, restarted the production unit and verified the live English deployment."
+  },
+  "runs": {
+    "implementation": {
+      "run": "r95c9b6a74d64dfc-1",
+      "outcome": "Completed",
+      "error_category": null,
+      "elapsed_ms": 9172397,
+      "elapsed_human": "2h32m52.397s",
+      "turns": 289,
+      "calls": 397,
+      "data_dropped": false,
+      "source_persistence": "Saved",
+      "terminal_delivery": "Sent",
+      "output_limit_recovery_used": false
+    },
+    "deployment_follow_up": {
+      "run": "r95c9b6a74d64dfc-2",
+      "triggered_by_user_text": "帮我重启吧",
+      "purpose": "Restart live 8080 service with the rebuilt i18n binary and verify English/Chinese responses",
+      "outcome": "Completed",
+      "error_category": null,
+      "elapsed_ms": 177168,
+      "elapsed_human": "2m57.168s",
+      "turns": 7,
+      "calls": 6,
+      "data_dropped": false,
+      "source_persistence": "Saved",
+      "terminal_delivery": "Sent"
+    }
+  },
+  "tool_activity": {
+    "run_1_persisted_intents": {
+      "total": 397,
+      "host_exec": 216,
+      "host_patch": 131,
+      "host_read": 25,
+      "host_write": 23,
+      "host_list": 1,
+      "host_search": 1,
+      "outcomes": {
+        "succeeded": 380,
+        "failed": 17
+      }
+    },
+    "run_2_persisted_intents": {
+      "total": 6,
+      "host_exec": 6,
+      "outcomes": {
+        "succeeded": 6,
+        "failed": 0
+      }
+    },
+    "session_persisted_intents_total": 403,
+    "run_1_heavy_command_counts": {
+      "note": "Counts are host_exec command strings referencing these tools; several commands combine multiple tools.",
+      "make_or_g++": 11,
+      "headless_chromium": 12,
+      "smoke_client": 9,
+      "node_check": 3,
+      "python3": 32,
+      "curl": 15
+    }
+  },
+  "token_usage": {
+    "note": "input_tokens includes cache_read_input_tokens; fresh = input - cache_read. Cost is a list-price estimate, not subscription billing. output_tokens does not separate reasoning.",
+    "pricing_assumptions_usd_per_million": {
+      "fresh_input": 0.15,
+      "cache_read": 0.003,
+      "output": 0.6
+    },
+    "run_1": {
+      "provider_round_trips": 289,
+      "input_tokens": 75326451,
+      "cache_read_input_tokens": 74921984,
+      "fresh_input_tokens": 404467,
+      "cache_hit_percent": 99.46,
+      "output_tokens": 193264,
+      "peak_input_tokens": 410966,
+      "peak_input_turn": "t95c9b6a74d64dfc-1-288",
+      "max_output_tokens": 17646,
+      "max_output_turn": "t95c9b6a74d64dfc-1-43",
+      "estimate_cost_usd": 0.401
+    },
+    "run_2": {
+      "provider_round_trips": 7,
+      "input_tokens": 2901676,
+      "cache_read_input_tokens": 2896128,
+      "fresh_input_tokens": 5548,
+      "cache_hit_percent": 99.81,
+      "output_tokens": 3188,
+      "estimate_cost_usd": 0.011
+    },
+    "combined_two_runs": {
+      "input_tokens": 78228127,
+      "cache_read_input_tokens": 77818112,
+      "fresh_input_tokens": 410015,
+      "cache_hit_percent": 99.48,
+      "output_tokens": 196452,
+      "estimate_cost_usd": 0.413
+    }
+  },
+  "runtime_timing_run_1": {
+    "provider_wait_s": 3115,
+    "provider_wait_human": "51m55s",
+    "provider_wait_mean_s": 10.8,
+    "provider_wait_median_s": 9.0,
+    "inter_turn_tool_gap_s": 6057,
+    "inter_turn_tool_gap_human": "1h40m57s",
+    "gaps_over_60s": 16,
+    "gaps_over_60s_sum_s": 5093,
+    "top_gaps_s": [
+      {
+        "after_turn": 235,
+        "gap_s": 1926,
+        "cause": "smoke_client.js real-timer polling loop; node hovered ~51% CPU until manually killed"
+      },
+      {
+        "after_turn": 146,
+        "gap_s": 687
+      },
+      {
+        "after_turn": 279,
+        "gap_s": 618
+      },
+      {
+        "after_turn": 125,
+        "gap_s": 583
+      }
+    ]
+  },
+  "context_and_resilience_run_1": {
+    "pre_compaction_prunings": 0,
+    "llm_summary_calls": 0,
+    "provider_retries": 0,
+    "provider_timeout_failures": 0,
+    "output_limit_recovery_used": false
+  },
+  "implementation": {
+    "localization_model": {
+      "default_language": "en",
+      "supported_languages": ["en", "zh"],
+      "language_resolution": "URL ?lang= -> localStorage key microcosm.lang -> default 'en'",
+      "frontend_style": "gettext-style Chinese msgid strings translated through I18N.t(); static HTML keys use data-i18n attributes and a 88-key Chinese fallback table",
+      "english_entries": 280,
+      "app_js_translation_keys": 277,
+      "missing_app_js_keys": 0,
+      "data_i18n_attributes_in_index_html": 94,
+      "html_lang_default": "en",
+      "english_title": "Microcosm · A Living Miniature Civilization",
+      "chinese_title": "方寸纪元 · 微缩文明模拟",
+      "engine_strings": "C++ simulation narrative, tech/building/role names, events, errors and name generation moved out of the simulation files into i18n tables; server accepts lang and returns localized JSON"
+    },
+    "files": {
+      "added": {
+        "src/i18n.cpp": {"bytes": 35930, "lines": 785},
+        "src/i18n.hpp": {"bytes": 4712, "lines": 115},
+        "web/i18n.js": {"bytes": 21708, "lines": 502}
+      },
+      "modified": {
+        "src/server.cpp": {"bytes": 38852, "lines": 918},
+        "src/sim_ai.cpp": {"bytes": 46156, "lines": 1033},
+        "src/sim_core.cpp": {"bytes": 44580, "lines": 1081},
+        "src/sim_econ.cpp": {"bytes": 24782, "lines": 579},
+        "src/sim_powers.cpp": {"bytes": 17851, "lines": 399},
+        "src/worldgen.cpp": {"bytes": 28167, "lines": 716},
+        "src/world.hpp": {"bytes": 16141, "lines": 488},
+        "web/app.js": {"bytes": 191818, "lines": 3687},
+        "web/index.html": {"bytes": 25487, "lines": 323},
+        "web/styles.css": {"bytes": 51293, "lines": 669},
+        "README.md": {"bytes": 8174, "lines": 111},
+        "Makefile": {"bytes": 454, "lines": 19}
+      },
+      "totals": {
+        "cpp_and_header_files": 9,
+        "cpp_and_header_lines": 6114,
+        "cpp_and_header_bytes": 257171,
+        "web_js_css_html_lines": 5181,
+        "web_assets_bytes_including_svg": 291316,
+        "worldbox_binary_bytes": 310580,
+        "worldbox_built_at_local": "2026-12-26T22:24:28+0800"
+      },
+      "temporary_generators_not_in_project": [
+        "/tmp/gen_i18n_js.py (generated web/i18n.js; reported 277 app.js keys, 0 missing, 280 EN entries, 88 static zh keys)",
+        "/tmp/smoke_client.js (fake-DOM smoke test; source of the 32-minute hang)"
+      ]
+    },
+    "verification": {
+      "js_syntax": "node --check web/i18n.js and node --check web/app.js passed (JS_OK)",
+      "test_port_http": "new binary on ports 8079/8078 returned 200 for /, /i18n.js, /app.js; /i18n.js served as application/javascript",
+      "headless_dom_en": "html lang=en; World; Microcosm; Microcosm · A Living Miniature Civilization; English tooltip/event strings",
+      "headless_dom_zh": "html lang=zh-CN; 世界; 方寸纪元; 方寸纪元 · 微缩文明模拟; Chinese tooltip/event strings",
+      "api_language_switch": "/api/world?lang=en -> Sea of Mist and Stars; lang=zh -> 雾海群星; /api/state?lang=en -> Dreamwater Khanate / Homeward Town / English event text; lang=zh -> 云梦汗国 / 归雁镇 / 兵临城下 (Chinese)"
+    }
+  },
+  "deployed_service_after_follow_up": {
+    "url_lan": "http://192.168.31.30:8080/",
+    "listen": "0.0.0.0:8080",
+    "pid": 4549,
+    "process": "/home/pi/Development/python/world-box/worldbox --port 8080 --host 0.0.0.0 --web /home/pi/Development/python/world-box/web",
+    "unit": "transient systemd --user unit microcosm-world with Restart=always (not boot-enabled; re-run deploy/start.sh after reboot)",
+    "restart_action": "deploy/start.sh via timeout 40 with DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/user/1000/bus; reported [microcosm] healthy on http://0.0.0.0:8080/",
+    "http_headers_after_restart": {
+      "GET /": "200 OK, text/html; charset=utf-8, Content-Length 25487",
+      "GET /i18n.js": "200 OK, application/javascript; charset=utf-8, Content-Length 21708",
+      "GET /app.js": "200 OK, application/javascript; charset=utf-8, Content-Length 191818",
+      "GET /health": "200 OK, application/json, {\"ok\":true}"
+    },
+    "pre_restart_incident": {
+      "old_pid": 14381,
+      "old_pid_started_local": "2026-12-26T19:35:00+0800 (approx; 2h58m uptime at 22:34)",
+      "symptom": "new index.html referenced /i18n.js; old server returned 404 text/plain with X-Content-Type-Options: nosniff, so browsers refused to execute the script",
+      "resolution": "run r95c9b6a74d64dfc-2 restarted microcosm-world; PID changed to 4549 and /i18n.js became 200 application/javascript"
+    }
+  },
+  "caveats": [
+    "Single follow-up session; not a controlled benchmark; no multi-session soak.",
+    "No human review of every translated string; the English dictionary keys are the original Chinese source phrases (gettext-style), so source-string changes require updating web/i18n.js and src/i18n.cpp.",
+    "The helper scripts /tmp/gen_i18n_js.py and /tmp/smoke_client.js live only in /tmp and were not added to the project; there is no repository test enforcing missing-key parity.",
+    "Makefile compilation flags changed to -O3 -pipe -Wall -Wextra; the full `make clean && make -j2` rebuild took about 10 minutes on the Pi Zero W, keeping system swap near full during compilation.",
+    "The game service is a transient unit under systemd --user (Restart=always) and is not enabled at boot; a reboot requires re-running deploy/start.sh and resets the in-memory world.",
+    "Run 2 token/timing numbers cover the user-requested service restart and live verification; run 1 numbers cover implementation only.",
+    "README.md was updated to 8,174 bytes (English-default i18n description) before the service restart; screenshots and the local archive refresh were not part of this follow-up."
+  ]
+}

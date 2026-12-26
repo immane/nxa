@@ -409,8 +409,45 @@ Limitations: one live session on provider-dependent latency; timing gaps were
 not decomposed per tool; cost is an estimate at list prices rather than
 subscription billing; `output_tokens` does not separate reasoning. A later
 follow-up session, titled `Add i18n to the whole game with English as the
-default language`, adds English-default localization; it and later showcase
-work are not included in these numbers.
+default language`, adds English-default localization; it is recorded separately
+below and later showcase work is outside these numbers.
+
+### i18n follow-up (2026-12-26)
+
+Follow-up session `sess-tui-34fd-18f4cbb5eb4fdc5c-1`, titled `Add i18n to the
+whole game with English as the default language`, ran on the same Pi Zero W
+and provider route. It added English-default localization (with Chinese
+switchable) across the C++ engine server and the Canvas Web client.
+
+| Measurement | Result |
+| --- | ---: |
+| Run 1 (`r95c9b6a74d64dfc-1`) | `Completed`; 289 turns; 397 calls; `elapsed_ms=9,172,397` (**2h32m52s**; 19:56:07–22:28:59 CST) |
+| Run 1 persisted intents / outcomes | 397 (`host_exec` 216, `host_patch` 131, `host_read` 25, `host_write` 23, `host_list` 1, `host_search` 1); 380 succeeded, 17 failed |
+| Run 1 provider tokens | input 75,326,451 (cache read 74,921,984; fresh 404,467; **99.46%** hit), output 193,264; peak input 410,966 tokens |
+| Run 1 timing | provider wait 3,115 s (mean 10.8 s, median 9 s); post-response gaps 6,057 s (16 gaps >60 s totaling 5,093 s; longest 1,926 s after turn 235 during a hung smoke test) |
+| Run 1 cost / resilience | est. list cost ≈ $0.40; 0 pre-compaction prunings, 0 provider retries; no `LimitReached` |
+| Deployment follow-up (`r95c9b6a74d64dfc-2`) | `Completed` in 2m57s (7 turns, 6 `host_exec` calls) after user input `帮我重启吧`; restarted `microcosm-world`, verified live 8080 (PID 4549) |
+| Follow-up tokens | input 2,901,676 (cache 2,896,128; 99.81% hit), output 3,188; ≈ $0.01 |
+| Combined two runs | input 78,228,127 (fresh 410,015; 99.48% hit), output 196,452; est. cost ≈ $0.41 |
+| Code changes | +`src/i18n.cpp` (785 lines), +`src/i18n.hpp` (115), +`web/i18n.js` (502); totals now 6,114 lines C++/headers and 5,181 lines Web JS/CSS/HTML; `README.md` 111 lines; `worldbox` 310,580 B (22:24) |
+| Localization model | default `en`; `zh` toggle; `?lang=` → `localStorage` (`microcosm.lang`) → default; 280 English entries keyed by Chinese msgid, 88 static Chinese fallbacks, 277 `app.js` keys with 0 missing; server `lang` query and localized API payloads |
+| Verification | new binary on test ports 8079/8078: `/`, `/i18n.js`, `/app.js` 200; headless DOM en (`html lang=en`, World, Microcosm) and zh (`zh-CN`, 世界, 方寸纪元); live 8080 after restart: `/i18n.js` 200 `application/javascript`, `/api/state?lang=en` English names/events vs `lang=zh` Chinese |
+
+The first i18n run self-verified on test ports but ended without restarting the
+live 8080 unit (still PID 14381 with the old binary), leaving the new
+`index.html` referencing a `/i18n.js` the old server answered with `404
+text/plain`; the user-triggered follow-up run restarted `deploy/start.sh` and
+verified the live English deployment. Details and lessons are in the
+[i18n follow-up review](review/I18N_FOLLOW_UP_REVIEW_2026-12-26.md); the
+aggregated snapshot is in the
+[Pi Zero W i18n evidence](tasks/evidence/pi-zero-w-i18n-session-2026-12-26.json).
+
+Limitations: one follow-up session; translation quality was checked by scripted
+key parity, HTTP and headless DOM checks, not by human review of every string;
+helper scripts (`/tmp/gen_i18n_js.py`, `/tmp/smoke_client.js`) were not added to
+the project; the `-O3 -pipe` full rebuild took about 10 minutes on the Zero W
+and kept system swap near full; the transient service unit is not boot-enabled
+and a restart resets the in-memory world.
 
 ## Task 17 Stage 2: stdio backend (macOS arm64)
 
