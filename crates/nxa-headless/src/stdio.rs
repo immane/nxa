@@ -614,6 +614,7 @@ async fn handshake(
                 "submit-model".to_owned(),
                 "submit-read-only".to_owned(),
                 "helpers".to_owned(),
+                "helpers-late-model-v1".to_owned(),
                 "skills".to_owned(),
                 "cancel".to_owned(),
                 "approvals".to_owned(),

@@ -19,6 +19,11 @@ def main() -> int:
     state = os.environ.get("FAKE_CHILD_STATE")
     if state:
         Path(state).write_text("started", encoding="utf-8")
+    log = os.environ.get("FAKE_CHILD_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as file:
+            file.write(json.dumps({"argv": args}, separators=(",", ":")) + "\n")
+    mode = os.environ.get("FAKE_CHILD_MODE")
     model = ""
     last_run = "r1"
     last_outcome = "completed"
@@ -28,10 +33,15 @@ def main() -> int:
             if not line.strip():
                 continue
             request = json.loads(line)
+            if log:
+                with open(log, "a", encoding="utf-8") as file:
+                    file.write(json.dumps({"request": request}, separators=(",", ":")) + "\n")
             if request.get("kind") == "hello":
                 capabilities = ["sessions", "submit", "cancel", "snapshot"]
-                if os.environ.get("FAKE_CHILD_MODE") != "old":
+                if mode not in ("old", "late-model-no-read-only"):
                     capabilities.insert(2, "submit-read-only")
+                if mode in ("late-model", "late-model-no-read-only"):
+                    capabilities.extend(["helpers", "submit-model", "helpers-late-model-v1"])
                 send(
                     {
                         "kind": "ready",

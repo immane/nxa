@@ -995,15 +995,20 @@ pub(crate) struct StdioProcess {
 
 const HELPERS_UNAVAILABLE_NOTICE: &str = "Helpers are unavailable in stdio mode";
 
-/// Whether this session asks the child for Helpers under the same conditions
-/// as the in-process path: a local project root, a selected model, no demo,
-/// and a child that advertises the capability.
+/// Request explicit collection only for a live local project. Before model
+/// selection the child must also advertise late registration and submit-model.
 pub(crate) fn helpers_requested(ready: &ReadyInfo, session_config: &SessionConfig) -> bool {
-    ready.supports("helpers")
-        && !session_config.demo
-        && session_config.execution == ExecutionMode::Local
-        && session_config.active_model.is_some()
-        && session_config.tools_root.is_some()
+    if session_config.demo
+        || session_config.execution != ExecutionMode::Local
+        || session_config.tools_root.is_none()
+    {
+        return false;
+    }
+    if session_config.active_model.is_some() {
+        ready.supports("helpers")
+    } else {
+        ready.supports_late_helpers()
+    }
 }
 
 /// The existing Helpers notice when the child did not enable them or does not
