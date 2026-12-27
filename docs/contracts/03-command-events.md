@@ -10,8 +10,13 @@ The baseline uses one active run and one authoritative event consumer. Additiona
 
 In builds with the
 [session-command feature](02-tool.md#session-task-commands-task-24), each start
-and control uses the existing approval and tool event pair.
-The receipt completes the start call. No second tool result or raw log
+and control uses the existing tool event pair; a call that requires approval
+also uses the existing approval event pair. Ordinary background and steer
+starts inherit the foreground permission decision, and same-session `task`
+controls are automatic, so calls that need no approval emit no approval event.
+Queue starts still require one explicit approval. Background, steer, queue and
+foreground approvals retain independent scopes so grants cannot be mixed. The
+receipt completes the start call. No second tool result or raw log
 event follows. A successful origin may leave work for a
 later run in the same live session; other terminal outcomes cancel unfinished
 origin work. Cancelling an observer stops only its wait. Session teardown
@@ -49,7 +54,8 @@ explicit stop control for their own live tasks:
   observing a terminal status. Stopping does not undo effects.
 
 Task IDs are scoped to their live session; foreign, unknown and expired IDs
-share the same `404` denial. Task views grant no execution, approval or
+share the same `404` denial. Client manual stop confirmation remains unchanged.
+Task views grant no execution, approval or
 extension authority; `plan`/read-only runs still omit command tools, and
 extension-owned or restored sessions expose no task views. Malformed input is
 refused with `400` and a static diagnostic. Polling task views does not
@@ -67,8 +73,8 @@ offers are ordered by eligibility: results already published when the parent
 succeeds retain scheduler publication order, followed by later publications.
 Host worker scheduling does not determine their order. The
 client adopts the accepted run through the inbox before attaching SSE.
-Command follow-ups are read-only and tool-free. Approval covers at most one
-model request, including transport attempts. There is no automatic retry,
+Command follow-ups are read-only and tool-free. Queue approval covers at most
+one model request, including transport attempts. There is no automatic retry,
 continuation or model-based summary; if the result cannot be delivered in
 that budget the task remains available for explicit inspection.
 The existing typed child-completion

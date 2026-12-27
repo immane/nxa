@@ -206,10 +206,18 @@ Command execution is a high-impact capability, not a safe escape hatch around mi
 Builds without the `session-tasks-internal` feature run `host_exec` in the
 foreground. The [session-command feature](../contracts/02-tool.md#session-task-commands-task-24),
 enabled by default in macOS and Linux 0.5.4-beta packages and
-`scripts/install.sh`, can start a separately approved workspace command in the
-background. Ask the agent to collect its exit status with `task` before relying
-on the result. Closing the live session stops outstanding commands; restoring a
-transcript does not restart them.
+`scripts/install.sh`, can start a workspace command in the background for
+eligible local development sessions. Ordinary background starts and
+`delivery: "steer"` inherit the same permission decision as foreground
+`host_exec` without adding approval: forbidden calls are denied, calls that
+need confirmation still require it, and background, steer, queue and
+foreground retain independent approval scopes so grants cannot be mixed.
+`delivery: "queue"` still requires one explicit one-call approval because it
+can start a new read-only model turn with usage charges. Same-session `task`
+`list`, `output`, `wait` and `stop` controls are automatic and bound to that
+live session. Ask the agent to collect its exit status with `task` before
+relying on the result. Closing the live session stops outstanding commands;
+restoring a transcript does not restart them.
 
 Under the default policy, approved project reads/searches are automatic; mutations and command execution require exact-call confirmation. This applies to both native and external executors. A headless consumer without an explicit approval handler receives a denial instead of automatic execution.
 

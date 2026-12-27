@@ -20,14 +20,26 @@ omit both tools and reject process dispatch. Strict, container, in-process,
 restored and builds without the feature retain their existing schemas and behavior.
 
 - `host_exec` without `background` or with `false` executes in the foreground.
-  `true` requires separate one-call `exec:background` approval, direct `argv`
-  and the configured sandbox/network policy. `write_dir` is unsupported in
-  the background. A receipt `{started:true,task_id}` confirms spawn only.
-  Start requires enough output budget for that receipt, every terminal
-  snapshot for its run/call identities and maximum task ID size, and a
-  non-empty `output` page; lower budgets are denied before spawn without
-  widening the caller's normal budget.
-- `task` requires one-call approval. `list` returns retained snapshots;
+  In these local development sessions, `background: true` with `delivery`
+  omitted or `"steer"` inherits the same per-call permission decision as the
+  equivalent foreground `host_exec` call and adds no separate background
+  approval: automatic where foreground is automatic, denied where foreground is
+  denied, and confirmation-bound where foreground requires approval. Direct
+  `argv`, the configured sandbox/network policy and the unsupported `write_dir`
+  restriction remain in force. Background (`exec:background`), steer
+  (`exec:background:steer`), queue (`exec:background:queue`) and foreground
+  execution retain independent approval scopes, so an approval granted for one
+  form cannot authorize another. `delivery: "queue"` always requires one
+  explicit one-call `exec:background:queue` approval because it authorizes a
+  new read-only model turn and its usage. A receipt `{started:true,task_id}`
+  confirms spawn only. Start requires enough output budget for that receipt,
+  every terminal snapshot for its run/call identities and maximum task ID
+  size, and a non-empty `output` page; lower budgets are denied before spawn
+  without widening the caller's normal budget.
+- `task` `list`, `output`, `wait` and `stop` controls are automatic without
+  per-call approval only in a live eligible local development session bound to
+  the installed session command tools; their scope is `tool:task` and they
+  authorize no other tool or session. `list` returns retained snapshots;
   `output`, `wait` and `stop` require the opaque `task_id`. `output` selects
   `stream` (`stdout` by default or `stderr`) and absolute byte `offset`
   (default zero). `offset`, `next`, `end`, `discarded`, `truncated` and
@@ -49,10 +61,11 @@ restored and builds without the feature retain their existing schemas and behavi
 
 When the Server confirms `task_completions` at session creation, background
 starts can request `delivery: "steer"` or `"queue"`. Omission always means
-explicit collection. Each choice has its own single-use approval scope;
-queue approval explicitly authorizes a new read-only model turn and its
-usage. Foreground calls, unknown delivery values and combinations with
-`write_dir` cannot request delivery. Only a terminal `task.wait` claims the
+explicit collection. Steering inherits the foreground permission decision and
+retains its own `exec:background:steer` scope; queue keeps one explicit
+one-call `exec:background:queue` approval that authorizes a new read-only model
+turn and its usage. Foreground calls, unknown delivery values and combinations
+with `write_dir` cannot request delivery. Only a terminal `task.wait` claims the
 notification explicitly. Polling a running task, listing or reading logs,
 task views, and stopping do not claim it. Terminal status remains inspectable
 after delivery. Task views reuse these snapshots and pages for
@@ -132,7 +145,7 @@ Unknown effects forbid blind retry. A caller timeout does not establish that an 
 
 ## Required Tests
 
-Cover registration/schema failure, incomplete calls, automatic scoped reads/searches, strict confirmation for mutations and apparently read-only commands, development project/temp automatic operations, external-path approval and session-directory reuse/isolation, read-only denial of automatic mutations, headless denial of confirmation-required calls without a handler, denied/stale/consumed approvals, changed arguments, scope enforcement, protected paths, output limits, cleanup, timeout with uncertain effects, and prevention of blind replay.
+Cover registration/schema failure, incomplete calls, automatic scoped reads/searches, strict confirmation for mutations and apparently read-only commands, development project/temp automatic operations, external-path approval and session-directory reuse/isolation, read-only denial of automatic mutations, headless denial of confirmation-required calls without a handler, denied/stale/consumed approvals, changed arguments, scope enforcement, protected paths, output limits, cleanup, timeout with uncertain effects, prevention of blind replay, and session-command policy inheritance, independent background/steer/queue scopes, explicit queue approval and automatic same-session `task` controls.
 
 ## Related Documents
 

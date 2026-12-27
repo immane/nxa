@@ -182,6 +182,7 @@ impl SessionAssembly {
             .ok_or_else(|| unavailable("local executor unavailable"))?;
         *port = exec;
         self.tools.push(control);
+        self.policy.enable_session_commands();
         Ok(())
     }
 

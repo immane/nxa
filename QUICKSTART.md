@@ -1125,6 +1125,12 @@ paging keeps valid UTF-8 characters intact; discarded or invalid bytes are
 shown lossily. `Ctrl+B` foreground transfer, in-process TUI task views and
 restored-session task views are not implemented.
 
+Running a workspace command in the background follows the same approval
+rules as running it in the foreground. The agent can list, read, wait for
+or stop tasks in the same live session without another prompt. `steer`
+reports completion to the current run. `queue` requires explicit approval
+because it can start a new read-only model turn and incur additional charges.
+
 Real local tools remain an explicit startup choice; the web page cannot switch
 on tools at runtime. Use, for example:
 

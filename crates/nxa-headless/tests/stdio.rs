@@ -4564,19 +4564,7 @@ fn background_task_script(pid_file: String) -> impl Fn(&Value) -> String + Send 
 ))]
 fn start_background_task(child: &mut StdioChild, id: &str, session: &str) -> String {
     let run = submit(child, id, session, "start-bg");
-    let notice = child.wait_for_event("approval-required", WAIT);
-    assert_eq!(notice["run"], run, "{notice:?}");
-    assert_eq!(
-        notice["payload"]["summary"], "run tool host_exec",
-        "{notice:?}"
-    );
-    assert_eq!(notice["payload"]["scope"], "exec:background", "{notice:?}");
-    let call = notice["payload"]["call"]
-        .as_str()
-        .expect("tool call identity")
-        .to_owned();
-    let approve_id = format!("approve-{id}");
-    assert_eq!(approve_notice(child, &approve_id, &notice), "accepted");
+    let mut call: Option<String> = None;
     let mut receipt = None;
     loop {
         let frame = child.wait_for_frame(WAIT, |frame| {
@@ -4584,16 +4572,35 @@ fn start_background_task(child: &mut StdioChild, id: &str, session: &str) -> Str
                 && frame.get("run").and_then(Value::as_str) == Some(run.as_str())
         });
         let payload = &frame["payload"];
-        if payload["type"] == "tool-finished" && payload["call"] == call.as_str() {
-            assert_eq!(payload["outcome"]["status"], "Succeeded", "{frame:?}");
-            let content = payload["outcome"]["content"]
-                .as_str()
-                .expect("receipt content");
-            receipt = Some(serde_json::from_str::<Value>(content).expect("receipt JSON"));
-        }
-        if payload["type"] == "run-finished" {
-            assert_eq!(payload["outcome"], "completed", "{frame:?}");
-            break;
+        assert_ne!(
+            payload["type"], "approval-required",
+            "background host_exec in an allowed development workspace must start without approval: {frame:?}"
+        );
+        match payload["type"].as_str() {
+            Some("tool-started") if payload["tool"] == "host_exec" => {
+                call = Some(
+                    payload["call"]
+                        .as_str()
+                        .expect("tool call identity")
+                        .to_owned(),
+                );
+            }
+            Some("tool-finished")
+                if call
+                    .as_deref()
+                    .is_some_and(|call_id| payload["call"] == call_id) =>
+            {
+                assert_eq!(payload["outcome"]["status"], "Succeeded", "{frame:?}");
+                let content = payload["outcome"]["content"]
+                    .as_str()
+                    .expect("receipt content");
+                receipt = Some(serde_json::from_str::<Value>(content).expect("receipt JSON"));
+            }
+            Some("run-finished") => {
+                assert_eq!(payload["outcome"], "completed", "{frame:?}");
+                break;
+            }
+            _ => {}
         }
     }
     let receipt = receipt.expect("start receipt was observed");

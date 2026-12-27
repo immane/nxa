@@ -513,7 +513,7 @@ impl Local {
                 .as_object()
                 .is_none_or(|obj| obj.len() != 2 + usize::from(delivery.is_some()))
         {
-            return Err("background workspace approval required");
+            return Err("invalid background command scope or arguments");
         }
         let argv: Vec<_> = args["argv"]
             .as_array()

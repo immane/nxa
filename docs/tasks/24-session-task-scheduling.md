@@ -81,9 +81,17 @@ behavior and compatibility tests. Record actual support in the user guides.
 ## Session controls
 
 - **Start:** `host_exec` with `background: true` requests asynchronous
-  execution. Preserve direct `argv`, workspace, network policy and sandbox
-  checks. Show background lifetime in the approval. A foreground-only grant
-  cannot silently authorize a process that outlives its run.
+  execution in eligible local development sessions. Preserve direct `argv`,
+  workspace, network policy and sandbox checks. Ordinary background starts and
+  `delivery: "steer"` inherit the same per-call permission decision as the
+  equivalent foreground command and add no separate approval: forbidden calls
+  are denied, automatic calls remain automatic, and calls that require
+  confirmation still prompt. Background, steer, queue and foreground execution
+  keep independent approval scopes so grants cannot be mixed. Show background
+  lifetime in any approval. A foreground-only grant cannot silently authorize
+  a process that outlives its run. `delivery: "queue"` always requires one
+  explicit one-call approval because it authorizes a new read-only model turn
+  and its usage.
 - **Observe:** one `task` tool with `action: "list"` or `"output"` returns
   bounded session-local snapshots. Use an opaque task ID, stream offsets,
   truncation indicators and a next cursor. Reading logs is repeatable and
@@ -95,6 +103,9 @@ behavior and compatibility tests. Record actual support in the user guides.
   stopping from confirmed termination. Report the observed outcome if
   normal exit won the race. Stopping cannot undo file or network effects.
 
+Same-session `task` `list`, `output`, `wait` and `stop` calls are automatic
+without per-call approval under the session-bound scope and never authorize
+another session or tool. Client UI manual stop confirmation remains unchanged.
 Omitting `background` preserves existing behavior. Reject unsupported
 requests explicitly; never fall back to unsandboxed execution or silently
 start a blocking command. Do not expose background controls to read-only
@@ -157,9 +168,10 @@ stop. The stdio TUI accepts `:tasks` and `/tasks` and shows a running count in
 the header; `←`/`→` select a task, `o`/`e` view stdout/stderr, `n` loads the
 next page, `s` then `y` confirms stop, and `r` returns to the list. Task
 views provide explicit observation and stop only and never claim completion
-notifications. In-process TUI and restored-session task views are not
-implemented. Container and Windows execution need separate lifecycle and
-sandbox evidence.
+notifications. Automatic model-facing `task` stop does not change this client
+UI manual stop confirmation. In-process TUI and restored-session task views
+are not implemented. Container and Windows execution need separate lifecycle
+and sandbox evidence.
 
 ## Follow-up: move a running command to the background
 
@@ -177,6 +189,7 @@ controlled local processes; no live provider is required.
 | Scenario | Required observation |
 | --- | --- |
 | Approval denied, expired or revoked; sandbox unavailable | No unauthorized spawn, fallback or leaked reservation. |
+| Foreground policy inheritance and scope isolation; queue approval; automatic same-session `task` controls | Background and steer match foreground allow/confirm/deny; queue still needs one explicit approval; grants never cross scopes or sessions; same-session controls need no approval while foreign or restored controls are denied. |
 | Concurrent starts at capacity; lost start reply | Limits hold, stop remains usable and reconciliation observes one process. |
 | Short command exits during registration; stop races completion | One terminal outcome, one cleanup owner and no duplicate notification. |
 | Output flood on both pipes; slow or absent reader | Bounded memory, visible truncation, responsive cancellation and no pipe deadlock. |

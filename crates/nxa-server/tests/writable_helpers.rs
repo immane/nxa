@@ -313,30 +313,12 @@ fn background_command_collects_after_parent_run_and_hides_controls_in_plan() {
         request.calls(vec![call("operation", tool, args)]);
         thread::scope(|scope| {
             let drain = scope.spawn(|| {
-                let mut approvals = 0;
                 super::tools_real::observe_tools(port, &session, &run, 1, |event| {
-                    if event["kind"] == "approval-required" {
-                        approvals += 1;
-                        let detail = &event["detail"];
-                        if tool == "host_exec" {
-                            assert!(
-                                detail.to_string().contains("may continue after this run"),
-                                "{detail}"
-                            );
-                        }
-                        let body = json!({"approval":detail["approval"],"call":detail["call"]});
-                        assert_eq!(
-                            post(
-                                port,
-                                &format!("/sessions/{session}/runs/{run}/approve"),
-                                &body.to_string()
-                            )
-                            .0,
-                            200
-                        );
-                    }
+                    assert_ne!(
+                        event["kind"], "approval-required",
+                        "{tool} requested unexpected approval: {event}"
+                    );
                 });
-                assert_eq!(approvals, 1);
             });
             let next = f.request();
             let result = next.tool_output(tool);
@@ -354,10 +336,12 @@ fn background_command_collects_after_parent_run_and_hides_controls_in_plan() {
     };
     let receipt = execute(
         "host_exec",
-        json!({"background":true,"argv":["/bin/sh","-c","while [ ! -f release ]; do /bin/sleep 0.05; done; exit 7"]}),
+        json!({"background":true,"argv":["/bin/sh","-c","while [ ! -f release ]; do /bin/sleep 0.05; done; printf done; exit 7"]}),
         false,
     );
     assert_eq!(receipt["started"], true);
+    let listed = execute("task", json!({"action":"list"}), false);
+    assert_eq!(listed[0]["task_id"], receipt["task_id"]);
     let running = execute(
         "task",
         json!({"action":"wait","timeout_ms":0,"task_id":receipt["task_id"]}),
@@ -371,6 +355,29 @@ fn background_command_collects_after_parent_run_and_hides_controls_in_plan() {
         false,
     );
     assert_eq!(result["exit_code"], 7);
+    let output = execute(
+        "task",
+        json!({"action":"output","task_id":receipt["task_id"]}),
+        false,
+    );
+    assert_eq!(output["text"], "done");
+    let live = execute(
+        "host_exec",
+        json!({"background":true,"argv":["/bin/sleep","20"]}),
+        false,
+    );
+    let stopped = execute(
+        "task",
+        json!({"action":"stop","task_id":live["task_id"]}),
+        false,
+    );
+    assert_eq!(stopped["task_id"], live["task_id"]);
+    let terminal = execute(
+        "task",
+        json!({"action":"wait","task_id":live["task_id"]}),
+        false,
+    );
+    assert_eq!(terminal["status"], "cancelled");
     let abandoned = execute(
         "host_exec",
         json!({"background":true,"argv":["/bin/sleep","20"]}),
@@ -515,14 +522,10 @@ fn background_command_server_shutdown_and_project_revocation_reap_live_jobs() {
         let receipt = thread::scope(|scope| {
             let drain = scope.spawn(|| {
                 super::tools_real::observe_tools(port, &session, &run, 1, |event| {
-                    if event["kind"] == "approval-required" {
-                        let detail = &event["detail"];
-                        let body = json!({"approval":detail["approval"],"call":detail["call"]});
-                        assert_eq!(
-                            post(port, &format!("{runs}/{run}/approve"), &body.to_string()).0,
-                            200
-                        );
-                    }
+                    assert_ne!(
+                        event["kind"], "approval-required",
+                        "background command requested unexpected approval: {event}"
+                    );
                 })
             });
             let next = upstream.recv_timeout(WAIT).unwrap();
@@ -677,8 +680,13 @@ fn check_command_follow_up(reply: impl FnOnce(Request), expected: &str) {
     let port = f.web.port;
     let receipt = thread::scope(|scope| {
         let drain = scope.spawn(|| {
+            let mut approvals = 0usize;
             super::tools_real::observe_tools(port, session, &run, 1, |event| {
                 if event["kind"] == "approval-required" {
+                    assert_eq!(
+                        approvals, 0,
+                        "queue command requested a second approval: {event}"
+                    );
                     let detail = &event["detail"];
                     assert_eq!(detail["scope"], "exec:background:queue");
                     assert!(
@@ -697,13 +705,19 @@ fn check_command_follow_up(reply: impl FnOnce(Request), expected: &str) {
                         .0,
                         200
                     );
+                    approvals += 1;
                 }
             });
+            approvals
         });
         let next = f.request();
         let result = next.tool_output("host_exec");
         next.answer();
-        drain.join().unwrap();
+        let approvals = drain.join().unwrap();
+        assert_eq!(
+            approvals, 1,
+            "queue command must request exactly one approval"
+        );
         result
     });
     let follow_up = f.request();
@@ -1152,19 +1166,10 @@ fn start_background_command(f: &Fixture, session: &str, script: &str) -> (String
     let receipt = thread::scope(|scope| {
         let drain = scope.spawn(|| {
             super::tools_real::observe_tools(port, session, &run, 1, |event| {
-                if event["kind"] == "approval-required" {
-                    let detail = &event["detail"];
-                    let body = json!({"approval": detail["approval"], "call": detail["call"]});
-                    assert_eq!(
-                        post(
-                            port,
-                            &format!("/sessions/{session}/runs/{run}/approve"),
-                            &body.to_string()
-                        )
-                        .0,
-                        200
-                    );
-                }
+                assert_ne!(
+                    event["kind"], "approval-required",
+                    "background command requested unexpected approval: {event}"
+                );
             });
         });
         let next = f.request();
