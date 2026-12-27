@@ -93,7 +93,7 @@ impl ProjectImageReader {
                 }
             }
         } else {
-            let mut pending = vec![(Path::new(directory).to_path_buf(), String::new())];
+            let mut pending = vec![(actual, String::new())];
             let mut visited = 0usize;
             while let Some((relative, prefix)) = pending.pop() {
                 if visited >= BROWSE_SCAN_LIMIT {

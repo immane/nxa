@@ -22,6 +22,8 @@ fn native_server_serves_embedded_web_and_ntfs_read_only() -> io::Result<()> {
     let checkout = fixture.root.join("checkout");
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#;
     fs::write(checkout.join("synthetic.svg"), svg)?;
+    fs::create_dir_all(checkout.join("assets/icons"))?;
+    fs::write(checkout.join("assets/icons/logo.svg"), svg)?;
     fs::write(checkout.join(".env"), "synthetic protected file")?;
     fs::write(fixture.root.join("outside.svg"), svg)?;
     fs::hard_link(fixture.root.join("outside.svg"), checkout.join("alias.svg"))?;
@@ -114,6 +116,17 @@ fn native_server_serves_embedded_web_and_ntfs_read_only() -> io::Result<()> {
     assert_eq!(
         entries["items"],
         json!([{ "name":"synthetic.svg", "directory": false }])
+    );
+    let nested = json_request(
+        port,
+        "POST",
+        files,
+        200,
+        Some(&json!({ "directory": "assets", "query": "svg" })),
+    )?;
+    assert_eq!(
+        nested["items"],
+        json!([{ "name": "icons/logo.svg", "directory": false }])
     );
     let hidden = json_request(port, "POST", files, 200, Some(&json!({ "query": ".env" })))?;
     assert_eq!(hidden["items"], json!([]));
