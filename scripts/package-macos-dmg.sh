@@ -54,11 +54,21 @@ cp "$ROOT/packaging/macos/Info.plist" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 install -m 755 "$BUILD/$TARGET/$PROFILE/nxa" "$APP/Contents/Resources/nxa"
 install -m 755 "$ROOT/scripts/config.sh" "$APP/Contents/Resources/nxa-config-multicall"
-"$SWIFTC" -sdk "$MACOS_SDK" -target arm64-apple-macos13.0 -parse-as-library -framework AppKit -framework Security -framework WebKit \
+# Pass the SDK to the Clang link step too. Otherwise the launcher can record
+# the deployment target as its SDK, changing WKWebView's native scrollbars.
+"$SWIFTC" -sdk "$MACOS_SDK" -target arm64-apple-macos13.0 \
+  -Xclang-linker -isysroot -Xclang-linker "$MACOS_SDK" \
+  -parse-as-library -framework AppKit -framework Security -framework WebKit \
   -Osize -D NXA_MULTICALL "$ROOT/packaging/macos/NXA/main.swift" -o "$APP/Contents/MacOS/nxa"
 # The launcher is re-signed by the packaging step; dropping its local symbols
 # keeps the bundle small without affecting the AppKit/WebKit entry points.
 strip -x "$APP/Contents/MacOS/nxa"
+expected_sdk=$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1,2)
+linked_sdk=$(xcrun vtool -show-build "$APP/Contents/MacOS/nxa" | awk '$1 == "sdk" {print $2}' | cut -d. -f1,2)
+if [ -z "$linked_sdk" ] || [ "$linked_sdk" != "$expected_sdk" ]; then
+  echo "Launcher SDK mismatch: expected $expected_sdk, found ${linked_sdk:-unknown}." >&2
+  exit 1
+fi
 chmod 755 "$APP/Contents/MacOS/nxa"
 
 STAGING=$(mktemp -d "${TMPDIR:-/private/var/folders}/nxa-dmg.XXXXXX")

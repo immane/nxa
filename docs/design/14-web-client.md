@@ -105,11 +105,10 @@ The shell uses:
 - bounded display sizes (200,000 characters per assistant item and 64,000
   characters per tool item) with explicit truncation notices.
 
-Scrollbars keep a transparent track so only the theme-aware thumb paints.
-The macOS App keeps its native scrollbar width and auto-hide behavior; do not
-put `scrollbar-width: thin` on a component scroll region such as
-`.sidebar-scroll`, because it defeats the App's `scrollbar-width: auto`
-override and restores the visible track frame on hover and drag.
+All scroll regions use native thin scrollbars with transparent tracks so the
+theme-aware thumb appears while scrolling and hides automatically. The sidebar
+scroll region extends into the sidebar's right padding without changing row
+width or position, keeping its scrollbar against the resize edge.
 
 The built-in Markdown renderer supports headings, paragraphs, emphasis, strong
 text, strikethrough, inline code, fenced code with a language label, ordered and

@@ -87,16 +87,21 @@ test('keyboard focus uses local cues instead of an outer ring', () => {
   assert.match(rows.body, /box-shadow:\s*inset 3px 0 var\(--accent\)\s*;/);
 });
 
-test('scrollbars keep a transparent track so hover and drag show only the thumb', () => {
+test('the App and browser share native thin scrollbars with transparent tracks', () => {
   assert.match(css, /--scrollbar-thumb:\s*color-mix\(in srgb, var\(--fg\) 38%, transparent\)\s*;/);
   assert.match(css, /\*\s*\{[^}]*scrollbar-width:\s*thin\s*;[^}]*scrollbar-color:\s*var\(--scrollbar-thumb\)\s+transparent\s*;/);
+  assert.doesNotMatch(css, /\.macos-app[^{]*\{[^}]*scrollbar-(?:width|color):/);
+  assert.doesNotMatch(css.slice(0, css.indexOf('@supports not (scrollbar-color: auto)')), /::-webkit-scrollbar/);
   const fallback = css.slice(css.indexOf('@supports not (scrollbar-color: auto)'));
   assert.match(fallback, /scrollbar-width:\s*auto\s*;/);
   assert.match(fallback, /\*::-webkit-scrollbar-thumb\s*\{[^}]*background:\s*var\(--scrollbar-thumb\)\s+padding-box\s*;/);
   assert.match(fallback, /\*::-webkit-scrollbar-track,\s*\*::-webkit-scrollbar-corner,\s*\*::-webkit-scrollbar-button\s*\{[^}]*background:\s*transparent\s*;/);
-  assert.match(css, /\.macos-app,\s*\.macos-app \*\s*\{\s*scrollbar-width:\s*auto\s*;\s*\}/);
-  const thin = rules.filter(({ body }) => /scrollbar-width:\s*thin\s*;/.test(body));
-  assert.deepEqual(thin.map(({ selectors }) => selectors), ['*'], 'no component scroll area may override thin');
+});
+
+test('sidebar scrollbars reach the sidebar edge without moving rows', () => {
+  const scroll = rule('.sidebar-scroll');
+  assert.match(scroll, /margin-right:\s*-10px\s*;/);
+  assert.match(scroll, /padding-right:\s*10px\s*;/);
 });
 
 test('framed controls keep their normal border', () => {

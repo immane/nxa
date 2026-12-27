@@ -460,20 +460,10 @@
   box-sizing: border-box;
 }
 
-/* Keep scrollbars to the thumb; the macOS overlay track frame appears on
-   hover and drag when the track is painted. Component scroll regions must not
-   override scrollbar-width back to thin: that would beat the App's auto rule
-   and disable the WebKit transparent-track fallback. */
+/* Use the same native scrollbar styling in the browser and desktop App. */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
-}
-
-/* Restore the App's native overlay scrollbar width and behavior while keeping
-   the transparent track. Do not lower this to zero specificity with :where. */
-.macos-app,
-.macos-app * {
-  scrollbar-width: auto;
 }
 
 @supports not (scrollbar-color: auto) {
@@ -742,6 +732,10 @@ body[data-sidebar="closed"] .sidebar {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  /* Reach the sidebar edge without moving rows from their padded position. */
+  margin-right: -10px;
+  padding-right: 10px;
+  scrollbar-width: thin;
 }
 
 .brand {
