@@ -362,7 +362,6 @@ export default {
   // Dynamic labels, runtime states, and settings feedback
   "Enter to steer · ⌘ Enter to queue": "Enter 引导当前任务 · ⌘ Enter 排队",
   "Enter to steer · Ctrl Enter to queue": "Enter 引导当前任务 · Ctrl Enter 排队",
-  "Pending · {count}": "待处理 · {count}",
   "Queued": "已排队",
   "Resume": "继续",
   "Steering queued": "引导已提交",

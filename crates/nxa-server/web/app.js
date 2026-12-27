@@ -3669,7 +3669,7 @@ function renderPromptInbox(inbox) {
     rows.push(row);
   };
   if (expired) statusRow('expired', `${expired} helper result${expired === 1 ? '' : 's'} expired before delivery.`);
-  if (items.length) statusRow('heading', inbox.paused || t('Pending · {count}', {count: items.length}));
+  if (items.length && inbox.paused) statusRow('heading', inbox.paused);
   const byId = new Map(previous.filter(row => row.dataset.promptId).map(row => [row.dataset.promptId, row]));
   for (const [index, item] of items.entries()) {
     const row = byId.get(item.id) || createPromptInboxRow(session, item.id);

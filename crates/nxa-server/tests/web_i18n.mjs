@@ -121,7 +121,7 @@ test('only the follow-browser preference reacts to browser language changes', as
 test('dynamic queue, shortcut, task, and side-question labels have Chinese translations', async () => {
   const { default: catalog } = await import('../web/zh-CN.mjs');
   for (const key of [
-    'Pending · {count}', 'Queued', 'Steer', 'Read only', 'Resume', 'Remove',
+    'Queued', 'Steer', 'Read only', 'Resume', 'Remove',
     'Enter to steer · ⌘ Enter to queue', 'Enter to steer · Ctrl Enter to queue',
     'Queue for after the current run', 'Side question',
     'Sending steer…', 'Steering queued', 'Queueing…', 'Sending…',
