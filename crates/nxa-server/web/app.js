@@ -143,7 +143,6 @@ const dom = {
   attachmentPicker: document.querySelector('#attachment-picker'),
   attachmentDraft: document.querySelector('#attachment-draft'),
   attachmentStatus: document.querySelector('#attachment-status'),
-  messageCapacity: document.querySelector('#message-capacity'),
   attachmentTooltip: document.querySelector('#attachment-tooltip'),
   skillsDialog: document.querySelector('#skills-dialog'),
   skillsStatus: document.querySelector('#skills-status'),
@@ -3307,7 +3306,7 @@ function updateControls() {
   dom.taskThinking.disabled = !connected || state.thinkingSaving || Boolean(state.configSaving);
   dom.saveThinking.disabled = !connected || state.thinkingSaving || Boolean(state.configSaving);
   updateMessagePlaceholder();
-  updateMessageCapacity();
+  syncMessageLimitState();
   const savedBusy = sessionSwitchLocked() || Boolean(state.projectSaving);
   for (const button of dom.sidebarTree.querySelectorAll('.tree-session-open')) {
     button.disabled = savedBusy;
@@ -3347,7 +3346,9 @@ function updateMessagePlaceholder() {
   label(dom.message, placeholder, undefined, 'placeholder');
 }
 
-let messageCapacityInput = null;
+const MAX_MESSAGE_BYTES = 65_536;
+let lastCheckedMessage = null;
+let messageLimitRejected = false;
 
 function utf8ByteLength(text) {
   let bytes = 0;
@@ -3358,24 +3359,57 @@ function utf8ByteLength(text) {
   return bytes;
 }
 
-function updateMessageCapacity() {
-  const field = dom.message;
-  const status = dom.messageCapacity;
-  if (!field || !status) return;
+function utf8Prefix(text, limit) {
+  let bytes = 0;
+  let end = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0);
+    const size = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (bytes + size > limit) break;
+    bytes += size;
+    end += char.length;
+  }
+  return text.slice(0, end);
+}
+
+function markMessageLimitRejected() {
+  messageLimitRejected = true;
+  if (dom.composer) dom.composer.dataset.limit = 'true';
+}
+
+function messageInsertWouldExceed(field, inserted) {
   const value = field.value || '';
-  if (value === messageCapacityInput) return;
-  messageCapacityInput = value;
-  const limit = 65_536;
-  const format = (size) => {
-    if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MiB`;
-    if (size >= 1024) return `${(size / 1024).toFixed(1)} KiB`;
-    return `${size} B`;
-  };
-  const bytes = utf8ByteLength(value);
-  const over = bytes > limit;
-  const difference = Math.abs(limit - bytes);
-  status.textContent = `${format(bytes)} / ${format(limit)} · ${format(difference)} ${over ? 'over limit' : 'left'}`;
-  status.dataset.over = String(over);
+  const start = field.selectionStart ?? value.length;
+  const end = field.selectionEnd ?? start;
+  return utf8ByteLength(value.slice(0, start) + inserted + value.slice(end)) > MAX_MESSAGE_BYTES;
+}
+
+function syncMessageLimitState() {
+  const field = dom.message;
+  if (!field) return;
+  let value = field.value || '';
+  if (value !== lastCheckedMessage) {
+    messageLimitRejected = false;
+    lastCheckedMessage = value;
+  }
+  if (utf8ByteLength(value) > MAX_MESSAGE_BYTES) {
+    const prefix = utf8Prefix(value, MAX_MESSAGE_BYTES);
+    const selection = Math.min(field.selectionEnd ?? prefix.length, prefix.length);
+    field.value = prefix;
+    if (typeof field.setSelectionRange === 'function') field.setSelectionRange(selection, selection);
+    value = prefix;
+    lastCheckedMessage = value;
+    messageLimitRejected = true;
+  }
+  if (dom.composer) {
+    dom.composer.dataset.limit = String(messageLimitRejected || utf8ByteLength(value) >= MAX_MESSAGE_BYTES);
+  }
+}
+
+function messageInsertionText(event) {
+  if (typeof event.inputType !== 'string' || !event.inputType.startsWith('insert')) return null;
+  if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') return '\n';
+  return typeof event.data === 'string' ? event.data : null;
 }
 
 function resetRunState() {
@@ -10148,9 +10182,23 @@ dom.attachmentPicker.addEventListener('change', () => {
 });
 dom.message.addEventListener('paste', (event) => {
   const files = pastedFiles(event.clipboardData);
-  if (!files.length) return;
-  event.preventDefault();
-  addDraftAttachments(files);
+  if (files.length) {
+    event.preventDefault();
+    addDraftAttachments(files);
+    return;
+  }
+  const text = event.clipboardData?.getData('text/plain') || '';
+  if (text && messageInsertWouldExceed(dom.message, text)) {
+    event.preventDefault();
+    markMessageLimitRejected();
+  }
+});
+dom.message.addEventListener('beforeinput', (event) => {
+  const inserted = messageInsertionText(event);
+  if (inserted !== null && messageInsertWouldExceed(dom.message, inserted)) {
+    event.preventDefault();
+    markMessageLimitRejected();
+  }
 });
 let leaveComposerOnTab = false;
 dom.message.addEventListener('blur', () => {
@@ -10167,6 +10215,7 @@ dom.message.addEventListener('compositionstart', () => {
 });
 dom.message.addEventListener('compositionend', () => refreshComposerMenu());
 dom.message.addEventListener('input', (event) => {
+  syncMessageLimitState();
   updateControls();
   if (!event.isComposing) refreshComposerMenu();
 });

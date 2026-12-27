@@ -199,28 +199,41 @@ test('the composer recognizes PNG and JPEG without using model metadata', () => 
   assert.equal(vm.runInContext(`imageMime({ name: 'drawing.svg', type: 'image/svg+xml' })`, context), '');
 });
 
-test('message capacity reports UTF-8 bytes and remaining room', () => {
-  const capacity = {
-    dataset: {},
-    textContent: '',
-  };
-  const context = vm.createContext({
-    dom: {
-      message: { value: 'a'.repeat(1024) },
-      messageCapacity: capacity,
+test('message input is capped at 64 KiB and marks the composer frame', () => {
+  const composer = { dataset: {} };
+  const field = {
+    value: 'a'.repeat(1024),
+    selectionStart: 1024,
+    selectionEnd: 1024,
+    setSelectionRange(start, end) {
+      this.selectionStart = start;
+      this.selectionEnd = end;
     },
-  });
+  };
+  const context = vm.createContext({ dom: { composer, message: field } });
   vm.runInContext(source.slice(
-    source.indexOf('let messageCapacityInput = null;'),
+    source.indexOf('const MAX_MESSAGE_BYTES = 65_536;'),
     source.indexOf('function resetRunState('),
   ), context);
-  vm.runInContext('updateMessageCapacity()', context);
-  assert.equal(capacity.textContent, '1.0 KiB / 64.0 KiB · 63.0 KiB left');
-  assert.equal(capacity.dataset.over, 'false');
-  context.dom.message.value = 'é'.repeat(32769);
-  vm.runInContext('updateMessageCapacity()', context);
-  assert.equal(capacity.textContent, '64.0 KiB / 64.0 KiB · 2 B over limit');
-  assert.equal(capacity.dataset.over, 'true');
+  vm.runInContext('syncMessageLimitState()', context);
+  assert.equal(composer.dataset.limit, 'false');
+  field.value = 'é'.repeat(32768);
+  field.selectionStart = field.value.length;
+  field.selectionEnd = field.value.length;
+  vm.runInContext('syncMessageLimitState()', context);
+  assert.equal(composer.dataset.limit, 'true');
+  assert.equal(vm.runInContext("messageInsertWouldExceed(dom.message, 'x')", context), true);
+  field.value += 'x';
+  field.selectionStart = field.value.length;
+  field.selectionEnd = field.value.length;
+  vm.runInContext('syncMessageLimitState()', context);
+  assert.equal(field.value, 'é'.repeat(32768));
+  assert.equal(composer.dataset.limit, 'true');
+  field.value = 'short';
+  field.selectionStart = field.value.length;
+  field.selectionEnd = field.value.length;
+  vm.runInContext('syncMessageLimitState()', context);
+  assert.equal(composer.dataset.limit, 'false');
 });
 
 test('draft attachments show size and remaining capacity', () => {

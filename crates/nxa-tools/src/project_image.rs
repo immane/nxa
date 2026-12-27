@@ -75,31 +75,90 @@ impl ProjectImageReader {
             return None;
         }
         let fd = self.root.open_directory(&path).ok()?;
-        let entries = Dir::read_from(&fd).ok()?;
         let query = query.to_lowercase();
         let mut results = Vec::new();
         let mut truncated = false;
-        for (index, entry) in entries.enumerate() {
-            if index >= BROWSE_SCAN_LIMIT {
-                truncated = true;
-                break;
+        if query.is_empty() {
+            let entries = Dir::read_from(&fd).ok()?;
+            for (index, entry) in entries.enumerate() {
+                if index >= BROWSE_SCAN_LIMIT {
+                    truncated = true;
+                    break;
+                }
+                let Ok(entry) = entry else {
+                    continue;
+                };
+                let Some(name) = entry.file_name().to_str().ok() else {
+                    continue;
+                };
+                if hidden(name) || !safe(name) {
+                    continue;
+                }
+                let is_dir = match entry.file_type() {
+                    FileType::Directory => true,
+                    FileType::RegularFile => false,
+                    _ => continue,
+                };
+                if !self.policy.is_protected(&path.join(name)) {
+                    results.push((name.to_owned(), is_dir));
+                }
             }
-            let Ok(entry) = entry else {
-                continue;
-            };
-            let Some(name) = entry.file_name().to_str().ok() else {
-                continue;
-            };
-            if hidden(name) || !safe(name) || !name.to_lowercase().contains(&query) {
-                continue;
-            }
-            let is_dir = match entry.file_type() {
-                FileType::Directory => true,
-                FileType::RegularFile => false,
-                _ => continue,
-            };
-            if !self.policy.is_protected(&path.join(name)) {
-                results.push((name.to_owned(), is_dir));
+        } else {
+            let mut pending = vec![(path.clone(), String::new())];
+            let mut visited = 0usize;
+            while let Some((directory, prefix)) = pending.pop() {
+                if visited >= BROWSE_SCAN_LIMIT {
+                    truncated = true;
+                    break;
+                }
+                let Ok(directory_fd) = self.root.open_directory(&directory) else {
+                    continue;
+                };
+                let Ok(entries) = Dir::read_from(&directory_fd) else {
+                    continue;
+                };
+                for entry in entries {
+                    if visited >= BROWSE_SCAN_LIMIT {
+                        truncated = true;
+                        break;
+                    }
+                    visited += 1;
+                    let Ok(entry) = entry else {
+                        continue;
+                    };
+                    let Some(name) = entry.file_name().to_str().ok() else {
+                        continue;
+                    };
+                    if hidden(name) || !safe(name) {
+                        continue;
+                    }
+                    let display = if prefix.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{prefix}/{name}")
+                    };
+                    if display.len() > MAX_PATH_LEN {
+                        continue;
+                    }
+                    let child = directory.join(name);
+                    if self.policy.is_protected(&child) {
+                        continue;
+                    }
+                    let is_dir = match entry.file_type() {
+                        FileType::Directory => true,
+                        FileType::RegularFile => false,
+                        _ => continue,
+                    };
+                    if name.to_lowercase().contains(&query) {
+                        results.push((display.clone(), is_dir));
+                    }
+                    if is_dir {
+                        pending.push((child, display));
+                    }
+                }
+                if truncated {
+                    break;
+                }
             }
         }
         results.sort_unstable_by(|(a, ad), (b, bd)| bd.cmp(ad).then_with(|| a.cmp(b)));

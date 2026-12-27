@@ -124,12 +124,12 @@ and restored history also preview project images, for example
 `![Plot](resources/assets/plot.svg)`. Clicking a Markdown image or a project-image
 canvas opens a full-screen dark overlay with the image fitted to the viewport;
 clicking anywhere or pressing Escape closes it. In the macOS workspace,
-right-click an image to preview it in a separate native window or choose a
-save location. Project-image previews save as PNG; supported raster images
-retain their downloaded format. If a remote image redirects to a different
-origin, open or save it in your browser instead. Project-image canvases are
-rasterized to a PNG data URL for the overlay, so SVG markup is never attached
-as a page link. Math uses the browser's native MathML, with
+right-click an image to open it with the system-associated application or
+choose a save location. Project-image previews save as PNG; supported raster
+images retain their downloaded format. If a remote image redirects to a
+different origin, open or save it in your browser instead. Project-image
+canvases are rasterized to a PNG data URL for the overlay, so SVG markup is
+never attached as a page link. Math uses the browser's native MathML, with
 no external assets. It supports `$...$` and `\(...\)` inline, and `$$...$$` and `\[...\]` on
 their own lines. The built-in TeX subset includes common symbols and functions,
 scripts and operator limits, fractions, indexed roots, binomials, accents,

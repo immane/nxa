@@ -2454,6 +2454,11 @@ pre {
   border-color: var(--accent);
 }
 
+.composer[data-limit="true"],
+.composer[data-limit="true"]:has(textarea:focus) {
+  border-color: var(--danger);
+}
+
 .attachment-draft {
   display: flex;
   flex-wrap: wrap;
@@ -2486,8 +2491,7 @@ pre {
 }
 
 .attachment-chip small,
-.attachment-status,
-.message-capacity {
+.attachment-status {
   color: var(--muted);
 }
 
@@ -2496,16 +2500,6 @@ pre {
   color: var(--muted);
   font-size: 0.78rem;
   overflow-wrap: anywhere;
-}
-
-.message-capacity {
-  margin: 0 12px 8px;
-  font-size: 0.78rem;
-  overflow-wrap: anywhere;
-}
-
-.message-capacity[data-over="true"] {
-  color: var(--danger);
 }
 
 .skill-draft {
@@ -4179,7 +4173,6 @@ dialog .theme-card {
   }
 
   .attachment-status,
-  .message-capacity,
   .skill-draft {
     overflow: auto;
     overflow-wrap: anywhere;

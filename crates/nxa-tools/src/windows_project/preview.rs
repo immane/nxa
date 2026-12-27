@@ -60,37 +60,105 @@ impl ProjectImageReader {
         if initial.blocks(&actual, directory.identity()) {
             return None;
         }
-        let listing = directory.list(BROWSE_SCAN_LIMIT).ok()?;
-        let mut truncated = listing.truncated;
-        let entries = listing.entries;
-        let protection = Protection::capture(&project, &home, &context).ok()?;
-        if directory.actual_path().ok()? != actual
-            || protection.blocks(&actual, directory.identity())
-        {
-            return None;
-        }
         let query = query.to_lowercase();
         let mut results = Vec::new();
-        for entry in entries {
-            context.check_active().ok()?;
-            let Some(name) = entry
-                .name
-                .to_str()
-                .filter(|name| safe(name) && !hidden(name))
-            else {
-                continue;
-            };
-            if !name.to_lowercase().contains(&query) {
-                continue;
-            }
-            let Ok(Some((id, current))) = directory.inspect_entry(&entry.name) else {
-                continue;
-            };
-            if current.parent() == Some(actual.as_path())
-                && current.file_name() == Some(entry.name.as_os_str())
-                && !protection.blocks(&current, id)
+        let mut truncated = false;
+        if query.is_empty() {
+            let listing = directory.list(BROWSE_SCAN_LIMIT).ok()?;
+            truncated = listing.truncated;
+            let entries = listing.entries;
+            let protection = Protection::capture(&project, &home, &context).ok()?;
+            if directory.actual_path().ok()? != actual
+                || protection.blocks(&actual, directory.identity())
             {
-                results.push((name.to_owned(), entry.is_dir));
+                return None;
+            }
+            for entry in entries {
+                context.check_active().ok()?;
+                let Some(name) = entry
+                    .name
+                    .to_str()
+                    .filter(|name| safe(name) && !hidden(name))
+                else {
+                    continue;
+                };
+                let Ok(Some((id, current))) = directory.inspect_entry(&entry.name) else {
+                    continue;
+                };
+                if current.parent() == Some(actual.as_path())
+                    && current.file_name() == Some(entry.name.as_os_str())
+                    && !protection.blocks(&current, id)
+                {
+                    results.push((name.to_owned(), entry.is_dir));
+                }
+            }
+        } else {
+            let mut pending = vec![(Path::new(directory).to_path_buf(), String::new())];
+            let mut visited = 0usize;
+            while let Some((relative, prefix)) = pending.pop() {
+                if visited >= BROWSE_SCAN_LIMIT {
+                    truncated = true;
+                    break;
+                }
+                let Ok(mut opened) = project.open_directory(&relative) else {
+                    continue;
+                };
+                let Ok(opened_actual) = opened.actual_path() else {
+                    continue;
+                };
+                if initial.blocks(&opened_actual, opened.identity()) {
+                    continue;
+                }
+                let remaining = BROWSE_SCAN_LIMIT - visited;
+                let Ok(listing) = opened.list(remaining) else {
+                    continue;
+                };
+                let Ok(protection) = Protection::capture(&project, &home, &context) else {
+                    continue;
+                };
+                if opened.actual_path().ok().as_ref() != Some(&opened_actual)
+                    || protection.blocks(&opened_actual, opened.identity())
+                {
+                    continue;
+                }
+                visited += listing.scanned;
+                truncated |= listing.truncated;
+                for entry in listing.entries {
+                    context.check_active().ok()?;
+                    let Some(name) = entry
+                        .name
+                        .to_str()
+                        .filter(|name| safe(name) && !hidden(name))
+                    else {
+                        continue;
+                    };
+                    let display = if prefix.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{prefix}/{name}")
+                    };
+                    if display.len() > MAX_PATH_LEN {
+                        continue;
+                    }
+                    let Ok(Some((id, current))) = opened.inspect_entry(&entry.name) else {
+                        continue;
+                    };
+                    if current.parent() != Some(opened_actual.as_path())
+                        || current.file_name() != Some(entry.name.as_os_str())
+                        || protection.blocks(&current, id)
+                    {
+                        continue;
+                    }
+                    if name.to_lowercase().contains(&query) {
+                        results.push((display.clone(), entry.is_dir));
+                    }
+                    if entry.is_dir {
+                        pending.push((current, display));
+                    }
+                }
+                if truncated {
+                    break;
+                }
             }
         }
         results.sort_unstable_by(|(a, ad), (b, bd)| bd.cmp(ad).then_with(|| a.cmp(b)));

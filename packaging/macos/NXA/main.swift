@@ -49,7 +49,7 @@ private final class TitlebarDragHandler: NSObject, WKScriptMessageHandler {
 }
 
 @MainActor
-private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownloadDelegate, NSWindowDelegate {
+private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownloadDelegate {
     static let script = """
         document.addEventListener('contextmenu', event => {
             if (!event.isTrusted || !(event.target instanceof Element)) return;
@@ -81,7 +81,6 @@ private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownlo
     nonisolated private static let maxBytes = 16 * 1024 * 1024
     private let origin: URL
     private var downloads: [ObjectIdentifier: ImageDownload] = [:]
-    private var previews: [ObjectIdentifier: NSWindow] = [:]
 
     init(origin: URL) { self.origin = origin }
 
@@ -106,7 +105,7 @@ private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownlo
               let source = message.body as? String, source.utf8.count <= 24 * 1024 * 1024,
               let url = URL(string: source), isImageURL(url) else { return }
         let menu = NSMenu()
-        for (title, action) in [("Open Image in New Window", #selector(openImage(_:))),
+        for (title, action) in [("Open Image", #selector(openImage(_:))),
                                 ("Download Image…", #selector(saveImage(_:)))] {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
@@ -186,12 +185,12 @@ private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownlo
     func downloadDidFinish(_ download: WKDownload) {
         let id = ObjectIdentifier(download)
         guard let entry = downloads[id] else { return }
-        defer { removeDownload(id) }
         let file = entry.directory.appendingPathComponent("image")
         guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Self.maxBytes,
               let source = CGImageSourceCreateWithURL(file as CFURL, nil),
               let type = CGImageSourceGetType(source), let imageType = UTType(type as String),
               imageType.conforms(to: .image) else {
+            removeDownload(id)
             showError(in: download.webView?.window)
             return
         }
@@ -199,9 +198,11 @@ private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownlo
         let name = stem.isEmpty || stem == "." || stem == ".." ? "Image" : stem
         if entry.save {
             guard let data = try? Data(contentsOf: file) else {
+                removeDownload(id)
                 showError(in: download.webView?.window)
                 return
             }
+            removeDownload(id)
             let owner = download.webView?.window
             let panel = NSSavePanel()
             panel.allowedContentTypes = [imageType]
@@ -215,30 +216,26 @@ private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownlo
             else { panel.begin(completionHandler: complete) }
             return
         }
-        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                       kCGImageSourceCreateThumbnailWithTransform: true,
-                       kCGImageSourceThumbnailMaxPixelSize: 2400] as CFDictionary
-        guard let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
+        let directory = entry.directory
+        let opened = directory.appendingPathComponent(
+            name + (imageType.preferredFilenameExtension.map { ".\($0)" } ?? "")
+        )
+        do {
+            try FileManager.default.moveItem(at: file, to: opened)
+        } catch {
+            removeDownload(id)
             showError(in: download.webView?.window)
             return
         }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                              backing: .buffered, defer: false)
-        window.title = name
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        previews[ObjectIdentifier(window)] = window
-        let image = NSImageView(image: NSImage(cgImage: preview, size: .zero))
-        image.imageScaling = .scaleProportionallyUpOrDown
-        window.contentView = image
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow else { return }
-        previews.removeValue(forKey: ObjectIdentifier(window))
+        downloads.removeValue(forKey: id)
+        guard NSWorkspace.shared.open(opened) else {
+            try? FileManager.default.removeItem(at: directory)
+            showError(in: download.webView?.window)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+            try? FileManager.default.removeItem(at: directory)
+        }
     }
 
     func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {

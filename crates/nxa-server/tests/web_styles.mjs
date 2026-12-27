@@ -116,6 +116,14 @@ test('composer only highlights its frame when the message field has focus', () =
   assert.match(rule('.composer textarea:focus-visible'), /outline:\s*none\s*;/);
 });
 
+test('composer uses a red frame at the message byte limit', () => {
+  const limit = rules.find(({ selectors }) =>
+    selectors.split(',').some(selector => selector.trim() === '.composer[data-limit="true"]'));
+  assert.match(limit?.body ?? '', /border-color:\s*var\(--danger\)\s*;/);
+  assert.doesNotMatch(html, /id="message-capacity"/);
+  assert.doesNotMatch(css, /\.message-capacity/);
+});
+
 test('appearance options mark the visible label separately from selection', () => {
   for (const selector of [
     '.segmented input:focus-visible + span',
