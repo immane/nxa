@@ -87,7 +87,8 @@ ln -s /Applications "$STAGING/disk/Applications"
 # HFS+ compresses smaller than APFS for this bundle. ULMO requires macOS
 # 10.15 or later; the app targets macOS 13.
 hdiutil create -volname "nxa" -srcfolder "$STAGING/disk" -fs HFS+ -format ULMO "$STAGING/stock.dmg"
-python3 "$ROOT/scripts/repack-macos-dmg.py" "$STAGING/stock.dmg" "$STAGING/package.dmg"
+python3 "$ROOT/scripts/repack-macos-dmg.py" "$STAGING/stock.dmg" "$STAGING/package.dmg" \
+  --multicall "$APP/Contents/Resources/nxa"
 BYTES=$(wc -c < "$STAGING/package.dmg")
 if [ "$BYTES" -ge 1474560 ]; then
   echo "DMG exceeds the floppy budget: $BYTES bytes (must be < 1474560)." >&2

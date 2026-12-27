@@ -202,6 +202,24 @@ both zero exits. Each of the four streams produced 10,000,000 bytes and
 reported 9,983,616 discarded bytes, leaving 16,384 bytes per stream.
 Server high-water RSS through collection was **10,878,976 B** (not child RSS).
 
+At `8f897e2`, using the same toolchain and overlay with XZ 5.8.4, the
+original packager produced a **1,478,830 B** internal 24A–C DMG. The revised
+[ULMO repacker](../../scripts/repack-macos-dmg.py) locates the signed
+multicall in contiguous HFS+ data, splits at sector-aligned Mach-O section
+boundaries and applies ARM64 BCJ only to the code region. It retains the
+4 MiB run cap and checks each compressed block by decoding it.
+
+| Build | Signed multicall | Rebuilt DMG | Usable growth |
+| --- | ---: | ---: | ---: |
+| `container` | 4,394,464 B | 1,439,898 B | 34,661 B |
+| `container,nxa-server/session-tasks-internal` | 4,443,968 B | 1,454,250 B | 20,309 B |
+
+Both rebuilt images passed `check-macos-dmg.sh` on macOS 26.3.1. To isolate
+compression from small image creation differences, repacking the same
+internal stock image with both strategies yielded **1,478,826 → 1,454,250 B**
+(24,576 B saved). All 14,950 internal and 14,580 default logical sectors
+matched their respective inputs. Older macOS versions remain unverified.
+
 Run `cargo test --locked --offline -p nxa-schedule -p nxa-server -p nxa-tools -p nxa-runtime
 --features nxa-server/session-tasks-internal --lib --test behavior --
 command::tests inbox::tests exec::tasks background_command_collects
