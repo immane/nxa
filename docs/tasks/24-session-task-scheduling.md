@@ -70,7 +70,7 @@ process or model provider.
 | 24A | Measure a fresh baseline. Exercise session ownership, admission, bounded output and cleanup behind an internal execution boundary. | Demonstrate cancellation and process cleanup under load before exposing a tool. |
 | 24B | Add explicit start, list, output, wait and stop for eligible local sessions. | A second turn can collect a command from the first. Foreground behavior and unsupported hosts remain unchanged. |
 | 24C | Extract `nxa-schedule`, then add opt-in completion delivery where supported. | Existing scheduling behavior is preserved. Explicit collection and automatic delivery cannot inject duplicate results. |
-| 24D | Add TUI and Web task views, running counts and stop controls. Evaluate foreground transfer separately. | Switching sessions, reconnecting and slow clients preserve ownership and bounded memory. |
+| 24D | Add TUI and Web task views, running counts and stop controls. | Switching sessions, reconnecting and slow clients preserve ownership and bounded memory. |
 
 24A–B are the minimum useful release. Gate each later slice on measured
 cost and demand. Before exposure, update the affected [tool](../contracts/02-tool.md),
@@ -157,10 +157,16 @@ stop. The stdio TUI accepts `:tasks` and `/tasks` and shows a running count in
 the header; `←`/`→` select a task, `o`/`e` view stdout/stderr, `n` loads the
 next page, `s` then `y` confirms stop, and `r` returns to the list. Task
 views provide explicit observation and stop only and never claim completion
-notifications. `Ctrl+B` foreground transfer, in-process TUI task views and
-restored-session task views are not implemented. Evaluate foreground transfer
-separately. Container and Windows execution need separate lifecycle and
+notifications. In-process TUI and restored-session task views are not
+implemented. Container and Windows execution need separate lifecycle and
 sandbox evidence.
+
+## Future idea: move a running command to the background (unscheduled)
+
+While a foreground command is running, the user could press `Ctrl+B` to
+let the agent continue working while the same command finishes in the
+background. The user could then check its output or stop it in `/tasks`.
+The shortcut is tentative. No milestone or release is assigned.
 
 ## Acceptance and size gates
 
