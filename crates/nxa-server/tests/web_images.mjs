@@ -44,6 +44,21 @@ function fixture() {
   };
 }
 
+test('project images beyond the fourth are registered for lazy loading', () => {
+  const previews = Array.from({ length: 6 }, () => ({ dataset: {} }));
+  const observed = [];
+  const context = vm.createContext({
+    state: {},
+    projectImageObserver: { observe: target => observed.push(target) },
+  });
+  vm.runInContext(source.slice(
+    source.indexOf('function observeProjectImages('),
+    source.indexOf('function appendMarkdownImage('),
+  ), context);
+  context.observeProjectImages({ querySelectorAll: () => previews }, 'session');
+  assert.deepEqual(observed, previews);
+});
+
 test('clicking a rendered image opens a full-screen preview with its source and description', () => {
   const f = fixture();
   const opened = f.run(`enlargeImage({

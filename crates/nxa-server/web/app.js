@@ -4583,7 +4583,7 @@ async function loadProjectImage(placeholder, session, target) {
 function observeProjectImages(container, session) {
   const view = state.savedView;
   if (view && view.id === session && view.restoreState !== 'ready') return;
-  const previews = Array.from(container.querySelectorAll('[data-project-image]')).slice(0, 4);
+  const previews = container.querySelectorAll('[data-project-image]');
   if (!previews.length) return;
   projectImageObserver ??= new IntersectionObserver((entries, observer) => {
     for (const { target, isIntersecting } of entries) {
