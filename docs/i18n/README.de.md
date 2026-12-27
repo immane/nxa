@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Lizenz: MIT" /></a>
-  <a href="../releases/v0.5.3-beta.0.md"><img src="https://img.shields.io/badge/Stage-0.5.4--beta.1-orange.svg" alt="Phase: Beta" /></a>
+  <a href="../releases/v0.5.4-beta.1.md"><img src="https://img.shields.io/badge/Stage-0.5.4--beta.1-orange.svg" alt="Phase: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -215,7 +215,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## Erste Schritte
 
-**Upgrade unter macOS oder Linux?** [Prüfe zuerst deinen Sitzungsspeicher](../releases/v0.5.3-beta.0.md).
+**Upgrade unter macOS oder Linux?** [Prüfe zuerst deinen Sitzungsspeicher](../releases/v0.5.4-beta.1.md).
 Der neue Index erfordert ein Titelfeld, auch für Nutzer, die von
 v0.5.2-beta.0 kommen. Das eigenständige Migrationsskript ist nur für macOS verfügbar.
 
@@ -434,7 +434,7 @@ ist experimentell. [Sicherheit](../../SECURITY.md) ·
 ## Projektstatus
 
 **0.5.4-beta.1.** nxa ist in der Beta-Phase. Die Erweiterungskontrolle auf
-Anwendungsebene ist experimentell und optional. Siehe die [Versionshinweise](../releases/v0.5.3-beta.0.md),
+Anwendungsebene ist experimentell und optional. Siehe die [Versionshinweise](../releases/v0.5.4-beta.1.md),
 die [Entwicklungsmeilensteine](../tasks/08-architecture-migration.md) und den
 [Leitfaden für Mitwirkende](../../CONTRIBUTING.md).
 
