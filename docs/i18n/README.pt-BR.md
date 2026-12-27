@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Licença: MIT" /></a>
-  <a href="../releases/v0.5.2-beta.5.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.5-orange.svg" alt="Estágio: Beta" /></a>
+  <a href="../releases/v0.5.3-beta.0.md"><img src="https://img.shields.io/badge/Stage-0.5.3--beta.0-orange.svg" alt="Estágio: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -213,7 +213,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## Como começar
 
-**Atualizando no macOS ou Linux?** [Verifique primeiro seu armazenamento de sessões](../releases/v0.5.2-beta.5.md).
+**Atualizando no macOS ou Linux?** [Verifique primeiro seu armazenamento de sessões](../releases/v0.5.3-beta.0.md).
 O novo índice exige um campo de título, inclusive para usuários vindos da
 v0.5.2-beta.0. O script de migração autônomo é exclusivo para macOS.
 
@@ -434,9 +434,9 @@ experimental. [Segurança](../../SECURITY.md) ·
 
 ## Status do projeto
 
-**0.5.2-beta.5.** O nxa está em beta. O controle de extensões no nível da
+**0.5.3-beta.0.** O nxa está em beta. O controle de extensões no nível da
 aplicação é experimental e opcional. Veja as
-[notas de versão](../releases/v0.5.2-beta.5.md), os
+[notas de versão](../releases/v0.5.3-beta.0.md), os
 [marcos de desenvolvimento](../tasks/08-architecture-migration.md) e o
 [guia de contribuição](../../CONTRIBUTING.md).
 
