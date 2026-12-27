@@ -967,6 +967,12 @@ rewritten by this projection. Unknown windows and opaque provider continuations
 do not enable it. If the retained evidence still exhausts the window, the run
 stops rather than silently discarding it.
 
+When compaction would leave only internal context after a new prompt, nxa
+places that context before the prompt in the model request. This prevents
+providers from treating it as a partially written answer. An exact echo of
+retained evidence or derived memory is rejected as a protocol error rather
+than saved as a successful reply.
+
 Input occupancy is an estimate, not a tokenizer-exact measurement or cumulative
 run usage. It includes instructions, runtime notes, conversation/reasoning, and
 tool schemas. Output tokens have a separate ceiling from response/tool bytes;

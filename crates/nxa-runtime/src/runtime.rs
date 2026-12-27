@@ -3812,13 +3812,17 @@ impl Runtime {
                     active.token.cancel();
                     return;
                 }
-                prefix
-                    .text
-                    .entry(item_key.clone())
-                    .or_default()
-                    .push_str(&text);
+                let accumulated = prefix.text.entry(item_key.clone()).or_default();
+                let held = possible_projection_echo(accumulated);
+                accumulated.push_str(&text);
                 if active.pending_compaction.is_none() {
-                    buffer_text_fragments(&self.shared, active, run, turn, &item_key, &text);
+                    // Reuse the bounded validation buffer. Never publish a
+                    // possible prefill echo before checking the final batch.
+                    if possible_projection_echo(accumulated) {
+                        return;
+                    }
+                    let visible = if held { accumulated.as_str() } else { &text };
+                    buffer_text_fragments(&self.shared, active, run, turn, &item_key, visible);
                     flush_text(&self.shared, active);
                 }
             }
@@ -4095,9 +4099,20 @@ impl Runtime {
                 }
             }
         }
+        if successful_turn
+            && text_items
+                .iter()
+                .any(|(_, text)| projection_echo(active, text))
+        {
+            return Err(Terminal::failed(runtime_error(
+                ErrorCategory::Protocol,
+                "provider echoed internal context instead of answering the request",
+            )));
+        }
         let mut remaining_prefix: HashMap<String, usize> = prefix
             .text
             .iter()
+            .filter(|(_, text)| !possible_projection_echo(text))
             .map(|(key, text)| (key.clone(), text.len()))
             .collect();
         // Keep the authoritative trace for replay, while publishing only the
@@ -6310,6 +6325,51 @@ fn current_call_id(active: &ActiveRun) -> Option<CallId> {
 
 fn abandon_pending(active: &mut ActiveRun) {
     active.pending.clear();
+}
+
+fn possible_projection_echo(text: &str) -> bool {
+    [nxa_context::EVIDENCE_LABEL, nxa_context::MEMORY_LABEL]
+        .iter()
+        .any(|label| label.starts_with(text) || text.starts_with(label))
+}
+
+// Match the actual projection, not mere mentions of a label. Consecutive
+// assistant items are joined with a newline by Chat Completions.
+fn projection_echo(active: &ActiveRun, mut text: &str) -> bool {
+    if let Some(rest) = text.strip_prefix(nxa_context::MEMORY_LABEL) {
+        let Some(rest) = active
+            .derived_memory
+            .as_deref()
+            .and_then(|m| rest.strip_prefix(m))
+        else {
+            return false;
+        };
+        if rest.is_empty() {
+            return true;
+        }
+        let Some(rest) = rest.strip_prefix('\n') else {
+            return false;
+        };
+        text = rest;
+    }
+    if !text.starts_with(nxa_context::EVIDENCE_LABEL) {
+        return false;
+    }
+    for item in &active.conversation {
+        if is_retained_evidence(item)
+            && let ModelContextItem::AssistantText { text: record, .. } = item
+            && let Some(rest) = text.strip_prefix(record.as_str())
+        {
+            if rest.is_empty() {
+                return true;
+            }
+            let Some(rest) = rest.strip_prefix('\n') else {
+                return false;
+            };
+            text = rest;
+        }
+    }
+    false
 }
 
 fn append_assistant_text(
@@ -13544,6 +13604,86 @@ mod cov_runtime_topup_private {
                 );
             }
         }
+    }
+
+    #[test]
+    fn streamed_projection_echo_is_not_displayed_or_committed() {
+        test_rt().block_on(async {
+            let mut bed = make_bed(Limits::m0_test(), true, vec![], None, None);
+            let run = run_id("echo");
+            let turn = turn_id("echo");
+            let mut active = active_for(&run);
+            active
+                .conversation
+                .push(ModelContextItem::user_text("save the results").unwrap());
+            let records =
+                ["first", "second"].map(|s| format!("{}{s}", nxa_context::EVIDENCE_LABEL));
+            for text in &records {
+                active.conversation.push(
+                    ModelContextItem::assistant_text(nxa_context::EVIDENCE_KEY, text.clone())
+                        .unwrap(),
+                );
+            }
+            active.derived_memory = Some("previous task".into());
+            let echo = records.join("\n");
+            assert!(projection_echo(
+                &active,
+                &format!("{}previous task\n{echo}", nxa_context::MEMORY_LABEL)
+            ));
+            assert!(!projection_echo(
+                &active,
+                &format!("{echo}\nActual explanation.")
+            ));
+            let original = active.conversation.clone();
+            install(&bed, active).await;
+            let mut prefix = StreamedPrefix::default();
+            for fragment in [&echo[..3], &echo[3..]] {
+                bed.runtime
+                    .publish_provisional(&run, &turn, stop_turn(fragment)[0].clone(), &mut prefix)
+                    .await;
+            }
+            let terminal = bed
+                .runtime
+                .ingest_model_batch(&run, &turn, stop_turn(&echo), &mut prefix)
+                .await
+                .expect_err("echo rejected");
+            assert_eq!(terminal.outcome, RunOutcome::Failed);
+            assert_eq!(terminal.error.unwrap().category(), ErrorCategory::Protocol);
+            assert_eq!(
+                inspect(&bed, |active| active.conversation.clone()).await,
+                Some(original)
+            );
+            assert!(bed.data.try_recv().is_err());
+        });
+    }
+
+    #[test]
+    fn ordinary_stream_diverging_from_projection_label_is_delivered_once() {
+        test_rt().block_on(async {
+            let mut bed = make_bed(Limits::m0_test(), true, vec![], None, None);
+            let run = run_id("ordinary");
+            let turn = turn_id("ordinary");
+            install(&bed, active_for(&run)).await;
+            let mut prefix = StreamedPrefix::default();
+            for fragment in ["nxa ", "is ready"] {
+                bed.runtime
+                    .publish_provisional(&run, &turn, stop_turn(fragment)[0].clone(), &mut prefix)
+                    .await;
+            }
+            let terminal = bed
+                .runtime
+                .ingest_model_batch(&run, &turn, stop_turn("nxa is ready."), &mut prefix)
+                .await
+                .expect_err("completed");
+            assert_eq!(terminal.outcome, RunOutcome::Completed);
+            let mut visible = String::new();
+            while let Ok(event) = bed.data.try_recv() {
+                if let EventPayload::AssistantTextDelta(fragment) = event.payload() {
+                    visible.push_str(&fragment.text);
+                }
+            }
+            assert_eq!(visible, "nxa is ready.");
+        });
     }
 
     #[test]

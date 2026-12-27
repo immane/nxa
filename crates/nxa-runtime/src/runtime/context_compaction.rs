@@ -4132,6 +4132,11 @@ mod tests {
             Some("Earlier task facts.")
         );
         let request = prepare(&shared, &mut active);
+        assert_eq!(
+            request.conversation().last(),
+            active.conversation.last(),
+            "the new user request must follow derived memory"
+        );
         assert!(request.conversation().iter().any(|item| matches!(item, ModelContextItem::AssistantText { text, .. } if text.as_str().contains(MEMORY_LABEL))));
         assert!(
             !request

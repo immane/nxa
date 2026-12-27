@@ -569,9 +569,20 @@ If Cargo reports a completed build but nextest pauses before listing/running
 tests, check [nextest's macOS notes](https://nexte.st/docs/installation/macos/).
 XProtect/Gatekeeper can inspect freshly linked executables, so the same command
 may be fast on its second invocation. This workspace reproduced long discovery
-pauses after relinking, but has not proven the OS scanner to be the sole cause.
-Reducing executable count helps reduce the work; Cargo profile settings alone
-cannot eliminate an OS-level delay.
+pauses after relinking; system logs confirmed XProtect and TCC Developer Tools
+waits before the test entry point started. Reducing executable count helps
+reduce the work; Cargo profile settings alone cannot eliminate an OS-level delay.
+
+On macOS this workspace confirmed a related TCC attribution trap with coding
+agents. A long-lived PTY helper launched earlier from VS Code was reparented
+to `launchd`, but macOS still attributed its children to `com.microsoft.VSCode`.
+Each newly linked test executable waited tens of seconds for XProtect and TCC
+Developer Tools checks while stuck in `_dyld_start`; a warm invocation took
+0.01 seconds, and the same test later took 0.30 seconds from a fresh session
+started directly in Ghostty. Continuing an old session can keep reusing the old helper even after opening
+the intended terminal. Start the agent session from that terminal and verify
+the tool process ancestry and `tccd` attribution before trusting timing
+measurements.
 
 The documented **operator opt-in**, not a repository setting, is to enable
 Developer Tools for the application actually launching Cargo (terminal, IDE, or
