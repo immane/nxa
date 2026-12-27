@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="ライセンス: MIT" /></a>
-  <a href="../releases/v0.5.3-beta.0.md"><img src="https://img.shields.io/badge/Stage-0.5.4--beta.0-orange.svg" alt="ステージ: ベータ" /></a>
+  <a href="../releases/v0.5.3-beta.0.md"><img src="https://img.shields.io/badge/Stage-0.5.4--beta.1-orange.svg" alt="ステージ: ベータ" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -347,7 +347,7 @@ sequenceDiagram
 
 ## プロジェクトの状態
 
-**0.5.4-beta.0.** nxa はベータ版です。アプリケーションレベルの拡張制御は実験的でオプトインです。[リリースノート](../releases/v0.5.3-beta.0.md)、[開発マイルストーン](../tasks/08-architecture-migration.md)、[コントリビュートガイド](../../CONTRIBUTING.md)を参照してください。
+**0.5.4-beta.1.** nxa はベータ版です。アプリケーションレベルの拡張制御は実験的でオプトインです。[リリースノート](../releases/v0.5.3-beta.0.md)、[開発マイルストーン](../tasks/08-architecture-migration.md)、[コントリビュートガイド](../../CONTRIBUTING.md)を参照してください。
 
 ### テストとエビデンス
 

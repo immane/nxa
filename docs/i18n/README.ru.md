@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Лицензия: MIT" /></a>
-  <a href="../releases/v0.5.3-beta.0.md"><img src="https://img.shields.io/badge/Stage-0.5.4--beta.0-orange.svg" alt="Стадия: Beta" /></a>
+  <a href="../releases/v0.5.3-beta.0.md"><img src="https://img.shields.io/badge/Stage-0.5.4--beta.1-orange.svg" alt="Стадия: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -449,7 +449,7 @@ sequenceDiagram
 
 ## Статус проекта
 
-**0.5.4-beta.0.** nxa находится на стадии беты. Управление расширениями на уровне
+**0.5.4-beta.1.** nxa находится на стадии беты. Управление расширениями на уровне
 приложений экспериментально и включается по желанию. См. [примечания к
 выпуску](../releases/v0.5.3-beta.0.md), [этапы
 разработки](../tasks/08-architecture-migration.md) и [руководство по участию в

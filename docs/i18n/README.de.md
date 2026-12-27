@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Lizenz: MIT" /></a>
-  <a href="../releases/v0.5.3-beta.0.md"><img src="https://img.shields.io/badge/Stage-0.5.4--beta.0-orange.svg" alt="Phase: Beta" /></a>
+  <a href="../releases/v0.5.3-beta.0.md"><img src="https://img.shields.io/badge/Stage-0.5.4--beta.1-orange.svg" alt="Phase: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -433,7 +433,7 @@ ist experimentell. [Sicherheit](../../SECURITY.md) ·
 
 ## Projektstatus
 
-**0.5.4-beta.0.** nxa ist in der Beta-Phase. Die Erweiterungskontrolle auf
+**0.5.4-beta.1.** nxa ist in der Beta-Phase. Die Erweiterungskontrolle auf
 Anwendungsebene ist experimentell und optional. Siehe die [Versionshinweise](../releases/v0.5.3-beta.0.md),
 die [Entwicklungsmeilensteine](../tasks/08-architecture-migration.md) und den
 [Leitfaden für Mitwirkende](../../CONTRIBUTING.md).
