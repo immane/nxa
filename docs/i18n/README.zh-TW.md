@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="授權：MIT" /></a>
-  <a href="../releases/v0.5.2-beta.5.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.5-orange.svg" alt="階段：Beta" /></a>
+  <a href="../releases/v0.5.2-beta.5.md"><img src="https://img.shields.io/badge/Stage-0.5.3--beta.0-orange.svg" alt="階段：Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -341,7 +341,7 @@ sequenceDiagram
 
 ## 專案狀態
 
-**0.5.2-beta.5。** nxa 目前為 Beta 版。應用程式層級的擴充功能控制屬於實驗性且需選擇性啟用。請參閱[發行說明](../releases/v0.5.2-beta.5.md)、[開發里程碑](../tasks/08-architecture-migration.md)與[參與貢獻指南](../../CONTRIBUTING.md)。
+**0.5.3-beta.0。** nxa 目前為 Beta 版。應用程式層級的擴充功能控制屬於實驗性且需選擇性啟用。請參閱[發行說明](../releases/v0.5.2-beta.5.md)、[開發里程碑](../tasks/08-architecture-migration.md)與[參與貢獻指南](../../CONTRIBUTING.md)。
 
 ### 測試與證據
 

@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="docs/releases/v0.5.2-beta.5.md"><img src="https://img.shields.io/badge/Stage-0.5.2--beta.5-orange.svg" alt="Stage: Beta" /></a>
+  <a href="docs/releases/v0.5.2-beta.5.md"><img src="https://img.shields.io/badge/Stage-0.5.3--beta.0-orange.svg" alt="Stage: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -419,7 +419,7 @@ changes. Container execution is experimental. [Security](SECURITY.md) ·
 
 ## Project Status
 
-**0.5.2-beta.5.** nxa is in beta. Application-level extension control is
+**0.5.3-beta.0.** nxa is in beta. Application-level extension control is
 experimental and opt-in. See the [release notes](docs/releases/v0.5.2-beta.5.md),
 [development milestones](docs/tasks/08-architecture-migration.md), and
 [contributing guide](CONTRIBUTING.md).
