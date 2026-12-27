@@ -135,6 +135,75 @@ test('run status uses spare footer space regardless of text length', () => {
   assert.match(status, /text-overflow:\s*ellipsis\s*;/);
 });
 
+test('queue rows keep badges, previews, and actions inside the bounded panel', () => {
+  const inbox = rule('.prompt-inbox');
+  assert.match(inbox, /max-height:\s*min\(12rem,\s*26dvh\)\s*;/);
+  assert.match(inbox, /overflow:\s*auto\s*;/);
+  assert.match(inbox, /border:\s*1px solid var\(--line\)\s*;/);
+  assert.match(inbox, /border-radius:\s*14px\s*;/);
+  assert.match(inbox, /background:\s*var\(--panel\)\s*;/);
+  assert.match(rule('.prompt-inbox [data-inbox-status]'), /color:\s*var\(--muted\)\s*;/);
+
+  const row = rule('.prompt-inbox-row');
+  assert.match(row, /display:\s*flex\s*;/);
+  assert.match(row, /align-items:\s*center\s*;/);
+  assert.match(row, /gap:\s*8px\s*;/);
+  assert.match(rule('.prompt-inbox-row + .prompt-inbox-row'), /border-top:\s*1px solid var\(--line\)\s*;/);
+
+  const preview = rule('.prompt-preview');
+  assert.match(preview, /flex:\s*1\s*;/);
+  assert.match(preview, /min-width:\s*0\s*;/);
+  assert.match(preview, /-webkit-line-clamp:\s*2\s*;/);
+  assert.match(preview, /overflow:\s*hidden\s*;/);
+  assert.match(preview, /overflow-wrap:\s*anywhere\s*;/);
+
+  const badge = rule('.prompt-badge');
+  assert.match(badge, /border-radius:\s*6px\s*;/);
+  assert.match(badge, /background:\s*var\(--raised\)\s*;/);
+  assert.match(badge, /color:\s*var\(--muted\)\s*;/);
+  const steerBadge = rule('.prompt-inbox-row[data-delivery="steer"] .prompt-badge');
+  assert.match(steerBadge, /background:\s*var\(--accent-soft\)\s*;/);
+  assert.match(steerBadge, /color:\s*var\(--accent\)\s*;/);
+
+  const actions = rule('.prompt-actions');
+  assert.match(actions, /display:\s*flex\s*;/);
+  assert.match(actions, /align-items:\s*center\s*;/);
+  assert.match(actions, /gap:\s*4px\s*;/);
+  const remove = rule('.prompt-actions .prompt-remove');
+  assert.match(remove, /width:\s*28px\s*;/);
+  assert.match(remove, /height:\s*28px\s*;/);
+  assert.match(remove, /border:\s*0\s*;/);
+  assert.match(remove, /border-radius:\s*50%\s*;/);
+  assert.match(remove, /background:\s*transparent\s*;/);
+  assert.match(rule('.prompt-remove:hover'), /color:\s*var\(--danger\)\s*;/);
+  assert.match(rule('.prompt-remove:hover'), /background:\s*var\(--danger-soft\)\s*;/);
+  assert.doesNotMatch(html, /id="steer-run"/);
+  assert.doesNotMatch(css, /#steer-run/);
+});
+
+test('task views and side-question dialogs keep their compact layout and scroll bounds', () => {
+  assert.match(rule('#task-count'), /flex:\s*none\s*;/);
+  assert.match(rule('#task-count'), /color:\s*var\(--accent\)\s*;/);
+  assert.match(rule('#task-dialog'), /height:\s*fit-content\s*;/);
+  assert.match(rule('#task-dialog'), /overflow-y:\s*auto\s*;/);
+  assert.match(rule('.task-bar'), /display:\s*flex\s*;/);
+  assert.match(rule('.task-bar select'), /min-width:\s*0\s*;/);
+  assert.match(rule('.task-bar button'), /flex:\s*none\s*;/);
+  const output = rule('#task-output');
+  assert.match(output, /height:\s*min\(36dvh,\s*20rem\)\s*;/);
+  assert.match(output, /overflow:\s*auto\s*;/);
+  assert.match(output, /white-space:\s*pre-wrap\s*;/);
+  assert.match(output, /overflow-wrap:\s*anywhere\s*;/);
+  assert.match(output, /font:\s*13px\/1\.5 ui-monospace,\s*monospace\s*;/);
+  const body = rule('.side-question-body');
+  assert.match(body, /flex:\s*1 1 auto\s*;/);
+  assert.match(body, /min-height:\s*0\s*;/);
+  assert.match(body, /overflow-y:\s*auto\s*;/);
+  const foot = rule('.side-question-foot');
+  assert.match(foot, /flex:\s*none\s*;/);
+  assert.match(foot, /flex-wrap:\s*wrap\s*;/);
+});
+
 test('conversation results do not blur the backdrop', () => {
   for (const { selectors, body } of rules) {
     if (/\.(?:tool-card|helper-card|approval-card|notice|run-card)\b/.test(selectors)) {

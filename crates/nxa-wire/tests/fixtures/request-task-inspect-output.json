@@ -1,0 +1,11 @@
+{
+  "action": "output",
+  "id": "id-task-inspect-output",
+  "kind": "request",
+  "offset": 128,
+  "op": "task.inspect",
+  "session": "sess-1",
+  "stream": "stdout",
+  "task_id": "task-1",
+  "v": 1
+}

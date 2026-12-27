@@ -136,8 +136,8 @@ With real tools in development mode, switch the Web tool-mode chip from
 **Auto in project** to **Read only**, submit a task that proposes a write, and
 confirm the write is denied while normal reads continue. Switch back to Auto
 for the next task. Check that an active run and its queued prompt keep the mode
-recorded at submission, and that Steer rejects a mode change. Strict, fake, and
-container configurations keep their existing static labels.
+recorded at submission, and that steering rejects a mode change. Strict,
+fake, and container configurations keep their existing static labels.
 
 Cancellation/storage regressions in `nxa-runtime` cover completed writes after
 cancellation or deadline expiry, saved tool outcomes followed by another run in
@@ -317,6 +317,14 @@ can start its paired child:
 ```sh
 cargo build --locked --offline -p nxa-tui -p nxa-headless
 python3 -B crates/nxa-tui/tests/input_pressure.py "$PWD/target/debug/nxa-tui" --compare-backends
+```
+
+For the multicall TUI, exercise bracketed multiline paste, Shift+Enter,
+Ctrl/Cmd+Enter queueing and Enter steering against a loopback provider:
+
+```sh
+cargo build --locked --offline -p nxa-cli
+python3 -B crates/nxa-tui/tests/paste_newline.py "$PWD/target/debug/nxa" --multicall
 ```
 
 The Stage 3 parity fixture runs approval slot switching, restore without
@@ -508,11 +516,12 @@ With a local mock provider and an isolated session store, select a small UTF-8
 file with **+** and paste another with Command-V if WebKit exposes it as a
 clipboard file. If a Finder copy exposes no file, use the picker; plain text
 paste must still work. Check that removing a file does not upload it. Confirm
-that Send and Steer deliver the file text only when the prompt is delivered,
-that a queued file appears in the follow-up rather than the active request, and
-that saved history retains the accepted text. Try a non-UTF-8 file and confirm
-the error leaves the draft editable. Synthetic browser paste events exercise
-the Web handler but do not verify Finder's native clipboard behavior.
+that Send, Queue, and steering deliver the file text only when the prompt is
+delivered, that a queued file appears in the follow-up rather than the active
+request, and that saved history retains the accepted text. Try a non-UTF-8
+file and confirm the error leaves the draft editable. Synthetic browser paste
+events exercise the Web handler but do not verify Finder's native clipboard
+behavior.
 
 In the packaged macOS app, copy a small area with Control-Shift-Command-4
 and paste it into the composer with Command-V. Check that a thumbnail appears.

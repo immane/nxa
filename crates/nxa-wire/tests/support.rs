@@ -208,6 +208,44 @@ pub fn ops() -> Vec<(&'static str, Op)> {
                 helpers: true,
             },
         ),
+        (
+            "task-session-create",
+            Op::TaskSessionCreate {
+                model: Some("model-1".to_owned()),
+                project_root: Some("/tmp/project".to_owned()),
+                helpers: true,
+            },
+        ),
+        (
+            "task-inspect-list",
+            Op::TaskInspect {
+                session: session(),
+                action: "list".to_owned(),
+                task_id: None,
+                stream: None,
+                offset: 0,
+            },
+        ),
+        (
+            "task-inspect-output",
+            Op::TaskInspect {
+                session: session(),
+                action: "output".to_owned(),
+                task_id: Some("task-1".to_owned()),
+                stream: Some("stdout".to_owned()),
+                offset: 128,
+            },
+        ),
+        (
+            "task-inspect-stop",
+            Op::TaskInspect {
+                session: session(),
+                action: "stop".to_owned(),
+                task_id: Some("task-1".to_owned()),
+                stream: None,
+                offset: 0,
+            },
+        ),
         ("session-close", Op::SessionClose { session: session() }),
         (
             "submit",
@@ -237,6 +275,15 @@ pub fn ops() -> Vec<(&'static str, Op)> {
                 },
                 skill: None,
                 model: Some("model-1".to_owned()),
+            },
+        ),
+        (
+            "steer",
+            Op::Steer {
+                session: session(),
+                run: run(),
+                request: request("req-steer"),
+                text: "adjust course".to_owned(),
             },
         ),
         (

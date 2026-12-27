@@ -14,7 +14,17 @@ use serde_json::{Value, json};
 /// Public liveness response.
 #[must_use]
 pub fn health_json() -> Value {
-    serde_json::json!({ "status": "ok", "scope": "loopback" })
+    let mut health = serde_json::json!({ "status": "ok", "scope": "loopback" });
+    // Clients poll session task views only when the live host advertises
+    // the capability; builds without the internal routes omit the field.
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    {
+        health["task_views"] = Value::Bool(true);
+    }
+    health
 }
 
 /// Lowercase wire name for a terminal execution outcome.

@@ -10,6 +10,9 @@
 //! - modifier combinations outside the table map to `None`, including
 //!   `Alt`-decorated approval letters, which must not reach `ApproveOnce`,
 //!   `Deny`, or `InspectApproval`;
+//! - Composer `Enter` matches modifiers exactly: plain Enter submits,
+//!   `Shift+Enter`/`Alt+Enter` insert a newline, `Ctrl+Enter` and
+//!   `Cmd+Enter` queue, and every other combination is unbound;
 //! - focus cycling reaches the approval card only while a decision is
 //!   actually pending, and navigation never implicitly enters the composer;
 //! - approve/deny/inspect intents require the approval card focus, and a
@@ -22,11 +25,12 @@
 //! Determinism: the keyspace is a fixed, exhaustive table, so no sleeps,
 //! randomness, wall-clock reads, I/O, or network are used.
 //!
-//! Known limitation, deliberately NOT asserted as desirable here: only
-//! `CONTROL` and `ALT` are screened by the keyset, so `SHIFT`/`SUPER`/
-//! `HYPER`/`META` fall through to the bare table.
-//! `only_control_and_alt_are_screened` pins that current behavior so any
-//! change to it is visible.
+//! Known limitation, deliberately NOT asserted as desirable here: apart from
+//! the exact Composer `Enter` modifier match, only `CONTROL` and `ALT` are
+//! screened by the keyset, so `SHIFT`/`SUPER`/`HYPER`/`META` fall through to
+//! the bare table. `only_control_and_alt_are_screened` pins that current
+//! behavior for non-Enter keys, and `composer_enter_modifier_matrix_is_exact`
+//! pins the Composer `Enter` exception.
 
 #![forbid(unsafe_code)]
 
@@ -92,7 +96,7 @@ fn expect_none(focus: Focus, key: KeyEvent, why: &str) {
     );
 }
 
-/// Asserts no intent that can decide, cancel, quit, or submit is ever
+/// Asserts no intent that can decide, cancel, quit, submit, or queue is ever
 /// observed for an event the table does not bind.
 fn expect_no_escape_hatch(focus: Focus, key: KeyEvent, why: &str) {
     let escaped = [
@@ -101,13 +105,14 @@ fn expect_no_escape_hatch(focus: Focus, key: KeyEvent, why: &str) {
         Action::InspectApproval,
         Action::Cancel,
         Action::Submit,
+        Action::Queue,
     ];
     match map_key(focus, key) {
         None => {}
         Some(action) => assert!(
             !escaped.contains(&action),
             "{focus:?} + {key:?} produced {action:?}, an unbound key must not \
-             decide, cancel, quit, or submit ({why})"
+             decide, cancel, quit, submit, or queue ({why})"
         ),
     }
 }
@@ -333,8 +338,9 @@ fn q_is_prompt_text_or_unbound_never_a_quit_shortcut() {
 #[test]
 fn control_combos_outside_the_table_map_to_none() {
     // Only `Ctrl+c` (cancel), `Ctrl+r` (reasoning), Composer `Ctrl+j`
-    // (newline), and `Ctrl+t` (variant) are bound, so other chords must be dropped
-    // rather than aliased onto one of them.
+    // (newline), Composer `Ctrl+Enter` (queue), and `Ctrl+t` (variant) are
+    // bound, so other chords must be dropped rather than aliased onto one of
+    // them.
     let stray_controls = [
         control('a'),
         control('R'),
@@ -343,7 +349,6 @@ fn control_combos_outside_the_table_map_to_none() {
         control('n'),
         control('J'),
         control('e'),
-        chord(KeyCode::Enter, KeyModifiers::CONTROL),
         chord(KeyCode::Tab, KeyModifiers::CONTROL),
         chord(KeyCode::Esc, KeyModifiers::CONTROL),
         chord(KeyCode::Backspace, KeyModifiers::CONTROL),
@@ -355,10 +360,30 @@ fn control_combos_outside_the_table_map_to_none() {
             expect_none(
                 focus,
                 event,
-                "Ctrl is only bound to c, r, Composer j, and t",
+                "Ctrl is only bound to c, r, Composer j, Composer Enter, and t",
             );
-            expect_no_escape_hatch(focus, event, "Ctrl is only bound to c, r, j, and t");
+            expect_no_escape_hatch(
+                focus,
+                event,
+                "Ctrl is only bound to c, r, Composer j, Composer Enter, and t",
+            );
         }
+    }
+    // `Ctrl+Enter` queues only in the composer; outside it is unbound.
+    assert_eq!(
+        map_key(
+            Focus::Composer,
+            chord(KeyCode::Enter, KeyModifiers::CONTROL)
+        ),
+        Some(Action::Queue),
+        "Ctrl+Enter queues from the composer"
+    );
+    for focus in [Focus::Viewport, Focus::ApprovalCard] {
+        expect_none(
+            focus,
+            chord(KeyCode::Enter, KeyModifiers::CONTROL),
+            "queue is composer-only",
+        );
     }
     // `Ctrl+J` (uppercase, i.e. a real held Ctrl) is not the newline binding;
     // only the lowercase `Ctrl+j` is, and only in the composer.
@@ -441,7 +466,8 @@ fn alt_decorative_approval_letters_never_decide() {
 fn control_is_screened_before_alt() {
     // A CONTROL-bearing event never reaches the ALT rows: `Ctrl+Alt+j` is
     // still the composer newline, and `Ctrl+Alt+d` is unbound now that the
-    // quit chord is gone.
+    // quit chord is gone. Composer `Enter` matches its modifier set exactly,
+    // so `Ctrl+Alt+Enter` is neither a newline nor a queue.
     let control_alt = KeyModifiers::CONTROL | KeyModifiers::ALT;
     assert_eq!(
         map_key(Focus::Composer, chord(KeyCode::Char('j'), control_alt)),
@@ -468,12 +494,36 @@ fn control_is_screened_before_alt() {
 
 #[test]
 fn only_control_and_alt_are_screened() {
-    // Documented limitation: SHIFT/SUPER/HYPER/META are not screened, so
-    // they fall through to the bare table.
+    // Documented limitation for non-Enter keys: SHIFT/SUPER/HYPER/META are
+    // not screened, so they fall through to the bare table. Composer Enter
+    // uses its exact modifier row instead of that fallthrough.
     assert_eq!(
         map_key(Focus::Composer, chord(KeyCode::Enter, KeyModifiers::SHIFT)),
-        Some(Action::Submit),
-        "Shift+Enter is bare Enter: the table ignores SHIFT"
+        Some(Action::Newline),
+        "Shift+Enter inserts a newline; it does not fall through to Submit"
+    );
+    assert_eq!(
+        map_key(
+            Focus::Composer,
+            chord(KeyCode::Enter, KeyModifiers::CONTROL)
+        ),
+        Some(Action::Queue),
+        "Ctrl+Enter queues"
+    );
+    assert_eq!(
+        map_key(Focus::Composer, chord(KeyCode::Enter, KeyModifiers::SUPER)),
+        Some(Action::Queue),
+        "Cmd+Enter (SUPER) queues"
+    );
+    assert_eq!(
+        map_key(Focus::Composer, chord(KeyCode::Enter, KeyModifiers::META)),
+        Some(Action::Queue),
+        "Cmd+Enter (META) queues"
+    );
+    assert_eq!(
+        map_key(Focus::Composer, chord(KeyCode::Enter, KeyModifiers::HYPER)),
+        None,
+        "HYPER+Enter is not a bare Enter submit"
     );
     assert_eq!(
         map_key(
@@ -524,6 +574,60 @@ fn only_control_and_alt_are_screened() {
             chord(KeyCode::BackTab, KeyModifiers::SHIFT),
             "Shift+Tab is BackTab and unbound",
         );
+    }
+}
+
+#[test]
+fn composer_enter_modifier_matrix_is_exact() {
+    // Every subset of the modifier flags crossterm can report on a key event.
+    let flags = [
+        KeyModifiers::SHIFT,
+        KeyModifiers::CONTROL,
+        KeyModifiers::ALT,
+        KeyModifiers::SUPER,
+        KeyModifiers::HYPER,
+        KeyModifiers::META,
+    ];
+    let mut modifiers = vec![KeyModifiers::empty()];
+    for flag in flags {
+        let existing = modifiers.clone();
+        modifiers.extend(existing.into_iter().map(|mods| mods | flag));
+    }
+    assert_eq!(modifiers.len(), 1 << flags.len());
+
+    for mods in modifiers {
+        let expected = if mods == KeyModifiers::SHIFT || mods == KeyModifiers::ALT {
+            Some(Action::Newline)
+        } else if mods == KeyModifiers::CONTROL
+            || mods == KeyModifiers::SUPER
+            || mods == KeyModifiers::META
+        {
+            Some(Action::Queue)
+        } else if mods.is_empty() {
+            Some(Action::Submit)
+        } else {
+            None
+        };
+        assert_eq!(
+            map_key(Focus::Composer, chord(KeyCode::Enter, mods)),
+            expected,
+            "Composer + Enter with {mods:?}"
+        );
+        for focus in [Focus::Viewport, Focus::ApprovalCard] {
+            expect_none(
+                focus,
+                chord(KeyCode::Enter, mods),
+                "Enter only maps in the composer",
+            );
+        }
+        // Repeat and release carry no intent for any Enter modifier set.
+        for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
+            expect_none(
+                Focus::Composer,
+                KeyEvent::new_with_kind(KeyCode::Enter, mods, kind),
+                "only Press carries an intent",
+            );
+        }
     }
 }
 

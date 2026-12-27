@@ -95,6 +95,7 @@
             <span class="composer-activity" id="composer-activity" aria-hidden="true" hidden><i></i><i></i><i></i></span>
             <span class="status" id="run-status" role="status" aria-live="polite">Not connected</span>
             <span class="helper-chip" id="helper-status" hidden></span>
+            <button type="button" id="task-count" aria-haspopup="dialog" hidden></button>
           </div>
           <div class="composer-actions">
             <button class="context-meter" id="context-meter" type="button" popovertarget="context-panel" aria-label="Context usage" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><circle class="context-track" cx="10" cy="10" r="7.5"/><circle class="context-fill" id="context-ring" cx="10" cy="10" r="7.5" pathLength="100"/></svg><span id="context-percent">0%</span></button>
@@ -102,7 +103,6 @@
             <label class="sr-only" for="model" data-i18n>Model</label>
             <select id="model" disabled aria-label="Model" data-i18n-aria-label hidden></select>
             <span class="model-label" id="model-label" hidden></span>
-            <button id="steer-run" type="button" data-i18n hidden disabled>Steer</button>
             <button class="round-button stop-button" id="cancel-run" type="button" aria-label="Cancel run" data-i18n-aria-label title="Cancel run" hidden disabled><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1" y="1" width="10" height="10" rx="2" fill="currentColor"/></svg></button>
             <button class="round-button send-button" id="send" type="submit" aria-label="Send" title="Send" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg></button>
           </div>
@@ -148,6 +148,27 @@
       </div>
     </section>
   </div>
+  <dialog id="task-dialog" aria-labelledby="task-title">
+    <header class="dialog-heading">
+      <svg class="dialog-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6m9 0h7"/></svg>
+      <h2 id="task-title" data-i18n>Background commands</h2>
+      <form method="dialog"><button class="icon-button" aria-label="Close tasks" data-i18n-aria-label>✕</button></form>
+    </header>
+    <div class="task-body">
+      <div class="task-bar">
+        <select id="task-select" aria-label="Background command" data-i18n-aria-label></select>
+        <button id="task-stop" disabled data-i18n>Stop</button>
+      </div>
+      <p id="task-error" role="status"></p>
+      <div class="task-bar">
+        <select id="task-stream" aria-label="Output stream" data-i18n-aria-label><option>stdout</option><option>stderr</option></select>
+        <button id="task-refresh" data-i18n>Refresh</button>
+        <button id="task-next" disabled data-i18n>Next page</button>
+      </div>
+      <pre id="task-output" tabindex="0" dir="ltr"></pre>
+      <small id="task-range" class="muted"></small>
+    </div>
+  </dialog>
   <dialog class="side-question" id="side-question" aria-labelledby="side-question-title" aria-describedby="side-question-note">
     <header class="dialog-heading">
       <span class="dialog-icon side-question-icon" aria-hidden="true"></span>
@@ -163,7 +184,7 @@
     <footer class="side-question-foot">
       <span class="side-question-usage" id="side-question-usage"></span>
       <div class="side-question-actions">
-        <button id="side-question-copy" type="button" disabled>Copy answer</button>
+        <button id="side-question-copy" type="button" data-i18n disabled>Copy answer</button>
         <form method="dialog"><button class="primary" type="submit" data-i18n>Done</button></form>
       </div>
     </footer>

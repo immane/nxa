@@ -2711,6 +2711,23 @@ impl Server {
                     entry.pending_handoffs.load(Ordering::Acquire),
                 ))
             }),
+            #[cfg(all(
+                feature = "session-tasks-internal",
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            Route::TaskList { session } => Some(self.list_tasks(session)),
+            #[cfg(all(
+                feature = "session-tasks-internal",
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            Route::TaskOutput { session, task } => {
+                Some(self.task_output(session, task, request))
+            }
+            #[cfg(all(
+                feature = "session-tasks-internal",
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            Route::StopTask { session, task } => Some(self.stop_task(session, task, body)),
             Route::RemoveInbox { session, id } => self.with_session(session, |entry| {
                 let decision = entry.inbox.lock().expect("inbox lockable").remove(id);
                 let response = inbox_decision_response(None, decision);
@@ -2839,6 +2856,119 @@ impl Server {
         match self.session(token) {
             Some(entry) => handler(entry),
             None => Some(json_response(404, &json::error_body("unknown session"))),
+        }
+    }
+
+    /// Resolves a live session without refreshing its idle activity stamp.
+    /// Task views are observational: polling them must not keep an idle
+    /// session alive or bypass its revocation checks.
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    fn task_session(&self, token: &str) -> Result<Arc<Session>, Response> {
+        let session = self
+            .sessions
+            .lock()
+            .expect("sessions lockable")
+            .get(token)
+            .cloned()
+            .ok_or_else(|| json_response(404, &json::error_body("unknown session")))?;
+        if session
+            .extension_owner
+            .lock()
+            .expect("extension owner lockable")
+            .is_some()
+            || session.commands.is_none()
+        {
+            return Err(json_response(
+                403,
+                &json::error_body("task views are unavailable for this session"),
+            ));
+        }
+        if !session
+            .commands
+            .as_ref()
+            .is_some_and(nxa_tools::SessionTasks::authorized)
+        {
+            return Err(json_response(
+                409,
+                &json::error_body("command session is no longer available"),
+            ));
+        }
+        Ok(session)
+    }
+
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    fn list_tasks(&self, token: &str) -> Response {
+        let entry = match self.task_session(token) {
+            Ok(entry) => entry,
+            Err(response) => return response,
+        };
+        let commands = entry
+            .commands
+            .as_ref()
+            .expect("eligible task session owns commands");
+        match commands.inspect("list", None, None, 0) {
+            Ok(tasks) => json_response(200, &body_json(serde_json::json!({ "tasks": tasks }))),
+            Err(message) => task_error_response(message),
+        }
+    }
+
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    fn task_output(&self, token: &str, task: &str, request: &Request) -> Response {
+        let entry = match self.task_session(token) {
+            Ok(entry) => entry,
+            Err(response) => return response,
+        };
+        let stream = request.query("stream").unwrap_or("stdout");
+        let offset = match request.query("offset") {
+            None => 0,
+            Some(value) => match value.parse::<u64>() {
+                Ok(offset) => offset,
+                Err(_) => {
+                    return json_response(400, &json::error_body("invalid output offset"));
+                }
+            },
+        };
+        let commands = entry
+            .commands
+            .as_ref()
+            .expect("eligible task session owns commands");
+        match commands.inspect("output", Some(task), Some(stream), offset) {
+            Ok(page) => json_response(200, &body_json(page)),
+            Err(message) => task_error_response(message),
+        }
+    }
+
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    fn stop_task(&self, token: &str, task: &str, body: &Value) -> Response {
+        let entry = match self.task_session(token) {
+            Ok(entry) => entry,
+            Err(response) => return response,
+        };
+        if !body.as_object().is_some_and(|fields| fields.is_empty()) {
+            return json_response(
+                400,
+                &json::error_body("task stop body must be an empty object"),
+            );
+        }
+        let commands = entry
+            .commands
+            .as_ref()
+            .expect("eligible task session owns commands");
+        match commands.inspect("stop", Some(task), None, 0) {
+            Ok(snapshot) => json_response(200, &body_json(snapshot)),
+            Err(message) => task_error_response(message),
         }
     }
 
@@ -6015,6 +6145,32 @@ enum Route<'a> {
     ListInbox {
         session: &'a str,
     },
+    /// `GET /sessions/{sid}/tasks`: live session command snapshots.
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    TaskList {
+        session: &'a str,
+    },
+    /// `GET /sessions/{sid}/tasks/{task_id}/output`.
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    TaskOutput {
+        session: &'a str,
+        task: &'a str,
+    },
+    /// `POST /sessions/{sid}/tasks/{task_id}/stop`.
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    StopTask {
+        session: &'a str,
+        task: &'a str,
+    },
     /// `DELETE /sessions/{sid}/inbox/{id}`.
     RemoveInbox {
         session: &'a str,
@@ -6141,6 +6297,13 @@ fn diagnostic_endpoint(method: &str, path: &str) -> &'static str {
         Route::Decide { .. } => "run.approval",
         Route::Events { .. } => "run.events",
         Route::ListInbox { .. } | Route::RemoveInbox { .. } | Route::StartInbox { .. } => "inbox",
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        Route::TaskList { .. } | Route::TaskOutput { .. } | Route::StopTask { .. } => {
+            "session.tasks"
+        }
         _ => "other",
     }
 }
@@ -6175,6 +6338,31 @@ fn route_path<'a>(method: &str, path: &'a str) -> Route<'a> {
         }
         ("GET", ["", "sessions", session, "inbox"]) if !session.is_empty() => {
             Route::ListInbox { session }
+        }
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        ("GET", ["", "sessions", session, "tasks"]) if !session.is_empty() => {
+            Route::TaskList { session }
+        }
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        ("GET", ["", "sessions", session, "tasks", task, "output"])
+            if !session.is_empty() && !task.is_empty() =>
+        {
+            Route::TaskOutput { session, task }
+        }
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        ("POST", ["", "sessions", session, "tasks", task, "stop"])
+            if !session.is_empty() && !task.is_empty() =>
+        {
+            Route::StopTask { session, task }
         }
         ("DELETE", ["", "sessions", session, "inbox", id])
             if !session.is_empty() && !id.is_empty() =>
@@ -6459,6 +6647,25 @@ fn project_save_error(error: crate::projects::ProjectError) -> Response {
 
 fn json_response(status: u16, body: &[u8]) -> Response {
     Response::new(status, "application/json", body.to_vec())
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn task_error_response(message: &'static str) -> Response {
+    let status = if message.contains("unknown") || message.contains("expired") {
+        404
+    } else if message.contains("closed")
+        || message.contains("inactive")
+        || message.contains("revoked")
+        || message.contains("unavailable")
+    {
+        409
+    } else {
+        400
+    };
+    json_response(status, &json::error_body(message))
 }
 
 #[cfg(not(unix))]
@@ -8109,6 +8316,30 @@ mod tests {
                 run: "r"
             }
         );
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        {
+            assert_eq!(
+                route_path("GET", "/sessions/s/tasks"),
+                Route::TaskList { session: "s" }
+            );
+            assert_eq!(
+                route_path("GET", "/sessions/s/tasks/t/output?stream=stdout&offset=0"),
+                Route::TaskOutput {
+                    session: "s",
+                    task: "t"
+                }
+            );
+            assert_eq!(
+                route_path("POST", "/sessions/s/tasks/t/stop"),
+                Route::StopTask {
+                    session: "s",
+                    task: "t"
+                }
+            );
+        }
     }
 
     #[test]
@@ -8761,6 +8992,91 @@ mod tests {
                 .contains_key(&token),
             "expired idle session is reclaimed"
         );
+    }
+
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    #[test]
+    fn task_view_polling_does_not_refresh_idle_session_activity() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .expect("unit executor builds");
+        let root = std::env::temp_dir().join(format!(
+            "nxa-task-view-idle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = UserConfig::default_config();
+        config
+            .add_provider(
+                ProviderProfile::new(
+                    "mock",
+                    "Mock",
+                    AdapterKind::Direct,
+                    Some("http://127.0.0.1:1/v1".to_owned()),
+                    CredentialRef::env_var("HOME").expect("credential ref"),
+                    "m",
+                )
+                .expect("provider"),
+            )
+            .expect("provider admits");
+        config
+            .add_model(ModelEntry::new("m", "mock", "m").expect("model"))
+            .expect("model admits");
+        let mut server = Server::scripted_for_tests(runtime.handle().clone());
+        server.set_config(config, None);
+        server
+            .set_tools_mode(ToolsMode::Development { root: root.clone() })
+            .expect("development tools");
+        server.set_auth_token(&"a".repeat(64)).expect("bearer");
+        let token = server
+            .create_session_with(Some("mock"), Some("m"))
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        let session = server
+            .sessions
+            .lock()
+            .expect("sessions lockable")
+            .get(&token)
+            .cloned()
+            .expect("session registered");
+        let old =
+            Instant::now() - Duration::from_secs(server.server_settings.session_idle_seconds + 1);
+        *session.last_activity.lock().expect("activity lockable") = old;
+        drop(session);
+
+        let response = server.list_tasks(&token);
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(body["tasks"], serde_json::json!([]));
+        let entry = server
+            .sessions
+            .lock()
+            .expect("sessions lockable")
+            .get(&token)
+            .cloned()
+            .expect("polled session remains registered");
+        assert_eq!(*entry.last_activity.lock().expect("activity lockable"), old);
+        drop(entry);
+        server.cleanup_idle_sessions();
+        assert!(
+            !server
+                .sessions
+                .lock()
+                .expect("sessions lockable")
+                .contains_key(&token),
+            "polling task views must not keep an idle session alive"
+        );
+        assert_eq!(server.list_tasks(&token).status, 404);
+        drop(server);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

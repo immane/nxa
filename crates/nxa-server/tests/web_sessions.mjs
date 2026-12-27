@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { label, t } from '../web/i18n.mjs';
 
 class Element {
   constructor(tag, text = '') {
@@ -84,6 +85,8 @@ function fixture() {
   const context = vm.createContext({
     state,
     dom,
+    t,
+    label,
     localStorage: {
       getItem: (key) => storage.has(key) ? storage.get(key) : null,
       setItem: (key, value) => storage.set(key, String(value)),
@@ -305,14 +308,17 @@ test('queue refresh preserves actions for waiting prompts and binds them to the 
   state.session = 'sess-a';
   evaluate("renderPromptInbox({ paused: 'Paused', items: [{ id: 'first', input: 'One' }, { id: 'second', input: 'Two' }] })");
   const [, first, second] = dom.promptInbox.children;
-  const [resume, remove] = second.children[1].children;
+  assert.deepEqual(second.children.map(child => child.className), ['prompt-badge', 'prompt-preview', 'prompt-actions']);
+  assert.equal(second.children[0].textContent, 'Queued');
+  assert.equal(second.children[1].textContent, 'Two');
+  const [resume, remove] = second.children[2].children;
   assert.equal(resume.hidden, true);
   second.remove = () => assert.fail('detached an unchanged prompt');
   evaluate("renderPromptInbox({ paused: 'Paused', items: [{ id: 'second', input: 'Two' }] })");
   assert.equal(first.parent, null);
   assert.equal(dom.promptInbox.children[1], second);
   assert.equal(resume.hidden, false);
-  assert.equal(second.children[1].children[1], remove);
+  assert.equal(second.children[2].children[1], remove);
   resume.listeners.click();
   assert.deepEqual(Array.from(state.action), ['sess-a', 'second', true]);
 
@@ -320,8 +326,46 @@ test('queue refresh preserves actions for waiting prompts and binds them to the 
   state.session = 'sess-b';
   evaluate("renderPromptInbox({ items: [{ id: 'second', input: 'Different conversation' }] })");
   assert.equal(second.parent, null);
-  dom.promptInbox.children[1].children[1].children[1].listeners.click();
+  dom.promptInbox.children[1].children[2].children[1].listeners.click();
   assert.deepEqual(Array.from(state.action), ['sess-b', 'second', false]);
+});
+
+test('queue rows expose localized delivery badges, previews, details, and accessible actions', () => {
+  const { state, dom, evaluate } = fixture();
+  evaluate('function changePromptInbox(session, id, resume) { state.action = [session, id, resume]; }');
+  state.session = 'sess-a';
+  evaluate(`renderPromptInbox({ items: [
+    { id: 'steer', input: 'Redirect this', delivery: 'steer', mode: 'read_only', skill_id: 'review' },
+    { id: 'queue', input: 'Do that', allow_helper_edits: true },
+  ] })`);
+  const [heading, steer, queued] = dom.promptInbox.children;
+  assert.equal(heading.dataset.inboxStatus, 'heading');
+  assert.equal(heading.textContent, 'Pending · 2');
+  assert.equal(steer.dataset.delivery, 'steer');
+  assert.equal(steer.children[0].textContent, 'Steer');
+  assert.equal(steer.children[0].getAttribute('data-i18n'), '');
+  assert.equal(steer.children[1].textContent, 'Redirect this · Read only · Skill: review');
+  assert.equal(steer.children[1].title, 'Redirect this · Read only · Skill: review');
+  const [steerResume, steerRemove] = steer.children[2].children;
+  assert.equal(steerResume.textContent, 'Resume');
+  assert.equal(steerResume.hidden, true, 'resume is only offered when the queue is paused');
+  assert.equal(steerRemove.textContent, '×');
+  assert.equal(steerRemove.getAttribute('aria-label'), 'Remove');
+  assert.equal(steerRemove.title, 'Remove');
+  steerRemove.listeners.click();
+  assert.deepEqual(Array.from(state.action), ['sess-a', 'steer', false]);
+
+  assert.equal(queued.dataset.delivery, 'queue');
+  assert.equal(queued.children[0].textContent, 'Queued');
+  assert.equal(queued.children[1].textContent, 'Helper edits allowed · Do that');
+  const [queuedResume, queuedRemove] = queued.children[2].children;
+  assert.equal(queuedResume.hidden, true);
+  state.action = null;
+  queuedResume.listeners.click();
+  assert.deepEqual(Array.from(state.action), ['sess-a', 'queue', true]);
+  state.action = null;
+  queuedRemove.listeners.click();
+  assert.deepEqual(Array.from(state.action), ['sess-a', 'queue', false]);
 });
 
 test('sessions without a project stay in an unassigned group', () => {

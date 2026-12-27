@@ -121,37 +121,27 @@ impl Control {
         }) {
             return Err("unexpected argument for task action");
         }
-        let mut registry = self.0.registry.lock().unwrap();
-        if registry.closed {
-            return Err("session closed");
-        }
-        registry.prune(Instant::now());
-        if action == "list" {
-            return Ok((
-                Value::Array(
-                    registry
-                        .jobs
-                        .iter()
-                        .map(|job| job.snapshot(&job.state.lock().unwrap()))
-                        .collect(),
-                ),
-                false,
-            ));
-        }
-        let id = args["task_id"].as_str().ok_or("missing task id")?;
-        let job = registry
-            .jobs
-            .iter()
-            .find(|job| job.id == id)
-            .cloned()
-            .ok_or("unknown or expired task")?;
-        drop(registry);
         match action {
+            "list" => self.0.list_tasks().map(|value| (value, false)),
+            "output" => {
+                let id = args["task_id"].as_str().ok_or("missing task id")?;
+                let size = output_page_size(context.output_budget_bytes());
+                self.0
+                    .output_tasks(
+                        id,
+                        args.get("stream").and_then(Value::as_str),
+                        args["offset"].as_u64().unwrap_or(0),
+                        size,
+                    )
+                    .map(|value| (value, false))
+            }
             "stop" => {
-                job.stop();
-                Ok((job.snapshot(&job.state.lock().unwrap()), true))
+                let id = args["task_id"].as_str().ok_or("missing task id")?;
+                self.0.stop_task(id).map(|value| (value, true))
             }
             "wait" => {
+                let id = args["task_id"].as_str().ok_or("missing task id")?;
+                let job = self.0.find_task(id)?;
                 let timeout = args["timeout_ms"].as_u64().unwrap_or(30000).min(30000);
                 let deadline = context.deadline().ok_or("missing deadline")?;
                 let until = deadline
@@ -159,20 +149,6 @@ impl Control {
                     .unwrap_or(deadline)
                     .min(Instant::now() + Duration::from_millis(timeout));
                 job.wait(until, Some(context)).map(|value| (value, false))
-            }
-            "output" => {
-                let index = match args.get("stream").and_then(Value::as_str) {
-                    Some("stdout") | None => 0,
-                    Some("stderr") => 1,
-                    _ => return Err("invalid stream"),
-                };
-                let size = output_page_size(context.output_budget_bytes());
-                if size == 0 {
-                    return Err("output budget too small");
-                }
-                job.state.lock().unwrap().pipes[index]
-                    .page(args["offset"].as_u64().unwrap_or(0), size)
-                    .map(|value| (value, false))
             }
             _ => Err("invalid task action"),
         }

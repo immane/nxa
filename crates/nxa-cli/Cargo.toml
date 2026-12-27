@@ -16,6 +16,11 @@ path = "tests/behavior.rs"
 [features]
 container = ["nxa-server/container", "nxa-headless/container"]
 windows-beta = ["nxa-server/windows-beta", "nxa-headless/windows-beta"]
+session-tasks-internal = [
+    "nxa-headless/session-tasks-internal",
+    "nxa-server/session-tasks-internal",
+    "nxa-tui/session-tasks-internal",
+]
 
 [dependencies]
 nxa-core = { path = "../nxa-core" }

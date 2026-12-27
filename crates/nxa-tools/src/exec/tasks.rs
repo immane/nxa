@@ -39,18 +39,12 @@ fn output_page_size(budget: usize) -> usize {
 /// Budget needed for the receipt, every terminal snapshot shape, and a
 /// non-empty output page for this call's identities at the maximum task ID.
 fn minimum_task_budget(run: &RunId, call: &CallId) -> usize {
-    let id = format!("t{:x}", usize::MAX);
-    // This also covers the smaller start receipt. Unix exit codes and signals
-    // fit within the four bytes reserved by each null.
-    let terminal = json!({
-        "task_id": id,
-        "run": run.as_str(),
-        "call": call.as_str(),
-        "status": "cleanup_failed",
-        "exit_code": null,
-        "signal": null,
-    });
-    terminal.to_string().len().max(MIN_OUTPUT_BUDGET)
+    // IDs are JSON-safe ASCII. The task suffix is hexadecimal; Unix exit
+    // codes and signals fit within the four bytes reserved by each null.
+    const FRAME: &str = r#"{"task_id":"t","run":"","call":"","status":"cleanup_failed","exit_code":null,"signal":null}"#;
+    let terminal =
+        FRAME.len() + usize::BITS as usize / 4 + run.as_str().len() + call.as_str().len();
+    terminal.max(MIN_OUTPUT_BUDGET)
 }
 
 struct Slot(&'static AtomicUsize);
@@ -93,18 +87,45 @@ impl Tail {
         }
         let dropped = self.end - self.bytes.len() as u64;
         let start = offset.max(dropped);
-        let data: Vec<u8> = self
-            .bytes
-            .iter()
-            .skip((start - dropped) as usize)
-            .take(size)
-            .copied()
-            .collect();
+        let skip = (start - dropped) as usize;
+        let available = self.bytes.len() - skip;
+        let scan = available.min(size.saturating_add(3));
+        let data: Vec<u8> = self.bytes.iter().skip(skip).take(scan).copied().collect();
+        let consumed = page_prefix(&data, size);
         Ok(
-            json!({"offset":start,"next":start + data.len() as u64,"end":self.end,
-            "discarded":dropped,"truncated":offset < dropped,"text":String::from_utf8_lossy(&data)}),
+            json!({"offset":start,"next":start + consumed as u64,"end":self.end,
+            "discarded":dropped,"truncated":offset < dropped,
+            "text":String::from_utf8_lossy(&data[..consumed])}),
         )
     }
+}
+
+/// Count raw bytes for one page without splitting a valid UTF-8 encoding.
+/// The first decoded unit may cross the nominal byte size at very low budgets;
+/// invalid sequences are consumed as bounded replacement units so offsets
+/// always advance.
+fn page_prefix(data: &[u8], size: usize) -> usize {
+    let mut used = 0;
+    for chunk in data.utf8_chunks() {
+        let valid = chunk.valid();
+        if used + valid.len() > size {
+            let end = used + valid.floor_char_boundary(size - used);
+            return if end == 0 {
+                valid.ceil_char_boundary(size)
+            } else {
+                end
+            };
+        }
+        used += valid.len();
+        if used != 0 && used + chunk.invalid().len() > size {
+            break;
+        }
+        used += chunk.invalid().len();
+        if used >= size {
+            break;
+        }
+    }
+    used
 }
 
 #[derive(Default)]
@@ -175,6 +196,23 @@ impl Task {
     }
 }
 
+fn stop_snapshot(job: &Task) -> Value {
+    job.stop();
+    job.snapshot(&job.state.lock().unwrap())
+}
+
+fn output_page(job: &Task, stream: Option<&str>, offset: u64, size: usize) -> ResultOf<Value> {
+    let index = match stream {
+        Some("stdout") | None => 0,
+        Some("stderr") => 1,
+        _ => return Err("invalid stream"),
+    };
+    if size == 0 {
+        return Err("output budget too small");
+    }
+    job.state.lock().unwrap().pipes[index].page(offset, size)
+}
+
 #[derive(Default)]
 struct Registry {
     closed: bool,
@@ -189,6 +227,25 @@ impl Registry {
         self.admitted.retain(|(_, _, deadline)| *deadline > now);
         self.jobs
             .retain(|job| !job.state.lock().unwrap().phase.expired(now));
+    }
+
+    fn list(&mut self) -> Value {
+        self.prune(Instant::now());
+        Value::Array(
+            self.jobs
+                .iter()
+                .map(|job| job.snapshot(&job.state.lock().unwrap()))
+                .collect(),
+        )
+    }
+
+    fn find(&mut self, id: &str) -> ResultOf<Arc<Task>> {
+        self.prune(Instant::now());
+        self.jobs
+            .iter()
+            .find(|job| job.id == id)
+            .cloned()
+            .ok_or("unknown or expired task")
     }
 }
 
@@ -278,6 +335,17 @@ impl SessionTasks {
         self.0.schedule.as_ref()
     }
 
+    /// Host-side task controls shared with the model-facing task tool.
+    pub fn inspect(
+        &self,
+        action: &str,
+        task_id: Option<&str>,
+        stream: Option<&str>,
+        offset: u64,
+    ) -> Result<serde_json::Value, &'static str> {
+        self.0.inspect(action, task_id, stream, offset)
+    }
+
     /// Replaces the ordinary development exec registration for this session only.
     pub fn tools(&self) -> [ToolRegistration; 2] {
         [
@@ -343,6 +411,76 @@ impl Drop for SessionTasks {
 }
 
 impl Local {
+    fn open_registry(&self) -> ResultOf<std::sync::MutexGuard<'_, Registry>> {
+        let registry = self.registry.lock().unwrap();
+        let live = self.authority.live();
+        if registry.closed {
+            return Err("session closed");
+        }
+        if !live {
+            return Err("inactive task scope");
+        }
+        Ok(registry)
+    }
+
+    fn list_tasks(&self) -> ResultOf<Value> {
+        Ok(self.open_registry()?.list())
+    }
+
+    fn find_task(&self, id: &str) -> ResultOf<Arc<Task>> {
+        self.open_registry()?.find(id)
+    }
+
+    fn output_tasks(
+        &self,
+        id: &str,
+        stream: Option<&str>,
+        offset: u64,
+        size: usize,
+    ) -> ResultOf<Value> {
+        let job = self.find_task(id)?;
+        output_page(&job, stream, offset, size)
+    }
+
+    fn stop_task(&self, id: &str) -> ResultOf<Value> {
+        let job = self.find_task(id)?;
+        Ok(stop_snapshot(&job))
+    }
+
+    fn inspect(
+        &self,
+        action: &str,
+        task_id: Option<&str>,
+        stream: Option<&str>,
+        offset: u64,
+    ) -> ResultOf<Value> {
+        let mut registry = self.open_registry()?;
+        match action {
+            "list" => {
+                if task_id.is_some() || stream.is_some() || offset != 0 {
+                    return Err("unexpected argument for task action");
+                }
+                Ok(registry.list())
+            }
+            "output" => {
+                let id = task_id.ok_or("missing task id")?;
+                let job = registry.find(id)?;
+                drop(registry);
+                output_page(&job, stream, offset, PAGE)
+            }
+            "stop" => {
+                if stream.is_some() || offset != 0 {
+                    return Err("unexpected argument for task action");
+                }
+                let id = task_id.ok_or("missing task id")?;
+                let job = registry.find(id)?;
+                drop(registry);
+                Ok(stop_snapshot(&job))
+            }
+            _ => Err("invalid task action"),
+        }
+    }
+
     fn check(&self, call: &ToolCall, context: &ToolContext) -> ResultOf<()> {
         if context.session() != Some(&self.session)
             || context.run() != Some(call.run())

@@ -131,13 +131,15 @@ def compress(raw, code):
         # ARM64 BCJ and four-byte literal contexts suit instructions.
         filters = ["--arm64"]
         modes = ["lc=2,lp=2" + tuning
-                 for tuning in ("", ",nice=128", ",nice=64", ",nice=40", ",mf=bt3", ",mf=bt2")]
+                 for tuning in ("", ",nice=128", ",nice=64", ",nice=40",
+                                ",mf=bt3", ",mf=bt2", ",mf=bt2,nice=128")]
     else:
         # Avoid rewriting data as branches. Try byte-oriented contexts for
         # strings and tables, and aligned contexts for unwind records.
         filters = []
         modes = ["lc=1,lp=0,pb=0,mf=bt3", "lc=2,lp=0,pb=0",
-                 "lc=0,lp=2,pb=3,nice=40", "lc=1,lp=0,pb=3,nice=40"]
+                 "lc=0,lp=2,pb=3,nice=40", "lc=0,lp=2,pb=3,nice=40,mf=bt2",
+                 "lc=1,lp=0,pb=3,nice=40"]
     packed = min(
         (xz(raw, "--threads=1", "--check=none", *filters,
             "--lzma2=preset=9e,dict=8MiB," + mode) for mode in modes),

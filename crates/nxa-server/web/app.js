@@ -133,7 +133,6 @@ const dom = {
   message: document.querySelector('#message'),
   composer: document.querySelector('#composer'),
   promptInbox: document.querySelector('#prompt-inbox'),
-  steerRun: document.querySelector('#steer-run'),
   attachFile: document.querySelector('#attach-file'),
   mobileAdd: document.querySelector('#mobile-add'),
   addMenu: document.querySelector('#add-menu'),
@@ -2535,6 +2534,7 @@ async function connect(candidate) {
     if (generation !== state.connectGeneration) return false;
 
     state.connected = true;
+    state.taskViews = health.task_views === true;
     state.credential = candidate;
     state.freeConsent = false;
     state.freeUnavailable.clear();
@@ -3257,6 +3257,7 @@ async function openSavedSession(id) {
 }
 
 function updateControls() {
+  if (state.taskViews || state.taskView) syncTaskView();
   updateComposerActivity();
   updateConfigBusy();
   updateProjectFormControls();
@@ -3275,13 +3276,10 @@ function updateControls() {
   dom.send.disabled = !connected || state.submitting || state.connecting || state.projectSaving
     || blocked || (!state.session && !state.selection)
     || (!dom.message.value.trim() && !state.attachmentDraft?.length);
-  const sendLabel = state.active || state.inbox?.items?.length ? 'Queue' : 'Send';
+  const aside = /^\/btw(?:\s|$)/.test(dom.message.value.trim());
+  const sendLabel = aside ? 'Side question' : state.active || state.inbox?.items?.length ? 'Queue' : 'Send';
   label(dom.send, sendLabel, undefined, 'aria-label');
-  label(dom.send, state.active ? 'Queue for after the current run' : sendLabel, undefined, 'title');
-  if (dom.steerRun) {
-    dom.steerRun.hidden = !state.active;
-    dom.steerRun.disabled = dom.send.disabled || !state.run || state.cancelRequested || Boolean(state.skillDraft);
-  }
+  label(dom.send, state.active && !aside ? 'Queue for after the current run' : sendLabel, undefined, 'title');
   const projectEnabled = Boolean(state.projects?.enabled);
   if (dom.previewProjectImport) {
     dom.previewProjectImport.hidden = state.embedded || !connected || !projectEnabled || !state.savedProjectBindings;
@@ -3338,9 +3336,12 @@ function updateMessagePlaceholder() {
   let placeholder = compact ? 'Message…' : 'Message or run a task · / commands · @ project files';
   if (!state.connected) placeholder = 'Connect to start a task…';
   else if (state.inFlightUnknown) placeholder = compact ? 'Resolve previous submission…' : 'Resolve the previous submission first…';
-  else if (state.active) placeholder = compact
-    ? 'Add a follow-up…'
-    : 'A run is active. Send to queue the next task, or Steer to redirect it…';
+  else if (state.active) {
+    const apple = /Mac|iPhone|iPad/.test(navigator.platform);
+    placeholder = state.cancelRequested || state.skillDraft || state.attachmentDraft?.some(imageMime)
+      ? 'Queue for after the current run'
+      : apple ? 'Enter to steer · ⌘ Enter to queue' : 'Enter to steer · Ctrl Enter to queue';
+  }
   label(dom.message, placeholder, undefined, 'placeholder');
 }
 
@@ -3406,6 +3407,9 @@ function trimCompletedSessionViews() {
 }
 
 function leaveCurrentSession() {
+  state.sideDraft = null;
+  state.sideAnswer = '';
+  if (dom.sideQuestion?.open) dom.sideQuestion.close();
   state.sessionViewGeneration += 1;
   flushText();
   if (canParkCurrentSession()) {
@@ -3665,17 +3669,20 @@ function renderPromptInbox(inbox) {
     rows.push(row);
   };
   if (expired) statusRow('expired', `${expired} helper result${expired === 1 ? '' : 's'} expired before delivery.`);
-  if (items.length) statusRow('heading', inbox.paused || 'Pending prompts');
+  if (items.length) statusRow('heading', inbox.paused || t('Pending · {count}', {count: items.length}));
   const byId = new Map(previous.filter(row => row.dataset.promptId).map(row => [row.dataset.promptId, row]));
   for (const [index, item] of items.entries()) {
     const row = byId.get(item.id) || createPromptInboxRow(session, item.id);
-    const label = item.kind === 'child-completion' ? `Helper result · ${delegateStatusLabel(item.status)}`
-      : item.delivery === 'steer' ? `Steer: ${item.input}`
-        : item.allow_helper_edits === true ? `Helper edits allowed · ${item.input}` : item.input;
-    const details = [item.mode === 'read_only' ? 'Read only' : '', item.skill_id ? `Skill: ${item.skill_id}` : ''].filter(Boolean);
-    const [text, actions] = row.children;
-    const summary = [label, ...details].join(' · ');
+    const steering = item.delivery === 'steer';
+    row.dataset.delivery = steering ? 'steer' : 'queue';
+    const title = item.kind === 'child-completion' ? `Helper result · ${delegateStatusLabel(item.status)}`
+      : item.allow_helper_edits === true ? `Helper edits allowed · ${item.input}` : item.input;
+    const details = [item.mode === 'read_only' ? t('Read only') : '', item.skill_id ? `Skill: ${item.skill_id}` : ''].filter(Boolean);
+    const [badge, text, actions] = row.children;
+    label(badge, steering ? 'Steer' : 'Queued');
+    const summary = [title, ...details].join(' · ');
     if (text.textContent !== summary) text.textContent = summary;
+    text.title = summary;
     const [resume] = actions.children;
     resume.hidden = index !== 0 || !inbox.paused;
     rows.push(row);
@@ -3687,15 +3694,16 @@ function renderPromptInbox(inbox) {
 function createPromptInboxRow(session, id) {
   const row = node('div', 'prompt-inbox-row');
   row.dataset.promptId = id;
-  const actions = node('span');
-  const resume = node('button', '', 'Resume');
+  const actions = node('span', 'prompt-actions');
+  const resume = label(node('button'), 'Resume');
   resume.type = 'button';
   resume.addEventListener('click', () => void changePromptInbox(session, id, true));
-  const remove = node('button', '', 'Remove');
+  const remove = label(node('button', 'prompt-remove', '×'), 'Remove', undefined, 'aria-label');
+  label(remove, 'Remove', undefined, 'title');
   remove.type = 'button';
   remove.addEventListener('click', () => void changePromptInbox(session, id, false));
   actions.append(resume, remove);
-  row.append(node('span'), actions);
+  row.append(node('span', 'prompt-badge'), node('span', 'prompt-preview'), actions);
   return row;
 }
 
@@ -3830,21 +3838,41 @@ function startDisplayingRun(run, text, imageRetry = null, pending = null) {
 }
 
 async function askSideQuestion(draft, question) {
-  if (!question) {
-    addNotice('warning', 'Enter a question after /btw.', 'side-question-input');
+  if (!state.session) {
+    addNotice('warning', t('Start a conversation before using /btw.'), 'side-question-input');
     return;
   }
-  if (!state.session || state.askingAside) return;
+  if (!question) {
+    addNotice('warning', t('Enter a question after /btw.'), 'side-question-input');
+    return;
+  }
+  if (state.sideDraft === draft && state.sideSession === state.session) {
+    if (!dom.sideQuestion.open) dom.sideQuestion.showModal();
+    if (!state.askingAside) {
+      state.sideDraft = null;
+      dom.message.value = '';
+      updateControls();
+    }
+    return;
+  }
+  if (state.askingAside) {
+    addNotice('warning', t('A side question is still pending.'), 'side-question-input');
+    return;
+  }
   const session = state.session;
+  state.sideSession = session;
+  state.sideDraft = draft;
   state.askingAside = true;
   state.sideAnswer = '';
   dom.sideQuestion.dataset.state = 'loading';
   dom.sideQuestionText.textContent = question;
   dom.sideQuestionAnswer.textContent = '';
+  if (dom.sideQuestionAnswer.parentElement) dom.sideQuestionAnswer.parentElement.scrollTop = 0;
   dom.sideQuestionLoading.hidden = false;
   dom.sideQuestionUsage.textContent = '';
   dom.sideQuestionCopy.disabled = true;
   if (!dom.sideQuestion.open) dom.sideQuestion.showModal();
+  updateControls();
   try {
     const reply = await api(`/sessions/${encodeURIComponent(session)}/side-question`, {
       method: 'POST', body: { question },
@@ -3856,13 +3884,17 @@ async function askSideQuestion(draft, question) {
     dom.sideQuestionCopy.disabled = !state.sideAnswer;
     const [input, output] = [reply.usage?.input, reply.usage?.output];
     dom.sideQuestionUsage.textContent = !Number.isFinite(input) && !Number.isFinite(output)
-      ? 'Usage not reported'
-      : `${Number.isFinite(input) ? formatCompactTokens(input) : '—'} in · ${Number.isFinite(output) ? formatCompactTokens(output) : '—'} out`;
-    if (dom.message.value === draft) dom.message.value = '';
+      ? t('Usage not reported')
+      : t('{input} in · {output} out', {input: Number.isFinite(input) ? formatCompactTokens(input) : '—', output: Number.isFinite(output) ? formatCompactTokens(output) : '—'});
+    if (dom.sideQuestion.open) {
+      state.sideDraft = null;
+      if (dom.message.value === draft) dom.message.value = '';
+    }
   } catch (error) {
     if (state.session === session) {
+      state.sideDraft = null;
       dom.sideQuestion.dataset.state = 'error';
-      dom.sideQuestionAnswer.textContent = `Could not answer: ${error.message}`;
+      dom.sideQuestionAnswer.textContent = t('Could not answer: {error}', {error: error.message});
     }
   } finally {
     dom.sideQuestionLoading.hidden = true;
@@ -3877,6 +3909,16 @@ async function sendMessage({ steer = false } = {}) {
   const files = state.attachmentDraft || [];
   if ((!text && !files.length) || !state.connected || state.submitting || state.connecting
     || state.projectSaving || state.inFlightUnknown) return;
+  if (text.toLowerCase() === '/tasks') {
+    if (!state.taskView || state.taskView.unavailable) {
+      addNotice('warning', t('Tasks unavailable in this session.'), 'task-unavailable');
+      return;
+    }
+    dom.message.value = '';
+    updateControls();
+    openTasks();
+    return;
+  }
   if (text.toLowerCase() === '/skills') {
     dom.message.value = '';
     updateControls();
@@ -3884,25 +3926,29 @@ async function sendMessage({ steer = false } = {}) {
     return;
   }
   if (!savedSessionCanSend()) return;
-  if (steer && (!state.active || !state.run || state.cancelRequested)) return;
+  if (/^\/btw(?:\s|$)/.test(text)) steer = false;
+  if (steer && (!state.active || !state.run || state.cancelRequested)) {
+    setAttachmentStatus(t('Cannot steer this run. Use Queue to send after it finishes.'));
+    return;
+  }
   if (state.selection?.provider === '@free' ||
       (state.sessionProvider === '@free' && /^\/btw(?:\s|$)/.test(text))) {
     if (!confirmFree()) return;
   }
   const skill = state.skillDraft;
   if (skill && (steer || /^\/btw(?:\s|$)/.test(text) || !state.selection)) {
-    setAttachmentStatus('Use Send or Queue with a configured model to use a skill.');
+    setAttachmentStatus(t('Use Send or Queue with a configured model to use a skill.'));
     return;
   }
   const imageFiles = files.filter((file) => imageMime(file));
   const textFiles = files.filter((file) => !imageMime(file));
   if (imageFiles.length && steer) {
-    setAttachmentStatus('Use Send or Queue for images; Steer only accepts text.');
+    setAttachmentStatus(t('Use Send or Queue for images; Steer only accepts text.'));
     return;
   }
   if (/^\/btw(?:\s|$)/.test(text)) {
     if (files.length) {
-      setAttachmentStatus('Side questions do not accept attachments. Remove them or send a regular message.');
+      setAttachmentStatus(t('Side questions do not accept attachments. Remove them or send a regular message.'));
       return;
     }
     await askSideQuestion(draft, text.slice(4).trim());
@@ -3970,7 +4016,7 @@ async function sendMessage({ steer = false } = {}) {
       reply = await submit();
     }
     if (reply?.reply === 'queued' || reply?.reply === 'steering') {
-      pending.status.textContent = reply.reply === 'steering' ? 'Steering queued' : 'Queued';
+      pending.status.textContent = t(reply.reply === 'steering' ? 'Steering queued' : 'Queued');
       await refreshPromptInbox(state.session, { adopt: !state.active });
       pending.root.remove();
       return;
@@ -4016,12 +4062,12 @@ async function sendMessage({ steer = false } = {}) {
 }
 
 function showPendingSubmission(text, queued, steer) {
-  const status = node('span', 'submission-status', steer ? 'Sending steer…' : queued ? 'Queueing…' : 'Sending…');
+  const status = node('span', 'submission-status', t(steer ? 'Sending steer…' : queued ? 'Queueing…' : 'Sending…'));
   status.setAttribute('role', 'status');
   if (!queued) return { root: appendUserMessage(text, status), status };
   const root = node('div', 'prompt-inbox');
   const row = node('div', 'prompt-inbox-row');
-  row.append(node('span', '', text), status);
+  row.append(node('span', 'prompt-preview', text), status);
   root.append(row);
   dom.promptInbox.before(root);
   return { root, status };
@@ -8655,6 +8701,177 @@ dom.openSettings.addEventListener('click', () => {
     else dom.settings.querySelector('[aria-current="page"]')?.focus();
   });
 });
+/* Session task views */
+const taskDialog = document.querySelector('#task-dialog');
+const taskCount = document.querySelector('#task-count');
+const taskSelect = document.querySelector('#task-select');
+const taskStream = document.querySelector('#task-stream');
+const taskOutput = document.querySelector('#task-output');
+const taskRange = document.querySelector('#task-range');
+const taskError = document.querySelector('#task-error');
+const taskNext = document.querySelector('#task-next');
+const taskStop = document.querySelector('#task-stop');
+const taskRefresh = document.querySelector('#task-refresh');
+
+function syncTaskView() {
+  const session = state.connected && state.taskViews && state.session;
+  let view = state.taskView;
+  if (view && (view.session !== session || view.generation !== state.connectGeneration)) {
+    clearTimeout(view.timer);
+    view.list?.abort();
+    view.page?.abort();
+    if (taskDialog.open) taskDialog.close();
+    taskSelect.replaceChildren();
+    taskOutput.textContent = taskRange.textContent = taskError.textContent = '';
+    taskCount.hidden = true;
+    state.taskView = view = null;
+  }
+  if (!session) return;
+  if (!view) {
+    state.taskView = view = {session, generation: state.connectGeneration,
+      path: `/sessions/${encodeURIComponent(session)}/tasks`};
+  }
+  if (document.hidden) {
+    clearTimeout(view.timer);
+    view.timer = null;
+  } else if (!view.timer && !view.unavailable) void pollTasks(view);
+}
+
+function taskStatus(job) {
+  if (job.exit_code != null) return t('Exit {code}', {code: job.exit_code});
+  const name = {running: 'Running', stopping: 'Stopping…', cleanup_pending: 'Cleaning up…',
+    timed_out: 'Timed out', cancelled: 'Cancelled', cleanup_failed: 'Cleanup failed',
+    signalled: 'Signalled'}[job.status];
+  return `${name ? t(name) : job.status}${job.signal ? ` (${job.signal})` : ''}`;
+}
+
+async function pollTasks(view) {
+  if (view !== state.taskView || view.list || document.hidden) return;
+  clearTimeout(view.timer);
+  const controller = view.list = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const {tasks} = await api(view.path, {signal: controller.signal});
+    if (view !== state.taskView) return;
+    view.available = true;
+    const running = tasks.filter(job => job.status === 'running').length;
+    taskCount.hidden = !tasks.length;
+    label(taskCount, 'Tasks · {count}', {count: running});
+    const previous = taskSelect.value;
+    const selected = tasks.find(job => job.task_id === previous)
+      || tasks.find(job => job.status === 'running') || tasks[0];
+    const signature = JSON.stringify(tasks);
+    if (signature !== view.signature) {
+      view.signature = signature;
+      taskSelect.replaceChildren(...tasks.map(job => {
+        const option = node('option', '', `${job.task_id} · ${taskStatus(job)} · ${job.run} / ${job.call}`);
+        option.value = job.task_id;
+        return option;
+      }));
+      taskSelect.value = selected?.task_id || '';
+    }
+    taskStop.disabled = selected?.status !== 'running' || Boolean(view.stopping);
+    taskRefresh.disabled = !selected;
+    if (!selected) {
+      view.page?.abort();
+      taskNext.disabled = true;
+      taskOutput.textContent = t('No background commands.');
+      taskRange.textContent = '';
+    } else if (taskDialog.open && (previous !== taskSelect.value || view.needPage)) {
+      void loadTaskPage();
+    }
+    if (view.listFailed) taskError.textContent = '';
+    view.listFailed = false;
+  } catch (error) {
+    if (view !== state.taskView) return;
+    view.unavailable = [403, 404, 409].includes(error.status);
+    view.available = false;
+    view.listFailed = true;
+    view.page?.abort();
+    view.needPage = true;
+    taskCount.hidden = taskStop.disabled = taskRefresh.disabled = taskNext.disabled = true;
+    taskOutput.textContent = taskRange.textContent = '';
+    taskSelect.replaceChildren();
+    view.signature = null;
+    taskError.textContent = t('Tasks unavailable in this session.');
+  } finally {
+    clearTimeout(timeout);
+    view.list = null;
+    if (view === state.taskView && !document.hidden && !view.unavailable) {
+      view.timer = setTimeout(() => pollTasks(view), taskDialog.open || state.active || !taskCount.hidden ? 2500 : 15000);
+    }
+  }
+}
+
+async function loadTaskPage(offset = 0) {
+  const view = state.taskView;
+  const id = taskSelect.value;
+  if (!view?.available || !id || !taskDialog.open) return;
+  view.needPage = false;
+  view.page?.abort();
+  const controller = view.page = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  taskNext.disabled = true;
+  taskRange.textContent = taskError.textContent = '';
+  taskOutput.textContent = t('Loading…');
+  const current = () => view === state.taskView && view.page === controller && taskDialog.open && id === taskSelect.value;
+  try {
+    const page = await api(`${view.path}/${encodeURIComponent(id)}/output?stream=${taskStream.value}&offset=${offset}`,
+      {signal: controller.signal});
+    if (!current()) return;
+    taskOutput.textContent = page.text || t('No output.');
+    taskOutput.scrollTop = 0;
+    taskRange.textContent = t('Bytes {start}–{next} / {end}', {start: page.offset, next: page.next, end: page.end})
+      + (page.discarded ? t(' · {count} bytes discarded', {count: page.discarded}) : '');
+    view.next = page.next;
+    taskNext.disabled = page.next >= page.end || page.next <= offset;
+  } catch {
+    if (current()) taskOutput.textContent = t('Output unavailable.');
+  } finally {
+    clearTimeout(timeout);
+    if (view.page === controller) view.page = null;
+  }
+}
+
+function openTasks() {
+  const view = state.taskView;
+  if (!view) return;
+  view.needPage = true;
+  taskStream.value = 'stdout';
+  taskDialog.showModal();
+  void pollTasks(view);
+}
+
+taskCount.onclick = openTasks;
+taskSelect.onchange = () => {
+  taskStop.disabled = true;
+  void loadTaskPage();
+  void pollTasks(state.taskView);
+};
+taskStream.onchange = taskRefresh.onclick = () => loadTaskPage();
+taskNext.onclick = () => loadTaskPage(state.taskView.next);
+taskDialog.onclose = () => {
+  if (taskDialog.open) return;
+  state.taskView?.page?.abort();
+  taskOutput.textContent = taskRange.textContent = '';
+};
+taskStop.onclick = async () => {
+  const view = state.taskView;
+  const id = taskSelect.value;
+  if (!view?.available || !id || view.stopping) return;
+  view.stopping = taskStop.disabled = true;
+  taskError.textContent = '';
+  try {
+    await api(`${view.path}/${encodeURIComponent(id)}/stop`, {method: 'POST', body: {}});
+  } catch {
+    if (view === state.taskView && taskSelect.value === id) taskError.textContent = t('Stop not confirmed. Check the command status.');
+  } finally {
+    view.stopping = false;
+    void pollTasks(view);
+  }
+};
+/* End session task views */
+
 dom.closeSettings.addEventListener('click', () => dom.settings.close());
 dom.welcomeConnect.addEventListener('click', () => dom.openSettings.click());
 dom.sideQuestionClose.addEventListener('click', () => dom.sideQuestion.close());
@@ -8665,11 +8882,11 @@ dom.sideQuestion.addEventListener('click', (event) => {
 dom.sideQuestionCopy.addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText(state.sideAnswer || '');
-    dom.sideQuestionCopy.textContent = 'Copied';
+    label(dom.sideQuestionCopy, 'Copied');
   } catch {
-    dom.sideQuestionCopy.textContent = 'Copy failed';
+    label(dom.sideQuestionCopy, 'Copy failed');
   }
-  setTimeout(() => { dom.sideQuestionCopy.textContent = 'Copy answer'; }, 1500);
+  setTimeout(() => label(dom.sideQuestionCopy, 'Copy answer'), 1500);
 });
 dom.modelMenu.addEventListener('toggle', (event) => {
   dom.modelTrigger.setAttribute('aria-expanded', String(event.newState === 'open'));
@@ -9693,7 +9910,8 @@ function refreshComposerMenu({ immediate = false } = {}) {
       ['model', 'Model', 'Choose a model for the next task', () => dom.modelTrigger.click(), !dom.modelTrigger.disabled],
       ['settings', 'Settings', 'Open nxa settings', () => dom.openSettings.click(), true],
       ['skills', 'Skills', 'Browse and preview local skills', openSkills, true],
-      ['btw', 'Side question', 'Ask separately without changing this conversation', null, true],
+      ['tasks', t('Background commands'), t('Inspect output or stop a command'), openTasks, Boolean(state.taskView?.available)],
+      ['btw', t('Side question'), t('Ask separately without changing this conversation'), null, Boolean(state.session)],
     ];
     const rows = commands.filter(([name, label, , , enabled]) => enabled &&
       `${name} ${label}`.toLowerCase().includes(token.query.toLowerCase()))
@@ -9849,9 +10067,11 @@ function handleComposerKeydown(event) {
     if (!event.repeat) chooseToolsMode(!state.readOnlyNextTask);
     return;
   }
-  if (event.key !== 'Enter' || event.shiftKey) return;
+  if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  dom.composer.requestSubmit();
+  if (event.repeat) return;
+  if (plainKey && state.active) void sendMessage({ steer: true });
+  else dom.composer.requestSubmit();
 }
 dom.message.addEventListener('keydown', handleComposerKeydown);
 function focusComposerFromClick(event) {
@@ -9864,7 +10084,6 @@ dom.composer.addEventListener('submit', (event) => {
   event.preventDefault();
   void sendMessage();
 });
-dom.steerRun.addEventListener('click', () => void sendMessage({ steer: true }));
 
 dom.cancel.addEventListener('click', () => void cancelRun());
 dom.newSession.addEventListener('click', () => startNewSession());
@@ -9909,6 +10128,7 @@ window.addEventListener('pageshow', (event) => {
 });
 
 document.addEventListener('visibilitychange', () => {
+  if (state.taskViews) syncTaskView();
   resumeInboxFollowers();
   if (document.hidden) {
     if (state.healthTimer) {

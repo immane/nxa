@@ -642,6 +642,7 @@ dependencies = [
  "nxa-frontend",
  "nxa-openai",
  "nxa-runtime",
+ "nxa-schedule",
  "nxa-session",
  "nxa-tools",
  "nxa-tui-local",

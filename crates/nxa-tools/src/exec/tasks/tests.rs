@@ -719,3 +719,346 @@ fn stop_effect_is_not_denied_when_snapshot_exceeds_caller_budget() {
     assert!(again.is_truncated());
     assert!(owner.close());
 }
+
+fn synthetic_task(
+    owner: &SessionTasks,
+    id: &str,
+    phase: Phase<Value>,
+    notification: Option<(Arc<Commands>, Arc<Notice>)>,
+) -> Arc<Task> {
+    static RECORDS_IN_USE: AtomicUsize = AtomicUsize::new(0);
+    let task = Arc::new(Task {
+        id: id.into(),
+        run: RunId::new("run").unwrap(),
+        call: CallId::new("call").unwrap(),
+        notification,
+        state: Mutex::new(State {
+            phase,
+            ..State::default()
+        }),
+        changed: Condvar::new(),
+        _record: Slot::reserve(&RECORDS_IN_USE, 128).unwrap(),
+    });
+    owner.0.registry.lock().unwrap().jobs.push(task.clone());
+    task
+}
+
+fn finish_task(task: &Task) {
+    task.state.lock().unwrap().phase = Phase::Finished(
+        Instant::now(),
+        json!({"status":"exited","exit_code":0,"signal":null}),
+    );
+}
+
+#[test]
+fn valid_utf8_pages_never_split_characters_or_drop_bytes() {
+    let text = "aé中😀z";
+    for size in 1..=text.len() {
+        let mut tail = Tail::default();
+        tail.append(text.as_bytes());
+        let mut offset = 0;
+        let mut collected = String::new();
+        while offset < tail.end {
+            let page = tail.page(offset, size).unwrap();
+            assert_eq!(page["offset"].as_u64(), Some(offset));
+            let next = page["next"].as_u64().unwrap();
+            assert!(next > offset, "size {size} offset {offset}");
+            assert!(next <= tail.end);
+            let piece = page["text"].as_str().unwrap();
+            assert_eq!(piece.len() as u64, next - offset);
+            assert!(piece.len() <= size || piece.chars().count() == 1);
+            collected.push_str(piece);
+            offset = next;
+        }
+        assert_eq!(collected, text, "size {size}");
+        assert_eq!(offset, tail.end);
+    }
+}
+
+#[test]
+fn minimum_budget_pages_valid_utf8_within_escaped_size() {
+    let text = "\u{1}é中😀";
+    let mut tail = Tail::default();
+    tail.append(text.as_bytes());
+    assert_eq!(output_page_size(MIN_OUTPUT_BUDGET), 1);
+    for size in [1, 2, 3, 4] {
+        let mut offset = 0;
+        let mut collected = String::new();
+        while offset < tail.end {
+            let page = tail.page(offset, size).unwrap();
+            assert!(
+                page.to_string().len() <= PAGE_OVERHEAD + PAGE_ESCAPE_BYTES * size,
+                "size {size} offset {offset}"
+            );
+            let next = page["next"].as_u64().unwrap();
+            assert!(next > offset);
+            collected.push_str(page["text"].as_str().unwrap());
+            offset = next;
+        }
+        assert_eq!(collected, text, "size {size}");
+    }
+}
+
+#[test]
+fn invalid_utf8_pages_advance_bounded_with_absolute_offsets() {
+    let raw = b"a\x80\xf0\x9f\x92\xa9\xe2\x82c\xff";
+    let expected = String::from_utf8_lossy(raw).into_owned();
+    for size in [1, 2, 3] {
+        let mut tail = Tail::default();
+        tail.append(raw);
+        let mut offset = 0;
+        let mut collected = String::new();
+        while offset < tail.end {
+            let page = tail.page(offset, size).unwrap();
+            assert_eq!(page["offset"].as_u64(), Some(offset));
+            let next = page["next"].as_u64().unwrap();
+            assert!(next > offset, "size {size} offset {offset}");
+            assert!(next <= tail.end);
+            assert!(
+                page.to_string().len() <= PAGE_OVERHEAD + PAGE_ESCAPE_BYTES * size,
+                "size {size} offset {offset}"
+            );
+            collected.push_str(page["text"].as_str().unwrap());
+            offset = next;
+        }
+        assert_eq!(offset, tail.end);
+        assert_eq!(collected, expected, "size {size}");
+    }
+}
+
+#[test]
+fn utf8_pages_keep_absolute_offsets_after_tail_retention() {
+    let suffix = "é中😀";
+    let mut tail = Tail::default();
+    tail.append(&vec![b'a'; TAIL + 5]);
+    tail.append(suffix.as_bytes());
+    let end = (TAIL + 5 + suffix.len()) as u64;
+    assert_eq!(tail.end, end);
+    let dropped = end - TAIL as u64;
+    let first = tail.page(0, 1).unwrap();
+    assert_eq!(first["offset"].as_u64(), Some(dropped));
+    assert_eq!(first["next"].as_u64(), Some(dropped + 1));
+    assert_eq!(first["truncated"], true);
+    let mut offset = first["next"].as_u64().unwrap();
+    let mut collected = first["text"].as_str().unwrap().to_owned();
+    while offset < end {
+        let page = tail.page(offset, 1).unwrap();
+        assert_eq!(page["offset"].as_u64(), Some(offset));
+        assert_eq!(page["truncated"], false);
+        let next = page["next"].as_u64().unwrap();
+        assert!(next > offset);
+        collected.push_str(page["text"].as_str().unwrap());
+        offset = next;
+    }
+    assert_eq!(collected, "a".repeat(TAIL - suffix.len()) + suffix);
+    assert_eq!(offset, end);
+}
+
+#[test]
+fn inspect_shares_list_output_and_stop_with_task_tool() {
+    let owner = SessionTasks::new(
+        SessionId::new("session").unwrap(),
+        &std::env::temp_dir(),
+        false,
+    )
+    .unwrap();
+    let task = synthetic_task(&owner, "t1", Phase::Running, None);
+    task.state.lock().unwrap().pipes[0].append(b"hello \xE2\x82\xAC");
+    let [_, control] = owner.tools();
+    let observer = context("run", "tool:task", CancellationToken::new());
+    let tool = |id: &str, args: Value| {
+        let outcome = invoke(&control, &observer, id, args);
+        assert_eq!(
+            outcome.status(),
+            ExecutionStatus::Succeeded,
+            "{}",
+            outcome.content()
+        );
+        serde_json::from_str::<Value>(outcome.content()).unwrap()
+    };
+    let listed = owner.inspect("list", None, None, 0).unwrap();
+    assert!(listed.is_array());
+    assert_eq!(listed[0]["task_id"], "t1");
+    assert_eq!(listed, tool("list", json!({"action":"list"})));
+    let page = owner.inspect("output", Some("t1"), None, 0).unwrap();
+    assert_eq!(page["text"], "hello €");
+    assert_eq!(
+        page,
+        tool("output", json!({"action":"output","task_id":"t1"}))
+    );
+    assert_eq!(
+        owner
+            .inspect("output", Some("t1"), Some("stderr"), 0)
+            .unwrap()["text"],
+        ""
+    );
+    let stopped = owner.inspect("stop", Some("t1"), None, 0).unwrap();
+    assert_eq!(stopped["task_id"], "t1");
+    assert_eq!(stopped["status"], "stopping");
+    assert_eq!(
+        stopped,
+        tool("stop", json!({"action":"stop","task_id":"t1"}))
+    );
+    finish_task(&task);
+}
+
+#[test]
+fn inspect_rejects_invalid_fields_and_unexposed_actions() {
+    let owner = SessionTasks::new(
+        SessionId::new("session").unwrap(),
+        &std::env::temp_dir(),
+        false,
+    )
+    .unwrap();
+    let task = synthetic_task(&owner, "t1", Phase::Running, None);
+    for (action, task_id, stream, offset) in [
+        ("list", Some("t1"), None, 0),
+        ("list", None, Some("stdout"), 0),
+        ("list", None, None, 1),
+        ("stop", Some("t1"), Some("stdout"), 0),
+        ("stop", Some("t1"), None, 1),
+        ("stop", None, Some("stdout"), 0),
+    ] {
+        assert_eq!(
+            owner.inspect(action, task_id, stream, offset),
+            Err("unexpected argument for task action"),
+            "{action}"
+        );
+    }
+    for (action, task_id, stream, expected) in [
+        ("stop", None, None, "missing task id"),
+        ("output", None, None, "missing task id"),
+        ("output", Some("t1"), Some("bogus"), "invalid stream"),
+        ("output", Some("missing"), None, "unknown or expired task"),
+        ("stop", Some("missing"), None, "unknown or expired task"),
+        ("wait", Some("t1"), None, "invalid task action"),
+        ("start", Some("t1"), None, "invalid task action"),
+        ("", None, None, "invalid task action"),
+        ("LIST", None, None, "invalid task action"),
+    ] {
+        assert_eq!(
+            owner.inspect(action, task_id, stream, 0),
+            Err(expected),
+            "{action}"
+        );
+    }
+    assert!(matches!(task.state.lock().unwrap().phase, Phase::Running));
+    assert!(owner.inspect("list", None, None, 0).unwrap().is_array());
+    finish_task(&task);
+}
+
+#[test]
+fn inspect_requires_live_authority_and_open_session() {
+    let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let granted = live.clone();
+    let owner = SessionTasks::new(
+        SessionId::new("session").unwrap(),
+        &std::env::temp_dir(),
+        false,
+    )
+    .unwrap()
+    .with_authorization(move || granted.load(Ordering::Acquire));
+    let task = synthetic_task(&owner, "t1", Phase::Running, None);
+    assert!(owner.inspect("list", None, None, 0).is_ok());
+    live.store(false, Ordering::Release);
+    for (action, id, stream) in [
+        ("list", None, None),
+        ("output", Some("t1"), None),
+        ("stop", Some("t1"), None),
+    ] {
+        assert_eq!(
+            owner.inspect(action, id, stream, 0),
+            Err("inactive task scope"),
+            "{action}"
+        );
+    }
+    assert!(matches!(task.state.lock().unwrap().phase, Phase::Running));
+    live.store(true, Ordering::Release);
+    assert!(!owner.authorized());
+    assert_eq!(
+        owner.inspect("list", None, None, 0),
+        Err("inactive task scope")
+    );
+    finish_task(&task);
+
+    let closed = SessionTasks::new(
+        SessionId::new("session").unwrap(),
+        &std::env::temp_dir(),
+        false,
+    )
+    .unwrap();
+    let stopped = synthetic_task(&closed, "t2", Phase::Running, None);
+    closed.request_close();
+    assert_eq!(closed.inspect("list", None, None, 0), Err("session closed"));
+    assert_eq!(
+        closed.inspect("output", Some("t2"), None, 0),
+        Err("session closed")
+    );
+    assert_eq!(
+        closed.inspect("stop", Some("t2"), None, 0),
+        Err("session closed")
+    );
+    assert!(matches!(
+        stopped.state.lock().unwrap().phase,
+        Phase::Stopping
+    ));
+    finish_task(&stopped);
+
+    let marked = SessionTasks::new(
+        SessionId::new("session").unwrap(),
+        &std::env::temp_dir(),
+        false,
+    )
+    .unwrap();
+    let running = synthetic_task(&marked, "t3", Phase::Running, None);
+    marked.0.registry.lock().unwrap().closed = true;
+    assert_eq!(marked.inspect("list", None, None, 0), Err("session closed"));
+    assert_eq!(
+        marked.inspect("stop", Some("t3"), None, 0),
+        Err("session closed")
+    );
+    assert!(matches!(
+        running.state.lock().unwrap().phase,
+        Phase::Running
+    ));
+    finish_task(&running);
+}
+
+#[test]
+fn inspect_observation_does_not_consume_completion_notification() {
+    let commands = Arc::new(Commands::default());
+    let run = RunId::new("run").unwrap();
+    let notice = commands.register(run.clone(), Delivery::Queue);
+    let owner = SessionTasks::new(
+        SessionId::new("session").unwrap(),
+        &std::env::temp_dir(),
+        false,
+    )
+    .unwrap();
+    synthetic_task(
+        &owner,
+        "t1",
+        Phase::Finished(
+            Instant::now(),
+            json!({"status":"exited","exit_code":0,"signal":null}),
+        ),
+        Some((commands.clone(), notice.clone())),
+    );
+    let now = Instant::now();
+    let completion = nxa_core::provider::ChildCompletion::new(
+        run.clone(),
+        nxa_core::RequestId::new("command-t1").unwrap(),
+        nxa_core::provider::ChildStatus::Completed,
+        "{}".into(),
+        false,
+    )
+    .unwrap();
+    commands.complete(&notice, completion, now);
+    commands.finish_parent(&run, true);
+    let listed = owner.inspect("list", None, None, 0).unwrap();
+    assert_eq!(listed[0]["task_id"], "t1");
+    let page = owner.inspect("output", Some("t1"), None, 0).unwrap();
+    assert_eq!(page["text"], "");
+    assert!(notice.offer(now, |_, _| true));
+    assert!(!notice.offer(now, |_, _| true));
+}

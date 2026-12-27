@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
-import { label } from '../web/i18n.mjs';
+import { label, t } from '../web/i18n.mjs';
 
 const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 
@@ -120,7 +120,8 @@ function fixture(respond, streams) {
   let release;
   let failure;
   const context = vm.createContext({
-    state, dom, label,
+    state, dom, label, t,
+    navigator: { platform: 'Linux x86_64' },
     api: async (path, options) => {
       requests.push({ path, ...options });
       if (release) await release.promise;
@@ -689,6 +690,44 @@ test('model selection remains available during a run and changes the next task o
   assert.equal(f.state.sessionModel, 'fast');
   await f.run('ensureSession()');
   assert.equal(f.requests.length, 1);
+});
+
+test('active run shows platform-specific steer hints and queue fallbacks in the composer', () => {
+  const f = fixture();
+  f.state.active = true;
+  f.run('updateControls()');
+  assert.equal(f.dom.message.placeholder, 'Enter to steer · Ctrl Enter to queue');
+  assert.equal(f.dom.message.getAttribute('data-i18n-placeholder'), '');
+  assert.equal(f.dom.send['aria-label'], 'Queue');
+  assert.equal(f.dom.send.title, 'Queue for after the current run');
+  assert.equal(f.dom.send.getAttribute('data-i18n-aria-label'), '');
+  assert.equal(f.dom.send.getAttribute('data-i18n-title'), '');
+
+  f.run("navigator.platform = 'MacIntel'");
+  f.run('updateControls()');
+  assert.equal(f.dom.message.placeholder, 'Enter to steer · ⌘ Enter to queue');
+
+  f.state.cancelRequested = true;
+  f.run('updateControls()');
+  assert.equal(f.dom.message.placeholder, 'Queue for after the current run');
+  f.state.cancelRequested = false;
+  f.state.skillDraft = { id: 'review' };
+  f.run('updateControls()');
+  assert.equal(f.dom.message.placeholder, 'Queue for after the current run');
+  f.state.skillDraft = null;
+  f.state.attachmentDraft = [{ name: 'picture.png', type: 'image/png' }];
+  f.run('updateControls()');
+  assert.equal(f.dom.message.placeholder, 'Queue for after the current run');
+  f.state.attachmentDraft = [{ name: 'notes.txt', type: 'text/plain' }];
+  f.run('updateControls()');
+  assert.equal(f.dom.message.placeholder, 'Enter to steer · ⌘ Enter to queue');
+
+  f.state.active = false;
+  f.dom.message.value = ' /btw why? ';
+  f.run('updateControls()');
+  assert.equal(f.dom.send['aria-label'], 'Side question');
+  assert.equal(f.dom.send.title, 'Side question');
+  assert.equal(f.state.run, undefined, 'updating labels does not submit or alter run state');
 });
 
 test('failed model switches preserve the binding and missing persistence is explicit', async () => {

@@ -11,6 +11,9 @@ default = ["in-process"]
 in-process = ["dep:nxa-tui-local"]
 # Redundant coverage of the test-only keymap, not the binary's real keymap.
 low-value-tests = []
+# Internal development-only session task views (Task 24D). Empty here; the
+# wire/child side is negotiated through `task-views-v1`.
+session-tasks-internal = []
 container = ["in-process", "nxa-tui-local/container"]
 
 [[test]]
@@ -34,6 +37,7 @@ path = "src/lib.rs"
 # Core domain types (ids, commands, events, limits): the TUI owns
 # presentation state only and submits typed commands over this boundary.
 nxa-core = { path = "../nxa-core" }
+nxa-schedule = { path = "../nxa-schedule" }
 # Backend-neutral launch/selection contract, event streams and ordering.
 nxa-frontend = { path = "../nxa-frontend" }
 # Typed user configuration: model admission order, favourites, and recents.

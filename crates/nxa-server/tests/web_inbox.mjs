@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { label, t } from '../web/i18n.mjs';
 
 const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 
@@ -47,7 +48,7 @@ test('declining Free keeps the draft and sends nothing', async () => {
   assert.equal(f.submitted.length, 0);
 });
 
-function fixture() {
+function fixture({ allowNotices = false } = {}) {
   const functions = source.slice(source.indexOf('async function refreshPromptInbox('), source.indexOf('function appendUserMessage('));
   const submitted = [];
   const rendered = [];
@@ -55,29 +56,41 @@ function fixture() {
   const children = [];
   const pendingRows = [];
   const marks = [];
+  const notices = [];
+  const calls = [];
+  let sideGate = null;
+  let sideReply = { answer: 'An aside.', usage: {} };
   const state = { session: 'session', run: 'first', active: true, connected: true };
   const dom = {
     message: { value: 'second task' },
     promptInbox: { before(row) { pendingRows.push(row); } },
-    sideQuestion: { open: false, dataset: {}, showModal() { this.open = true; } },
+    sideQuestion: {
+      open: false, dataset: {},
+      showModal() { this.open = true; },
+      close() { this.open = false; },
+    },
     sideQuestionAnswer: { textContent: '' },
     sideQuestionUsage: { textContent: '' },
     sideQuestionText: { textContent: '' },
     sideQuestionLoading: { hidden: true },
-    sideQuestionCopy: { disabled: true },
+    sideQuestionCopy: { disabled: true, setAttribute() {}, getAttribute() { return null; } },
   };
   const inbox = {
     items: [{ id: 'draft', input: 'second task' }],
     recent: [{ id: 'first-id', input: 'first task', run: 'first' }],
   };
   const context = vm.createContext({
-    state, dom,
+    state, dom, t, label,
     document: { hidden: false },
     crypto: { randomUUID: () => 'draft' },
     api: async (path, options) => {
+      calls.push({ path, options });
       if (options?.method === 'POST') {
         submitted.push(options.body);
-        if (path.endsWith('/side-question')) return { answer: 'An aside.', usage: {} };
+        if (path.endsWith('/side-question')) {
+          if (sideGate) await sideGate.promise;
+          return typeof sideReply === 'function' ? sideReply() : sideReply;
+        }
         if (options.body.delivery === 'steer') return { reply: 'steering', id: 'draft' };
         return { reply: 'queued', id: 'draft' };
       }
@@ -98,12 +111,29 @@ function fixture() {
     attachStream: async () => {},
     stopStream() {}, resetRunState() {}, setSessionTitleFromInput() {},
     updateControls() {}, setRunStatus() {}, updateSessionDisplay() {},
-    addNotice() { assert.fail('unexpected notice'); },
+    addNotice(kind, text, key) {
+      if (!allowNotices) assert.fail('unexpected notice');
+      notices.push({ kind, text, key });
+    },
     setTimeout,
     renderMarkdown: (element, answer) => { element.textContent = answer; },
   });
   vm.runInContext(functions, context);
-  return { state, dom, inbox, submitted, rendered, messages, children, pendingRows, marks, run: code => vm.runInContext(code, context) };
+  return {
+    state, dom, inbox, submitted, rendered, messages, children, pendingRows, marks, notices, calls,
+    run: code => vm.runInContext(code, context),
+    holdSideQuestion() {
+      let resolve;
+      const promise = new Promise(done => { resolve = done; });
+      sideGate = { promise, resolve };
+    },
+    releaseSideQuestion(reply = { answer: 'An aside.', usage: {} }) {
+      sideReply = reply;
+      const gate = sideGate;
+      sideGate = null;
+      gate?.resolve();
+    },
+  };
 }
 
 test('sending while active queues without displaying the waiting prompt as a user turn', async () => {
@@ -172,6 +202,49 @@ test('/btw opens a separate answer without queueing or adding a user turn', asyn
   assert.equal(f.dom.sideQuestionCopy.disabled, false);
   assert.equal(f.state.run, 'first');
   assert.deepEqual(f.messages, []);
+});
+
+test('/btw without a session explains why it cannot ask and keeps the draft', async () => {
+  const f = fixture({ allowNotices: true });
+  f.state.session = null;
+  f.dom.message.value = '/btw why?';
+  await f.run('sendMessage()');
+  assert.deepEqual(f.notices, [{
+    kind: 'warning', text: 'Start a conversation before using /btw.', key: 'side-question-input',
+  }]);
+  assert.equal(f.dom.message.value, '/btw why?');
+  assert.equal(f.dom.sideQuestion.open, false);
+  assert.equal(f.submitted.length, 0);
+  assert.equal(f.calls.length, 0);
+});
+
+test('/btw keeps the draft when dismissed before completion and reopens one request', async () => {
+  const f = fixture();
+  f.dom.message.value = '/btw why?';
+  f.holdSideQuestion();
+  const sending = f.run('sendMessage()');
+  assert.equal(f.submitted.length, 1);
+  assert.equal(f.dom.sideQuestion.open, true);
+  assert.equal(f.dom.sideQuestion.dataset.state, 'loading');
+
+  f.dom.sideQuestion.close();
+  await f.run('sendMessage()');
+  assert.equal(f.submitted.length, 1, 'repeating the pending /btw only reopens the dialog');
+  assert.equal(f.dom.sideQuestion.open, true);
+  assert.equal(f.dom.message.value, '/btw why?');
+
+  f.dom.sideQuestion.close();
+  f.releaseSideQuestion({ answer: 'An aside.', usage: {} });
+  await sending;
+  assert.equal(f.dom.sideQuestion.dataset.state, 'done');
+  assert.equal(f.dom.sideQuestionAnswer.textContent, 'An aside.');
+  assert.equal(f.dom.message.value, '/btw why?', 'completion while dismissed keeps the draft');
+
+  await f.run('sendMessage()');
+  assert.equal(f.submitted.length, 1, 'repeating the same /btw reuses the answer without another request');
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.dom.sideQuestion.open, true);
+  assert.equal(f.dom.sideQuestionAnswer.textContent, 'An aside.');
 });
 
 test('the explicit Steer action targets the current run without adding a premature user turn', async () => {

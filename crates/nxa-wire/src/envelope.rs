@@ -116,6 +116,17 @@ pub enum Op {
         /// host conditions as in-process delegation hold. Defaults to false.
         helpers: bool,
     },
+    /// Create a session that explicitly requests session-scoped task views.
+    /// The fields match [`Op::SessionCreate`]; support requires the child's
+    /// `task-views-v1` capability and an eligible live session.
+    TaskSessionCreate {
+        /// Model selection, if any.
+        model: Option<String>,
+        /// Project root, if any.
+        project_root: Option<String>,
+        /// Register explicit-collection read-only Helper tools when eligible.
+        helpers: bool,
+    },
     /// Close an idle session.
     SessionClose {
         /// Session to close.
@@ -129,6 +140,17 @@ pub enum Op {
         skill: Option<String>,
         /// Per-run model override, if any.
         model: Option<String>,
+    },
+    /// Stage bounded user text for the active run at its next safe boundary.
+    Steer {
+        /// Live session that must own the active run.
+        session: SessionId,
+        /// Exact active run identity.
+        run: RunId,
+        /// Correlation identity echoed by `user-steered`.
+        request: RequestId,
+        /// Bounded user steering text.
+        text: String,
     },
     /// Cancel a run.
     Cancel(CancelCommand),
@@ -190,6 +212,19 @@ pub enum Op {
         prefix: String,
         /// Requested result limit; the child caps it at its own maximum.
         limit: usize,
+    },
+    /// Inspect or stop one session-owned background command.
+    TaskInspect {
+        /// Live session whose task views were explicitly negotiated.
+        session: SessionId,
+        /// `list`, `stop`, or `output`.
+        action: String,
+        /// Opaque task identity for `stop` and `output`.
+        task_id: Option<String>,
+        /// Output stream for `output`: `stdout` (default) or `stderr`.
+        stream: Option<String>,
+        /// Absolute output byte offset for `output`, defaulting to zero.
+        offset: u64,
     },
 }
 
@@ -491,6 +526,22 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
                 map.insert("helpers".to_owned(), json!(true));
             }
         }
+        Op::TaskSessionCreate {
+            model,
+            project_root,
+            helpers,
+        } => {
+            map.insert("op".to_owned(), json!("session.create-tasks"));
+            if let Some(model) = model {
+                map.insert("model".to_owned(), json!(model));
+            }
+            if let Some(project_root) = project_root {
+                map.insert("project_root".to_owned(), json!(project_root));
+            }
+            if *helpers {
+                map.insert("helpers".to_owned(), json!(true));
+            }
+        }
         Op::SessionClose { session } => {
             map.insert("op".to_owned(), json!("session.close"));
             map.insert("session".to_owned(), json!(session.as_str()));
@@ -526,6 +577,18 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
             if let Some(model) = model {
                 map.insert("model".to_owned(), json!(model));
             }
+        }
+        Op::Steer {
+            session,
+            run,
+            request,
+            text,
+        } => {
+            map.insert("op".to_owned(), json!("steer"));
+            map.insert("session".to_owned(), json!(session.as_str()));
+            map.insert("run".to_owned(), json!(run.as_str()));
+            map.insert("request".to_owned(), json!(request.as_str()));
+            map.insert("text".to_owned(), json!(text));
         }
         Op::Cancel(command) => {
             map.insert("op".to_owned(), json!("cancel"));
@@ -608,6 +671,24 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
             map.insert("prefix".to_owned(), json!(prefix));
             map.insert("limit".to_owned(), json!(limit));
         }
+        Op::TaskInspect {
+            session,
+            action,
+            task_id,
+            stream,
+            offset,
+        } => {
+            map.insert("op".to_owned(), json!("task.inspect"));
+            map.insert("session".to_owned(), json!(session.as_str()));
+            map.insert("action".to_owned(), json!(action));
+            if let Some(task_id) = task_id {
+                map.insert("task_id".to_owned(), json!(task_id));
+            }
+            if let Some(stream) = stream {
+                map.insert("stream".to_owned(), json!(stream));
+            }
+            map.insert("offset".to_owned(), json!(offset));
+        }
     }
 }
 
@@ -642,6 +723,11 @@ fn decode_op(map: &Map<String, Value>, id: &str) -> Result<Op, DecodeError> {
             project_root: optional_str(map, "project_root")?.map(str::to_owned),
             helpers: optional_bool(map, "helpers")?.unwrap_or(false),
         }),
+        "session.create-tasks" => Ok(Op::TaskSessionCreate {
+            model: optional_str(map, "model")?.map(str::to_owned),
+            project_root: optional_str(map, "project_root")?.map(str::to_owned),
+            helpers: optional_bool(map, "helpers")?.unwrap_or(false),
+        }),
         "session.close" => Ok(Op::SessionClose {
             session: parse_session(map, "session")?,
         }),
@@ -649,6 +735,12 @@ fn decode_op(map: &Map<String, Value>, id: &str) -> Result<Op, DecodeError> {
             command: decode_submit(map)?,
             skill: optional_str(map, "skill")?.map(str::to_owned),
             model: optional_str(map, "model")?.map(str::to_owned),
+        }),
+        "steer" => Ok(Op::Steer {
+            session: parse_session(map, "session")?,
+            run: parse_run(map, "run")?,
+            request: parse_request(map, "request")?,
+            text: required_str(map, "text")?.to_owned(),
         }),
         "cancel" => Ok(Op::Cancel(CancelCommand {
             request: parse_request(map, "request")?,
@@ -700,6 +792,13 @@ fn decode_op(map: &Map<String, Value>, id: &str) -> Result<Op, DecodeError> {
         "project.complete" => Ok(Op::ProjectComplete {
             prefix: required_str(map, "prefix")?.to_owned(),
             limit: required_usize(map, "limit")?,
+        }),
+        "task.inspect" => Ok(Op::TaskInspect {
+            session: parse_session(map, "session")?,
+            action: required_str(map, "action")?.to_owned(),
+            task_id: optional_str(map, "task_id")?.map(str::to_owned),
+            stream: optional_str(map, "stream")?.map(str::to_owned),
+            offset: optional_u64(map, "offset")?.unwrap_or(0),
         }),
         _ => Err(DecodeError::UnknownOp { id: id.to_owned() }),
     }

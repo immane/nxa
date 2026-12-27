@@ -11,10 +11,13 @@ Registration is not permission to execute. The runtime controls resolution, vali
 
 ## Internal session commands (Task 24)
 
-Only the experimental Server build registers these process tools for new,
-authenticated, non-extension development sessions on macOS/Linux. Plan
-requests omit both tools and reject process dispatch. Strict, container,
-restored and ordinary builds retain their existing schemas.
+Only internal builds using the `nxa-cli/session-tasks-internal` feature (or the
+component `session-tasks-internal` features it forwards) register these process
+tools for new, authenticated, non-extension local development sessions on
+macOS/Linux. The internal Server may also allow `task_completions` delivery;
+internal stdio task-view sessions are explicit collection only. Plan requests
+omit both tools and reject process dispatch. Strict, container, in-process,
+restored and ordinary builds retain their existing schemas and behavior.
 
 - `host_exec` without `background` or with `false` executes in the foreground.
   `true` requires separate one-call `exec:background` approval, direct `argv`
@@ -28,7 +31,11 @@ restored and ordinary builds retain their existing schemas.
   `output`, `wait` and `stop` require the opaque `task_id`. `output` selects
   `stream` (`stdout` by default or `stderr`) and absolute byte `offset`
   (default zero). `offset`, `next`, `end`, `discarded`, `truncated` and
-  lossy UTF-8 `text` describe a repeatable untrusted page. Use byte cursors,
+  `text` describe a repeatable untrusted page. Valid UTF-8 characters are not
+  split across page boundaries; a page may complete a multibyte character
+  beyond its nominal byte target. Discarded or truncated prefixes and invalid
+  UTF-8 bytes are decoded lossily with replacement characters, while byte
+  cursors remain absolute and advance past returned bytes. Use byte cursors,
   not decoded string length. `wait` accepts `timeout_ms` (0–30000, default
   30000); a running snapshot does not cancel or extend execution.
 - `stop` is idempotent. `running`, `stopping` and `cleanup_pending` are
@@ -46,8 +53,11 @@ explicit collection. Each choice has its own single-use approval scope;
 queue approval explicitly authorizes a new read-only model turn and its
 usage. Foreground calls, unknown delivery values and combinations with
 `write_dir` cannot request delivery. Only a terminal `task.wait` claims the
-notification explicitly. Polling a running task, listing or reading logs
-does not claim it. Terminal status remains inspectable after delivery.
+notification explicitly. Polling a running task, listing or reading logs,
+task views, and stopping do not claim it. Terminal status remains inspectable
+after delivery. Internal task views reuse these snapshots and pages for
+explicit observation and idempotent stop only; they grant no execution
+authority and never claim completion notifications.
 
 ## Descriptor and Call
 

@@ -97,6 +97,188 @@ fn session_create_helpers_is_optional_and_round_trips() {
 }
 
 #[test]
+fn steer_binds_session_run_request_text_and_round_trips() {
+    let frame = nxa_wire::Frame::Request {
+        id: "id-steer".to_owned(),
+        op: nxa_wire::Op::Steer {
+            session: support::session(),
+            run: support::run(),
+            request: support::request("req-steer"),
+            text: "adjust course".to_owned(),
+        },
+    };
+    let encoded = encode(&frame);
+    assert_eq!(encoded["op"], "steer");
+    assert_eq!(encoded["session"], support::session().as_str());
+    assert_eq!(encoded["run"], support::run().as_str());
+    assert_eq!(encoded["request"], "req-steer");
+    assert_eq!(encoded["text"], "adjust course");
+    round_trip(&frame);
+    let Value::Object(map) = encoded else {
+        panic!("encoded request is an object");
+    };
+    for field in ["session", "run", "request", "text"] {
+        let mut missing = map.clone();
+        missing.remove(field);
+        assert_eq!(
+            decode(missing),
+            Err(DecodeError::MissingField(field)),
+            "missing {field}"
+        );
+    }
+    for (field, value) in [
+        ("session", Value::from("bad/session")),
+        ("run", Value::from("bad/run")),
+        ("request", Value::from("bad/request")),
+        ("text", Value::from(7)),
+    ] {
+        let mut broken = map.clone();
+        broken.insert(field.to_owned(), value);
+        let expected = if field == "text" {
+            DecodeError::MissingField(field)
+        } else {
+            DecodeError::InvalidField(field)
+        };
+        assert_eq!(decode(broken), Err(expected), "invalid {field}");
+    }
+}
+
+#[test]
+fn task_session_create_is_an_independent_operation_with_create_defaults() {
+    for (model, project_root, helpers) in [
+        (None, None, false),
+        (Some("model-1".to_owned()), None, false),
+        (None, Some("/tmp/project".to_owned()), true),
+    ] {
+        let frame = nxa_wire::Frame::Request {
+            id: "id-task-session-create-defaults".to_owned(),
+            op: nxa_wire::Op::TaskSessionCreate {
+                model: model.clone(),
+                project_root: project_root.clone(),
+                helpers,
+            },
+        };
+        let encoded = encode(&frame);
+        assert_eq!(encoded["op"], "session.create-tasks");
+        assert_eq!(
+            encoded.get("model").and_then(Value::as_str),
+            model.as_deref(),
+            "model is encoded only when present"
+        );
+        assert_eq!(
+            encoded.get("project_root").and_then(Value::as_str),
+            project_root.as_deref(),
+            "project_root is encoded only when present"
+        );
+        assert_eq!(
+            encoded.get("helpers").and_then(Value::as_bool),
+            helpers.then_some(true),
+            "helpers is encoded only when true"
+        );
+        round_trip(&frame);
+    }
+}
+
+#[test]
+fn task_inspect_round_trips_and_defaults_optional_fields() {
+    for (action, task_id, stream, offset) in [
+        ("list", None, None, 0_u64),
+        ("stop", Some("task-1".to_owned()), None, 0),
+        (
+            "output",
+            Some("task-1".to_owned()),
+            Some("stderr".to_owned()),
+            64,
+        ),
+    ] {
+        let frame = nxa_wire::Frame::Request {
+            id: "id-task-inspect".to_owned(),
+            op: nxa_wire::Op::TaskInspect {
+                session: support::session(),
+                action: action.to_owned(),
+                task_id: task_id.clone(),
+                stream: stream.clone(),
+                offset,
+            },
+        };
+        let encoded = encode(&frame);
+        assert_eq!(encoded["op"], "task.inspect");
+        assert_eq!(encoded["session"], support::session().as_str());
+        assert_eq!(encoded["action"], action);
+        assert_eq!(
+            encoded.get("task_id").and_then(Value::as_str),
+            task_id.as_deref(),
+            "task_id is encoded only when present"
+        );
+        assert_eq!(
+            encoded.get("stream").and_then(Value::as_str),
+            stream.as_deref(),
+            "stream is encoded only when present"
+        );
+        assert_eq!(
+            encoded.get("offset").and_then(Value::as_u64),
+            Some(offset),
+            "offset is always encoded"
+        );
+        round_trip(&frame);
+    }
+}
+
+#[test]
+fn task_inspect_defaults_absent_offset_and_rejects_bad_field_types() {
+    let encoded = encode(&nxa_wire::Frame::Request {
+        id: "id-task-inspect-default".to_owned(),
+        op: nxa_wire::Op::TaskInspect {
+            session: support::session(),
+            action: "output".to_owned(),
+            task_id: Some("task-1".to_owned()),
+            stream: Some("stdout".to_owned()),
+            offset: 0,
+        },
+    });
+    assert_eq!(
+        encoded.get("offset").and_then(Value::as_u64),
+        Some(0),
+        "{encoded}"
+    );
+    let Value::Object(map) = encoded else {
+        panic!("encoded request is an object");
+    };
+    let mut absent = map.clone();
+    absent.remove("offset");
+    assert_eq!(
+        decode(absent).expect("absent offset decodes"),
+        nxa_wire::Frame::Request {
+            id: "id-task-inspect-default".to_owned(),
+            op: nxa_wire::Op::TaskInspect {
+                session: support::session(),
+                action: "output".to_owned(),
+                task_id: Some("task-1".to_owned()),
+                stream: Some("stdout".to_owned()),
+                offset: 0,
+            },
+        }
+    );
+    for field in ["task_id", "stream"] {
+        let mut broken = map.clone();
+        broken.insert(field.to_owned(), Value::from(1));
+        assert_eq!(
+            decode(broken),
+            Err(DecodeError::InvalidField(field)),
+            "{field}"
+        );
+    }
+    for offset in [Value::from(-1), Value::from("1"), Value::from(true)] {
+        let mut broken = map.clone();
+        broken.insert("offset".to_owned(), offset);
+        assert_eq!(decode(broken), Err(DecodeError::InvalidField("offset")));
+    }
+    let mut missing = map;
+    missing.remove("action");
+    assert_eq!(decode(missing), Err(DecodeError::MissingField("action")));
+}
+
+#[test]
 fn ready_workspace_is_optional_and_round_trips() {
     for workspace in [
         None,

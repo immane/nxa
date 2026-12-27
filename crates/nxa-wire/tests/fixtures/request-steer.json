@@ -1,0 +1,10 @@
+{
+  "id": "id-steer",
+  "kind": "request",
+  "op": "steer",
+  "request": "req-steer",
+  "run": "run-1",
+  "session": "sess-1",
+  "text": "adjust course",
+  "v": 1
+}

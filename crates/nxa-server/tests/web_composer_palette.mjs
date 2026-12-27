@@ -35,6 +35,7 @@ function composerKeyFixture() {
   let canChoose = true;
   const context = vm.createContext({
     state, composerPalette, composerMenu,
+    sendMessage({ steer }) { actions.push(steer ? 'steer' : 'queue'); },
     canChooseToolsMode: () => canChoose,
     chooseToolsMode(readOnly) { state.readOnlyNextTask = readOnly; actions.push(readOnly ? 'read-only' : 'auto'); },
     closeComposerMenu() { composerPalette.hidden = true; actions.push('close'); },
@@ -49,8 +50,21 @@ function composerKeyFixture() {
     vm.runInContext('handleComposerKeydown(event)', context);
     return prevented;
   };
-  return { press, actions, composerPalette, composerMenu, disable() { canChoose = false; } };
+  return { state, press, actions, composerPalette, composerMenu, disable() { canChoose = false; } };
 }
+
+test('Enter steers only an active run; modified Enter queues and Shift keeps a newline', () => {
+  const f = composerKeyFixture();
+  f.press('Enter');
+  f.state.active = true;
+  f.press('Enter');
+  f.press('Enter', { metaKey: true });
+  f.press('Enter', { ctrlKey: true });
+  assert.equal(f.press('Enter', { shiftKey: true }), false);
+  assert.equal(f.press('Enter', { isComposing: true }), false);
+  f.press('Enter', { repeat: true });
+  assert.deepEqual(f.actions, ['submit', 'steer', 'submit', 'submit']);
+});
 
 test('plain Tab cycles task mode and Escape or Shift+Tab keeps normal keyboard navigation', () => {
   const f = composerKeyFixture();

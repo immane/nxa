@@ -1,9 +1,12 @@
 # Task 24: Session task scheduling
 
-**Status: 24A–C internal implementation, 2026-12-27.** The default
-build has no background command tools. The `nxa-server/session-tasks-internal`
-feature exercises explicit collection and opt-in delivery in new authenticated
-local development sessions. Release acceptance remains open. 24D is proposed.
+**Status: 24A–D internal implementation, 2026-12-27.** The default
+build has no background command tools. Only the internal
+`nxa-cli/session-tasks-internal` feature (forwarding to the Server, Headless
+and TUI crates) enables explicit collection, opt-in delivery and 24D task
+views in new authenticated local development sessions on macOS/Linux. Release
+acceptance and Linux verification remain open. The internal macOS arm64
+image passed the size and mounted checks below.
 
 ## Goal
 
@@ -146,10 +149,18 @@ claim cannot be delivered, keep the result available for explicit inspection.
 Never steer an unrelated run or revive cancelled work. Older peers remain
 explicit-only.
 
-For 24D, consider `/tasks` and a running count. A possible `Ctrl+B` action
-must transfer the existing process without re-execution, renewed deadlines
-or broader grants. Defer it if safe transfer or key availability is unclear.
-Container and Windows execution need separate lifecycle and sandbox evidence.
+For 24D, `/tasks` and a running count are implemented only in internal
+`nxa-cli/session-tasks-internal` builds for new local development sessions on
+macOS/Linux. Web exposes `/tasks` and a running task count button that opens a
+**Background commands** dialog for explicit stdout/stderr paging, refresh and
+stop. The stdio TUI accepts `:tasks` and `/tasks` and shows a running count in
+the header; `←`/`→` select a task, `o`/`e` view stdout/stderr, `n` loads the
+next page, `s` then `y` confirms stop, and `r` returns to the list. Task
+views provide explicit observation and stop only and never claim completion
+notifications. `Ctrl+B` foreground transfer, in-process TUI task views and
+restored-session task views are not implemented. Evaluate foreground transfer
+separately. Container and Windows execution need separate lifecycle and
+sandbox evidence.
 
 ## Acceptance and size gates
 
@@ -231,7 +242,19 @@ multicall **4,378,048 B**). Both passed mounted checks.
 After the lifecycle, budget and FIFO review fixes (working tree based on
 `d5168d0`), the internal macOS arm64 build measured **4,444,048 B** signed
 multicall and **1,449,062 B** DMG. Mounted checks passed. This leaves
-**25,497 B** of usable growth before 24D. Rebuild to check compressed growth.
+**25,497 B** of usable growth before 24D.
+
+Size pass on `ae3c221`, same internal configuration: computing the terminal
+budget from validated ID lengths yielded **1,448,822 B**. Adding `bt2`
+candidates for code and unwind data yielded **1,448,406 B** (signed multicall
+**4,444,048 B**). Mounted checks passed. Usable growth is **26,153 B**;
+small differences between freshly created images are expected.
+
+With 24D, R11 and the Web/TUI composer changes, the macOS arm64 package
+(`container,nxa-cli/session-tasks-internal`) measured **4,509,936 B** signed
+multicall and **1,470,466 B** DMG. This leaves **4,093 B** of usable growth
+under the strict `< 1,474,560 B` limit. Image verification, mounted checks
+and the offline multiline/queue/steer PTY fixture passed.
 
 Run `cargo test --locked --offline -p nxa-schedule -p nxa-server -p nxa-tools -p nxa-runtime
 --features nxa-server/session-tasks-internal --lib --test behavior --
@@ -242,3 +265,11 @@ for the internal boundary. The macOS fixtures include a real Server process
 with two live jobs, external project removal, SIGTERM cleanup, and single-request
 follow-ups under output truncation and HTTP 503. No live provider is needed. The Linux Server
 fixture requires an explicitly provisioned sandbox and `--ignored`.
+
+The 24D internal task views add Web `/tasks` with running-count/dialog
+controls and stdio TUI `:tasks`/`/tasks` views as described above; `Ctrl+B`,
+in-process TUI and restored-session task views remain unimplemented. R11
+keeps valid UTF-8 characters intact across output page boundaries; discarded
+or invalid bytes decode lossily while byte cursors remain absolute. The
+macOS tests cover paging, task controls, workspace removal, session close,
+EOF and stalled stdout cleanup. Linux execution remains unverified.

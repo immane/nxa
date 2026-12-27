@@ -17,7 +17,7 @@ use nxa_bootstrap::delegation;
 use nxa_config::UserConfig;
 use nxa_core::{
     AgentError, Command, CommandResponse, ErrorCategory, GetSnapshotCommand, ModelInstructions,
-    ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort,
+    ModelRequest, ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort, RequestId,
     RetryGuidance, RunId, SessionId, SkillId, Snapshot, SubmitCommand, ToolRegistration,
 };
 #[cfg(any(test, feature = "testing"))]
@@ -169,6 +169,25 @@ impl InProcessSession {
         self.runtime
             .submit_with_skill(command, &skill.to_string(), text)
             .await
+    }
+
+    /// Stages bounded user text for the named active run at its next safe
+    /// model boundary. The runtime only stages it; consumption is observed
+    /// through the event stream's `UserSteered` event.
+    pub async fn steer(
+        &self,
+        run: &RunId,
+        request: RequestId,
+        text: &str,
+    ) -> Result<(), &'static str> {
+        if text.is_empty() || text.len() > nxa_core::commands::MAX_INPUT_BYTES {
+            return Err("steering input is invalid");
+        }
+        self.runtime
+            .steer(run, request, text)
+            .await
+            .map(|_| ())
+            .ok_or("the run no longer accepts steering")
     }
 
     pub async fn get_snapshot(

@@ -1031,6 +1031,11 @@ pub struct AppState {
     /// `None` renders no segment, so frames that never select a session are
     /// unaffected.
     session_label: Option<String>,
+    /// Waiting prompts, excluding steering already sent to the live run.
+    pub queued_prompts: usize,
+    /// Running session commands, only for negotiated live task views.
+    #[cfg(feature = "session-tasks-internal")]
+    pub running_tasks: Option<usize>,
     /// Model selected in the composer, shown in its title. `None` renders
     /// the bare title, so frames that never select a model are unaffected.
     active_model: Option<String>,
@@ -1117,6 +1122,9 @@ impl AppState {
             pointer_geometry: PointerGeometry::default(),
             project_dir: None,
             session_label: None,
+            queued_prompts: 0,
+            #[cfg(feature = "session-tasks-internal")]
+            running_tasks: None,
             active_model: None,
             variant_index: 0,
             active_provider: None,
@@ -1345,9 +1353,7 @@ impl AppState {
                 self.status = "running".to_owned();
                 self.push_system(format!("run {} started", event.run().as_str()));
             }
-            EventPayload::UserSteered { .. } => {
-                self.push_system("Additional user input was accepted.".to_owned());
-            }
+            EventPayload::UserSteered { text, .. } => self.record_submitted(text),
             EventPayload::ChildDelivered(result) => {
                 self.push_system(format!(
                     "Explore {} · {}",
@@ -1817,6 +1823,12 @@ impl AppState {
         self.push_entry(entry);
         self.scrollback = 0;
         self.selected = None;
+        self.remember_draft(&clean);
+    }
+
+    /// Make text recallable without representing it as an accepted user turn.
+    pub fn remember_draft(&mut self, input: &str) {
+        let clean = sanitize(input);
         if !clean.is_empty() && self.composer_history.last() != Some(&clean) {
             self.composer_history.push(clean);
             while self.composer_history.len() > MAX_HISTORY_ENTRIES {
@@ -2303,9 +2315,8 @@ impl AppState {
 
     /// Types one char at the caret, bounded by the command input limit. Control
     /// characters (including newline) and bidi formatting controls are
-    /// rejected here as defense-in-depth for future paste paths; newline
-    /// enters only through [`Self::composer_newline`], and the keyboard layer
-    /// already filters these chars.
+    /// rejected here. Newlines enter through [`Self::composer_newline`]
+    /// or [`Self::composer_paste`].
     pub fn composer_type(&mut self, char: char) {
         self.clear_text_selection();
         if char.is_control() || is_bidi_format(char) {
@@ -2330,6 +2341,35 @@ impl AppState {
             self.touch_caret();
             self.abandon_recall();
         }
+    }
+
+    /// Insert one bracketed paste atomically. Newlines are text, never keys.
+    pub fn composer_paste(&mut self, text: &str) {
+        let mut clean = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\r' => {
+                    chars.next_if_eq(&'\n');
+                    clean.push('\n');
+                }
+                '\n' => clean.push('\n'),
+                '\t' => clean.push_str("    "),
+                c if !c.is_control() && !is_bidi_format(c) => clean.push(c),
+                _ => continue,
+            }
+            if self.composer.len() + clean.len() > MAX_COMPOSER_BYTES {
+                self.notice("Paste exceeds the draft limit; draft preserved.");
+                return;
+            }
+        }
+        self.clear_text_selection();
+        self.clear_completions();
+        self.composer.insert_str(self.composer_caret_byte, &clean);
+        self.composer_caret += clean.chars().count();
+        self.composer_caret_byte += clean.len();
+        self.touch_caret();
+        self.abandon_recall();
     }
 
     /// Deletes the composer char before the caret. Returns false when the

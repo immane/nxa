@@ -16,8 +16,9 @@
 //!   letters that decide, navigate, or quit in another focus;
 //! - intents are partitioned by focus, and each row sits under the focus that
 //!   owns its intent;
-//! - `Enter`, `Alt+Enter`, and `Ctrl+J` stay three distinct composer events,
-//!   and the named composer keys never type text;
+//! - `Enter`, the queue chords (`Ctrl+Enter`, `Cmd+Enter`), and the
+//!   newline chords (`Shift+Enter`, `Alt+Enter`, `Ctrl+J`) stay distinct
+//!   composer events, and the named composer keys never type text;
 //! - `map_key` depends only on `(focus, event)` and carries no state between
 //!   keystrokes.
 //!
@@ -82,13 +83,44 @@ impl Row {
 /// `published_table_has_no_duplicate_or_conflicting_rows` so a row dropped from
 /// this transcription fails loudly instead of quietly weakening the oracle.
 const PUBLISHED_ROWS: &[Row] = &[
-    // Composer | Enter | Submit the draft
+    // Composer | Enter | Start a task or steer the live run
     Row {
         focus: Focus::Composer,
         code: KeyCode::Enter,
         modifiers: NONE,
         intent: Action::Submit,
-        doc: "Composer | Enter | Submit the draft",
+        doc: "Composer | Enter | Start a task or steer the live run",
+    },
+    // Composer | Ctrl+Enter | Queue a task
+    Row {
+        focus: Focus::Composer,
+        code: KeyCode::Enter,
+        modifiers: KeyModifiers::CONTROL,
+        intent: Action::Queue,
+        doc: "Composer | Ctrl+Enter | Queue a task",
+    },
+    // Composer | Cmd+Enter | Queue a task
+    Row {
+        focus: Focus::Composer,
+        code: KeyCode::Enter,
+        modifiers: KeyModifiers::SUPER,
+        intent: Action::Queue,
+        doc: "Composer | Cmd+Enter (SUPER) | Queue a task",
+    },
+    Row {
+        focus: Focus::Composer,
+        code: KeyCode::Enter,
+        modifiers: KeyModifiers::META,
+        intent: Action::Queue,
+        doc: "Composer | Cmd+Enter (META) | Queue a task",
+    },
+    // Composer | Shift+Enter | Multiline newline
+    Row {
+        focus: Focus::Composer,
+        code: KeyCode::Enter,
+        modifiers: KeyModifiers::SHIFT,
+        intent: Action::Newline,
+        doc: "Composer | Shift+Enter | Multiline newline",
     },
     // Composer | Alt+Enter | Multiline newline
     Row {
@@ -422,6 +454,7 @@ const PUBLISHED_ROWS: &[Row] = &[
 /// [`SHARED_FAMILIES`].
 const EXCLUSIVE_FAMILIES: &[(&str, Focus)] = &[
     ("Submit", Focus::Composer),
+    ("Queue", Focus::Composer),
     ("Newline", Focus::Composer),
     ("CycleMode", Focus::Composer),
     ("Type", Focus::Composer),
@@ -491,7 +524,8 @@ const NAMED_CODES: &[KeyCode] = &[
 ];
 
 /// The modifier chords the published table documents: `Ctrl+C`, `Ctrl+J`,
-/// `Ctrl+R`, `Ctrl+T`, and `Alt+Enter`. Only these are swept, so the census
+/// `Ctrl+R`, `Ctrl+T`, `Ctrl+Enter`, `Cmd+Enter` (SUPER/META),
+/// `Shift+Enter`, and `Alt+Enter`. Only these are swept, so the census
 /// compares documented chords against documented chords; chord *negatives*
 /// are `cov_keys_edges.rs`’s subject.
 const DOCUMENTED_CHORDS: &[(KeyCode, KeyModifiers)] = &[
@@ -499,6 +533,10 @@ const DOCUMENTED_CHORDS: &[(KeyCode, KeyModifiers)] = &[
     (KeyCode::Char('j'), KeyModifiers::CONTROL),
     (KeyCode::Char('r'), KeyModifiers::CONTROL),
     (KeyCode::Char('t'), KeyModifiers::CONTROL),
+    (KeyCode::Enter, KeyModifiers::CONTROL),
+    (KeyCode::Enter, KeyModifiers::SUPER),
+    (KeyCode::Enter, KeyModifiers::META),
+    (KeyCode::Enter, KeyModifiers::SHIFT),
     (KeyCode::Enter, KeyModifiers::ALT),
 ];
 
@@ -510,6 +548,7 @@ const SESSION: &[(Focus, KeyCode, KeyModifiers)] = &[
     (Focus::Composer, KeyCode::Char('h'), NONE),
     (Focus::Composer, KeyCode::Char('i'), NONE),
     (Focus::Composer, KeyCode::Enter, NONE),
+    (Focus::Composer, KeyCode::Enter, KeyModifiers::CONTROL),
     (Focus::Composer, KeyCode::Char('j'), KeyModifiers::CONTROL),
     (Focus::Composer, KeyCode::Tab, NONE),
     (Focus::Viewport, KeyCode::Down, NONE),
@@ -534,6 +573,7 @@ const SESSION: &[(Focus, KeyCode, KeyModifiers)] = &[
 fn intent_family(intent: &Action) -> &'static str {
     match intent {
         Action::Submit => "Submit",
+        Action::Queue => "Queue",
         Action::Newline => "Newline",
         Action::FocusSwitch => "FocusSwitch",
         Action::CycleMode => "CycleMode",
@@ -563,6 +603,7 @@ fn intent_family(intent: &Action) -> &'static str {
 fn all_intents() -> Vec<Action> {
     vec![
         Action::Submit,
+        Action::Queue,
         Action::Newline,
         Action::FocusSwitch,
         Action::CycleMode,
@@ -610,8 +651,8 @@ fn observed(focus: Focus, code: KeyCode, modifiers: KeyModifiers) -> Option<Stri
 }
 
 /// The fixed keyspace the producer census sweeps: every ASCII character and
-/// every named key the table binds, unmodified, plus the five documented
-/// chords, in every focus.
+/// every named key the table binds, unmodified, plus the documented chords,
+/// in every focus.
 fn census_space() -> Vec<(Focus, KeyEvent)> {
     let mut space = Vec::new();
     for focus in ALL_FOCUSES {
@@ -705,12 +746,12 @@ fn every_published_row_maps_to_its_documented_intent() {
 
 #[test]
 fn published_table_has_no_duplicate_or_conflicting_rows() {
-    // 43 literal rows: 13 composer, 13 viewport, 11 approval, and the 6
+    // 47 literal rows: 17 composer, 13 viewport, 11 approval, and the 6
     // focus-expanded `Any` rows (`Ctrl+C` and `Ctrl+R` in each focus). The
-    // 44th published row is parameterized over printable characters.
+    // 48th published row is parameterized over printable characters.
     assert_eq!(
         PUBLISHED_ROWS.len(),
-        43,
+        47,
         "the transcription lost or invented a published row"
     );
     // The oracle is only meaningful if it is a function: no `(focus, key,
@@ -820,6 +861,7 @@ fn intents_are_partitioned_by_focus() {
                 "PageDown",
                 "PageUp",
                 "ParkFocus",
+                "Queue",
                 "ScrollDown",
                 "ScrollUp",
                 "Submit",
@@ -1005,20 +1047,54 @@ fn typed_text_is_produced_only_by_the_composer_and_preserves_the_character() {
 }
 
 #[test]
-fn the_composer_line_keys_are_three_distinct_events() {
+fn the_composer_line_keys_stay_distinct_events() {
     let enter = KeyEvent::new(KeyCode::Enter, NONE);
+    let shift_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
     let alt_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT);
+    let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
+    let cmd_enter_super = KeyEvent::new(KeyCode::Enter, KeyModifiers::SUPER);
+    let cmd_enter_meta = KeyEvent::new(KeyCode::Enter, KeyModifiers::META);
     let ctrl_j = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL);
     assert_eq!(map_key(Focus::Composer, enter), Some(Action::Submit));
+    assert_eq!(map_key(Focus::Composer, shift_enter), Some(Action::Newline));
     assert_eq!(map_key(Focus::Composer, alt_enter), Some(Action::Newline));
     assert_eq!(map_key(Focus::Composer, ctrl_j), Some(Action::Newline));
-    // Submit and newline are never interchangeable: plain `Enter` is the only
-    // submit, and the two chords are the only newlines.
+    assert_eq!(map_key(Focus::Composer, ctrl_enter), Some(Action::Queue));
+    assert_eq!(
+        map_key(Focus::Composer, cmd_enter_super),
+        Some(Action::Queue)
+    );
+    assert_eq!(
+        map_key(Focus::Composer, cmd_enter_meta),
+        Some(Action::Queue)
+    );
+    // Submit, queue, and newline are never interchangeable: plain `Enter` is
+    // the only submit, the three queue chords are the only queues, and the
+    // three newline chords are the only newlines.
+    let submit = map_key(Focus::Composer, enter);
+    assert_eq!(submit, Some(Action::Submit));
     assert_ne!(
-        map_key(Focus::Composer, enter),
+        submit,
         Some(Action::Newline),
         "plain Enter submits; it never inserts a newline"
     );
+    assert_ne!(
+        submit,
+        Some(Action::Queue),
+        "plain Enter submits; it never queues"
+    );
+    for event in [shift_enter, alt_enter, ctrl_j] {
+        let action = map_key(Focus::Composer, event);
+        assert_eq!(action, Some(Action::Newline));
+        assert_ne!(action, Some(Action::Submit));
+        assert_ne!(action, Some(Action::Queue));
+    }
+    for event in [ctrl_enter, cmd_enter_super, cmd_enter_meta] {
+        let action = map_key(Focus::Composer, event);
+        assert_eq!(action, Some(Action::Queue));
+        assert_ne!(action, Some(Action::Submit));
+        assert_ne!(action, Some(Action::Newline));
+    }
     let space = census_space();
     assert_eq!(
         producers_of("Submit", &space),
@@ -1026,9 +1102,14 @@ fn the_composer_line_keys_are_three_distinct_events() {
         "Submit stays composer-only plain Enter"
     );
     assert_eq!(
+        producers_of("Queue", &space),
+        documented_producers("Queue"),
+        "Queue stays composer-only Ctrl+Enter and Cmd+Enter"
+    );
+    assert_eq!(
         producers_of("Newline", &space),
         documented_producers("Newline"),
-        "Newline stays composer-only Alt+Enter and Ctrl+J"
+        "Newline stays composer-only Shift+Enter, Alt+Enter, and Ctrl+J"
     );
     // The named composer keys are commands, never text: the `Type` row is
     // parameterized over characters only.
@@ -1179,8 +1260,8 @@ fn the_tab_row_hands_the_keyboard_on_and_parking_never_re_arms_the_card() {
 
 #[test]
 fn a_scripted_session_maps_row_for_row() {
-    // The session in order: draft text, submit, newline, hand over to the
-    // viewport, navigate, an `Esc` that returns home, hand
+    // The session in order: draft text, submit, queue, newline, hand over to
+    // the viewport, navigate, an `Esc` that returns home, hand
     // over to the approval card, inspect, page, allow, and park.
     let observed_session: Vec<Option<String>> = SESSION
         .iter()
@@ -1192,6 +1273,7 @@ fn a_scripted_session_maps_row_for_row() {
             Some(String::from("Type")),
             Some(String::from("Type")),
             Some(String::from("Submit")),
+            Some(String::from("Queue")),
             Some(String::from("Newline")),
             Some(String::from("CycleMode")),
             Some(String::from("ScrollDown")),

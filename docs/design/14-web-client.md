@@ -173,7 +173,8 @@ pending approvals; reopening the session shows its progress and exact approval
 controls. If a background transcript reaches its in-memory limit, the client
 marks it incomplete but keeps reading approvals and run outcomes. Queue
 tracking resumes when the tab becomes visible again or the session is reopened.
-Sending additional prompts to the same session still queues them.
+Sending additional prompts to the same session still queues them when using
+send, Cmd+Enter, or Ctrl+Enter; plain Enter steers the active run.
 Cancelling a run affects only its own session; in the active session, pressing
 Escape twice within five seconds also requests cancellation. Different sessions
 can still share the same working directory; parallel changes to the same files are not
@@ -465,18 +466,21 @@ the session's tools or reload its history.
 
 ## Event handling
 
-In the Web composer, sending while a run is active queues the prompt in that
-session. Waiting prompts can be removed without entering the transcript.
+In the Web composer, Enter submits a normal task when idle. While a run is
+active, Enter steers that run; clicking send, Cmd+Enter (macOS), or Ctrl+Enter
+queues the prompt in that session, and Shift+Enter inserts a newline. Waiting
+prompts can be removed without entering the transcript.
 Successful completion starts the next prompt after the previous event stream
 releases its subscriber; cancellation, failure, or a rejected start pauses the
 queue until Resume. A page refresh can recover the live inbox from the server;
 the inbox is not persisted across a server restart.
 
-The separate **Steer** action binds a message to the active run without
-interrupting generation, tools, or approvals. It enters the transcript at the
-next safe model boundary. An undispatched steer becomes a queued prompt when
-its target run ends; if that run did not succeed, the queue pauses. Adapters
-using opaque continuation defer steering rather than rewriting continuation.
+The Enter-to-steer path binds a message to the active run without
+interrupting generation, tools, or approvals. Steering enters the transcript
+at the next safe model boundary. An undispatched steer becomes a queued prompt
+when its target run ends; if that run did not succeed, the queue pauses.
+Adapters using opaque continuation defer steering rather than rewriting
+continuation.
 
 `/btw <question>` in an existing session with a configured model opens a
 standalone answer based on accepted conversation text. The answer dialog shows the
@@ -538,9 +542,9 @@ otherwise it applies to the next new session.
 
 The composer keeps text entry on top and controls in one row below: the
 project selector (narrow screens only), the tool-mode chip, run status, and the
-helper count on the left; the context meter, model menu, Steer (while running),
-a round stop button, and a round send/queue button on the right. The native
-model `<select>` is kept hidden as the data source.
+helper count on the left; the context meter, model menu, a round stop button,
+and a round send/queue button on the right. The native model `<select>` is kept
+hidden as the data source.
 
 In development mode the tool-mode chip is a menu with **Auto in project** and
 **Read only**. With the message field focused, **Tab** switches between them
@@ -550,13 +554,13 @@ always moves backward. Read only sends `mode: "read_only"` with the new
 submission; the server's existing runtime check denies mutations, commands, and
 approval-gated tools for that run. Switching the chip affects new submissions only: active
 runs and queued prompts keep the mode recorded when they were submitted, and
-Steer rejects mode changes. Strict, fake, and container wiring keeps its
+steering rejects mode changes. Strict, fake, and container wiring keeps its
 static `Ask first`, `Tools disabled`, or `Container` label.
 
 In **Auto in project**, eligible teamwork-enabled local tasks can use Edit
 Helpers automatically; the menu exposes only the task modes. Choosing a mode
 keeps the menu open. Helper edit authority applies to the next Send or Queue,
-not Steer, and never to **Read only**. Turning off teamwork disables it. To
+not steering, and never to **Read only**. Turning off teamwork disables it. To
 avoid conflicting writes, use Propose if another tool or editor is modifying
 the same files; wait until Collect before running mutating validation on
 assigned files.
@@ -649,8 +653,8 @@ The server stream is not a durable replay log. On a stream failure the client:
 
 Submission, approval, cancellation, and stream errors are not retried blindly.
 A normal Send clears the composer immediately and displays a `YOU` message
-marked `Sending…` until acknowledged. Queue and Steer show their pending input
-outside the transcript. A definite rejection offers to restore the original
+marked `Sending…` until acknowledged. Queued and steering submissions show
+their pending input outside the transcript. A definite rejection offers to restore the original
 draft, attachments, and selected Skill without overwriting a newer draft.
 A network failure after a submit request may mean the server accepted a run; the
 UI says the outcome is unknown and does not silently submit again. Starting a
@@ -659,7 +663,7 @@ new session never claims to cancel work that may still be executing.
 ### Composer attachments
 
 The composer can stage files from the file picker or a clipboard that exposes
-real `File` objects. Nothing is transferred before Send or Steer. The
+real `File` objects. Nothing is transferred before Send, Queue, or steering. The
 authenticated `POST /sessions/{id}/attachments` takes
 `{"id":"<client batch id>","files":[{"name":"notes.txt","text":"…"}]}`. It
 accepts at most four UTF-8 text files and 24 KiB of file text per batch. An
@@ -684,7 +688,7 @@ History never returns image bytes.
 Chat Completions, OpenAI Responses, and Anthropic Messages encode images
 without a per-model opt-in. The upstream service may reject or ignore an image;
 nxa does not retry by removing the attachment. Image prompts use Send or
-Queue, not Steer. Binary documents are not supported.
+Queue, not steering. Binary documents are not supported.
 Single-image records remain readable by builds that support single images.
 Older builds cannot read a store containing newer multi-image records.
 

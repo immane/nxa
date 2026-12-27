@@ -2632,18 +2632,84 @@ pre {
 
 .prompt-inbox {
   width: min(100%, var(--content-width, 860px));
-  max-height: 12rem;
+  max-height: min(12rem, 26dvh);
   overflow: auto;
   margin: 0 auto 0.5rem;
-  font-size: 0.85rem;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  font-size: 13px;
+}
+
+.prompt-inbox [data-inbox-status] {
+  padding: 5px 4px;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .prompt-inbox-row {
   display: flex;
-  gap: 0.5rem;
+  gap: 8px;
   align-items: center;
-  justify-content: space-between;
+  padding: 5px 2px;
+}
+
+.prompt-inbox-row + .prompt-inbox-row {
+  border-top: 1px solid var(--line);
+}
+
+.prompt-preview {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.prompt-badge {
+  border-radius: 6px;
+  padding: 3px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--raised);
+  color: var(--muted);
+}
+
+.prompt-inbox-row[data-delivery="steer"] .prompt-badge {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.prompt-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.prompt-actions button {
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.prompt-actions .prompt-remove {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: 17px;
+}
+
+.prompt-remove:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
 }
 
 .composer-activity {
@@ -2960,13 +3026,6 @@ button.mode-chip:not(:disabled):hover {
   --focus-ink: var(--bg);
   background: var(--fg);
   color: var(--bg);
-}
-
-#steer-run {
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 999px;
-  font-size: 12px;
 }
 
 .model-label {
@@ -4159,7 +4218,6 @@ dialog .theme-card {
 
   .attach-button,
   .model-trigger-effort,
-  .composer-actions:has(#steer-run:not([hidden])) .model-trigger,
   .composer-project:not([hidden]) + .project-crumb {
     display: none;
   }
@@ -4200,10 +4258,6 @@ dialog .theme-card {
     height: 44px;
     border: 3px solid transparent;
     background-clip: padding-box;
-  }
-
-  #steer-run {
-    padding-inline: 8px;
   }
 
   .composer-footer .model-trigger {
@@ -4249,10 +4303,6 @@ dialog .theme-card {
       display: none;
     }
 
-    .composer-footer:has(#steer-run:not([hidden])) .mode-chip {
-      font-size: 0;
-      gap: 0;
-    }
   }
 
   @container (max-width: 320px) {
@@ -4323,9 +4373,6 @@ dialog .theme-card {
       gap: 0;
     }
 
-    .composer-actions:has(#steer-run:not([hidden])) .model-trigger-effort {
-      display: none;
-    }
   }
 
   @container (max-width: 650px) {
@@ -4358,9 +4405,6 @@ dialog .theme-card {
       min-width: 24px;
     }
 
-    .composer-actions #steer-run {
-      padding-inline: 6px;
-    }
   }
 
   @container (max-width: 340px) {
@@ -5053,6 +5097,40 @@ body[data-resizing="sidebar"] {
   }
 }
 
+#task-count {
+  flex: none;
+  padding: 3px 8px;
+  font-size: 12px;
+  border-radius: 1rem;
+  color: var(--accent);
+  background: var(--user-bg);
+}
+
+#task-dialog {
+  width: min(44rem, 95%);
+  height: fit-content;
+  overflow-y: auto;
+}
+
+#task-dialog form { margin: 0 0 0 auto; }
+.task-body { padding: 14px 18px 18px; }
+.task-bar { display: flex; align-items: center; gap: 8px; }
+.task-bar select { min-width: 0; flex: 1; }
+.task-bar button { flex: none; }
+#task-stop, #task-error { color: var(--danger); }
+#task-output {
+  margin: 12px 0 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  height: min(36dvh, 20rem);
+  overflow: auto;
+  padding: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 13px/1.5 ui-monospace, monospace;
+}
+
 /* Side question (/btw) */
 
 dialog.side-question {
@@ -5082,7 +5160,7 @@ dialog.side-question[open] {
 }
 
 .side-question-body {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   padding: 16px 20px 18px;
@@ -5127,6 +5205,8 @@ dialog.side-question[data-state="error"] .side-question-answer {
 }
 
 .side-question-foot {
+  flex: none;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;

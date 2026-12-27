@@ -21,6 +21,41 @@ For catalog projects, dispatch and live workers recheck the persisted
 project binding. Observed removal, replacement or an unreadable binding
 revokes the command lease; a fresh session is required to start commands again.
 
+### Internal live session task views (Task 24D)
+
+Only builds with `nxa-server/session-tasks-internal` on macOS/Linux advertise
+`"task_views": true` in the public `GET /health` response. The field is absent
+for ordinary builds and other platforms; clients MUST NOT poll task views
+without the advertised capability. Unavailable sessions are refused without
+fallback: `404` for a missing session, `403` for an ineligible session
+(strict, fake, restored or extension-owned) and `409` for revoked or closed
+command authority.
+
+Authenticated local development sessions expose read-only observation and an
+explicit stop control for their own live tasks:
+
+- `GET /sessions/{sid}/tasks` -> `200 {"tasks": [...]}`. Each entry is the
+  bounded snapshot returned by the `task` tool (`task_id`, `run`, `call`,
+  `status`, and observed exit code or signal when terminal).
+- `GET /sessions/{sid}/tasks/{task_id}/output?stream=stdout&offset=0` ->
+  `200` direct output page `{offset,next,end,discarded,truncated,text}`.
+  `stream` accepts `stdout` (default) or `stderr`; `offset` is an absolute
+  byte cursor (default `0`). Reading is repeatable and never claims a
+  completion notification.
+- `POST /sessions/{sid}/tasks/{task_id}/stop` with body `{}` -> `200` direct
+  current snapshot. Stop is idempotent; `running`, `stopping` and
+  `cleanup_pending` remain nonterminal, and confirmed termination requires
+  observing a terminal status. Stopping does not undo effects.
+
+Task IDs are scoped to their live session; foreign, unknown and expired IDs
+share the same `404` denial. Task views grant no execution, approval or
+extension authority; `plan`/read-only runs still omit command tools, and
+extension-owned or restored sessions expose no task views. Malformed input is
+refused with `400` and a static diagnostic. Polling task views does not
+refresh session idle activity and cannot keep an idle session alive; session
+teardown or authority revocation rejects later views and requests cleanup.
+Responses are direct snapshot/page objects, never SSE or synthetic run history.
+
 The internal Server accepts `task_completions: true` only on `POST /sessions`
 for eligible new development sessions using Chat Completions. The client
 must see `task_completions: true` in the create reply before relying on

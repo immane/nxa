@@ -366,10 +366,22 @@ in your own provider configuration.
 
 ## Interactive runs
 
+In the TUI composer, **Enter** starts a task when idle or steers the current
+run at its next safe model boundary. **Cmd+Enter** on macOS or **Ctrl+Enter**
+queues a separate task. **Shift+Enter** inserts a newline. Bracketed paste
+inserts the entire multiline draft without submitting it. Terminals that
+send the same code for modified and plain Enter cannot distinguish them;
+Ctrl+J and Alt+Enter also insert a newline.
+
+Use `:queue` to inspect waiting prompts, `:queue clear` to remove them, or
+`:queue resume` after reviewing a pause. Prompts stay in the live terminal
+session, retain their input mode and Skill selection, and use the model
+selected when they start. Only the active slot advances its queue, after
+successful completion and snapshot reconciliation. A steer that was not
+confirmed remains available for recall; it never starts a second task.
+
 The TUI warns when the finalized runtime snapshot reports potentially
-incomplete content, or when completeness cannot be confirmed. A new submission
-is deferred until the preceding run's terminal event and snapshot check have
-been handled; the draft is retained. If the event stream closes before a run
+incomplete content, or when completeness cannot be confirmed. If the event stream closes before a run
 reaches its terminal outcome, the TUI reports an error rather than claiming a
 complete transcript. An incomplete or unconfirmed run is also summarized on
 stderr after terminal restoration, even if its earlier notice was scrolled out
@@ -1048,9 +1060,12 @@ If no model is selectable, the model menu offers [Free (Auto)](#free-auto).
 
 On narrow screens, choose the project in the top bar before starting a
 conversation. Tap **+** for **Attach files**, **Commands** (with an empty
-draft), **Project files**, or **Model options**. During a run, the model
-shortcut gives way to **Steer**, stop, and queue controls. Tap the shield
-or lock to review the next task's mode when the server allows switching.
+draft), **Project files**, or **Model options**. During a run the send button
+becomes **Queue** and a stop control appears; there is no separate Steer
+button. In the composer, Enter steers the active run, Cmd+Enter (macOS) or
+Ctrl+Enter queues the message for after the run, clicking send also queues,
+and Shift+Enter adds a newline. Tap the shield or lock to review the next
+task's mode when the server allows switching.
 
 Start a message with `/` to open composer commands. In a local project, type
 `@` to browse its files and folders. Use the arrow keys to select a suggestion,
@@ -1060,9 +1075,10 @@ or attach its contents.
 
 With a configured model selected, click **+**, use `/attach`, or paste a file
 with Ctrl+V / Command+V when the browser exposes it as a clipboard file.
-Attachments stay in the draft until Send or Steer. The server accepts up to
-four UTF-8 text files (24 KiB total) and sends their contents as reference text
-to the selected model; they can also remain in saved conversation history.
+Attachments stay in the draft until Send, Queue, or steering. The server
+accepts up to four UTF-8 text files (24 KiB total) and sends their contents as
+reference text to the selected model; they can also remain in saved
+conversation history.
 The composer accepts up to four PNG or JPEG images in the same message, with
 individual previews. You can mix them with text files. Images up to 10 MiB
 are sent unchanged; larger images are resized and converted to JPEG in the
@@ -1070,7 +1086,7 @@ browser before upload. The combined image upload limit is 20 MiB.
 No model option is required: nxa sends images in the selected protocol's
 native format. The service may ignore an image or reject a request if the
 model does not support it; nxa does not silently resend without the image.
-Use Send or Queue for images; Steer still accepts text only. Up to 192 KiB of
+Use Send or Queue for images; steering accepts text only. Up to 192 KiB of
 image data per message is retained for later turns. Remaining images are
 available in the current run only; saved history shows attachment markers.
 Ordinary text pastes are unchanged. Other binary documents are not supported.
@@ -1082,7 +1098,7 @@ configuration file. Previewing alone does not send a Skill to the model.
 Choose **Use for next task** in the Web preview, or use `:skills use user:<name>`
 in the TUI (`:skills clear` to remove it). The selected body is read when the
 task starts and is supplied to that run only, not saved or automatically
-replayed as conversation history. Web Skills use Send or Queue, not Steer.
+replayed as conversation history. Web Skills use Send or Queue, not steering.
 Automatic selection and project Skills are not enabled.
 
 Use the tool-mode badge beside the run status to select **Read only** for
@@ -1090,6 +1106,17 @@ planning without edits or commands. **Auto in project** uses the server's
 existing development permissions; strict and container setups keep their own
 default labels and rules. Changing the badge affects new submissions only,
 not active or already queued runs.
+
+In internal builds with `nxa-cli/session-tasks-internal` on macOS/Linux, new
+local development sessions can expose background-command views. Web provides `/tasks`
+and a task count button to open **Background commands** for explicit output
+inspection, paging and stop. In the stdio TUI, use `:tasks` or `/tasks`; the
+header shows a running count. Use ←/→ to select a task, `o`/`e` for
+stdout/stderr, `n` for the next page, `s` then `y` to confirm stop, and `r` to
+return to the list. Reading output never consumes completion delivery. Output
+paging keeps valid UTF-8 characters intact; discarded or invalid bytes are
+shown lossily. `Ctrl+B` foreground transfer, in-process TUI task views and
+restored-session task views are not implemented.
 
 Real local tools remain an explicit startup choice; the web page cannot switch
 on tools at runtime. Use, for example:
