@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="授權：MIT" /></a>
-  <a href="../releases/v0.5.2-beta.5.md"><img src="https://img.shields.io/badge/Stage-0.5.3--beta.0-orange.svg" alt="階段：Beta" /></a>
+  <a href="../releases/v0.5.3-beta.0.md"><img src="https://img.shields.io/badge/Stage-0.5.3--beta.0-orange.svg" alt="階段：Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -159,7 +159,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## 開始使用
 
-**在 macOS 或 Linux 上升級？** 請先[檢查你的工作階段儲存](../releases/v0.5.2-beta.5.md)。新的索引需要標題欄位，即使是從 v0.5.2-beta.0 升級的使用者也不例外。獨立遷移指令碼僅適用於 macOS。
+**在 macOS 或 Linux 上升級？** 請先[檢查你的工作階段儲存](../releases/v0.5.3-beta.0.md)。新的索引需要標題欄位，即使是從 v0.5.2-beta.0 升級的使用者也不例外。獨立遷移指令碼僅適用於 macOS。
 
 **終端機 · macOS Apple Silicon / Linux x86_64**
 
@@ -341,7 +341,7 @@ sequenceDiagram
 
 ## 專案狀態
 
-**0.5.3-beta.0。** nxa 目前為 Beta 版。應用程式層級的擴充功能控制屬於實驗性且需選擇性啟用。請參閱[發行說明](../releases/v0.5.2-beta.5.md)、[開發里程碑](../tasks/08-architecture-migration.md)與[參與貢獻指南](../../CONTRIBUTING.md)。
+**0.5.3-beta.0。** nxa 目前為 Beta 版。應用程式層級的擴充功能控制屬於實驗性且需選擇性啟用。請參閱[發行說明](../releases/v0.5.3-beta.0.md)、[開發里程碑](../tasks/08-architecture-migration.md)與[參與貢獻指南](../../CONTRIBUTING.md)。
 
 ### 測試與證據
 
