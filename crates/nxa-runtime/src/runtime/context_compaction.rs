@@ -818,6 +818,10 @@ fn request_for(
         Ok(request)
     } else {
         let mut definitions = shared.tool_definitions.clone();
+        #[cfg(feature = "session-tasks-internal")]
+        if active.read_only && shared.tools.contains_key("task") {
+            definitions.retain(|spec| !matches!(spec.id().name(), "host_exec" | "task"));
+        }
         if active.allow_helper_edits
             && let Some((spec, _)) = &shared.helper_edit_schema
             && let Some(base) = definitions.iter_mut().find(|base| base.id() == spec.id())

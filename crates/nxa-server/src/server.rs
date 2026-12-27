@@ -234,6 +234,11 @@ impl ProviderPort for PerRunProvider {
 
 /// One web session: an owned runtime plus its unconsumed event receivers.
 pub struct Session {
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    commands: Option<nxa_tools::SessionTasks>,
     #[cfg(unix)]
     exploration: Option<Arc<exploration::Controls>>,
     pending_handoffs: Arc<AtomicUsize>,
@@ -728,6 +733,13 @@ impl Drop for Server {
     fn drop(&mut self) {
         if let Ok(sessions) = self.sessions.get_mut() {
             for session in sessions.values() {
+                #[cfg(all(
+                    feature = "session-tasks-internal",
+                    any(target_os = "macos", target_os = "linux")
+                ))]
+                if let Some(commands) = &session.commands {
+                    commands.close();
+                }
                 if let Ok(runtime) = session.runtime.lock() {
                     runtime.stop_explorations();
                 }
@@ -1550,6 +1562,38 @@ impl Server {
         };
         let token = session.as_str().to_owned();
         let assembly = self.session_assembly(project_root.as_deref())?;
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        let (assembly, commands) = {
+            let mut assembly = assembly;
+            let commands = if !restore
+                && extension_owner.is_none()
+                && self.auth_token.is_some()
+                && matches!(self.tools_mode, ToolsMode::Development { .. })
+                && let Some(root) = assembly.workspace.as_deref()
+            {
+                let owner = nxa_tools::SessionTasks::new(
+                    session.clone(),
+                    root,
+                    self.tools_settings.network_access,
+                )
+                .map_err(|_| SessionError::new(503, "task workspace unavailable"))?;
+                let [exec, control] = owner.tools();
+                let port = assembly
+                    .tools
+                    .iter_mut()
+                    .find(|tool| tool.port().describe().id().name() == "host_exec")
+                    .ok_or_else(|| SessionError::new(503, "local executor unavailable"))?;
+                *port = exec;
+                assembly.tools.push(control);
+                Some(owner)
+            } else {
+                None
+            };
+            (assembly, commands)
+        };
         #[cfg(unix)]
         let exploration = match (
             &provider,
@@ -1691,6 +1735,11 @@ impl Server {
             }
         }
         let entry = Arc::new(Session {
+            #[cfg(all(
+                feature = "session-tasks-internal",
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            commands,
             #[cfg(unix)]
             exploration,
             pending_handoffs: Arc::new(AtomicUsize::new(0)),
@@ -1977,6 +2026,17 @@ impl Server {
     }
 
     fn session_is_reclaimable(&self, session: &Session) -> bool {
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        if session
+            .commands
+            .as_ref()
+            .is_some_and(nxa_tools::SessionTasks::busy)
+        {
+            return false;
+        }
         if session.pending_handoffs.load(Ordering::Acquire) > 0
             || *session.streaming.lock().expect("stream flag lockable")
         {

@@ -203,6 +203,13 @@ The coding distribution registers tools for scoped reading, search, patch applic
 
 Command execution is a high-impact capability, not a safe escape hatch around missing tool permissions. Large command output must remain bounded and visibly report truncation.
 
+Released builds run `host_exec` in the foreground. The [internal Server
+experiment](../contracts/02-tool.md#internal-session-commands-task-24) can
+start a separately approved workspace command in the background. Ask the
+agent to collect its exit status with `task` before relying on the result.
+Closing the live session stops outstanding commands; restoring a transcript
+does not restart them.
+
 Under the default policy, approved project reads/searches are automatic; mutations and command execution require exact-call confirmation. This applies to both native and external executors. A headless consumer without an explicit approval handler receives a denial instead of automatic execution.
 
 V2 session-process tools offer the Web user separate task and session approval actions

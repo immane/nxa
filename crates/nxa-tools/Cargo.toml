@@ -5,6 +5,7 @@ edition = "2024"
 autotests = false
 
 [features]
+session-tasks-internal = []
 # Compile the Windows ToolPort for its internal native acceptance fixture.
 windows-exec-internal = ["nxa-windows/mxc-internal"]
 windows-exec-beta = ["windows-exec-internal", "nxa-windows/mxc-beta"]

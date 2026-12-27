@@ -9,6 +9,31 @@ Status: Draft contract, revision `draft-1`. Read the [common contract](00-common
 
 Registration is not permission to execute. The runtime controls resolution, validation, approval, dispatch, and outcome recording. A tool MUST NOT directly mutate the conversation, schedule another run, or grant itself capabilities.
 
+## Internal session commands (Task 24)
+
+Only the experimental Server build registers these process tools for new,
+authenticated, non-extension development sessions on macOS/Linux. Plan
+requests omit both tools and reject process dispatch. Strict, container,
+restored and ordinary builds retain their existing schemas.
+
+- `host_exec` without `background` or with `false` executes in the foreground.
+  `true` requires separate one-call `exec:background` approval, direct `argv`
+  and the configured sandbox/network policy. `write_dir` is unsupported in
+  the background. A receipt `{started:true,task_id}` confirms spawn only.
+- `task` requires one-call approval. `list` returns retained snapshots;
+  `output`, `wait` and `stop` require the opaque `task_id`. `output` selects
+  `stream` (`stdout` by default or `stderr`) and absolute byte `offset`
+  (default zero). `offset`, `next`, `end`, `discarded`, `truncated` and
+  lossy UTF-8 `text` describe a repeatable untrusted page. Use byte cursors,
+  not decoded string length. `wait` accepts `timeout_ms` (0–30000, default
+  30000); a running snapshot does not cancel or extend execution.
+- `stop` is idempotent. `running`, `stopping` and `cleanup_pending` are
+  nonterminal. Terminal snapshots distinguish `exited`, `signalled`,
+  `timed_out`, `cancelled` and `cleanup_failed`, with observed exit code or
+  signal where available. Only an observed zero exit establishes success.
+  Foreign and expired IDs share one denial. Missing authority, unavailable
+  sandbox, capacity refusal and invalid cursors never trigger fallback.
+
 ## Descriptor and Call
 
 `ToolSpec` identifies a namespaced tool, implementation revision, description, object-root input schema, optional output schema, and declared requirements. The host associates it with authoritative permissions, limits, and conservative effect classifications.

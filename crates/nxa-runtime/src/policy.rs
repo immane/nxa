@@ -281,6 +281,18 @@ impl Policy {
             return Ok(false);
         }
         let target = self.development_target(call)?;
+        #[cfg(feature = "session-tasks-internal")]
+        if call.tool().name() == "host_exec"
+            && parse_object_args(call)?.get("background") == Some(&Value::Bool(true))
+        {
+            if target.is_some() {
+                return Err(policy_error(
+                    ErrorCategory::PermissionDenied,
+                    "background commands require workspace scope",
+                ));
+            }
+            return Ok(true);
+        }
         if let Some(path) = target {
             Ok(!policy.is_automatic(&path)
                 && !directories
@@ -656,6 +668,18 @@ impl Policy {
             if call.tool().name() == "host_archive" {
                 return self.authorize(call);
             }
+            #[cfg(feature = "session-tasks-internal")]
+            if call.tool().name() == "host_exec"
+                && parse_object_args(call)?.get("background") == Some(&Value::Bool(true))
+            {
+                if self.development_target(call)?.is_some() {
+                    return Err(policy_error(
+                        ErrorCategory::PermissionDenied,
+                        "background commands require workspace scope",
+                    ));
+                }
+                return bounded_scope("exec:background");
+            }
             return match self.development_target(call)? {
                 Some(path) => {
                     let scope = if call.tool().name() == "host_exec" {
@@ -723,6 +747,12 @@ impl Policy {
         let escaped = escape_controls(&json);
         reject_secret_text(&escaped)?;
         let name = call.tool().name();
+        #[cfg(feature = "session-tasks-internal")]
+        let name = if name == "host_exec" && args.get("background") == Some(&Value::Bool(true)) {
+            "host_exec (background: may continue after this run)"
+        } else {
+            name
+        };
         let preview = format!("{name} {escaped}");
         if preview.len() > MAX_SUMMARY_BYTES {
             return Err(policy_error(
@@ -1224,6 +1254,38 @@ mod tests {
         ] {
             assert!(policy.requires_approval(access, &custom), "{access:?}");
         }
+    }
+
+    #[cfg(feature = "session-tasks-internal")]
+    #[test]
+    fn background_requires_separate_workspace_consent() {
+        let policy = Policy::development(&std::env::temp_dir()).unwrap();
+        let bg = call(
+            "host_exec",
+            M0_REVISION,
+            r#"{"argv":["true"],"background":true}"#,
+        );
+        assert!(
+            policy
+                .call_requires_approval(&bg, &[], ToolAccess::Process)
+                .unwrap()
+        );
+        assert!(
+            policy
+                .authorize_with_directories(&bg, &[], ToolAccess::Process)
+                .is_err()
+        );
+        assert_eq!(
+            policy.approval_scope(&bg).unwrap().as_str(),
+            "exec:background"
+        );
+        assert!(policy.approval_preview(&bg).unwrap().contains("background"));
+        let external = call(
+            "host_exec",
+            M0_REVISION,
+            r#"{"argv":["true"],"write_dir":".","background":true}"#,
+        );
+        assert!(policy.approval_scope(&external).is_err());
     }
 
     #[test]

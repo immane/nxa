@@ -81,6 +81,11 @@ pub mod fs;
 
 #[cfg(unix)]
 pub use exec::SandboxedExecutor;
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+pub use exec::tasks::SessionTasks;
 #[cfg(unix)]
 pub use fs::{ScopedLister, ScopedPatcher, ScopedReader, ScopedSearcher, ScopedWriter};
 #[cfg(unix)]

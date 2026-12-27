@@ -5854,6 +5854,11 @@ impl Runtime {
             (outcome, error)
         };
         if outcome != RunOutcome::Completed {
+            // Session command workers retain the originating dispatch token.
+            #[cfg(feature = "session-tasks-internal")]
+            if self.shared.tools.contains_key("task") {
+                active.token.cancel();
+            }
             active.explorations.cancel_all();
         } else {
             active.explorations.cancel_edits();

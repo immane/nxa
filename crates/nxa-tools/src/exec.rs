@@ -15,6 +15,11 @@ use nxa_core::{
 };
 
 pub(crate) mod session;
+#[cfg(all(
+    any(test, feature = "session-tasks-internal"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) mod tasks;
 
 pub const HOST_EXEC_TOOL: &str = "host_exec";
 const CLEANUP_GRACE: Duration = Duration::from_millis(250);

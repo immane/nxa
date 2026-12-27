@@ -9,6 +9,10 @@ can select it with `--backend stdio`. This is the private pipe mapping of the
 It is not a network API, a replacement for the HTTP/SSE mapping, or the
 One-shot Mode report. See [task 17](../tasks/17-shared-engine-bootstrap.md).
 
+The Task 24 internal Server experiment adds no stdio capability, action,
+automatic completion or run adoption. Stdio retains foreground-only
+`host_exec`; a background argument or unregistered `task` is rejected.
+
 ## Process model
 
 - The client starts the child itself and owns its lifetime. It resolves the

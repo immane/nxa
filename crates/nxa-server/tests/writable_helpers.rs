@@ -261,6 +261,107 @@ impl Fixture {
     }
 }
 
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
+#[test]
+fn background_command_collects_after_parent_run_and_hides_controls_in_plan() {
+    let f = Fixture::new(false, 8192);
+    let session = f.session(true, false, false);
+    let port = f.web.port;
+    let execute = |tool: &str, args: Value, fail_parent: bool| {
+        let run = f.submit(&session, json!({"input":"command"}));
+        let request = f.request();
+        request.calls(vec![call("operation", tool, args)]);
+        thread::scope(|scope| {
+            let drain = scope.spawn(|| {
+                let mut approvals = 0;
+                super::tools_real::observe_tools(port, &session, &run, 1, |event| {
+                    if event["kind"] == "approval-required" {
+                        approvals += 1;
+                        let detail = &event["detail"];
+                        if tool == "host_exec" {
+                            assert!(
+                                detail.to_string().contains("may continue after this run"),
+                                "{detail}"
+                            );
+                        }
+                        let body = json!({"approval":detail["approval"],"call":detail["call"]});
+                        assert_eq!(
+                            post(
+                                port,
+                                &format!("/sessions/{session}/runs/{run}/approve"),
+                                &body.to_string()
+                            )
+                            .0,
+                            200
+                        );
+                    }
+                });
+                assert_eq!(approvals, 1);
+            });
+            let next = f.request();
+            let result = next.tool_output(tool);
+            if fail_parent {
+                next.send(
+                    400,
+                    json!({"error":{"message":"fixture rejected follow-up"}}),
+                );
+            } else {
+                next.answer();
+            }
+            drain.join().unwrap();
+            result
+        })
+    };
+    let receipt = execute(
+        "host_exec",
+        json!({"background":true,"argv":["/bin/sh","-c","while [ ! -f release ]; do /bin/sleep 0.05; done; exit 7"]}),
+        false,
+    );
+    assert_eq!(receipt["started"], true);
+    let running = execute(
+        "task",
+        json!({"action":"wait","timeout_ms":0,"task_id":receipt["task_id"]}),
+        false,
+    );
+    assert_eq!(running["status"], "running");
+    std::fs::write(f.root.0.join("release"), "").unwrap();
+    let result = execute(
+        "task",
+        json!({"action":"wait","task_id":receipt["task_id"]}),
+        false,
+    );
+    assert_eq!(result["exit_code"], 7);
+    let abandoned = execute(
+        "host_exec",
+        json!({"background":true,"argv":["/bin/sleep","20"]}),
+        true,
+    );
+    let cancelled = execute(
+        "task",
+        json!({"action":"wait","task_id":abandoned["task_id"]}),
+        false,
+    );
+    assert_eq!(cancelled["status"], "cancelled");
+    let run = f.submit(&session, json!({"input":"plan","mode":"read_only"}));
+    let request = f.request();
+    assert!(
+        !request.1["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| matches!(t["function"]["name"].as_str(), Some("task" | "host_exec")))
+    );
+    request.answer();
+    f.drain(&session, &run, 0);
+}
+
 #[test]
 fn writable_helpers_default_on_for_eligible_tasks_and_opt_out_is_checked_on_queue() {
     let f = Fixture::new(false, 8192);

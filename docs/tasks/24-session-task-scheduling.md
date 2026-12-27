@@ -1,7 +1,9 @@
 # Task 24: Session task scheduling
 
-**Status: proposal, 2026-12-26.** No background command API, shortcut or
-transport capability is enabled by this plan. Names below are provisional.
+**Status: 24A and 24B internal implementation, 2026-12-27.** The default
+build has no background command tools. The `nxa-server/session-tasks-internal`
+feature exercises explicit collection in new authenticated local development
+sessions. Release acceptance remains open. 24C and 24D are proposals.
 
 ## Goal
 
@@ -17,11 +19,11 @@ development sessions. Keep foreground execution the default.
 
 ## Dependencies and ownership
 
-Review readiness after [Task 23E](23-unified-engine-and-platform-boundaries.md#handoff-to-task-24).
-Use 23A's reliability evidence, 23B's session assembly, 23D's Helper
-boundaries and 23E's inbox transitions. Prefer completing 23F before
-rollout; automatic stdio delivery requires a negotiated capability and
-follow-up adoption. Windows storage acceptance is independent.
+[Task 23A–F](23-unified-engine-and-platform-boundaries.md#handoff-to-task-24)
+is implemented and verified offline. Use 23A's reliability evidence, 23B's
+session assembly, 23D's Helper boundaries and 23E's inbox transitions.
+23F retains explicit stdio collection; automatic delivery still requires a
+negotiated capability and follow-up adoption. Windows storage acceptance is independent.
 
 | Owner | Responsibility |
 | --- | --- |
@@ -35,13 +37,39 @@ their own grants and collection rules. Background commands are session-owned
 OS work. Reuse the [inbox](13-session-prompt-queue.md) where appropriate;
 do not convert commands into Helpers or give Helpers command access.
 
+### 24C architecture decision: `nxa-schedule`
+
+Keep the 24A–B implementation in its current modules. At the start of 24C,
+extract shared scheduling decisions into `nxa-schedule` before adding
+automatic completion delivery. Each live session owns its scheduling state.
+
+| Crate | Responsibility after extraction |
+| --- | --- |
+| `nxa-schedule` | Manage bounded FIFO queues, pause/resume, Steer eligibility, background task state transitions, single-claim completion delivery, expiry and cancellation decisions. |
+| `nxa-tools` | Spawn sandboxed processes, drain and retain bounded output, terminate process groups, reap children and report cleanup outcomes. |
+| `nxa-runtime` | Enforce permissions and budgets, bind run and call identities, and apply delivery decisions at safe model boundaries. |
+| `nxa-bootstrap` | Assemble session-scoped controls and connect the scheduler, Runtime and execution adapter to the host-owned session lifetime. |
+
+Move the pure transitions from the [23E inbox](../../crates/nxa-bootstrap/src/inbox.rs)
+and [background command registry](../../crates/nxa-tools/src/exec/tasks.rs).
+Pass time, identities and observed outcomes as inputs. Keep adapter-specific
+types such as `nxa_tools::skills::SkillId` at the boundary so `nxa-schedule`
+does not depend on Tools, Runtime, Bootstrap or a transport. Hosts retain
+session identity checks, reauthorization, stream ownership and follow-up adoption.
+
+Verify the extraction independently: preserve FIFO and retry identity,
+reject stale steering, keep execution capacity charged until cleanup is
+confirmed, and allow only one completion claim across explicit and automatic
+collection. Exercise these transitions with a controlled clock and no OS
+process or model provider.
+
 ## Delivery sequence
 
 | Slice | Scope | Exit evidence |
 | --- | --- | --- |
 | 24A | Measure a fresh baseline. Exercise session ownership, admission, bounded output and cleanup behind an internal execution boundary. | Demonstrate cancellation and process cleanup under load before exposing a tool. |
 | 24B | Add explicit start, list, output, wait and stop for eligible local sessions. | A second turn can collect a command from the first. Foreground behavior and unsupported hosts remain unchanged. |
-| 24C | Add opt-in completion delivery where the host and model protocol support it. | Explicit collection and automatic delivery cannot inject duplicate results. |
+| 24C | Extract `nxa-schedule`, then add opt-in completion delivery where supported. | Existing scheduling behavior is preserved. Explicit collection and automatic delivery cannot inject duplicate results. |
 | 24D | Add TUI and Web task views, running counts and stop controls. Evaluate foreground transfer separately. | Switching sessions, reconnecting and slow clients preserve ownership and bounded memory. |
 
 24A–B are the minimum useful release. Gate each later slice on measured
@@ -153,3 +181,32 @@ The final DMG must remain **strictly below 1,474,560 bytes**. If the
 measured headroom cannot accommodate a slice, reduce scope or recover space
 and measure again. Keep cleanup, sandboxing and output limits mandatory.
 Measure Windows work independently under the [22W gate](22w-windows-session-store.md).
+
+## Internal verification
+
+Post-23 baseline `8443dc6`, macOS arm64, rustc 1.99.0 (`b940084d7`),
+esbuild 0.28.2, integrated assets and locales, `container`, release-package,
+ad-hoc signing and ULMO repack with the same temporary Swift module-map
+overlay as 23F: signed multicall **4,394,464 B**, DMG **1,461,718 B**,
+usable growth **12,841 B**. `check-macos-dmg.sh` passed. The offline
+Task 23 probe measured median ready **26.894 ms** and idle RSS **8,421,376 B**
+over seven starts. This baseline does not include command workers.
+
+The combined internal 24A/B working tree on `8443dc6` used the identical
+packager with only `nxa-server/session-tasks-internal` added to the Cargo
+features. Signed multicall **4,427,440 B** (+32,976), DMG **1,473,194 B**
+(+11,476; **1,365 B** usable growth). Mounted checks passed. Seven starts
+gave median ready **29.814 ms**, idle RSS **8,323,072 B**. These are local
+samples, not a latency guarantee. The macOS debug test process reached
+4,538,368 B maximum RSS during the two-command, four-pipe cancellation test.
+In a separate signed Server run, an authenticated loopback fixture started
+two commands, released them together using a workspace marker and collected
+both zero exits. Each of the four streams produced 10,000,000 bytes and
+reported 9,983,616 discarded bytes, leaving 16,384 bytes per stream.
+Server high-water RSS through collection was **10,878,976 B** (not child RSS).
+
+Run `cargo test --locked --offline -p nxa-server -p nxa-tools -p nxa-runtime
+--features nxa-server/session-tasks-internal --lib --test behavior --
+exec::tasks background_command_collects background_requires_separate`
+for the internal boundary. No live provider is needed. The Linux Server
+fixture requires an explicitly provisioned sandbox and `--ignored`.

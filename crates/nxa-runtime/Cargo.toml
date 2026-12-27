@@ -6,6 +6,7 @@ edition = "2024"
 [features]
 default = []
 container = []
+session-tasks-internal = []
 
 [dependencies]
 nxa-permissions = { path = "../nxa-permissions" }

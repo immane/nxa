@@ -8,6 +8,14 @@ The runtime owns execution state. Frontends submit typed commands and maintain t
 
 The baseline uses one active run and one authoritative event consumer. Additional subscribers require an explicit delivery policy; do not replace required delivery with a lossy broadcast by default.
 
+In the [internal session-command build](02-tool.md#internal-session-commands-task-24),
+each start and control uses the existing approval and tool event pair.
+The receipt completes the start call. No second result, unsolicited model
+turn or raw log event follows. A successful origin may leave work for a
+later run in the same live session; other terminal outcomes cancel unfinished
+origin work. Cancelling an observer stops only its wait. Session teardown
+revokes admission and requests cleanup; transcript restore grants no control.
+
 Ship a Grok Build-style full-screen TUI and headless entry point over the same port. Headless mode MUST NOT initialize terminal state, introduce a mandatory service, or auto-approve confirmation-required calls. When no explicit approval handler exists, deny such calls and expose the permission outcome.
 
 Machine-readable result/event output needs a documented wire revision before release. Keep diagnostics separate from that data; do not mix terminal escapes or banners into structured output. These requirements do not select CLI flags or a serialization format yet.
