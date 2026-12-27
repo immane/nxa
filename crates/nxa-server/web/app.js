@@ -2923,7 +2923,12 @@ function renderHistory(items, target) {
 }
 
 function renderHistoryItems(items) {
-  for (const item of items) {
+  const summary = savedSessionMeta(state.session)?.lastRun;
+  const footerAt = summary
+    ? items.findLastIndex(item => item && item.run === summary.run)
+    : -1;
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
     if (!item || typeof item.kind !== 'string') continue;
     state.historyRender.sequence = item.sequence;
     state.historyRender.run = item.run;
@@ -2960,6 +2965,7 @@ function renderHistoryItems(items) {
         outcome: { status: 'Denied', content: 'Denied by policy', effect: 'NotStarted', evidence: 'HostObserved' },
       });
     }
+    if (index === footerAt) appendRunSummary(summary, false, summary);
   }
   markUnfinishedTools();
 }
@@ -3156,6 +3162,22 @@ async function loadLatestSavedHistory(view) {
   }
 }
 
+function savedContext(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const numeric = (item) => typeof item === 'number' && Number.isFinite(item) ? item : null;
+  const estimated = numeric(value.estimated);
+  const window = numeric(value.window);
+  if (estimated === null || estimated < 0 || window === null || window <= 0) return null;
+  return {
+    estimated,
+    window,
+    trigger: numeric(value.trigger),
+    target: numeric(value.target),
+    maxOutput: numeric(value.maxOutput),
+    strategy: typeof value.strategy === 'string' ? value.strategy : '',
+  };
+}
+
 async function openSavedSession(id) {
   if (!state.connected || !id || sessionSwitchLocked() || state.projectSaving) return;
   const switching = state.session !== id;
@@ -3229,7 +3251,7 @@ async function openSavedSession(id) {
   state.sessionProjectId = project?.id || null;
   state.sessionDelegation = body.delegation !== false;
   state.sessionDelegationActive = null;
-  state.context = null;
+  state.context = savedContext(meta.context);
   state.selection = choice || state.selection;
   populateModels();
   if (project) state.projectSelection = project;
@@ -3455,9 +3477,14 @@ const MAX_PARKED_EVENT_CHARS = 4 * MAX_SSE_FRAME_CHARS;
 const MAX_REVISITABLE_COMPLETED_SESSIONS = 8;
 
 function canParkCurrentSession() {
-  return Boolean(state.session && (state.active || state.sessionStreams?.has(state.session)
+  if (!state.session) return false;
+  if (state.active || state.sessionStreams?.has(state.session)
     || state.inboxFollowers?.has(state.session)
-    || state.inbox?.items?.length || state.inbox?.pending_child_results));
+    || state.inbox?.items?.length || state.inbox?.pending_child_results) return true;
+  return Boolean(state.runTerminal && dom.conversation?.childElementCount
+    && !state.historyLoading
+    && state.savedView?.restoreState !== 'pending'
+    && state.savedRestore?.view?.id !== state.session);
 }
 
 function trimCompletedSessionViews() {
@@ -3498,6 +3525,7 @@ function leaveCurrentSession() {
       events: [], eventChars: 0, pendingApprovalEvents: new Map(), transcriptTruncated: false, streamGap: false,
     };
     state.parkedSessions.set(state.session, view);
+    trimCompletedSessionViews();
     // Resetting the foreground must not clear the parked collections.
     for (const key of ['assistantItems', 'reasoningItems', 'tools', 'approvals', 'notices', 'delegateJobs']) {
       state[key] = new Map();
@@ -6066,12 +6094,16 @@ function toolPresentation(tool, preview) {
     // Previews may be truncated; keep the original text available below.
   }
   const kind = tool === 'host_exec' ? 'exec' : tool === 'host_write' ? 'write'
-    : tool === 'host_patch' ? 'patch' : tool === 'host_search' ? 'search' : 'generic';
+    : tool === 'host_patch' ? 'patch' : tool === 'host_search' ? 'search'
+      : tool === 'task' ? 'task' : 'generic';
   const result = {
     label: kind === 'exec' ? 'RUN' : kind === 'write' ? 'WRITE'
-      : kind === 'patch' ? 'EDIT' : kind === 'search' ? 'SEARCH' : tool,
+      : kind === 'patch' ? 'EDIT' : kind === 'search' ? 'SEARCH'
+        : kind === 'task' ? 'TASK' : tool,
     target: kind === 'exec' ? 'Command preview unavailable'
-      : kind === 'search' ? 'Search preview unavailable' : kind !== 'generic' ? 'Preview unavailable' : '',
+      : kind === 'search' ? 'Search preview unavailable'
+        : kind === 'task' ? 'Task preview unavailable'
+          : kind !== 'generic' ? 'Preview unavailable' : '',
     targetKnown: false,
     kind, sections: [],
   };
@@ -6086,6 +6118,28 @@ function toolPresentation(tool, preview) {
   if (kind === 'search' && typeof args.query === 'string' && typeof args.path === 'string') {
     result.target = `${JSON.stringify(args.query)} in ${args.path === '.' ? 'project root' : args.path}`;
     result.targetKnown = true;
+  }
+  if (tool === 'task') {
+    const action = typeof args.action === 'string' ? args.action : '';
+    const taskId = typeof args.task_id === 'string' ? args.task_id : '';
+    if (action === 'list') {
+      result.target = 'List background tasks';
+      result.targetKnown = true;
+    } else if (action === 'output' && taskId) {
+      const stream = typeof args.stream === 'string' && args.stream ? args.stream : 'stdout';
+      result.target = `Read ${stream} output · ${taskId}`;
+      result.targetKnown = true;
+    } else if (action === 'wait' && taskId) {
+      const timeout = Number.isFinite(args.timeout_ms) ? ` · ${args.timeout_ms} ms` : '';
+      result.target = `Wait · ${taskId}${timeout}`;
+      result.targetKnown = true;
+    } else if (action === 'stop' && taskId) {
+      result.target = `Stop · ${taskId}`;
+      result.targetKnown = true;
+    } else if (action) {
+      result.target = `Task · ${action}`;
+    }
+    return result;
   }
   if (tool === 'host_exec' && Array.isArray(args.argv)
     && args.argv.length && args.argv.every((arg) => typeof arg === 'string')) {
@@ -7094,7 +7148,11 @@ function finishRun(detail, { fromSnapshot = false } = {}) {
   }
   const outcome = selectedOutcome(detail.outcome);
   setRunStatus(outcome, outcomeTone(detail.outcome));
+  const finishedAt = Date.now();
   appendRunSummary(detail, fromSnapshot);
+  if (session && run) {
+    rememberSession(session, { lastRun: { ...detail, run, usage: state.lastUsage, finishedAt } });
+  }
   state.imageRetry = null;
   renderHelperStatus();
   updateSessionDisplay();
@@ -7128,13 +7186,13 @@ function persistenceLabel(value) {
   }
 }
 
-function appendRunSummary(detail, fromSnapshot) {
+function appendRunSummary(detail, fromSnapshot, restored) {
   const card = node('div', 'run-card');
   card.dataset.outcome = detail.outcome || 'unknown';
   const actions = node('div', 'run-actions');
-  const text = [...state.assistantItems.values()].map((record) => record.text).filter(Boolean).join('\n\n');
+  const text = restored ? '' : [...state.assistantItems.values()].map((record) => record.text).filter(Boolean).join('\n\n');
   if (text) actions.append(copyButton(text));
-  actions.append(usageChip(detail));
+  actions.append(usageChip(detail, restored ? restored.usage ?? null : undefined));
   if (detail.outcome !== 'completed') {
     const outcome = node('span', 'run-outcome', selectedOutcome(detail.outcome));
     outcome.dataset.outcome = detail.outcome || 'unknown';
@@ -7147,7 +7205,8 @@ function appendRunSummary(detail, fromSnapshot) {
     actions.append(persistence);
   }
   if (fromSnapshot) actions.append(node('span', 'run-fact', 'Confirmed by snapshot'));
-  const time = node('time', 'run-time', new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  const time = node('time', 'run-time', new Date(restored?.finishedAt || Date.now())
+    .toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
   actions.append(time);
   card.append(actions);
   if (detail.error && typeof detail.error === 'object') {
@@ -7169,7 +7228,7 @@ function appendRunSummary(detail, fromSnapshot) {
     }
     card.append(errorBlock);
   }
-  if ((state.imageRetry?.text.trim() || state.imageRetry?.files.length)
+  if (!restored && (state.imageRetry?.text.trim() || state.imageRetry?.files.length)
       && detail.outcome === 'failed' && detail.error?.category === 'InvalidInput') {
     const { text, files } = state.imageRetry;
     const session = state.session;
@@ -8283,6 +8342,7 @@ function updateContextEstimate(detail) {
     maxOutput: Number.isFinite(detail.max_output_tokens) ? detail.max_output_tokens : null,
     strategy: typeof detail.compaction_strategy === 'string' ? detail.compaction_strategy : '',
   };
+  if (state.session && !state.replayingSession) rememberSession(state.session, { context: state.context });
   renderContextMeter();
 }
 
@@ -8452,9 +8512,9 @@ function usageBreakdown(usage, protocol) {
   };
 }
 
-function usageChip(detail) {
+function usageChip(detail, usage = state.lastUsage) {
   const provider = sessionProviderEntry();
-  const breakdown = usageBreakdown(state.lastUsage, provider?.protocol);
+  const breakdown = usageBreakdown(usage, provider?.protocol);
   const button = node('button', 'reply-action usage-chip');
   button.type = 'button';
   button.append(icon(ICONS.usage));

@@ -287,6 +287,24 @@ test('failed tool results stay collapsed unless the user opened them', () => {
   assert.equal(cards[1].open, true);
 });
 
+test('session task controls use an uppercase label with an action summary', () => {
+  const { run } = fixture();
+  const summary = (args) =>
+    run(`toolPresentation('task', ${JSON.stringify(JSON.stringify(args))})`);
+  const list = summary({ action: 'list' });
+  assert.equal(list.label, 'TASK');
+  assert.equal(list.kind, 'task');
+  assert.equal(list.target, 'List background tasks');
+  assert.equal(list.targetKnown, true);
+  const output = summary({ action: 'output', task_id: 't1', stream: 'stderr' });
+  assert.equal(output.label, 'TASK');
+  assert.equal(output.target, 'Read stderr output · t1');
+  const wait = summary({ action: 'wait', task_id: 't1', timeout_ms: 5000 });
+  assert.equal(wait.target, 'Wait · t1 · 5000 ms');
+  const stop = summary({ action: 'stop', task_id: 't1' });
+  assert.equal(stop.target, 'Stop · t1');
+});
+
 test('truncated tool output names the display and server limits', () => {
   const { cards, run } = fixture();
   run(`startTool({ call: 'long', tool: 'host_exec', args_preview: '{"command":"cat big"}' });

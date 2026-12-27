@@ -43,6 +43,122 @@ test('parked run status keeps retry placeholders for reopening', () => {
   assert.equal(state.runStatusValues, undefined);
 });
 
+test('saved history places the cached latest run footer after that run even with newer records', () => {
+  const events = [];
+  const items = [
+    { kind: 'user', sequence: 1, run: 'run-1', text: 'question one' },
+    { kind: 'assistant', sequence: 2, run: 'run-1', text: 'answer one' },
+    { kind: 'tool-call', sequence: 3, run: 'run-1', call: 'c1', tool: 'task', args: '{"action":"list"}' },
+    { kind: 'user', sequence: 4, run: 'run-2', text: 'question two' },
+    { kind: 'assistant', sequence: 5, run: 'run-2', text: 'answer two' },
+  ];
+  const state = {
+    historyRender: null, tools: new Map(), delegateJobs: new Map(), session: 'sess-1',
+    lastRun: { run: 'run-2' },
+  };
+  const context = vm.createContext({
+    state,
+    target: { replaceChildren() {} },
+    items,
+    flushText() {},
+    savedSessionMeta: () => ({ lastRun: state.lastRun }),
+    appendRunSummary(detail, fromSnapshot, restored) {
+      events.push(['footer', detail.run, detail === restored]);
+    },
+    appendUserMessage(text) { events.push(['user', text]); },
+    renderHistoricalAssistant(text) { events.push(['assistant', text]); },
+    renderChildCompletion(item) { events.push(['child', item.job_id]); },
+    startTool(detail) {
+      events.push(['tool', detail.call, detail.tool, detail.args_preview]);
+      state.tools.set(detail.call, {});
+    },
+    finishTool(detail) { events.push(['result', detail.call]); },
+    markUnfinishedTools() { events.push(['mark']); },
+  });
+  vm.runInContext(`const target = { replaceChildren() {} };
+    ${source.slice(source.indexOf('function renderHistory('), source.indexOf('function currentSavedView('))}
+    renderHistory(items, target);`, context);
+  assert.deepEqual(events, [
+    ['user', 'question one'],
+    ['assistant', 'answer one'],
+    ['tool', 'c1', 'task', 'task {"action":"list"}'],
+    ['user', 'question two'],
+    ['assistant', 'answer two'],
+    ['footer', 'run-2', true],
+    ['mark'],
+  ]);
+  events.length = 0;
+  state.lastRun = { run: 'run-1' };
+  vm.runInContext(`renderHistory(items, target)`, context);
+  assert.deepEqual(events, [
+    ['user', 'question one'],
+    ['assistant', 'answer one'],
+    ['tool', 'c1', 'task', 'task {"action":"list"}'],
+    ['footer', 'run-1', true],
+    ['user', 'question two'],
+    ['assistant', 'answer two'],
+    ['mark'],
+  ]);
+});
+
+test('restored run footers use cached usage, outcome and time without live-only actions', () => {
+  const calls = { usage: [], copy: 0, appended: [] };
+  const summary = {
+    run: 'run-1',
+    usage: { input: 130000, output: 1300, cacheRead: 120000, cacheWrite: null, finality: 'Final' },
+    outcome: 'failed', persistence: 'SaveFailed',
+    error: { category: 'InvalidInput', retry: 'DoNotRetry', message: 'Image rejected' },
+    session_size_warning: true, finishedAt: 1700000000000,
+  };
+  const node = (tag, className, text) => ({
+    tag, className, text, children: [], dataset: {},
+    append(...children) { this.children.push(...children); },
+    addEventListener() {},
+  });
+  const context = vm.createContext({
+    state: {
+      assistantItems: new Map([['live', { text: 'current live answer' }]]),
+      imageRetry: { text: 'retry prompt', files: [{ name: 'notes.txt' }] },
+      active: false,
+    },
+    dom: { message: { value: '', focus() {} } },
+    node,
+    copyButton() { calls.copy += 1; return node('button', 'reply-action'); },
+    usageChip(detail, usage) {
+      calls.usage.push(usage);
+      return node('span', 'usage-wrap');
+    },
+    selectedOutcome: outcome => outcome,
+    persistenceLabel: value => value,
+    retryLabel: value => value,
+    appendNode(card) { calls.appended.push(card); },
+  });
+  vm.runInContext(source.slice(
+    source.indexOf('function appendRunSummary('),
+    source.indexOf('async function verifyTerminalSnapshot('),
+  ), context);
+  vm.runInContext(
+    `appendRunSummary(${JSON.stringify(summary)}, false, ${JSON.stringify(summary)})`,
+    context,
+  );
+  assert.equal(calls.copy, 0);
+  assert.equal(calls.appended.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.usage)), [summary.usage]);
+  const card = calls.appended[0];
+  const actions = card.children[0];
+  assert.equal(actions.children.some(child => child.tag === 'button'), false);
+  assert.equal(actions.children.at(-1).tag, 'time');
+  assert.equal(
+    actions.children.at(-1).text,
+    new Date(summary.finishedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+  );
+  assert.ok(actions.children.some(child => child.text === 'Session history reached 256 MiB. Saving continues.'));
+  assert.ok(actions.children.some(child => child.text === 'SaveFailed'));
+  assert.equal(card.children[1].tag, 'details');
+  assert.equal(card.children[1].children[1].tag, 'pre');
+  assert.equal(card.children[1].children[1].text, 'Image rejected');
+});
+
 test('long histories request only the latest page until explicitly paginated', async () => {
   const paths = [];
   const context = vm.createContext({
@@ -130,10 +246,12 @@ function fixture(respond, streams) {
       if (path.endsWith('/history?before=latest&limit=100')) return { items: [], next_before: 1 };
       return { session: 'saved' };
     },
-    savedSessionMeta: () => ({}), rememberSession() {}, rememberCurrentSession() {},
+    savedSessionMeta: () => state.sessionMeta || {}, rememberSession() {},
+    rememberCurrentSession() {},
     stopSessionStream() {}, ensureProjectExpanded() {}, renderSidebarTree() {},
     markSessionActivity: (id) => activityMarks.push(id),
     updateSessionDisplay() {}, populateModels() {}, renderPromptInbox(inbox) { state.inbox = inbox; },
+    refreshPromptInbox: async () => {},
     refreshSavedSessions: async () => {}, setRunStatus: (label) => statuses.push(label),
     projectImageObserver: undefined, observeProjectImages() {},
     plainTitle: (title) => title,
@@ -276,6 +394,72 @@ test('after Windows Server restart history opens without silently selecting anot
   assert(f.state.savedView.needsModel);
   assert.equal(f.state.selection, null);
   assert.equal(f.requests.length, 1);
+});
+
+test('saved sessions restore cached context estimates from browser metadata', async () => {
+  const f = fixture(path => {
+    if (path.includes('/history?')) return { items: [], next_before: 1 };
+    if (path.endsWith('/inbox')) return { items: [] };
+    if (path.endsWith('/restore')) return { session: 'saved' };
+    assert.fail(`unexpected request: ${path}`);
+  });
+  f.state.savedSessions = [{ session: 'saved' }];
+  f.state.choices = [{ provider: 'local', model: 'fast', label: 'Local', detail: 'fast' }];
+  f.state.sessionMeta = {
+    provider: 'local',
+    model: 'fast',
+    context: {
+      estimated: 1234,
+      window: 10000,
+      trigger: 80,
+      target: 20,
+      maxOutput: 1000,
+      strategy: 'summarize',
+    },
+  };
+  await f.run("openSavedSession('saved')");
+  assert.equal(f.state.context.estimated, 1234);
+  assert.equal(f.state.context.window, 10000);
+  assert.equal(f.state.context.trigger, 80);
+  assert.equal(f.state.context.maxOutput, 1000);
+  f.state.sessionMeta.context = { estimated: -1, window: 0 };
+  f.state.savedSessions.push({ session: 'bad' });
+  f.state.session = 'other';
+  await f.run("openSavedSession('bad')");
+  assert.equal(f.state.context, null);
+});
+
+test('completed sessions are parked so thoughts, usage and context survive switching', async () => {
+  const f = fixture(path => {
+    if (path.includes('/history?')) return { items: [], next_before: 1 };
+    if (path.endsWith('/inbox')) return { items: [] };
+    if (path.endsWith('/restore')) return { session: 'saved' };
+    assert.fail(`unexpected request: ${path}`);
+  });
+  f.state.savedSessions = [{ session: 'saved', project: 'project-a' }];
+  f.state.projectChoices = [{ id: 'project-a' }];
+  f.state.run = 'run-a';
+  f.state.runTerminal = true;
+  f.state.lastUsage = { input: 130000, output: 1300 };
+  f.state.context = {
+    estimated: 1000, window: 10000, trigger: 80, target: 20, maxOutput: 4096, strategy: 'summarize',
+  };
+  f.state.reasoningItems.set('turn-1:reasoning', { card: { marker: 'thoughts' } });
+  f.dom.conversation.replaceChildren(
+    { tag: 'reasoning', textContent: 'thoughts' },
+    { tag: 'run-summary', textContent: 'Usage 131.3K tok' },
+  );
+  await f.run("openSavedSession('saved')");
+  const parked = f.state.parkedSessions.get('old');
+  assert.equal(parked.fields.lastUsage.input, 130000);
+  assert.equal(parked.fields.context.estimated, 1000);
+  assert.equal(parked.fields.reasoningItems.get('turn-1:reasoning').card.marker, 'thoughts');
+  assert.equal(parked.nodes.length, 2);
+  await f.run("openSavedSession('old')");
+  assert.equal(f.state.lastUsage.input, 130000);
+  assert.equal(f.state.context.estimated, 1000);
+  assert.equal(f.state.reasoningItems.get('turn-1:reasoning').card.marker, 'thoughts');
+  assert.deepEqual(f.dom.conversation.childNodes.map(node => node.tag), ['reasoning', 'run-summary']);
 });
 
 test('two conversations keep independent streams, drafts, approvals and cancellation targets', async () => {

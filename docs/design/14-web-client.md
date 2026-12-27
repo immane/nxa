@@ -575,8 +575,9 @@ The **context meter** shows the latest task request's
 popover adds the output reserve and the compaction trigger/target from the same
 event. It is an nxa estimate, not provider usage, and has no
 system/tool/message breakdown because the event does not carry one. It is
-hidden until the session's first request and resets on a new or restored
-session.
+hidden until the session's first request; the latest estimate is cached in
+browser session metadata so reopening that saved session restores the meter,
+while a new session starts hidden.
 
 The **model menu** has Model and Effort submenus and the teamwork switch.
 Effort edits the global default through the same form as Settings → Thinking;
@@ -589,7 +590,10 @@ lists provider/model, cache hit rate, uncached and cached input, cache write,
 output, helper usage, and history persistence. Chat Completions and Responses
 count cached tokens inside input; Anthropic Messages reports them separately,
 and the total follows the provider protocol. Popovers use the native Popover
-API and are positioned by script with CSSOM, which the CSP allows.
+API and are positioned by script with CSSOM, which the CSP allows. The latest
+run summary (usage, outcome, persistence and time) is cached in browser session
+metadata, so restoring saved history places a cached footer after the matching
+latest run; runs without cached metadata keep no footer.
 
 The client consumes the existing event JSON without inventing additional wire
 contracts:
@@ -618,7 +622,8 @@ Command failures and missing results remain visible as status labels without
 opening command output. Active command rows use a moving text highlight unless
 the system requests reduced motion.
 `host_search` appears as `SEARCH` with the query and search path when its
-argument preview is available.
+argument preview is available. `task` appears as `TASK` with an action summary
+such as listing background tasks, reading output, waiting, or stopping.
 `EDIT` opens automatically only on success with a visible diff. It stays
 collapsed by default without a diff, on failure, or without a final result.
 
@@ -633,8 +638,9 @@ last wrapped line. Expanding reveals the received text in a bounded scrolling
 panel, which follows new output unless the reader scrolls up. Display is capped
 at 200,000 characters per item with an explicit truncation notice. The display
 does not enable model thinking or expose opaque provider state. Saved-history
-responses still omit reasoning text; restoring a session does not restore these
-live thinking panels.
+responses still omit reasoning text, so restoring a session from history does
+not restore these live thinking panels; completed views retained in this page
+are parked so switching back keeps their rendered panels.
 
 Approvals are sent only with the identities from the live event. The optional
 `session-directory` scope is offered only when the runtime published a directory.
