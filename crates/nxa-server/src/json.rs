@@ -17,11 +17,10 @@ pub fn health_json() -> Value {
     let mut health = serde_json::json!({ "status": "ok", "scope": "loopback" });
     // Clients poll session task views only when the live host advertises
     // the capability; builds without the internal routes omit the field.
-    #[cfg(all(
+    if cfg!(all(
         feature = "session-tasks-internal",
         any(target_os = "macos", target_os = "linux")
-    ))]
-    {
+    )) {
         health["task_views"] = Value::Bool(true);
     }
     health

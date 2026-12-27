@@ -282,23 +282,20 @@ fn child_options(home: &TempDir) -> SpawnOptions {
 }
 
 fn child_create(client: &StdioClient) -> SessionId {
-    child_create_session(client, None, false).0
+    child_create_session(
+        client,
+        Op::SessionCreate {
+            model: None,
+            project_root: None,
+            helpers: false,
+        },
+    )
+    .0
 }
 
-fn child_create_session(
-    client: &StdioClient,
-    model: Option<&str>,
-    helpers: bool,
-) -> (SessionId, Value) {
+fn child_create_session(client: &StdioClient, op: Op) -> (SessionId, Value) {
     let reply = runtime()
-        .block_on(client.request(
-            Op::SessionCreate {
-                model: model.map(str::to_owned),
-                project_root: None,
-                helpers,
-            },
-            WAIT,
-        ))
+        .block_on(client.request(op, WAIT))
         .expect("session.create replies");
     assert_eq!(reply.reply, CommandReply::Accepted, "{reply:?}");
     let result = reply.result.expect("result");

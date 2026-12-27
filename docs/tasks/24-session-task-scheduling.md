@@ -5,8 +5,8 @@ build has no background command tools. The macOS DMG, Linux release archive
 and `scripts/install.sh` enable `nxa-cli/session-tasks-internal` (forwarding
 to the Server, Headless and TUI crates), which enables explicit collection,
 opt-in delivery and 24D task views in new authenticated local development
-sessions on macOS/Linux. Release acceptance and Linux verification remain
-open. The packaged macOS arm64 image passed the size and mounted checks below.
+sessions on macOS/Linux. Ubuntu sandbox tests and macOS arm64 size and
+mounted checks passed. Linux package verification and release acceptance remain open.
 
 ## Goal
 
@@ -328,13 +328,16 @@ offline) passed 48 tests: 36 across Runtime, Schedule, Server and Tools,
 `bwrap`. The 15 ignored sandbox tests and four Headless process tests
 compiled but did not run. This preflight does not establish sandbox support.
 
+At `cfe9996`, [Ubuntu CI](https://github.com/immane/nxa/actions/runs/52109646565)
+provisioned `bubblewrap` and passed all 19 process tests (11 Tools, 4 Server
+and 4 Headless). Linux stdio cleanup checks track an inherited file descriptor
+because sandbox PIDs are not host PIDs. The real Server SIGTERM/project-revocation
+fixture remains macOS-only. The overall run failed Clippy and the HTTP/stdio
+Explore parity test, which compared sessions with different tool capabilities.
+
 ### Remaining release checks
 
-- Run the focused checks on a Linux host with working `bwrap` and record
-  the revision and results. Confirm that all 19 process tests run (11 Tools,
-  4 Server and 4 Headless). The real Server SIGTERM/project-revocation fixture remains
-  macOS-only. Linux stdio cleanup checks track an inherited file descriptor
-  because sandbox PIDs are not host PIDs.
+- Confirm Clippy and cross-transport parity in a green CI run.
 - Smoke-test the extracted Linux release archive in an eligible development
   session. Verify task-view negotiation, command collection and cleanup.
   Record the Linux measurements and release decision before Task 25.
@@ -345,4 +348,4 @@ in-process TUI and restored-session task views remain unimplemented. R11
 keeps valid UTF-8 characters intact across output page boundaries; discarded
 or invalid bytes decode lossily while byte cursors remain absolute. The
 macOS tests cover paging, task controls, workspace removal, session close,
-EOF and stalled stdout cleanup. Linux sandbox execution remains unverified.
+EOF and stalled stdout cleanup.
