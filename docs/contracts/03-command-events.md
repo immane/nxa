@@ -15,6 +15,11 @@ event follows. A successful origin may leave work for a
 later run in the same live session; other terminal outcomes cancel unfinished
 origin work. Cancelling an observer stops only its wait. Session teardown
 revokes admission and requests cleanup; transcript restore grants no control.
+The internal local development Server handles SIGINT, SIGTERM and SIGHUP
+by revoking command admission and waiting for supervised cleanup before exit.
+For catalog projects, dispatch and live workers recheck the persisted
+project binding. Observed removal, replacement or an unreadable binding
+revokes the command lease; a fresh session is required to start commands again.
 
 The internal Server accepts `task_completions: true` only on `POST /sessions`
 for eligible new development sessions using Chat Completions. The client
@@ -23,7 +28,11 @@ delivery. Unsupported requests return 409; older clients remain explicit-only.
 `steer` can deliver only at a safe boundary of the originating run. `queue`
 requires that run to succeed and enters the bounded session FIFO. The
 client adopts the accepted run through the inbox before attaching SSE.
-Follow-ups are read-only and tool-free. The existing typed child-completion
+Command follow-ups are read-only and tool-free. Approval covers at most one
+model request, including transport attempts. There is no automatic retry,
+continuation or model-based summary; if the result cannot be delivered in
+that budget the task remains available for explicit inspection.
+The existing typed child-completion
 envelope carries `command-<task_id>` and a `background_command_completion`
 summary with run, call, task ID and observed outcome. Envelope completion
 indicates that observation finished; consult `exit_code` and `status` for

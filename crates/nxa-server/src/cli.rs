@@ -617,6 +617,23 @@ pub fn run(argv: &[String]) {
         "server.starting",
         format_args!("version={} port={port}", env!("CARGO_PKG_VERSION")),
     );
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    let shutdown_signals = if tools_real && !strict_tools && execution == ExecutionMode::Local {
+        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+        Some(
+            signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGHUP]).unwrap_or_else(
+                |error| {
+                    eprintln!("nxa-server: cannot install shutdown signals ({error})");
+                    std::process::exit(1);
+                },
+            ),
+        )
+    } else {
+        None
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
         .build()
@@ -927,6 +944,25 @@ pub fn run(argv: &[String]) {
         }
     }
     let server = Arc::new(server);
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    if let Some(mut signals) = shutdown_signals {
+        let owner = server.clone();
+        thread::Builder::new()
+            .name("nxa-shutdown".into())
+            .spawn(move || {
+                if signals.forever().next().is_some() {
+                    owner.shutdown_commands();
+                    std::process::exit(0);
+                }
+            })
+            .unwrap_or_else(|error| {
+                eprintln!("nxa-server: cannot start shutdown worker ({error})");
+                std::process::exit(1);
+            });
+    }
     let cleanup_server = Arc::downgrade(&server);
     let cleanup_interval =
         std::time::Duration::from_secs(settings.server().session_cleanup_interval_seconds);

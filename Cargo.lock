@@ -596,6 +596,7 @@ dependencies = [
  "nxa-validation",
  "nxa-windows",
  "serde_json",
+ "signal-hook",
  "tokio",
 ]
 

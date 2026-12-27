@@ -169,9 +169,30 @@ impl Registry {
 struct Local {
     session: SessionId,
     exec: SandboxedExecutor,
-    root: (u64, u64),
+    authority: Arc<Authority>,
     registry: Mutex<Registry>,
     schedule: Option<Arc<Commands>>,
+}
+
+struct Authority {
+    path: PathBuf,
+    root: (u64, u64),
+    authorized: Box<dyn Fn() -> bool + Send + Sync>,
+    revoked: std::sync::atomic::AtomicBool,
+}
+
+impl Authority {
+    fn live(&self) -> bool {
+        if self.revoked.load(Ordering::Acquire) {
+            return false;
+        }
+        if identity(&self.path) != Some(self.root) || !(self.authorized)() {
+            // A restored catalog entry cannot revive a revoked lease.
+            self.revoked.store(true, Ordering::Release);
+            return false;
+        }
+        !self.revoked.load(Ordering::Acquire)
+    }
 }
 
 fn identity(path: &Path) -> Option<(u64, u64)> {
@@ -191,13 +212,32 @@ impl SessionTasks {
         let exec = SandboxedExecutor::development(root)?.with_network_access(network);
         let root = identity(&exec.root)
             .ok_or_else(|| error(ErrorCategory::InvalidInput, "invalid task root"))?;
+        let authority = Arc::new(Authority {
+            path: exec.root.clone(),
+            root,
+            authorized: Box::new(|| true),
+            revoked: Default::default(),
+        });
         Ok(Self(Arc::new(Local {
             session,
             exec,
-            root,
+            authority,
             registry: Mutex::default(),
             schedule: None,
         })))
+    }
+
+    /// Bind the host's live project grant before publishing any ports.
+    pub fn with_authorization(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        let local = Arc::get_mut(&mut self.0).expect("unregistered tools");
+        Arc::get_mut(&mut local.authority)
+            .expect("no workers")
+            .authorized = Box::new(check);
+        self
+    }
+
+    pub fn authorized(&self) -> bool {
+        self.0.authority.live()
     }
 
     /// Install before registration, only for a negotiated model and client.
@@ -220,8 +260,9 @@ impl SessionTasks {
         ]
     }
 
-    /// Revoke admission before stopping jobs. False means cleanup is still owned.
-    pub fn close(&self) -> bool {
+    /// Stop admission and request cancellation without waiting for reaping.
+    pub fn request_close(&self) {
+        self.0.authority.revoked.store(true, Ordering::Release);
         let jobs = {
             let mut registry = self.0.registry.lock().unwrap();
             registry.closed = true;
@@ -233,6 +274,12 @@ impl SessionTasks {
             }
             job.stop();
         }
+    }
+
+    /// False means cleanup is still owned.
+    pub fn close(&self) -> bool {
+        self.request_close();
+        let jobs = self.0.registry.lock().unwrap().jobs.clone();
         let deadline = Instant::now() + CLEANUP_GRACE;
         for job in &jobs {
             let _ = job.wait(deadline, None);
@@ -265,9 +312,9 @@ impl Local {
     fn check(&self, call: &ToolCall, context: &ToolContext) -> ResultOf<()> {
         if context.session() != Some(&self.session)
             || context.run() != Some(call.run())
-            || context.check_active().is_err()
             || context.deadline().is_none()
-            || identity(&self.exec.root) != Some(self.root)
+            || !self.authority.live()
+            || context.check_active().is_err()
         {
             return Err("inactive task scope");
         }
@@ -381,15 +428,14 @@ impl Local {
         });
         let worker = job.clone();
         let origin = context.clone();
-        let path = self.exec.root.clone();
-        let root = self.root;
+        let authority = self.authority.clone();
         // Reserve the worker before creating any process. A failed spawn closes
         // the sender; a failed handoff returns ownership to the caller.
         let (tx, rx) = std::sync::mpsc::sync_channel(0);
         thread::Builder::new()
             .spawn(move || {
                 if let Ok(child) = rx.recv() {
-                    supervise(child, worker, origin, path, root, active);
+                    supervise(child, worker, origin, authority, active);
                 }
             })
             .map_err(|_| "task worker unavailable")?;
@@ -416,8 +462,7 @@ fn supervise(
     mut child: Child,
     job: Arc<Task>,
     origin: ToolContext,
-    path: PathBuf,
-    root: (u64, u64),
+    authority: Arc<Authority>,
     active: Slot,
 ) {
     let mut stdout = child.stdout.take().expect("piped stdout");
@@ -431,17 +476,16 @@ fn supervise(
             [&mut stdout, &mut stderr],
             &job,
             &origin,
-            &path,
-            root,
+            &authority,
         )
     };
+    let notify = job.notification.is_some() && authority.live() && !origin.is_cancelled();
     let mut state = job.state.lock().unwrap();
     drop(active);
     let now = Instant::now();
     state.phase = Phase::Finished(now, result);
     if let Some((schedule, notice)) = &job.notification
-        && identity(&path) == Some(root)
-        && !origin.is_cancelled()
+        && notify
     {
         let mut summary = job.snapshot(&state);
         summary["kind"] = json!("background_command_completion");
@@ -465,8 +509,7 @@ fn monitor(
     mut pipes: [&mut dyn Read; 2],
     job: &Task,
     origin: &ToolContext,
-    path: &Path,
-    root: (u64, u64),
+    authority: &Authority,
 ) -> Value {
     let group = rustix::process::Pid::from_child(child);
     let mut buffers = [
@@ -493,7 +536,7 @@ fn monitor(
                 reason = Some("timed_out");
             } else if now >= check_root {
                 check_root = now + Duration::from_millis(100);
-                if identity(path) != Some(root) {
+                if !authority.live() {
                     reason = Some("cancelled");
                 }
             }

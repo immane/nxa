@@ -483,6 +483,7 @@ struct ActiveRun {
     read_only: bool,
     allow_helper_edits: bool,
     child_follow_up: bool,
+    command_follow_up: bool,
     started: StdInstant,
     deadline: StdInstant,
     token: CancellationToken,
@@ -1492,6 +1493,8 @@ impl Runtime {
         let history_omitted = history_omitted_items > 0;
         let history_len = conversation.len();
         let child_follow_up = matches!(&item, ModelContextItem::ChildCompletion(_));
+        let command_follow_up =
+            matches!(&item, ModelContextItem::ChildCompletion(result) if result.is_command());
         conversation.push(item.clone());
         let source_cursor = conversation.len();
         let already_initialized = state.durable_sessions.contains(&session);
@@ -1554,6 +1557,7 @@ impl Runtime {
             read_only,
             allow_helper_edits,
             child_follow_up,
+            command_follow_up,
             started: now,
             deadline,
             token: CancellationToken::new(),
@@ -2876,6 +2880,11 @@ impl Runtime {
             {
                 return Err(Terminal::limit("model turn budget exhausted"));
             }
+            if active.command_follow_up && active.turn_seq != 0 {
+                return Err(Terminal::limit(
+                    "command follow-up allows one model request",
+                ));
+            }
             let compacted = if active.pending_compaction.is_some() {
                 // The staged summary owns the transaction; a second reduction
                 // would invalidate its snapshot before the atomic commit.
@@ -3034,6 +3043,11 @@ impl Runtime {
             }
             let context = ProviderContext::new(active.started.elapsed(), active.cancelled, None)
                 .with_control(active.token.clone(), active.deadline);
+            let context = if active.command_follow_up {
+                context.with_single_attempt()
+            } else {
+                context
+            };
             (
                 request,
                 context,
@@ -3260,6 +3274,7 @@ impl Runtime {
                     let adapter_reported_retry = adapter_reported_retry(&events, &prefix);
                     let replayed_without_output = events.len() == 1 && prefix.event_count == 0;
                     if response_validated
+                        && !context.single_attempt()
                         && let Some(ProviderEvent::Failed(error)) = events.last()
                         && provider_access_failure(error)
                     {
@@ -4260,7 +4275,8 @@ impl Runtime {
                 OutputLimitNotice::Empty
             };
             output_limit = Some(kind);
-            recovery_attempted = active.pending_output_retry.is_none()
+            recovery_attempted = !active.command_follow_up
+                && active.pending_output_retry.is_none()
                 && active.continuation.is_none()
                 && continuation.is_none()
                 && continuation_compatible
@@ -4331,6 +4347,7 @@ impl Runtime {
                 if error.category() == ErrorCategory::Cancelled {
                     Err(Terminal::cancelled_with(error))
                 } else if provider_access_failure(&error)
+                    && !active.command_follow_up
                     && active.continuation.is_none()
                     && partial_output
                     && active.access_failure_attempts < MAX_PROVIDER_RECOVERY_ATTEMPTS
@@ -10963,6 +10980,7 @@ mod cov_runtime_private {
             read_only: false,
             allow_helper_edits: false,
             child_follow_up: false,
+            command_follow_up: false,
             started: StdInstant::now(),
             deadline: StdInstant::now() + Duration::from_secs(60),
             token: CancellationToken::new(),
@@ -12916,6 +12934,7 @@ mod cov_runtime_topup_private {
             read_only: false,
             allow_helper_edits: false,
             child_follow_up: false,
+            command_follow_up: false,
             started: now,
             deadline: now + Duration::from_secs(60),
             token: CancellationToken::new(),

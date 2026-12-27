@@ -583,7 +583,7 @@ fn summary_turn_budget_allows(active: &ActiveRun, max_turns: u32, chunks: usize)
     let Ok(chunks) = u32::try_from(chunks) else {
         return false;
     };
-    active.turns_used.saturating_add(chunks) < max_turns
+    !active.command_follow_up && active.turns_used.saturating_add(chunks) < max_turns
 }
 
 fn next_summary_request(
@@ -2791,7 +2791,8 @@ fn start_background_summary_locked(
     active: &mut ActiveRun,
     run: &RunId,
 ) -> Result<(), Terminal> {
-    if !active.context_management.background_summary
+    if active.command_follow_up
+        || !active.context_management.background_summary
         || active.pending_compaction.is_some()
         || active.continuation.is_some()
         || active.background_summary.is_some()

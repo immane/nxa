@@ -659,6 +659,11 @@ pub struct Server {
     scripted: bool,
     handle: tokio::runtime::Handle,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    shutting_down: Arc<std::sync::atomic::AtomicBool>,
     pending_sessions: AtomicUsize,
     next_restore: AtomicU64,
     #[cfg(unix)]
@@ -846,7 +851,41 @@ impl Drop for SessionAdmission<'_> {
     }
 }
 
+fn project_binding_live(path: &Path, id: &str, root: &Path) -> bool {
+    ProjectCatalog::load(path).is_ok_and(|snapshot| {
+        snapshot.is_some_and(|catalog| nxa_bootstrap::project_workspace(&catalog, id) == Ok(root))
+    })
+}
+
 impl Server {
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    pub(crate) fn shutdown_commands(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        // Publication checks the gate under this same lock. Never hold the
+        // session map while waiting for a spawn or a process group to finish.
+        let sessions: Vec<_> = self
+            .sessions
+            .lock()
+            .expect("sessions lockable")
+            .values()
+            .cloned()
+            .collect();
+        for owner in sessions.iter().filter_map(|s| s.commands.as_ref()) {
+            owner.request_close();
+        }
+        for owner in sessions.iter().filter_map(|s| s.commands.as_ref()) {
+            if !owner.close() {
+                logging::event("server.shutdown", format_args!("command cleanup pending"));
+                while owner.busy() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+    }
+
     fn catalog_root(&self) -> Option<&Path> {
         match &self.tools_mode {
             ToolsMode::Development { root } | ToolsMode::RealFiles { root } => Some(root),
@@ -881,6 +920,11 @@ impl Server {
             scripted: false,
             handle,
             sessions: Mutex::new(HashMap::new()),
+            #[cfg(all(
+                feature = "session-tasks-internal",
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            shutting_down: Arc::default(),
             pending_sessions: AtomicUsize::new(0),
             next_restore: AtomicU64::new(1),
             #[cfg(unix)]
@@ -1586,12 +1630,24 @@ impl Server {
                 && matches!(self.tools_mode, ToolsMode::Development { .. })
                 && let Some(root) = assembly.workspace.as_deref()
             {
+                let shutdown = self.shutting_down.clone();
+                let binding = self
+                    .projects_path
+                    .clone()
+                    .zip(bound_project.clone())
+                    .zip(project_root.clone());
                 let owner = nxa_tools::SessionTasks::new(
                     session.clone(),
                     root,
                     self.tools_settings.network_access,
                 )
-                .map_err(|_| SessionError::new(503, "task workspace unavailable"))?;
+                .map_err(|_| SessionError::new(503, "task workspace unavailable"))?
+                .with_authorization(move || {
+                    !shutdown.load(Ordering::Acquire)
+                        && binding
+                            .as_ref()
+                            .is_none_or(|((path, id), root)| project_binding_live(path, id, root))
+                });
                 let owner = if task_completions
                     && provider
                         .as_ref()
@@ -1822,6 +1878,13 @@ impl Server {
             extension_runs: Mutex::new(VecDeque::new()),
         });
         let mut sessions = self.sessions.lock().expect("sessions lockable");
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(SessionError::new(503, "server shutting down"));
+        }
         if sessions.contains_key(&token) {
             return Err(SessionError::new(409, "session is already open"));
         }
@@ -4829,6 +4892,14 @@ impl Server {
                 let (Some(server), Some(session)) = (server.upgrade(), owner.upgrade()) else {
                     return;
                 };
+                if !session
+                    .commands
+                    .as_ref()
+                    .is_some_and(nxa_tools::SessionTasks::authorized)
+                {
+                    notice.collect();
+                    return;
+                }
                 if !server
                     .session(session.session.as_str())
                     .is_some_and(|entry| Arc::ptr_eq(&entry, &session))
@@ -5024,11 +5095,32 @@ impl Server {
             self.projects_path.as_deref(),
             session.project.as_deref(),
             session.project_root.as_deref(),
-        ) && !ProjectCatalog::load(path).is_ok_and(|snapshot| {
-            snapshot
-                .is_some_and(|catalog| nxa_bootstrap::project_workspace(&catalog, id) == Ok(root))
-        }) {
+        ) && !project_binding_live(path, id, root)
+        {
+            #[cfg(all(
+                feature = "session-tasks-internal",
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            if let Some(commands) = &session.commands {
+                commands.request_close();
+            }
             return json_response(409, &json::error_body("project binding changed"));
+        }
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        if self.shutting_down.load(Ordering::Acquire)
+            || (matches!(&input, InboxInput::Child(child) if child.is_command())
+                && !session
+                    .commands
+                    .as_ref()
+                    .is_some_and(nxa_tools::SessionTasks::authorized))
+        {
+            return json_response(
+                409,
+                &json::error_body("command session no longer available"),
+            );
         }
         if matches!(&input, InboxInput::User(_, _, true)) && !self.helper_edits_eligible(session) {
             if !queue_if_busy {

@@ -232,8 +232,10 @@ increase would leave 17,081 B. Rebuild to check actual compressed growth.
 
 Run `cargo test --locked --offline -p nxa-schedule -p nxa-server -p nxa-tools -p nxa-runtime
 --features nxa-server/session-tasks-internal --lib --test behavior --
-command::tests inbox::tests exec::tasks background_command_collects
-background_requires_separate command_steer_requires command_queue_delivers
+command::tests inbox::tests exec::tasks background_command
+background_requires_separate command_steer_requires command_queue
 task_delivery_requires`
-for the internal boundary. No live provider is needed. The Linux Server
+for the internal boundary. The macOS fixtures include a real Server process
+with two live jobs, external project removal, SIGTERM cleanup, and single-request
+follow-ups under output truncation and HTTP 503. No live provider is needed. The Linux Server
 fixture requires an explicitly provisioned sandbox and `--ignored`.

@@ -12,7 +12,7 @@ path = "src/main.rs"
 [features]
 default = []
 testing = ["dep:nxa-fakes"]
-session-tasks-internal = ["nxa-tools/session-tasks-internal", "nxa-runtime/session-tasks-internal"]
+session-tasks-internal = ["nxa-tools/session-tasks-internal", "nxa-runtime/session-tasks-internal", "dep:signal-hook"]
 windows-beta = ["nxa-tools/windows-exec-beta", "nxa-bootstrap/windows-beta"]
 container = [
     "nxa-runtime/container",
@@ -60,6 +60,9 @@ serde_json = "1"
 # `time` (SSE heartbeats), `sync` (event channels), `macros` (`select!`).
 # No `net`/`io-util`: sockets stay plain blocking std I/O.
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+signal-hook = { version = "0.3.18", optional = true }
 
 [dev-dependencies]
 nxa-server = { path = ".", features = ["testing"] }

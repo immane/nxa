@@ -51,6 +51,31 @@ fn cursor_is_absolute_repeatable_and_reports_loss() {
 }
 
 #[test]
+fn revoked_grant_invalidates_pending_approval_even_if_the_root_still_exists() {
+    let granted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let live = granted.clone();
+    let owner = SessionTasks::new(
+        SessionId::new("session").unwrap(),
+        &std::env::temp_dir(),
+        false,
+    )
+    .unwrap()
+    .with_authorization(move || live.load(Ordering::Acquire))
+    .with_delivery();
+    assert!(owner.authorized());
+    assert!(owner.schedule().is_some());
+    let [exec, _] = owner.tools();
+    let ctx = context("parent", "exec:background", CancellationToken::new());
+    granted.store(false, Ordering::Release);
+    let denied = invoke(&exec, &ctx, "approved", command("exit 0"));
+    assert_eq!(denied.status(), ExecutionStatus::Denied);
+    assert_eq!(denied.content(), "inactive task scope");
+    granted.store(true, Ordering::Release);
+    assert!(!owner.authorized());
+    assert!(!owner.busy());
+}
+
+#[test]
 fn unavailable_sandbox_and_foreground_grant_never_reserve() {
     let mut owner = SessionTasks::new(
         SessionId::new("session").unwrap(),
