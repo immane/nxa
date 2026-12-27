@@ -153,6 +153,7 @@ fn project_browse_lists_only_visible_relative_names() {
         body["items"],
         serde_json::json!([{"name":"src","directory":true}])
     );
+    assert_eq!(body["truncated"], false);
     let (status, body) = post(
         port,
         "/projects/default/files",
@@ -163,6 +164,20 @@ fn project_browse_lists_only_visible_relative_names() {
         body["items"],
         serde_json::json!([{"name":"main.rs","directory":false}])
     );
+    assert_eq!(body["truncated"], false);
+    let overflow = root.join("overflow");
+    std::fs::create_dir(&overflow).unwrap();
+    for index in 0..85 {
+        std::fs::write(overflow.join(format!("item-{index:02}.txt")), b"x").unwrap();
+    }
+    let (status, body) = post(
+        port,
+        "/projects/default/files",
+        r#"{"directory":"overflow","query":"item-"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["items"].as_array().unwrap().len(), 80);
+    assert_eq!(body["truncated"], true);
     for directory in ["..", "/", "linked", ".git", "src/../src"] {
         let body = serde_json::json!({"directory": directory}).to_string();
         assert_eq!(post(port, "/projects/default/files", &body).0, 404);
@@ -231,6 +246,20 @@ fn project_image_previews_require_authentication_and_stay_inside_the_session_pro
     let (status, _, body) = preview(absolute.to_str().unwrap(), &auth, "");
     assert_eq!(status, 200);
     assert_eq!(body, svg);
+    let (status, _, body) = preview("fake.png", &auth, "");
+    assert_eq!(status, 404);
+    assert!(
+        String::from_utf8_lossy(&body).contains("does not match its file extension"),
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let (status, _, body) = preview("big.png", &auth, "");
+    assert_eq!(status, 404);
+    assert!(
+        String::from_utf8_lossy(&body).contains("4 MiB preview limit"),
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
     for path in [
         "../outside.png",
         "link.png",

@@ -143,6 +143,7 @@ const dom = {
   attachmentPicker: document.querySelector('#attachment-picker'),
   attachmentDraft: document.querySelector('#attachment-draft'),
   attachmentStatus: document.querySelector('#attachment-status'),
+  messageCapacity: document.querySelector('#message-capacity'),
   attachmentTooltip: document.querySelector('#attachment-tooltip'),
   skillsDialog: document.querySelector('#skills-dialog'),
   skillsStatus: document.querySelector('#skills-status'),
@@ -3306,6 +3307,7 @@ function updateControls() {
   dom.taskThinking.disabled = !connected || state.thinkingSaving || Boolean(state.configSaving);
   dom.saveThinking.disabled = !connected || state.thinkingSaving || Boolean(state.configSaving);
   updateMessagePlaceholder();
+  updateMessageCapacity();
   const savedBusy = sessionSwitchLocked() || Boolean(state.projectSaving);
   for (const button of dom.sidebarTree.querySelectorAll('.tree-session-open')) {
     button.disabled = savedBusy;
@@ -3343,6 +3345,37 @@ function updateMessagePlaceholder() {
       : apple ? 'Enter to steer · ⌘ Enter to queue' : 'Enter to steer · Ctrl Enter to queue';
   }
   label(dom.message, placeholder, undefined, 'placeholder');
+}
+
+let messageCapacityInput = null;
+
+function utf8ByteLength(text) {
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0);
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
+function updateMessageCapacity() {
+  const field = dom.message;
+  const status = dom.messageCapacity;
+  if (!field || !status) return;
+  const value = field.value || '';
+  if (value === messageCapacityInput) return;
+  messageCapacityInput = value;
+  const limit = 65_536;
+  const format = (size) => {
+    if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MiB`;
+    if (size >= 1024) return `${(size / 1024).toFixed(1)} KiB`;
+    return `${size} B`;
+  };
+  const bytes = utf8ByteLength(value);
+  const over = bytes > limit;
+  const difference = Math.abs(limit - bytes);
+  status.textContent = `${format(bytes)} / ${format(limit)} · ${format(difference)} ${over ? 'over limit' : 'left'}`;
+  status.dataset.over = String(over);
 }
 
 function resetRunState() {
@@ -4538,11 +4571,47 @@ function projectImageTarget(target) {
   return type && path.includes('.') ? { path, type } : null;
 }
 
+async function projectImageResponseReason(response) {
+  let reason = `request failed (HTTP ${response.status})`;
+  if (response.headers?.get('content-type')?.includes('application/json')) {
+    try {
+      const payload = await response.json();
+      if (typeof payload?.error === 'string' && payload.error) reason = payload.error;
+    } catch (error) {
+      if (error?.name === 'AbortError' || error?.name === 'TimeoutError') throw error;
+    }
+  }
+  return reason;
+}
+
+function showProjectImageFailure(placeholder, session, target, reason) {
+  if (!placeholder.isConnected || state.session !== session) return;
+  const label = placeholder.dataset.projectImageLabel || placeholder.textContent || 'Project image';
+  placeholder.dataset.loading = 'false';
+  placeholder.replaceChildren(
+    document.createTextNode(label),
+    node('span', 'project-image-error', ` (${reason})`),
+  );
+  const retry = node('button', 'project-image-retry', 'Retry');
+  retry.type = 'button';
+  retry.addEventListener('click', () => {
+    if (!placeholder.isConnected || state.session !== session || placeholder.dataset.loading === 'true') return;
+    retry.disabled = true;
+    placeholder.replaceChildren(document.createTextNode(label));
+    projectImageQueue = projectImageQueue.then(() => loadProjectImage(placeholder, session, target));
+  });
+  placeholder.append(retry);
+}
+
 async function loadProjectImage(placeholder, session, target) {
   const credential = state.credential;
-  if (!placeholder.isConnected || state.session !== session || !credential) return;
+  if (!placeholder.isConnected || state.session !== session || !credential
+    || placeholder.dataset.loading === 'true') return;
   const { path, type } = projectImageTarget(target);
+  placeholder.dataset.projectImageLabel ||= placeholder.textContent || 'Project image';
+  placeholder.dataset.loading = 'true';
   let url;
+  let stage = 'request';
   try {
     const response = await fetch(`/sessions/${encodeURIComponent(session)}/project-image`, {
       method: 'POST',
@@ -4553,12 +4622,14 @@ async function loadProjectImage(placeholder, session, target) {
       credentials: 'omit',
       redirect: 'error',
     });
-    if (!response.ok || response.headers.get('content-type') !== 'application/octet-stream') {
-      throw new Error('Image unavailable');
+    if (!response.ok) throw new Error(await projectImageResponseReason(response));
+    if (response.headers.get('content-type') !== 'application/octet-stream') {
+      throw new Error('server returned an unexpected image format');
     }
     const bytes = await response.blob();
     if (!placeholder.isConnected || state.session !== session || state.credential !== credential) return;
     url = URL.createObjectURL(bytes.slice(0, bytes.size, type));
+    stage = 'decode';
     const image = document.createElement('img');
     image.src = url;
     await image.decode();
@@ -4571,11 +4642,18 @@ async function loadProjectImage(placeholder, session, target) {
     canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
     canvas.tabIndex = 0;
     canvas.setAttribute('role', 'button');
-    canvas.setAttribute('aria-label', `Enlarge ${placeholder.textContent || 'project image'}`);
+    canvas.setAttribute('aria-label', `Enlarge ${placeholder.dataset.projectImageLabel || 'project image'}`);
     placeholder.replaceWith(canvas);
-  } catch {
-    placeholder.append(document.createTextNode(' (project image unavailable)'));
+  } catch (error) {
+    if (!placeholder.isConnected || state.session !== session || state.credential !== credential) return;
+    const reason = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+      ? 'timed out after 10 seconds'
+      : stage === 'decode'
+        ? `could not be decoded${error?.message ? ` (${error.message})` : ''}`
+        : error?.message || 'could not be loaded';
+    showProjectImageFailure(placeholder, session, target, reason);
   } finally {
+    placeholder.dataset.loading = 'false';
     if (url) URL.revokeObjectURL(url);
   }
 }
@@ -5731,7 +5809,11 @@ function renderMarkdown(container, text, projectSession = null) {
 
 function assistantWarning(record) {
   if (!record.truncated) return;
-  record.prose.append(node('span', 'inline-warning', 'Message truncated in this view.'));
+  record.prose.append(node(
+    'span',
+    'inline-warning',
+    `Reply truncated after ${MAX_ASSISTANT_CHARS.toLocaleString('en-US')} characters in this view. Copy any text you need or ask for a shorter follow-up.`,
+  ));
 }
 
 function renderAssistant(record, final) {
@@ -6359,7 +6441,11 @@ function appendToolSection(body, section, inspect = null) {
     for (const row of section.rows) diff.append(node('span', `tool-diff-line ${row.style}`, row.text));
     if (section.unchanged) diff.textContent = 'No changes';
     root.append(diff);
-    if (section.truncated) root.append(node('span', 'inline-warning', 'Diff preview truncated in this view'));
+    if (section.truncated) root.append(node(
+      'span',
+      'inline-warning',
+      `Diff preview truncated at ${MAX_TOOL_CHARS.toLocaleString('en-US')} characters in this view.`,
+    ));
     body.append(root);
     return;
   }
@@ -6371,7 +6457,11 @@ function appendToolSection(body, section, inspect = null) {
     pre.textContent = text;
   }
   root.append(pre);
-  if (text.length < section.text.length) root.append(node('span', 'inline-warning', 'Preview truncated in this view'));
+  if (text.length < section.text.length) root.append(node(
+    'span',
+    'inline-warning',
+    `Preview truncated at ${MAX_TOOL_CHARS.toLocaleString('en-US')} characters in this view.`,
+  ));
   body.append(root);
 }
 
@@ -6602,7 +6692,11 @@ function updateToolOutput(detail) {
       if (piece.length < visible.length && !record.truncated) {
         flushText();
         record.truncated = true;
-        record.meta.append(node('span', '', 'Output truncated in this view'));
+        record.meta.append(node(
+          'span',
+          '',
+          `Output truncated at ${MAX_TOOL_CHARS.toLocaleString('en-US')} characters in this view.`,
+        ));
       }
     }
   }
@@ -6705,8 +6799,14 @@ function finishTool(detail) {
     if (typeof outcome.effect === 'string') record.meta.append(node('span', '', `Effect: ${outcome.effect}`));
     if (typeof outcome.evidence === 'string') record.meta.append(node('span', '', `Evidence: ${outcome.evidence}`));
   }
-  if (outcome.truncated) record.meta.append(node('span', '', 'Server truncated output'));
-  if (record.truncated) record.meta.append(node('span', '', 'View truncated output'));
+  if (outcome.truncated) record.meta.append(node('span', '', 'The server truncated this tool output.'));
+  if (record.truncated) {
+    record.meta.append(node(
+      'span',
+      '',
+      `This view shows the first ${MAX_TOOL_CHARS.toLocaleString('en-US')} characters of the output.`,
+    ));
+  }
   if (delegated?.usage) record.meta.append(node('span', '', delegated.usage));
   if (delegated?.helperUsage) record.helperUsage = delegated.helperUsage;
 }
@@ -9550,6 +9650,22 @@ function attachmentRemoveIcon() {
   return icon;
 }
 
+function draftAttachmentSummary(files) {
+  const images = files.filter((file) => Boolean(imageMime(file)));
+  const textFiles = files.filter((file) => !imageMime(file));
+  const parts = [];
+  if (images.length) {
+    const bytes = images.reduce((total, file) => total + file.size, 0);
+    parts.push(`Images ${images.length}/${MAX_DRAFT_IMAGES} · ${attachmentFileSize(bytes)} · ${MAX_DRAFT_IMAGES - images.length} slots left`);
+  }
+  if (textFiles.length) {
+    const bytes = textFiles.reduce((total, file) => total + file.size, 0);
+    const remaining = Math.max(0, MAX_ATTACHMENT_BYTES - bytes);
+    parts.push(`Text ${textFiles.length}/${MAX_DRAFT_ATTACHMENTS} · ${attachmentFileSize(bytes)} / ${attachmentFileSize(MAX_ATTACHMENT_BYTES)} · ${attachmentFileSize(remaining)} left`);
+  }
+  return parts.join(' · ');
+}
+
 function renderDraftAttachments() {
   const files = state.attachmentDraft || [];
   hideAttachmentTooltip();
@@ -9557,6 +9673,8 @@ function renderDraftAttachments() {
   for (const url of draftImageURLs) URL.revokeObjectURL(url);
   draftImageURLs = [];
   dom.attachmentDraft.hidden = !files.length;
+  const summary = draftAttachmentSummary(files);
+  if (summary) dom.attachmentDraft.append(node('span', 'attachment-summary', summary));
   for (const [index, file] of files.entries()) {
     const isImage = Boolean(imageMime(file));
     const chip = node('span', isImage ? 'attachment-tile' : 'attachment-chip');
@@ -9580,6 +9698,7 @@ function renderDraftAttachments() {
         enlargeImage(thumbnail, preview);
       });
       chip.append(preview);
+      chip.append(node('small', 'attachment-image-badge attachment-size-badge', attachmentFileSize(file.size)));
       if (compress) {
         const badge = node('small', 'attachment-image-badge', 'JPEG');
         badge.setAttribute('aria-label', 'JPEG on send');
@@ -9632,30 +9751,41 @@ function addDraftAttachments(files) {
   let bytes = textFiles.reduce((size, file) => size + file.size, 0);
   let textCount = textFiles.length;
   let imageCount = next.length - textCount;
-  let message = '';
+  const errors = [];
   for (const file of files) {
     if (imageMime(file)) {
-      if (imageCount >= MAX_DRAFT_IMAGES || !file.size) message = 'Attach up to four non-empty PNG or JPEG images.';
-      else { imageCount += 1; next.push(file); }
+      if (!file.size) {
+        errors.push(`${file.name}: empty images cannot be attached.`);
+      } else if (imageCount >= MAX_DRAFT_IMAGES) {
+        errors.push(`${file.name}: image limit is ${MAX_DRAFT_IMAGES}; remove an image before adding another.`);
+      } else {
+        imageCount += 1;
+        next.push(file);
+      }
       continue;
     }
     if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|svg|heic)$/i.test(file.name)) {
-      message = 'Only PNG and JPEG images are supported.';
+      errors.push(`${file.name}: only PNG and JPEG images are supported.`);
       continue;
     }
-    if (!file.size || textCount >= MAX_DRAFT_ATTACHMENTS || bytes + file.size > MAX_ATTACHMENT_BYTES) {
-      message = 'Attach up to four non-empty text files, 24 KiB total.';
-      continue;
+    const remaining = MAX_ATTACHMENT_BYTES - bytes;
+    if (!file.size) {
+      errors.push(`${file.name}: empty text files cannot be attached.`);
+    } else if (textCount >= MAX_DRAFT_ATTACHMENTS) {
+      errors.push(`${file.name}: text file limit is ${MAX_DRAFT_ATTACHMENTS}; remove a text file before adding another.`);
+    } else if (file.size > remaining) {
+      errors.push(`${file.name}: ${attachmentFileSize(file.size)} exceeds the remaining ${attachmentFileSize(remaining)} of the ${attachmentFileSize(MAX_ATTACHMENT_BYTES)} text limit.`);
+    } else {
+      bytes += file.size;
+      textCount += 1;
+      next.push(file);
     }
-    bytes += file.size;
-    textCount += 1;
-    next.push(file);
   }
   if (next.length !== (state.attachmentDraft?.length || 0)) {
     state.attachmentDraft = next;
     state.attachmentDraftId = null;
   }
-  setAttachmentStatus(message);
+  setAttachmentStatus(errors.join(' '));
   renderDraftAttachments();
   updateControls();
 }
@@ -9739,11 +9869,16 @@ async function readDraftImages(files) {
   try {
     for (const file of files) {
       if (file.size > MAX_DRAFT_IMAGE_BYTES) setAttachmentStatus(`Compressing ${file.name} to JPEG…`);
-      const image = await readDraftImage(file);
+      let image;
+      try {
+        image = await readDraftImage(file);
+      } catch (error) {
+        throw new ApiError(400, `${file.name}: ${error.message || 'could not be read.'}`);
+      }
       const padding = image.base64.endsWith('==') ? 2 : image.base64.endsWith('=') ? 1 : 0;
       bytes += image.base64.length / 4 * 3 - padding;
       if (bytes > MAX_DRAFT_IMAGE_BATCH_BYTES) {
-        throw new ApiError(400, 'Images must total no more than 20 MiB after compression. Remove an image and try again.');
+        throw new ApiError(400, `${file.name} would bring the image batch to ${attachmentFileSize(bytes)}, over the ${attachmentFileSize(MAX_DRAFT_IMAGE_BATCH_BYTES)} limit after compression. Remove an image and try again.`);
       }
       images.push(image);
     }
@@ -9789,7 +9924,7 @@ function selectComposerOption(index) {
   }
 }
 
-function showComposerOptions(label, rows, empty) {
+function showComposerOptions(label, rows, empty, note = '') {
   composerMenu.rows = rows;
   composerPalette.replaceChildren();
   let group = rows[0]?.group ? '' : label;
@@ -9811,6 +9946,7 @@ function showComposerOptions(label, rows, empty) {
   dom.message.removeAttribute('aria-activedescendant');
   if (rows.length) selectComposerOption(0);
   else composerPalette.append(node('div', 'composer-palette-heading', empty));
+  if (note) composerPalette.append(node('div', 'composer-palette-note', note));
 }
 
 let skillRequest = null;
@@ -9948,7 +10084,10 @@ function refreshComposerMenu({ immediate = false } = {}) {
         directory: folder,
         path: directory ? `${directory}/${name}` : name,
       }));
-      showComposerOptions(label, [...entries, ...up], 'No matching files or folders');
+      const note = result.truncated === true
+        ? 'More matches exist than can be shown. Refine the search or open a folder.'
+        : '';
+      showComposerOptions(label, [...entries, ...up], 'No matching files or folders', note);
     } catch {
       if (generation === composerMenu.generation) showComposerOptions(label, up, 'Could not browse this directory.');
     }

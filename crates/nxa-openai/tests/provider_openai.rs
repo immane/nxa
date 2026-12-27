@@ -2446,6 +2446,7 @@ mod webvm_bridge_tests {
                 while !stop.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            stream.set_nonblocking(false).ok();
                             stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
                             if let Some(exchange) = read_request(&mut stream) {
                                 hits.fetch_add(1, Ordering::SeqCst);
@@ -2572,6 +2573,37 @@ mod webvm_bridge_tests {
         let models = provider.list_models("discover-key").expect("catalog");
         assert_eq!(models, ["m1", "m2"]);
         assert_eq!(bridge.hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn bridge_transport_lists_models_beyond_one_thousand() {
+        let bridge = start(|_exchange, stream| {
+            let entries = (0..1005)
+                .map(|index| format!(r#"{{"id":"model-{index:04}"}}"#))
+                .collect::<Vec<_>>()
+                .join(",");
+            let body = format!(r#"{{"data":[{entries}]}}"#);
+            let metadata = serde_json::to_vec(&serde_json::json!({
+                "status": 200,
+                "headers": [["content-type", "application/json"]],
+            }))
+            .expect("response metadata");
+            let mut head = Vec::with_capacity(4 + metadata.len());
+            head.extend_from_slice(&(metadata.len() as u32).to_be_bytes());
+            head.extend_from_slice(&metadata);
+            write_frame(stream, 0x81, &head);
+            for chunk in body.as_bytes().chunks(512) {
+                write_frame(stream, 0x83, chunk);
+            }
+            write_frame(stream, 0x84, &[]);
+        });
+        let provider = OpenAiProvider::new("https://bridge.invalid/v1", present_credential(), "m1")
+            .expect("provider builds")
+            .with_webvm_bridge_socket(&bridge.path);
+        let models = provider.list_models("discover-key").expect("catalog");
+        assert_eq!(models.len(), 1005);
+        assert_eq!(models.first().map(String::as_str), Some("model-0000"));
+        assert_eq!(models.last().map(String::as_str), Some("model-1004"));
     }
 
     #[test]

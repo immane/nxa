@@ -847,7 +847,6 @@ impl OpenAiProvider {
             .collect();
         models.sort_unstable();
         models.dedup();
-        models.truncate(1000);
         Ok(models)
     }
 

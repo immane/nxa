@@ -570,11 +570,15 @@ impl Local {
                 .iter()
                 .map(|job| job.state.lock().unwrap().phase.finished_at()),
         )?;
-        let active = Slot::reserve(&HOST_ACTIVE, 8)?;
+        let active = Slot::reserve(&HOST_ACTIVE, 8).map_err(|_| {
+            "background command limit reached: up to 8 active commands per server; wait for one to finish"
+        })?;
         if let Some(index) = eviction {
             registry.jobs.swap_remove(index);
         }
-        let record = Slot::reserve(&HOST_RECORDS, 128)?;
+        let record = Slot::reserve(&HOST_RECORDS, 128).map_err(|_| {
+            "background command history limit reached: up to 128 retained commands per server; finish a command first"
+        })?;
         let id = NEXT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| "task ids exhausted")?;

@@ -2,7 +2,7 @@
 //! isolation are separate from this registration boundary.
 
 mod preview;
-pub use preview::ProjectImageReader;
+pub use preview::{ProjectBrowse, ProjectImageReader};
 
 #[cfg(feature = "windows-exec-beta")]
 mod write;

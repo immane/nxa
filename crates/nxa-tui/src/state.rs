@@ -860,9 +860,9 @@ struct Toast {
     deadline: Instant,
 }
 
-/// Maximum picker filter bytes (M0-test choice). The filter is
+/// Maximum command input and picker filter bytes. The filter is
 /// presentation-only and never reaches the runtime.
-pub const MAX_PICKER_FILTER_BYTES: usize = 128;
+pub const MAX_PICKER_FILTER_BYTES: usize = 1024;
 /// Maximum picker rows shown at once; longer matches scroll.
 pub const MAX_PICKER_VISIBLE_ROWS: usize = 10;
 
@@ -973,6 +973,12 @@ pub struct AppState {
     composer_caret: usize,
     /// UTF-8 byte offset corresponding to `composer_caret`.
     composer_caret_byte: usize,
+    /// Whether a full-composer notice is already visible for the current draft.
+    composer_limit_notified: bool,
+    /// Whether a full-command-line notice is already visible.
+    command_line_notified: bool,
+    /// Whether a full-picker-filter notice is already visible.
+    picker_limit_notified: bool,
     /// Submitted inputs for composer recall, oldest first, bounded by
     /// [`MAX_HISTORY_ENTRIES`]. `Up` walks older, `Down` walks newer.
     composer_history: Vec<String>,
@@ -1094,6 +1100,9 @@ impl AppState {
             caret_ticks: 0,
             composer_caret: 0,
             composer_caret_byte: 0,
+            composer_limit_notified: false,
+            command_line_notified: false,
+            picker_limit_notified: false,
             composer_history: Vec::new(),
             history_cursor: None,
             history_stash: String::new(),
@@ -2322,24 +2331,40 @@ impl AppState {
         if char.is_control() || is_bidi_format(char) {
             return;
         }
+        if self.composer.len() < MAX_COMPOSER_BYTES {
+            self.composer_limit_notified = false;
+        }
         if self.composer.len() + char.len_utf8() <= MAX_COMPOSER_BYTES {
             self.composer.insert(self.composer_caret_byte, char);
             self.composer_caret += 1;
             self.composer_caret_byte += char.len_utf8();
             self.touch_caret();
             self.abandon_recall();
+        } else {
+            self.notify_composer_limit();
         }
+    }
+
+    fn notify_composer_limit(&mut self) {
+        if self.composer_limit_notified {
+            return;
+        }
+        self.composer_limit_notified = true;
+        self.notice("Message limit reached (64 KiB); delete text before adding more.");
     }
 
     /// Starts a new composer line at the caret.
     pub fn composer_newline(&mut self) {
         self.clear_text_selection();
         if self.composer.len() < MAX_COMPOSER_BYTES {
+            self.composer_limit_notified = false;
             self.composer.insert(self.composer_caret_byte, '\n');
             self.composer_caret += 1;
             self.composer_caret_byte += 1;
             self.touch_caret();
             self.abandon_recall();
+        } else {
+            self.notify_composer_limit();
         }
     }
 
@@ -2359,12 +2384,14 @@ impl AppState {
                 _ => continue,
             }
             if self.composer.len() + clean.len() > MAX_COMPOSER_BYTES {
-                self.notice("Paste exceeds the draft limit; draft preserved.");
+                self.composer_limit_notified = true;
+                self.notice("Paste would exceed the 64 KiB message limit; draft preserved.");
                 return;
             }
         }
         self.clear_text_selection();
         self.clear_completions();
+        self.composer_limit_notified = false;
         self.composer.insert_str(self.composer_caret_byte, &clean);
         self.composer_caret += clean.chars().count();
         self.composer_caret_byte += clean.len();
@@ -2460,6 +2487,7 @@ impl AppState {
         self.abandon_recall();
         self.composer_caret = 0;
         self.composer_caret_byte = 0;
+        self.composer_limit_notified = false;
         self.touch_caret();
         std::mem::take(&mut self.composer)
     }
@@ -2476,6 +2504,8 @@ impl AppState {
     pub fn open_model_picker(&mut self, choices: Vec<ModelChoice>) {
         self.model_choices = choices;
         self.command_line = None;
+        self.command_line_notified = false;
+        self.picker_limit_notified = false;
         self.clear_completions();
         self.overlay = Some(Overlay::ModelPicker(ModelPicker {
             filter: String::new(),
@@ -2490,6 +2520,7 @@ impl AppState {
             .take(nxa_core::commands::MAX_LIST_LIMIT + 16)
             .collect();
         self.clear_colon();
+        self.picker_limit_notified = false;
         self.overlay = Some(Overlay::SessionPicker(ModelPicker {
             filter: String::new(),
             selected: 0,
@@ -2511,6 +2542,7 @@ impl AppState {
     /// Opens the unified help dialog without adding a transcript entry.
     pub fn open_help(&mut self) {
         self.command_line = None;
+        self.command_line_notified = false;
         self.clear_completions();
         self.overlay = Some(Overlay::Help(HelpDialog {
             scroll: 0,
@@ -2577,12 +2609,14 @@ impl AppState {
     /// Closes any open dialog without applying it.
     pub fn dismiss_overlay(&mut self) {
         self.overlay = None;
+        self.picker_limit_notified = false;
     }
 
     /// Opens an editable viewport command line. It is closed only by
     /// executing the entered command or explicitly dismissing it.
     pub fn arm_colon(&mut self) {
         self.command_line = Some(String::new());
+        self.command_line_notified = false;
         self.completion = None;
     }
 
@@ -2603,16 +2637,31 @@ impl AppState {
         if char.is_control() || is_bidi_format(char) {
             return;
         }
-        if let Some(line) = &mut self.command_line
-            && line.len() + char.len_utf8() <= MAX_PICKER_FILTER_BYTES
+        if self
+            .command_line
+            .as_ref()
+            .is_some_and(|line| line.len() < MAX_PICKER_FILTER_BYTES)
         {
-            line.push(char);
+            self.command_line_notified = false;
+        }
+        let mut exceeded = false;
+        if let Some(line) = &mut self.command_line {
+            if line.len() + char.len_utf8() <= MAX_PICKER_FILTER_BYTES {
+                line.push(char);
+            } else {
+                exceeded = true;
+            }
+        }
+        if exceeded && !self.command_line_notified {
+            self.command_line_notified = true;
+            self.notice("Command input limit reached (1 KiB); shorten the command.");
         }
     }
 
     /// Replaces the command text, usually after Tab completion.
     pub fn set_command_line(&mut self, value: String) {
         self.command_line = Some(value);
+        self.command_line_notified = false;
     }
 
     /// Deletes the final command-line character.
@@ -2625,12 +2674,14 @@ impl AppState {
     /// Closes and returns the entered command text.
     pub fn take_command_line(&mut self) -> Option<String> {
         self.completion = None;
+        self.command_line_notified = false;
         self.command_line.take()
     }
 
     /// Dismisses the command line without executing it.
     pub fn clear_colon(&mut self) {
         self.command_line = None;
+        self.command_line_notified = false;
         self.completion = None;
     }
 
@@ -2813,12 +2864,23 @@ impl AppState {
         if char.is_control() || is_bidi_format(char) {
             return;
         }
+        if self.picker_filter().len() < MAX_PICKER_FILTER_BYTES {
+            self.picker_limit_notified = false;
+        }
+        let mut exceeded = false;
         if let Some(Overlay::ModelPicker(picker) | Overlay::SessionPicker(picker)) =
             &mut self.overlay
-            && picker.filter.len() + char.len_utf8() <= MAX_PICKER_FILTER_BYTES
         {
-            picker.filter.push(char);
-            picker.selected = 0;
+            if picker.filter.len() + char.len_utf8() <= MAX_PICKER_FILTER_BYTES {
+                picker.filter.push(char);
+                picker.selected = 0;
+            } else {
+                exceeded = true;
+            }
+        }
+        if exceeded && !self.picker_limit_notified {
+            self.picker_limit_notified = true;
+            self.notice("Search filter limit reached (1 KiB); shorten the filter.");
         }
     }
 

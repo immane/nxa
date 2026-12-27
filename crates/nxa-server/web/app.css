@@ -2389,6 +2389,12 @@ pre {
   margin: 0 auto;
 }
 
+.composer-palette-note {
+  padding: 6px 10px;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
 .composer-palette {
   position: absolute;
   z-index: 3;
@@ -2480,8 +2486,26 @@ pre {
 }
 
 .attachment-chip small,
-.attachment-status {
+.attachment-status,
+.message-capacity {
   color: var(--muted);
+}
+
+.attachment-summary {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+.message-capacity {
+  margin: 0 12px 8px;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+.message-capacity[data-over="true"] {
+  color: var(--danger);
 }
 
 .skill-draft {
@@ -2578,6 +2602,13 @@ pre {
   font-size: 10px;
   line-height: 1.2;
   pointer-events: none;
+}
+
+.attachment-size-badge {
+  top: 4px;
+  right: 4px;
+  bottom: auto;
+  left: auto;
 }
 
 .attachment-chip button {
@@ -4148,6 +4179,7 @@ dialog .theme-card {
   }
 
   .attachment-status,
+  .message-capacity,
   .skill-draft {
     overflow: auto;
     overflow-wrap: anywhere;

@@ -59,6 +59,66 @@ test('project images beyond the fourth are registered for lazy loading', () => {
   assert.deepEqual(observed, previews);
 });
 
+test('failed project images show the server reason and offer retry', async () => {
+  let calls = 0;
+  const buttons = [];
+  const placeholder = {
+    isConnected: true,
+    textContent: 'Plot',
+    dataset: {},
+    children: [],
+    replaceChildren(...children) { this.children = children; },
+    append(...children) { this.children.push(...children); },
+    replaceWith() { this.isConnected = false; },
+  };
+  const context = vm.createContext({
+    placeholder,
+    state: { session: 'session-1', credential: 'token' },
+    projectImageQueue: Promise.resolve(),
+    projectImageTarget: () => ({ path: 'plot.png', type: 'image/png' }),
+    AbortSignal: { timeout: () => undefined },
+    URL: { revokeObjectURL() {} },
+    fetch: async () => {
+      calls++;
+      return {
+        ok: false,
+        status: 404,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ error: 'project image exceeds the 4 MiB preview limit' }),
+      };
+    },
+    document: {
+      createTextNode: text => ({ text }),
+      createElement: () => ({}),
+    },
+    node: (tag, className, text = '') => {
+      const child = {
+        tag,
+        className,
+        textContent: text,
+        children: [],
+        listeners: {},
+        append(...items) { this.children.push(...items); },
+        addEventListener(type, listener) { this.listeners[type] = listener; },
+      };
+      if (tag === 'button') buttons.push(child);
+      return child;
+    },
+  });
+  vm.runInContext(source.slice(
+    source.indexOf('async function projectImageResponseReason('),
+    source.indexOf('function observeProjectImages('),
+  ), context);
+  await vm.runInContext("loadProjectImage(placeholder, 'session-1', 'plot.png')", context);
+  assert.equal(calls, 1);
+  assert.equal(placeholder.children[0].text, 'Plot');
+  assert.match(placeholder.children[1].textContent, /4 MiB preview limit/);
+  assert.equal(buttons.at(-1).textContent, 'Retry');
+  buttons.at(-1).listeners.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(calls, 2, 'retry requests the image again');
+});
+
 test('clicking a rendered image opens a full-screen preview with its source and description', () => {
   const f = fixture();
   const opened = f.run(`enlargeImage({

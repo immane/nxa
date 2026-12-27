@@ -55,7 +55,9 @@ pub fn admit(
         }
     }
     if active >= ACTIVE_LIMIT {
-        return Err("session task capacity reached");
+        return Err(
+            "session background command limit reached: up to 2 active commands at once; wait for one to finish",
+        );
     }
     Ok(oldest
         .filter(|_| count >= RECORD_LIMIT)
@@ -367,7 +369,11 @@ mod tests {
         phase.stop();
         assert!(matches!(phase, Phase::Stopping));
         phase = Phase::CleanupPending;
-        assert!(admit([None, phase.finished_at()].into_iter()).is_err());
+        let error = admit([None, phase.finished_at()].into_iter()).unwrap_err();
+        assert!(
+            error.contains(&format!("up to {ACTIVE_LIMIT} active commands")),
+            "{error}"
+        );
         let mut records = [Some(now); RECORD_LIMIT];
         records[0] = phase.finished_at();
         assert_eq!(admit(records.into_iter()), Ok(Some(1)));

@@ -141,6 +141,9 @@ const SSE_ORDERED_EVENT_BUFFER_CAPACITY: usize = 256;
 /// One suspended stream plus one stream draining foreign-run backlog. New
 /// streams cannot evict either owner's unacknowledged events.
 const MAX_RETAINED_STREAMS: usize = 2;
+/// Keep the advertised queue limits and the rejection message together.
+const INBOX_FULL_MESSAGE: &str =
+    "session inbox is full: up to 16 queued prompts and 128 KiB of text";
 /// Hard cap: session runtimes own grants, history, and event receivers and
 /// are rejected rather than evicted while their execution state is unknown.
 pub const MAX_SESSIONS: usize = 128;
@@ -437,7 +440,7 @@ fn inbox_decision_response(id: Option<&RequestId>, decision: InboxDecision) -> R
             409,
             &json::error_body("steering input was already delivered"),
         ),
-        InboxDecision::Full => json_response(409, &json::error_body("session inbox is full")),
+        InboxDecision::Full => json_response(409, &json::error_body(INBOX_FULL_MESSAGE)),
         InboxDecision::ImagesFull => json_response(
             409,
             &json::error_body("the inbox's image budget is full; wait for a queued image to start"),
@@ -2574,14 +2577,15 @@ impl Server {
                         &json::error_body("image path is required"),
                     ));
                 };
-                let response = entry
+                let response = match entry
                     .project_images
                     .as_ref()
-                    .and_then(|reader| reader.read(path))
-                    .map_or_else(
-                        || json_response(404, &json::error_body("project image is unavailable")),
-                        |bytes| Response::new(200, "application/octet-stream", bytes),
-                    );
+                    .map(|reader| reader.read(path))
+                {
+                    Some(Ok(bytes)) => Response::new(200, "application/octet-stream", bytes),
+                    Some(Err(message)) => json_response(404, &json::error_body(message)),
+                    None => json_response(404, &json::error_body("project image is unavailable")),
+                };
                 Some(response)
             }),
             Route::DeleteSaved { session } => Some(self.delete_saved_session(session)),
@@ -2804,19 +2808,26 @@ impl Server {
                 };
                 let directory = body_str(body, "directory").unwrap_or("");
                 let query = body_str(body, "query").unwrap_or("");
-                let entries = root
+                let browse = root
                     .as_deref()
                     .and_then(ProjectImageReader::bind)
                     .and_then(|reader| reader.browse(directory, query));
-                Some(match entries {
-                    Some(entries) => {
-                        let items: Vec<_> = entries
+                Some(match browse {
+                    Some(browse) => {
+                        let items: Vec<_> = browse
+                            .entries
                             .into_iter()
                             .map(|(name, directory)| {
                                 serde_json::json!({"name": name, "directory": directory})
                             })
                             .collect();
-                        json_response(200, &body_json(serde_json::json!({"items": items})))
+                        json_response(
+                            200,
+                            &body_json(serde_json::json!({
+                                "items": items,
+                                "truncated": browse.truncated,
+                            })),
+                        )
                     }
                     None => {
                         json_response(404, &json::error_body("project directory is unavailable"))
@@ -4809,10 +4820,7 @@ impl Server {
         if let Some(run) = steer_run {
             let id = queue_id.expect("steering requires an input id");
             if !inbox.has_room(command.input.len()) {
-                return Some(json_response(
-                    409,
-                    &json::error_body("session inbox is full"),
-                ));
+                return Some(json_response(409, &json::error_body(INBOX_FULL_MESSAGE)));
             }
             let receipt = {
                 let runtime = session.runtime.lock().expect("runtime lockable");
@@ -9182,10 +9190,11 @@ mod tests {
             InboxInput::User(command("a".into()), None, false),
             None,
         );
-        assert_eq!(
-            inbox_decision_response(Some(&overflow), decision).status,
-            409
-        );
+        let response = inbox_decision_response(Some(&overflow), decision);
+        assert_eq!(response.status, 409);
+        let body = String::from_utf8(response.body).unwrap();
+        assert!(body.contains("16 queued prompts"), "{body}");
+        assert!(body.contains("128 KiB"), "{body}");
         inbox.waiting.clear();
         for id in ["one", "two"] {
             let request = RequestId::new(id).unwrap();
