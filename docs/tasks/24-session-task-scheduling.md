@@ -161,12 +161,13 @@ notifications. In-process TUI and restored-session task views are not
 implemented. Container and Windows execution need separate lifecycle and
 sandbox evidence.
 
-## Future idea: move a running command to the background (unscheduled)
+## Follow-up: move a running command to the background
 
 While a foreground command is running, the user could press `Ctrl+B` to
 let the agent continue working while the same command finishes in the
 background. The user could then check its output or stop it in `/tasks`.
-The shortcut is tentative. No milestone or release is assigned.
+See [Task 27](27-foreground-to-background.md) for the proposal. The shortcut
+is tentative and no release is assigned.
 
 ## Acceptance and size gates
 
