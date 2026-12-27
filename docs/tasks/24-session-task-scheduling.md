@@ -220,6 +220,16 @@ internal stock image with both strategies yielded **1,478,826 → 1,454,250 B**
 (24,576 B saved). All 14,950 internal and 14,580 default logical sectors
 matched their respective inputs. Older macOS versions remain unverified.
 
+Second size pass on `e1e854f`, same build settings: losslessly re-encoding
+the 192, 512 and 1024 px PNGs brought the internal DMG to **1,445,390 B**.
+Decoded RGBA pixels, sRGB and EXIF metadata matched the originals. Minifying
+both locale modules with the existing packaged Web build and adding `bt2`
+as an ARM64 match-finder candidate brought it to **1,444,478 B** (signed
+multicall **4,427,552 B**). The default DMG measured **1,429,126 B** (signed
+multicall **4,378,048 B**). Both passed mounted checks. Use the internal
+build's **30,081 B** of usable growth as the pre-24D reference; a 13,000 B
+increase would leave 17,081 B. Rebuild to check actual compressed growth.
+
 Run `cargo test --locked --offline -p nxa-schedule -p nxa-server -p nxa-tools -p nxa-runtime
 --features nxa-server/session-tasks-internal --lib --test behavior --
 command::tests inbox::tests exec::tasks background_command_collects

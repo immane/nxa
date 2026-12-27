@@ -131,7 +131,7 @@ def compress(raw, code):
         # ARM64 BCJ and four-byte literal contexts suit instructions.
         filters = ["--arm64"]
         modes = ["lc=2,lp=2" + tuning
-                 for tuning in ("", ",nice=128", ",nice=64", ",nice=40", ",mf=bt3")]
+                 for tuning in ("", ",nice=128", ",nice=64", ",nice=40", ",mf=bt3", ",mf=bt2")]
     else:
         # Avoid rewriting data as branches. Try byte-oriented contexts for
         # strings and tables, and aligned contexts for unwind records.
