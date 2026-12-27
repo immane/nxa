@@ -133,7 +133,6 @@ const dom = {
   message: document.querySelector('#message'),
   composer: document.querySelector('#composer'),
   promptInbox: document.querySelector('#prompt-inbox'),
-  steerRun: document.querySelector('#steer-run'),
   attachFile: document.querySelector('#attach-file'),
   mobileAdd: document.querySelector('#mobile-add'),
   addMenu: document.querySelector('#add-menu'),
@@ -2535,6 +2534,7 @@ async function connect(candidate) {
     if (generation !== state.connectGeneration) return false;
 
     state.connected = true;
+    state.taskViews = health.task_views === true;
     state.credential = candidate;
     state.freeConsent = false;
     state.freeUnavailable.clear();
@@ -2923,7 +2923,12 @@ function renderHistory(items, target) {
 }
 
 function renderHistoryItems(items) {
-  for (const item of items) {
+  const summary = savedSessionMeta(state.session)?.lastRun;
+  const footerAt = summary
+    ? items.findLastIndex(item => item && item.run === summary.run)
+    : -1;
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
     if (!item || typeof item.kind !== 'string') continue;
     state.historyRender.sequence = item.sequence;
     state.historyRender.run = item.run;
@@ -2960,6 +2965,7 @@ function renderHistoryItems(items) {
         outcome: { status: 'Denied', content: 'Denied by policy', effect: 'NotStarted', evidence: 'HostObserved' },
       });
     }
+    if (index === footerAt) appendRunSummary(summary, false, summary);
   }
   markUnfinishedTools();
 }
@@ -3156,6 +3162,22 @@ async function loadLatestSavedHistory(view) {
   }
 }
 
+function savedContext(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const numeric = (item) => typeof item === 'number' && Number.isFinite(item) ? item : null;
+  const estimated = numeric(value.estimated);
+  const window = numeric(value.window);
+  if (estimated === null || estimated < 0 || window === null || window <= 0) return null;
+  return {
+    estimated,
+    window,
+    trigger: numeric(value.trigger),
+    target: numeric(value.target),
+    maxOutput: numeric(value.maxOutput),
+    strategy: typeof value.strategy === 'string' ? value.strategy : '',
+  };
+}
+
 async function openSavedSession(id) {
   if (!state.connected || !id || sessionSwitchLocked() || state.projectSaving) return;
   const switching = state.session !== id;
@@ -3229,7 +3251,7 @@ async function openSavedSession(id) {
   state.sessionProjectId = project?.id || null;
   state.sessionDelegation = body.delegation !== false;
   state.sessionDelegationActive = null;
-  state.context = null;
+  state.context = savedContext(meta.context);
   state.selection = choice || state.selection;
   populateModels();
   if (project) state.projectSelection = project;
@@ -3257,6 +3279,7 @@ async function openSavedSession(id) {
 }
 
 function updateControls() {
+  if (state.taskViews || state.taskView) syncTaskView();
   updateComposerActivity();
   updateConfigBusy();
   updateProjectFormControls();
@@ -3275,13 +3298,10 @@ function updateControls() {
   dom.send.disabled = !connected || state.submitting || state.connecting || state.projectSaving
     || blocked || (!state.session && !state.selection)
     || (!dom.message.value.trim() && !state.attachmentDraft?.length);
-  const sendLabel = state.active || state.inbox?.items?.length ? 'Queue' : 'Send';
+  const aside = /^\/btw(?:\s|$)/.test(dom.message.value.trim());
+  const sendLabel = aside ? 'Side question' : state.active || state.inbox?.items?.length ? 'Queue' : 'Send';
   label(dom.send, sendLabel, undefined, 'aria-label');
-  label(dom.send, state.active ? 'Queue for after the current run' : sendLabel, undefined, 'title');
-  if (dom.steerRun) {
-    dom.steerRun.hidden = !state.active;
-    dom.steerRun.disabled = dom.send.disabled || !state.run || state.cancelRequested || Boolean(state.skillDraft);
-  }
+  label(dom.send, state.active && !aside ? 'Queue for after the current run' : sendLabel, undefined, 'title');
   const projectEnabled = Boolean(state.projects?.enabled);
   if (dom.previewProjectImport) {
     dom.previewProjectImport.hidden = state.embedded || !connected || !projectEnabled || !state.savedProjectBindings;
@@ -3308,6 +3328,7 @@ function updateControls() {
   dom.taskThinking.disabled = !connected || state.thinkingSaving || Boolean(state.configSaving);
   dom.saveThinking.disabled = !connected || state.thinkingSaving || Boolean(state.configSaving);
   updateMessagePlaceholder();
+  syncMessageLimitState();
   const savedBusy = sessionSwitchLocked() || Boolean(state.projectSaving);
   for (const button of dom.sidebarTree.querySelectorAll('.tree-session-open')) {
     button.disabled = savedBusy;
@@ -3338,10 +3359,79 @@ function updateMessagePlaceholder() {
   let placeholder = compact ? 'Message…' : 'Message or run a task · / commands · @ project files';
   if (!state.connected) placeholder = 'Connect to start a task…';
   else if (state.inFlightUnknown) placeholder = compact ? 'Resolve previous submission…' : 'Resolve the previous submission first…';
-  else if (state.active) placeholder = compact
-    ? 'Add a follow-up…'
-    : 'A run is active. Send to queue the next task, or Steer to redirect it…';
+  else if (state.active) {
+    const apple = /Mac|iPhone|iPad/.test(navigator.platform);
+    placeholder = state.cancelRequested || state.skillDraft || state.attachmentDraft?.some(imageMime)
+      ? 'Queue for after the current run'
+      : apple ? 'Enter to steer · ⌘ Enter to queue' : 'Enter to steer · Ctrl Enter to queue';
+  }
   label(dom.message, placeholder, undefined, 'placeholder');
+}
+
+const MAX_MESSAGE_BYTES = 65_536;
+let lastCheckedMessage = null;
+let messageLimitRejected = false;
+
+function utf8ByteLength(text) {
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0);
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
+function utf8Prefix(text, limit) {
+  let bytes = 0;
+  let end = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0);
+    const size = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (bytes + size > limit) break;
+    bytes += size;
+    end += char.length;
+  }
+  return text.slice(0, end);
+}
+
+function markMessageLimitRejected() {
+  messageLimitRejected = true;
+  if (dom.composer) dom.composer.dataset.limit = 'true';
+}
+
+function messageInsertWouldExceed(field, inserted) {
+  const value = field.value || '';
+  const start = field.selectionStart ?? value.length;
+  const end = field.selectionEnd ?? start;
+  return utf8ByteLength(value.slice(0, start) + inserted + value.slice(end)) > MAX_MESSAGE_BYTES;
+}
+
+function syncMessageLimitState() {
+  const field = dom.message;
+  if (!field) return;
+  let value = field.value || '';
+  if (value !== lastCheckedMessage) {
+    messageLimitRejected = false;
+    lastCheckedMessage = value;
+  }
+  if (utf8ByteLength(value) > MAX_MESSAGE_BYTES) {
+    const prefix = utf8Prefix(value, MAX_MESSAGE_BYTES);
+    const selection = Math.min(field.selectionEnd ?? prefix.length, prefix.length);
+    field.value = prefix;
+    if (typeof field.setSelectionRange === 'function') field.setSelectionRange(selection, selection);
+    value = prefix;
+    lastCheckedMessage = value;
+    messageLimitRejected = true;
+  }
+  if (dom.composer) {
+    dom.composer.dataset.limit = String(messageLimitRejected || utf8ByteLength(value) >= MAX_MESSAGE_BYTES);
+  }
+}
+
+function messageInsertionText(event) {
+  if (typeof event.inputType !== 'string' || !event.inputType.startsWith('insert')) return null;
+  if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') return '\n';
+  return typeof event.data === 'string' ? event.data : null;
 }
 
 function resetRunState() {
@@ -3387,9 +3477,14 @@ const MAX_PARKED_EVENT_CHARS = 4 * MAX_SSE_FRAME_CHARS;
 const MAX_REVISITABLE_COMPLETED_SESSIONS = 8;
 
 function canParkCurrentSession() {
-  return Boolean(state.session && (state.active || state.sessionStreams?.has(state.session)
+  if (!state.session) return false;
+  if (state.active || state.sessionStreams?.has(state.session)
     || state.inboxFollowers?.has(state.session)
-    || state.inbox?.items?.length || state.inbox?.pending_child_results));
+    || state.inbox?.items?.length || state.inbox?.pending_child_results) return true;
+  return Boolean(state.runTerminal && dom.conversation?.childElementCount
+    && !state.historyLoading
+    && state.savedView?.restoreState !== 'pending'
+    && state.savedRestore?.view?.id !== state.session);
 }
 
 function trimCompletedSessionViews() {
@@ -3406,6 +3501,9 @@ function trimCompletedSessionViews() {
 }
 
 function leaveCurrentSession() {
+  state.sideDraft = null;
+  state.sideAnswer = '';
+  if (dom.sideQuestion?.open) dom.sideQuestion.close();
   state.sessionViewGeneration += 1;
   flushText();
   if (canParkCurrentSession()) {
@@ -3427,6 +3525,7 @@ function leaveCurrentSession() {
       events: [], eventChars: 0, pendingApprovalEvents: new Map(), transcriptTruncated: false, streamGap: false,
     };
     state.parkedSessions.set(state.session, view);
+    trimCompletedSessionViews();
     // Resetting the foreground must not clear the parked collections.
     for (const key of ['assistantItems', 'reasoningItems', 'tools', 'approvals', 'notices', 'delegateJobs']) {
       state[key] = new Map();
@@ -3665,17 +3764,20 @@ function renderPromptInbox(inbox) {
     rows.push(row);
   };
   if (expired) statusRow('expired', `${expired} helper result${expired === 1 ? '' : 's'} expired before delivery.`);
-  if (items.length) statusRow('heading', inbox.paused || 'Pending prompts');
+  if (items.length && inbox.paused) statusRow('heading', inbox.paused);
   const byId = new Map(previous.filter(row => row.dataset.promptId).map(row => [row.dataset.promptId, row]));
   for (const [index, item] of items.entries()) {
     const row = byId.get(item.id) || createPromptInboxRow(session, item.id);
-    const label = item.kind === 'child-completion' ? `Helper result · ${delegateStatusLabel(item.status)}`
-      : item.delivery === 'steer' ? `Steer: ${item.input}`
-        : item.allow_helper_edits === true ? `Helper edits allowed · ${item.input}` : item.input;
-    const details = [item.mode === 'read_only' ? 'Read only' : '', item.skill_id ? `Skill: ${item.skill_id}` : ''].filter(Boolean);
-    const [text, actions] = row.children;
-    const summary = [label, ...details].join(' · ');
+    const steering = item.delivery === 'steer';
+    row.dataset.delivery = steering ? 'steer' : 'queue';
+    const title = item.kind === 'child-completion' ? `Helper result · ${delegateStatusLabel(item.status)}`
+      : item.allow_helper_edits === true ? `Helper edits allowed · ${item.input}` : item.input;
+    const details = [item.mode === 'read_only' ? t('Read only') : '', item.skill_id ? `Skill: ${item.skill_id}` : ''].filter(Boolean);
+    const [badge, text, actions] = row.children;
+    label(badge, steering ? 'Steer' : 'Queued');
+    const summary = [title, ...details].join(' · ');
     if (text.textContent !== summary) text.textContent = summary;
+    text.title = summary;
     const [resume] = actions.children;
     resume.hidden = index !== 0 || !inbox.paused;
     rows.push(row);
@@ -3687,15 +3789,16 @@ function renderPromptInbox(inbox) {
 function createPromptInboxRow(session, id) {
   const row = node('div', 'prompt-inbox-row');
   row.dataset.promptId = id;
-  const actions = node('span');
-  const resume = node('button', '', 'Resume');
+  const actions = node('span', 'prompt-actions');
+  const resume = label(node('button'), 'Resume');
   resume.type = 'button';
   resume.addEventListener('click', () => void changePromptInbox(session, id, true));
-  const remove = node('button', '', 'Remove');
+  const remove = label(node('button', 'prompt-remove', '×'), 'Remove', undefined, 'aria-label');
+  label(remove, 'Remove', undefined, 'title');
   remove.type = 'button';
   remove.addEventListener('click', () => void changePromptInbox(session, id, false));
   actions.append(resume, remove);
-  row.append(node('span'), actions);
+  row.append(node('span', 'prompt-badge'), node('span', 'prompt-preview'), actions);
   return row;
 }
 
@@ -3830,21 +3933,41 @@ function startDisplayingRun(run, text, imageRetry = null, pending = null) {
 }
 
 async function askSideQuestion(draft, question) {
-  if (!question) {
-    addNotice('warning', 'Enter a question after /btw.', 'side-question-input');
+  if (!state.session) {
+    addNotice('warning', t('Start a conversation before using /btw.'), 'side-question-input');
     return;
   }
-  if (!state.session || state.askingAside) return;
+  if (!question) {
+    addNotice('warning', t('Enter a question after /btw.'), 'side-question-input');
+    return;
+  }
+  if (state.sideDraft === draft && state.sideSession === state.session) {
+    if (!dom.sideQuestion.open) dom.sideQuestion.showModal();
+    if (!state.askingAside) {
+      state.sideDraft = null;
+      dom.message.value = '';
+      updateControls();
+    }
+    return;
+  }
+  if (state.askingAside) {
+    addNotice('warning', t('A side question is still pending.'), 'side-question-input');
+    return;
+  }
   const session = state.session;
+  state.sideSession = session;
+  state.sideDraft = draft;
   state.askingAside = true;
   state.sideAnswer = '';
   dom.sideQuestion.dataset.state = 'loading';
   dom.sideQuestionText.textContent = question;
   dom.sideQuestionAnswer.textContent = '';
+  if (dom.sideQuestionAnswer.parentElement) dom.sideQuestionAnswer.parentElement.scrollTop = 0;
   dom.sideQuestionLoading.hidden = false;
   dom.sideQuestionUsage.textContent = '';
   dom.sideQuestionCopy.disabled = true;
   if (!dom.sideQuestion.open) dom.sideQuestion.showModal();
+  updateControls();
   try {
     const reply = await api(`/sessions/${encodeURIComponent(session)}/side-question`, {
       method: 'POST', body: { question },
@@ -3856,13 +3979,17 @@ async function askSideQuestion(draft, question) {
     dom.sideQuestionCopy.disabled = !state.sideAnswer;
     const [input, output] = [reply.usage?.input, reply.usage?.output];
     dom.sideQuestionUsage.textContent = !Number.isFinite(input) && !Number.isFinite(output)
-      ? 'Usage not reported'
-      : `${Number.isFinite(input) ? formatCompactTokens(input) : '—'} in · ${Number.isFinite(output) ? formatCompactTokens(output) : '—'} out`;
-    if (dom.message.value === draft) dom.message.value = '';
+      ? t('Usage not reported')
+      : t('{input} in · {output} out', {input: Number.isFinite(input) ? formatCompactTokens(input) : '—', output: Number.isFinite(output) ? formatCompactTokens(output) : '—'});
+    if (dom.sideQuestion.open) {
+      state.sideDraft = null;
+      if (dom.message.value === draft) dom.message.value = '';
+    }
   } catch (error) {
     if (state.session === session) {
+      state.sideDraft = null;
       dom.sideQuestion.dataset.state = 'error';
-      dom.sideQuestionAnswer.textContent = `Could not answer: ${error.message}`;
+      dom.sideQuestionAnswer.textContent = t('Could not answer: {error}', {error: error.message});
     }
   } finally {
     dom.sideQuestionLoading.hidden = true;
@@ -3877,6 +4004,16 @@ async function sendMessage({ steer = false } = {}) {
   const files = state.attachmentDraft || [];
   if ((!text && !files.length) || !state.connected || state.submitting || state.connecting
     || state.projectSaving || state.inFlightUnknown) return;
+  if (text.toLowerCase() === '/tasks') {
+    if (!state.taskView || state.taskView.unavailable) {
+      addNotice('warning', t('Tasks unavailable in this session.'), 'task-unavailable');
+      return;
+    }
+    dom.message.value = '';
+    updateControls();
+    openTasks();
+    return;
+  }
   if (text.toLowerCase() === '/skills') {
     dom.message.value = '';
     updateControls();
@@ -3884,25 +4021,29 @@ async function sendMessage({ steer = false } = {}) {
     return;
   }
   if (!savedSessionCanSend()) return;
-  if (steer && (!state.active || !state.run || state.cancelRequested)) return;
+  if (/^\/btw(?:\s|$)/.test(text)) steer = false;
+  if (steer && (!state.active || !state.run || state.cancelRequested)) {
+    setAttachmentStatus(t('Cannot steer this run. Use Queue to send after it finishes.'));
+    return;
+  }
   if (state.selection?.provider === '@free' ||
       (state.sessionProvider === '@free' && /^\/btw(?:\s|$)/.test(text))) {
     if (!confirmFree()) return;
   }
   const skill = state.skillDraft;
   if (skill && (steer || /^\/btw(?:\s|$)/.test(text) || !state.selection)) {
-    setAttachmentStatus('Use Send or Queue with a configured model to use a skill.');
+    setAttachmentStatus(t('Use Send or Queue with a configured model to use a skill.'));
     return;
   }
   const imageFiles = files.filter((file) => imageMime(file));
   const textFiles = files.filter((file) => !imageMime(file));
   if (imageFiles.length && steer) {
-    setAttachmentStatus('Use Send or Queue for images; Steer only accepts text.');
+    setAttachmentStatus(t('Use Send or Queue for images; Steer only accepts text.'));
     return;
   }
   if (/^\/btw(?:\s|$)/.test(text)) {
     if (files.length) {
-      setAttachmentStatus('Side questions do not accept attachments. Remove them or send a regular message.');
+      setAttachmentStatus(t('Side questions do not accept attachments. Remove them or send a regular message.'));
       return;
     }
     await askSideQuestion(draft, text.slice(4).trim());
@@ -3970,7 +4111,7 @@ async function sendMessage({ steer = false } = {}) {
       reply = await submit();
     }
     if (reply?.reply === 'queued' || reply?.reply === 'steering') {
-      pending.status.textContent = reply.reply === 'steering' ? 'Steering queued' : 'Queued';
+      pending.status.textContent = t(reply.reply === 'steering' ? 'Steering queued' : 'Queued');
       await refreshPromptInbox(state.session, { adopt: !state.active });
       pending.root.remove();
       return;
@@ -4016,12 +4157,12 @@ async function sendMessage({ steer = false } = {}) {
 }
 
 function showPendingSubmission(text, queued, steer) {
-  const status = node('span', 'submission-status', steer ? 'Sending steer…' : queued ? 'Queueing…' : 'Sending…');
+  const status = node('span', 'submission-status', t(steer ? 'Sending steer…' : queued ? 'Queueing…' : 'Sending…'));
   status.setAttribute('role', 'status');
   if (!queued) return { root: appendUserMessage(text, status), status };
   const root = node('div', 'prompt-inbox');
   const row = node('div', 'prompt-inbox-row');
-  row.append(node('span', '', text), status);
+  row.append(node('span', 'prompt-preview', text), status);
   root.append(row);
   dom.promptInbox.before(root);
   return { root, status };
@@ -4492,11 +4633,47 @@ function projectImageTarget(target) {
   return type && path.includes('.') ? { path, type } : null;
 }
 
+async function projectImageResponseReason(response) {
+  let reason = `request failed (HTTP ${response.status})`;
+  if (response.headers?.get('content-type')?.includes('application/json')) {
+    try {
+      const payload = await response.json();
+      if (typeof payload?.error === 'string' && payload.error) reason = payload.error;
+    } catch (error) {
+      if (error?.name === 'AbortError' || error?.name === 'TimeoutError') throw error;
+    }
+  }
+  return reason;
+}
+
+function showProjectImageFailure(placeholder, session, target, reason) {
+  if (!placeholder.isConnected || state.session !== session) return;
+  const label = placeholder.dataset.projectImageLabel || placeholder.textContent || 'Project image';
+  placeholder.dataset.loading = 'false';
+  placeholder.replaceChildren(
+    document.createTextNode(label),
+    node('span', 'project-image-error', ` (${reason})`),
+  );
+  const retry = node('button', 'project-image-retry', 'Retry');
+  retry.type = 'button';
+  retry.addEventListener('click', () => {
+    if (!placeholder.isConnected || state.session !== session || placeholder.dataset.loading === 'true') return;
+    retry.disabled = true;
+    placeholder.replaceChildren(document.createTextNode(label));
+    projectImageQueue = projectImageQueue.then(() => loadProjectImage(placeholder, session, target));
+  });
+  placeholder.append(retry);
+}
+
 async function loadProjectImage(placeholder, session, target) {
   const credential = state.credential;
-  if (!placeholder.isConnected || state.session !== session || !credential) return;
+  if (!placeholder.isConnected || state.session !== session || !credential
+    || placeholder.dataset.loading === 'true') return;
   const { path, type } = projectImageTarget(target);
+  placeholder.dataset.projectImageLabel ||= placeholder.textContent || 'Project image';
+  placeholder.dataset.loading = 'true';
   let url;
+  let stage = 'request';
   try {
     const response = await fetch(`/sessions/${encodeURIComponent(session)}/project-image`, {
       method: 'POST',
@@ -4507,12 +4684,14 @@ async function loadProjectImage(placeholder, session, target) {
       credentials: 'omit',
       redirect: 'error',
     });
-    if (!response.ok || response.headers.get('content-type') !== 'application/octet-stream') {
-      throw new Error('Image unavailable');
+    if (!response.ok) throw new Error(await projectImageResponseReason(response));
+    if (response.headers.get('content-type') !== 'application/octet-stream') {
+      throw new Error('server returned an unexpected image format');
     }
     const bytes = await response.blob();
     if (!placeholder.isConnected || state.session !== session || state.credential !== credential) return;
     url = URL.createObjectURL(bytes.slice(0, bytes.size, type));
+    stage = 'decode';
     const image = document.createElement('img');
     image.src = url;
     await image.decode();
@@ -4525,11 +4704,18 @@ async function loadProjectImage(placeholder, session, target) {
     canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
     canvas.tabIndex = 0;
     canvas.setAttribute('role', 'button');
-    canvas.setAttribute('aria-label', `Enlarge ${placeholder.textContent || 'project image'}`);
+    canvas.setAttribute('aria-label', `Enlarge ${placeholder.dataset.projectImageLabel || 'project image'}`);
     placeholder.replaceWith(canvas);
-  } catch {
-    placeholder.append(document.createTextNode(' (project image unavailable)'));
+  } catch (error) {
+    if (!placeholder.isConnected || state.session !== session || state.credential !== credential) return;
+    const reason = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+      ? 'timed out after 10 seconds'
+      : stage === 'decode'
+        ? `could not be decoded${error?.message ? ` (${error.message})` : ''}`
+        : error?.message || 'could not be loaded';
+    showProjectImageFailure(placeholder, session, target, reason);
   } finally {
+    placeholder.dataset.loading = 'false';
     if (url) URL.revokeObjectURL(url);
   }
 }
@@ -4537,7 +4723,7 @@ async function loadProjectImage(placeholder, session, target) {
 function observeProjectImages(container, session) {
   const view = state.savedView;
   if (view && view.id === session && view.restoreState !== 'ready') return;
-  const previews = Array.from(container.querySelectorAll('[data-project-image]')).slice(0, 4);
+  const previews = container.querySelectorAll('[data-project-image]');
   if (!previews.length) return;
   projectImageObserver ??= new IntersectionObserver((entries, observer) => {
     for (const { target, isIntersecting } of entries) {
@@ -5685,7 +5871,11 @@ function renderMarkdown(container, text, projectSession = null) {
 
 function assistantWarning(record) {
   if (!record.truncated) return;
-  record.prose.append(node('span', 'inline-warning', 'Message truncated in this view.'));
+  record.prose.append(node(
+    'span',
+    'inline-warning',
+    `Reply truncated after ${MAX_ASSISTANT_CHARS.toLocaleString('en-US')} characters in this view. Copy any text you need or ask for a shorter follow-up.`,
+  ));
 }
 
 function renderAssistant(record, final) {
@@ -5904,12 +6094,16 @@ function toolPresentation(tool, preview) {
     // Previews may be truncated; keep the original text available below.
   }
   const kind = tool === 'host_exec' ? 'exec' : tool === 'host_write' ? 'write'
-    : tool === 'host_patch' ? 'patch' : tool === 'host_search' ? 'search' : 'generic';
+    : tool === 'host_patch' ? 'patch' : tool === 'host_search' ? 'search'
+      : tool === 'task' ? 'task' : 'generic';
   const result = {
     label: kind === 'exec' ? 'RUN' : kind === 'write' ? 'WRITE'
-      : kind === 'patch' ? 'EDIT' : kind === 'search' ? 'SEARCH' : tool,
+      : kind === 'patch' ? 'EDIT' : kind === 'search' ? 'SEARCH'
+        : kind === 'task' ? 'TASK' : tool,
     target: kind === 'exec' ? 'Command preview unavailable'
-      : kind === 'search' ? 'Search preview unavailable' : kind !== 'generic' ? 'Preview unavailable' : '',
+      : kind === 'search' ? 'Search preview unavailable'
+        : kind === 'task' ? 'Task preview unavailable'
+          : kind !== 'generic' ? 'Preview unavailable' : '',
     targetKnown: false,
     kind, sections: [],
   };
@@ -5924,6 +6118,28 @@ function toolPresentation(tool, preview) {
   if (kind === 'search' && typeof args.query === 'string' && typeof args.path === 'string') {
     result.target = `${JSON.stringify(args.query)} in ${args.path === '.' ? 'project root' : args.path}`;
     result.targetKnown = true;
+  }
+  if (tool === 'task') {
+    const action = typeof args.action === 'string' ? args.action : '';
+    const taskId = typeof args.task_id === 'string' ? args.task_id : '';
+    if (action === 'list') {
+      result.target = 'List background tasks';
+      result.targetKnown = true;
+    } else if (action === 'output' && taskId) {
+      const stream = typeof args.stream === 'string' && args.stream ? args.stream : 'stdout';
+      result.target = `Read ${stream} output · ${taskId}`;
+      result.targetKnown = true;
+    } else if (action === 'wait' && taskId) {
+      const timeout = Number.isFinite(args.timeout_ms) ? ` · ${args.timeout_ms} ms` : '';
+      result.target = `Wait · ${taskId}${timeout}`;
+      result.targetKnown = true;
+    } else if (action === 'stop' && taskId) {
+      result.target = `Stop · ${taskId}`;
+      result.targetKnown = true;
+    } else if (action) {
+      result.target = `Task · ${action}`;
+    }
+    return result;
   }
   if (tool === 'host_exec' && Array.isArray(args.argv)
     && args.argv.length && args.argv.every((arg) => typeof arg === 'string')) {
@@ -6313,7 +6529,11 @@ function appendToolSection(body, section, inspect = null) {
     for (const row of section.rows) diff.append(node('span', `tool-diff-line ${row.style}`, row.text));
     if (section.unchanged) diff.textContent = 'No changes';
     root.append(diff);
-    if (section.truncated) root.append(node('span', 'inline-warning', 'Diff preview truncated in this view'));
+    if (section.truncated) root.append(node(
+      'span',
+      'inline-warning',
+      `Diff preview truncated at ${MAX_TOOL_CHARS.toLocaleString('en-US')} characters in this view.`,
+    ));
     body.append(root);
     return;
   }
@@ -6325,7 +6545,11 @@ function appendToolSection(body, section, inspect = null) {
     pre.textContent = text;
   }
   root.append(pre);
-  if (text.length < section.text.length) root.append(node('span', 'inline-warning', 'Preview truncated in this view'));
+  if (text.length < section.text.length) root.append(node(
+    'span',
+    'inline-warning',
+    `Preview truncated at ${MAX_TOOL_CHARS.toLocaleString('en-US')} characters in this view.`,
+  ));
   body.append(root);
 }
 
@@ -6556,7 +6780,11 @@ function updateToolOutput(detail) {
       if (piece.length < visible.length && !record.truncated) {
         flushText();
         record.truncated = true;
-        record.meta.append(node('span', '', 'Output truncated in this view'));
+        record.meta.append(node(
+          'span',
+          '',
+          `Output truncated at ${MAX_TOOL_CHARS.toLocaleString('en-US')} characters in this view.`,
+        ));
       }
     }
   }
@@ -6659,8 +6887,14 @@ function finishTool(detail) {
     if (typeof outcome.effect === 'string') record.meta.append(node('span', '', `Effect: ${outcome.effect}`));
     if (typeof outcome.evidence === 'string') record.meta.append(node('span', '', `Evidence: ${outcome.evidence}`));
   }
-  if (outcome.truncated) record.meta.append(node('span', '', 'Server truncated output'));
-  if (record.truncated) record.meta.append(node('span', '', 'View truncated output'));
+  if (outcome.truncated) record.meta.append(node('span', '', 'The server truncated this tool output.'));
+  if (record.truncated) {
+    record.meta.append(node(
+      'span',
+      '',
+      `This view shows the first ${MAX_TOOL_CHARS.toLocaleString('en-US')} characters of the output.`,
+    ));
+  }
   if (delegated?.usage) record.meta.append(node('span', '', delegated.usage));
   if (delegated?.helperUsage) record.helperUsage = delegated.helperUsage;
 }
@@ -6914,7 +7148,11 @@ function finishRun(detail, { fromSnapshot = false } = {}) {
   }
   const outcome = selectedOutcome(detail.outcome);
   setRunStatus(outcome, outcomeTone(detail.outcome));
+  const finishedAt = Date.now();
   appendRunSummary(detail, fromSnapshot);
+  if (session && run) {
+    rememberSession(session, { lastRun: { ...detail, run, usage: state.lastUsage, finishedAt } });
+  }
   state.imageRetry = null;
   renderHelperStatus();
   updateSessionDisplay();
@@ -6948,13 +7186,13 @@ function persistenceLabel(value) {
   }
 }
 
-function appendRunSummary(detail, fromSnapshot) {
+function appendRunSummary(detail, fromSnapshot, restored) {
   const card = node('div', 'run-card');
   card.dataset.outcome = detail.outcome || 'unknown';
   const actions = node('div', 'run-actions');
-  const text = [...state.assistantItems.values()].map((record) => record.text).filter(Boolean).join('\n\n');
+  const text = restored ? '' : [...state.assistantItems.values()].map((record) => record.text).filter(Boolean).join('\n\n');
   if (text) actions.append(copyButton(text));
-  actions.append(usageChip(detail));
+  actions.append(usageChip(detail, restored ? restored.usage ?? null : undefined));
   if (detail.outcome !== 'completed') {
     const outcome = node('span', 'run-outcome', selectedOutcome(detail.outcome));
     outcome.dataset.outcome = detail.outcome || 'unknown';
@@ -6967,7 +7205,8 @@ function appendRunSummary(detail, fromSnapshot) {
     actions.append(persistence);
   }
   if (fromSnapshot) actions.append(node('span', 'run-fact', 'Confirmed by snapshot'));
-  const time = node('time', 'run-time', new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  const time = node('time', 'run-time', new Date(restored?.finishedAt || Date.now())
+    .toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
   actions.append(time);
   card.append(actions);
   if (detail.error && typeof detail.error === 'object') {
@@ -6989,7 +7228,7 @@ function appendRunSummary(detail, fromSnapshot) {
     }
     card.append(errorBlock);
   }
-  if ((state.imageRetry?.text.trim() || state.imageRetry?.files.length)
+  if (!restored && (state.imageRetry?.text.trim() || state.imageRetry?.files.length)
       && detail.outcome === 'failed' && detail.error?.category === 'InvalidInput') {
     const { text, files } = state.imageRetry;
     const session = state.session;
@@ -8103,6 +8342,7 @@ function updateContextEstimate(detail) {
     maxOutput: Number.isFinite(detail.max_output_tokens) ? detail.max_output_tokens : null,
     strategy: typeof detail.compaction_strategy === 'string' ? detail.compaction_strategy : '',
   };
+  if (state.session && !state.replayingSession) rememberSession(state.session, { context: state.context });
   renderContextMeter();
 }
 
@@ -8272,9 +8512,9 @@ function usageBreakdown(usage, protocol) {
   };
 }
 
-function usageChip(detail) {
+function usageChip(detail, usage = state.lastUsage) {
   const provider = sessionProviderEntry();
-  const breakdown = usageBreakdown(state.lastUsage, provider?.protocol);
+  const breakdown = usageBreakdown(usage, provider?.protocol);
   const button = node('button', 'reply-action usage-chip');
   button.type = 'button';
   button.append(icon(ICONS.usage));
@@ -8655,6 +8895,177 @@ dom.openSettings.addEventListener('click', () => {
     else dom.settings.querySelector('[aria-current="page"]')?.focus();
   });
 });
+/* Session task views */
+const taskDialog = document.querySelector('#task-dialog');
+const taskCount = document.querySelector('#task-count');
+const taskSelect = document.querySelector('#task-select');
+const taskStream = document.querySelector('#task-stream');
+const taskOutput = document.querySelector('#task-output');
+const taskRange = document.querySelector('#task-range');
+const taskError = document.querySelector('#task-error');
+const taskNext = document.querySelector('#task-next');
+const taskStop = document.querySelector('#task-stop');
+const taskRefresh = document.querySelector('#task-refresh');
+
+function syncTaskView() {
+  const session = state.connected && state.taskViews && state.session;
+  let view = state.taskView;
+  if (view && (view.session !== session || view.generation !== state.connectGeneration)) {
+    clearTimeout(view.timer);
+    view.list?.abort();
+    view.page?.abort();
+    if (taskDialog.open) taskDialog.close();
+    taskSelect.replaceChildren();
+    taskOutput.textContent = taskRange.textContent = taskError.textContent = '';
+    taskCount.hidden = true;
+    state.taskView = view = null;
+  }
+  if (!session) return;
+  if (!view) {
+    state.taskView = view = {session, generation: state.connectGeneration,
+      path: `/sessions/${encodeURIComponent(session)}/tasks`};
+  }
+  if (document.hidden) {
+    clearTimeout(view.timer);
+    view.timer = null;
+  } else if (!view.timer && !view.unavailable) void pollTasks(view);
+}
+
+function taskStatus(job) {
+  if (job.exit_code != null) return t('Exit {code}', {code: job.exit_code});
+  const name = {running: 'Running', stopping: 'Stopping…', cleanup_pending: 'Cleaning up…',
+    timed_out: 'Timed out', cancelled: 'Cancelled', cleanup_failed: 'Cleanup failed',
+    signalled: 'Signalled'}[job.status];
+  return `${name ? t(name) : job.status}${job.signal ? ` (${job.signal})` : ''}`;
+}
+
+async function pollTasks(view) {
+  if (view !== state.taskView || view.list || document.hidden) return;
+  clearTimeout(view.timer);
+  const controller = view.list = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const {tasks} = await api(view.path, {signal: controller.signal});
+    if (view !== state.taskView) return;
+    view.available = true;
+    const running = tasks.filter(job => job.status === 'running').length;
+    taskCount.hidden = !tasks.length;
+    label(taskCount, 'Tasks · {count}', {count: running});
+    const previous = taskSelect.value;
+    const selected = tasks.find(job => job.task_id === previous)
+      || tasks.find(job => job.status === 'running') || tasks[0];
+    const signature = JSON.stringify(tasks);
+    if (signature !== view.signature) {
+      view.signature = signature;
+      taskSelect.replaceChildren(...tasks.map(job => {
+        const option = node('option', '', `${job.task_id} · ${taskStatus(job)} · ${job.run} / ${job.call}`);
+        option.value = job.task_id;
+        return option;
+      }));
+      taskSelect.value = selected?.task_id || '';
+    }
+    taskStop.disabled = selected?.status !== 'running' || Boolean(view.stopping);
+    taskRefresh.disabled = !selected;
+    if (!selected) {
+      view.page?.abort();
+      taskNext.disabled = true;
+      taskOutput.textContent = t('No background commands.');
+      taskRange.textContent = '';
+    } else if (taskDialog.open && (previous !== taskSelect.value || view.needPage)) {
+      void loadTaskPage();
+    }
+    if (view.listFailed) taskError.textContent = '';
+    view.listFailed = false;
+  } catch (error) {
+    if (view !== state.taskView) return;
+    view.unavailable = [403, 404, 409].includes(error.status);
+    view.available = false;
+    view.listFailed = true;
+    view.page?.abort();
+    view.needPage = true;
+    taskCount.hidden = taskStop.disabled = taskRefresh.disabled = taskNext.disabled = true;
+    taskOutput.textContent = taskRange.textContent = '';
+    taskSelect.replaceChildren();
+    view.signature = null;
+    taskError.textContent = t('Tasks unavailable in this session.');
+  } finally {
+    clearTimeout(timeout);
+    view.list = null;
+    if (view === state.taskView && !document.hidden && !view.unavailable) {
+      view.timer = setTimeout(() => pollTasks(view), taskDialog.open || state.active || !taskCount.hidden ? 2500 : 15000);
+    }
+  }
+}
+
+async function loadTaskPage(offset = 0) {
+  const view = state.taskView;
+  const id = taskSelect.value;
+  if (!view?.available || !id || !taskDialog.open) return;
+  view.needPage = false;
+  view.page?.abort();
+  const controller = view.page = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  taskNext.disabled = true;
+  taskRange.textContent = taskError.textContent = '';
+  taskOutput.textContent = t('Loading…');
+  const current = () => view === state.taskView && view.page === controller && taskDialog.open && id === taskSelect.value;
+  try {
+    const page = await api(`${view.path}/${encodeURIComponent(id)}/output?stream=${taskStream.value}&offset=${offset}`,
+      {signal: controller.signal});
+    if (!current()) return;
+    taskOutput.textContent = page.text || t('No output.');
+    taskOutput.scrollTop = 0;
+    taskRange.textContent = t('Bytes {start}–{next} / {end}', {start: page.offset, next: page.next, end: page.end})
+      + (page.discarded ? t(' · {count} bytes discarded', {count: page.discarded}) : '');
+    view.next = page.next;
+    taskNext.disabled = page.next >= page.end || page.next <= offset;
+  } catch {
+    if (current()) taskOutput.textContent = t('Output unavailable.');
+  } finally {
+    clearTimeout(timeout);
+    if (view.page === controller) view.page = null;
+  }
+}
+
+function openTasks() {
+  const view = state.taskView;
+  if (!view) return;
+  view.needPage = true;
+  taskStream.value = 'stdout';
+  taskDialog.showModal();
+  void pollTasks(view);
+}
+
+taskCount.onclick = openTasks;
+taskSelect.onchange = () => {
+  taskStop.disabled = true;
+  void loadTaskPage();
+  void pollTasks(state.taskView);
+};
+taskStream.onchange = taskRefresh.onclick = () => loadTaskPage();
+taskNext.onclick = () => loadTaskPage(state.taskView.next);
+taskDialog.onclose = () => {
+  if (taskDialog.open) return;
+  state.taskView?.page?.abort();
+  taskOutput.textContent = taskRange.textContent = '';
+};
+taskStop.onclick = async () => {
+  const view = state.taskView;
+  const id = taskSelect.value;
+  if (!view?.available || !id || view.stopping) return;
+  view.stopping = taskStop.disabled = true;
+  taskError.textContent = '';
+  try {
+    await api(`${view.path}/${encodeURIComponent(id)}/stop`, {method: 'POST', body: {}});
+  } catch {
+    if (view === state.taskView && taskSelect.value === id) taskError.textContent = t('Stop not confirmed. Check the command status.');
+  } finally {
+    view.stopping = false;
+    void pollTasks(view);
+  }
+};
+/* End session task views */
+
 dom.closeSettings.addEventListener('click', () => dom.settings.close());
 dom.welcomeConnect.addEventListener('click', () => dom.openSettings.click());
 dom.sideQuestionClose.addEventListener('click', () => dom.sideQuestion.close());
@@ -8665,11 +9076,11 @@ dom.sideQuestion.addEventListener('click', (event) => {
 dom.sideQuestionCopy.addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText(state.sideAnswer || '');
-    dom.sideQuestionCopy.textContent = 'Copied';
+    label(dom.sideQuestionCopy, 'Copied');
   } catch {
-    dom.sideQuestionCopy.textContent = 'Copy failed';
+    label(dom.sideQuestionCopy, 'Copy failed');
   }
-  setTimeout(() => { dom.sideQuestionCopy.textContent = 'Copy answer'; }, 1500);
+  setTimeout(() => label(dom.sideQuestionCopy, 'Copy answer'), 1500);
 });
 dom.modelMenu.addEventListener('toggle', (event) => {
   dom.modelTrigger.setAttribute('aria-expanded', String(event.newState === 'open'));
@@ -9333,6 +9744,22 @@ function attachmentRemoveIcon() {
   return icon;
 }
 
+function draftAttachmentSummary(files) {
+  const images = files.filter((file) => Boolean(imageMime(file)));
+  const textFiles = files.filter((file) => !imageMime(file));
+  const parts = [];
+  if (images.length) {
+    const bytes = images.reduce((total, file) => total + file.size, 0);
+    parts.push(`Images ${images.length}/${MAX_DRAFT_IMAGES} · ${attachmentFileSize(bytes)} · ${MAX_DRAFT_IMAGES - images.length} slots left`);
+  }
+  if (textFiles.length) {
+    const bytes = textFiles.reduce((total, file) => total + file.size, 0);
+    const remaining = Math.max(0, MAX_ATTACHMENT_BYTES - bytes);
+    parts.push(`Text ${textFiles.length}/${MAX_DRAFT_ATTACHMENTS} · ${attachmentFileSize(bytes)} / ${attachmentFileSize(MAX_ATTACHMENT_BYTES)} · ${attachmentFileSize(remaining)} left`);
+  }
+  return parts.join(' · ');
+}
+
 function renderDraftAttachments() {
   const files = state.attachmentDraft || [];
   hideAttachmentTooltip();
@@ -9340,6 +9767,8 @@ function renderDraftAttachments() {
   for (const url of draftImageURLs) URL.revokeObjectURL(url);
   draftImageURLs = [];
   dom.attachmentDraft.hidden = !files.length;
+  const summary = draftAttachmentSummary(files);
+  if (summary) dom.attachmentDraft.append(node('span', 'attachment-summary', summary));
   for (const [index, file] of files.entries()) {
     const isImage = Boolean(imageMime(file));
     const chip = node('span', isImage ? 'attachment-tile' : 'attachment-chip');
@@ -9363,6 +9792,7 @@ function renderDraftAttachments() {
         enlargeImage(thumbnail, preview);
       });
       chip.append(preview);
+      chip.append(node('small', 'attachment-image-badge attachment-size-badge', attachmentFileSize(file.size)));
       if (compress) {
         const badge = node('small', 'attachment-image-badge', 'JPEG');
         badge.setAttribute('aria-label', 'JPEG on send');
@@ -9415,30 +9845,41 @@ function addDraftAttachments(files) {
   let bytes = textFiles.reduce((size, file) => size + file.size, 0);
   let textCount = textFiles.length;
   let imageCount = next.length - textCount;
-  let message = '';
+  const errors = [];
   for (const file of files) {
     if (imageMime(file)) {
-      if (imageCount >= MAX_DRAFT_IMAGES || !file.size) message = 'Attach up to four non-empty PNG or JPEG images.';
-      else { imageCount += 1; next.push(file); }
+      if (!file.size) {
+        errors.push(`${file.name}: empty images cannot be attached.`);
+      } else if (imageCount >= MAX_DRAFT_IMAGES) {
+        errors.push(`${file.name}: image limit is ${MAX_DRAFT_IMAGES}; remove an image before adding another.`);
+      } else {
+        imageCount += 1;
+        next.push(file);
+      }
       continue;
     }
     if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|svg|heic)$/i.test(file.name)) {
-      message = 'Only PNG and JPEG images are supported.';
+      errors.push(`${file.name}: only PNG and JPEG images are supported.`);
       continue;
     }
-    if (!file.size || textCount >= MAX_DRAFT_ATTACHMENTS || bytes + file.size > MAX_ATTACHMENT_BYTES) {
-      message = 'Attach up to four non-empty text files, 24 KiB total.';
-      continue;
+    const remaining = MAX_ATTACHMENT_BYTES - bytes;
+    if (!file.size) {
+      errors.push(`${file.name}: empty text files cannot be attached.`);
+    } else if (textCount >= MAX_DRAFT_ATTACHMENTS) {
+      errors.push(`${file.name}: text file limit is ${MAX_DRAFT_ATTACHMENTS}; remove a text file before adding another.`);
+    } else if (file.size > remaining) {
+      errors.push(`${file.name}: ${attachmentFileSize(file.size)} exceeds the remaining ${attachmentFileSize(remaining)} of the ${attachmentFileSize(MAX_ATTACHMENT_BYTES)} text limit.`);
+    } else {
+      bytes += file.size;
+      textCount += 1;
+      next.push(file);
     }
-    bytes += file.size;
-    textCount += 1;
-    next.push(file);
   }
   if (next.length !== (state.attachmentDraft?.length || 0)) {
     state.attachmentDraft = next;
     state.attachmentDraftId = null;
   }
-  setAttachmentStatus(message);
+  setAttachmentStatus(errors.join(' '));
   renderDraftAttachments();
   updateControls();
 }
@@ -9522,11 +9963,16 @@ async function readDraftImages(files) {
   try {
     for (const file of files) {
       if (file.size > MAX_DRAFT_IMAGE_BYTES) setAttachmentStatus(`Compressing ${file.name} to JPEG…`);
-      const image = await readDraftImage(file);
+      let image;
+      try {
+        image = await readDraftImage(file);
+      } catch (error) {
+        throw new ApiError(400, `${file.name}: ${error.message || 'could not be read.'}`);
+      }
       const padding = image.base64.endsWith('==') ? 2 : image.base64.endsWith('=') ? 1 : 0;
       bytes += image.base64.length / 4 * 3 - padding;
       if (bytes > MAX_DRAFT_IMAGE_BATCH_BYTES) {
-        throw new ApiError(400, 'Images must total no more than 20 MiB after compression. Remove an image and try again.');
+        throw new ApiError(400, `${file.name} would bring the image batch to ${attachmentFileSize(bytes)}, over the ${attachmentFileSize(MAX_DRAFT_IMAGE_BATCH_BYTES)} limit after compression. Remove an image and try again.`);
       }
       images.push(image);
     }
@@ -9572,7 +10018,7 @@ function selectComposerOption(index) {
   }
 }
 
-function showComposerOptions(label, rows, empty) {
+function showComposerOptions(label, rows, empty, note = '') {
   composerMenu.rows = rows;
   composerPalette.replaceChildren();
   let group = rows[0]?.group ? '' : label;
@@ -9594,6 +10040,7 @@ function showComposerOptions(label, rows, empty) {
   dom.message.removeAttribute('aria-activedescendant');
   if (rows.length) selectComposerOption(0);
   else composerPalette.append(node('div', 'composer-palette-heading', empty));
+  if (note) composerPalette.append(node('div', 'composer-palette-note', note));
 }
 
 let skillRequest = null;
@@ -9693,7 +10140,8 @@ function refreshComposerMenu({ immediate = false } = {}) {
       ['model', 'Model', 'Choose a model for the next task', () => dom.modelTrigger.click(), !dom.modelTrigger.disabled],
       ['settings', 'Settings', 'Open nxa settings', () => dom.openSettings.click(), true],
       ['skills', 'Skills', 'Browse and preview local skills', openSkills, true],
-      ['btw', 'Side question', 'Ask separately without changing this conversation', null, true],
+      ['tasks', t('Background commands'), t('Inspect output or stop a command'), openTasks, Boolean(state.taskView?.available)],
+      ['btw', t('Side question'), t('Ask separately without changing this conversation'), null, Boolean(state.session)],
     ];
     const rows = commands.filter(([name, label, , , enabled]) => enabled &&
       `${name} ${label}`.toLowerCase().includes(token.query.toLowerCase()))
@@ -9730,7 +10178,10 @@ function refreshComposerMenu({ immediate = false } = {}) {
         directory: folder,
         path: directory ? `${directory}/${name}` : name,
       }));
-      showComposerOptions(label, [...entries, ...up], 'No matching files or folders');
+      const note = result.truncated === true
+        ? 'More matches exist than can be shown. Refine the search or open a folder.'
+        : '';
+      showComposerOptions(label, [...entries, ...up], 'No matching files or folders', note);
     } catch {
       if (generation === composerMenu.generation) showComposerOptions(label, up, 'Could not browse this directory.');
     }
@@ -9791,9 +10242,23 @@ dom.attachmentPicker.addEventListener('change', () => {
 });
 dom.message.addEventListener('paste', (event) => {
   const files = pastedFiles(event.clipboardData);
-  if (!files.length) return;
-  event.preventDefault();
-  addDraftAttachments(files);
+  if (files.length) {
+    event.preventDefault();
+    addDraftAttachments(files);
+    return;
+  }
+  const text = event.clipboardData?.getData('text/plain') || '';
+  if (text && messageInsertWouldExceed(dom.message, text)) {
+    event.preventDefault();
+    markMessageLimitRejected();
+  }
+});
+dom.message.addEventListener('beforeinput', (event) => {
+  const inserted = messageInsertionText(event);
+  if (inserted !== null && messageInsertWouldExceed(dom.message, inserted)) {
+    event.preventDefault();
+    markMessageLimitRejected();
+  }
 });
 let leaveComposerOnTab = false;
 dom.message.addEventListener('blur', () => {
@@ -9810,6 +10275,7 @@ dom.message.addEventListener('compositionstart', () => {
 });
 dom.message.addEventListener('compositionend', () => refreshComposerMenu());
 dom.message.addEventListener('input', (event) => {
+  syncMessageLimitState();
   updateControls();
   if (!event.isComposing) refreshComposerMenu();
 });
@@ -9849,9 +10315,11 @@ function handleComposerKeydown(event) {
     if (!event.repeat) chooseToolsMode(!state.readOnlyNextTask);
     return;
   }
-  if (event.key !== 'Enter' || event.shiftKey) return;
+  if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  dom.composer.requestSubmit();
+  if (event.repeat) return;
+  if (plainKey && state.active) void sendMessage({ steer: true });
+  else dom.composer.requestSubmit();
 }
 dom.message.addEventListener('keydown', handleComposerKeydown);
 function focusComposerFromClick(event) {
@@ -9864,7 +10332,6 @@ dom.composer.addEventListener('submit', (event) => {
   event.preventDefault();
   void sendMessage();
 });
-dom.steerRun.addEventListener('click', () => void sendMessage({ steer: true }));
 
 dom.cancel.addEventListener('click', () => void cancelRun());
 dom.newSession.addEventListener('click', () => startNewSession());
@@ -9909,6 +10376,7 @@ window.addEventListener('pageshow', (event) => {
 });
 
 document.addEventListener('visibilitychange', () => {
+  if (state.taskViews) syncTaskView();
   resumeInboxFollowers();
   if (document.hidden) {
     if (state.healthTimer) {

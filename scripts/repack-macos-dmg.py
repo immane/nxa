@@ -90,7 +90,67 @@ def decode(run, fork):
     return data
 
 
-def repack(source):
+def data_boundaries(raw, binary):
+    """Locate data in the signed arm64 Mach-O, never in the Swift launcher."""
+    if not binary:
+        return []
+    base = raw.find(binary)
+    if base < 0 or base % SECTOR:
+        # Fragmented files cannot be mapped by adding a single base offset.
+        return []
+    require(struct.unpack_from("<II", binary) == (0xFEEDFACF, 0x0100000C),
+            "expected a thin arm64 multicall executable")
+    count, size = struct.unpack_from("<II", binary, 16)
+    pos = 32
+    end = pos + size
+    require(end <= len(binary), "truncated Mach-O load commands")
+    offsets = {}
+    for _ in range(count):
+        command, length = struct.unpack_from("<II", binary, pos)
+        require(8 <= length <= end - pos, "invalid Mach-O load command")
+        if command == 0x19:  # LC_SEGMENT_64 followed by section_64 records
+            require(length >= 72, "truncated Mach-O segment")
+            sections = struct.unpack_from("<I", binary, pos + 64)[0]
+            require(length == 72 + sections * 80, "invalid Mach-O section table")
+            for section in range(pos + 72, pos + length, 80):
+                name, segment, _, _, offset = struct.unpack_from("<16s16sQQI", binary, section)
+                offsets[segment.rstrip(b"\0"), name.rstrip(b"\0")] = offset
+        pos += length
+    require(pos == end, "inconsistent Mach-O load commands")
+    keys = [(b"__TEXT", b"__gcc_except_tab"), (b"__TEXT", b"__const"),
+            (b"__TEXT", b"__unwind_info"), (b"__DATA_CONST", b"__got")]
+    # Keep the code-only strategy on other linker layouts.
+    cuts = [base + offsets.get(key, 0) for key in keys]
+    cuts = [(cut + SECTOR // 2 - 1) // SECTOR * SECTOR for cut in cuts]
+    bounds = [base, *cuts, base + len(binary)]
+    return cuts if all(a < b for a, b in zip(bounds, bounds[1:])) else []
+
+
+def compress(raw, code):
+    if code:
+        # ARM64 BCJ and four-byte literal contexts suit instructions.
+        filters = ["--arm64"]
+        modes = ["lc=2,lp=2" + tuning
+                 for tuning in ("", ",nice=128", ",nice=64", ",nice=40",
+                                ",mf=bt3", ",mf=bt2", ",mf=bt2,nice=128")]
+    else:
+        # Avoid rewriting data as branches. Try byte-oriented contexts for
+        # strings and tables, and aligned contexts for unwind records.
+        filters = []
+        modes = ["lc=1,lp=0,pb=0,mf=bt3", "lc=2,lp=0,pb=0",
+                 "lc=0,lp=2,pb=3,nice=40", "lc=0,lp=2,pb=3,nice=40,mf=bt2",
+                 "lc=1,lp=0,pb=3,nice=40"]
+    packed = min(
+        (xz(raw, "--threads=1", "--check=none", *filters,
+            "--lzma2=preset=9e,dict=8MiB," + mode) for mode in modes),
+        key=len,
+    )
+    require(xz(packed, "--decompress", "--memlimit-decompress=16MiB") == raw,
+            "recompressed ULMO run differs from the source")
+    return packed
+
+
+def repack(source, multicall=None):
     footer, metadata, fork, sectors = load(source)
     output = bytearray()
     hfs_partitions = replaced = 0
@@ -110,36 +170,22 @@ def repack(source):
                         output.extend(fork[offset:offset + size])
                 continue
 
-            def emit(group):
-                raw = b"".join(decode(run, fork) for run in group)
-                # Code dominates the app bundle; retain the four-byte
-                # instruction alignment in the literal contexts after BCJ.
-                # Code and data runs favour different match search lengths.
-                # Keep the original as a candidate; decoder requirements stay fixed.
-                packed = min(
-                    (xz(raw, "--threads=1", "--check=none", "--arm64",
-                        "--lzma2=preset=9e,dict=8MiB,lc=2,lp=2" + tuning)
-                     for tuning in ("", ",nice=128", ",nice=64", ",nice=40", ",mf=bt3")),
-                    key=len,
-                )
-                require(xz(packed, "--decompress", "--memlimit-decompress=16MiB") == raw,
-                        "recompressed ULMO run differs from the source")
-                length = len(raw) // SECTOR
-                encoded_runs.append((XZ, group[0][1], group[0][2], length, len(output), len(packed)))
-                output.extend(packed)
-                buffer = struct.unpack_from(">I", header, 32)[0]
-                struct.pack_into(">I", header, 32, max(buffer, length * 3 // 2 + 2))
-
-            group = []
-            length = 0
-            for run in segment:
-                if length + run[3] > MAX_RUN_SECTORS:
-                    emit(group)
-                    group, length = [], 0
-                group.append(run)
-                length += run[3]
-                replaced += 1
-            emit(group)
+            group = list(segment)
+            replaced += len(group)
+            raw = b"".join(decode(run, fork) for run in group)
+            cuts = data_boundaries(raw, multicall)
+            start = 0
+            for end in [*cuts, len(raw)]:
+                while start < end:
+                    block = raw[start:min(end, start + MAX_RUN_SECTORS * SECTOR)]
+                    packed = compress(block, code=not cuts or start < cuts[0])
+                    first = group[0][2] + start // SECTOR
+                    length = len(block) // SECTOR
+                    encoded_runs.append((XZ, group[0][1], first, length, len(output), len(packed)))
+                    output.extend(packed)
+                    buffer = struct.unpack_from(">I", header, 32)[0]
+                    struct.pack_into(">I", header, 32, max(buffer, length * 3 // 2 + 2))
+                    start += len(block)
         struct.pack_into(">I", header, 200, len(encoded_runs))
         item["Data"] = bytes(header) + b"".join(RUN.pack(*run) for run in encoded_runs)
 
@@ -161,12 +207,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--multicall", type=Path, help="signed arm64 executable in the image")
     args = parser.parse_args()
     try:
         with args.source.open("rb") as source:
             original = source.read(MAX_DISK_SECTORS * SECTOR + 1)
         require(len(original) <= MAX_DISK_SECTORS * SECTOR, "input image is too large")
-        packed = repack(original)
+        packed = repack(original, args.multicall.read_bytes() if args.multicall else None)
         with args.destination.open("xb") as destination:
             destination.write(packed)
     except (OSError, KeyError, ValueError, struct.error, subprocess.SubprocessError) as error:

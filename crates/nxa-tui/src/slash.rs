@@ -1,8 +1,8 @@
 //! Desktop commands entered in the viewport command line.
 //!
 //! Commands are parsed only after the user presses Enter. Composer input
-//! beginning with `/` is ordinary prompt text except for the exact `/connect`
-//! shortcut handled by the composer. Unknown commands are reported,
+//! beginning with `/` is ordinary prompt text except for exact composer
+//! shortcuts (`/connect` and the internal `/tasks`). Unknown commands are reported,
 //! never guessed, and command names match exactly (lowercase).
 
 /// Local desktop command. Only [`SlashCommand::Quit`] leaves the loop;
@@ -17,6 +17,11 @@ pub enum SlashCommand {
     Model(Option<String>),
     /// Show the last observed input/output token counters.
     Usage,
+    /// Inspect, resume or clear prompts waiting for this session.
+    Queue(String),
+    /// Inspect session-owned background commands.
+    #[cfg(feature = "session-tasks-internal")]
+    Tasks,
     /// List local user Skills or preview one exact ID.
     Skills(Option<String>),
     /// Inspect or switch the local conversation session.
@@ -122,6 +127,9 @@ impl SlashCommand {
                 }
             }
             "usage" => SlashCommand::Usage,
+            "queue" => SlashCommand::Queue(args.to_owned()),
+            #[cfg(feature = "session-tasks-internal")]
+            "tasks" if args.is_empty() => SlashCommand::Tasks,
             "skills" => SlashCommand::Skills((!args.is_empty()).then(|| args.to_owned())),
             "s" | "session" => SlashCommand::Session(if word == "s" && args.is_empty() {
                 SessionArgs::Pick
@@ -143,6 +151,7 @@ impl SlashCommand {
          :m, :model — open the model picker\n\
          :m <id>, :model <id>, :model set <id> — select an exact configured model\n\
          :usage — show observed input/output tokens\n\
+         :queue [resume|clear] — inspect or manage waiting prompts\n\
          :skills [user:<name>] — list local Skills or preview one\n\
          :skills use user:<name> | :skills clear — select or remove the next task’s Skill\n\
          Ctrl+S, :s, :session — choose a live or saved session\n\

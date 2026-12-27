@@ -8,7 +8,7 @@ use super::{
     EventStream, TempDir, bin, child_create_session, child_options, child_snapshot_json,
     child_submit, http_request, next_child_event, serve,
 };
-use nxa_wire::{StdioClient, encode_run_event};
+use nxa_wire::{Op, StdioClient, encode_run_event};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -539,7 +539,7 @@ fn run_http() -> (Value, FixtureState) {
     )
 }
 
-fn run_stdio() -> (Value, FixtureState) {
+fn run_stdio(task_views: bool) -> (Value, FixtureState) {
     let root = TempDir::new("explore-stdio");
     let workspace = prepare_workspace(&root);
     let (endpoint, state) = provider_fixture();
@@ -562,9 +562,30 @@ fn run_stdio() -> (Value, FixtureState) {
         OsString::from("--network"),
         OsString::from("disabled"),
     ];
-    let (client, _) = StdioClient::spawn_with_options(&bin(), &args, child_options(&root))
+    let (client, ready) = StdioClient::spawn_with_options(&bin(), &args, child_options(&root))
         .expect("stdio child starts");
-    let (session, created) = child_create_session(&client, Some("model-a"), true);
+    let op = if task_views {
+        assert!(
+            ready.supports("task-views-v1"),
+            "stdio child lacks task views: {:?}",
+            ready.capabilities
+        );
+        Op::TaskSessionCreate {
+            model: Some("model-a".into()),
+            project_root: None,
+            helpers: true,
+        }
+    } else {
+        Op::SessionCreate {
+            model: Some("model-a".into()),
+            project_root: None,
+            helpers: true,
+        }
+    };
+    let (session, created) = child_create_session(&client, op);
+    if task_views {
+        assert_eq!(created["task_views"], true, "{created}");
+    }
     assert_eq!(created["helpers"], true, "{created}");
     assert_eq!(created["writable"], true, "{created}");
     let mut receiver = client.register_session(session.clone());
@@ -620,7 +641,12 @@ fn real_loopback_explore_explicit_collection_matches_across_transports() {
         return;
     }
     let (http, http_fixture) = run_http();
-    let (child, child_fixture) = run_stdio();
+    // Authenticated development sessions expose the task tool on HTTP, while
+    // stdio only installs the same tools for an explicit task-view session.
+    let parent_tools = http["tool_visibility"]["common_parent_tools"]
+        .as_array()
+        .expect("parent tools");
+    let (child, child_fixture) = run_stdio(find_tool(parent_tools, "task").is_some());
     assert_eq!(child, http, "HTTP and stdio Explore runs differ");
     let common = &http;
     assert_eq!(common["submit_reply"], "accepted");
@@ -641,9 +667,6 @@ fn real_loopback_explore_explicit_collection_matches_across_transports() {
         .map(|tool| tool["function"]["name"].as_str().expect("child tool name"))
         .collect::<Vec<_>>();
     assert_eq!(child_tools, vec!["host_list", "host_read", "host_search"]);
-    let parent_tools = common["tool_visibility"]["common_parent_tools"]
-        .as_array()
-        .expect("parent tools");
     assert!(
         parent_tools
             .iter()

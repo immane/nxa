@@ -5,7 +5,7 @@ fn main() {
     let mut web = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web");
     if let Some(esbuild) = env::var_os("NXA_ESBUILD") {
         let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-        for file in ["app.js", "app.css"] {
+        for file in ["app.js", "app.css", "i18n.mjs", "zh-CN.mjs"] {
             println!("cargo:rerun-if-changed=web/{file}");
             let status = Command::new(&esbuild)
                 .arg(web.join(file))

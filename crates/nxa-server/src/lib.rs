@@ -32,7 +32,9 @@
 //!
 //! # Protocol (v1, unstable, test-only)
 //!
-//! - `GET /health` -> `{"status":"ok"}`.
+//! - `GET /health` -> `{"status":"ok","scope":"loopback"}`. The internal
+//!   `session-tasks-internal` build on macOS/Linux also advertises
+//!   `"task_views":true`; clients must not poll task views when it is absent.
 //! - `POST /sessions` -> `201 {"session": "<id>"}`. One
 //!   [`nxa_runtime::Runtime`] per
 //!   session: sessions never alias runs, calls, or approvals, and a second
@@ -63,6 +65,15 @@
 //!   (`409`) by the runtime, exactly as over the in-process port.
 //!   Approval additionally accepts `"scope":"session-directory"` for
 //!   the runtime-published directory in development mode (default: once).
+//! - `GET /sessions/{sid}/tasks` -> `200 {"tasks":[...]}` for live
+//!   authenticated development sessions in the internal macOS/Linux build.
+//!   `GET /sessions/{sid}/tasks/{task_id}/output?stream=stdout&offset=0`
+//!   returns one bounded page directly, and `POST
+//!   /sessions/{sid}/tasks/{task_id}/stop` with `{}` returns the current
+//!   snapshot directly. Unknown sessions or foreign/expired tasks are `404`;
+//!   ineligible sessions (`403`) and revoked command authority (`409`) are
+//!   refused without fallback. Polling task views never refreshes idle
+//!   session activity and cannot keep an idle session alive.
 //! - `GET /sessions/{sid}/runs/{rid}/events` -> `text/event-stream`. One
 //!   subscriber per session at a time (`409` while one is attached); each
 //!   event is emitted once as `data: {...}` with the per-run sequence in

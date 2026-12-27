@@ -107,6 +107,8 @@ pub struct Policy {
     exploration: bool,
     helper_patch: bool,
     windows_workspace: bool,
+    #[cfg(feature = "session-tasks-internal")]
+    session_commands: bool,
 }
 
 impl Policy {
@@ -140,6 +142,8 @@ impl Policy {
             exploration: false,
             helper_patch: false,
             windows_workspace: false,
+            #[cfg(feature = "session-tasks-internal")]
+            session_commands: false,
         }
     }
 
@@ -158,6 +162,8 @@ impl Policy {
             exploration: false,
             helper_patch: false,
             windows_workspace: false,
+            #[cfg(feature = "session-tasks-internal")]
+            session_commands: false,
         }
     }
 
@@ -174,6 +180,12 @@ impl Policy {
 
     pub fn is_development(&self) -> bool {
         self.development.is_some()
+    }
+
+    /// Enable only alongside the host's session-bound executor and task control.
+    #[cfg(feature = "session-tasks-internal")]
+    pub fn enable_session_commands(&mut self) {
+        self.session_commands = self.is_development();
     }
 
     /// Authorize the create-only NTFS writer and the MXC PowerShell port
@@ -281,6 +293,20 @@ impl Policy {
             return Ok(false);
         }
         let target = self.development_target(call)?;
+        #[cfg(feature = "session-tasks-internal")]
+        {
+            // Background, steering, and queued follow-up starts inherit the
+            // same per-call permission decision as foreground execution.
+            if background_scope(call)?.is_some() && !self.session_commands {
+                return Ok(true);
+            }
+            if self.session_commands
+                && access == ToolAccess::Process
+                && call.tool().name() == "task"
+            {
+                return Ok(false);
+            }
+        }
         if let Some(path) = target {
             Ok(!policy.is_automatic(&path)
                 && !directories
@@ -353,7 +379,7 @@ impl Policy {
         if self.call_requires_approval(call, directories, access)? {
             return Err(policy_error(
                 ErrorCategory::PermissionDenied,
-                "external directory needs approval",
+                "tool call needs approval",
             ));
         }
         self.approval_scope(call)
@@ -656,6 +682,11 @@ impl Policy {
             if call.tool().name() == "host_archive" {
                 return self.authorize(call);
             }
+            #[cfg(feature = "session-tasks-internal")]
+            if let Some(scope) = background_scope(call)? {
+                self.development_target(call)?;
+                return bounded_scope(scope);
+            }
             return match self.development_target(call)? {
                 Some(path) => {
                     let scope = if call.tool().name() == "host_exec" {
@@ -723,6 +754,20 @@ impl Policy {
         let escaped = escape_controls(&json);
         reject_secret_text(&escaped)?;
         let name = call.tool().name();
+        #[cfg(feature = "session-tasks-internal")]
+        let name = if name == "host_exec" && args.get("background") == Some(&Value::Bool(true)) {
+            match args.get("delivery").and_then(Value::as_str) {
+                Some("queue") => {
+                    "host_exec (background: may continue after this run and start one new read-only model turn with usage charges)"
+                }
+                Some("steer") => {
+                    "host_exec (background: may continue after this run; notify only this run)"
+                }
+                _ => "host_exec (background: may continue after this run)",
+            }
+        } else {
+            name
+        };
         let preview = format!("{name} {escaped}");
         if preview.len() > MAX_SUMMARY_BYTES {
             return Err(policy_error(
@@ -1037,6 +1082,36 @@ fn policy_error(category: ErrorCategory, message: &'static str) -> AgentError {
         .expect("static safe policy message builds")
 }
 
+#[cfg(feature = "session-tasks-internal")]
+fn background_scope(call: &ToolCall) -> Result<Option<&'static str>, AgentError> {
+    if call.tool().name() != "host_exec" {
+        return Ok(None);
+    }
+    let args = parse_object_args(call)?;
+    let invalid = || {
+        policy_error(
+            ErrorCategory::PermissionDenied,
+            "invalid background command scope or delivery",
+        )
+    };
+    if args.get("background") != Some(&Value::Bool(true)) {
+        return if args.contains_key("delivery") {
+            Err(invalid())
+        } else {
+            Ok(None)
+        };
+    }
+    if args.contains_key("write_dir") {
+        return Err(invalid());
+    }
+    match args.get("delivery") {
+        None => Ok(Some("exec:background")),
+        Some(value) if value == "queue" => Ok(Some("exec:background:queue")),
+        Some(value) if value == "steer" => Ok(Some("exec:background:steer")),
+        _ => Err(invalid()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1223,6 +1298,119 @@ mod tests {
             ToolAccess::Unknown,
         ] {
             assert!(policy.requires_approval(access, &custom), "{access:?}");
+        }
+    }
+
+    #[cfg(feature = "session-tasks-internal")]
+    #[test]
+    fn background_commands_inherit_foreground_consent() {
+        let mut policy = Policy::development(&std::env::temp_dir()).unwrap();
+        policy.enable_session_commands();
+        let foreground = call("host_exec", M0_REVISION, r#"{"argv":["true"]}"#);
+        let bg = call(
+            "host_exec",
+            M0_REVISION,
+            r#"{"argv":["true"],"background":true}"#,
+        );
+        assert_eq!(
+            policy
+                .call_requires_approval(&bg, &[], ToolAccess::Process)
+                .unwrap(),
+            policy
+                .call_requires_approval(&foreground, &[], ToolAccess::Process)
+                .unwrap()
+        );
+        assert_eq!(
+            policy
+                .authorize_with_directories(&bg, &[], ToolAccess::Process)
+                .unwrap()
+                .as_str(),
+            "exec:background"
+        );
+        assert!(policy.approval_preview(&bg).unwrap().contains("background"));
+        let external = call(
+            "host_exec",
+            M0_REVISION,
+            r#"{"argv":["true"],"write_dir":".","background":true}"#,
+        );
+        assert!(policy.approval_scope(&external).is_err());
+        assert!(
+            policy
+                .authorize_with_directories(&external, &[], ToolAccess::Process)
+                .is_err()
+        );
+        for mode in ["steer", "queue"] {
+            let request = call(
+                "host_exec",
+                M0_REVISION,
+                &format!(r#"{{"argv":["true"],"background":true,"delivery":"{mode}"}}"#),
+            );
+            assert_eq!(
+                policy
+                    .call_requires_approval(&request, &[], ToolAccess::Process)
+                    .unwrap(),
+                policy
+                    .call_requires_approval(&foreground, &[], ToolAccess::Process)
+                    .unwrap(),
+                "{mode} must match foreground policy"
+            );
+            assert_eq!(
+                policy
+                    .authorize_with_directories(&request, &[], ToolAccess::Process)
+                    .unwrap()
+                    .as_str(),
+                format!("exec:background:{mode}")
+            );
+            assert_eq!(
+                policy.approval_scope(&request).unwrap().as_str(),
+                format!("exec:background:{mode}")
+            );
+        }
+        for args in [
+            r#"{"argv":["true"],"delivery":"queue"}"#,
+            r#"{"argv":["true"],"background":true,"delivery":"invalid"}"#,
+        ] {
+            let request = call("host_exec", M0_REVISION, args);
+            assert!(
+                policy
+                    .call_requires_approval(&request, &[], ToolAccess::Process)
+                    .is_err()
+            );
+        }
+    }
+
+    #[cfg(feature = "session-tasks-internal")]
+    #[test]
+    fn task_tool_is_automatic_only_for_bound_session_controls() {
+        let unbound = Policy::development(&std::env::temp_dir()).unwrap();
+        let mut policy = unbound.clone();
+        policy.enable_session_commands();
+        for args in [
+            r#"{"action":"list"}"#,
+            r#"{"action":"output","task_id":"t1"}"#,
+            r#"{"action":"wait","task_id":"t1"}"#,
+            r#"{"action":"stop","task_id":"t1"}"#,
+        ] {
+            let control = call("task", M0_REVISION, args);
+            assert_eq!(
+                policy
+                    .authorize_with_directories(&control, &[], ToolAccess::Process)
+                    .unwrap()
+                    .as_str(),
+                "tool:task"
+            );
+            for other in [&unbound, &Policy::m0_test()] {
+                assert!(
+                    other
+                        .authorize_with_directories(&control, &[], ToolAccess::Process)
+                        .is_err()
+                );
+            }
+            assert!(
+                policy
+                    .authorize_with_directories(&control, &[], ToolAccess::Unknown)
+                    .is_err()
+            );
         }
     }
 

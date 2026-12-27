@@ -81,12 +81,17 @@ pub mod fs;
 
 #[cfg(unix)]
 pub use exec::SandboxedExecutor;
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+pub use exec::tasks::SessionTasks;
 #[cfg(unix)]
 pub use fs::{ScopedLister, ScopedPatcher, ScopedReader, ScopedSearcher, ScopedWriter};
 #[cfg(unix)]
 pub use ownership::{EditProject, MutationOwnership};
 #[cfg(unix)]
-pub use project_image::ProjectImageReader;
+pub use project_image::{ProjectBrowse, ProjectImageReader};
 #[cfg(unix)]
 pub mod plugins;
 
@@ -95,7 +100,9 @@ mod windows_project;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod windows_read;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-pub use windows_project::{ProjectImageReader, project_read_tools, windows_workspace_read_tools};
+pub use windows_project::{
+    ProjectBrowse, ProjectImageReader, project_read_tools, windows_workspace_read_tools,
+};
 #[cfg(all(
     target_os = "windows",
     target_arch = "x86_64",

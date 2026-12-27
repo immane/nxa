@@ -15,7 +15,8 @@ DMG="$OUT/nxa-macos-arm64.dmg"
 APP="$OUT/nxa.app"
 TARGET=aarch64-apple-darwin
 PROFILE=release-package
-BUILD="$ROOT/target/stage4-implementation"
+# Keep older deployment-target artifacts out of the package cache.
+BUILD="$ROOT/target/package-macos13"
 APP_ICON="$ROOT/docs/icons/nxa-icon-1024.png"
 VERSION=$(awk -F '"' '/^version = / { print $2; exit }' "$ROOT/crates/nxa-tui/Cargo.toml" | sed 's/-.*//')
 SWIFTC=${SWIFTC:-$(xcrun --sdk macosx --find swiftc)}
@@ -45,8 +46,11 @@ if ! xz --arm64 --lzma2 </dev/null >/dev/null; then
 fi
 # Repeated ARM64 instruction sequences compress better in ULMO than the
 # smaller executable produced by outlining. Scope this to the final LTO link.
-CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z cargo rustc --profile "$PROFILE" --locked \
-  --target "$TARGET" --target-dir "$BUILD" -p nxa-cli --features container --bin nxa \
+# Match the launcher and Info.plist. Targeting macOS 13 also reduces the
+# compressed size of the bundled multicall executable.
+MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z \
+  cargo rustc --profile "$PROFILE" --locked \
+  --target "$TARGET" --target-dir "$BUILD" -p nxa-cli --features container,session-tasks-internal --bin nxa \
   -- -C llvm-args=--enable-machine-outliner=never
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -54,11 +58,21 @@ cp "$ROOT/packaging/macos/Info.plist" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 install -m 755 "$BUILD/$TARGET/$PROFILE/nxa" "$APP/Contents/Resources/nxa"
 install -m 755 "$ROOT/scripts/config.sh" "$APP/Contents/Resources/nxa-config-multicall"
-"$SWIFTC" -sdk "$MACOS_SDK" -target arm64-apple-macos13.0 -parse-as-library -framework AppKit -framework Security -framework WebKit \
+# Pass the SDK to the Clang link step too. Otherwise the launcher can record
+# the deployment target as its SDK, changing WKWebView's native scrollbars.
+"$SWIFTC" -sdk "$MACOS_SDK" -target arm64-apple-macos13.0 \
+  -Xclang-linker -isysroot -Xclang-linker "$MACOS_SDK" \
+  -parse-as-library -framework AppKit -framework Security -framework WebKit \
   -Osize -D NXA_MULTICALL "$ROOT/packaging/macos/NXA/main.swift" -o "$APP/Contents/MacOS/nxa"
 # The launcher is re-signed by the packaging step; dropping its local symbols
 # keeps the bundle small without affecting the AppKit/WebKit entry points.
 strip -x "$APP/Contents/MacOS/nxa"
+expected_sdk=$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1,2)
+linked_sdk=$(xcrun vtool -show-build "$APP/Contents/MacOS/nxa" | awk '$1 == "sdk" {print $2}' | cut -d. -f1,2)
+if [ -z "$linked_sdk" ] || [ "$linked_sdk" != "$expected_sdk" ]; then
+  echo "Launcher SDK mismatch: expected $expected_sdk, found ${linked_sdk:-unknown}." >&2
+  exit 1
+fi
 chmod 755 "$APP/Contents/MacOS/nxa"
 
 STAGING=$(mktemp -d "${TMPDIR:-/private/var/folders}/nxa-dmg.XXXXXX")
@@ -87,7 +101,8 @@ ln -s /Applications "$STAGING/disk/Applications"
 # HFS+ compresses smaller than APFS for this bundle. ULMO requires macOS
 # 10.15 or later; the app targets macOS 13.
 hdiutil create -volname "nxa" -srcfolder "$STAGING/disk" -fs HFS+ -format ULMO "$STAGING/stock.dmg"
-python3 "$ROOT/scripts/repack-macos-dmg.py" "$STAGING/stock.dmg" "$STAGING/package.dmg"
+python3 "$ROOT/scripts/repack-macos-dmg.py" "$STAGING/stock.dmg" "$STAGING/package.dmg" \
+  --multicall "$APP/Contents/Resources/nxa"
 BYTES=$(wc -c < "$STAGING/package.dmg")
 if [ "$BYTES" -ge 1474560 ]; then
   echo "DMG exceeds the floppy budget: $BYTES bytes (must be < 1474560)." >&2

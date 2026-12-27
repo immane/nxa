@@ -1,6 +1,6 @@
 //! Persistent plugin inventory shared by the HTTP API and session composition.
 
-use super::{Server, SessionError, ToolsMode, body_json, json, json_response};
+use super::{Server, SessionError, ToolsMode, body_json, error_response, json_response};
 use crate::http::Response;
 use nxa_core::ToolRegistration;
 use nxa_tools::{
@@ -161,9 +161,8 @@ impl Server {
     }
 
     pub(super) fn local_plugins(&self, edit: Option<&Value>) -> Response {
-        self.manage_plugins(edit).unwrap_or_else(|error| {
-            json_response(error.status(), &json::error_body(error.message()))
-        })
+        self.manage_plugins(edit)
+            .unwrap_or_else(|error| error_response(error.status(), error.message()))
     }
 
     fn manage_plugins(&self, edit: Option<&Value>) -> Result<Response, SessionError> {
@@ -312,7 +311,7 @@ impl Server {
                 "Enabled plugins exceed the session tool limit. Disable some to use plugins in new sessions."
             );
         }
-        Ok(json_response(200, &body_json(inventory)))
+        Ok(json_response(200, body_json(inventory)))
     }
 }
 

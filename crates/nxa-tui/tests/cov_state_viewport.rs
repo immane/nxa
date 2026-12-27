@@ -31,7 +31,7 @@ use nxa_core::{
 };
 use nxa_tui::state::{
     AppState, ApprovalGeometry, MAX_APPROVAL_CARD_BYTES, MAX_APPROVAL_FIELD_BYTES,
-    MAX_COMPOSER_BYTES, MAX_RETAINED_ENTRIES,
+    MAX_COMPOSER_BYTES, MAX_PICKER_FILTER_BYTES, MAX_RETAINED_ENTRIES, ModelChoice,
 };
 
 const EXPIRY: Duration = Duration::from_secs(120);
@@ -956,6 +956,66 @@ fn composer_never_exceeds_the_input_limit() {
     assert!(lines.composer_backspace());
     lines.composer_newline();
     assert_eq!(lines.composer().len(), MAX_COMPOSER_BYTES);
+}
+
+#[test]
+fn composer_command_and_picker_limits_explain_rejected_input_once() {
+    let mut composer = AppState::new();
+    for _ in 0..MAX_COMPOSER_BYTES {
+        composer.composer_type('x');
+    }
+    composer.composer_type('x');
+    composer.composer_type('x');
+    assert_eq!(composer.composer().len(), MAX_COMPOSER_BYTES);
+    let transcript = composer.transcript();
+    assert_eq!(
+        transcript
+            .iter()
+            .filter(|line| line.contains("Message limit reached (64 KiB)"))
+            .count(),
+        1,
+        "a full draft emits one notice rather than one per rejected key"
+    );
+
+    let mut command = AppState::new();
+    command.arm_colon();
+    for _ in 0..MAX_PICKER_FILTER_BYTES {
+        command.command_line_push('x');
+    }
+    assert_eq!(
+        command.command_line().map(str::len),
+        Some(MAX_PICKER_FILTER_BYTES)
+    );
+    command.command_line_push('x');
+    command.command_line_push('x');
+    let transcript = command.transcript();
+    assert_eq!(
+        transcript
+            .iter()
+            .filter(|line| line.contains("Command input limit reached (1 KiB)"))
+            .count(),
+        1
+    );
+
+    let mut picker = AppState::new();
+    picker.open_model_picker(vec![ModelChoice {
+        id: "model".to_owned(),
+        provider: "provider".to_owned(),
+    }]);
+    for _ in 0..MAX_PICKER_FILTER_BYTES {
+        picker.picker_push('x');
+    }
+    assert_eq!(picker.picker_filter().len(), MAX_PICKER_FILTER_BYTES);
+    picker.picker_push('x');
+    picker.picker_push('x');
+    let transcript = picker.transcript();
+    assert_eq!(
+        transcript
+            .iter()
+            .filter(|line| line.contains("Search filter limit reached (1 KiB)"))
+            .count(),
+        1
+    );
 }
 
 #[test]

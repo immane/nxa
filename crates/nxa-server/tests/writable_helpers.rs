@@ -139,50 +139,72 @@ struct Fixture {
     web: Listener,
     upstream: Receiver<Request>,
     _mock: Listener,
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    server: Arc<Server>,
     _executor: tokio::runtime::Runtime,
     root: FixtureRoot,
     _private: FixtureRoot,
 }
 
+fn mock_provider(private: &FixtureRoot) -> (UserConfig, Receiver<Request>, Listener) {
+    let (reports, upstream) = mpsc::channel();
+    let mock = Listener::start(move |socket| {
+        reports.send(Request::read(socket)).unwrap();
+    });
+    let mut config = UserConfig::default_config();
+    config
+        .add_provider(
+            ProviderProfile::new(
+                "mock",
+                "Mock",
+                AdapterKind::Direct,
+                Some(format!("http://127.0.0.1:{}/v1", mock.port)),
+                CredentialRef::stored("mock").unwrap(),
+                "parent",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    for id in ["parent", "front", "back"] {
+        config
+            .add_model(ModelEntry::new(id, "mock", id).unwrap())
+            .unwrap();
+    }
+    nxa_config::store_stored_credential_at(&private.0.join("credentials.json"), "mock", "fixture")
+        .unwrap();
+    (config, upstream, mock)
+}
+
 impl Fixture {
     fn new(strict: bool, max_output: usize) -> Self {
+        Self::configured(
+            strict,
+            max_output,
+            nxa_config::ServerSettings::default().session_idle_seconds,
+        )
+    }
+
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    fn new_with_idle(strict: bool, max_output: usize, session_idle_seconds: u64) -> Self {
+        Self::configured(strict, max_output, session_idle_seconds)
+    }
+
+    fn configured(strict: bool, max_output: usize, session_idle_seconds: u64) -> Self {
         let root = FixtureRoot::new();
         let private = FixtureRoot::new();
-        let (reports, upstream) = mpsc::channel();
-        let mock = Listener::start(move |socket| {
-            reports.send(Request::read(socket)).unwrap();
-        });
+        let (config, upstream, mock) = mock_provider(&private);
         let executor = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_time()
             .build()
             .unwrap();
         let mut server = Server::scripted_for_tests(executor.handle().clone());
-        let mut config = UserConfig::default_config();
-        config
-            .add_provider(
-                ProviderProfile::new(
-                    "mock",
-                    "Mock",
-                    AdapterKind::Direct,
-                    Some(format!("http://127.0.0.1:{}/v1", mock.port)),
-                    CredentialRef::stored("mock").unwrap(),
-                    "parent",
-                )
-                .unwrap(),
-            )
-            .unwrap();
-        for id in ["parent", "front", "back"] {
-            config
-                .add_model(ModelEntry::new(id, "mock", id).unwrap())
-                .unwrap();
-        }
-        nxa_config::store_stored_credential_at(
-            &private.0.join("credentials.json"),
-            "mock",
-            "fixture",
-        )
-        .unwrap();
         server.set_config(config, Some(private.0.join("config.json")));
         server
             .set_limits(nxa_core::Limits {
@@ -193,6 +215,7 @@ impl Fixture {
         server
             .set_server_settings(&nxa_config::ServerSettings {
                 exploration_models: vec!["front".into(), "back".into()],
+                session_idle_seconds,
                 ..Default::default()
             })
             .unwrap();
@@ -209,11 +232,21 @@ impl Fixture {
             .unwrap();
         server.set_auth_token(&"a".repeat(64)).unwrap();
         let server = Arc::new(server);
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        let kept_server = Arc::clone(&server);
         let web = Listener::start(move |socket| server.handle_connection(socket));
         Self {
             web,
             upstream,
             _mock: mock,
+            #[cfg(all(
+                feature = "session-tasks-internal",
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            server: kept_server,
             _executor: executor,
             root,
             _private: private,
@@ -259,6 +292,446 @@ impl Fixture {
     fn drain(&self, session: &str, run: &str, count: usize) -> Vec<Value> {
         tool_outcomes(self.web.port, session, run, count)
     }
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
+#[test]
+fn background_command_collects_after_parent_run_and_hides_controls_in_plan() {
+    let f = Fixture::new(false, 8192);
+    let session = f.session(true, false, false);
+    let port = f.web.port;
+    let execute = |tool: &str, args: Value, fail_parent: bool| {
+        let run = f.submit(&session, json!({"input":"command"}));
+        let request = f.request();
+        request.calls(vec![call("operation", tool, args)]);
+        thread::scope(|scope| {
+            let drain = scope.spawn(|| {
+                super::tools_real::observe_tools(port, &session, &run, 1, |event| {
+                    assert_ne!(
+                        event["kind"], "approval-required",
+                        "{tool} requested unexpected approval: {event}"
+                    );
+                });
+            });
+            let next = f.request();
+            let result = next.tool_output(tool);
+            if fail_parent {
+                next.send(
+                    400,
+                    json!({"error":{"message":"fixture rejected follow-up"}}),
+                );
+            } else {
+                next.answer();
+            }
+            drain.join().unwrap();
+            result
+        })
+    };
+    let receipt = execute(
+        "host_exec",
+        json!({"background":true,"argv":["/bin/sh","-c","while [ ! -f release ]; do /bin/sleep 0.05; done; printf done; exit 7"]}),
+        false,
+    );
+    assert_eq!(receipt["started"], true);
+    let listed = execute("task", json!({"action":"list"}), false);
+    assert_eq!(listed[0]["task_id"], receipt["task_id"]);
+    let running = execute(
+        "task",
+        json!({"action":"wait","timeout_ms":0,"task_id":receipt["task_id"]}),
+        false,
+    );
+    assert_eq!(running["status"], "running");
+    std::fs::write(f.root.0.join("release"), "").unwrap();
+    let result = execute(
+        "task",
+        json!({"action":"wait","task_id":receipt["task_id"]}),
+        false,
+    );
+    assert_eq!(result["exit_code"], 7);
+    let output = execute(
+        "task",
+        json!({"action":"output","task_id":receipt["task_id"]}),
+        false,
+    );
+    assert_eq!(output["text"], "done");
+    let live = execute(
+        "host_exec",
+        json!({"background":true,"argv":["/bin/sleep","20"]}),
+        false,
+    );
+    let stopped = execute(
+        "task",
+        json!({"action":"stop","task_id":live["task_id"]}),
+        false,
+    );
+    assert_eq!(stopped["task_id"], live["task_id"]);
+    let terminal = execute(
+        "task",
+        json!({"action":"wait","task_id":live["task_id"]}),
+        false,
+    );
+    assert_eq!(terminal["status"], "cancelled");
+    let abandoned = execute(
+        "host_exec",
+        json!({"background":true,"argv":["/bin/sleep","20"]}),
+        true,
+    );
+    let cancelled = execute(
+        "task",
+        json!({"action":"wait","task_id":abandoned["task_id"]}),
+        false,
+    );
+    assert_eq!(cancelled["status"], "cancelled");
+    let run = f.submit(&session, json!({"input":"plan","mode":"read_only"}));
+    let request = f.request();
+    assert!(
+        !request.1["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| matches!(t["function"]["name"].as_str(), Some("task" | "host_exec")))
+    );
+    request.answer();
+    f.drain(&session, &run, 0);
+}
+
+#[test]
+fn task_delivery_requires_eligible_host_and_explicit_negotiation() {
+    let f = Fixture::new(true, 8192);
+    let body =
+        json!({"provider":"mock","model":"parent","project":"default","task_completions":true});
+    assert_eq!(f.post("/sessions", body).0, 409);
+    let session = f.session(true, false, false);
+    let run = f.submit(&session, json!({"input":"ordinary session"}));
+    let request = f.request();
+    assert!(request.1["tools"].as_array().unwrap().iter().all(|tool| {
+        tool["function"]["name"] != "host_exec"
+            || tool["function"]["parameters"]["properties"]
+                .get("delivery")
+                .is_none()
+    }));
+    request.answer();
+    f.drain(&session, &run, 0);
+}
+
+#[cfg(all(feature = "session-tasks-internal", target_os = "macos"))]
+#[test]
+fn background_command_server_shutdown_and_project_revocation_reap_live_jobs() {
+    use nxa_server::projects::ProjectCatalog;
+    use std::process::{Child, Command, Stdio};
+
+    struct ServerChild(Child);
+    impl Drop for ServerChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    fn until(mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !condition() {
+            assert!(Instant::now() < deadline, "process transition timed out");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    fn alive(pid: u32) -> bool {
+        Command::new("/bin/kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    let private = FixtureRoot::new();
+    let root = FixtureRoot::new();
+    let project = FixtureRoot::new();
+    let catalog_path = private.0.join("projects.json");
+    let mut catalog = ProjectCatalog::default();
+    let id = catalog.add("External", &project.0).unwrap().id;
+    catalog.save(&catalog_path).unwrap();
+    let (config, upstream, _mock) = mock_provider(&private);
+    let path = private.0.join("config.json");
+    nxa_config::save(&config, &path).unwrap();
+    let mut server = ServerChild(
+        Command::new(env!("CARGO_BIN_EXE_nxa-server"))
+            .args(["--port", "0", "--tools", "real", "--tools-root"])
+            .arg(&root.0)
+            .arg("--config")
+            .arg(path)
+            .args(["--auth-token-env", "NXA_TEST_SERVER_TOKEN"])
+            .env("NXA_TEST_SERVER_TOKEN", "a".repeat(64))
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stderr = server.0.stderr.take().unwrap();
+    let (ready, wait) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if let Some(port) = line
+                .strip_prefix("nxa-server: embedded web client at http://127.0.0.1:")
+                .and_then(|suffix| suffix.strip_suffix('/'))
+                .and_then(|port| port.parse::<u16>().ok())
+            {
+                let _ = ready.try_send(port);
+            }
+        }
+    });
+    let port = wait.recv_timeout(WAIT).expect("server ready");
+    let get = |path: &str| {
+        round_trip(
+            port,
+            &format!(
+                "GET {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nauthorization: Bearer {}\r\n\r\n",
+                "a".repeat(64)
+            ),
+        )
+    };
+    assert_eq!(get("/health").1["task_views"], true);
+    let launch = |project: &str, root: &FixtureRoot| {
+        let (status, created) = post(
+            port,
+            "/sessions",
+            &json!({
+                "provider":"mock", "model":"parent", "project":project, "delegation":false
+            })
+            .to_string(),
+        );
+        assert_eq!(status, 201, "{created}");
+        let session = created["session"].as_str().unwrap().to_owned();
+        let runs = format!("/sessions/{session}/runs");
+        let (status, accepted) = post(port, &runs, r#"{"input":"start"}"#);
+        assert_eq!(status, 201, "{accepted}");
+        let run = accepted["run"].as_str().unwrap().to_owned();
+        upstream.recv_timeout(WAIT).unwrap().calls(vec![call(
+            "start",
+            "host_exec",
+            json!({
+                "background":true,"argv":["/bin/sh","-c","echo $$ > pid; exec /bin/sleep 60"]
+            }),
+        )]);
+        let receipt = thread::scope(|scope| {
+            let drain = scope.spawn(|| {
+                super::tools_real::observe_tools(port, &session, &run, 1, |event| {
+                    assert_ne!(
+                        event["kind"], "approval-required",
+                        "background command requested unexpected approval: {event}"
+                    );
+                })
+            });
+            let next = upstream.recv_timeout(WAIT).unwrap();
+            let receipt = next.tool_output("host_exec");
+            assert_eq!(receipt["started"], true);
+            next.answer();
+            drain.join().unwrap();
+            receipt
+        });
+        let pid = || {
+            std::fs::read_to_string(root.0.join("pid"))
+                .ok()?
+                .trim()
+                .parse::<u32>()
+                .ok()
+        };
+        until(|| pid().is_some_and(alive));
+        (
+            session,
+            receipt["task_id"].as_str().unwrap().to_owned(),
+            pid().unwrap(),
+        )
+    };
+    let (local_session, local_task, local) = launch("default", &root);
+    let (external_session, external_task, external) = launch(&id, &project);
+    let has_task = |body: &Value, task: &str| {
+        body["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["task_id"].as_str() == Some(task))
+    };
+    let (status, local_tasks) = get(&format!("/sessions/{local_session}/tasks"));
+    assert_eq!(status, 200, "{local_tasks}");
+    assert!(has_task(&local_tasks, &local_task), "{local_tasks}");
+    let (status, external_tasks) = get(&format!("/sessions/{external_session}/tasks"));
+    assert_eq!(status, 200, "{external_tasks}");
+    assert!(
+        has_task(&external_tasks, &external_task),
+        "{external_tasks}"
+    );
+    assert_eq!(
+        get(&format!(
+            "/sessions/{local_session}/tasks/{external_task}/output?stream=stdout&offset=0"
+        ))
+        .0,
+        404
+    );
+    assert_eq!(
+        post(
+            port,
+            &format!("/sessions/{local_session}/tasks/{external_task}/stop"),
+            "{}"
+        )
+        .0,
+        404
+    );
+    catalog.remove(&id).unwrap();
+    catalog.save(&catalog_path).unwrap();
+    until(|| !alive(external));
+    assert!(
+        alive(local),
+        "revocation must be scoped to the affected project"
+    );
+    assert_eq!(get(&format!("/sessions/{external_session}/tasks")).0, 409);
+    assert_eq!(
+        get(&format!(
+            "/sessions/{external_session}/tasks/{external_task}/output?stream=stdout&offset=0"
+        ))
+        .0,
+        409
+    );
+    assert_eq!(
+        post(
+            port,
+            &format!("/sessions/{external_session}/tasks/{external_task}/stop"),
+            "{}"
+        )
+        .0,
+        409
+    );
+    let (status, local_tasks) = get(&format!("/sessions/{local_session}/tasks"));
+    assert_eq!(status, 200, "{local_tasks}");
+    assert!(has_task(&local_tasks, &local_task), "{local_tasks}");
+    assert!(
+        Command::new("/bin/kill")
+            .arg("-TERM")
+            .arg(server.0.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    until(|| server.0.try_wait().unwrap().is_some());
+    assert!(server.0.wait().unwrap().success());
+    assert!(!alive(local), "server exited before reaping its command");
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
+#[test]
+fn command_queue_delivers_one_tool_free_follow_up_without_logs() {
+    check_command_follow_up(Request::answer, "completed");
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
+#[test]
+fn command_queue_never_retries_a_charged_follow_up() {
+    check_command_follow_up(
+        |request| {
+            request.send(200, json!({
+        "choices":[{"message":{"role":"assistant","content":"partial"},"finish_reason":"length"}],
+        "usage":{"prompt_tokens":10,"completion_tokens":3}
+    }))
+        },
+        "limit-reached",
+    );
+    check_command_follow_up(
+        |request| request.send(503, json!({"error":{"message":"busy"}})),
+        "failed",
+    );
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn check_command_follow_up(reply: impl FnOnce(Request), expected: &str) {
+    let f = Fixture::new(false, 8192);
+    let (status, created) = f.post(
+        "/sessions",
+        json!({"provider":"mock","model":"parent","project":"default","task_completions":true}),
+    );
+    assert_eq!(status, 201, "{created}");
+    assert_eq!(created["task_completions"], true);
+    let session = created["session"].as_str().unwrap();
+    let run = f.submit(session, json!({"input":"queue command"}));
+    let request = f.request();
+    request.calls(vec![call("queued","host_exec",json!({"background":true,"delivery":"queue","argv":["/bin/sh","-c","printf private-log; exit 7"]}))]);
+    let port = f.web.port;
+    let receipt = thread::scope(|scope| {
+        let drain = scope.spawn(|| {
+            let mut approvals = 0usize;
+            super::tools_real::observe_tools(port, session, &run, 1, |event| {
+                if event["kind"] == "approval-required" {
+                    approvals += 1;
+                }
+            });
+            approvals
+        });
+        let next = f.request();
+        let result = next.tool_output("host_exec");
+        next.answer();
+        let approvals = drain.join().unwrap();
+        assert_eq!(
+            approvals, 0,
+            "queue command must inherit foreground policy without approval"
+        );
+        result
+    });
+    let follow_up = f.request();
+    assert!(
+        follow_up
+            .1
+            .get("tools")
+            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+    );
+    let text = follow_up.last();
+    assert!(text.contains("background_command_completion"), "{text}");
+    assert!(text.contains(receipt["task_id"].as_str().unwrap()));
+    assert!(!text.contains("private-log"));
+    let (_, inbox) = f.get(&format!("/sessions/{session}/inbox"), 'a');
+    let recent = inbox["recent"].as_array().unwrap();
+    assert_eq!(recent.len(), 1, "{inbox}");
+    let summary: Value = serde_json::from_str(recent[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(summary["exit_code"], 7);
+    assert_eq!(summary["run"], run);
+    assert_eq!(summary["task_id"], receipt["task_id"]);
+    reply(follow_up);
+    super::tools_real::observe_tools(
+        port,
+        session,
+        recent[0]["run"].as_str().unwrap(),
+        0,
+        |event| {
+            if event["kind"] == "run-finished" {
+                assert_eq!(event["detail"]["outcome"], expected, "{event}");
+            }
+        },
+    );
+    assert!(
+        f.upstream.try_recv().is_err(),
+        "unexpected second model request"
+    );
 }
 
 #[test]
@@ -654,4 +1127,351 @@ fn writable_helper_queued_grant_is_not_admitted_after_provider_is_disabled() {
     let (_, inbox) = f.get(&format!("/sessions/{session}/inbox"), 'a');
     assert_eq!(inbox["items"][0]["allow_helper_edits"], true);
     assert!(f.upstream.try_recv().is_err());
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn start_background_command(f: &Fixture, session: &str, script: &str) -> (String, String) {
+    let run = f.submit(session, json!({"input": "background command"}));
+    f.request().calls(vec![call(
+        "background",
+        "host_exec",
+        json!({"background": true, "argv": ["/bin/sh", "-c", script]}),
+    )]);
+    let port = f.web.port;
+    let receipt = thread::scope(|scope| {
+        let drain = scope.spawn(|| {
+            super::tools_real::observe_tools(port, session, &run, 1, |event| {
+                assert_ne!(
+                    event["kind"], "approval-required",
+                    "background command requested unexpected approval: {event}"
+                );
+            });
+        });
+        let next = f.request();
+        let receipt = next.tool_output("host_exec");
+        next.answer();
+        drain.join().unwrap();
+        receipt
+    });
+    assert_eq!(receipt["started"], true, "{receipt}");
+    (
+        receipt["task_id"].as_str().expect("task id").to_owned(),
+        run,
+    )
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn wait_task_output(
+    f: &Fixture,
+    session: &str,
+    task_id: &str,
+    stream: &str,
+    expected: &str,
+) -> Value {
+    let path = format!("/sessions/{session}/tasks/{task_id}/output?stream={stream}&offset=0");
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let (status, page) = f.get(&path, 'a');
+        assert_eq!(status, 200, "{page}");
+        if page["text"].as_str() == Some(expected) {
+            return page;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "task output was not observed: {page}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
+#[test]
+fn task_views_list_output_stop_and_session_isolation() {
+    let f = Fixture::new(false, 8192);
+    let port = f.web.port;
+    let (status, health) = f.get("/health", 'a');
+    assert_eq!(status, 200);
+    assert_eq!(health["task_views"], true, "{health}");
+
+    for path in [
+        "/sessions/missing/tasks",
+        "/sessions/missing/tasks/t1/output?stream=stdout&offset=0",
+    ] {
+        assert_eq!(f.get(path, 'a').0, 404, "{path}");
+    }
+    assert_eq!(f.post("/sessions/missing/tasks/t1/stop", json!({})).0, 404);
+
+    let session = f.session(true, false, false);
+    let other = f.session(true, false, false);
+    let (task, run) = start_background_command(
+        &f,
+        &session,
+        "printf hello; printf err >&2; while [ ! -f release ]; do /bin/sleep 0.05; done; exit 7",
+    );
+    let (status, listed) = f.get(&format!("/sessions/{session}/tasks"), 'a');
+    assert_eq!(status, 200, "{listed}");
+    let tasks = listed["tasks"].as_array().expect("tasks array");
+    assert_eq!(tasks.len(), 1, "{listed}");
+    assert_eq!(tasks[0]["task_id"], task, "{listed}");
+    assert_eq!(tasks[0]["run"], run, "{listed}");
+    assert!(
+        tasks[0]["call"]
+            .as_str()
+            .is_some_and(|call| !call.is_empty()),
+        "{listed}"
+    );
+    assert_eq!(tasks[0]["status"], "running", "{listed}");
+
+    let stdout = wait_task_output(&f, &session, &task, "stdout", "hello");
+    assert_eq!(stdout["offset"], 0, "{stdout}");
+    assert_eq!(stdout["next"], 5, "{stdout}");
+    assert_eq!(stdout["end"], 5, "{stdout}");
+    assert_eq!(stdout["discarded"], 0, "{stdout}");
+    assert_eq!(stdout["truncated"], false, "{stdout}");
+    let (status, next_page) = f.get(
+        &format!("/sessions/{session}/tasks/{task}/output?stream=stdout&offset=5"),
+        'a',
+    );
+    assert_eq!(status, 200, "{next_page}");
+    assert_eq!(next_page["offset"], 5, "{next_page}");
+    assert_eq!(next_page["next"], 5, "{next_page}");
+    assert_eq!(next_page["text"], "", "{next_page}");
+    let stderr = wait_task_output(&f, &session, &task, "stderr", "err");
+    assert_eq!(stderr["end"], 3, "{stderr}");
+    for path in [
+        format!("/sessions/{session}/tasks/{task}/output?stream=other&offset=0"),
+        format!("/sessions/{session}/tasks/{task}/output?stream=stdout&offset=bad"),
+        format!("/sessions/{session}/tasks/{task}/output?stream=stdout&offset=99"),
+    ] {
+        assert_eq!(f.get(&path, 'a').0, 400, "{path}");
+    }
+
+    let (status, foreign) = f.get(&format!("/sessions/{other}/tasks"), 'a');
+    assert_eq!(status, 200, "{foreign}");
+    assert_eq!(foreign["tasks"], json!([]), "{foreign}");
+    assert_eq!(
+        f.get(
+            &format!("/sessions/{other}/tasks/{task}/output?stream=stdout&offset=0"),
+            'a'
+        )
+        .0,
+        404
+    );
+    assert_eq!(
+        f.post(&format!("/sessions/{other}/tasks/{task}/stop"), json!({}))
+            .0,
+        404
+    );
+    assert_eq!(
+        f.get(
+            &format!("/sessions/{session}/tasks/tdead/output?stream=stdout&offset=0"),
+            'a'
+        )
+        .0,
+        404
+    );
+    assert_eq!(
+        f.post(&format!("/sessions/{session}/tasks/tdead/stop"), json!({}))
+            .0,
+        404
+    );
+    let (status, still_running) = f.get(&format!("/sessions/{session}/tasks"), 'a');
+    assert_eq!(status, 200, "{still_running}");
+    assert_eq!(still_running["tasks"][0]["status"], "running");
+
+    let (status, _) = round_trip(
+        port,
+        &format!("GET /sessions/{session}/tasks HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\n\r\n"),
+    );
+    assert_eq!(status, 401);
+    assert_eq!(
+        f.post(
+            &format!("/sessions/{session}/tasks/{task}/stop"),
+            json!({"force": true})
+        )
+        .0,
+        400
+    );
+    let (status, stopped) = f.post(&format!("/sessions/{session}/tasks/{task}/stop"), json!({}));
+    assert_eq!(status, 200, "{stopped}");
+    assert_eq!(stopped["task_id"], task, "{stopped}");
+    assert!(
+        matches!(
+            stopped["status"].as_str(),
+            Some("stopping" | "cleanup_pending" | "cancelled")
+        ),
+        "{stopped}"
+    );
+    let deadline = Instant::now() + WAIT;
+    let terminal = loop {
+        let (status, listed) = f.get(&format!("/sessions/{session}/tasks"), 'a');
+        assert_eq!(status, 200, "{listed}");
+        let job = listed["tasks"][0].clone();
+        if matches!(
+            job["status"].as_str(),
+            Some("exited" | "signalled" | "timed_out" | "cancelled" | "cleanup_failed")
+        ) {
+            break job;
+        }
+        assert!(Instant::now() < deadline, "task did not stop: {listed}");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(terminal["task_id"], task, "{terminal}");
+    assert_eq!(terminal["status"], "cancelled", "{terminal}");
+    assert_eq!(terminal["exit_code"], Value::Null, "{terminal}");
+    let (status, repeated) = f.post(&format!("/sessions/{session}/tasks/{task}/stop"), json!({}));
+    assert_eq!(status, 200, "{repeated}");
+    assert_eq!(repeated, terminal);
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[test]
+fn task_views_reject_strict_and_restored_sessions() {
+    let strict = Fixture::new(true, 8192);
+    let strict_session = strict.session(false, false, false);
+    let (status, _) = strict.get(&format!("/sessions/{strict_session}/tasks"), 'a');
+    assert_eq!(status, 403);
+    assert_eq!(
+        strict
+            .get(
+                &format!("/sessions/{strict_session}/tasks/t1/output?stream=stdout&offset=0"),
+                'a'
+            )
+            .0,
+        403
+    );
+    assert_eq!(
+        strict
+            .post(
+                &format!("/sessions/{strict_session}/tasks/t1/stop"),
+                json!({})
+            )
+            .0,
+        403
+    );
+
+    use nxa_core::{STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore};
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = FixtureRoot::new();
+    let private = FixtureRoot::new();
+    let store_dir = private.0.join("store");
+    std::fs::create_dir(&store_dir).unwrap();
+    std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut store = nxa_session::FileSessionStore::open(&store_dir).unwrap();
+    store
+        .initialize_session(
+            &SessionCheckpoint::new(
+                SessionId::new("restored-taskless").unwrap(),
+                STORE_FORMAT_REVISION,
+                1,
+                Vec::new(),
+                "web-test",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mut config = UserConfig::default_config();
+    config
+        .add_provider(
+            ProviderProfile::new(
+                "mock",
+                "Mock",
+                AdapterKind::Direct,
+                Some("http://127.0.0.1:1/v1".to_owned()),
+                CredentialRef::env_var("HOME").unwrap(),
+                "m",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    config
+        .add_model(ModelEntry::new("m", "mock", "m").unwrap())
+        .unwrap();
+    let executor = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_time()
+        .build()
+        .unwrap();
+    let mut server = Server::scripted_for_tests(executor.handle().clone());
+    server.set_config(config, Some(private.0.join("config.json")));
+    server
+        .set_tools_mode(ToolsMode::Development {
+            root: root.0.clone(),
+        })
+        .unwrap();
+    server.set_auth_token(&"a".repeat(64)).unwrap();
+    server.set_session_store(nxa_runtime::SessionStoreHandle::new(Box::new(store)));
+    let server = Arc::new(server);
+    let listener = Listener::start(move |socket| server.handle_connection(socket));
+    let restored_path = "/sessions/restored-taskless/restore";
+    let (status, restored) = post(
+        listener.port,
+        restored_path,
+        r#"{"provider":"mock","model":"m"}"#,
+    );
+    assert_eq!(status, 200, "{restored}");
+    assert_eq!(restored["session"], "restored-taskless");
+    assert_eq!(restored["restored"], true);
+    let get = |path: &str| {
+        round_trip(
+            listener.port,
+            &format!(
+                "GET {path} HTTP/1.1\r\nhost: 127.0.0.1:{}\r\nauthorization: Bearer {}\r\n\r\n",
+                listener.port,
+                "a".repeat(64)
+            ),
+        )
+    };
+    assert_eq!(get("/sessions/restored-taskless/tasks").0, 403);
+    assert_eq!(
+        get("/sessions/restored-taskless/tasks/t1/output?stream=stdout&offset=0").0,
+        403
+    );
+    assert_eq!(
+        post(
+            listener.port,
+            "/sessions/restored-taskless/tasks/t1/stop",
+            "{}"
+        )
+        .0,
+        403
+    );
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[test]
+fn task_view_polling_does_not_extend_idle_session_life() {
+    let f = Fixture::new_with_idle(false, 8192, 1);
+    let session = f.session(true, false, false);
+    let path = format!("/sessions/{session}/tasks");
+    thread::sleep(Duration::from_millis(1100));
+    let (status, listed) = f.get(&path, 'a');
+    assert_eq!(status, 200, "{listed}");
+    assert_eq!(listed["tasks"], json!([]), "{listed}");
+    f.server.cleanup_idle_sessions();
+    let (status, after) = f.get(&path, 'a');
+    assert_eq!(
+        status, 404,
+        "task polling kept an idle session alive: {after}"
+    );
 }

@@ -147,6 +147,16 @@ fn health_reports_loopback_scope() {
     assert_eq!(status, 200);
     assert_eq!(body["status"], "ok");
     assert_eq!(body["scope"], "loopback");
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    assert_eq!(body["task_views"], true);
+    #[cfg(not(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    )))]
+    assert!(body.get("task_views").is_none());
 }
 
 #[test]

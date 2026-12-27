@@ -221,12 +221,31 @@ fn spawn_with_limits(
     spawn_configured(control, endpoint, None, None, Some(limits))
 }
 
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn spawn_development(control: Arc<ExtensionControl>, endpoint: &str) -> (u16, PathBuf, PathBuf) {
+    spawn_configured_with_mode(control, endpoint, None, None, None, true)
+}
+
 fn spawn_configured(
     control: Arc<ExtensionControl>,
     endpoint: &str,
     store: Option<nxa_runtime::SessionStoreHandle>,
     bindings_dir: Option<PathBuf>,
     limits: Option<nxa_core::Limits>,
+) -> (u16, PathBuf, PathBuf) {
+    spawn_configured_with_mode(control, endpoint, store, bindings_dir, limits, false)
+}
+
+fn spawn_configured_with_mode(
+    control: Arc<ExtensionControl>,
+    endpoint: &str,
+    store: Option<nxa_runtime::SessionStoreHandle>,
+    bindings_dir: Option<PathBuf>,
+    limits: Option<nxa_core::Limits>,
+    development: bool,
 ) -> (u16, PathBuf, PathBuf) {
     let root = temp("workspace");
     let a = temp("project-a");
@@ -246,9 +265,12 @@ fn spawn_configured(
     if let Some(limits) = limits {
         server.set_limits(limits).expect("limits");
     }
-    server
-        .set_tools_mode(nxa_server::ToolsMode::RealFiles { root: root.clone() })
-        .expect("tools");
+    let mode = if development {
+        nxa_server::ToolsMode::Development { root: root.clone() }
+    } else {
+        nxa_server::ToolsMode::RealFiles { root: root.clone() }
+    };
+    server.set_tools_mode(mode).expect("tools");
     server.set_projects(catalog, None);
     server.set_auth_token(BEARER).expect("bearer");
     if let Some(store) = store {
@@ -3235,5 +3257,54 @@ fn revocation_while_run_is_in_flight_records_one_admitted_request() {
         mock.hits.load(Ordering::SeqCst),
         1,
         "revocation caused no retry or second dispatch"
+    );
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[test]
+fn extension_owned_development_session_has_no_task_views() {
+    let (base, _mock) = serve_mock();
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let token = issue_grant(
+        &control,
+        "planner",
+        "project-1",
+        1,
+        all_operations(),
+        1,
+        1,
+        50_000,
+    );
+    let (port, _, _) = spawn_development(Arc::clone(&control), &base);
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &token,
+        INSTALLATION,
+        Some("create-tasks"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session");
+    let tasks = format!("/sessions/{session}/tasks");
+    assert_eq!(bearer_request(port, "GET", &tasks, None).0, 403);
+    assert_eq!(
+        bearer_request(
+            port,
+            "GET",
+            &format!("{tasks}/t1/output?stream=stdout&offset=0"),
+            None
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        bearer_request(port, "POST", &format!("{tasks}/t1/stop"), Some("{}")).0,
+        403
     );
 }

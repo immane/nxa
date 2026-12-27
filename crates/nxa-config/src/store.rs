@@ -228,25 +228,21 @@ pub fn update_with_stored_key<T, E>(
     edit: impl FnOnce(&mut UserConfig) -> Result<T, E>,
 ) -> Result<T, UpdateError<E>> {
     let _lock = ConfigLock::acquire(path).map_err(UpdateError::Lock)?;
-    let latest = match load(path) {
-        Ok(Some(latest)) => latest,
-        Ok(None) => current.clone(),
+    let (latest, read_error) = match load(path) {
+        Ok(latest) => (latest, None),
         // The latest document is unknown, so writing could replace a newer
         // one. Keep the change for this process, as a save failure does, and
         // report the failure without writing.
-        Err(error) if error.kind() == ConfigErrorKind::Io && key.is_none() => {
-            let mut edited = current.clone();
-            edit(&mut edited).map_err(UpdateError::Edit)?;
-            *current = edited;
-            return Err(UpdateError::Load(error));
-        }
+        Err(error) if error.kind() == ConfigErrorKind::Io && key.is_none() => (None, Some(error)),
         Err(error) => return Err(UpdateError::Load(error)),
     };
-    let mut edited = latest.clone();
+    let mut edited = latest.as_ref().unwrap_or(current).clone();
     let value = match edit(&mut edited) {
         Ok(value) => value,
         Err(error) => {
-            *current = latest;
+            if let Some(latest) = latest {
+                *current = latest;
+            }
             return Err(UpdateError::Edit(error));
         }
     };
@@ -254,19 +250,17 @@ pub fn update_with_stored_key<T, E>(
         && let Err(error) =
             write_stored_key(&path.with_file_name("credentials.json"), provider, token)
     {
-        *current = latest;
+        if let Some(latest) = latest {
+            *current = latest;
+        }
         return Err(UpdateError::Save(error));
     }
-    match save(&edited, path) {
-        Ok(()) => {
-            *current = edited;
-            Ok(value)
-        }
-        Err(error) => {
-            *current = edited;
-            Err(UpdateError::Save(error))
-        }
-    }
+    let result = match read_error {
+        Some(error) => Err(UpdateError::Load(error)),
+        None => save(&edited, path).map_err(UpdateError::Save),
+    };
+    *current = edited;
+    result.map(|()| value)
 }
 
 /// Held across a read-merge-write so another process cannot replace the
@@ -850,6 +844,26 @@ mod write_tests {
         assert_eq!(merged.recent(), ["fast".to_owned()]);
         assert!(first.provider("extra").is_some());
         assert_eq!(second.recent(), ["fast".to_owned()]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn unreadable_document_keeps_only_accepted_in_memory_edits() {
+        let directory = directory("read-error");
+        let path = directory.join("config.json");
+        std::fs::write(&path, [0xff]).unwrap();
+        let mut current = base();
+        let result = update(&path, &mut current, |config| config.record_use("fast"));
+        assert!(matches!(result, Err(UpdateError::Load(_))));
+        assert_eq!(current.recent(), ["fast"]);
+
+        let rejected: Result<(), _> = update(&path, &mut current, |config| {
+            config.upsert_provider(provider("extra")).unwrap();
+            Err("rejected")
+        });
+        assert!(matches!(rejected, Err(UpdateError::Edit("rejected"))));
+        assert!(current.provider("extra").is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), [0xff]);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

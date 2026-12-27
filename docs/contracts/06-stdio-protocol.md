@@ -9,6 +9,20 @@ can select it with `--backend stdio`. This is the private pipe mapping of the
 It is not a network API, a replacement for the HTTP/SSE mapping, or the
 One-shot Mode report. See [task 17](../tasks/17-shared-engine-bootstrap.md).
 
+The Task 24D stdio build (`session-tasks-internal`, macOS/Linux only) can
+explicitly negotiate session-scoped command views with
+`session.create-tasks` and `task.inspect`, as described below. It adds no
+automatic completion, inbox/follow-up delivery or run adoption: commands are
+collected explicitly with the existing `task` tool or `task.inspect`. Builds
+without the feature, Windows and older builds advertise no task-view
+capability and reject the new
+operations; their `session.create` and `history.restore` behavior is unchanged.
+
+Ordinary user steering is separate from task views and Helpers: every build
+advertises `steer-v1`, and `steer` only stages bounded user text for the
+currently active run that owns the named session. It starts no run, changes no
+authority and never falls back to submit or queue.
+
 ## Process model
 
 - The client starts the child itself and owns its lifetime. It resolves the
@@ -118,8 +132,9 @@ through `diagnostics.status`.
 
 Revision-1 capabilities: `sessions`, `submit`, `submit-model`, `submit-read-only`, `helpers`,
 `helpers-late-model-v1`, `skills`, `skills-catalog`, `project-complete`, `cancel`, `approvals`,
-`snapshot`, `config`, `diagnostics`, and `history` (only after opening a
-store with `--history` or `--history-default`).
+`snapshot`, `config`, `diagnostics`, `history` (only after opening a
+store with `--history` or `--history-default`), `steer-v1`, and `task-views-v1`
+(only for `session-tasks-internal` builds on macOS/Linux).
 The client must not send an
 operation whose capability is absent. If it does, the child replies `rejected`
 with `error.category` `unsupported-capability` (for example
@@ -132,7 +147,14 @@ unless the child advertises `config`; older children keep the client's local
 configuration document. A client must not send `skills.list`/`skills.preview`
 unless the child advertises `skills-catalog`, or `project.complete` unless it
 advertises `project-complete`; older children keep the client's local Skills
-and path behavior.
+and path behavior. A client must not send `steer` unless the child advertises
+`steer-v1`; older children reply `unsupported` to the unknown operation, and
+the client surfaces an explicit error while keeping the draft rather than
+falling back to `submit` or queue. A client must not send
+`session.create-tasks` or `task.inspect` unless the child advertises
+`task-views-v1`, and then only for a new local development workspace session;
+older children reply `unsupported` to the unknown operations and keep their
+foreground-only behavior.
 
 ## Requests and replies
 
@@ -156,8 +178,10 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `op` | Fields | `result` on `accepted` |
 | --- | --- | --- |
 | `session.create` | `model?`, `project_root?`, `helpers?` | `session`, `model`, `writable`, `helpers` |
-| `session.close` | `session` | none. Rejected while a run is active. Accepted close signals any remaining Helpers to stop; it does not imply worker exit or immediate lease release. |
+| `session.create-tasks` | `model?`, `project_root?`, `helpers?` | `session`, `model`, `writable`, `helpers`, `task_views` (`true` only when explicitly enabled) |
+| `session.close` | `session` | none. Rejected while a run is active. Accepted close signals any remaining Helpers to stop and stops/waits owned command process groups; it does not imply Helper worker exit or immediate lease release. |
 | `submit` | `session`, `request`, `input`, `profile`, `read_only?`, `images?`, `skill?`, `model?` | `run`, `model` |
+| `steer` | `session`, `run`, `request`, `text` | none |
 | `cancel` | `request`, `run` | none |
 | `approve` / `approve-session-directory` / `deny` | `request`, `run`, `call`, `approval` | none |
 | `snapshot` | `request`, `run` | the bounded snapshot |
@@ -174,6 +198,7 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `skills.preview` | `skill` (source-qualified ID) | `{title, text, truncated}` |
 | `diagnostics.status` | none | `{write_failed: bool}` |
 | `project.complete` | `prefix`, `limit` | `{paths, truncated}` |
+| `task.inspect` | `session`, `action`, `task_id?`, `stream?`, `offset?` | direct array for `list`, snapshot for `stop`, page for `output` |
 
 `submit-read-only` advertises enforcement of the existing `read_only` boolean
 (default false). True denies non-read and approval-required calls without
@@ -195,6 +220,23 @@ run starts and no per-run binding is retained. An accepted submit result is
 scripted run without a selected model. A later picker or `submit.model`
 change affects only later runs, never an accepted one.
 
+`steer` requires `steer-v1`. Its `session` must own the currently active
+`run`, and `text` must be 1–65,536 UTF-8 bytes (`MAX_INPUT_BYTES`). Empty or
+oversized text replies `rejected` with `error.category` `invalid-input` and
+`error.code` `invalid-steer-request`. Missing, foreign, finished or otherwise
+non-active targets, including a run that stops accepting steering before
+staging (for example cancellation, deadline, or a full bounded staging queue),
+reply `stale` with `error.code` `unknown-target`. An accepted result has no
+fields and means only that the text is staged: the runtime starts no run,
+changes no mode,
+model or Helper authority, wakes no provider and creates no queued successor.
+At the next safe model boundary the run may consume the staged text and
+publish one ordinary `user-steered` event whose `payload.id` is `request` and
+`payload.text` is `text`; only that event establishes consumption. A run that
+finishes or cancels first publishes no event and does not turn the text into
+a queued prompt. A timed-out, rejected or unsupported steer is never retried
+automatically and never becomes a `submit` or queued prompt.
+
 The `session.create` reply issues the opaque session ID the client must use
 in subsequent requests; a UI slot label is not that ID. A new session gets a
 fresh identity even after a child restart.
@@ -212,10 +254,12 @@ root, local execution, and live model binding, it registers the same read-only
 `delegate_start` and `delegate_await` tools, policy exploration permission and
 environment note as the in-process TUI. Helper children get only project
 read/list/search tools and must be collected explicitly with `delegate_await`;
-writable Helpers and automatic Steer or Queue delivery are not offered on this
-transport. The result reports `helpers: true` only when the tools were
-registered; otherwise the session still succeeds with `helpers: false`, and the
-client shows its existing Helpers-unavailable notice. Helper events stay
+writable Helpers and automatic child-result Steer or Queue delivery are not
+offered on this transport. Ordinary user steering remains the separate
+explicit `steer` operation above. The result reports `helpers: true` only
+when the tools were registered; otherwise the session still succeeds with
+`helpers: false`, and the client shows its existing Helpers-unavailable
+notice. Helper events stay
 ordinary run events (for example child completion); no new event kinds are
 added.
 
@@ -282,6 +326,72 @@ their safe category, retry guidance, and static diagnostic with `error.code`
 `history-unavailable`. The live-session limit applies. `history.status`
 reports whether the legacy `session-store.json` beside the history directory
 exists; it is available only with the `history` capability.
+
+## Session task views (Task 24D)
+
+`task-views-v1` is a capability advertised only by macOS/Linux
+children built with the `session-tasks-internal` feature. It is a negotiation
+precondition, not authority: the client may request task views only for a new
+local, writable development workspace session by sending the independent
+`session.create-tasks` operation with the same `model?`, `project_root?` and
+`helpers?` fields as `session.create`. The child rejects the operation with
+`error.category` `unsupported-capability` and `error.code`
+`task-views-unavailable` when the feature/platform, execution mode, tools
+mode, workspace or lifecycle is ineligible. Scripted providers, `--strict-tools`,
+`--execution container`, workspace-less sessions, restored sessions and
+shutdown all make task views unavailable; there is no silent fallback session
+or foreground-only downgrade.
+
+On success the reply result is the ordinary `session.create` result
+(`session`, `model`, `writable`, `helpers`) plus `"task_views": true`. An
+ordinary `session.create` reply keeps its existing shape without `task_views`
+and never registers command tools. `history.restore` never enables task views:
+its reply is unchanged, grants no command authority and rejects `task.inspect`.
+The TUI must require both the `task-views-v1` capability and an explicit
+`result.task_views: true` boolean before offering task views; a missing,
+non-boolean or false value means unavailable. Older peers that do not implement
+the capability/operation reply `unsupported` and remain compatible.
+
+A task-view session installs the same local development `host_exec`
+background form and `task` control tool described in the
+[command/event contract](03-command-events.md#live-session-task-views-task-24d),
+with explicit collection only: no automatic completion delivery, inbox
+follow-up, `task_completions` field or run adoption is offered. `plan`/
+read-only runs still omit command tools. Approval, policy, limits and output
+bounds follow the [tool contract](02-tool.md#session-task-commands-task-24).
+Task views stay bound to the exact live session or workspace authority; a
+closed, restored, foreign or revoked session cannot inspect or control them.
+
+`task.inspect` carries `session`, `action` (`list`, `stop` or `output`),
+optional `task_id`, optional `stream` (`stdout` or `stderr`) and optional
+`offset` (absolute byte cursor, default `0`). Invalid action/argument
+combinations are `rejected` with `error.category` `invalid-input` and
+`error.code` `invalid-task-request`. A missing session or unknown/expired or
+foreign task identity is `stale` with `error.code` `unknown-target`; an
+ordinary, restored, ineligible or revoked session is `rejected` with
+`error.category` `unsupported-capability` and `error.code`
+`task-views-unavailable`. Results are returned directly in `result`:
+
+- `list` -> a bounded JSON array of current task snapshots (`task_id`, `run`,
+  `call`, `status`, and terminal exit code or signal when observed);
+- `stop` -> a direct current snapshot after requesting idempotent stop;
+  nonterminal states remain observable;
+- `output` -> a direct repeatable page
+  `{offset,next,end,discarded,truncated,text}`. `offset` and cursors are byte
+  positions; `text` is untrusted bounded output and may contain lossy UTF-8
+  replacement. Reading never consumes a notification or claims a task.
+
+## Lifetime and failure cleanup
+
+Session close, stdin EOF, broken framing, child shutdown and stdout failure or
+stall all revoke task admission and stop owned command process groups. The
+child waits for supervised cleanup/reaping before completing an accepted
+`session.close` reply or exiting from EOF/error/stall paths, so losing stdio
+cannot orphan an owned background command. A timed-out active-run drain still
+does not permit orphaned process groups; closing a session does not wait for
+unrelated Helper workers. Workspace removal or replacement revokes the
+session's command authority. Switching clients/views or restoring history
+never reattaches or restores command ownership.
 
 ## Configuration
 
@@ -406,9 +516,9 @@ run's terminal event and shows its existing diagnostics notice once.
 
 | Condition | Child | Client |
 | --- | --- | --- |
-| stdin EOF (normal quit or parent death) | Stop new dispatch, cancel active runs, wait up to 5 s for terminal events, write what it can, exit `0` | n/a |
-| Broken framing from the client | Write `protocol-error` (`invalid-frame`, `frame-too-large`), then handle as EOF and exit `3` | Shows the error; does not reconnect automatically |
-| stdout broken or stalled | Handle as EOF, exit `1` | n/a |
+| stdin EOF (normal quit or parent death) | Stop new dispatch, revoke task admission, stop owned command process groups and wait/reap them, cancel active runs, wait up to 5 s for terminal events, write what it can, exit `0` | n/a |
+| Broken framing from the client | Write `protocol-error` (`invalid-frame`, `frame-too-large`), then handle as EOF, stop/wait owned process groups, exit `3` | Shows the error; does not reconnect automatically |
+| stdout broken or stalled | Handle as EOF, revoke task admission, stop owned command process groups and wait/reap them, exit `1` | n/a |
 | Child exits or crashes | n/a | Marks active runs as "backend exited; outcome unknown". Never synthesizes `RunFinished`. Reaps the child. Keeps drafts. Does not resubmit |
 | Broken framing from the child | n/a | Closes stdin, waits up to 5 s, then kills and reaps the child, and reports the error |
 | Client quits | Closes stdin first. Waits up to 5 s for exit, then kills and reaps | Restores the terminal even if the child failed to start |
@@ -425,6 +535,15 @@ cancelled, never approved.
   `model-response-discarded` fields are additive and older clients ignore them.
   Equivalent configurations must give equal replies, effects and terminal
   states over both transports, not equal bytes.
+- `task-views-v1`, `session.create-tasks` and `task.inspect` are additive
+  macOS/Linux capabilities gated by `session-tasks-internal`. Older clients
+  ignore the capability and keep `session.create`; older children reject the
+  unknown operations with `unsupported`; restored sessions and ordinary
+  creates keep their prior behavior.
+- `steer-v1` and `steer` are an additive revision-1 capability and operation.
+  Older children reject the unknown operation with `unsupported`; clients
+  without the advertised capability report steering unavailable and keep the
+  draft without a queue fallback.
 - A future wire revision adds capabilities; it does not change the meaning
   of revision-1 frames.
 
@@ -439,7 +558,8 @@ the scripted provider; a session created without a model accepts
 tool; child crash mid-run; stalled client
 (blocked stdout) under an output flood with cancel staying responsive;
 round-trip fixtures for every command, reply and event payload including
-`ready.workspace`, `session.create` helpers, `history.restore`,
+`ready.workspace`, `session.create` helpers, `session.create-tasks`,
+`task.inspect`, `steer`, `history.restore`,
 `history.status`, `skills.list`,
 `skills.preview`, `diagnostics.status` and `project.complete`; reasoning
 events only with `--local-reasoning`; a diagnostics log written with private
@@ -454,3 +574,21 @@ equal to the in-process reader with invalid/unknown identities refused;
 project completion against a nested, hidden-file, escaping, symlink and
 over-budget/limit fixture; and an
 HTTP-vs-stdio comparison of replies, effects and terminal outcome.
+
+Task-view regressions additionally require: `task-views-v1` omitted by default
+and advertised only by `session-tasks-internal` macOS/Linux builds; `session.create-tasks`
+success with explicit `task_views: true` and rejection for scripted, strict,
+container, workspace-less, restored and older-peer paths without fallback;
+ordinary `session.create` and restore result shapes unchanged; `task.inspect`
+returning direct list array, stop snapshot and output page with repeatable
+pages, plus invalid-argument rejection and foreign/expired/session ownership
+denial; and session close, EOF, broken framing and stalled stdout stopping and
+reaping an owned background process group before replying/exiting.
+
+Steering regressions additionally require: `steer-v1` advertised in every
+build; an accepted `steer` for the owned active run staged without immediate
+`user-steered`, then delivering one matching `user-steered` event only at the
+next safe boundary; foreign session, wrong run and finished run targets
+rejected as stale `unknown-target`; empty and oversized text rejected; and
+older peers without `steer-v1` returning an explicit error that keeps the
+draft with no automatic submit, queue or timeout retry.

@@ -32,6 +32,10 @@ pub(crate) use nxa_tui_local::demo_session;
 const STDIO_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Best-effort bound for the session close sent when a slot is dropped.
 const STDIO_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Capability advertised by children that accept live-run steering.
+const STEER_CAPABILITY: &str = "steer-v1";
+const STEER_UNSUPPORTED: &str =
+    "steering requires a paired nxa-headless with the steer-v1 capability";
 
 /// Why a stdio configuration operation did not apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -618,6 +622,21 @@ impl BackendSession {
         }
     }
 
+    /// Stages bounded user text for one live run. The in-process backend uses
+    /// the shared runtime; a stdio child must advertise `steer-v1`.
+    pub(crate) async fn steer(
+        &self,
+        run: &RunId,
+        request: nxa_core::RequestId,
+        text: &str,
+    ) -> Result<(), &'static str> {
+        match self {
+            #[cfg(feature = "in-process")]
+            Self::InProcess(session) => session.steer(run, request, text).await,
+            Self::Stdio(session) => session.steer(run, request, text).await,
+        }
+    }
+
     pub(crate) async fn get_snapshot(
         &self,
         command: GetSnapshotCommand,
@@ -668,6 +687,18 @@ impl BackendSession {
             #[cfg(feature = "in-process")]
             Self::InProcess(_) => false,
             Self::Stdio(session) => session.report_diagnostics_failure().await,
+        }
+    }
+
+    /// Task-view client bound to this live stdio session, when the child
+    /// negotiated task views on a new local development session. Restored,
+    /// in-process, and older-peer sessions return `None`.
+    #[cfg(feature = "session-tasks-internal")]
+    pub(crate) fn task_client(&self) -> Option<TaskClient> {
+        match self {
+            #[cfg(feature = "in-process")]
+            Self::InProcess(_) => None,
+            Self::Stdio(session) => session.task_client(),
         }
     }
 }
@@ -1027,20 +1058,67 @@ pub(crate) fn helpers_notice(
     }
 }
 
+/// Advertised child capability for session-scoped background task views.
+#[cfg(feature = "session-tasks-internal")]
+const TASK_VIEWS_CAPABILITY: &str = "task-views-v1";
+
+/// A new session may request task views only on a local development workspace
+/// whose child advertises `task-views-v1`. Restores and other backends never
+/// acquire task-view authority.
+#[cfg(feature = "session-tasks-internal")]
+pub(crate) fn task_views_requested(ready: &ReadyInfo, session_config: &SessionConfig) -> bool {
+    ready.supports(TASK_VIEWS_CAPABILITY)
+        && !session_config.demo
+        && session_config.execution == ExecutionMode::Local
+        && session_config.tools_root.is_some()
+        && !session_config.strict_tools
+}
+
+/// Picks the child create operation and whether that request may enable task
+/// views. Older children and non-development sessions keep `SessionCreate`.
+fn session_create_op(ready: &ReadyInfo, session_config: &SessionConfig) -> (Op, bool) {
+    let model = session_config.active_model.clone();
+    let helpers = helpers_requested(ready, session_config);
+    #[cfg(feature = "session-tasks-internal")]
+    if task_views_requested(ready, session_config) {
+        return (
+            Op::TaskSessionCreate {
+                model,
+                project_root: None,
+                helpers,
+            },
+            true,
+        );
+    }
+    (
+        Op::SessionCreate {
+            model,
+            project_root: None,
+            helpers,
+        },
+        false,
+    )
+}
+
+/// Task views require a create request that negotiated them and a reply that
+/// explicitly enables them with a JSON boolean `true`.
+#[cfg(feature = "session-tasks-internal")]
+fn negotiated_task_views(requested: bool, result: Option<&serde_json::Value>) -> bool {
+    requested
+        && result
+            .and_then(|result| result.get("task_views"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+}
+
 impl StdioProcess {
     fn create_session(
         &self,
         session_config: &SessionConfig,
     ) -> io::Result<(StdioSession, EventStreams)> {
-        let reply = block_on_client(self.client.request(
-            Op::SessionCreate {
-                model: session_config.active_model.clone(),
-                project_root: None,
-                helpers: helpers_requested(&self.ready, session_config),
-            },
-            STDIO_REQUEST_TIMEOUT,
-        ))
-        .map_err(client_io_error)?;
+        let (operation, requested_task_views) = session_create_op(&self.ready, session_config);
+        let reply = block_on_client(self.client.request(operation, STDIO_REQUEST_TIMEOUT))
+            .map_err(client_io_error)?;
         if reply.reply != nxa_core::CommandReply::Accepted {
             return Err(io::Error::other("stdio backend rejected session creation"));
         }
@@ -1052,7 +1130,14 @@ impl StdioProcess {
             .and_then(|raw| SessionId::new(raw).ok())
             .ok_or_else(|| io::Error::other("stdio backend returned an invalid session"))?;
         let notice = helpers_notice(&self.ready, reply.result.as_ref());
-        self.session_handle(session, session_config, notice)
+        #[cfg(feature = "session-tasks-internal")]
+        let task_views = negotiated_task_views(requested_task_views, reply.result.as_ref());
+        #[cfg(not(feature = "session-tasks-internal"))]
+        let task_views = {
+            let _ = requested_task_views;
+            false
+        };
+        self.session_handle(session, session_config, notice, task_views)
     }
 
     async fn restore_session(
@@ -1084,7 +1169,8 @@ impl StdioProcess {
             .ok_or_else(|| io::Error::other("stdio backend returned no restore result"))?;
         let (adopted, response) = decode_restore_result(result)
             .ok_or_else(|| io::Error::other("stdio backend returned invalid restored history"))?;
-        let (session, streams) = self.session_handle(adopted.clone(), session_config, None)?;
+        let (session, streams) =
+            self.session_handle(adopted.clone(), session_config, None, false)?;
         Ok((BackendSession::Stdio(session), streams, adopted, response))
     }
 
@@ -1093,7 +1179,10 @@ impl StdioProcess {
         session: SessionId,
         session_config: &SessionConfig,
         initial_notice: Option<String>,
+        task_views: bool,
     ) -> io::Result<(StdioSession, EventStreams)> {
+        #[cfg(not(feature = "session-tasks-internal"))]
+        let _ = task_views;
         let receiver = self.client.register_session(session.clone());
         let (data, data_rx) = mpsc::channel(DATA_CAPACITY);
         let (control, control_rx) = mpsc::channel(CONTROL_CAPACITY);
@@ -1110,12 +1199,15 @@ impl StdioProcess {
                 selection,
                 notice,
                 submit_model: self.ready.supports("submit-model"),
+                supports_steer: self.ready.supports(STEER_CAPABILITY),
                 diagnostics: session_config.diagnostics.clone(),
                 diagnostics_status: self
                     .ready
                     .supports("diagnostics")
                     .then(|| DiagnosticsClient::stdio(Arc::clone(&self.client))),
                 diagnostics_reported: Arc::clone(&self.diagnostics_reported),
+                #[cfg(feature = "session-tasks-internal")]
+                task_views,
                 #[cfg(all(test, feature = "in-process"))]
                 close_recorder: None,
             },
@@ -1136,11 +1228,17 @@ pub(crate) struct StdioSession {
     notice: Arc<Mutex<Option<String>>>,
     /// True when the child accepts a per-run `submit.model` field.
     submit_model: bool,
+    /// True when the child advertised `steer-v1` at handshake.
+    supports_steer: bool,
     diagnostics: Option<nxa_config::DiagnosticLog>,
     /// Child-backed `diagnostics.status`, when advertised.
     diagnostics_status: Option<DiagnosticsClient>,
     /// Shared with the process so one sink failure is reported once.
     diagnostics_reported: Arc<AtomicBool>,
+    /// True only for a new local development session whose create reply
+    /// explicitly enabled task views.
+    #[cfg(feature = "session-tasks-internal")]
+    task_views: bool,
     #[cfg(all(test, feature = "in-process"))]
     close_recorder: Option<Arc<Mutex<Vec<SessionId>>>>,
 }
@@ -1246,6 +1344,38 @@ impl StdioSession {
         }
     }
 
+    async fn steer(
+        &self,
+        run: &RunId,
+        request: nxa_core::RequestId,
+        text: &str,
+    ) -> Result<(), &'static str> {
+        if !self.supports_steer {
+            return Err(STEER_UNSUPPORTED);
+        }
+        if text.is_empty() || text.len() > nxa_core::commands::MAX_INPUT_BYTES {
+            return Err("steering input is invalid");
+        }
+        let reply = self
+            .client()
+            .request(
+                Op::Steer {
+                    session: self.session.clone(),
+                    run: run.clone(),
+                    request,
+                    text: text.to_owned(),
+                },
+                STDIO_REQUEST_TIMEOUT,
+            )
+            .await
+            .map_err(steer_client_error)?;
+        if reply.reply == nxa_core::CommandReply::Accepted && reply.error.is_none() {
+            Ok(())
+        } else {
+            Err(steer_reply_error(&reply))
+        }
+    }
+
     async fn get_snapshot(
         &self,
         command: GetSnapshotCommand,
@@ -1316,6 +1446,18 @@ impl StdioSession {
         !self.diagnostics_reported.swap(true, Ordering::SeqCst)
     }
 
+    #[cfg(feature = "session-tasks-internal")]
+    fn task_client(&self) -> Option<TaskClient> {
+        if !self.task_views {
+            return None;
+        }
+        let client = self.client.as_ref()?;
+        Some(TaskClient {
+            client: Arc::clone(client),
+            session: self.session.clone(),
+        })
+    }
+
     #[cfg(all(test, feature = "in-process"))]
     pub(crate) fn for_close_test(session: SessionId, recorder: Arc<Mutex<Vec<SessionId>>>) -> Self {
         Self {
@@ -1324,9 +1466,12 @@ impl StdioSession {
             selection: RunSelection::demo(),
             notice: Arc::new(Mutex::new(None)),
             submit_model: false,
+            supports_steer: false,
             diagnostics: None,
             diagnostics_status: None,
             diagnostics_reported: Arc::new(AtomicBool::new(false)),
+            #[cfg(feature = "session-tasks-internal")]
+            task_views: false,
             close_recorder: Some(recorder),
         }
     }
@@ -1339,12 +1484,245 @@ impl StdioSession {
             selection: RunSelection::demo(),
             notice: Arc::new(Mutex::new(None)),
             submit_model: false,
+            supports_steer: false,
             diagnostics: None,
             diagnostics_status: Some(DiagnosticsClient::test(statuses)),
             diagnostics_reported: Arc::new(AtomicBool::new(false)),
+            #[cfg(feature = "session-tasks-internal")]
+            task_views: false,
             close_recorder: None,
         }
     }
+}
+
+/// Child-backed task inspection bound to one live stdio session.
+#[cfg(feature = "session-tasks-internal")]
+#[derive(Clone)]
+pub(crate) struct TaskClient {
+    client: Arc<StdioClient>,
+    session: SessionId,
+}
+
+/// A UI-driven task poll is bounded like one browser poll rather than left to
+/// wait indefinitely on a stalled child.
+#[cfg(feature = "session-tasks-internal")]
+const TASK_INSPECT_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(feature = "session-tasks-internal")]
+const MAX_TASK_ID_BYTES: usize = 128;
+#[cfg(feature = "session-tasks-internal")]
+const MAX_TASK_STATUS_BYTES: usize = 64;
+#[cfg(feature = "session-tasks-internal")]
+const MAX_TASK_LIST_ENTRIES: usize = 256;
+#[cfg(feature = "session-tasks-internal")]
+const MAX_TASK_PAGE_TEXT_BYTES: usize = 64 * 1024;
+
+#[cfg(feature = "session-tasks-internal")]
+impl TaskClient {
+    /// Sends one `task.inspect` request for this client's session.
+    ///
+    /// Supported actions are `list`, `stop`, and `output`. The child returns
+    /// the array, snapshot, or output page directly in `reply.result`; this
+    /// method validates that untrusted value before handing it to the UI.
+    pub(crate) async fn inspect(
+        &self,
+        action: &str,
+        task_id: Option<&str>,
+        stream: Option<&str>,
+        offset: u64,
+    ) -> Result<serde_json::Value, &'static str> {
+        validate_task_request(action, task_id, stream, offset)?;
+        let op = task_inspect_op(&self.session, action, task_id, stream, offset);
+        let reply = self
+            .client
+            .request(op, TASK_INSPECT_TIMEOUT)
+            .await
+            .map_err(task_client_error)?;
+        finish_task_reply(action, reply)
+    }
+}
+
+#[cfg(feature = "session-tasks-internal")]
+fn task_inspect_op(
+    session: &SessionId,
+    action: &str,
+    task_id: Option<&str>,
+    stream: Option<&str>,
+    offset: u64,
+) -> Op {
+    Op::TaskInspect {
+        session: session.clone(),
+        action: action.to_owned(),
+        task_id: task_id.map(str::to_owned),
+        stream: stream.map(str::to_owned),
+        offset,
+    }
+}
+
+#[cfg(feature = "session-tasks-internal")]
+fn task_client_error(error: nxa_wire::ClientError) -> &'static str {
+    match error {
+        nxa_wire::ClientError::Timeout => "task request timed out",
+        nxa_wire::ClientError::UnsupportedVersion { .. } => "task views unavailable",
+        nxa_wire::ClientError::BackendExited
+        | nxa_wire::ClientError::Exited { .. }
+        | nxa_wire::ClientError::Io(_) => "task backend unavailable",
+        nxa_wire::ClientError::StartupFailed { .. } | nxa_wire::ClientError::Protocol(_) => {
+            "task protocol error"
+        }
+    }
+}
+
+#[cfg(feature = "session-tasks-internal")]
+fn task_id_is_valid(task_id: &str) -> bool {
+    !task_id.is_empty()
+        && task_id.len() <= MAX_TASK_ID_BYTES
+        && !task_id.chars().any(char::is_control)
+}
+
+#[cfg(feature = "session-tasks-internal")]
+fn validate_task_request(
+    action: &str,
+    task_id: Option<&str>,
+    stream: Option<&str>,
+    offset: u64,
+) -> Result<(), &'static str> {
+    match action {
+        "list" => {
+            if task_id.is_some() || stream.is_some() || offset != 0 {
+                return Err("invalid task arguments");
+            }
+        }
+        "stop" => {
+            if !task_id.is_some_and(task_id_is_valid) || stream.is_some() || offset != 0 {
+                return Err("invalid task arguments");
+            }
+        }
+        "output" => {
+            if !task_id.is_some_and(task_id_is_valid) {
+                return Err("invalid task arguments");
+            }
+            if !matches!(stream, None | Some("stdout" | "stderr")) {
+                return Err("invalid task arguments");
+            }
+        }
+        _ => return Err("invalid task action"),
+    }
+    Ok(())
+}
+
+#[cfg(feature = "session-tasks-internal")]
+fn finish_task_reply(action: &str, reply: Reply) -> Result<serde_json::Value, &'static str> {
+    if reply.reply != nxa_core::CommandReply::Accepted {
+        return Err("task request rejected");
+    }
+    if reply.error.is_some() {
+        return Err("invalid task response");
+    }
+    let result = reply.result.ok_or("invalid task response")?;
+    validate_task_result(action, &result)?;
+    Ok(result)
+}
+
+#[cfg(feature = "session-tasks-internal")]
+fn validate_task_result(action: &str, result: &serde_json::Value) -> Result<(), &'static str> {
+    match action {
+        "list" => validate_task_list(result),
+        "stop" => validate_task_snapshot(result),
+        "output" => validate_task_page(result),
+        _ => Err("invalid task action"),
+    }
+}
+
+#[cfg(feature = "session-tasks-internal")]
+fn validate_task_list(result: &serde_json::Value) -> Result<(), &'static str> {
+    let entries = result.as_array().ok_or("invalid task response")?;
+    if entries.len() > MAX_TASK_LIST_ENTRIES {
+        return Err("invalid task response");
+    }
+    for entry in entries {
+        validate_task_snapshot(entry)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "session-tasks-internal")]
+fn validate_task_snapshot(snapshot: &serde_json::Value) -> Result<(), &'static str> {
+    let object = snapshot.as_object().ok_or("invalid task response")?;
+    if !object
+        .get("task_id")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(task_id_is_valid)
+    {
+        return Err("invalid task response");
+    }
+    let status = object
+        .get("status")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("invalid task response")?;
+    if status.is_empty()
+        || status.len() > MAX_TASK_STATUS_BYTES
+        || status.chars().any(char::is_control)
+    {
+        return Err("invalid task response");
+    }
+    for field in ["run", "call"] {
+        if let Some(value) = object.get(field)
+            && !value.as_str().is_some_and(|text| {
+                !text.is_empty()
+                    && text.len() <= MAX_TASK_ID_BYTES
+                    && !text.chars().any(char::is_control)
+            })
+        {
+            return Err("invalid task response");
+        }
+    }
+    for field in ["exit_code", "signal"] {
+        if let Some(value) = object.get(field)
+            && !value.is_null()
+            && value.as_u64().is_none()
+        {
+            return Err("invalid task response");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "session-tasks-internal")]
+fn validate_task_page(page: &serde_json::Value) -> Result<(), &'static str> {
+    let object = page.as_object().ok_or("invalid task response")?;
+    let offset = object
+        .get("offset")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or("invalid task response")?;
+    let next = object
+        .get("next")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or("invalid task response")?;
+    let end = object
+        .get("end")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or("invalid task response")?;
+    let discarded = object
+        .get("discarded")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or("invalid task response")?;
+    let truncated = object
+        .get("truncated")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or("invalid task response")?;
+    let text = object
+        .get("text")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("invalid task response")?;
+    if discarded > offset
+        || offset > next
+        || next > end
+        || (truncated && (discarded == 0 || offset != discarded))
+        || text.len() > MAX_TASK_PAGE_TEXT_BYTES
+    {
+        return Err("invalid task response");
+    }
+    Ok(())
 }
 
 /// Decodes the `{session, restored}` result of a new-child `history.restore`.
@@ -1424,6 +1802,28 @@ fn client_agent_error(error: &nxa_wire::ClientError) -> AgentError {
     };
     AgentError::new(category, message, RetryGuidance::DoNotRetry)
         .expect("static stdio error message builds")
+}
+
+fn steer_client_error(error: nxa_wire::ClientError) -> &'static str {
+    match error {
+        nxa_wire::ClientError::Timeout => "steering request timed out",
+        nxa_wire::ClientError::UnsupportedVersion { .. } => STEER_UNSUPPORTED,
+        nxa_wire::ClientError::BackendExited
+        | nxa_wire::ClientError::Exited { .. }
+        | nxa_wire::ClientError::Io(_) => "steering backend unavailable",
+        nxa_wire::ClientError::StartupFailed { .. } | nxa_wire::ClientError::Protocol(_) => {
+            "steering protocol error"
+        }
+    }
+}
+
+fn steer_reply_error(reply: &Reply) -> &'static str {
+    match reply.error.as_ref() {
+        Some(error) if error.category == ErrorCategory::UnsupportedCapability => STEER_UNSUPPORTED,
+        Some(error) if error.code == "invalid-steer-request" => "steering input is invalid",
+        Some(error) if error.code == "unknown-target" => "the run no longer accepts steering",
+        _ => "steering was rejected",
+    }
 }
 
 fn client_io_error(error: nxa_wire::ClientError) -> io::Error {
@@ -1562,3 +1962,582 @@ pub(crate) use nxa_tui_local::{
     live_resolve_for_session_error, resolve_live_adapter, resolve_live_adapter_with_config,
     tui_mutation_ownership, tui_provider_capabilities,
 };
+
+#[cfg(all(test, feature = "session-tasks-internal"))]
+mod task_tests {
+    use super::*;
+    use nxa_config::UserConfig;
+    use nxa_core::CommandReply;
+    use nxa_frontend::shared_user_config;
+    use serde_json::json;
+
+    fn ready_with(capabilities: &[&str]) -> ReadyInfo {
+        ReadyInfo {
+            protocol: 1,
+            server: "nxa-headless/test".to_owned(),
+            capabilities: capabilities
+                .iter()
+                .map(|capability| (*capability).to_owned())
+                .collect(),
+            limits: nxa_wire::Limits {
+                max_frame_bytes: 1_048_576,
+                max_pending_requests: 64,
+                max_sessions: 8,
+            },
+            workspace: None,
+        }
+    }
+
+    fn task_config(
+        active_model: Option<&str>,
+        root: Option<&str>,
+        execution: ExecutionMode,
+        strict_tools: bool,
+        demo: bool,
+    ) -> SessionConfig {
+        SessionConfig {
+            diagnostics: None,
+            user_config: shared_user_config(UserConfig::default_config(), None),
+            settings: nxa_config::load_settings(nxa_config::SettingsProfile::Tui, None, &[])
+                .expect("test settings load"),
+            active_model: active_model.map(str::to_owned),
+            tools_root: root.map(std::path::PathBuf::from),
+            strict_tools,
+            execution,
+            gateway_image: None,
+            workload_image: None,
+            demo,
+        }
+    }
+
+    #[test]
+    fn task_views_requested_requires_capability_and_local_development() {
+        let capable = ready_with(&["task-views-v1"]);
+        let old = ready_with(&["helpers"]);
+        let local_dev = task_config(
+            Some("model-a"),
+            Some("/workspace"),
+            ExecutionMode::Local,
+            false,
+            false,
+        );
+        assert!(task_views_requested(&capable, &local_dev));
+        assert!(!task_views_requested(&old, &local_dev));
+        for (label, config) in [
+            (
+                "demo",
+                task_config(
+                    Some("model-a"),
+                    Some("/workspace"),
+                    ExecutionMode::Local,
+                    false,
+                    true,
+                ),
+            ),
+            (
+                "container",
+                task_config(
+                    Some("model-a"),
+                    Some("/workspace"),
+                    ExecutionMode::Container,
+                    false,
+                    false,
+                ),
+            ),
+            (
+                "no root",
+                task_config(None, None, ExecutionMode::Local, false, false),
+            ),
+            (
+                "strict tools",
+                task_config(
+                    Some("model-a"),
+                    Some("/workspace"),
+                    ExecutionMode::Local,
+                    true,
+                    false,
+                ),
+            ),
+        ] {
+            assert!(!task_views_requested(&capable, &config), "{label}");
+        }
+    }
+
+    #[test]
+    fn session_create_op_selects_task_session_only_when_requested() {
+        let ready = ready_with(&["task-views-v1", "helpers"]);
+        let dev = task_config(
+            Some("model-a"),
+            Some("/workspace"),
+            ExecutionMode::Local,
+            false,
+            false,
+        );
+        let (op, requested) = session_create_op(&ready, &dev);
+        assert!(requested);
+        assert_eq!(
+            op,
+            Op::TaskSessionCreate {
+                model: Some("model-a".to_owned()),
+                project_root: None,
+                helpers: true,
+            }
+        );
+
+        let old = ready_with(&["helpers"]);
+        let (op, requested) = session_create_op(&old, &dev);
+        assert!(!requested);
+        assert_eq!(
+            op,
+            Op::SessionCreate {
+                model: Some("model-a".to_owned()),
+                project_root: None,
+                helpers: true,
+            }
+        );
+
+        let strict = task_config(
+            Some("model-a"),
+            Some("/workspace"),
+            ExecutionMode::Local,
+            true,
+            false,
+        );
+        let (op, requested) = session_create_op(&ready, &strict);
+        assert!(!requested);
+        assert_eq!(
+            op,
+            Op::SessionCreate {
+                model: Some("model-a".to_owned()),
+                project_root: None,
+                helpers: true,
+            }
+        );
+    }
+
+    #[test]
+    fn negotiated_task_views_require_requested_create_and_boolean_true() {
+        assert!(negotiated_task_views(
+            true,
+            Some(&json!({"task_views": true}))
+        ));
+        assert!(!negotiated_task_views(
+            false,
+            Some(&json!({"task_views": true}))
+        ));
+        for result in [
+            None,
+            Some(json!({})),
+            Some(json!({"task_views": false})),
+            Some(json!({"task_views": "true"})),
+            Some(json!({"task_views": 1})),
+            Some(json!({"task_views": null})),
+        ] {
+            assert!(!negotiated_task_views(true, result.as_ref()), "{result:?}");
+        }
+    }
+
+    #[test]
+    fn task_inspect_op_binds_its_session_and_arguments() {
+        let session = SessionId::new("sess-tasks").expect("test session id");
+        assert_eq!(
+            task_inspect_op(&session, "output", Some("t1"), Some("stderr"), 42),
+            Op::TaskInspect {
+                session: session.clone(),
+                action: "output".to_owned(),
+                task_id: Some("t1".to_owned()),
+                stream: Some("stderr".to_owned()),
+                offset: 42,
+            }
+        );
+        assert_eq!(
+            task_inspect_op(&session, "list", None, None, 0),
+            Op::TaskInspect {
+                session: session.clone(),
+                action: "list".to_owned(),
+                task_id: None,
+                stream: None,
+                offset: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn task_inspect_rejects_unknown_actions_and_malformed_arguments() {
+        assert_eq!(validate_task_request("list", None, None, 0), Ok(()));
+        assert_eq!(validate_task_request("stop", Some("t1"), None, 0), Ok(()));
+        assert_eq!(validate_task_request("output", Some("t1"), None, 7), Ok(()));
+        assert_eq!(
+            validate_task_request("output", Some("t1"), Some("stdout"), 0),
+            Ok(())
+        );
+        assert_eq!(
+            validate_task_request("output", Some("t1"), Some("stderr"), 9),
+            Ok(())
+        );
+
+        assert_eq!(
+            validate_task_request("list", Some("t1"), None, 0),
+            Err("invalid task arguments")
+        );
+        assert_eq!(
+            validate_task_request("list", None, Some("stdout"), 0),
+            Err("invalid task arguments")
+        );
+        assert_eq!(
+            validate_task_request("list", None, None, 1),
+            Err("invalid task arguments")
+        );
+        assert_eq!(
+            validate_task_request("stop", None, None, 0),
+            Err("invalid task arguments")
+        );
+        assert_eq!(
+            validate_task_request("stop", Some(""), None, 0),
+            Err("invalid task arguments")
+        );
+        assert_eq!(
+            validate_task_request("stop", Some("t\0"), None, 0),
+            Err("invalid task arguments")
+        );
+        assert_eq!(
+            validate_task_request("stop", Some("t1"), Some("stdout"), 0),
+            Err("invalid task arguments")
+        );
+        assert_eq!(
+            validate_task_request("stop", Some("t1"), None, 1),
+            Err("invalid task arguments")
+        );
+        assert_eq!(
+            validate_task_request("output", None, Some("stdout"), 0),
+            Err("invalid task arguments")
+        );
+        assert_eq!(
+            validate_task_request("output", Some("t1"), Some("combined"), 0),
+            Err("invalid task arguments")
+        );
+        let long = "x".repeat(MAX_TASK_ID_BYTES + 1);
+        assert_eq!(
+            validate_task_request("stop", Some(long.as_str()), None, 0),
+            Err("invalid task arguments")
+        );
+        assert_eq!(
+            validate_task_request("output", Some(long.as_str()), Some("stdout"), 0),
+            Err("invalid task arguments")
+        );
+        for action in ["", "wait", "LIST", "unknown"] {
+            assert_eq!(
+                validate_task_request(action, None, None, 0),
+                Err("invalid task action"),
+                "{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_inspect_validates_task_list_replies() {
+        let valid = json!([
+            {"task_id": "t1", "status": "running"},
+            {
+                "task_id": "t2",
+                "status": "exited",
+                "exit_code": 0,
+                "signal": null,
+                "run": "r1",
+                "call": "c1"
+            }
+        ]);
+        assert_eq!(
+            finish_task_reply(
+                "list",
+                Reply {
+                    reply: CommandReply::Accepted,
+                    error: None,
+                    result: Some(valid.clone()),
+                }
+            ),
+            Ok(valid.clone())
+        );
+        assert_eq!(
+            finish_task_reply(
+                "list",
+                Reply {
+                    reply: CommandReply::Rejected,
+                    error: None,
+                    result: Some(valid.clone()),
+                }
+            ),
+            Err("task request rejected")
+        );
+        assert_eq!(
+            finish_task_reply(
+                "list",
+                Reply {
+                    reply: CommandReply::Accepted,
+                    error: None,
+                    result: None,
+                }
+            ),
+            Err("invalid task response")
+        );
+        assert_eq!(
+            finish_task_reply(
+                "list",
+                Reply {
+                    reply: CommandReply::Accepted,
+                    error: Some(nxa_wire::WireError {
+                        category: ErrorCategory::Internal,
+                        code: "unexpected".to_owned(),
+                        message: None,
+                        retry: RetryGuidance::DoNotRetry,
+                    }),
+                    result: Some(valid.clone()),
+                }
+            ),
+            Err("invalid task response")
+        );
+        for bad in [
+            json!({}),
+            json!([42]),
+            json!([{"status": "running"}]),
+            json!([{"task_id": "t1"}]),
+            json!([{"task_id": "", "status": "running"}]),
+            json!([{"task_id": "t1", "status": ""}]),
+            json!([{"task_id": "t1", "status": 1}]),
+            json!([{"task_id": "t1", "status": "running", "exit_code": "0"}]),
+            json!([{"task_id": "t1", "status": "running", "exit_code": -1}]),
+            json!([{"task_id": "t1", "status": "running", "run": 7}]),
+            json!([{"task_id": "t1", "status": "running", "run": ""}]),
+            json!([{"task_id": "t1\n", "status": "running"}]),
+        ] {
+            assert_eq!(
+                validate_task_result("list", &bad),
+                Err("invalid task response"),
+                "{bad}"
+            );
+        }
+        let too_many = serde_json::Value::Array(
+            (0..=MAX_TASK_LIST_ENTRIES)
+                .map(|index| json!({"task_id": format!("t{index}"), "status": "running"}))
+                .collect(),
+        );
+        assert_eq!(
+            validate_task_result("list", &too_many),
+            Err("invalid task response")
+        );
+    }
+
+    #[test]
+    fn task_inspect_validates_stop_snapshots() {
+        let snapshot = json!({
+            "task_id": "t1",
+            "run": "r1",
+            "call": "c1",
+            "status": "exited",
+            "exit_code": 0,
+            "signal": null
+        });
+        assert_eq!(
+            finish_task_reply(
+                "stop",
+                Reply {
+                    reply: CommandReply::Accepted,
+                    error: None,
+                    result: Some(snapshot.clone()),
+                }
+            ),
+            Ok(snapshot.clone())
+        );
+        assert_eq!(
+            validate_task_result("stop", &json!({"task_id": "t2", "status": "running"})),
+            Ok(())
+        );
+        for bad in [
+            json!([]),
+            json!({"task_id": "t1"}),
+            json!({"status": "running"}),
+            json!({"task_id": "t1", "status": null}),
+            json!({"task_id": "t1", "status": "running", "signal": "SIGTERM"}),
+            json!({"task_id": "t1", "status": "running", "exit_code": 1.5}),
+            json!({"task_id": "t1", "status": "running", "call": []}),
+        ] {
+            assert_eq!(
+                validate_task_result("stop", &bad),
+                Err("invalid task response"),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_inspect_validates_output_pages() {
+        let page = json!({
+            "offset": 0,
+            "next": 3,
+            "end": 10,
+            "discarded": 0,
+            "truncated": false,
+            "text": "abc"
+        });
+        assert_eq!(
+            finish_task_reply(
+                "output",
+                Reply {
+                    reply: CommandReply::Accepted,
+                    error: None,
+                    result: Some(page.clone()),
+                }
+            ),
+            Ok(page.clone())
+        );
+        let truncated = json!({
+            "offset": 5,
+            "next": 8,
+            "end": 10,
+            "discarded": 5,
+            "truncated": true,
+            "text": "\u{fffd}xyz"
+        });
+        assert_eq!(validate_task_result("output", &truncated), Ok(()));
+        let at_boundary = json!({
+            "offset": 5,
+            "next": 5,
+            "end": 10,
+            "discarded": 5,
+            "truncated": false,
+            "text": ""
+        });
+        assert_eq!(validate_task_result("output", &at_boundary), Ok(()));
+        let extra = json!({
+            "offset": 0,
+            "next": 3,
+            "end": 10,
+            "discarded": 0,
+            "truncated": false,
+            "text": "abc",
+            "extra": true
+        });
+        assert_eq!(validate_task_result("output", &extra), Ok(()));
+        for bad in [
+            json!([]),
+            json!({"offset": 0, "next": 3, "end": 10, "discarded": 0, "truncated": false}),
+            json!({"offset": 4, "next": 3, "end": 10, "discarded": 0, "truncated": false, "text": ""}),
+            json!({"offset": 0, "next": 11, "end": 10, "discarded": 0, "truncated": false, "text": ""}),
+            json!({"offset": 3, "next": 3, "end": 10, "discarded": 5, "truncated": false, "text": ""}),
+            json!({"offset": 2, "next": 5, "end": 10, "discarded": 5, "truncated": true, "text": ""}),
+            json!({"offset": 6, "next": 6, "end": 10, "discarded": 5, "truncated": true, "text": ""}),
+            json!({"offset": 0, "next": 3, "end": 10, "discarded": 0, "truncated": true, "text": ""}),
+            json!({"offset": 0, "next": 3, "end": 10, "discarded": 0, "truncated": false, "text": 7}),
+            json!({"offset": 0, "next": 3, "end": 10, "discarded": 0, "truncated": true, "text": "abc"}),
+        ] {
+            assert_eq!(
+                validate_task_result("output", &bad),
+                Err("invalid task response"),
+                "{bad}"
+            );
+        }
+        let huge = json!({
+            "offset": 0,
+            "next": 3,
+            "end": 10,
+            "discarded": 0,
+            "truncated": false,
+            "text": "x".repeat(MAX_TASK_PAGE_TEXT_BYTES + 1)
+        });
+        assert_eq!(
+            validate_task_result("output", &huge),
+            Err("invalid task response")
+        );
+    }
+
+    #[test]
+    fn task_client_is_clone_and_send() {
+        fn assert_clone_send<T: Clone + Send + 'static>() {}
+        assert_clone_send::<TaskClient>();
+    }
+}
+
+#[cfg(all(test, feature = "in-process"))]
+mod steer_tests {
+    use super::*;
+
+    fn stdio_session(supports_steer: bool) -> StdioSession {
+        StdioSession {
+            client: None,
+            session: SessionId::new("sess-steer-test").expect("test session id"),
+            selection: RunSelection::demo(),
+            notice: Arc::new(Mutex::new(None)),
+            submit_model: false,
+            supports_steer,
+            diagnostics: None,
+            diagnostics_status: None,
+            diagnostics_reported: Arc::new(AtomicBool::new(false)),
+            #[cfg(feature = "session-tasks-internal")]
+            task_views: false,
+            close_recorder: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn stdio_steer_without_capability_is_an_explicit_error() {
+        let session = BackendSession::Stdio(stdio_session(false));
+        let run = RunId::new("run-steer-test").expect("test run id");
+        let request = nxa_core::RequestId::new("req-steer-test").expect("test request id");
+        assert_eq!(
+            session.steer(&run, request, "continue").await,
+            Err(STEER_UNSUPPORTED),
+            "an older child must be refused, never queued through submit"
+        );
+    }
+
+    #[tokio::test]
+    async fn stdio_steer_checks_text_bounds_before_using_the_client() {
+        let session = stdio_session(true);
+        let run = RunId::new("run-steer-test").expect("test run id");
+        let request = || nxa_core::RequestId::new("req-steer-test").expect("test request id");
+        assert_eq!(
+            session.steer(&run, request(), "").await,
+            Err("steering input is invalid")
+        );
+        assert_eq!(
+            session
+                .steer(
+                    &run,
+                    request(),
+                    &"x".repeat(nxa_core::commands::MAX_INPUT_BYTES + 1),
+                )
+                .await,
+            Err("steering input is invalid")
+        );
+    }
+
+    #[test]
+    fn steer_reply_errors_are_explicit_and_static() {
+        let error = |category, code: &str| Reply {
+            reply: nxa_core::CommandReply::Rejected,
+            error: Some(nxa_wire::WireError {
+                category,
+                code: code.to_owned(),
+                message: None,
+                retry: RetryGuidance::DoNotRetry,
+            }),
+            result: None,
+        };
+        assert_eq!(
+            steer_reply_error(&error(ErrorCategory::UnsupportedCapability, "unsupported")),
+            STEER_UNSUPPORTED
+        );
+        assert_eq!(
+            steer_reply_error(&error(ErrorCategory::InvalidInput, "invalid-steer-request")),
+            "steering input is invalid"
+        );
+        assert_eq!(
+            steer_reply_error(&error(ErrorCategory::InvalidInput, "unknown-target")),
+            "the run no longer accepts steering"
+        );
+        assert_eq!(
+            steer_reply_error(&error(ErrorCategory::Internal, "unexpected")),
+            "steering was rejected"
+        );
+    }
+}

@@ -22,7 +22,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -91,6 +91,15 @@ const DATA_CAPACITY: usize = 64;
 /// Static diagnostic for a session created without a model. It matches the
 /// in-process TUI's message so both transports fail the same way.
 const NO_MODEL_MESSAGE: &str = "no model configured: add a model";
+/// Capability advertised by internal task-view builds on macOS and Linux.
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+const TASK_VIEWS_CAPABILITY: &str = "task-views-v1";
+/// Static diagnostic and code for task views the child cannot negotiate.
+const TASK_VIEWS_UNAVAILABLE_CODE: &str = "task-views-unavailable";
+const TASK_VIEWS_UNAVAILABLE_MESSAGE: &str = "task views are unavailable";
 
 /// Parsed `--stdio` options.
 #[derive(Debug, Default)]
@@ -623,10 +632,16 @@ async fn handshake(
                 "skills-catalog".to_owned(),
                 "project-complete".to_owned(),
                 "diagnostics".to_owned(),
+                "steer-v1".to_owned(),
             ];
             if history {
                 capabilities.push("history".to_owned());
             }
+            #[cfg(all(
+                feature = "session-tasks-internal",
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            capabilities.push(TASK_VIEWS_CAPABILITY.to_owned());
             write_direct(&Frame::Ready {
                 protocol: WIRE_REVISION,
                 server: format!("nxa-headless/{}", env!("CARGO_PKG_VERSION")),
@@ -718,6 +733,9 @@ struct Shared {
     sessions: Mutex<HashMap<SessionId, Arc<SessionEntry>>>,
     pending_creates: Mutex<usize>,
     next_request: AtomicU64,
+    /// Revokes task admission and rejects new task sessions once teardown
+    /// starts. Shared with each task owner's authorization closure.
+    shutting_down: Arc<AtomicBool>,
     active: Arc<ActiveState>,
     forwarder_data: OnceLock<mpsc::Sender<WriterMsg>>,
 }
@@ -740,6 +758,12 @@ struct SessionEntry {
     /// Serializes model preparation, submission and close so one accepted run
     /// owns exactly one prepared binding and no closed entry can admit work.
     submit_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Non-cloneable command lease for an explicitly negotiated task session.
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    commands: Option<nxa_tools::SessionTasks>,
 }
 
 /// Admission slot reserved before blocking session assembly. Dropping the
@@ -764,12 +788,27 @@ impl SessionReservation {
     }
 
     fn commit(mut self, session: SessionId, model: Option<String>, built: BuiltSession) -> bool {
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        let task_views = built.commands.is_some();
+        #[cfg(not(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        )))]
+        let task_views = false;
         let entry = Arc::new(SessionEntry {
             runtime: built.runtime,
             last_run: Mutex::new(None),
             model,
             live_provider: built.live.clone(),
             submit_lock: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(all(
+                feature = "session-tasks-internal",
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            commands: built.commands,
         });
         let mut pending = self
             .shared
@@ -779,7 +818,9 @@ impl SessionReservation {
         let mut sessions = self.shared.sessions.lock().expect("sessions lockable");
         *pending -= 1;
         self.committed = true;
-        if sessions.contains_key(&session) {
+        if sessions.contains_key(&session)
+            || (task_views && self.shared.shutting_down.load(Ordering::Acquire))
+        {
             return false;
         }
         sessions.insert(session.clone(), entry);
@@ -867,6 +908,7 @@ impl Shared {
             sessions: Mutex::new(HashMap::new()),
             pending_creates: Mutex::new(0),
             next_request: AtomicU64::new(1),
+            shutting_down: Arc::new(AtomicBool::new(false)),
             active: Arc::new(ActiveState::new()),
             forwarder_data: OnceLock::new(),
         }
@@ -874,11 +916,16 @@ impl Shared {
 
     fn session_plan(
         &self,
+        session: SessionId,
         live_provider: bool,
         project_root: Option<String>,
         helpers: bool,
+        task_views: bool,
     ) -> CreatePlan {
         CreatePlan {
+            session,
+            task_views,
+            shutting_down: Arc::clone(&self.shutting_down),
             tools_settings: self.tools_settings.clone(),
             #[cfg(unix)]
             mutation_ownership: self.mutation_ownership.clone(),
@@ -1250,6 +1297,12 @@ fn spawn_stall_watchdog(
                 if !stalled {
                     continue;
                 }
+                shared.shutting_down.store(true, Ordering::Release);
+                #[cfg(all(
+                    feature = "session-tasks-internal",
+                    any(target_os = "macos", target_os = "linux")
+                ))]
+                request_close_task_owners(&shared);
                 for (session, run) in shared.active.snapshot() {
                     if let Some(entry) = shared
                         .sessions
@@ -1269,6 +1322,13 @@ fn spawn_stall_watchdog(
                     }
                 }
                 thread::sleep(Duration::from_millis(100));
+                // A closed or stalled stdout is a teardown path too: never
+                // exit with an owned command process group still unreaped.
+                #[cfg(all(
+                    feature = "session-tasks-internal",
+                    any(target_os = "macos", target_os = "linux")
+                ))]
+                close_task_owners(&shared);
                 std::process::exit(1);
             }
         })
@@ -1440,12 +1500,23 @@ async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
             project_root,
             helpers,
         } => create_session(shared, id, model, project_root, helpers).await,
+        Op::TaskSessionCreate {
+            model,
+            project_root,
+            helpers,
+        } => create_task_session(shared, id, model, project_root, helpers).await,
         Op::SessionClose { session } => close_session(shared, id, &session).await,
         Op::Submit {
             command,
             skill,
             model,
         } => submit(shared, id, command, skill, model).await,
+        Op::Steer {
+            session,
+            run,
+            request,
+            text,
+        } => steer(shared, id, &session, &run, request, &text).await,
         Op::Cancel(command) => {
             let Some((session, entry)) = session_for_run(shared, &command.run) else {
                 return stale_reply(id, "run is unknown");
@@ -1486,7 +1557,57 @@ async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
         Op::SkillsPreview { skill } => skills_preview(shared, id, &skill),
         Op::DiagnosticsStatus => diagnostics_status(shared, id),
         Op::ProjectComplete { prefix, limit } => project_complete(shared, id, &prefix, limit),
+        Op::TaskInspect {
+            session,
+            action,
+            task_id,
+            stream,
+            offset,
+        } => {
+            task_inspect(
+                shared,
+                id,
+                &session,
+                &action,
+                task_id.as_deref(),
+                stream.as_deref(),
+                offset,
+            )
+            .await
+        }
     }
+}
+
+fn task_views_unavailable(id: &str) -> Value {
+    reply(
+        id,
+        CommandReply::Rejected,
+        Some(static_error(
+            ErrorCategory::UnsupportedCapability,
+            TASK_VIEWS_UNAVAILABLE_CODE,
+            TASK_VIEWS_UNAVAILABLE_MESSAGE,
+            RetryGuidance::DoNotRetry,
+        )),
+        None,
+    )
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn task_request_invalid(id: &str, message: &'static str) -> Value {
+    reply(
+        id,
+        CommandReply::Rejected,
+        Some(static_error(
+            ErrorCategory::InvalidInput,
+            "invalid-task-request",
+            message,
+            RetryGuidance::DoNotRetry,
+        )),
+        None,
+    )
 }
 
 /// Lists the child's bounded local Skill catalog. This is the same catalog
@@ -1640,6 +1761,65 @@ async fn create_session(
     project_root: Option<String>,
     helpers: bool,
 ) -> Value {
+    create_session_with(shared, id, model, project_root, helpers, false).await
+}
+
+/// Only a new local development workspace session in an internal macOS/Linux
+/// build may explicitly negotiate task views. Scripted, strict, container,
+/// restored and older-peer sessions never acquire them.
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn task_views_eligible(shared: &Shared) -> bool {
+    !shared.scripted_provider
+        && !shared.strict_tools
+        && shared.execution == ExecutionMode::Local
+        && shared
+            .tools_root
+            .as_deref()
+            .is_some_and(|root| root.is_dir())
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+async fn create_task_session(
+    shared: &Arc<Shared>,
+    id: &str,
+    model: Option<String>,
+    project_root: Option<String>,
+    helpers: bool,
+) -> Value {
+    if !task_views_eligible(shared) || shared.shutting_down.load(Ordering::Acquire) {
+        return task_views_unavailable(id);
+    }
+    create_session_with(shared, id, model, project_root, helpers, true).await
+}
+
+#[cfg(not(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+)))]
+async fn create_task_session(
+    _shared: &Arc<Shared>,
+    id: &str,
+    _model: Option<String>,
+    _project_root: Option<String>,
+    _helpers: bool,
+) -> Value {
+    task_views_unavailable(id)
+}
+
+async fn create_session_with(
+    shared: &Arc<Shared>,
+    id: &str,
+    model: Option<String>,
+    project_root: Option<String>,
+    helpers: bool,
+    task_views: bool,
+) -> Value {
     // Saved sessions outlive this child. A process-local counter can alias a
     // saved identity and prevent it from being restored after restart.
     let mut bytes = [0u8; 16];
@@ -1657,34 +1837,195 @@ async fn create_session(
     };
     // A project opened before onboarding can receive a model on a later submit.
     let live = model.is_some() || (!shared.scripted_provider && shared.tools_root.is_some());
-    let assembled = match assemble_session(shared, live, project_root, helpers).await {
+    let assembled = match assemble_session(
+        shared,
+        session.clone(),
+        live,
+        project_root,
+        helpers,
+        task_views,
+    )
+    .await
+    {
         Ok(assembled) => assembled,
+        Err(error) if task_views && error.category == ErrorCategory::UnsupportedCapability => {
+            return task_views_unavailable(id);
+        }
         Err(error) => return create_failure(id, error),
     };
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    let views_enabled = assembled.commands.is_some();
+    #[cfg(not(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    )))]
+    let views_enabled = false;
+    if task_views && !views_enabled {
+        return create_failure(
+            id,
+            CreateFailure::internal("task views could not be enabled"),
+        );
+    }
     let (writable, helpers) = (assembled.writable, assembled.helpers);
     if !reservation.commit(session.clone(), model.clone(), assembled) {
+        if task_views && shared.shutting_down.load(Ordering::Acquire) {
+            return task_views_unavailable(id);
+        }
         return already_open_reply(id);
     }
-    reply(
-        id,
-        CommandReply::Accepted,
-        None,
-        Some(json!({
-            "session": session.as_str(),
-            "model": model,
-            "writable": writable,
-            "helpers": helpers,
-        })),
-    )
+    let mut result = json!({
+        "session": session.as_str(),
+        "model": model,
+        "writable": writable,
+        "helpers": helpers,
+    });
+    if task_views {
+        result["task_views"] = json!(true);
+    }
+    reply(id, CommandReply::Accepted, None, Some(result))
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+const MAX_TASK_ID_BYTES: usize = 128;
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn task_id_is_valid(task_id: &str) -> bool {
+    !task_id.is_empty()
+        && task_id.len() <= MAX_TASK_ID_BYTES
+        && !task_id.chars().any(char::is_control)
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn validate_task_request(
+    action: &str,
+    task_id: Option<&str>,
+    stream: Option<&str>,
+    offset: u64,
+) -> Result<(), &'static str> {
+    match action {
+        "list" => {
+            if task_id.is_some() || stream.is_some() || offset != 0 {
+                return Err("invalid task arguments");
+            }
+        }
+        "stop" => {
+            if !task_id.is_some_and(task_id_is_valid) || stream.is_some() || offset != 0 {
+                return Err("invalid task arguments");
+            }
+        }
+        "output" => {
+            if !task_id.is_some_and(task_id_is_valid) {
+                return Err("invalid task arguments");
+            }
+            if !matches!(stream, None | Some("stdout" | "stderr")) {
+                return Err("invalid task arguments");
+            }
+        }
+        _ => return Err("invalid task action"),
+    }
+    Ok(())
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn task_inspect_error(id: &str, message: &'static str) -> Value {
+    match message {
+        "unknown or expired task" => stale_reply(id, "task is unknown"),
+        "invalid task action"
+        | "invalid task arguments"
+        | "missing task id"
+        | "unexpected argument for task action"
+        | "invalid stream"
+        | "cursor beyond stream" => task_request_invalid(id, message),
+        message if message == TASK_VIEWS_UNAVAILABLE_MESSAGE => task_views_unavailable(id),
+        "session closed" | "inactive task scope" => task_views_unavailable(id),
+        _ => reply(
+            id,
+            CommandReply::Rejected,
+            Some(static_error(
+                ErrorCategory::Internal,
+                "task-inspect-failed",
+                "task inspection failed",
+                RetryGuidance::DoNotRetry,
+            )),
+            None,
+        ),
+    }
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+async fn task_inspect(
+    shared: &Arc<Shared>,
+    id: &str,
+    session: &SessionId,
+    action: &str,
+    task_id: Option<&str>,
+    stream: Option<&str>,
+    offset: u64,
+) -> Value {
+    if let Err(message) = validate_task_request(action, task_id, stream, offset) {
+        return task_request_invalid(id, message);
+    }
+    if shared.shutting_down.load(Ordering::Acquire) {
+        return task_views_unavailable(id);
+    }
+    let Some((entry, _lock)) = lock_session_entry(shared, session).await else {
+        return stale_reply(id, "session is unknown");
+    };
+    let Some(owner) = entry.commands.as_ref() else {
+        return task_views_unavailable(id);
+    };
+    if !owner.authorized() {
+        return task_views_unavailable(id);
+    }
+    match owner.inspect(action, task_id, stream, offset) {
+        Ok(value) => reply(id, CommandReply::Accepted, None, Some(value)),
+        Err(message) => task_inspect_error(id, message),
+    }
+}
+
+#[cfg(not(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+)))]
+async fn task_inspect(
+    _shared: &Arc<Shared>,
+    id: &str,
+    _session: &SessionId,
+    _action: &str,
+    _task_id: Option<&str>,
+    _stream: Option<&str>,
+    _offset: u64,
+) -> Value {
+    task_views_unavailable(id)
 }
 
 async fn assemble_session(
     shared: &Arc<Shared>,
+    session: SessionId,
     live_provider: bool,
     project_root: Option<String>,
     helpers: bool,
+    task_views: bool,
 ) -> Result<BuiltSession, CreateFailure> {
-    let plan = shared.session_plan(live_provider, project_root, helpers);
+    let plan = shared.session_plan(session, live_provider, project_root, helpers, task_views);
     let runtime_handle = tokio::runtime::Handle::try_current().ok();
     let mut built = tokio::task::spawn_blocking(move || plan.build_with_handle(runtime_handle))
         .await
@@ -1710,6 +2051,9 @@ impl Shared {
 }
 
 struct CreatePlan {
+    session: SessionId,
+    task_views: bool,
+    shutting_down: Arc<AtomicBool>,
     tools_settings: ToolsSettings,
     #[cfg(unix)]
     mutation_ownership: nxa_tools::MutationOwnership,
@@ -1738,6 +2082,11 @@ struct BuiltSession {
     live: Option<Arc<LiveRunProvider>>,
     writable: bool,
     helpers: bool,
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    commands: Option<nxa_tools::SessionTasks>,
     #[cfg(all(test, unix))]
     tools: Vec<ToolRegistration>,
 }
@@ -1767,6 +2116,17 @@ impl CreateFailure {
     fn unavailable(message: &'static str) -> Self {
         Self {
             category: ErrorCategory::Unavailable,
+            message,
+        }
+    }
+
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    fn unsupported(message: &'static str) -> Self {
+        Self {
+            category: ErrorCategory::UnsupportedCapability,
             message,
         }
     }
@@ -2238,6 +2598,9 @@ impl CreatePlan {
         runtime_handle: Option<tokio::runtime::Handle>,
     ) -> Result<BuiltSession, CreateFailure> {
         let CreatePlan {
+            session,
+            task_views,
+            shutting_down,
             tools_settings,
             #[cfg(unix)]
             mutation_ownership,
@@ -2338,7 +2701,8 @@ impl CreatePlan {
             },
         };
         let writable = !matches!(mode, ToolsMode::Fakes);
-        let assembly = SessionAssembly::prepare(SessionToolsRequest {
+        #[allow(unused_mut)]
+        let mut assembly = SessionAssembly::prepare(SessionToolsRequest {
             mode: &mode,
             project_root: project_root.as_deref().map(Path::new),
             settings: &tools_settings,
@@ -2353,8 +2717,32 @@ impl CreatePlan {
             windows_beta: None,
             desktop_launcher: false,
         })?;
-        #[cfg(any(test, feature = "testing"))]
-        let mut assembly = assembly;
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        let commands = if task_views {
+            let root = assembly
+                .workspace
+                .as_deref()
+                .ok_or_else(|| CreateFailure::unsupported(TASK_VIEWS_UNAVAILABLE_MESSAGE))?;
+            let owner =
+                nxa_tools::SessionTasks::new(session.clone(), root, tools_settings.network_access)
+                    .map_err(|_| CreateFailure::unsupported(TASK_VIEWS_UNAVAILABLE_MESSAGE))?;
+            let shutdown = Arc::clone(&shutting_down);
+            let owner = owner.with_authorization(move || !shutdown.load(Ordering::Acquire));
+            assembly
+                .install_commands(&owner)
+                .map_err(|_| CreateFailure::unsupported(TASK_VIEWS_UNAVAILABLE_MESSAGE))?;
+            Some(owner)
+        } else {
+            None
+        };
+        #[cfg(not(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        )))]
+        let _ = (&session, task_views, &shutting_down);
         // Test-only hook, active only with `--scripted-provider` in fake mode:
         // the `eof-block` script calls this tool so a test can observe EOF
         // while a tool is still executing. Production configurations never
@@ -2400,6 +2788,13 @@ impl CreatePlan {
         let (runtime, streams) = assembly
             .build(limits, provider, history, "", helper_registration)
             .map_err(CreateFailure::from)?;
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        if commands.is_some() {
+            runtime.bind_commands(None);
+        }
         if let Some(controls) = controls {
             controls.bind(&runtime);
         }
@@ -2409,6 +2804,11 @@ impl CreatePlan {
             live,
             writable,
             helpers,
+            #[cfg(all(
+                feature = "session-tasks-internal",
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            commands,
             #[cfg(all(test, unix))]
             tools,
         })
@@ -2596,6 +2996,65 @@ async fn lock_session_entry(
         .then_some((entry, guard))
 }
 
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn close_entry_tasks(entry: Arc<SessionEntry>) {
+    let Some(owner) = entry.commands.as_ref() else {
+        return;
+    };
+    owner.request_close();
+    while !owner.close() {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn request_close_task_owners(shared: &Shared) {
+    let entries: Vec<_> = shared
+        .sessions
+        .lock()
+        .expect("sessions lockable")
+        .values()
+        .cloned()
+        .collect();
+    for entry in entries {
+        if let Some(owner) = &entry.commands {
+            owner.request_close();
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn close_task_owners(shared: &Shared) {
+    let entries: Vec<_> = shared
+        .sessions
+        .lock()
+        .expect("sessions lockable")
+        .values()
+        .cloned()
+        .collect();
+    for entry in &entries {
+        if let Some(owner) = &entry.commands {
+            owner.request_close();
+        }
+    }
+    for entry in &entries {
+        if let Some(owner) = &entry.commands {
+            while !owner.close() {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
 async fn close_session(shared: &Arc<Shared>, id: &str, session: &SessionId) -> Value {
     let Some((entry, _lock)) = lock_session_entry(shared, session).await else {
         return stale_reply(id, "session is unknown");
@@ -2617,6 +3076,16 @@ async fn close_session(shared: &Arc<Shared>, id: &str, session: &SessionId) -> V
     // future await can reach them after close. Workers retain their own
     // leases until they actually drain.
     entry.runtime.stop_explorations();
+    // Stop and wait for owned command process groups before dropping the
+    // session, so closing a session never orphans its background commands.
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    if entry.commands.is_some() {
+        let closing = Arc::clone(&entry);
+        let _ = tokio::task::spawn_blocking(move || close_entry_tasks(closing)).await;
+    }
     let removed = shared
         .sessions
         .lock()
@@ -2626,6 +3095,46 @@ async fn close_session(shared: &Arc<Shared>, id: &str, session: &SessionId) -> V
         return stale_reply(id, "session is unknown");
     }
     reply(id, CommandReply::Accepted, None, None)
+}
+
+async fn steer(
+    shared: &Arc<Shared>,
+    id: &str,
+    session: &SessionId,
+    run: &RunId,
+    request: RequestId,
+    text: &str,
+) -> Value {
+    if text.is_empty() || text.len() > nxa_core::commands::MAX_INPUT_BYTES {
+        return reply(
+            id,
+            CommandReply::Rejected,
+            Some(static_error(
+                ErrorCategory::InvalidInput,
+                "invalid-steer-request",
+                "steering input is invalid",
+                RetryGuidance::DoNotRetry,
+            )),
+            None,
+        );
+    }
+    // Ownership is exact: the active run must belong to this live session.
+    if shared.active.session_for_run(run).as_ref() != Some(session) {
+        return stale_reply(id, "run is unknown");
+    }
+    let entry = shared
+        .sessions
+        .lock()
+        .expect("sessions lockable")
+        .get(session)
+        .cloned();
+    let Some(entry) = entry else {
+        return stale_reply(id, "session is unknown");
+    };
+    match entry.runtime.steer(run, request, text).await {
+        Some(_receipt) => reply(id, CommandReply::Accepted, None, None),
+        None => stale_reply(id, "the run no longer accepts steering"),
+    }
 }
 
 async fn submit(
@@ -2901,10 +3410,11 @@ async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> 
     // A restore has no default model. Wire the workspace's live provider so
     // a later explicit submit can choose one without resolving it on restore.
     let live_provider = !shared.scripted_provider && shared.tools_root.is_some();
-    let assembled = match assemble_session(shared, live_provider, None, false).await {
-        Ok(assembled) => assembled,
-        Err(error) => return create_failure(id, error),
-    };
+    let assembled =
+        match assemble_session(shared, target.clone(), live_provider, None, false, false).await {
+            Ok(assembled) => assembled,
+            Err(error) => return create_failure(id, error),
+        };
     let request = RequestId::new(format!(
         "req-restore-{}",
         shared.next_request.fetch_add(1, Ordering::SeqCst)
@@ -3390,6 +3900,12 @@ impl Shared {
 }
 
 async fn shutdown(context: &Context, budget: Duration, wait_for_delivery: bool) -> i32 {
+    context.shared.shutting_down.store(true, Ordering::Release);
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    request_close_task_owners(&context.shared);
     // The active-run snapshot excludes Helpers whose parent already ended.
     for entry in context
         .shared
@@ -3426,6 +3942,17 @@ async fn shutdown(context: &Context, budget: Duration, wait_for_delivery: bool) 
             context.shared.cancel_one(&session, &run);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // EOF, framing loss and stdout failure all release ownership here. Stop
+    // admission and wait for every owned command process group before exit.
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    {
+        let shared = Arc::clone(&context.shared);
+        let _ = tokio::task::spawn_blocking(move || close_task_owners(&shared)).await;
     }
 
     let (ack_tx, ack_rx) = oneshot::channel();
@@ -3762,11 +4289,29 @@ mod tests {
         };
         let loaded = load_configuration(&options).expect("test configuration loads");
         let shared = Shared::new(loaded, &options, None, None, false);
-        let first = match shared.session_plan(false, None, false).build() {
+        let first = match shared
+            .session_plan(
+                SessionId::new("sess-ownership-first").expect("test session id"),
+                false,
+                None,
+                false,
+                false,
+            )
+            .build()
+        {
             Ok(session) => session,
             Err(failure) => panic!("first session builds: {}", failure.message),
         };
-        let second = match shared.session_plan(false, None, false).build() {
+        let second = match shared
+            .session_plan(
+                SessionId::new("sess-ownership-second").expect("test session id"),
+                false,
+                None,
+                false,
+                false,
+            )
+            .build()
+        {
             Ok(session) => session,
             Err(failure) => panic!("second session builds: {}", failure.message),
         };
@@ -4582,5 +5127,98 @@ mod tests {
                 "forwarding the old terminal releases the binding"
             );
         });
+    }
+
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    #[test]
+    fn task_views_eligibility_requires_local_development_workspace() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "nxa-stdio-task-eligibility-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let base = root.join("base.json");
+        std::fs::write(&base, br#"{"revision":1}"#).unwrap();
+        let make = |edit: &dyn Fn(&mut Options)| {
+            let mut options = Options {
+                base_config: Some(base.clone()),
+                tools_root: Some(workspace.clone()),
+                ..Options::default()
+            };
+            edit(&mut options);
+            let loaded = load_configuration(&options).expect("test configuration loads");
+            Shared::new(loaded, &options, None, None, false)
+        };
+        assert!(task_views_eligible(&make(&|_: &mut Options| {})));
+        assert!(!task_views_eligible(&make(&|options: &mut Options| {
+            options.scripted_provider = true;
+        })));
+        assert!(!task_views_eligible(&make(&|options: &mut Options| {
+            options.strict_tools = true;
+        })));
+        assert!(!task_views_eligible(&make(&|options: &mut Options| {
+            options.execution = Some(ExecutionMode::Container);
+        })));
+        assert!(!task_views_eligible(&make(&|options: &mut Options| {
+            options.tools_root = None;
+        })));
+    }
+
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    #[test]
+    fn task_inspect_validation_matches_the_client_contract() {
+        for (action, task_id, stream, offset) in [
+            ("list", None, None, 0),
+            ("stop", Some("t1"), None, 0),
+            ("output", Some("t1"), None, 0),
+            ("output", Some("t1"), Some("stdout"), 0),
+            ("output", Some("t1"), Some("stderr"), 64),
+        ] {
+            assert_eq!(
+                validate_task_request(action, task_id, stream, offset),
+                Ok(()),
+                "{action}"
+            );
+        }
+        for (action, task_id, stream, offset) in [
+            ("list", Some("t1"), None, 0),
+            ("list", None, Some("stdout"), 0),
+            ("list", None, None, 1),
+            ("stop", None, None, 0),
+            ("stop", Some(""), None, 0),
+            ("stop", Some("t1"), Some("stdout"), 0),
+            ("stop", Some("t1"), None, 1),
+            ("output", None, None, 0),
+            ("output", Some("t1"), Some("bogus"), 0),
+            ("wait", Some("t1"), None, 0),
+            ("start", None, None, 0),
+        ] {
+            assert!(
+                validate_task_request(action, task_id, stream, offset).is_err(),
+                "{action} {task_id:?} {stream:?} {offset}"
+            );
+        }
+        assert!(validate_task_request("stop", Some(&"t".repeat(129)), None, 0).is_err());
+        assert!(validate_task_request("stop", Some(&"t".repeat(128)), None, 0).is_ok());
+        assert!(validate_task_request("stop", Some("t\n1"), None, 0).is_err());
     }
 }

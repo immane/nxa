@@ -17,7 +17,7 @@ const INPUT_FRAME_LIMIT: usize = 32 * 1024;
 const OUTPUT_FRAME_LIMIT: usize = 64 * 1024;
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
 // These integration-style unit tests share the host's limited probe slots.
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 pub(crate) static TEST_PROBE: Mutex<()> = Mutex::new(());
 
 type Reply = Result<(String, bool), Failure>;

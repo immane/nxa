@@ -8,6 +8,81 @@ The runtime owns execution state. Frontends submit typed commands and maintain t
 
 The baseline uses one active run and one authoritative event consumer. Additional subscribers require an explicit delivery policy; do not replace required delivery with a lossy broadcast by default.
 
+In builds with the
+[session-command feature](02-tool.md#session-task-commands-task-24), each start
+and control uses the existing tool event pair; a call that requires approval
+also uses the existing approval event pair. Ordinary background and steer
+and queue starts inherit the foreground permission decision, and same-session
+`task` controls are automatic, so calls that need no approval emit no approval
+event. Background, steer, queue and foreground approvals retain independent
+scopes so grants cannot be mixed. The
+receipt completes the start call. No second tool result or raw log
+event follows. A successful origin may leave work for a
+later run in the same live session; other terminal outcomes cancel unfinished
+origin work. Cancelling an observer stops only its wait. Session teardown
+revokes admission and requests cleanup; transcript restore grants no control.
+The local development Server handles SIGINT, SIGTERM and SIGHUP
+by revoking command admission and waiting for supervised cleanup before exit.
+For catalog projects, dispatch and live workers recheck the persisted
+project binding. Observed removal, replacement or an unreadable binding
+revokes the command lease; a fresh session is required to start commands again.
+
+### Live session task views (Task 24D)
+
+Only builds with `nxa-server/session-tasks-internal` on macOS/Linux advertise
+`"task_views": true` in the public `GET /health` response. The field is absent
+for builds without the feature and other platforms; clients MUST NOT poll
+task views without the advertised capability. Unavailable sessions are refused without
+fallback: `404` for a missing session, `403` for an ineligible session
+(strict, fake, restored or extension-owned) and `409` for revoked or closed
+command authority.
+
+Authenticated local development sessions expose read-only observation and an
+explicit stop control for their own live tasks:
+
+- `GET /sessions/{sid}/tasks` -> `200 {"tasks": [...]}`. Each entry is the
+  bounded snapshot returned by the `task` tool (`task_id`, `run`, `call`,
+  `status`, and observed exit code or signal when terminal).
+- `GET /sessions/{sid}/tasks/{task_id}/output?stream=stdout&offset=0` ->
+  `200` direct output page `{offset,next,end,discarded,truncated,text}`.
+  `stream` accepts `stdout` (default) or `stderr`; `offset` is an absolute
+  byte cursor (default `0`). Reading is repeatable and never claims a
+  completion notification.
+- `POST /sessions/{sid}/tasks/{task_id}/stop` with body `{}` -> `200` direct
+  current snapshot. Stop is idempotent; `running`, `stopping` and
+  `cleanup_pending` remain nonterminal, and confirmed termination requires
+  observing a terminal status. Stopping does not undo effects.
+
+Task IDs are scoped to their live session; foreign, unknown and expired IDs
+share the same `404` denial. Client manual stop confirmation remains unchanged.
+Task views grant no execution, approval or
+extension authority; `plan`/read-only runs still omit command tools, and
+extension-owned or restored sessions expose no task views. Malformed input is
+refused with `400` and a static diagnostic. Polling task views does not
+refresh session idle activity and cannot keep an idle session alive; session
+teardown or authority revocation rejects later views and requests cleanup.
+Responses are direct snapshot/page objects, never SSE or synthetic run history.
+
+The Server accepts `task_completions: true` only on `POST /sessions`
+for eligible new development sessions using Chat Completions. The client
+must see `task_completions: true` in the create reply before relying on
+delivery. Unsupported requests return 409; older clients remain explicit-only.
+`steer` can deliver only at a safe boundary of the originating run. `queue`
+requires that run to succeed and enters the bounded session FIFO. Command
+offers are ordered by eligibility: results already published when the parent
+succeeds retain scheduler publication order, followed by later publications.
+Host worker scheduling does not determine their order. The
+client adopts the accepted run through the inbox before attaching SSE.
+Command follow-ups are read-only and tool-free. A queued follow-up covers at
+most one model request, including transport attempts. There is no automatic
+retry, continuation or model-based summary; if the result cannot be delivered
+in that budget the task remains available for explicit inspection.
+The existing typed child-completion
+envelope carries `command-<task_id>` and a `background_command_completion`
+summary with run, call, task ID and observed outcome. Envelope completion
+indicates that observation finished; consult `exit_code` and `status` for
+command success. No output bytes are copied into the notification.
+
 Ship a Grok Build-style full-screen TUI and headless entry point over the same port. Headless mode MUST NOT initialize terminal state, introduce a mandatory service, or auto-approve confirmation-required calls. When no explicit approval handler exists, deny such calls and expose the permission outcome.
 
 Machine-readable result/event output needs a documented wire revision before release. Keep diagnostics separate from that data; do not mix terminal escapes or banners into structured output. These requirements do not select CLI flags or a serialization format yet.

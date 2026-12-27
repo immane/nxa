@@ -76,3 +76,81 @@ test('usage breakdown follows each protocol cache convention and keeps unknowns 
   assert.equal(run(`usageBreakdown({ input: null, output: null }, 'chat_completions')`), null);
   assert.equal(run(`usageBreakdown({ input: 10, output: 2, cacheRead: null }, 'chat_completions')`).hitRate, null);
 });
+
+test('finished runs cache their footer usage and helper totals', () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const summaries = [];
+  const saved = [];
+  const state = {
+    session: 'sess-1', run: 'run-1', lastSeq: 4, runTerminal: false, active: true,
+    approvals: new Map(), delegateJobs: new Map(), tools: new Map(),
+    lastUsage: { input: 130000, output: 1300, cacheRead: 120000, cacheWrite: null, finality: 'Final' },
+    replayingSession: false, sessionProvider: 'acme', sessionModel: 'fast', savedPersistence: true,
+  };
+  const context = vm.createContext({
+    state,
+    flushText() {}, markStreamingDone() {}, markUnfinishedTools() {}, removeNotice() {},
+    outcomeTone() { return 'ok'; }, selectedOutcome() { return 'Completed'; },
+    setRunStatus() {}, renderHelperStatus() {}, updateSessionDisplay() {}, updateControls() {},
+    scrollToBottomSoon() {}, updateJumpLatest() {},
+    verifyTerminalSnapshot: async () => {}, refreshSavedSessions: async () => {},
+    refreshPromptInbox: async () => {},
+    appendRunSummary(detail, fromSnapshot) { summaries.push({ detail, fromSnapshot }); },
+    rememberSession(session, changes) { saved.push({ session, summary: changes.lastRun }); },
+  });
+  vm.runInContext(source.slice(
+    source.indexOf('function finishRun('),
+    source.indexOf('function persistenceLabel('),
+  ), context);
+  vm.runInContext("finishRun({ outcome: 'completed', persistence: 'Saved', session_size_warning: true }, false)", context);
+  assert.equal(state.runTerminal, true);
+  assert.equal(summaries.length, 1);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].session, 'sess-1');
+  assert.equal(saved[0].summary.run, 'run-1');
+  assert.equal(saved[0].summary.usage.input, 130000);
+  assert.equal(saved[0].summary.outcome, 'completed');
+  assert.equal(saved[0].summary.persistence, 'Saved');
+  assert.equal(saved[0].summary.session_size_warning, true);
+  assert.ok(Number.isFinite(saved[0].summary.finishedAt));
+});
+
+test('latest task context estimate is cached for saved-session restoration', () => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const remembered = [];
+  let renders = 0;
+  const state = { session: 'sess-1', context: null, replayingSession: false };
+  const context = vm.createContext({
+    state,
+    rememberSession(id, changes) { remembered.push({ id, changes }); },
+    renderContextMeter() { renders += 1; },
+  });
+  vm.runInContext(source.slice(
+    source.indexOf('function updateContextEstimate('),
+    source.indexOf('const popoverSupported ='),
+  ), context);
+  vm.runInContext(`updateContextEstimate({
+    estimated_input_tokens: 1234,
+    context_window_tokens: 10000,
+    context_trigger_percent: 80,
+    context_target_percent: 20,
+    max_output_tokens: 1000,
+    compaction_strategy: 'summarize',
+  })`, context);
+  assert.equal(remembered.length, 1);
+  assert.equal(remembered[0].id, 'sess-1');
+  assert.deepEqual(JSON.parse(JSON.stringify(state.context)), {
+    estimated: 1234, window: 10000, trigger: 80, target: 20, maxOutput: 1000, strategy: 'summarize',
+  });
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(remembered[0].changes.context)),
+    JSON.parse(JSON.stringify(state.context)),
+  );
+  assert.equal(renders, 1);
+  state.replayingSession = true;
+  vm.runInContext(`updateContextEstimate({
+    estimated_input_tokens: 999, context_window_tokens: 10000,
+  })`, context);
+  assert.equal(remembered.length, 1);
+  assert.equal(state.context.estimated, 999);
+});

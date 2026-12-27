@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Licencia: MIT" /></a>
-  <a href="../releases/v0.5.3-beta.0.md"><img src="https://img.shields.io/badge/Stage-0.5.3--beta.0-orange.svg" alt="Etapa: Beta" /></a>
+  <a href="../releases/v0.5.3-beta.0.md"><img src="https://img.shields.io/badge/Stage-0.5.4--beta.1-orange.svg" alt="Etapa: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -432,7 +432,7 @@ deshace los cambios. La ejecución en contenedores es experimental.
 
 ## Estado del proyecto
 
-**0.5.3-beta.0.** nxa está en beta. El control de extensiones a nivel de
+**0.5.4-beta.1.** nxa está en beta. El control de extensiones a nivel de
 aplicación es experimental y opcional. Consulta las [notas de la versión](../releases/v0.5.3-beta.0.md),
 los [hitos de desarrollo](../tasks/08-architecture-migration.md) y la
 [guía de contribución](../../CONTRIBUTING.md).

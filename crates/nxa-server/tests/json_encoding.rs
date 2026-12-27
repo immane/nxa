@@ -205,11 +205,28 @@ fn is_admissible(status: ExecutionStatus, effect: EffectState) -> bool {
 
 #[test]
 fn health_json_reports_ok_with_loopback_scope() {
-    assert_eq!(
-        health_json(),
-        json!({ "status": "ok", "scope": "loopback" })
-    );
-    assert_eq!(field_count(&health_json()), 2);
+    let health = health_json();
+    assert_eq!(health["status"], "ok");
+    assert_eq!(health["scope"], "loopback");
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    {
+        assert_eq!(
+            health,
+            json!({ "status": "ok", "scope": "loopback", "task_views": true })
+        );
+        assert_eq!(field_count(&health), 3);
+    }
+    #[cfg(not(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    )))]
+    {
+        assert_eq!(health, json!({ "status": "ok", "scope": "loopback" }));
+        assert_eq!(field_count(&health), 2);
+    }
 }
 
 #[test]

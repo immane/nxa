@@ -162,6 +162,30 @@ pub struct HelperRegistration {
 }
 
 impl SessionAssembly {
+    /// Replace the development executor in place, preserving registration order.
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    pub fn install_commands(
+        &mut self,
+        owner: &nxa_tools::SessionTasks,
+    ) -> Result<(), SessionBuildError> {
+        if !self.policy.is_development() {
+            return Err(conflict("session commands require development tools"));
+        }
+        let [exec, control] = owner.tools();
+        let port = self
+            .tools
+            .iter_mut()
+            .find(|tool| tool.port().describe().id().name() == "host_exec")
+            .ok_or_else(|| unavailable("local executor unavailable"))?;
+        *port = exec;
+        self.tools.push(control);
+        self.policy.enable_session_commands();
+        Ok(())
+    }
+
     /// Builds the policy and built-in registrations for one session root.
     /// A project override must come from the transport's authorized catalog.
     pub fn prepare(request: SessionToolsRequest<'_>) -> Result<Self, SessionBuildError> {
@@ -534,6 +558,26 @@ pub fn select_provider<F>(
 where
     F: FnMut(&UserConfig, &CredentialRef) -> Result<String, ConfigError>,
 {
+    select_provider_inner(
+        config,
+        id,
+        model,
+        provider_settings,
+        limits,
+        &mut resolve_credential,
+    )
+}
+
+// Share provider setup across the generic wrapper's credential-callback
+// monomorphizations without allocating or changing the public signature.
+fn select_provider_inner(
+    config: &UserConfig,
+    id: &str,
+    model: Option<&str>,
+    provider_settings: &ProviderSettings,
+    limits: &Limits,
+    resolve_credential: &mut dyn FnMut(&UserConfig, &CredentialRef) -> Result<String, ConfigError>,
+) -> Result<SelectedProvider, SessionBuildError> {
     let profile = config
         .provider(id)
         .ok_or_else(|| invalid("selected provider is unknown"))?

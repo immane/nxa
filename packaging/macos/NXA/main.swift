@@ -4,6 +4,14 @@ import Security
 import UniformTypeIdentifiers
 import WebKit
 
+@MainActor
+private func makeAlert(_ title: String, _ detail: String) -> NSAlert {
+    let alert = NSAlert()
+    alert.messageText = title
+    alert.informativeText = detail
+    return alert
+}
+
 private final class TitlebarDragView: NSView {
     override func mouseDown(with event: NSEvent) {
         window?.performDrag(with: event)
@@ -49,7 +57,7 @@ private final class TitlebarDragHandler: NSObject, WKScriptMessageHandler {
 }
 
 @MainActor
-private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownloadDelegate, NSWindowDelegate {
+private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownloadDelegate {
     static let script = """
         document.addEventListener('contextmenu', event => {
             if (!event.isTrusted || !(event.target instanceof Element)) return;
@@ -81,7 +89,6 @@ private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownlo
     nonisolated private static let maxBytes = 16 * 1024 * 1024
     private let origin: URL
     private var downloads: [ObjectIdentifier: ImageDownload] = [:]
-    private var previews: [ObjectIdentifier: NSWindow] = [:]
 
     init(origin: URL) { self.origin = origin }
 
@@ -106,15 +113,17 @@ private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownlo
               let source = message.body as? String, source.utf8.count <= 24 * 1024 * 1024,
               let url = URL(string: source), isImageURL(url) else { return }
         let menu = NSMenu()
-        for (title, action) in [("Open Image in New Window", #selector(openImage(_:))),
-                                ("Download Image…", #selector(saveImage(_:)))] {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            item.target = self
-            item.representedObject = (view, url)
-            menu.addItem(item)
-        }
+        menu.addItem(menuItem("Open Image", #selector(openImage(_:)), view, url))
+        menu.addItem(menuItem("Download Image…", #selector(saveImage(_:)), view, url))
         let point = view.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
         menu.popUp(positioning: nil, at: point, in: view)
+    }
+
+    private func menuItem(_ title: String, _ action: Selector, _ view: WKWebView, _ url: URL) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.representedObject = (view, url)
+        return item
     }
 
     @objc private func openImage(_ sender: NSMenuItem) { start(sender, save: false) }
@@ -136,8 +145,7 @@ private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownlo
                         self.downloads[id]?.progress?.invalidate()
                         let _ = await download.cancel()
                         guard self.downloads[id] != nil else { return }
-                        self.removeDownload(id)
-                        self.showError(in: download.webView?.window)
+                        self.discard(id, in: download.webView?.window)
                     }
                 }
                 self.downloads[id] = ImageDownload(directory: directory, save: save, name: "Image", progress: progress)
@@ -155,8 +163,7 @@ private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownlo
         guard var entry = downloads[id] else { return nil }
         guard let url = response.url, isImageURL(url), response.expectedContentLength <= Self.maxBytes,
               (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? true else {
-            removeDownload(id)
-            showError(in: download.webView?.window)
+            discard(id, in: download.webView?.window)
             return nil
         }
         let leaf = (suggestedFilename as NSString).lastPathComponent
@@ -176,9 +183,8 @@ private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownlo
         }
         let id = ObjectIdentifier(download)
         if downloads[id] != nil {
-            removeDownload(id)
-            showError(in: download.webView?.window,
-                      detail: "The image redirects outside its original site or to an unsupported URL. Try opening or saving it in your browser.")
+            discard(id, in: download.webView?.window,
+                    detail: "The image redirects outside its original site or to an unsupported URL. Try opening or saving it in your browser.")
         }
         return .cancel
     }
@@ -186,26 +192,27 @@ private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownlo
     func downloadDidFinish(_ download: WKDownload) {
         let id = ObjectIdentifier(download)
         guard let entry = downloads[id] else { return }
-        defer { removeDownload(id) }
+        let owner = download.webView?.window
         let file = entry.directory.appendingPathComponent("image")
         guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Self.maxBytes,
               let source = CGImageSourceCreateWithURL(file as CFURL, nil),
               let type = CGImageSourceGetType(source), let imageType = UTType(type as String),
               imageType.conforms(to: .image) else {
-            showError(in: download.webView?.window)
+            discard(id, in: owner)
             return
         }
         let stem = (entry.name as NSString).deletingPathExtension
         let name = stem.isEmpty || stem == "." || stem == ".." ? "Image" : stem
+        let filename = name + (imageType.preferredFilenameExtension.map { ".\($0)" } ?? "")
         if entry.save {
             guard let data = try? Data(contentsOf: file) else {
-                showError(in: download.webView?.window)
+                discard(id, in: owner)
                 return
             }
-            let owner = download.webView?.window
+            removeDownload(id)
             let panel = NSSavePanel()
             panel.allowedContentTypes = [imageType]
-            panel.nameFieldStringValue = name + (imageType.preferredFilenameExtension.map { ".\($0)" } ?? "")
+            panel.nameFieldStringValue = filename
             let complete: (NSApplication.ModalResponse) -> Void = { result in
                 guard result == .OK, let destination = panel.url else { return }
                 do { try data.write(to: destination, options: .atomic) }
@@ -215,37 +222,29 @@ private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownlo
             else { panel.begin(completionHandler: complete) }
             return
         }
-        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                       kCGImageSourceCreateThumbnailWithTransform: true,
-                       kCGImageSourceThumbnailMaxPixelSize: 2400] as CFDictionary
-        guard let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
+        let directory = entry.directory
+        let opened = directory.appendingPathComponent(filename)
+        do {
+            try FileManager.default.moveItem(at: file, to: opened)
+        } catch {
+            discard(id, in: owner)
+            return
+        }
+        downloads.removeValue(forKey: id)
+        guard NSWorkspace.shared.open(opened) else {
+            try? FileManager.default.removeItem(at: directory)
             showError(in: download.webView?.window)
             return
         }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                              backing: .buffered, defer: false)
-        window.title = name
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        previews[ObjectIdentifier(window)] = window
-        let image = NSImageView(image: NSImage(cgImage: preview, size: .zero))
-        image.imageScaling = .scaleProportionallyUpOrDown
-        window.contentView = image
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow else { return }
-        previews.removeValue(forKey: ObjectIdentifier(window))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+            try? FileManager.default.removeItem(at: directory)
+        }
     }
 
     func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
         let id = ObjectIdentifier(download)
         guard downloads[id] != nil else { return }
-        removeDownload(id)
-        showError(in: download.webView?.window)
+        discard(id, in: download.webView?.window)
     }
 
     private func removeDownload(_ id: ObjectIdentifier) {
@@ -254,11 +253,15 @@ private final class ImageMenuHandler: NSObject, WKScriptMessageHandler, WKDownlo
         }
     }
 
+    private func discard(_ id: ObjectIdentifier, in window: NSWindow?, detail: String? = nil) {
+        removeDownload(id)
+        if let detail { showError(in: window, detail: detail) }
+        else { showError(in: window) }
+    }
+
     private func showError(in window: NSWindow?,
                            detail: String = "The image may be unavailable, unsupported, or larger than 16 MB.") {
-        let alert = NSAlert()
-        alert.messageText = "Could not open or save this image."
-        alert.informativeText = detail
+        let alert = makeAlert("Could not open or save this image.", detail)
         if let window { alert.beginSheetModal(for: window) }
         else { alert.runModal() }
     }
@@ -302,6 +305,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var supportURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/nxa/desktop", isDirectory: true)
+    }
+    private func localURL(_ path: String) -> URL {
+        URL(string: "http://127.0.0.1:\(port)\(path)")!
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -386,13 +392,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f"
         )
         fullScreen.keyEquivalentModifierMask = [.command, .control]
-        for submenu in [nxa, edit, windows] {
-            let entry = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
-            entry.submenu = submenu
-            main.addItem(entry)
-        }
+        addSubmenu(nxa, to: main)
+        addSubmenu(edit, to: main)
+        addSubmenu(windows, to: main)
         NSApp.mainMenu = main
         NSApp.windowsMenu = windows
+    }
+
+    private func addSubmenu(_ submenu: NSMenu, to main: NSMenu) {
+        let entry = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
+        entry.submenu = submenu
+        main.addItem(entry)
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -407,21 +417,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private var pendingExecution: [String]?
 
+    private func isImageDigest(_ value: String) -> Bool {
+        value.utf8.count <= 512 &&
+            value.range(of: #"^(?:[a-z0-9][a-z0-9._:/-]*@)?sha256:[a-fA-F0-9]{64}\z"#, options: .regularExpression) != nil
+    }
+
     private func validExecution(_ args: [String]) -> Bool {
         guard args.count >= 4, args[0] == "--execution",
-              args[2] == "--network", ["enabled", "disabled"].contains(args[3]) else { return false }
+              args[2] == "--network", args[3] == "enabled" || args[3] == "disabled" else { return false }
         if args[1] == "local" {
             return args.count == 4 || (args.count == 5 && args[4] == "--strict-tools")
         }
-        guard args[1] == "container", [8, 10, 11].contains(args.count),
+        guard args[1] == "container", args.count == 8 || args.count == 10 || args.count == 11,
             args[4] == "--gateway-image", args[6] == "--container-image",
-            [args[5], args[7]].allSatisfy({
-                $0.utf8.count <= 512 && $0.range(of: #"^(?:[a-z0-9][a-z0-9._:/-]*@)?sha256:[a-fA-F0-9]{64}\z"#, options: .regularExpression) != nil
-            }) else { return false }
+            isImageDigest(args[5]), isImageDigest(args[7]) else { return false }
         if args.count == 8 { return true } // Previously saved desktop options.
         let prefix = "NXA_CONTAINER_LIMITS="
         guard args[9].hasPrefix(prefix) else { return false }
-        let limits = args[9].dropFirst(prefix.count).split(separator: ":", omittingEmptySubsequences: false)
+        let limits = args[9].dropFirst(prefix.count).components(separatedBy: ":")
         guard limits.count == 3, let cpu = Int(limits[0]), (1...64).contains(cpu),
               let memory = Int(limits[1]), (1...256).contains(memory),
               let pids = Int(limits[2]), (32...4096).contains(pids) else { return false }
@@ -516,17 +529,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
 
+    private func isCurrent(_ process: Process) -> Bool {
+        server === process && !restarting
+    }
+
     private func waitUntilReadyAndOpen(_ process: Process) async {
-        let healthURL = URL(string: "http://127.0.0.1:\(port)/health")!
+        let healthURL = localURL("/health")
         let started = ContinuousClock.now
         var showedDelay = false
         while true {
-            guard server === process, process.isRunning, !restarting else { return }
+            guard isCurrent(process), process.isRunning else { return }
             do {
                 let request = URLRequest(url: healthURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
                 let (_, response) = try await URLSession.shared.data(for: request)
-                if (response as? HTTPURLResponse)?.statusCode == 200,
-                   server === process, process.isRunning, !restarting {
+                if (response as? HTTPURLResponse)?.statusCode == 200, isCurrent(process), process.isRunning {
                     #if NXA_MULTICALL
                     guard await ownsServerListener() else { return }
                     #endif
@@ -542,7 +558,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             } catch {
                 // The local listener may not be ready yet.
             }
-            guard server === process, process.isRunning, !restarting else { return }
+            guard isCurrent(process), process.isRunning else { return }
             let waiting = ContinuousClock.now - started > .seconds(5)
             if waiting && !showedDelay {
                 showedDelay = true
@@ -590,12 +606,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             defer { if openingInterfaceFor === process { openingInterfaceFor = nil } }
             do {
                 let code = try await issueLoginCode()
-                guard server === process, serviceReady, !restarting else { return }
+                guard isCurrent(process), serviceReady else { return }
                 if !NSWorkspace.shared.open(loginURL(code, embedded: false)) {
                     showError("Could Not Open nxa", detail: "macOS could not open the default browser.")
                 }
             } catch {
-                if server === process, !restarting {
+                if isCurrent(process) {
                     showError("Could Not Open nxa", detail: "The local service could not prepare automatic sign-in.")
                 }
             }
@@ -609,11 +625,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         defer { if openingInterfaceFor === process { openingInterfaceFor = nil } }
         do {
             let code = try await issueLoginCode()
-            guard server === process, serviceReady, !restarting else { return }
+            guard isCurrent(process), serviceReady else { return }
             let configuration = WKWebViewConfiguration()
             let controller = configuration.userContentController
             controller.add(TitlebarDragHandler(), contentWorld: .defaultClient, name: "dragTitlebar")
-            let origin = URL(string: "http://127.0.0.1:\(port)")!
+            let origin = localURL("")
             controller.add(ImageMenuHandler(origin: origin), contentWorld: .defaultClient, name: "imageMenu")
             controller.addUserScript(WKUserScript(source: ImageMenuHandler.script, injectionTime: .atDocumentEnd,
                                                   forMainFrameOnly: true, in: .defaultClient))
@@ -652,14 +668,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private func loginURL(_ code: String, embedded: Bool) -> URL {
-        var components = URLComponents(string: "http://127.0.0.1:\(port)/")!
-        components.queryItems = [URLQueryItem(name: "desktop", value: embedded ? "app" : "1")]
-        if !embedded {
-            // Always navigate to a fresh document, even when the browser reuses a tab.
-            components.queryItems?.append(URLQueryItem(name: "launch", value: UUID().uuidString))
-        }
-        components.fragment = "nxa-login=\(code)"
-        return components.url!
+        // Always navigate to a fresh document, even when the browser reuses a tab.
+        let launch = embedded ? "" : "&launch=\(UUID().uuidString)"
+        return URL(string: "http://127.0.0.1:\(port)/?desktop=\(embedded ? "app" : "1")\(launch)#nxa-login=\(code)")!
     }
 
     private func workspaceWindow() -> NSWindow {
@@ -785,6 +796,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         url.scheme == "http" && url.host == "127.0.0.1" && url.port == port
     }
 
+    private func queryValue(_ url: URL, _ name: String) -> String? {
+        guard let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              query.count == 1, query[0].name == name else { return nil }
+        return query[0].value
+    }
+
     func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard webView === view, let url = action.request.url else { return .cancel }
         if isWorkspaceURL(url) { return .allow }
@@ -796,17 +813,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         if url.scheme == "nxa", url.host == "execution" {
             guard serviceReady, !restarting, let window,
-                  let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
-                  query.count == 1, query[0].name == "args",
-                  let args = query[0].value?.components(separatedBy: ";"), validExecution(args)
+                  let args = queryValue(url, "args")?.components(separatedBy: ";"), validExecution(args)
             else { return .cancel }
             // A link may also originate in rendered conversation content.
-            let alert = NSAlert()
-            alert.messageText = "Restart with \(args[1]) execution?"
-            alert.informativeText = "Tool network: \(args[3]). Saved sessions can be reopened. Restarting interrupts running tasks in all windows."
-                + (args.count >= 8 ? "\nGateway: \(args[5])\nWorkload: \(args[7])\n" + args.dropFirst(8).joined(separator: "\n")
-                    : "\nTools will run on this Mac. " + (args.count == 5 ? "Ask before edits and commands." : "Automatic project access."))
-                + (args.count == 11 ? "\nShell can access all selected mounts." : "")
+            let alert = makeAlert(
+                "Restart with \(args[1]) execution?",
+                "Tool network: \(args[3]). Saved sessions can be reopened. Restarting interrupts running tasks in all windows."
+                    + (args.count >= 8 ? "\nGateway: \(args[5])\nWorkload: \(args[7])\n" + args.dropFirst(8).joined(separator: "\n")
+                        : "\nTools will run on this Mac. " + (args.count == 5 ? "Ask before edits and commands." : "Automatic project access."))
+                    + (args.count == 11 ? "\nShell can access all selected mounts." : "")
+            )
             alert.addButton(withTitle: "Cancel")
             alert.addButton(withTitle: "Restart Service")
             if await alert.beginSheetModal(for: window) == .alertSecondButtonReturn,
@@ -829,35 +845,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private func revealProjectInFinder(_ actionURL: URL) async {
         guard let serverToken, let window, window.isVisible,
-              let query = URLComponents(url: actionURL, resolvingAgainstBaseURL: false)?.queryItems,
-              query.count == 1, query[0].name == "id", let id = query[0].value,
+              let id = queryValue(actionURL, "id"),
               id == "default" || id.range(of: #"^project-[0-9]{1,20}$"#, options: .regularExpression) != nil
         else { return }
         #if NXA_MULTICALL
         guard await ownsServerListener() else { return }
         #endif
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/projects")!, timeoutInterval: 4)
+        var request = URLRequest(url: localURL("/projects"), timeoutInterval: 4)
         request.setValue("Bearer \(serverToken)", forHTTPHeaderField: "Authorization")
-        struct Project: Decodable { let id: String; let path: String }
-        struct Inventory: Decodable {
-            let projects: [Project]
-            let `default`: Project?
-        }
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            let inventory = try JSONDecoder().decode(Inventory.self, from: data)
-            let project = id == "default" ? inventory.default : inventory.projects.first { $0.id == id }
-            guard let path = project?.path, path.hasPrefix("/") else { throw URLError(.fileDoesNotExist) }
+            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw URLError(.badServerResponse)
+            }
+            func project(_ value: Any) throws -> (id: String, path: String) {
+                guard let object = value as? [String: Any],
+                      let id = object["id"] as? String, let path = object["path"] as? String else {
+                    throw URLError(.badServerResponse)
+                }
+                return (id, path)
+            }
+            guard let rawProjects = root["projects"] as? [Any] else { throw URLError(.badServerResponse) }
+            let isDefault = id == "default"
+            let defaultProject = try root["default"].flatMap { $0 is NSNull ? nil : $0 }.map(project)
+            var path = isDefault ? defaultProject?.path : nil
+            for value in rawProjects {
+                let item = try project(value)
+                if !isDefault, path == nil, item.id == id { path = item.path }
+            }
+            guard let path, path.hasPrefix("/") else { throw URLError(.fileDoesNotExist) }
             let folder = URL(fileURLWithPath: path, isDirectory: true)
             guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
                 throw URLError(.fileDoesNotExist)
             }
             NSWorkspace.shared.activateFileViewerSelecting([folder])
         } catch {
-            let alert = NSAlert()
-            alert.messageText = "Could not reveal this project in Finder."
-            alert.informativeText = "The project folder may no longer be available."
+            let alert = makeAlert("Could not reveal this project in Finder.",
+                                  "The project folder may no longer be available.")
             _ = await alert.beginSheetModal(for: window)
         }
     }
@@ -892,10 +917,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
 
+    private func frameWindow(_ frame: WKFrameInfo) -> NSWindow? {
+        guard frame.isMainFrame, let url = frame.request.url, isWorkspaceURL(url),
+              let window, window.isVisible else { return nil }
+        return window
+    }
+
     func webView(_ view: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo) async -> Bool {
-        guard frame.isMainFrame, let url = frame.request.url, isWorkspaceURL(url),
-              let window, window.isVisible else { return false }
+        guard let window = frameWindow(frame) else { return false }
         let alert = NSAlert()
         alert.messageText = message
         alert.addButton(withTitle: "Continue")
@@ -905,8 +935,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func webView(_ view: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
-        guard frame.isMainFrame, let url = frame.request.url, isWorkspaceURL(url),
-              let window, window.isVisible else { return nil }
+        guard let window = frameWindow(frame) else { return nil }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = parameters.allowsDirectories
@@ -918,14 +947,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     // The public health route alone cannot establish which process owns
     // the port. Never present the desktop credential to another listener.
     private func ownsServerListener() async -> Bool {
-        guard let process = server, process.isRunning, !restarting else { return false }
+        guard let process = server, isCurrent(process), process.isRunning else { return false }
         let port = self.port
         let pid = process.processIdentifier
         let owned = await Task.detached {
             Self.listeners(port)?.filter { !$0.hasPrefix("f") }
                 == ["p\(pid)", "u\(getuid())", "n127.0.0.1:\(port)"]
         }.value
-        return owned && server === process && process.isRunning && !restarting
+        return owned && isCurrent(process) && process.isRunning
     }
     #endif
 
@@ -937,7 +966,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         guard await ownsServerListener() else { throw NSError(domain: "nxaDesktop", code: 3) }
         #endif
         let code = try randomHex()
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/desktop-login/issue")!)
+        var request = URLRequest(url: localURL("/desktop-login/issue"))
         request.httpMethod = "POST"
         request.setValue("Bearer \(serverToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -983,9 +1012,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if let project {
                 // A different startup project must not inherit cross-project grants.
                 if project.path != UserDefaults.standard.string(forKey: "projectRoot"),
-                   let options = UserDefaults.standard.stringArray(forKey: "executionOptions"),
+                   var options = UserDefaults.standard.stringArray(forKey: "executionOptions"),
                    options.count == 11, validExecution(options) {
-                    UserDefaults.standard.set(Array(options.prefix(8)) + ["NXA_CONTAINER_ALLOCATION=dedicated", options[9]], forKey: "executionOptions")
+                    options[8] = "NXA_CONTAINER_ALLOCATION=dedicated"
+                    options.removeLast()
+                    UserDefaults.standard.set(options, forKey: "executionOptions")
                 }
                 UserDefaults.standard.set(project.path, forKey: "projectRoot")
             }
@@ -1040,7 +1071,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         guard let (status, output) = lsof(["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpun"])
         else { return nil }
         if status == 1, output.isEmpty { return [] }
-        return status == 0 ? output.split(separator: "\n").map(String.init) : nil
+        return status == 0 ? output.components(separatedBy: "\n").filter { !$0.isEmpty } : nil
     }
 
     nonisolated private static func releasePort(_ port: Int) -> String? {
@@ -1097,9 +1128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private func showError(_ title: String, detail: String) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = detail
+        let alert = makeAlert(title, detail)
         alert.alertStyle = .warning
         alert.addButton(withTitle: "OK")
         alert.runModal()

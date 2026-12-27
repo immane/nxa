@@ -11,8 +11,9 @@
 //!
 //! | Focus | Key | Intent |
 //! | --- | --- | --- |
-//! | Composer | `Enter` | Submit the draft |
-//! | Composer | `Alt+Enter` or `Ctrl+J` | Multiline newline |
+//! | Composer | `Enter` | Start a task or steer the live run |
+//! | Composer | `Cmd+Enter` or `Ctrl+Enter` | Queue a task |
+//! | Composer | `Shift+Enter`, `Alt+Enter` or `Ctrl+J` | Multiline newline |
 //! | Composer | `Tab` | Cycle the agent mode (`plan`/`build`/customs) |
 //! | Composer | `Ctrl+T` | Cycle the model variant |
 //! | Viewport | `Ctrl+T` | Cycle the model variant |
@@ -73,8 +74,10 @@ pub enum Focus {
 /// become typed commands via [`crate::decisions`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Submit the composer draft as a new run.
+    /// Submit the composer draft or steer the active run.
     Submit,
+    /// Send after the active run finishes.
+    Queue,
     /// Insert a newline into the draft.
     Newline,
     /// Cycle keyboard focus.
@@ -150,6 +153,14 @@ pub fn map_key(focus: Focus, key: KeyEvent) -> Option<Action> {
         // keeps a held key from feeding an unbounded action stream.
         return None;
     }
+    if focus == Focus::Composer && key.code == KeyCode::Enter {
+        return match key.modifiers {
+            KeyModifiers::SHIFT | KeyModifiers::ALT => Some(Action::Newline),
+            KeyModifiers::CONTROL | KeyModifiers::SUPER | KeyModifiers::META => Some(Action::Queue),
+            KeyModifiers::NONE => Some(Action::Submit),
+            _ => None,
+        };
+    }
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         return match key.code {
             KeyCode::Char('c') => Some(Action::Cancel),
@@ -162,13 +173,9 @@ pub fn map_key(focus: Focus, key: KeyEvent) -> Option<Action> {
         };
     }
     if key.modifiers.contains(KeyModifiers::ALT) {
-        return match (focus, key.code) {
-            (Focus::Composer, KeyCode::Enter) => Some(Action::Newline),
-            _ => None,
-        };
+        return None;
     }
     match (focus, key.code) {
-        (Focus::Composer, KeyCode::Enter) => Some(Action::Submit),
         (Focus::Composer, KeyCode::Tab) => Some(Action::CycleMode),
         (Focus::Composer, KeyCode::Esc) => Some(Action::ParkFocus),
         (Focus::Composer, KeyCode::Backspace) => Some(Action::Backspace),
@@ -240,6 +247,23 @@ mod tests {
             Some(Action::Newline)
         );
         assert_eq!(map_key(Focus::Composer, ctrl('j')), Some(Action::Newline));
+        assert_eq!(
+            map_key(
+                Focus::Composer,
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)
+            ),
+            Some(Action::Newline)
+        );
+        for modifier in [
+            KeyModifiers::SUPER,
+            KeyModifiers::META,
+            KeyModifiers::CONTROL,
+        ] {
+            assert_eq!(
+                map_key(Focus::Composer, KeyEvent::new(KeyCode::Enter, modifier)),
+                Some(Action::Queue)
+            );
+        }
         // Plain Enter in the viewport is unbound: no accidental submit.
         assert_eq!(map_key(Focus::Viewport, key(KeyCode::Enter)), None);
     }

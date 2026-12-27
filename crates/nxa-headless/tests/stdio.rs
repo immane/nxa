@@ -529,12 +529,29 @@ fn handshake_reports_ready_fields_and_history_capability() {
         "cancel",
         "approvals",
         "snapshot",
+        "steer-v1",
     ] {
         assert!(capabilities.contains(expected), "{capabilities:?}");
     }
     assert!(
         !capabilities.contains("history"),
         "history is only advertised with --history"
+    );
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    assert!(
+        capabilities.contains("task-views-v1"),
+        "the internal task-view build advertises the capability: {capabilities:?}"
+    );
+    #[cfg(not(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    )))]
+    assert!(
+        !capabilities.contains("task-views-v1"),
+        "default and unsupported builds omit the internal capability: {capabilities:?}"
     );
     assert_eq!(ready["limits"]["max_frame_bytes"], 1_048_576_u64);
     assert_eq!(ready["limits"]["max_pending_requests"], 64);
@@ -1192,6 +1209,142 @@ fn approval_denial_and_approval_reach_the_runtime() {
         }
     }
     assert_eq!(approved_status.as_deref(), Some("Succeeded"));
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+fn steer_stages_for_owned_active_run_and_delivers_user_steered() {
+    let mut child = StdioChild::spawn("steer", &["--scripted-provider"], &[]);
+    child.handshake();
+    let session = create_session(&mut child, "create-steer");
+    let other = create_session(&mut child, "create-steer-other");
+    let run = submit(&mut child, "submit-steer", &session, "hello");
+    let notice = child.wait_for_event("approval-required", WAIT);
+    assert_eq!(notice["run"], run);
+    assert_eq!(notice["session"], session);
+
+    let stale_cases = [
+        (
+            "steer-foreign-session",
+            json!({
+                "session": &other,
+                "run": &run,
+                "request": "req-steer-foreign-session",
+                "text": "wrong session",
+            }),
+        ),
+        (
+            "steer-unknown-run",
+            json!({
+                "session": &session,
+                "run": "run-never-started",
+                "request": "req-steer-unknown-run",
+                "text": "wrong run",
+            }),
+        ),
+    ];
+    for (id, fields) in stale_cases {
+        let reply = send_reply(&mut child, id, "steer", fields);
+        assert_target_reply(&reply, "stale", "unknown-target");
+        assert!(reply.get("result").is_none(), "{reply:?}");
+    }
+
+    for (id, text) in [
+        ("steer-empty", String::new()),
+        (
+            "steer-oversize",
+            "x".repeat(nxa_core::commands::MAX_INPUT_BYTES + 1),
+        ),
+    ] {
+        let reply = send_reply(
+            &mut child,
+            id,
+            "steer",
+            json!({
+                "session": &session,
+                "run": &run,
+                "request": format!("req-{id}"),
+                "text": text,
+            }),
+        );
+        assert_eq!(reply["reply"], "rejected", "{id}: {reply:?}");
+        assert_eq!(
+            reply["error"]["category"], "invalid-input",
+            "{id}: {reply:?}"
+        );
+        assert_eq!(
+            reply["error"]["code"], "invalid-steer-request",
+            "{id}: {reply:?}"
+        );
+        assert!(reply.get("result").is_none(), "{id}: {reply:?}");
+    }
+
+    let accepted = send_reply(
+        &mut child,
+        "steer-active",
+        "steer",
+        json!({
+            "session": &session,
+            "run": &run,
+            "request": "req-steer-active",
+            "text": "adjust course",
+        }),
+    );
+    assert_eq!(accepted["reply"], "accepted", "{accepted:?}");
+    assert!(
+        accepted.get("result").is_none(),
+        "accepted only stages steering: {accepted:?}"
+    );
+
+    // Still waiting for approval: staging must not publish UserSteered early.
+    while let Some(frame) = child.next_frame_or_eof(Duration::from_millis(100)) {
+        let kind = frame["payload"]["type"].as_str().unwrap_or_default();
+        assert_ne!(kind, "user-steered", "{frame:?}");
+        assert_ne!(kind, "run-finished", "{frame:?}");
+    }
+
+    assert_eq!(
+        approve_notice(&mut child, "approve-steer", &notice),
+        "accepted"
+    );
+    let mut delivered = 0;
+    loop {
+        let event = child.wait_for_frame(WAIT, |frame| {
+            frame.get("kind").and_then(Value::as_str) == Some("event")
+                && frame.get("run").and_then(Value::as_str) == Some(run.as_str())
+        });
+        assert_eq!(event["session"], session);
+        match event["payload"]["type"].as_str() {
+            Some("user-steered") => {
+                delivered += 1;
+                assert_eq!(event["payload"]["id"], "req-steer-active");
+                assert_eq!(event["payload"]["text"], "adjust course");
+            }
+            Some("run-finished") => {
+                assert_eq!(event["payload"]["outcome"], "completed", "{event:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        delivered, 1,
+        "steering is delivered once at a safe boundary"
+    );
+
+    let finished = send_reply(
+        &mut child,
+        "steer-finished",
+        "steer",
+        json!({
+            "session": &session,
+            "run": &run,
+            "request": "req-steer-finished",
+            "text": "too late",
+        }),
+    );
+    assert_target_reply(&finished, "stale", "unknown-target");
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 }
@@ -1869,6 +2022,31 @@ fn history_restore_creates_the_saved_session_and_reports_workspace() {
         "the earlier transcript is restored: {history_items:?}"
     );
 
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    {
+        assert!(
+            restored["result"].get("task_views").is_none(),
+            "restore never reports negotiated task views: {restored:?}"
+        );
+        let denied = send_reply(
+            &mut child,
+            "restore-task-inspect",
+            "task.inspect",
+            json!({ "session": session, "action": "list" }),
+        );
+        assert_eq!(denied["reply"], "rejected", "{denied:?}");
+        assert_eq!(
+            denied["error"]["category"], "unsupported-capability",
+            "{denied:?}"
+        );
+        assert_eq!(
+            denied["error"]["code"], "task-views-unavailable",
+            "{denied:?}"
+        );
+    }
     let twice = send_reply(
         &mut child,
         "restore-twice",
@@ -4214,4 +4392,892 @@ fn project_complete_matches_the_shared_in_process_scan_and_jails() {
 
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[cfg(not(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+)))]
+#[test]
+fn task_views_capability_and_requests_stay_unavailable_by_default() {
+    let workspace = TempDir::new("task-views-off-workspace");
+    let workspace_arg = workspace.path.to_str().expect("workspace path");
+    let mut child = StdioChild::spawn(
+        "task-views-off",
+        &["--scripted-provider", "--tools-root", workspace_arg],
+        &[],
+    );
+    child.send_value(&hello(1, 1));
+    let ready = child.wait_for_kind("ready", WAIT);
+    let capabilities = ready["capabilities"].as_array().expect("capabilities");
+    assert!(
+        !capabilities.contains(&json!("task-views-v1")),
+        "default and unsupported builds never advertise task views: {capabilities:?}"
+    );
+    let rejected = send_reply(
+        &mut child,
+        "create-tasks-off",
+        "session.create-tasks",
+        json!({"model": "model-1"}),
+    );
+    assert_eq!(rejected["reply"], "rejected", "{rejected:?}");
+    assert_eq!(
+        rejected["error"]["category"], "unsupported-capability",
+        "{rejected:?}"
+    );
+    assert_eq!(rejected["error"]["code"], "task-views-unavailable");
+    assert!(rejected.get("result").is_none(), "{rejected:?}");
+
+    child.send_value(&request("create-ordinary", "session.create", json!({})));
+    let ordinary = child.wait_for_reply("create-ordinary", WAIT);
+    assert_eq!(ordinary["reply"], "accepted", "{ordinary:?}");
+    assert!(
+        ordinary["result"].get("task_views").is_none(),
+        "ordinary create keeps its old result shape: {ordinary:?}"
+    );
+    let session = session_of(&ordinary);
+    let denied = send_reply(
+        &mut child,
+        "inspect-off",
+        "task.inspect",
+        json!({"session": session, "action": "list"}),
+    );
+    assert_eq!(denied["reply"], "rejected", "{denied:?}");
+    assert_eq!(
+        denied["error"]["category"], "unsupported-capability",
+        "{denied:?}"
+    );
+    assert_eq!(denied["error"]["code"], "task-views-unavailable");
+    let closed = send_reply(
+        &mut child,
+        "close-off",
+        "session.close",
+        json!({"session": session}),
+    );
+    assert_eq!(closed["reply"], "accepted", "{closed:?}");
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[allow(dead_code)]
+struct TaskChild {
+    child: StdioChild,
+    _mock: MockChat,
+    _config: TempDir,
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn spawn_task_child(
+    label: &str,
+    workspace: &TempDir,
+    envs: &[(&str, &str)],
+    script: impl Fn(&Value) -> String + Send + Sync + 'static,
+) -> TaskChild {
+    let mock = MockChat::spawn_scripted(script);
+    let config_dir = TempDir::new(&format!("{label}-config"));
+    let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
+    let mut environment = vec![("NXA_STDIO_TEST_KEY", "test-key")];
+    environment.extend_from_slice(envs);
+    let child = StdioChild::spawn(
+        label,
+        &[
+            "--config",
+            config.to_str().expect("config path"),
+            "--tools-root",
+            workspace.path.to_str().expect("workspace path"),
+        ],
+        &environment,
+    );
+    TaskChild {
+        child,
+        _mock: mock,
+        _config: config_dir,
+    }
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn create_task_session(child: &mut StdioChild, id: &str, model: &str) -> String {
+    child.send_value(&request(
+        id,
+        "session.create-tasks",
+        json!({ "model": model }),
+    ));
+    let reply = child.wait_for_reply(id, WAIT);
+    assert_eq!(reply["reply"], "accepted", "{reply:?}");
+    assert_eq!(reply["result"]["task_views"], true, "{reply:?}");
+    assert_eq!(reply["result"]["writable"], true, "{reply:?}");
+    assert_eq!(reply["result"]["model"], model, "{reply:?}");
+    assert!(reply["result"].get("helpers").is_some(), "{reply:?}");
+    session_of(&reply)
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn background_command_args(pid_file: &str) -> Value {
+    json!({
+        "background": true,
+        "argv": [
+            "/bin/sh",
+            "-c",
+            "exec 9>\"$1\"; echo $$ >&9; printf hello; exec /bin/sleep 30",
+            "sh",
+            pid_file,
+        ],
+    })
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn background_task_script(pid_file: String) -> impl Fn(&Value) -> String + Send + Sync + 'static {
+    let args = background_command_args(&pid_file);
+    move |request: &Value| {
+        let last = request["messages"]
+            .as_array()
+            .and_then(|messages| messages.last())
+            .cloned()
+            .unwrap_or(Value::Null);
+        if last["role"] == "tool" {
+            text_sse("done")
+        } else {
+            tool_call_sse("call-task", "host_exec", &args)
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn start_background_task(child: &mut StdioChild, id: &str, session: &str) -> String {
+    let run = submit(child, id, session, "start-bg");
+    let mut call: Option<String> = None;
+    let mut receipt = None;
+    loop {
+        let frame = child.wait_for_frame(WAIT, |frame| {
+            frame.get("kind").and_then(Value::as_str) == Some("event")
+                && frame.get("run").and_then(Value::as_str) == Some(run.as_str())
+        });
+        let payload = &frame["payload"];
+        assert_ne!(
+            payload["type"], "approval-required",
+            "background host_exec in an allowed development workspace must start without approval: {frame:?}"
+        );
+        match payload["type"].as_str() {
+            Some("tool-started") if payload["tool"] == "host_exec" => {
+                call = Some(
+                    payload["call"]
+                        .as_str()
+                        .expect("tool call identity")
+                        .to_owned(),
+                );
+            }
+            Some("tool-finished")
+                if call
+                    .as_deref()
+                    .is_some_and(|call_id| payload["call"] == call_id) =>
+            {
+                assert_eq!(payload["outcome"]["status"], "Succeeded", "{frame:?}");
+                let content = payload["outcome"]["content"]
+                    .as_str()
+                    .expect("receipt content");
+                receipt = Some(serde_json::from_str::<Value>(content).expect("receipt JSON"));
+            }
+            Some("run-finished") => {
+                assert_eq!(payload["outcome"], "completed", "{frame:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    let receipt = receipt.expect("start receipt was observed");
+    assert_eq!(receipt["started"], true, "{receipt:?}");
+    receipt["task_id"].as_str().expect("task id").to_owned()
+}
+
+// The Linux sandbox uses a PID namespace, so the shell's `$$` is not a host
+// PID. Its inherited descriptor on the marker file remains visible as a host
+// `/proc/*/fd` entry for as long as the command lives, even if the workspace
+// directory is removed.
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+struct BackgroundProcess {
+    #[cfg(target_os = "macos")]
+    pid: String,
+    #[cfg(target_os = "linux")]
+    marker_dev_ino: (u64, u64),
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+impl BackgroundProcess {
+    fn alive(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("kill")
+                .args(["-0", &self.pid])
+                .status()
+                .is_ok_and(|status| status.success())
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+
+            std::fs::read_dir("/proc")
+                .expect("host process directory")
+                .flatten()
+                .any(|entry| {
+                    std::fs::metadata(entry.path().join("fd/9"))
+                        .is_ok_and(|m| (m.dev(), m.ino()) == self.marker_dev_ino)
+                })
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn wait_background_process(path: &std::path::Path, timeout: Duration) -> BackgroundProcess {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(mut file) = std::fs::File::open(path) {
+            let mut text = String::new();
+            if file.read_to_string(&mut text).is_ok() {
+                let pid = text.trim();
+                if !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()) {
+                    #[cfg(target_os = "macos")]
+                    return BackgroundProcess {
+                        pid: pid.to_owned(),
+                    };
+                    #[cfg(target_os = "linux")]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+
+                        let metadata = file.metadata().expect("marker file metadata");
+                        return BackgroundProcess {
+                            marker_dev_ino: (metadata.dev(), metadata.ino()),
+                        };
+                    }
+                }
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "background command did not write its pid"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn repeated_text_sse(chunks: usize, size: usize) -> String {
+    let mut body = String::new();
+    for _ in 0..chunks {
+        let chunk = json!({
+            "choices": [{
+                "index": 0,
+                "delta": { "content": "x".repeat(size) },
+                "finish_reason": null
+            }]
+        });
+        body.push_str("data: ");
+        body.push_str(&chunk.to_string());
+        body.push_str("\n\n");
+    }
+    let finish = json!({
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+    });
+    body.push_str(&format!("data: {finish}\n\n"));
+    body.push_str("data: [DONE]\n\n");
+    body
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[test]
+fn task_session_create_rejects_scripted_strict_and_workspace_less_modes() {
+    let workspace = TempDir::new("task-reject-workspace");
+    let workspace_arg = workspace.path.to_str().expect("workspace path");
+
+    let mut scripted = StdioChild::spawn(
+        "task-reject-scripted",
+        &["--scripted-provider", "--tools-root", workspace_arg],
+        &[],
+    );
+    scripted.send_value(&hello(1, 1));
+    let ready = scripted.wait_for_kind("ready", WAIT);
+    assert!(
+        ready["capabilities"]
+            .as_array()
+            .expect("capabilities")
+            .contains(&json!("task-views-v1"))
+    );
+    let rejected = send_reply(
+        &mut scripted,
+        "create-scripted-tasks",
+        "session.create-tasks",
+        json!({"model": "model-1", "helpers": true}),
+    );
+    assert_eq!(rejected["reply"], "rejected", "{rejected:?}");
+    assert_eq!(
+        rejected["error"]["category"], "unsupported-capability",
+        "{rejected:?}"
+    );
+    assert_eq!(rejected["error"]["code"], "task-views-unavailable");
+    assert!(rejected.get("result").is_none(), "{rejected:?}");
+    let ordinary = create_session(&mut scripted, "create-scripted-ordinary");
+    let denied = send_reply(
+        &mut scripted,
+        "inspect-scripted-ordinary",
+        "task.inspect",
+        json!({"session": ordinary, "action": "list"}),
+    );
+    assert_eq!(denied["reply"], "rejected", "{denied:?}");
+    assert_eq!(
+        denied["error"]["code"], "task-views-unavailable",
+        "{denied:?}"
+    );
+    scripted.close_stdin();
+    assert_eq!(scripted.wait_exit(WAIT).code(), Some(0));
+
+    let mut strict = StdioChild::spawn(
+        "task-reject-strict",
+        &["--strict-tools", "--tools-root", workspace_arg],
+        &[],
+    );
+    strict.handshake();
+    let rejected = send_reply(
+        &mut strict,
+        "create-strict-tasks",
+        "session.create-tasks",
+        json!({}),
+    );
+    assert_eq!(rejected["reply"], "rejected", "{rejected:?}");
+    assert_eq!(
+        rejected["error"]["category"], "unsupported-capability",
+        "{rejected:?}"
+    );
+    assert_eq!(rejected["error"]["code"], "task-views-unavailable");
+    strict.close_stdin();
+    assert_eq!(strict.wait_exit(WAIT).code(), Some(0));
+
+    let mut bare = StdioChild::spawn("task-reject-no-root", &[], &[]);
+    bare.handshake();
+    let rejected = send_reply(
+        &mut bare,
+        "create-bare-tasks",
+        "session.create-tasks",
+        json!({}),
+    );
+    assert_eq!(rejected["reply"], "rejected", "{rejected:?}");
+    assert_eq!(
+        rejected["error"]["category"], "unsupported-capability",
+        "{rejected:?}"
+    );
+    assert_eq!(rejected["error"]["code"], "task-views-unavailable");
+    bare.close_stdin();
+    assert_eq!(bare.wait_exit(WAIT).code(), Some(0));
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[test]
+fn task_views_list_output_stop_and_boundaries() {
+    let workspace = TempDir::new("session-tasks-views-workspace");
+    let pid_path = workspace.path.join("task.pid");
+    let script = background_task_script(pid_path.to_string_lossy().into_owned());
+    let fixture = spawn_task_child("session-tasks-views", &workspace, &[], script);
+    let TaskChild {
+        child,
+        _mock,
+        _config,
+    } = fixture;
+    let mut child = child;
+    child.send_value(&hello(1, 1));
+    let ready = child.wait_for_kind("ready", WAIT);
+    assert!(
+        ready["capabilities"]
+            .as_array()
+            .expect("capabilities")
+            .contains(&json!("task-views-v1"))
+    );
+
+    let session = create_task_session(&mut child, "create-tasks", "model-a");
+    let task_id = start_background_task(&mut child, "start-task", &session);
+    let process = wait_background_process(&pid_path, WAIT);
+    assert!(process.alive(), "background command is still running");
+
+    let list = send_reply(
+        &mut child,
+        "list-1",
+        "task.inspect",
+        json!({"session": session, "action": "list"}),
+    );
+    assert_eq!(list["reply"], "accepted", "{list:?}");
+    let jobs = list["result"].as_array().expect("direct list array");
+    assert_eq!(jobs.len(), 1, "{list:?}");
+    assert_eq!(jobs[0]["task_id"], task_id.as_str());
+    assert_eq!(jobs[0]["status"], "running", "{list:?}");
+    assert!(
+        jobs[0]["run"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()),
+        "{list:?}"
+    );
+    assert!(
+        jobs[0]["call"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()),
+        "{list:?}"
+    );
+    let run_id = jobs[0]["run"].as_str().expect("run id").to_owned();
+
+    let mut page = Value::Null;
+    for _ in 0..100 {
+        let reply = send_reply(
+            &mut child,
+            "output-1",
+            "task.inspect",
+            json!({
+                "session": session,
+                "action": "output",
+                "task_id": task_id,
+                "stream": "stdout",
+                "offset": 0,
+            }),
+        );
+        assert_eq!(reply["reply"], "accepted", "{reply:?}");
+        page = reply["result"].clone();
+        if page["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("hello"))
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(page.is_object(), "output result is a direct page: {page:?}");
+    assert!(
+        page["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("hello")),
+        "{page:?}"
+    );
+    for field in ["offset", "next", "end", "discarded"] {
+        assert!(page[field].is_u64(), "{field}: {page:?}");
+    }
+    assert_eq!(page["truncated"], false, "{page:?}");
+    let repeated = send_reply(
+        &mut child,
+        "output-repeat",
+        "task.inspect",
+        json!({
+            "session": session,
+            "action": "output",
+            "task_id": task_id,
+            "stream": "stdout",
+            "offset": 0,
+        }),
+    );
+    assert_eq!(repeated["result"], page, "output pages are repeatable");
+
+    let stderr_page = send_reply(
+        &mut child,
+        "output-stderr",
+        "task.inspect",
+        json!({
+            "session": session,
+            "action": "output",
+            "task_id": task_id,
+            "stream": "stderr",
+            "offset": 0,
+        }),
+    );
+    assert_eq!(stderr_page["reply"], "accepted", "{stderr_page:?}");
+    assert_eq!(stderr_page["result"]["text"], "", "{stderr_page:?}");
+
+    for (label, fields, expected, code) in [
+        (
+            "invalid-action",
+            json!({"session": session, "action": "wait", "task_id": task_id}),
+            "rejected",
+            "invalid-task-request",
+        ),
+        (
+            "list-extra",
+            json!({"session": session, "action": "list", "offset": 1}),
+            "rejected",
+            "invalid-task-request",
+        ),
+        (
+            "output-bad-stream",
+            json!({
+                "session": session,
+                "action": "output",
+                "task_id": task_id,
+                "stream": "bogus",
+            }),
+            "rejected",
+            "invalid-task-request",
+        ),
+        (
+            "stop-offset",
+            json!({
+                "session": session,
+                "action": "stop",
+                "task_id": task_id,
+                "offset": 1,
+            }),
+            "rejected",
+            "invalid-task-request",
+        ),
+        (
+            "output-missing-task",
+            json!({
+                "session": session,
+                "action": "output",
+                "task_id": "t-missing",
+            }),
+            "stale",
+            "unknown-target",
+        ),
+        (
+            "unknown-session",
+            json!({"session": "sess-unknown", "action": "list"}),
+            "stale",
+            "unknown-target",
+        ),
+    ] {
+        let reply = send_reply(&mut child, label, "task.inspect", fields);
+        assert_eq!(reply["reply"], expected, "{label}: {reply:?}");
+        assert_eq!(reply["error"]["code"], code, "{label}: {reply:?}");
+        assert!(reply.get("result").is_none(), "{label}: {reply:?}");
+    }
+
+    let other = create_task_session(&mut child, "create-other", "model-a");
+    let empty = send_reply(
+        &mut child,
+        "other-list",
+        "task.inspect",
+        json!({"session": other, "action": "list"}),
+    );
+    assert_eq!(empty["reply"], "accepted", "{empty:?}");
+    assert_eq!(empty["result"], json!([]));
+    let foreign = send_reply(
+        &mut child,
+        "foreign-output",
+        "task.inspect",
+        json!({
+            "session": other,
+            "action": "output",
+            "task_id": task_id,
+        }),
+    );
+    assert_eq!(foreign["reply"], "stale", "{foreign:?}");
+    assert_eq!(foreign["error"]["code"], "unknown-target", "{foreign:?}");
+    let closed_other = send_reply(
+        &mut child,
+        "close-other",
+        "session.close",
+        json!({"session": other}),
+    );
+    assert_eq!(closed_other["reply"], "accepted", "{closed_other:?}");
+
+    child.send_value(&request(
+        "create-ordinary",
+        "session.create",
+        json!({"model": "model-a"}),
+    ));
+    let ordinary = child.wait_for_reply("create-ordinary", WAIT);
+    assert_eq!(ordinary["reply"], "accepted", "{ordinary:?}");
+    assert!(
+        ordinary["result"].get("task_views").is_none(),
+        "ordinary session create keeps its existing result: {ordinary:?}"
+    );
+    let ordinary_session = session_of(&ordinary);
+    let denied = send_reply(
+        &mut child,
+        "ordinary-inspect",
+        "task.inspect",
+        json!({"session": ordinary_session, "action": "list"}),
+    );
+    assert_eq!(denied["reply"], "rejected", "{denied:?}");
+    assert_eq!(
+        denied["error"]["category"], "unsupported-capability",
+        "{denied:?}"
+    );
+    assert_eq!(denied["error"]["code"], "task-views-unavailable");
+    let closed_ordinary = send_reply(
+        &mut child,
+        "close-ordinary",
+        "session.close",
+        json!({"session": ordinary_session}),
+    );
+    assert_eq!(closed_ordinary["reply"], "accepted", "{closed_ordinary:?}");
+
+    let stopped = send_reply(
+        &mut child,
+        "stop-task",
+        "task.inspect",
+        json!({
+            "session": session,
+            "action": "stop",
+            "task_id": task_id,
+        }),
+    );
+    assert_eq!(stopped["reply"], "accepted", "{stopped:?}");
+    assert_eq!(stopped["result"]["task_id"], task_id.as_str());
+    assert!(stopped["result"]["status"].is_string(), "{stopped:?}");
+    let mut terminal = None;
+    for attempt in 0..200 {
+        let listed = send_reply(
+            &mut child,
+            &format!("list-after-stop-{attempt}"),
+            "task.inspect",
+            json!({"session": session, "action": "list"}),
+        );
+        assert_eq!(listed["reply"], "accepted", "{listed:?}");
+        let jobs = listed["result"].as_array().expect("list array");
+        let job = jobs
+            .iter()
+            .find(|job| job["task_id"] == task_id.as_str())
+            .expect("stopped task remains inspectable");
+        let status = job["status"].as_str().expect("task status");
+        if !matches!(status, "running" | "stopping" | "cleanup_pending") {
+            terminal = Some(status.to_owned());
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        terminal.as_deref(),
+        Some("cancelled"),
+        "stop reaches one terminal snapshot"
+    );
+    assert!(
+        !process.alive(),
+        "stop waits for and reaps the owned process group"
+    );
+    assert_eq!(
+        list["result"][0]["run"],
+        run_id.as_str(),
+        "the task stays bound to its originating run"
+    );
+
+    let closed = send_reply(
+        &mut child,
+        "close-tasks",
+        "session.close",
+        json!({"session": session}),
+    );
+    assert_eq!(closed["reply"], "accepted", "{closed:?}");
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[test]
+fn task_session_close_and_eof_wait_for_owned_process_groups() {
+    for (label, close_session) in [("session-tasks-close", true), ("session-tasks-eof", false)] {
+        let workspace = TempDir::new(label);
+        let pid_path = workspace.path.join("task.pid");
+        let script = background_task_script(pid_path.to_string_lossy().into_owned());
+        let fixture = spawn_task_child(label, &workspace, &[], script);
+        let TaskChild {
+            child,
+            _mock,
+            _config,
+        } = fixture;
+        let mut child = child;
+        child.send_value(&hello(1, 1));
+        child.wait_for_kind("ready", WAIT);
+        let session = create_task_session(&mut child, "create-task", "model-a");
+        let _task_id = start_background_task(&mut child, "start-task", &session);
+        let process = wait_background_process(&pid_path, WAIT);
+        assert!(process.alive(), "background command started");
+        if close_session {
+            let reply = send_reply(
+                &mut child,
+                "close-task",
+                "session.close",
+                json!({"session": session}),
+            );
+            assert_eq!(reply["reply"], "accepted", "{reply:?}");
+            assert!(
+                !process.alive(),
+                "session.close must stop and reap the process group before replying"
+            );
+            child.close_stdin();
+            assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+        } else {
+            child.close_stdin();
+            assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+            assert!(
+                !process.alive(),
+                "stdio EOF must stop and reap the process group before exiting"
+            );
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[test]
+fn workspace_removal_revokes_task_views_and_reaps_owned_processes() {
+    let workspace = TempDir::new("session-tasks-workspace-gone");
+    let pid_path = workspace.path.join("task.pid");
+    let script = background_task_script(pid_path.to_string_lossy().into_owned());
+    let fixture = spawn_task_child("session-tasks-workspace-gone", &workspace, &[], script);
+    let TaskChild {
+        child,
+        _mock,
+        _config,
+    } = fixture;
+    let mut child = child;
+    child.send_value(&hello(1, 1));
+    child.wait_for_kind("ready", WAIT);
+    let session = create_task_session(&mut child, "create-task", "model-a");
+    let task_id = start_background_task(&mut child, "start-task", &session);
+    let process = wait_background_process(&pid_path, WAIT);
+    assert!(process.alive(), "background command started");
+
+    std::fs::remove_dir_all(&workspace.path).expect("workspace root removal");
+    let denied = send_reply(
+        &mut child,
+        "inspect-after-removal",
+        "task.inspect",
+        json!({"session": session, "action": "list"}),
+    );
+    assert_eq!(denied["reply"], "rejected", "{denied:?}");
+    assert_eq!(
+        denied["error"]["category"], "unsupported-capability",
+        "{denied:?}"
+    );
+    assert_eq!(
+        denied["error"]["code"], "task-views-unavailable",
+        "{denied:?}"
+    );
+    let denied_stop = send_reply(
+        &mut child,
+        "stop-after-removal",
+        "task.inspect",
+        json!({"session": session, "action": "stop", "task_id": task_id}),
+    );
+    assert_eq!(denied_stop["reply"], "rejected", "{denied_stop:?}");
+    assert_eq!(
+        denied_stop["error"]["code"], "task-views-unavailable",
+        "{denied_stop:?}"
+    );
+    let deadline = Instant::now() + WAIT;
+    while process.alive() {
+        assert!(
+            Instant::now() < deadline,
+            "workspace revocation must cancel and reap the owned process group"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let closed = send_reply(
+        &mut child,
+        "close-after-removal",
+        "session.close",
+        json!({"session": session}),
+    );
+    assert_eq!(closed["reply"], "accepted", "{closed:?}");
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[test]
+fn stalled_stdout_teardown_reaps_owned_process_group() {
+    let workspace = TempDir::new("session-tasks-stall-workspace");
+    let pid_path = workspace.path.join("task.pid");
+    let pid_text = pid_path.to_string_lossy().into_owned();
+    let background = background_command_args(&pid_text);
+    let script = move |request: &Value| {
+        let last = request["messages"]
+            .as_array()
+            .and_then(|messages| messages.last())
+            .cloned()
+            .unwrap_or(Value::Null);
+        if last["role"] == "tool" {
+            return text_sse("done");
+        }
+        if last["role"] == "user"
+            && last["content"]
+                .as_str()
+                .is_some_and(|text| text.contains("flood"))
+        {
+            return repeated_text_sse(200, 1024);
+        }
+        tool_call_sse("call-task", "host_exec", &background)
+    };
+    let fixture = spawn_task_child(
+        "session-tasks-stall",
+        &workspace,
+        &[("NXA_STDIO_STALL_TIMEOUT_MS", "200")],
+        script,
+    );
+    let TaskChild {
+        child,
+        _mock,
+        _config,
+    } = fixture;
+    let mut child = child;
+    child.send_value(&hello(1, 1));
+    child.wait_for_kind("ready", WAIT);
+    let session = create_task_session(&mut child, "create-task", "model-a");
+    let _task_id = start_background_task(&mut child, "start-task", &session);
+    let process = wait_background_process(&pid_path, WAIT);
+    assert!(process.alive(), "background command started");
+
+    child.pause_reading();
+    child.send_value(&request(
+        "submit-flood",
+        "submit",
+        json!({
+            "session": session,
+            "request": "req-flood",
+            "input": "flood",
+            "profile": "stdio-test",
+        }),
+    ));
+    assert_eq!(child.wait_exit(Duration::from_secs(8)).code(), Some(1));
+    assert!(
+        !process.alive(),
+        "stalled stdout teardown must reap owned process groups before exit"
+    );
 }

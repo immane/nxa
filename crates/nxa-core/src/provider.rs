@@ -425,6 +425,11 @@ impl ChildCompletion {
     pub fn job(&self) -> &RequestId {
         &self.job
     }
+
+    /// Reserved host-generated command identity, independent of untrusted result text.
+    pub fn is_command(&self) -> bool {
+        self.job.as_str().starts_with("command-")
+    }
     /// Terminal child status.
     pub fn status(&self) -> ChildStatus {
         self.status
@@ -1081,6 +1086,7 @@ impl ModelRequest {
 /// [`CancellationToken`] and an evaluable [`Instant`] deadline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderContext {
+    single_attempt: bool,
     deadline_elapsed: Duration,
     cancelled: bool,
     credential: Option<CredentialRef>,
@@ -1098,12 +1104,25 @@ impl ProviderContext {
         credential: Option<CredentialRef>,
     ) -> Self {
         Self {
+            single_attempt: false,
             deadline_elapsed,
             cancelled,
             credential,
             token: None,
             deadline_at: None,
         }
+    }
+
+    /// Disallow transport retries when the host authorized a single request.
+    #[must_use]
+    pub fn with_single_attempt(mut self) -> Self {
+        self.single_attempt = true;
+        self
+    }
+
+    #[must_use]
+    pub fn single_attempt(&self) -> bool {
+        self.single_attempt
     }
 
     /// Additively installs live cancellation and monotonic deadline control,
@@ -2112,6 +2131,7 @@ mod cov_provider_private {
     #[test]
     fn is_cancelled_ors_live_token_and_legacy_snapshot() {
         let inactive = ProviderContext {
+            single_attempt: false,
             deadline_elapsed: Duration::ZERO,
             cancelled: false,
             credential: None,
@@ -2124,6 +2144,7 @@ mod cov_provider_private {
         );
 
         let snapshot = ProviderContext {
+            single_attempt: false,
             deadline_elapsed: Duration::ZERO,
             cancelled: true,
             credential: None,
@@ -2135,6 +2156,7 @@ mod cov_provider_private {
         let cancelled_token = CancellationToken::new();
         cancelled_token.cancel();
         let live = ProviderContext {
+            single_attempt: false,
             deadline_elapsed: Duration::ZERO,
             cancelled: false,
             credential: None,
@@ -2144,6 +2166,7 @@ mod cov_provider_private {
         assert!(live.is_cancelled(), "cancelled live token alone cancels");
 
         let snapshot_over_live = ProviderContext {
+            single_attempt: false,
             deadline_elapsed: Duration::ZERO,
             cancelled: true,
             credential: None,
@@ -2161,6 +2184,7 @@ mod cov_provider_private {
         let token = CancellationToken::new();
         token.cancel();
         let context = ProviderContext {
+            single_attempt: false,
             deadline_elapsed: Duration::ZERO,
             cancelled: false,
             credential: None,
@@ -2176,6 +2200,7 @@ mod cov_provider_private {
     #[test]
     fn check_not_cancelled_ignores_private_deadline_state() {
         let context = ProviderContext {
+            single_attempt: false,
             deadline_elapsed: Duration::MAX,
             cancelled: false,
             credential: None,

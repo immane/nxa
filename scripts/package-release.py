@@ -14,7 +14,7 @@ import tarfile
 import tomllib
 
 
-FEATURES = "container"
+FEATURES = "container,session-tasks-internal"
 ESBUILD_VERSION = "0.28.2"
 
 

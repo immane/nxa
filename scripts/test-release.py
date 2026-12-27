@@ -89,6 +89,44 @@ class MacosRepackTests(unittest.TestCase):
             self.assertEqual([run[3] for run in runs], [8192, 2048, 0])
             self.assertEqual(b"".join(dmg.decode(run, fork) for run in runs[:-1]), b"".join(blocks))
 
+    def test_multicall_sections_cross_stock_runs_without_changing_sectors(self):
+        dmg = macos_repack
+        binary = bytearray(1024 * dmg.SECTOR)
+        segments = [
+            (b"__TEXT", [(b"__gcc_except_tab", 351), (b"__const", 490),
+                         (b"__unwind_info", 823)]),
+            (b"__DATA_CONST", [(b"__got", 930), (b"__const", 932)]),
+        ]
+        pos = 32
+        for segment, sections in segments:
+            size = 72 + 80 * len(sections)
+            struct.pack_into("<II16s", binary, pos, 0x19, size, segment)
+            struct.pack_into("<I", binary, pos + 64, len(sections))
+            pos += 72
+            for name, sector in sections:
+                struct.pack_into("<16s16sQQI", binary, pos, name, segment, 0, 128,
+                                 sector * dmg.SECTOR - 17)
+                pos += 80
+        struct.pack_into("<II8xII", binary, 0, 0xFEEDFACF, 0x0100000C, 2, pos - 32)
+        raw = bytes(64 * dmg.SECTOR) + binary
+        stock = self.stock_image([raw[:256*1024], raw[256*1024:]])
+
+        def codec(data, *args):
+            if "--decompress" in args:
+                return lzma.decompress(data)
+            self.assertEqual("--arm64" in args, data.startswith(raw[:64 * dmg.SECTOR + 4]))
+            return lzma.compress(data, check=lzma.CHECK_NONE)
+
+        with patch.object(dmg, "xz", side_effect=codec):
+            _, metadata, fork, sectors = dmg.load(dmg.repack(stock, bytes(binary)))
+            [(_, _, runs)] = list(dmg.partitions(metadata, fork, sectors))
+            self.assertEqual([run[2] for run in runs], [0, 415, 554, 887, 994, 1088])
+            self.assertEqual(b"".join(dmg.decode(run, fork) for run in runs[:-1]), raw)
+        self.assertEqual(dmg.data_boundaries(raw[:256*1024], binary), [])
+        struct.pack_into("<I", binary, 36, 0)
+        with self.assertRaisesRegex(ValueError, "invalid Mach-O load command"):
+            dmg.data_boundaries(bytes(binary), binary)
+
     def test_rejects_invalid_footer_and_missing_hfs_payload(self):
         dmg = macos_repack
         with self.assertRaisesRegex(ValueError, "truncated UDIF footer"):

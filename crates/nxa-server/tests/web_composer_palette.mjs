@@ -35,6 +35,7 @@ function composerKeyFixture() {
   let canChoose = true;
   const context = vm.createContext({
     state, composerPalette, composerMenu,
+    sendMessage({ steer }) { actions.push(steer ? 'steer' : 'queue'); },
     canChooseToolsMode: () => canChoose,
     chooseToolsMode(readOnly) { state.readOnlyNextTask = readOnly; actions.push(readOnly ? 'read-only' : 'auto'); },
     closeComposerMenu() { composerPalette.hidden = true; actions.push('close'); },
@@ -49,8 +50,21 @@ function composerKeyFixture() {
     vm.runInContext('handleComposerKeydown(event)', context);
     return prevented;
   };
-  return { press, actions, composerPalette, composerMenu, disable() { canChoose = false; } };
+  return { state, press, actions, composerPalette, composerMenu, disable() { canChoose = false; } };
 }
+
+test('Enter steers only an active run; modified Enter queues and Shift keeps a newline', () => {
+  const f = composerKeyFixture();
+  f.press('Enter');
+  f.state.active = true;
+  f.press('Enter');
+  f.press('Enter', { metaKey: true });
+  f.press('Enter', { ctrlKey: true });
+  assert.equal(f.press('Enter', { shiftKey: true }), false);
+  assert.equal(f.press('Enter', { isComposing: true }), false);
+  f.press('Enter', { repeat: true });
+  assert.deepEqual(f.actions, ['submit', 'steer', 'submit', 'submit']);
+});
 
 test('plain Tab cycles task mode and Escape or Shift+Tab keeps normal keyboard navigation', () => {
   const f = composerKeyFixture();
@@ -183,6 +197,140 @@ test('the composer recognizes PNG and JPEG without using model metadata', () => 
   assert.equal(vm.runInContext(`imageMime({ name: 'Clipboard', type: 'image/png' })`, context), 'image/png');
   assert.equal(vm.runInContext(`imageMime({ name: 'photo.JPG', type: '' })`, context), 'image/jpeg');
   assert.equal(vm.runInContext(`imageMime({ name: 'drawing.svg', type: 'image/svg+xml' })`, context), '');
+});
+
+test('message input is capped at 64 KiB and marks the composer frame', () => {
+  const composer = { dataset: {} };
+  const field = {
+    value: 'a'.repeat(1024),
+    selectionStart: 1024,
+    selectionEnd: 1024,
+    setSelectionRange(start, end) {
+      this.selectionStart = start;
+      this.selectionEnd = end;
+    },
+  };
+  const context = vm.createContext({ dom: { composer, message: field } });
+  vm.runInContext(source.slice(
+    source.indexOf('const MAX_MESSAGE_BYTES = 65_536;'),
+    source.indexOf('function resetRunState('),
+  ), context);
+  vm.runInContext('syncMessageLimitState()', context);
+  assert.equal(composer.dataset.limit, 'false');
+  field.value = 'é'.repeat(32768);
+  field.selectionStart = field.value.length;
+  field.selectionEnd = field.value.length;
+  vm.runInContext('syncMessageLimitState()', context);
+  assert.equal(composer.dataset.limit, 'true');
+  assert.equal(vm.runInContext("messageInsertWouldExceed(dom.message, 'x')", context), true);
+  field.value += 'x';
+  field.selectionStart = field.value.length;
+  field.selectionEnd = field.value.length;
+  vm.runInContext('syncMessageLimitState()', context);
+  assert.equal(field.value, 'é'.repeat(32768));
+  assert.equal(composer.dataset.limit, 'true');
+  field.value = 'short';
+  field.selectionStart = field.value.length;
+  field.selectionEnd = field.value.length;
+  vm.runInContext('syncMessageLimitState()', context);
+  assert.equal(composer.dataset.limit, 'false');
+});
+
+test('draft attachments show size and remaining capacity', () => {
+  const constants = source.slice(
+    source.indexOf('const MAX_ATTACHMENT_BYTES'),
+    source.indexOf('function imageMime('),
+  );
+  const helper = source.slice(
+    source.indexOf('function attachmentFileSize('),
+    source.indexOf('function showAttachmentTooltip('),
+  );
+  const summary = source.slice(
+    source.indexOf('function draftAttachmentSummary('),
+    source.indexOf('function renderDraftAttachments('),
+  );
+  const context = vm.createContext({});
+  vm.runInContext(`${constants}
+    ${source.slice(source.indexOf('function imageMime('), source.indexOf('function setAttachmentStatus('))}
+    ${helper}
+    ${summary}`, context);
+  const text = vm.runInContext(`draftAttachmentSummary([
+    { name: 'a.png', type: 'image/png', size: 2048 },
+    { name: 'b.jpg', type: 'image/jpeg', size: 1024 },
+    { name: 'notes.txt', type: 'text/plain', size: 1024 },
+  ])`, context);
+  assert.match(text, /Images 2\/4/);
+  assert.match(text, /3\.0 KiB/);
+  assert.match(text, /2 slots left/);
+  assert.match(text, /Text 1\/4/);
+  assert.match(text, /1\.0 KiB \/ 24\.0 KiB/);
+  assert.match(text, /23\.0 KiB left/);
+});
+
+test('attachment selection reports every rejected file, not only the last', () => {
+  const constants = source.slice(
+    source.indexOf('const MAX_ATTACHMENT_BYTES'),
+    source.indexOf('function imageMime('),
+  );
+  const state = {
+    attachmentDraft: [{ name: 'notes.txt', type: 'text/plain', size: 20 * 1024 }],
+    attachmentDraftId: 'old',
+  };
+  let status = '';
+  const context = vm.createContext({
+    state,
+    dom: { attachFile: { disabled: false } },
+    setAttachmentStatus(message) { status = message; },
+    renderDraftAttachments() {},
+    updateControls() {},
+  });
+  vm.runInContext(`
+    ${constants}
+    ${source.slice(source.indexOf('function imageMime('), source.indexOf('function setAttachmentStatus('))}
+    ${source.slice(source.indexOf('function attachmentFileSize('), source.indexOf('function showAttachmentTooltip('))}
+    ${source.slice(source.indexOf('function addDraftAttachments('), source.indexOf('function pastedFiles('))}
+    addDraftAttachments([
+      { name: 'empty.png', type: 'image/png', size: 0 },
+      { name: 'drawing.svg', type: 'image/svg+xml', size: 10 },
+      { name: 'big.txt', type: 'text/plain', size: 5 * 1024 },
+      { name: 'small.txt', type: 'text/plain', size: 100 },
+      { name: 'empty.txt', type: 'text/plain', size: 0 },
+    ]);
+  `, context);
+  assert.match(status, /empty\.png: empty images cannot be attached/);
+  assert.match(status, /drawing\.svg: only PNG and JPEG images are supported/);
+  assert.match(status, /big\.txt: 5\.0 KiB exceeds the remaining 4\.0 KiB/);
+  assert.match(status, /empty\.txt: empty text files cannot be attached/);
+  assert.doesNotMatch(status, /small\.txt/);
+  assert.deepEqual(Array.from(state.attachmentDraft, file => file.name), ['notes.txt', 'small.txt']);
+});
+
+test('composer palette renders a truncation note after browse results', () => {
+  const composerPalette = {
+    hidden: true,
+    children: [],
+    replaceChildren(...children) { this.children = children; },
+    append(...children) { this.children.push(...children); },
+  };
+  const context = vm.createContext({
+    composerMenu: { rows: [], selected: 0 },
+    composerPalette,
+    dom: { message: { removeAttribute() {} } },
+    node: (tag, className = '', text = '') => ({
+      tag, className, textContent: text, children: [],
+      setAttribute() {}, addEventListener() {},
+    }),
+    selectComposerOption() {},
+  });
+  vm.runInContext(source.slice(
+    source.indexOf('function showComposerOptions('),
+    source.indexOf('let skillRequest = null;'),
+  ), context);
+  vm.runInContext(`showComposerOptions('Files', [], 'No matching files or folders',
+    'More matches exist than can be shown. Refine the search or open a folder.')`, context);
+  const note = composerPalette.children.at(-1);
+  assert.equal(note.className, 'composer-palette-note');
+  assert.match(note.textContent, /More matches exist than can be shown/);
 });
 
 test('attachment reads preserve UTF-8 and reject binary data without sending it', async () => {

@@ -18,11 +18,11 @@ pub(crate) fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         )),
         "/assets/i18n.mjs" => Some((
             "text/javascript; charset=utf-8",
-            include_bytes!("../web/i18n.mjs"),
+            include_bytes!(concat!(env!("NXA_WEB_DIR"), "/i18n.mjs")),
         )),
         "/assets/zh-CN.mjs" => Some((
             "text/javascript; charset=utf-8",
-            include_bytes!("../web/zh-CN.mjs"),
+            include_bytes!(concat!(env!("NXA_WEB_DIR"), "/zh-CN.mjs")),
         )),
         "/assets/manifest.webmanifest" => Some((
             "application/manifest+json; charset=utf-8",

@@ -105,6 +105,11 @@ The shell uses:
 - bounded display sizes (200,000 characters per assistant item and 64,000
   characters per tool item) with explicit truncation notices.
 
+All scroll regions use native thin scrollbars with transparent tracks so the
+theme-aware thumb appears while scrolling and hides automatically. The sidebar
+scroll region extends into the sidebar's right padding without changing row
+width or position, keeping its scrollbar against the resize edge.
+
 The built-in Markdown renderer supports headings, paragraphs, emphasis, strong
 text, strikethrough, inline code, fenced code with a language label, ordered and
 unordered lists, task markers, blockquotes, horizontal rules, links, autolinks,
@@ -119,12 +124,12 @@ and restored history also preview project images, for example
 `![Plot](resources/assets/plot.svg)`. Clicking a Markdown image or a project-image
 canvas opens a full-screen dark overlay with the image fitted to the viewport;
 clicking anywhere or pressing Escape closes it. In the macOS workspace,
-right-click an image to preview it in a separate native window or choose a
-save location. Project-image previews save as PNG; supported raster images
-retain their downloaded format. If a remote image redirects to a different
-origin, open or save it in your browser instead. Project-image canvases are
-rasterized to a PNG data URL for the overlay, so SVG markup is never attached
-as a page link. Math uses the browser's native MathML, with
+right-click an image to open it with the system-associated application or
+choose a save location. Project-image previews save as PNG; supported raster
+images retain their downloaded format. If a remote image redirects to a
+different origin, open or save it in your browser instead. Project-image
+canvases are rasterized to a PNG data URL for the overlay, so SVG markup is
+never attached as a page link. Math uses the browser's native MathML, with
 no external assets. It supports `$...$` and `\(...\)` inline, and `$$...$$` and `\[...\]` on
 their own lines. The built-in TeX subset includes common symbols and functions,
 scripts and operator limits, fractions, indexed roots, binomials, accents,
@@ -173,7 +178,8 @@ pending approvals; reopening the session shows its progress and exact approval
 controls. If a background transcript reaches its in-memory limit, the client
 marks it incomplete but keeps reading approvals and run outcomes. Queue
 tracking resumes when the tab becomes visible again or the session is reopened.
-Sending additional prompts to the same session still queues them.
+Sending additional prompts to the same session still queues them when using
+send, Cmd+Enter, or Ctrl+Enter; plain Enter steers the active run.
 Cancelling a run affects only its own session; in the active session, pressing
 Escape twice within five seconds also requests cancellation. Different sessions
 can still share the same working directory; parallel changes to the same files are not
@@ -465,18 +471,21 @@ the session's tools or reload its history.
 
 ## Event handling
 
-In the Web composer, sending while a run is active queues the prompt in that
-session. Waiting prompts can be removed without entering the transcript.
+In the Web composer, Enter submits a normal task when idle. While a run is
+active, Enter steers that run; clicking send, Cmd+Enter (macOS), or Ctrl+Enter
+queues the prompt in that session, and Shift+Enter inserts a newline. Waiting
+prompts can be removed without entering the transcript.
 Successful completion starts the next prompt after the previous event stream
 releases its subscriber; cancellation, failure, or a rejected start pauses the
 queue until Resume. A page refresh can recover the live inbox from the server;
 the inbox is not persisted across a server restart.
 
-The separate **Steer** action binds a message to the active run without
-interrupting generation, tools, or approvals. It enters the transcript at the
-next safe model boundary. An undispatched steer becomes a queued prompt when
-its target run ends; if that run did not succeed, the queue pauses. Adapters
-using opaque continuation defer steering rather than rewriting continuation.
+The Enter-to-steer path binds a message to the active run without
+interrupting generation, tools, or approvals. Steering enters the transcript
+at the next safe model boundary. An undispatched steer becomes a queued prompt
+when its target run ends; if that run did not succeed, the queue pauses.
+Adapters using opaque continuation defer steering rather than rewriting
+continuation.
 
 `/btw <question>` in an existing session with a configured model opens a
 standalone answer based on accepted conversation text. The answer dialog shows the
@@ -538,9 +547,9 @@ otherwise it applies to the next new session.
 
 The composer keeps text entry on top and controls in one row below: the
 project selector (narrow screens only), the tool-mode chip, run status, and the
-helper count on the left; the context meter, model menu, Steer (while running),
-a round stop button, and a round send/queue button on the right. The native
-model `<select>` is kept hidden as the data source.
+helper count on the left; the context meter, model menu, a round stop button,
+and a round send/queue button on the right. The native model `<select>` is kept
+hidden as the data source.
 
 In development mode the tool-mode chip is a menu with **Auto in project** and
 **Read only**. With the message field focused, **Tab** switches between them
@@ -550,13 +559,13 @@ always moves backward. Read only sends `mode: "read_only"` with the new
 submission; the server's existing runtime check denies mutations, commands, and
 approval-gated tools for that run. Switching the chip affects new submissions only: active
 runs and queued prompts keep the mode recorded when they were submitted, and
-Steer rejects mode changes. Strict, fake, and container wiring keeps its
+steering rejects mode changes. Strict, fake, and container wiring keeps its
 static `Ask first`, `Tools disabled`, or `Container` label.
 
 In **Auto in project**, eligible teamwork-enabled local tasks can use Edit
 Helpers automatically; the menu exposes only the task modes. Choosing a mode
 keeps the menu open. Helper edit authority applies to the next Send or Queue,
-not Steer, and never to **Read only**. Turning off teamwork disables it. To
+not steering, and never to **Read only**. Turning off teamwork disables it. To
 avoid conflicting writes, use Propose if another tool or editor is modifying
 the same files; wait until Collect before running mutating validation on
 assigned files.
@@ -566,8 +575,9 @@ The **context meter** shows the latest task request's
 popover adds the output reserve and the compaction trigger/target from the same
 event. It is an nxa estimate, not provider usage, and has no
 system/tool/message breakdown because the event does not carry one. It is
-hidden until the session's first request and resets on a new or restored
-session.
+hidden until the session's first request; the latest estimate is cached in
+browser session metadata so reopening that saved session restores the meter,
+while a new session starts hidden.
 
 The **model menu** has Model and Effort submenus and the teamwork switch.
 Effort edits the global default through the same form as Settings → Thinking;
@@ -580,7 +590,10 @@ lists provider/model, cache hit rate, uncached and cached input, cache write,
 output, helper usage, and history persistence. Chat Completions and Responses
 count cached tokens inside input; Anthropic Messages reports them separately,
 and the total follows the provider protocol. Popovers use the native Popover
-API and are positioned by script with CSSOM, which the CSP allows.
+API and are positioned by script with CSSOM, which the CSP allows. The latest
+run summary (usage, outcome, persistence and time) is cached in browser session
+metadata, so restoring saved history places a cached footer after the matching
+latest run; runs without cached metadata keep no footer.
 
 The client consumes the existing event JSON without inventing additional wire
 contracts:
@@ -609,7 +622,8 @@ Command failures and missing results remain visible as status labels without
 opening command output. Active command rows use a moving text highlight unless
 the system requests reduced motion.
 `host_search` appears as `SEARCH` with the query and search path when its
-argument preview is available.
+argument preview is available. `task` appears as `TASK` with an action summary
+such as listing background tasks, reading output, waiting, or stopping.
 `EDIT` opens automatically only on success with a visible diff. It stays
 collapsed by default without a diff, on failure, or without a final result.
 
@@ -624,8 +638,9 @@ last wrapped line. Expanding reveals the received text in a bounded scrolling
 panel, which follows new output unless the reader scrolls up. Display is capped
 at 200,000 characters per item with an explicit truncation notice. The display
 does not enable model thinking or expose opaque provider state. Saved-history
-responses still omit reasoning text; restoring a session does not restore these
-live thinking panels.
+responses still omit reasoning text, so restoring a session from history does
+not restore these live thinking panels; completed views retained in this page
+are parked so switching back keeps their rendered panels.
 
 Approvals are sent only with the identities from the live event. The optional
 `session-directory` scope is offered only when the runtime published a directory.
@@ -649,8 +664,8 @@ The server stream is not a durable replay log. On a stream failure the client:
 
 Submission, approval, cancellation, and stream errors are not retried blindly.
 A normal Send clears the composer immediately and displays a `YOU` message
-marked `Sending…` until acknowledged. Queue and Steer show their pending input
-outside the transcript. A definite rejection offers to restore the original
+marked `Sending…` until acknowledged. Queued and steering submissions show
+their pending input outside the transcript. A definite rejection offers to restore the original
 draft, attachments, and selected Skill without overwriting a newer draft.
 A network failure after a submit request may mean the server accepted a run; the
 UI says the outcome is unknown and does not silently submit again. Starting a
@@ -659,7 +674,7 @@ new session never claims to cancel work that may still be executing.
 ### Composer attachments
 
 The composer can stage files from the file picker or a clipboard that exposes
-real `File` objects. Nothing is transferred before Send or Steer. The
+real `File` objects. Nothing is transferred before Send, Queue, or steering. The
 authenticated `POST /sessions/{id}/attachments` takes
 `{"id":"<client batch id>","files":[{"name":"notes.txt","text":"…"}]}`. It
 accepts at most four UTF-8 text files and 24 KiB of file text per batch. An
@@ -684,7 +699,7 @@ History never returns image bytes.
 Chat Completions, OpenAI Responses, and Anthropic Messages encode images
 without a per-model opt-in. The upstream service may reject or ignore an image;
 nxa does not retry by removing the attachment. Image prompts use Send or
-Queue, not Steer. Binary documents are not supported.
+Queue, not steering. Binary documents are not supported.
 Single-image records remain readable by builds that support single images.
 Older builds cannot read a store containing newer multi-image records.
 

@@ -9,6 +9,70 @@ Status: Draft contract, revision `draft-1`. Read the [common contract](00-common
 
 Registration is not permission to execute. The runtime controls resolution, validation, approval, dispatch, and outcome recording. A tool MUST NOT directly mutate the conversation, schedule another run, or grant itself capabilities.
 
+## Session task commands (Task 24)
+
+Only builds using the `nxa-cli/session-tasks-internal` feature (or the
+component `session-tasks-internal` features it forwards) register these process
+tools for new, authenticated, non-extension local development sessions on
+macOS/Linux. The Server may also allow `task_completions` delivery;
+stdio task-view sessions are explicit collection only. Plan requests
+omit both tools and reject process dispatch. Strict, container, in-process,
+restored and builds without the feature retain their existing schemas and behavior.
+
+- `host_exec` without `background` or with `false` executes in the foreground.
+  In these local development sessions, `background: true` with `delivery`
+  omitted, `"steer"`, or `"queue"` inherits the same per-call permission
+  decision as the equivalent foreground `host_exec` call and adds no separate
+  background approval: automatic where foreground is automatic, denied where
+  foreground is denied, and confirmation-bound where foreground requires
+  approval. Direct `argv`, the configured sandbox/network policy and the
+  unsupported `write_dir` restriction remain in force. Background
+  (`exec:background`), steer (`exec:background:steer`), queue
+  (`exec:background:queue`) and foreground execution retain independent
+  approval scopes, so an approval granted for one form cannot authorize
+  another. `delivery: "queue"` still starts a new read-only model turn with
+  usage charges after the originating run succeeds. A receipt
+  `{started:true,task_id}` confirms spawn only. Start requires enough output
+  budget for that receipt, every terminal snapshot for its run/call
+  identities and maximum task ID size, and a non-empty `output` page; lower
+  budgets are denied before spawn without widening the caller's normal budget.
+- `task` `list`, `output`, `wait` and `stop` controls are automatic without
+  per-call approval only in a live eligible local development session bound to
+  the installed session command tools; their scope is `tool:task` and they
+  authorize no other tool or session. `list` returns retained snapshots;
+  `output`, `wait` and `stop` require the opaque `task_id`. `output` selects
+  `stream` (`stdout` by default or `stderr`) and absolute byte `offset`
+  (default zero). `offset`, `next`, `end`, `discarded`, `truncated` and
+  `text` describe a repeatable untrusted page. Valid UTF-8 characters are not
+  split across page boundaries; a page may complete a multibyte character
+  beyond its nominal byte target. Discarded or truncated prefixes and invalid
+  UTF-8 bytes are decoded lossily with replacement characters, while byte
+  cursors remain absolute and advance past returned bytes. Use byte cursors,
+  not decoded string length. `wait` accepts `timeout_ms` (0–30000, default
+  30000); a running snapshot does not cancel or extend execution.
+- `stop` is idempotent. `running`, `stopping` and `cleanup_pending` are
+  nonterminal. Terminal snapshots distinguish `exited`, `signalled`,
+  `timed_out`, `cancelled` and `cleanup_failed`, with observed exit code or
+  signal where available. Only an observed zero exit establishes success.
+  Once `stop` has applied, an over-budget response is a succeeded, explicitly
+  truncated outcome rather than a denial claiming nothing started. Foreign and
+  expired IDs share one denial. Missing authority, unavailable sandbox,
+  capacity refusal and invalid cursors never trigger fallback.
+
+When the Server confirms `task_completions` at session creation, background
+starts can request `delivery: "steer"` or `"queue"`. Omission always means
+explicit collection. Steering and queue inherit the foreground permission
+decision and retain their own `exec:background:steer` and
+`exec:background:queue` scopes; queue starts a new read-only model turn with
+usage charges when the originating run succeeds. Foreground calls, unknown
+delivery values and combinations with `write_dir` cannot request delivery.
+Only a terminal `task.wait` claims the notification explicitly. Polling a
+running task, listing or reading logs,
+task views, and stopping do not claim it. Terminal status remains inspectable
+after delivery. Task views reuse these snapshots and pages for
+explicit observation and idempotent stop only; they grant no execution
+authority and never claim completion notifications.
+
 ## Descriptor and Call
 
 `ToolSpec` identifies a namespaced tool, implementation revision, description, object-root input schema, optional output schema, and declared requirements. The host associates it with authoritative permissions, limits, and conservative effect classifications.
@@ -82,7 +146,7 @@ Unknown effects forbid blind retry. A caller timeout does not establish that an 
 
 ## Required Tests
 
-Cover registration/schema failure, incomplete calls, automatic scoped reads/searches, strict confirmation for mutations and apparently read-only commands, development project/temp automatic operations, external-path approval and session-directory reuse/isolation, read-only denial of automatic mutations, headless denial of confirmation-required calls without a handler, denied/stale/consumed approvals, changed arguments, scope enforcement, protected paths, output limits, cleanup, timeout with uncertain effects, and prevention of blind replay.
+Cover registration/schema failure, incomplete calls, automatic scoped reads/searches, strict confirmation for mutations and apparently read-only commands, development project/temp automatic operations, external-path approval and session-directory reuse/isolation, read-only denial of automatic mutations, headless denial of confirmation-required calls without a handler, denied/stale/consumed approvals, changed arguments, scope enforcement, protected paths, output limits, cleanup, timeout with uncertain effects, prevention of blind replay, and session-command policy inheritance, independent background/steer/queue scopes, automatic same-session `task` controls, and foreground permission inheritance for queue delivery.
 
 ## Related Documents
 

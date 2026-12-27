@@ -1,13 +1,16 @@
 //! Terminal setup/teardown with restoration on every exit path.
 //!
-//! [`TerminalGuard::setup`] enters raw mode and the alternate screen and
-//! records ownership of each resource separately. [`TerminalGuard::restore`]
-//! attempts every owned step even when an earlier step fails and keeps a
-//! failed step owned so a later call (including [`Drop`]) retries it.
-//! [`TerminalGuard::teardown`] keeps the previous best-effort behavior for
-//! existing callers. [`install_panic_hook`] restores an owned session before
-//! delegating to the previous hook and performs no terminal writes when no
-//! session is owned, so headless panic output stays free of escape codes.
+//! [`TerminalGuard::setup`] enters raw mode, the alternate screen, and
+//! bracketed paste, enables mouse capture, and enables keyboard enhancement
+//! (disambiguated escape codes) when the terminal is known to support it.
+//! It records ownership of each resource separately.
+//! [`TerminalGuard::restore`] attempts every owned step even when an earlier
+//! step fails and keeps a failed step owned so a later call (including
+//! [`Drop`]) retries it. [`TerminalGuard::teardown`] keeps the previous
+//! best-effort behavior for existing callers. [`install_panic_hook`] restores
+//! an owned session before delegating to the previous hook and performs no
+//! terminal writes when no session is owned, so headless panic output stays
+//! free of escape codes.
 //!
 //! One terminal session per process is supported (M0): the panic path reads
 //! the same ownership flags the guard publishes. Ownership acquired before
@@ -18,7 +21,10 @@
 use std::io::{self, Stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -28,14 +34,19 @@ use crossterm::terminal::{
 static RAW_OWNED: AtomicBool = AtomicBool::new(false);
 static ALTERNATE_OWNED: AtomicBool = AtomicBool::new(false);
 static MOUSE_OWNED: AtomicBool = AtomicBool::new(false);
+static BRACKETED_PASTE_OWNED: AtomicBool = AtomicBool::new(false);
+static KEYBOARD_OWNED: AtomicBool = AtomicBool::new(false);
 
-/// Separate ownership of raw mode, the alternate screen, and mouse capture
-/// so cleanup never touches state this guard did not acquire.
+/// Separate ownership of raw mode, the alternate screen, mouse capture,
+/// bracketed paste, and keyboard enhancement so cleanup never touches state
+/// this guard did not acquire.
 #[derive(Debug, Clone, Copy, Default)]
 struct Ownership {
     raw: bool,
     alternate: bool,
     mouse: bool,
+    bracketed_paste: bool,
+    keyboard: bool,
     /// True once these bits have been mirrored into the process-wide flags.
     /// Until the first publish the panic path cannot have released them, so
     /// [`Ownership::sync_from_published`] must leave them alone.
@@ -48,6 +59,8 @@ impl Ownership {
         RAW_OWNED.store(self.raw, Ordering::SeqCst);
         ALTERNATE_OWNED.store(self.alternate, Ordering::SeqCst);
         MOUSE_OWNED.store(self.mouse, Ordering::SeqCst);
+        BRACKETED_PASTE_OWNED.store(self.bracketed_paste, Ordering::SeqCst);
+        KEYBOARD_OWNED.store(self.keyboard, Ordering::SeqCst);
         self.published = true;
     }
 
@@ -62,6 +75,8 @@ impl Ownership {
         self.raw &= RAW_OWNED.load(Ordering::SeqCst);
         self.alternate &= ALTERNATE_OWNED.load(Ordering::SeqCst);
         self.mouse &= MOUSE_OWNED.load(Ordering::SeqCst);
+        self.bracketed_paste &= BRACKETED_PASTE_OWNED.load(Ordering::SeqCst);
+        self.keyboard &= KEYBOARD_OWNED.load(Ordering::SeqCst);
     }
 }
 
@@ -75,6 +90,10 @@ trait TerminalIo {
     fn leave_alternate(&mut self) -> io::Result<()>;
     fn enable_mouse(&mut self) -> io::Result<()>;
     fn disable_mouse(&mut self) -> io::Result<()>;
+    fn enable_bracketed_paste(&mut self) -> io::Result<()>;
+    fn disable_bracketed_paste(&mut self) -> io::Result<()>;
+    fn enable_keyboard_enhancement(&mut self) -> io::Result<()>;
+    fn disable_keyboard_enhancement(&mut self) -> io::Result<()>;
 }
 
 /// Crossterm-backed [`TerminalIo`] over stdout.
@@ -104,15 +123,105 @@ impl TerminalIo for CrosstermIo<'_> {
     fn disable_mouse(&mut self) -> io::Result<()> {
         execute!(self.0, DisableMouseCapture)
     }
+
+    fn enable_bracketed_paste(&mut self) -> io::Result<()> {
+        execute!(self.0, EnableBracketedPaste)
+    }
+
+    fn disable_bracketed_paste(&mut self) -> io::Result<()> {
+        execute!(self.0, DisableBracketedPaste)
+    }
+
+    fn enable_keyboard_enhancement(&mut self) -> io::Result<()> {
+        execute!(
+            self.0,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )
+    }
+
+    fn disable_keyboard_enhancement(&mut self) -> io::Result<()> {
+        execute!(self.0, PopKeyboardEnhancementFlags)
+    }
 }
 
-/// Acquires raw mode, the alternate screen, and mouse capture, recording each
-/// resource at the attempt: a write that fails while flushing can still have
-/// emitted part of the sequence, so rollback must cover it. On failure the
-/// partial acquisition is rolled back; steps whose rollback fails stay owned.
+/// Whether the terminal is known to implement the kitty keyboard protocol's
+/// disambiguate flag without a blocking `CSI ? u` query. The query used by
+/// crossterm can wait up to two seconds and consumes terminal input, so gate
+/// on stable environment markers instead. Unknown terminals, multiplexers
+/// that do not reliably forward the protocol, and Windows stay untouched.
+fn keyboard_enhancement_supported() -> bool {
+    keyboard_enhancement_supported_in(|name| std::env::var(name).ok(), cfg!(windows))
+}
+
+fn keyboard_enhancement_supported_in(
+    lookup: impl Fn(&str) -> Option<String>,
+    windows: bool,
+) -> bool {
+    if windows {
+        return false;
+    }
+    let non_empty = |name: &str| lookup(name).is_some_and(|value| !value.is_empty());
+    let term = lookup("TERM").unwrap_or_default();
+    let term_lower = term.to_ascii_lowercase();
+
+    // Multiplexers and screen/tmux wrappers do not reliably pass the push/pop
+    // stack through; avoid emitting private sequences into them.
+    if non_empty("TMUX")
+        || non_empty("STY")
+        || non_empty("ZELLIJ")
+        || term_lower.starts_with("tmux")
+        || term_lower.starts_with("screen")
+        || term_lower.starts_with("zellij")
+    {
+        return false;
+    }
+
+    if let Some(program) = lookup("TERM_PROGRAM").filter(|value| !value.is_empty()) {
+        let program = program.to_ascii_lowercase();
+        return match program.as_str() {
+            "kitty" | "wezterm" | "foot" | "ghostty" | "alacritty" | "warpterminal" | "rio" => true,
+            "iterm.app" => lookup("TERM_PROGRAM_VERSION")
+                .is_none_or(|version| version_at_least(&version, 3, 5)),
+            "vscode" => lookup("TERM_PROGRAM_VERSION")
+                .is_none_or(|version| version_at_least(&version, 1, 109)),
+            _ => false,
+        };
+    }
+
+    // Fall back to environment markers or terminal names when TERM_PROGRAM
+    // is absent (for example over a bare SSH session).
+    non_empty("KITTY_WINDOW_ID")
+        || non_empty("WEZTERM_PANE")
+        || non_empty("WEZTERM_EXECUTABLE")
+        || non_empty("GHOSTTY_RESOURCES_DIR")
+        || matches!(
+            term_lower.as_str(),
+            "xterm-kitty" | "foot" | "xterm-ghostty" | "alacritty" | "wezterm" | "rio"
+        )
+        || term_lower.starts_with("foot-")
+        || term_lower.starts_with("wezterm-")
+}
+
+fn version_at_least(version: &str, major: u32, minor: u32) -> bool {
+    let mut parts = version
+        .split(|character: char| !character.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse::<u32>().unwrap_or(u32::MAX));
+    let found_major = parts.next().unwrap_or(0);
+    let found_minor = parts.next().unwrap_or(0);
+    (found_major, found_minor) >= (major, minor)
+}
+
+/// Acquires raw mode, the alternate screen, bracketed paste, optional keyboard
+/// enhancement, and mouse capture, recording each resource at the attempt: a
+/// write that fails while flushing can still have emitted part of the
+/// sequence, so rollback must cover it. On failure the partial acquisition is
+/// rolled back; steps whose rollback fails stay owned. Bracketed paste and
+/// keyboard enhancement treat `Unsupported` (legacy Windows) as skipped
+/// rather than failing setup.
 #[cfg(test)]
 fn acquire(io: &mut impl TerminalIo, owned: &mut Ownership) -> io::Result<()> {
-    acquire_with_mouse(io, owned, true)
+    acquire_with_options(io, owned, true, true)
 }
 
 fn acquire_with_mouse(
@@ -120,17 +229,51 @@ fn acquire_with_mouse(
     owned: &mut Ownership,
     mouse_capture: bool,
 ) -> io::Result<()> {
+    acquire_with_options(io, owned, mouse_capture, keyboard_enhancement_supported())
+}
+
+fn acquire_with_options(
+    io: &mut impl TerminalIo,
+    owned: &mut Ownership,
+    mouse_capture: bool,
+    keyboard_enhancement: bool,
+) -> io::Result<()> {
     io.enable_raw()?;
     owned.raw = true;
     owned.alternate = true;
     owned.mouse = mouse_capture;
-    if let Err(error) = io.enter_alternate().and_then(|()| {
-        if mouse_capture {
-            io.enable_mouse()
-        } else {
-            Ok(())
+    if let Err(error) = io.enter_alternate() {
+        let _ = restore(io, owned);
+        return Err(error);
+    }
+
+    owned.bracketed_paste = true;
+    match io.enable_bracketed_paste() {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            owned.bracketed_paste = false;
         }
-    }) {
+        Err(error) => {
+            let _ = restore(io, owned);
+            return Err(error);
+        }
+    }
+
+    if keyboard_enhancement {
+        owned.keyboard = true;
+        match io.enable_keyboard_enhancement() {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                owned.keyboard = false;
+            }
+            Err(error) => {
+                let _ = restore(io, owned);
+                return Err(error);
+            }
+        }
+    }
+
+    if mouse_capture && let Err(error) = io.enable_mouse() {
         let _ = restore(io, owned);
         return Err(error);
     }
@@ -147,6 +290,26 @@ fn restore(io: &mut impl TerminalIo, owned: &mut Ownership) -> io::Result<()> {
         match io.disable_mouse() {
             Ok(()) => owned.mouse = false,
             Err(error) => first_error = Some(error),
+        }
+    }
+    if owned.keyboard {
+        match io.disable_keyboard_enhancement() {
+            Ok(()) => owned.keyboard = false,
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    if owned.bracketed_paste {
+        match io.disable_bracketed_paste() {
+            Ok(()) => owned.bracketed_paste = false,
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
         }
     }
     if owned.alternate {
@@ -184,7 +347,8 @@ pub struct TerminalGuard {
     stdout: Stdout,
 }
 impl TerminalGuard {
-    /// Enters raw mode and the alternate screen.
+    /// Enters raw mode, the alternate screen, bracketed paste, supported
+    /// keyboard enhancement, and mouse capture.
     pub fn setup() -> io::Result<Self> {
         Self::setup_with_mouse(true)
     }
@@ -204,9 +368,10 @@ impl TerminalGuard {
         Ok(guard)
     }
 
-    /// Leaves the alternate screen and disables raw mode, attempting every
-    /// owned step even when an earlier step fails. A failed step stays owned
-    /// so a later call retries it. Returns the first error.
+    /// Leaves the alternate screen, bracketed paste, keyboard enhancement,
+    /// mouse capture, and raw mode, attempting every owned step even when an
+    /// earlier step fails. A failed step stays owned so a later call retries
+    /// it. Returns the first error.
     pub fn restore(&mut self) -> io::Result<()> {
         self.owned.sync_from_published();
         let result = {
@@ -227,7 +392,11 @@ impl TerminalGuard {
     /// Whether this guard still owns terminal state.
     #[must_use]
     pub fn is_active(&self) -> bool {
-        self.owned.raw || self.owned.alternate || self.owned.mouse
+        self.owned.raw
+            || self.owned.alternate
+            || self.owned.mouse
+            || self.owned.bracketed_paste
+            || self.owned.keyboard
     }
 }
 
@@ -244,6 +413,8 @@ fn restore_published(io: &mut impl TerminalIo) {
         raw: RAW_OWNED.load(Ordering::SeqCst),
         alternate: ALTERNATE_OWNED.load(Ordering::SeqCst),
         mouse: MOUSE_OWNED.load(Ordering::SeqCst),
+        bracketed_paste: BRACKETED_PASTE_OWNED.load(Ordering::SeqCst),
+        keyboard: KEYBOARD_OWNED.load(Ordering::SeqCst),
         published: true,
     };
     let _ = restore(io, &mut owned);
@@ -282,12 +453,18 @@ mod tests {
     struct FakeIo {
         calls: Vec<&'static str>,
         failures: Vec<&'static str>,
+        unsupported: Vec<&'static str>,
     }
 
     impl FakeIo {
         fn record(&mut self, operation: &'static str) -> io::Result<()> {
             self.calls.push(operation);
-            if self.failures.contains(&operation) {
+            if self.unsupported.contains(&operation) {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("{operation} unsupported"),
+                ))
+            } else if self.failures.contains(&operation) {
                 Err(io::Error::other(format!("injected {operation} failure")))
             } else {
                 Ok(())
@@ -319,30 +496,67 @@ mod tests {
         fn disable_mouse(&mut self) -> io::Result<()> {
             self.record("disable_mouse")
         }
+
+        fn enable_bracketed_paste(&mut self) -> io::Result<()> {
+            self.record("enable_bracketed_paste")
+        }
+
+        fn disable_bracketed_paste(&mut self) -> io::Result<()> {
+            self.record("disable_bracketed_paste")
+        }
+
+        fn enable_keyboard_enhancement(&mut self) -> io::Result<()> {
+            self.record("enable_keyboard_enhancement")
+        }
+
+        fn disable_keyboard_enhancement(&mut self) -> io::Result<()> {
+            self.record("disable_keyboard_enhancement")
+        }
     }
 
-    /// Both resources acquired but not yet published (as during setup).
+    /// All resources acquired but not yet published (as during setup).
     fn owned() -> Ownership {
         Ownership {
             raw: true,
             alternate: true,
             mouse: true,
+            bracketed_paste: true,
+            keyboard: true,
             published: false,
         }
+    }
+
+    fn set_published(
+        raw: bool,
+        alternate: bool,
+        mouse: bool,
+        bracketed_paste: bool,
+        keyboard: bool,
+    ) {
+        RAW_OWNED.store(raw, Ordering::SeqCst);
+        ALTERNATE_OWNED.store(alternate, Ordering::SeqCst);
+        MOUSE_OWNED.store(mouse, Ordering::SeqCst);
+        BRACKETED_PASTE_OWNED.store(bracketed_paste, Ordering::SeqCst);
+        KEYBOARD_OWNED.store(keyboard, Ordering::SeqCst);
     }
 
     #[test]
     fn disabled_mouse_is_never_acquired_or_released() {
         let mut io = FakeIo::default();
         let mut state = Ownership::default();
-        acquire_with_mouse(&mut io, &mut state, false).unwrap();
+        acquire_with_options(&mut io, &mut state, false, true).unwrap();
         assert!(!state.mouse);
+        assert!(state.bracketed_paste && state.keyboard);
         restore(&mut io, &mut state).unwrap();
         assert_eq!(
             io.calls,
             [
                 "enable_raw",
                 "enter_alternate",
+                "enable_bracketed_paste",
+                "enable_keyboard_enhancement",
+                "disable_keyboard_enhancement",
+                "disable_bracketed_paste",
                 "leave_alternate",
                 "disable_raw"
             ]
@@ -354,16 +568,28 @@ mod tests {
         let mut io = FakeIo::default();
         let mut state = Ownership::default();
         acquire(&mut io, &mut state).expect("acquire succeeds");
-        assert!(state.raw && state.alternate && state.mouse);
+        assert!(
+            state.raw && state.alternate && state.mouse && state.bracketed_paste && state.keyboard
+        );
         restore(&mut io, &mut state).expect("restore succeeds");
-        assert!(!state.raw && !state.alternate && !state.mouse);
+        assert!(
+            !state.raw
+                && !state.alternate
+                && !state.mouse
+                && !state.bracketed_paste
+                && !state.keyboard
+        );
         assert_eq!(
             io.calls,
             [
                 "enable_raw",
                 "enter_alternate",
+                "enable_bracketed_paste",
+                "enable_keyboard_enhancement",
                 "enable_mouse",
                 "disable_mouse",
+                "disable_keyboard_enhancement",
+                "disable_bracketed_paste",
                 "leave_alternate",
                 "disable_raw"
             ]
@@ -381,7 +607,8 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::Other);
         // A failed flush may still have written part of the sequence, so
         // rollback attempts the leave as well as disabling raw mode. The
-        // enter failure happens before mouse capture is attempted.
+        // enter failure happens before the new modes and mouse capture are
+        // attempted.
         assert_eq!(
             io.calls,
             [
@@ -393,7 +620,11 @@ mod tests {
             ]
         );
         assert!(
-            !state.raw && !state.alternate && !state.mouse,
+            !state.raw
+                && !state.alternate
+                && !state.mouse
+                && !state.bracketed_paste
+                && !state.keyboard,
             "rollback cleared ownership"
         );
     }
@@ -412,15 +643,157 @@ mod tests {
             [
                 "enable_raw",
                 "enter_alternate",
+                "enable_bracketed_paste",
+                "enable_keyboard_enhancement",
                 "enable_mouse",
                 "disable_mouse",
+                "disable_keyboard_enhancement",
+                "disable_bracketed_paste",
                 "leave_alternate",
                 "disable_raw"
             ]
         );
         assert!(
-            !state.raw && !state.alternate && !state.mouse,
+            !state.raw
+                && !state.alternate
+                && !state.mouse
+                && !state.bracketed_paste
+                && !state.keyboard,
             "rollback cleared ownership"
+        );
+    }
+
+    #[test]
+    fn failed_bracketed_paste_rolls_back_after_alternate() {
+        let mut io = FakeIo {
+            failures: vec!["enable_bracketed_paste"],
+            ..FakeIo::default()
+        };
+        let mut state = Ownership::default();
+        let error = acquire(&mut io, &mut state).expect_err("bracketed paste failure propagates");
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert_eq!(
+            io.calls,
+            [
+                "enable_raw",
+                "enter_alternate",
+                "enable_bracketed_paste",
+                "disable_mouse",
+                "disable_bracketed_paste",
+                "leave_alternate",
+                "disable_raw"
+            ]
+        );
+        assert!(!state.raw && !state.alternate && !state.mouse && !state.bracketed_paste);
+    }
+
+    #[test]
+    fn failed_keyboard_enhancement_rolls_back_bracketed_paste() {
+        let mut io = FakeIo {
+            failures: vec!["enable_keyboard_enhancement"],
+            ..FakeIo::default()
+        };
+        let mut state = Ownership::default();
+        let error =
+            acquire(&mut io, &mut state).expect_err("keyboard enhancement failure propagates");
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert_eq!(
+            io.calls,
+            [
+                "enable_raw",
+                "enter_alternate",
+                "enable_bracketed_paste",
+                "enable_keyboard_enhancement",
+                "disable_mouse",
+                "disable_keyboard_enhancement",
+                "disable_bracketed_paste",
+                "leave_alternate",
+                "disable_raw"
+            ]
+        );
+        assert!(
+            !state.raw
+                && !state.alternate
+                && !state.mouse
+                && !state.bracketed_paste
+                && !state.keyboard
+        );
+    }
+
+    #[test]
+    fn unsupported_bracketed_paste_is_skipped_and_not_disabled() {
+        let mut io = FakeIo {
+            unsupported: vec!["enable_bracketed_paste"],
+            ..FakeIo::default()
+        };
+        let mut state = Ownership::default();
+        acquire(&mut io, &mut state).expect("legacy Windows skips bracketed paste");
+        assert!(!state.bracketed_paste);
+        assert!(state.keyboard && state.mouse);
+        restore(&mut io, &mut state).unwrap();
+        assert_eq!(
+            io.calls,
+            [
+                "enable_raw",
+                "enter_alternate",
+                "enable_bracketed_paste",
+                "enable_keyboard_enhancement",
+                "enable_mouse",
+                "disable_mouse",
+                "disable_keyboard_enhancement",
+                "leave_alternate",
+                "disable_raw"
+            ]
+        );
+    }
+
+    #[test]
+    fn unsupported_keyboard_enhancement_is_skipped_and_not_disabled() {
+        let mut io = FakeIo {
+            unsupported: vec!["enable_keyboard_enhancement"],
+            ..FakeIo::default()
+        };
+        let mut state = Ownership::default();
+        acquire(&mut io, &mut state).expect("unsupported keyboard enhancement skips");
+        assert!(!state.keyboard);
+        assert!(state.bracketed_paste && state.mouse);
+        restore(&mut io, &mut state).unwrap();
+        assert_eq!(
+            io.calls,
+            [
+                "enable_raw",
+                "enter_alternate",
+                "enable_bracketed_paste",
+                "enable_keyboard_enhancement",
+                "enable_mouse",
+                "disable_mouse",
+                "disable_bracketed_paste",
+                "leave_alternate",
+                "disable_raw"
+            ]
+        );
+    }
+
+    #[test]
+    fn unsupported_keyboard_terminal_never_emits_keyboard_sequences() {
+        let mut io = FakeIo::default();
+        let mut state = Ownership::default();
+        acquire_with_options(&mut io, &mut state, true, false).unwrap();
+        assert!(state.bracketed_paste && state.mouse);
+        assert!(!state.keyboard);
+        restore(&mut io, &mut state).unwrap();
+        assert_eq!(
+            io.calls,
+            [
+                "enable_raw",
+                "enter_alternate",
+                "enable_bracketed_paste",
+                "enable_mouse",
+                "disable_mouse",
+                "disable_bracketed_paste",
+                "leave_alternate",
+                "disable_raw"
+            ]
         );
     }
 
@@ -436,9 +809,16 @@ mod tests {
             state.raw && state.alternate && !state.mouse,
             "failed cleanup stays owned; mouse capture was released"
         );
+        assert!(!state.bracketed_paste && !state.keyboard);
         io.failures.clear();
         restore(&mut io, &mut state).expect("retry succeeds");
-        assert!(!state.raw && !state.alternate && !state.mouse);
+        assert!(
+            !state.raw
+                && !state.alternate
+                && !state.mouse
+                && !state.bracketed_paste
+                && !state.keyboard
+        );
         assert_eq!(
             io.calls,
             [
@@ -464,10 +844,18 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::Other);
         assert_eq!(
             io.calls,
-            ["disable_mouse", "leave_alternate", "disable_raw"]
+            [
+                "disable_mouse",
+                "disable_keyboard_enhancement",
+                "disable_bracketed_paste",
+                "leave_alternate",
+                "disable_raw"
+            ]
         );
         assert!(!state.raw, "raw mode was still released");
         assert!(!state.mouse, "mouse capture was still released");
+        assert!(!state.keyboard, "keyboard enhancement was still released");
+        assert!(!state.bracketed_paste, "bracketed paste was still released");
         assert!(state.alternate, "failed step stays owned for retry");
     }
 
@@ -484,24 +872,28 @@ mod tests {
     #[test]
     fn panic_restore_uses_published_ownership() {
         let _lock = PUBLISHED_FLAGS.lock().expect("flag lock");
-        RAW_OWNED.store(true, Ordering::SeqCst);
-        ALTERNATE_OWNED.store(true, Ordering::SeqCst);
-        MOUSE_OWNED.store(true, Ordering::SeqCst);
+        set_published(true, true, true, true, true);
 
         let mut io = FakeIo::default();
         restore_published(&mut io);
         assert_eq!(
             io.calls,
-            ["disable_mouse", "leave_alternate", "disable_raw"]
+            [
+                "disable_mouse",
+                "disable_keyboard_enhancement",
+                "disable_bracketed_paste",
+                "leave_alternate",
+                "disable_raw"
+            ]
         );
         assert!(!RAW_OWNED.load(Ordering::SeqCst));
         assert!(!ALTERNATE_OWNED.load(Ordering::SeqCst));
         assert!(!MOUSE_OWNED.load(Ordering::SeqCst));
+        assert!(!BRACKETED_PASTE_OWNED.load(Ordering::SeqCst));
+        assert!(!KEYBOARD_OWNED.load(Ordering::SeqCst));
 
         // Failed panic cleanup stays published for the guard's Drop retry.
-        RAW_OWNED.store(true, Ordering::SeqCst);
-        ALTERNATE_OWNED.store(true, Ordering::SeqCst);
-        MOUSE_OWNED.store(true, Ordering::SeqCst);
+        set_published(true, true, true, true, true);
         let mut failing = FakeIo {
             failures: vec!["leave_alternate"],
             ..FakeIo::default()
@@ -509,7 +901,13 @@ mod tests {
         restore_published(&mut failing);
         assert_eq!(
             failing.calls,
-            ["disable_mouse", "leave_alternate", "disable_raw"]
+            [
+                "disable_mouse",
+                "disable_keyboard_enhancement",
+                "disable_bracketed_paste",
+                "leave_alternate",
+                "disable_raw"
+            ]
         );
         assert!(!RAW_OWNED.load(Ordering::SeqCst), "raw mode released");
         assert!(
@@ -517,21 +915,25 @@ mod tests {
             "mouse capture released"
         );
         assert!(
+            !KEYBOARD_OWNED.load(Ordering::SeqCst),
+            "keyboard enhancement released"
+        );
+        assert!(
+            !BRACKETED_PASTE_OWNED.load(Ordering::SeqCst),
+            "bracketed paste released"
+        );
+        assert!(
             ALTERNATE_OWNED.load(Ordering::SeqCst),
             "failed step kept for retry"
         );
 
-        RAW_OWNED.store(false, Ordering::SeqCst);
-        ALTERNATE_OWNED.store(false, Ordering::SeqCst);
-        MOUSE_OWNED.store(false, Ordering::SeqCst);
+        set_published(false, false, false, false, false);
     }
 
     #[test]
     fn panic_before_first_publish_keeps_acquired_ownership_and_retries() {
         let _lock = PUBLISHED_FLAGS.lock().expect("flag lock");
-        RAW_OWNED.store(false, Ordering::SeqCst);
-        ALTERNATE_OWNED.store(false, Ordering::SeqCst);
-        MOUSE_OWNED.store(false, Ordering::SeqCst);
+        set_published(false, false, false, false, false);
 
         struct PanickingIo;
 
@@ -559,6 +961,22 @@ mod tests {
             fn disable_mouse(&mut self) -> io::Result<()> {
                 Ok(())
             }
+
+            fn enable_bracketed_paste(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn disable_bracketed_paste(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn enable_keyboard_enhancement(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn disable_keyboard_enhancement(&mut self) -> io::Result<()> {
+                Ok(())
+            }
         }
 
         let mut state = Ownership::default();
@@ -570,6 +988,7 @@ mod tests {
             state.raw && state.alternate && state.mouse,
             "resources acquired before the panic are recorded"
         );
+        assert!(!state.bracketed_paste && !state.keyboard);
 
         // Drop runs while unwinding: the sync must not intersect the
         // unpublished bits with the still-false published flags.
@@ -593,7 +1012,13 @@ mod tests {
         );
         let mut healthy = FakeIo::default();
         restore(&mut healthy, &mut state).expect("retry restores");
-        assert!(!state.raw && !state.alternate && !state.mouse);
+        assert!(
+            !state.raw
+                && !state.alternate
+                && !state.mouse
+                && !state.bracketed_paste
+                && !state.keyboard
+        );
         assert_eq!(healthy.calls, ["leave_alternate", "disable_raw"]);
     }
 
@@ -605,36 +1030,36 @@ mod tests {
         state.publish();
         assert!(state.published);
         // The panic path released every resource and published that.
-        RAW_OWNED.store(false, Ordering::SeqCst);
-        ALTERNATE_OWNED.store(false, Ordering::SeqCst);
-        MOUSE_OWNED.store(false, Ordering::SeqCst);
+        set_published(false, false, false, false, false);
         state.sync_from_published();
         assert!(
-            !state.raw && !state.alternate && !state.mouse,
+            !state.raw
+                && !state.alternate
+                && !state.mouse
+                && !state.bracketed_paste
+                && !state.keyboard,
             "released bits stay released"
         );
 
         // A partially failed panic release keeps only the failed step.
         let mut state = owned();
         state.publish();
-        RAW_OWNED.store(false, Ordering::SeqCst);
-        ALTERNATE_OWNED.store(true, Ordering::SeqCst);
-        MOUSE_OWNED.store(false, Ordering::SeqCst);
+        set_published(false, true, false, false, false);
         state.sync_from_published();
         assert!(!state.raw && state.alternate, "failed step stays owned");
         assert!(!state.mouse, "released mouse capture stays released");
+        assert!(
+            !state.bracketed_paste && !state.keyboard,
+            "released paste and keyboard modes stay released"
+        );
 
-        RAW_OWNED.store(false, Ordering::SeqCst);
-        ALTERNATE_OWNED.store(false, Ordering::SeqCst);
-        MOUSE_OWNED.store(false, Ordering::SeqCst);
+        set_published(false, false, false, false, false);
     }
 
     #[test]
     fn teardown_is_idempotent_for_an_inactive_guard() {
         let _lock = PUBLISHED_FLAGS.lock().expect("flag lock");
-        RAW_OWNED.store(false, Ordering::SeqCst);
-        ALTERNATE_OWNED.store(false, Ordering::SeqCst);
-        MOUSE_OWNED.store(false, Ordering::SeqCst);
+        set_published(false, false, false, false, false);
         let mut guard = TerminalGuard {
             owned: Ownership::default(),
             stdout: io::stdout(),
@@ -643,6 +1068,109 @@ mod tests {
         guard.teardown();
         guard.teardown();
         assert!(!guard.is_active());
+    }
+
+    fn env_supports_keyboard(pairs: &[(&str, &str)]) -> bool {
+        keyboard_enhancement_supported_in(
+            |name| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            },
+            false,
+        )
+    }
+
+    #[test]
+    fn keyboard_enhancement_is_gated_by_known_terminal_markers() {
+        for pairs in [
+            &[("TERM", "xterm-kitty")][..],
+            &[("TERM", "xterm-256color"), ("KITTY_WINDOW_ID", "1")][..],
+            &[("TERM_PROGRAM", "WezTerm")][..],
+            &[("TERM", "wezterm")][..],
+            &[("TERM", "xterm-256color"), ("WEZTERM_PANE", "0")][..],
+            &[("TERM_PROGRAM", "ghostty")][..],
+            &[("TERM", "xterm-ghostty")][..],
+            &[("TERM", "foot")][..],
+            &[("TERM", "foot-extra")][..],
+            &[("TERM_PROGRAM", "kitty")][..],
+            &[("TERM", "alacritty")][..],
+            &[
+                ("TERM_PROGRAM", "iTerm.app"),
+                ("TERM_PROGRAM_VERSION", "3.5.10"),
+            ][..],
+            &[
+                ("TERM_PROGRAM", "vscode"),
+                ("TERM_PROGRAM_VERSION", "1.109.0"),
+            ][..],
+        ] {
+            assert!(env_supports_keyboard(pairs), "supported: {pairs:?}");
+        }
+    }
+
+    #[test]
+    fn keyboard_enhancement_is_skipped_for_unsupported_terminals_and_wrappers() {
+        for pairs in [
+            &[] as &[(&str, &str)],
+            &[("TERM", "dumb")][..],
+            &[("TERM", "xterm-256color")][..],
+            &[
+                ("TERM", "xterm-256color"),
+                ("TERM_PROGRAM", "Apple_Terminal"),
+            ][..],
+            &[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-kitty")][..],
+            &[
+                ("TERM_PROGRAM", "iTerm.app"),
+                ("TERM_PROGRAM_VERSION", "3.4.9"),
+            ][..],
+            &[
+                ("TERM_PROGRAM", "vscode"),
+                ("TERM_PROGRAM_VERSION", "1.108.0"),
+            ][..],
+            &[("TERM", "xterm-kitty"), ("TMUX", "1")][..],
+            &[("TERM_PROGRAM", "WezTerm"), ("TMUX", "1")][..],
+            &[("TERM", "xterm-kitty"), ("STY", "1.pts")][..],
+            &[("TERM", "xterm-kitty"), ("ZELLIJ", "0")][..],
+            &[("TERM", "tmux-256color")][..],
+            &[("TERM", "screen-256color")][..],
+            &[("TERM", "zellij")][..],
+        ] {
+            assert!(!env_supports_keyboard(pairs), "unsupported: {pairs:?}");
+        }
+    }
+
+    #[test]
+    fn keyboard_enhancement_is_never_enabled_on_windows() {
+        let env = [("TERM", "xterm-kitty"), ("TERM_PROGRAM", "WezTerm")];
+        assert!(!keyboard_enhancement_supported_in(
+            |name| env
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned()),
+            true,
+        ));
+    }
+
+    #[test]
+    fn crossterm_commands_emit_expected_sequences() {
+        use crossterm::Command;
+
+        fn sequence(command: impl Command) -> String {
+            let mut output = String::new();
+            command.write_ansi(&mut output).expect("format ANSI");
+            output
+        }
+
+        assert_eq!(sequence(EnableBracketedPaste), "\x1b[?2004h");
+        assert_eq!(sequence(DisableBracketedPaste), "\x1b[?2004l");
+        assert_eq!(
+            sequence(PushKeyboardEnhancementFlags(
+                KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+            )),
+            "\x1b[>1u"
+        );
+        assert_eq!(sequence(PopKeyboardEnhancementFlags), "\x1b[<1u");
     }
 }
 
@@ -671,9 +1199,21 @@ mod cov_terminal_private {
     use super::*;
 
     /// Operations that acquire the session, in call order.
-    const SETUP_ORDER: [&str; 3] = ["enable_raw", "enter_alternate", "enable_mouse"];
+    const SETUP_ORDER: [&str; 5] = [
+        "enable_raw",
+        "enter_alternate",
+        "enable_bracketed_paste",
+        "enable_keyboard_enhancement",
+        "enable_mouse",
+    ];
     /// Operations that release the session, in call order.
-    const RELEASE_ORDER: [&str; 3] = ["disable_mouse", "leave_alternate", "disable_raw"];
+    const RELEASE_ORDER: [&str; 5] = [
+        "disable_mouse",
+        "disable_keyboard_enhancement",
+        "disable_bracketed_paste",
+        "leave_alternate",
+        "disable_raw",
+    ];
 
     /// [`TerminalIo`] double that records every call and can fail or panic on
     /// a chosen operation.
@@ -739,14 +1279,32 @@ mod cov_terminal_private {
         fn disable_mouse(&mut self) -> io::Result<()> {
             self.record("disable_mouse")
         }
+
+        fn enable_bracketed_paste(&mut self) -> io::Result<()> {
+            self.record("enable_bracketed_paste")
+        }
+
+        fn disable_bracketed_paste(&mut self) -> io::Result<()> {
+            self.record("disable_bracketed_paste")
+        }
+
+        fn enable_keyboard_enhancement(&mut self) -> io::Result<()> {
+            self.record("enable_keyboard_enhancement")
+        }
+
+        fn disable_keyboard_enhancement(&mut self) -> io::Result<()> {
+            self.record("disable_keyboard_enhancement")
+        }
     }
 
-    /// Both resources acquired but not yet published, as during setup.
+    /// All resources acquired but not yet published, as during setup.
     fn acquired_unpublished() -> Ownership {
         Ownership {
             raw: true,
             alternate: true,
             mouse: true,
+            bracketed_paste: true,
+            keyboard: true,
             published: false,
         }
     }
@@ -760,7 +1318,7 @@ mod cov_terminal_private {
         acquire(&mut io, &mut owned).expect("setup succeeds");
         assert_eq!(io.calls, SETUP_ORDER);
         assert!(
-            owned.raw && owned.alternate && owned.mouse,
+            owned.raw && owned.alternate && owned.mouse && owned.bracketed_paste && owned.keyboard,
             "each step is recorded at the attempt"
         );
         assert!(
@@ -771,7 +1329,11 @@ mod cov_terminal_private {
         restore(&mut io, &mut owned).expect("restore succeeds");
         assert_eq!(io.calls, [SETUP_ORDER, RELEASE_ORDER].concat());
         assert!(
-            !owned.raw && !owned.alternate && !owned.mouse,
+            !owned.raw
+                && !owned.alternate
+                && !owned.mouse
+                && !owned.bracketed_paste
+                && !owned.keyboard,
             "every step released"
         );
 
@@ -790,9 +1352,21 @@ mod cov_terminal_private {
         let mut owned = Ownership::default();
         for _ in 0..2 {
             acquire(&mut io, &mut owned).expect("setup succeeds");
-            assert!(owned.raw && owned.alternate && owned.mouse);
+            assert!(
+                owned.raw
+                    && owned.alternate
+                    && owned.mouse
+                    && owned.bracketed_paste
+                    && owned.keyboard
+            );
             restore(&mut io, &mut owned).expect("restore succeeds");
-            assert!(!owned.raw && !owned.alternate && !owned.mouse);
+            assert!(
+                !owned.raw
+                    && !owned.alternate
+                    && !owned.mouse
+                    && !owned.bracketed_paste
+                    && !owned.keyboard
+            );
         }
         assert_eq!(
             io.calls,
@@ -817,7 +1391,11 @@ mod cov_terminal_private {
             "nothing was acquired, so there is nothing to roll back"
         );
         assert!(
-            !owned.raw && !owned.alternate && !owned.mouse,
+            !owned.raw
+                && !owned.alternate
+                && !owned.mouse
+                && !owned.bracketed_paste
+                && !owned.keyboard,
             "an unacquired resource is never recorded as owned"
         );
     }
@@ -845,7 +1423,11 @@ mod cov_terminal_private {
             ]
         );
         assert!(
-            !owned.raw && !owned.alternate && !owned.mouse,
+            !owned.raw
+                && !owned.alternate
+                && !owned.mouse
+                && !owned.bracketed_paste
+                && !owned.keyboard,
             "a complete rollback leaves nothing owned"
         );
     }
@@ -862,6 +1444,10 @@ mod cov_terminal_private {
         assert!(!owned.raw, "the raw-mode rollback succeeded");
         assert!(owned.alternate, "the failed leave stays owned");
         assert!(!owned.mouse, "mouse capture was released");
+        assert!(
+            !owned.bracketed_paste && !owned.keyboard,
+            "the unattempted modes were never owned"
+        );
 
         let mut retry = RecordingIo::default();
         restore(&mut retry, &mut owned).expect("the retry succeeds");
@@ -881,6 +1467,7 @@ mod cov_terminal_private {
         assert!(owned.raw, "the failed raw-mode rollback stays owned");
         assert!(!owned.alternate, "the screen rollback succeeded");
         assert!(!owned.mouse, "mouse capture was released");
+        assert!(!owned.bracketed_paste && !owned.keyboard);
 
         let mut retry = RecordingIo::default();
         restore(&mut retry, &mut owned).expect("the retry succeeds");
@@ -903,6 +1490,10 @@ mod cov_terminal_private {
         );
         assert!(!owned.raw, "the step after the failure still ran");
         assert!(!owned.mouse, "mouse capture was still released");
+        assert!(
+            !owned.keyboard && !owned.bracketed_paste,
+            "the modes before the failure were still released"
+        );
         assert!(owned.alternate, "only the failed step stays owned");
 
         let mut retry = RecordingIo::default();
@@ -922,7 +1513,11 @@ mod cov_terminal_private {
         );
         assert_eq!(io.calls, RELEASE_ORDER);
         assert!(
-            owned.raw && owned.alternate && !owned.mouse,
+            owned.raw
+                && owned.alternate
+                && !owned.mouse
+                && !owned.bracketed_paste
+                && !owned.keyboard,
             "both failed steps stay owned"
         );
 
@@ -945,6 +1540,8 @@ mod cov_terminal_private {
             raw: true,
             alternate: false,
             mouse: false,
+            bracketed_paste: false,
+            keyboard: false,
             published: false,
         };
         let error = restore(&mut raw_only, &mut owned).expect_err("raw-mode failure surfaces");
@@ -963,6 +1560,8 @@ mod cov_terminal_private {
             raw: false,
             alternate: true,
             mouse: false,
+            bracketed_paste: false,
+            keyboard: false,
             published: false,
         };
         let error = restore(&mut screen_only, &mut owned).expect_err("leave failure surfaces");
@@ -1066,10 +1665,22 @@ mod cov_terminal_private {
             restore(&mut io, &mut owned)
         }));
         assert!(result.is_err(), "the panic propagates out of restore");
-        assert_eq!(io.calls, ["disable_mouse", "leave_alternate"]);
+        assert_eq!(
+            io.calls,
+            [
+                "disable_mouse",
+                "disable_keyboard_enhancement",
+                "disable_bracketed_paste",
+                "leave_alternate"
+            ]
+        );
         assert!(owned.alternate, "the interrupted step stays owned");
         assert!(owned.raw, "the unattempted step stays owned");
         assert!(!owned.mouse, "the completed step was released");
+        assert!(
+            !owned.keyboard && !owned.bracketed_paste,
+            "completed modes were released"
+        );
 
         let mut retry = RecordingIo::default();
         restore(&mut retry, &mut owned).expect("the retry restores both");
@@ -1081,12 +1692,14 @@ mod cov_terminal_private {
     fn is_active_reports_any_retained_resource() {
         // `mem::forget` keeps `Drop` — which publishes ownership — out of
         // this module; see the scope limit above.
-        fn active(raw: bool, alternate: bool, mouse: bool) -> bool {
+        fn active(raw: bool, alternate: bool, mouse: bool, paste: bool, keyboard: bool) -> bool {
             let guard = TerminalGuard {
                 owned: Ownership {
                     raw,
                     alternate,
                     mouse,
+                    bracketed_paste: paste,
+                    keyboard,
                     published: false,
                 },
                 stdout: io::stdout(),
@@ -1095,20 +1708,31 @@ mod cov_terminal_private {
             std::mem::forget(guard);
             active
         }
-        assert!(!active(false, false, false), "an unowned guard is inactive");
         assert!(
-            active(true, false, false),
+            !active(false, false, false, false, false),
+            "an unowned guard is inactive"
+        );
+        assert!(
+            active(true, false, false, false, false),
             "retained raw mode keeps it active"
         );
         assert!(
-            active(false, true, false),
+            active(false, true, false, false, false),
             "a retained alternate screen keeps it active"
         );
         assert!(
-            active(false, false, true),
+            active(false, false, true, false, false),
             "retained mouse capture keeps it active"
         );
-        assert!(active(true, true, true));
+        assert!(
+            active(false, false, false, true, false),
+            "retained bracketed paste keeps it active"
+        );
+        assert!(
+            active(false, false, false, false, true),
+            "retained keyboard enhancement keeps it active"
+        );
+        assert!(active(true, true, true, true, true));
     }
 
     #[test]

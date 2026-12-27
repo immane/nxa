@@ -93,6 +93,11 @@ use tokio::sync::mpsc;
 mod backend;
 #[path = "connect.rs"]
 mod connect;
+#[path = "prompts.rs"]
+mod prompts;
+#[cfg(feature = "session-tasks-internal")]
+#[path = "tasks.rs"]
+mod tasks;
 pub use connect::Catalog;
 #[path = "diagnostics.rs"]
 mod diagnostics;
@@ -1401,6 +1406,9 @@ struct PendingCompletion {
 /// Frontend session state: presentation, focus, accepted-run merge, and the
 /// live runtime approval notice used to build decisions.
 struct Frontend {
+    prompts: prompts::Prompts,
+    #[cfg(feature = "session-tasks-internal")]
+    tasks: tasks::View,
     state: AppState,
     focus: Focus,
     session: SessionId,
@@ -1478,6 +1486,9 @@ impl Frontend {
     fn new(session: SessionId) -> Self {
         Self {
             state: AppState::new(),
+            prompts: prompts::Prompts::default(),
+            #[cfg(feature = "session-tasks-internal")]
+            tasks: tasks::View::default(),
             focus: Focus::Composer,
             session,
             merger: EventMerger::new(),
@@ -1781,9 +1792,14 @@ impl Frontend {
             ),
             ("session".into(), "Show or manage local sessions".into()),
             ("skills".into(), "List or preview local Skills".into()),
-            ("s".into(), "List sessions".into()),
             ("q".into(), "Quit the TUI".into()),
             ("quit".into(), "Quit the TUI".into()),
+            ("queue".into(), "Review waiting prompts".into()),
+            ("queue resume".into(), "Resume waiting prompts".into()),
+            ("queue clear".into(), "Remove all waiting prompts".into()),
+            #[cfg(feature = "session-tasks-internal")]
+            ("tasks".into(), "Inspect or stop background commands".into()),
+            ("s".into(), "List sessions".into()),
         ];
         if input.starts_with("model ") {
             candidates.clear();
@@ -2214,6 +2230,8 @@ impl Frontend {
             self.note_approval(&event);
             if !self.state.apply_event(&event) {
                 self.state_rejected += 1;
+            } else if let EventPayload::UserSteered { request, .. } = event.payload() {
+                self.prompts.consumed(request);
             } else if let EventPayload::RunFinished(finished) = event.payload() {
                 self.terminal_outcome = Some((event.run().clone(), finished.outcome()));
                 if self
@@ -2729,10 +2747,8 @@ async fn handle_key_batch(
         let Some(input) = next()? else { break };
         match input {
             Input::Paste(text) => {
-                if let Some(dialog) = front.connect.as_mut() {
-                    dialog.paste(&text);
-                    handled += 1;
-                }
+                front.paste(&text);
+                handled += 1;
             }
             Input::Mouse(mouse) => {
                 if front.connect.is_none() && handle_mouse(front, mouse) {
@@ -2812,6 +2828,15 @@ fn skills_document(front: &Frontend, id: Option<&str>) -> Result<(String, String
 /// borrow the registry; every other command answers on the active front.
 fn handle_slash(front: &mut Frontend, command: SlashCommand) -> bool {
     match command {
+        SlashCommand::Queue(action) => {
+            front.queue_command(&action);
+            false
+        }
+        #[cfg(feature = "session-tasks-internal")]
+        SlashCommand::Tasks => {
+            front.tasks.open(&mut front.state);
+            false
+        }
         SlashCommand::Connect => {
             connect::open(front);
             false
@@ -3473,6 +3498,10 @@ fn handle_overlay_key(front: &mut Frontend, key: KeyEvent) -> bool {
         return false;
     }
     if front.state.help_open() {
+        #[cfg(feature = "session-tasks-internal")]
+        if front.tasks.key(&mut front.state, key.code) {
+            return false;
+        }
         match key.code {
             KeyCode::Esc | KeyCode::Enter => front.state.dismiss_overlay(),
             KeyCode::Up | KeyCode::Char('k') => front.state.scroll_help(-1),
@@ -3737,7 +3766,9 @@ async fn handle_key_with_runtime(
                 front.accept_completion();
                 return false;
             }
-            crossterm::event::KeyCode::Enter if front.focus == Focus::Composer => {
+            crossterm::event::KeyCode::Enter
+                if front.focus == Focus::Composer && key.modifiers.is_empty() =>
+            {
                 front.accept_completion();
                 return false;
             }
@@ -3784,7 +3815,12 @@ async fn handle_key_with_runtime(
         return false;
     };
     match action {
-        Action::Submit => {
+        Action::Submit | Action::Queue => {
+            #[cfg(feature = "session-tasks-internal")]
+            if front.state.composer().trim() == "/tasks" {
+                front.state.composer_take();
+                return handle_slash(front, SlashCommand::Tasks);
+            }
             // The normal UI is available during container preparation, but
             // no task may be dispatched until its real backend is ready.
             let Some(backend) = backend else {
@@ -3795,6 +3831,22 @@ async fn handle_key_with_runtime(
                 return false;
             }
             if front.state.composer().trim().is_empty() {
+                return false;
+            }
+            if let Some(run) = front.merger.active_run().cloned()
+                && !front.merger.is_finalized()
+            {
+                if action == Action::Queue {
+                    front.enqueue_prompt(&run);
+                } else {
+                    front.steer_prompt(backend, &run).await;
+                }
+                return false;
+            }
+            if front.state.queued_prompts != 0 {
+                front
+                    .state
+                    .notice("Waiting prompts: :queue to inspect, :queue resume or :queue clear.");
                 return false;
             }
             if front.merger.active_run().is_some_and(|run| {
@@ -3825,46 +3877,10 @@ async fn handle_key_with_runtime(
             ) {
                 Ok(command) => {
                     let draft = front.state.composer().to_owned();
-                    let skill = if let Some(id) = &front.draft_skill {
-                        if front.backend_is_stdio {
-                            // The child owns its Skill sources and loads the
-                            // selected body; the TUI never reads them itself.
-                            Some((id.clone(), String::new()))
-                        } else {
-                            #[cfg(feature = "in-process")]
-                            {
-                                let path = front
-                                    .user_config
-                                    .lock()
-                                    .expect("user configuration lockable")
-                                    .path
-                                    .clone();
-                                match nxa_tui_local::load_skill_body(path.as_deref(), id) {
-                                    Ok(body) => Some((id.clone(), body)),
-                                    Err(_) => {
-                                        front.state.notice("Selected Skill could not be read. Draft preserved; use :skills clear to remove it.");
-                                        return false;
-                                    }
-                                }
-                            }
-                            #[cfg(not(feature = "in-process"))]
-                            {
-                                front.state.notice("Selected Skill requires a paired nxa-headless with skills-catalog. Draft preserved; use :skills clear to remove it.");
-                                return false;
-                            }
-                        }
-                    } else {
-                        None
-                    };
-                    front.clear_finalized_pending_selection(backend).await;
-                    let owns_pending_selection = front.prepare_run_selection();
-                    let response = match (command, skill) {
-                        (nxa_core::Command::Submit(command), Some((id, body))) => {
-                            backend.submit_with_skill(command, &id, &body).await
-                        }
-                        (command, _) => backend.handle(command).await,
-                    };
-                    if settle_submit(front, &draft, &response, owns_pending_selection) {
+                    if front
+                        .dispatch_prompt(backend, command, front.draft_skill.clone())
+                        .await
+                    {
                         front.draft_skill = None;
                         let stashed = front.state.composer_take();
                         debug_assert_eq!(stashed, draft);
@@ -4508,15 +4524,7 @@ async fn startup_read_input(front: &mut Frontend) -> io::Result<bool> {
             Event::Mouse(mouse) => {
                 handle_mouse(front, mouse);
             }
-            Event::Paste(text) => {
-                for character in text.chars() {
-                    if character == '\n' {
-                        front.state.composer_newline();
-                    } else {
-                        front.state.composer_type(character);
-                    }
-                }
-            }
+            Event::Paste(text) => front.paste(&text),
             _ => {}
         }
     }
@@ -4546,6 +4554,11 @@ async fn interactive_loop(
     };
     loop {
         let mut dirty = false;
+        #[cfg(feature = "session-tasks-internal")]
+        {
+            let slot = sessions.active_mut();
+            dirty |= slot.front.tasks.poll(&mut slot.front.state, &slot.backend);
+        }
         if sessions.workspace_added.swap(false, Ordering::Relaxed) {
             sessions
                 .active_mut()
@@ -4684,7 +4697,11 @@ async fn interactive_loop(
             }
         }
         let slot = sessions.active_mut();
-        dirty |= slot.front.check_finalized(&slot.backend).await;
+        if slot.front.check_finalized(&slot.backend).await {
+            slot.front.finish_prompts();
+            dirty = true;
+        }
+        dirty |= slot.front.drain_prompt(&slot.backend).await;
         if dirty {
             gate.request();
         }
@@ -5559,6 +5576,77 @@ mod tests {
         assert!(transcript.contains("LimitReached"), "{transcript}");
         assert!(transcript.contains("runtime content was truncated"));
         assert!(exit_warning(&front).unwrap().contains("truncated"));
+    }
+
+    #[tokio::test]
+    async fn multiline_paste_and_shift_enter_are_draft_edits_only() {
+        let (backend, _streams) = build_runtime().unwrap();
+        let mut front = Frontend::new(session());
+        front.focus = Focus::Composer;
+        let mut input = [
+            Input::Paste("first\r\nsecond\rthird\n/quit\n".into()),
+            Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)),
+            Input::Paste("文字\tend\u{1b}\u{202e}".into()),
+        ]
+        .into_iter();
+        let batch = handle_key_batch(&mut front, &backend, || Ok(input.next()), 8)
+            .await
+            .unwrap();
+        assert!(!batch.quit);
+        assert!(front.merger.active_run().is_none());
+        assert_eq!(
+            front.state.composer(),
+            "first\nsecond\nthird\n/quit\n\n文字    end"
+        );
+        front.state.caret_left();
+        front.paste("a\nb");
+        assert!(front.state.composer().ends_with("ena\nbd"));
+        let before = front.state.composer().to_owned();
+        front.paste(&"x".repeat(nxa_core::commands::MAX_INPUT_BYTES));
+        assert_eq!(front.state.composer(), before);
+    }
+
+    #[tokio::test]
+    async fn queue_waits_for_reconciliation_and_keeps_new_draft() {
+        let (backend, _streams) = build_runtime().unwrap();
+        let mut front = Frontend::new(session());
+        front.focus = Focus::Composer;
+        let run = run_id("previous");
+        front.merger.adopt(&run);
+        let events = front.merger.push(started(&run, 0));
+        front.apply_events(events);
+        for (modifier, text) in [
+            (KeyModifiers::SUPER, "first"),
+            (KeyModifiers::CONTROL, "second"),
+        ] {
+            front.paste(text);
+            handle_key(
+                &mut front,
+                &backend,
+                KeyEvent::new(KeyCode::Enter, modifier),
+            )
+            .await;
+            assert_eq!(front.state.composer(), "");
+        }
+        assert_eq!(front.state.queued_prompts, 2);
+        front.paste("unsent");
+        let events = front.merger.push(finished(&run, 1));
+        front.apply_events(events);
+        assert!(!front.drain_prompt(&backend).await);
+        front.checked_run = Some(run);
+        front.snapshot_completeness = SnapshotCompleteness::Unknown;
+        front.finish_prompts();
+        assert!(!front.drain_prompt(&backend).await);
+        front.queue_command("resume");
+        assert!(front.drain_prompt(&backend).await);
+        assert_eq!(front.state.queued_prompts, 1);
+        assert_eq!(front.state.composer(), "unsent");
+        assert!(!front.drain_prompt(&backend).await);
+        front.queue_command("");
+        let (_, body) = front.state.local_document().unwrap();
+        assert!(body.contains("second") && !body.contains("first"));
+        front.queue_command("clear");
+        assert_eq!(front.state.queued_prompts, 0);
     }
 
     #[tokio::test]
@@ -9097,15 +9185,18 @@ mod cov_main_topup {
             handle_key(&mut front, &runtime, press(KeyCode::Enter)),
         )
         .await
-        .expect("busy submit must not wait for discovery");
-        assert_eq!(front.state.composer(), "second");
+        .expect("steering must not wait for discovery");
+        assert_eq!(front.state.composer(), "");
+        assert_eq!(front.merger.active_run(), Some(&run));
+        assert_eq!(front.state.queued_prompts, 0);
         assert_eq!(user_line_count(&front), 1);
+        type_draft(&mut front, "unsent");
         let command = cancel_command(front.next_request(), &run);
         let response = tokio::time::timeout(Duration::from_secs(1), runtime.handle(command))
             .await
             .expect("cancel must not wait for discovery");
         assert_eq!(response.reply(), CommandReply::Accepted);
-        assert_eq!(front.state.composer(), "second");
+        assert_eq!(front.state.composer(), "unsent");
         release.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
@@ -10705,7 +10796,7 @@ mod cov_main_topup {
     }
 
     #[tokio::test]
-    async fn duplicate_submit_while_active_preserves_draft_and_adopts_nothing() {
+    async fn rejected_steer_preserves_draft_and_adopts_nothing() {
         let (runtime, _streams) = build_runtime().expect("demo wiring is valid");
         let run = run_id("run-active-duplicate");
         let mut front = Frontend::new(session());
@@ -10715,12 +10806,13 @@ mod cov_main_topup {
         front.state.composer_type('i');
         assert!(!handle_key(&mut front, &runtime, press(KeyCode::Enter)).await);
         assert_eq!(front.state.composer(), "hi");
-        assert_eq!(front.request_counter, 0, "no duplicate submit is sent");
+        assert_eq!(front.request_counter, 1, "one steer attempt");
+        assert_eq!(front.state.queued_prompts, 0);
         assert_eq!(front.merger.active_run(), Some(&run));
         assert_eq!(user_line_count(&front), 0);
         assert!(
-            transcript(&front).contains("previous run is still being reconciled"),
-            "the duplicate submit is refused with the existing notice"
+            transcript(&front).contains("the run no longer accepts steering"),
+            "the stale target is reported without submitting another run"
         );
     }
 

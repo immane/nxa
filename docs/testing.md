@@ -47,9 +47,13 @@ Tool-network regression tests cover configuration inheritance/CLI overrides and
 macOS sandboxed TCP/UDP loopback connectivity/denial in strict and development
 modes, including a spawned child and IPv6 TCP when available. The UDP test uses
 `cc` to build a project-local client. They use a reachable local control service,
-not public endpoints. Linux sandbox variants remain ignored
-until explicitly provisioned; run `network_policy_reaches_live_service` with
-`--run-ignored all` on such a host. The container offline namespace/readiness
+not public endpoints. Linux sandbox variants remain ignored unless selected;
+the Linux CI job installs Ubuntu's packaged `bubblewrap` and runs a `bwrap`
+probe with the executor's namespace and mount flags before the test suite,
+leaving the distribution's AppArmor policy in place. Local Linux runs need a
+working `bwrap` and its distribution AppArmor profile for unprivileged user
+namespaces; run `network_policy_reaches_live_service` with `--run-ignored all`
+on such a host. The container offline namespace/readiness
 check is also opt-in: see [container network checks](../containers/README.md#tool-network-selection).
 The `--network disabled` flag disables tool networking, not provider requests.
 
@@ -132,8 +136,8 @@ With real tools in development mode, switch the Web tool-mode chip from
 **Auto in project** to **Read only**, submit a task that proposes a write, and
 confirm the write is denied while normal reads continue. Switch back to Auto
 for the next task. Check that an active run and its queued prompt keep the mode
-recorded at submission, and that Steer rejects a mode change. Strict, fake, and
-container configurations keep their existing static labels.
+recorded at submission, and that steering rejects a mode change. Strict,
+fake, and container configurations keep their existing static labels.
 
 Cancellation/storage regressions in `nxa-runtime` cover completed writes after
 cancellation or deadline expiry, saved tool outcomes followed by another run in
@@ -315,6 +319,14 @@ cargo build --locked --offline -p nxa-tui -p nxa-headless
 python3 -B crates/nxa-tui/tests/input_pressure.py "$PWD/target/debug/nxa-tui" --compare-backends
 ```
 
+For the multicall TUI, exercise bracketed multiline paste, Shift+Enter,
+Ctrl/Cmd+Enter queueing and Enter steering against a loopback provider:
+
+```sh
+cargo build --locked --offline -p nxa-cli
+python3 -B crates/nxa-tui/tests/paste_newline.py "$PWD/target/debug/nxa" --multicall
+```
+
 The Stage 3 parity fixture runs approval slot switching, restore without
 replay or grants, frozen model after acceptance, and Plan write denial through
 the same offline provider for both backends. It also temporarily obstructs
@@ -375,6 +387,58 @@ one-shot, and Server config/project validation. The App requires local port
 a disposable profile, launch from Finder and verify embedded login, browser
 login, project selection, restart with a new owned child, and quit with no
 child left running.
+
+### Local macOS App build and update rules
+
+The 0.5.4-beta macOS and Linux packages, and `scripts/install.sh`, enable both
+`container` and `session-tasks-internal` by default. Use the packaging scripts
+rather than a plain `cargo build` when validating a release App: a plain build
+omits `session-tasks-internal` unless requested, and omits Web asset
+minification when `NXA_ESBUILD` is unset. These rules must be followed for any
+local App update:
+
+1. **Pinned Web minifier.** Set `NXA_ESBUILD` to esbuild 0.28.2 as shown above.
+   `crates/nxa-server/build.rs` minifies `app.js`, `app.css`, `i18n.mjs` and
+   `zh-CN.mjs` into `OUT_DIR`; `index.html`, the manifest, service worker and
+   icons are embedded directly from `crates/nxa-server/web/`. Edit only files
+   under `web/`, never generated output. The packager rejects a missing or
+   wrong esbuild version.
+2. **Fresh output directory.** `scripts/package-macos-dmg.sh` refuses to
+   overwrite an existing `nxa.app` or `nxa-macos-arm64.dmg`. Build with:
+   `NXA_ESBUILD=... CARGO_NET_OFFLINE=true sh scripts/package-macos-dmg.sh
+   "$PWD/dist/<fresh-name>"`. It builds the `release-package` multicall with
+   `--features container,session-tasks-internal`, signs with 16 KiB pages,
+   repacks the ULMO DMG and enforces the strict `< 1,474,560` byte limit.
+3. **Known Command Line Tools Swift overlay.** If the local standalone
+   Command Line Tools report duplicate `SwiftBridging` modules, compile the
+   launcher through an invocation-only VFS overlay instead of modifying system
+   files. For example:
+
+   ```sh
+   work=$(mktemp -d)
+   : > "$work/empty.modulemap"
+   printf '{"version":0,"roots":[{"name":"/Library/Developer/CommandLineTools/usr/include/swift/module.modulemap","type":"file","external-contents":"%s/empty.modulemap"}]}\n' "$work" > "$work/vfs.json"
+   swiftc_path=$(xcrun --sdk macosx --find swiftc)
+   printf '#!/bin/sh\nexec %s -vfsoverlay "%s" "$@"\n' "$swiftc_path" "$work/vfs.json" > "$work/swiftc"
+   chmod +x "$work/swiftc"
+   SWIFTC="$work/swiftc" NXA_ESBUILD="$NXA_ESBUILD" CARGO_NET_OFFLINE=true \
+     sh scripts/package-macos-dmg.sh "$PWD/dist/<fresh-name>"
+   ```
+
+   Omit the `SWIFTC` override when the selected toolchain does not have the
+   duplicate-module error. Run `sh scripts/check-macos-dmg.sh OUT/nxa-macos-arm64.dmg`
+   before replacing an installed App.
+4. **macOS scrollbars (#207/#208).** The launcher targets macOS 13.0
+   but must record the selected build SDK in `LC_BUILD_VERSION`. The
+   packager passes `-isysroot` through to Clang and checks the linked SDK
+   after stripping. Inspect it with `xcrun vtool -show-build
+   /Applications/nxa.app/Contents/MacOS/nxa`. With automatic scrollbars,
+   scroll the sidebar and conversation, hover and drag each thumb, then
+   move away. Check for a transparent track and native automatic hiding.
+5. **Install verification.** Quit the running App cleanly before replacement,
+   copy the new signed `nxa.app`, verify `codesign --verify --deep --strict`,
+   launch it, and check that its `/health` response advertises
+   `"task_views": true` (the task features are enabled by the package build).
 
 The default `credential_env` regression (macOS and Linux) also needs `cc`,
 which Rust already requires as its linker. It compiles a temporary shim and
@@ -439,7 +503,8 @@ cargo nextest run --workspace --all-features --locked --offline --run-ignored al
 ```
 
 The macOS/Linux CI suite includes ignored tests except four checks that need
-external fixtures:
+external fixtures. On Linux, the test job provisions and probes `bubblewrap`
+first, so the sandbox-dependent ignored checks run against a real backend:
 
 - `nxa-container`'s `gateway::tests::offline_gateway_and_shared_namespace_have_no_external_routes`
   needs a Docker daemon and a cached gateway image (`NXA_TEST_GATEWAY_IMAGE`).
@@ -503,11 +568,12 @@ With a local mock provider and an isolated session store, select a small UTF-8
 file with **+** and paste another with Command-V if WebKit exposes it as a
 clipboard file. If a Finder copy exposes no file, use the picker; plain text
 paste must still work. Check that removing a file does not upload it. Confirm
-that Send and Steer deliver the file text only when the prompt is delivered,
-that a queued file appears in the follow-up rather than the active request, and
-that saved history retains the accepted text. Try a non-UTF-8 file and confirm
-the error leaves the draft editable. Synthetic browser paste events exercise
-the Web handler but do not verify Finder's native clipboard behavior.
+that Send, Queue, and steering deliver the file text only when the prompt is
+delivered, that a queued file appears in the follow-up rather than the active
+request, and that saved history retains the accepted text. Try a non-UTF-8
+file and confirm the error leaves the draft editable. Synthetic browser paste
+events exercise the Web handler but do not verify Finder's native clipboard
+behavior.
 
 In the packaged macOS app, copy a small area with Control-Shift-Command-4
 and paste it into the composer with Command-V. Check that a thumbnail appears.
@@ -555,9 +621,20 @@ If Cargo reports a completed build but nextest pauses before listing/running
 tests, check [nextest's macOS notes](https://nexte.st/docs/installation/macos/).
 XProtect/Gatekeeper can inspect freshly linked executables, so the same command
 may be fast on its second invocation. This workspace reproduced long discovery
-pauses after relinking, but has not proven the OS scanner to be the sole cause.
-Reducing executable count helps reduce the work; Cargo profile settings alone
-cannot eliminate an OS-level delay.
+pauses after relinking; system logs confirmed XProtect and TCC Developer Tools
+waits before the test entry point started. Reducing executable count helps
+reduce the work; Cargo profile settings alone cannot eliminate an OS-level delay.
+
+On macOS this workspace confirmed a related TCC attribution trap with coding
+agents. A long-lived PTY helper launched earlier from VS Code was reparented
+to `launchd`, but macOS still attributed its children to `com.microsoft.VSCode`.
+Each newly linked test executable waited tens of seconds for XProtect and TCC
+Developer Tools checks while stuck in `_dyld_start`; a warm invocation took
+0.01 seconds, and the same test later took 0.30 seconds from a fresh session
+started directly in Ghostty. Continuing an old session can keep reusing the old helper even after opening
+the intended terminal. Start the agent session from that terminal and verify
+the tool process ancestry and `tccd` attribution before trusting timing
+measurements.
 
 The documented **operator opt-in**, not a repository setting, is to enable
 Developer Tools for the application actually launching Cargo (terminal, IDE, or

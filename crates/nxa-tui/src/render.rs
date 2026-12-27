@@ -747,7 +747,12 @@ fn help_lines(state: &AppState) -> Vec<Line<'static>> {
     lines.push(Line::default());
 
     lines.push(help_section("COMPOSER"));
-    lines.push(help_row("Enter", "Submit the task"));
+    lines.push(help_row("Enter", "Start a task or steer the active run"));
+    lines.push(help_row(
+        "Cmd/Ctrl+Enter",
+        "Queue after the current run · :queue to inspect",
+    ));
+    lines.push(help_row("Shift+Enter", "Insert a newline"));
     lines.push(help_row("Ctrl+J / Alt+Enter", "Insert a newline"));
     lines.push(help_row("Left / Right", "Move the text caret"));
     lines.push(help_row(
@@ -896,6 +901,19 @@ fn render_header(state: &AppState, area: Rect, buf: &mut Buffer, _focus: Focus) 
     // Keep the directory last so narrow frames preserve run/session identity.
     if let Some(label) = state.session_label() {
         spans.push(Span::raw(format!(" sess:{label}")));
+    }
+    if state.queued_prompts > 0 {
+        spans.push(Span::styled(
+            format!(" :queue {}", state.queued_prompts),
+            Style::default().fg(color(&theme.info)),
+        ));
+    }
+    #[cfg(feature = "session-tasks-internal")]
+    if let Some(count) = state.running_tasks {
+        spans.push(Span::styled(
+            format!(" :tasks {count}"),
+            Style::default().fg(color(&theme.accent)),
+        ));
     }
     if let Some(dir) = state.project_dir() {
         spans.push(Span::raw(format!(" dir:{}", abbreviate_home(dir))));
@@ -1428,7 +1446,15 @@ fn render_composer(state: &AppState, area: Rect, buf: &mut Buffer, focus: Focus)
         // The hint never moves: the caret covers its first character
         // instead of taking a cell of its own, so blinking cannot make
         // the invitation jump back and forth.
-        let hint = "Type a task or ask a question · @ project files";
+        let hint = if state.active_run().is_some() && !state.is_finished() {
+            if cfg!(target_os = "macos") {
+                "Enter steer · ⌘ Enter queue · Shift+Enter newline"
+            } else {
+                "Enter steer · Ctrl+Enter queue · Shift+Enter newline"
+            }
+        } else {
+            "Type a task or ask a question · @ project files"
+        };
         let dim = Style::default().add_modifier(Modifier::DIM);
         if show_caret {
             let mut chars = hint.chars();
@@ -3525,8 +3551,10 @@ mod cov_render_private {
             rows.iter().any(|row| row.contains("example-model")),
             "active model is included: {rows:?}"
         );
-        state.scroll_help(24);
+        state.scroll_help(26);
         let rows = rows_of(area, |buf| render_overlay(&state, area, buf));
+        assert!(rows.iter().any(|row| row.contains("Shift+Enter")));
+        assert!(rows.iter().any(|row| row.contains("Cmd/Ctrl+Enter")));
         assert!(
             rows.iter().any(|row| row.contains("Ctrl+J / Alt+Enter")),
             "{rows:?}"

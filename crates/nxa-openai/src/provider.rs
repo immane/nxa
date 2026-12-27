@@ -847,7 +847,6 @@ impl OpenAiProvider {
             .collect();
         models.sort_unstable();
         models.dedup();
-        models.truncate(1000);
         Ok(models)
     }
 
@@ -1248,8 +1247,11 @@ fn retry_exchange(
     // Keep this guard here as well as at the public entry point: no caller of
     // the retry driver can accidentally create an unbounded deadline-free loop.
     let deadline = Some(call_deadline(deadline, settings, Instant::now()));
-    let max_attempts =
-        u32::try_from(settings.retry_backoff_seconds.len().saturating_add(1)).unwrap_or(u32::MAX);
+    let max_attempts = if context.single_attempt() {
+        1
+    } else {
+        u32::try_from(settings.retry_backoff_seconds.len().saturating_add(1)).unwrap_or(u32::MAX)
+    };
     let mut retry = 0usize;
     loop {
         let attempt_started = Instant::now();
@@ -1267,7 +1269,11 @@ fn retry_exchange(
             return vec![failure];
         }
         let retryable = !emitted.load(Ordering::Relaxed) && has_retryable_terminal(&events);
-        let mut delay = retry_delay(settings, retry);
+        let mut delay = if context.single_attempt() {
+            None
+        } else {
+            retry_delay(settings, retry)
+        };
         if let Some(ProviderEvent::Failed(error)) = events.last()
             && let (Some(current), Some(seconds)) = (
                 delay,

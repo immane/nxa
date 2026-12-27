@@ -1,10 +1,11 @@
 [package]
 name = "nxa-tools"
-version = "0.5.3-beta.0"
+version = "0.5.4-beta.1"
 edition = "2024"
 autotests = false
 
 [features]
+session-tasks-internal = []
 # Compile the Windows ToolPort for its internal native acceptance fixture.
 windows-exec-internal = ["nxa-windows/mxc-internal"]
 windows-exec-beta = ["windows-exec-internal", "nxa-windows/mxc-beta"]
@@ -26,6 +27,7 @@ nxa-validation = { path = "../nxa-validation" }
 serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]
+nxa-schedule = { path = "../nxa-schedule" }
 rustix = { version = "1.1.5", features = ["event", "fs", "process"] }
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]

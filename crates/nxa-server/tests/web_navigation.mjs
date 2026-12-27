@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
-import { label } from '../web/i18n.mjs';
+import { label, t } from '../web/i18n.mjs';
 
 const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 
@@ -41,6 +41,122 @@ test('parked run status keeps retry placeholders for reopening', () => {
   assert.equal(status[2].seconds, 60);
   vm.runInContext("setRunStatus('Ready', 'ok')", context);
   assert.equal(state.runStatusValues, undefined);
+});
+
+test('saved history places the cached latest run footer after that run even with newer records', () => {
+  const events = [];
+  const items = [
+    { kind: 'user', sequence: 1, run: 'run-1', text: 'question one' },
+    { kind: 'assistant', sequence: 2, run: 'run-1', text: 'answer one' },
+    { kind: 'tool-call', sequence: 3, run: 'run-1', call: 'c1', tool: 'task', args: '{"action":"list"}' },
+    { kind: 'user', sequence: 4, run: 'run-2', text: 'question two' },
+    { kind: 'assistant', sequence: 5, run: 'run-2', text: 'answer two' },
+  ];
+  const state = {
+    historyRender: null, tools: new Map(), delegateJobs: new Map(), session: 'sess-1',
+    lastRun: { run: 'run-2' },
+  };
+  const context = vm.createContext({
+    state,
+    target: { replaceChildren() {} },
+    items,
+    flushText() {},
+    savedSessionMeta: () => ({ lastRun: state.lastRun }),
+    appendRunSummary(detail, fromSnapshot, restored) {
+      events.push(['footer', detail.run, detail === restored]);
+    },
+    appendUserMessage(text) { events.push(['user', text]); },
+    renderHistoricalAssistant(text) { events.push(['assistant', text]); },
+    renderChildCompletion(item) { events.push(['child', item.job_id]); },
+    startTool(detail) {
+      events.push(['tool', detail.call, detail.tool, detail.args_preview]);
+      state.tools.set(detail.call, {});
+    },
+    finishTool(detail) { events.push(['result', detail.call]); },
+    markUnfinishedTools() { events.push(['mark']); },
+  });
+  vm.runInContext(`const target = { replaceChildren() {} };
+    ${source.slice(source.indexOf('function renderHistory('), source.indexOf('function currentSavedView('))}
+    renderHistory(items, target);`, context);
+  assert.deepEqual(events, [
+    ['user', 'question one'],
+    ['assistant', 'answer one'],
+    ['tool', 'c1', 'task', 'task {"action":"list"}'],
+    ['user', 'question two'],
+    ['assistant', 'answer two'],
+    ['footer', 'run-2', true],
+    ['mark'],
+  ]);
+  events.length = 0;
+  state.lastRun = { run: 'run-1' };
+  vm.runInContext(`renderHistory(items, target)`, context);
+  assert.deepEqual(events, [
+    ['user', 'question one'],
+    ['assistant', 'answer one'],
+    ['tool', 'c1', 'task', 'task {"action":"list"}'],
+    ['footer', 'run-1', true],
+    ['user', 'question two'],
+    ['assistant', 'answer two'],
+    ['mark'],
+  ]);
+});
+
+test('restored run footers use cached usage, outcome and time without live-only actions', () => {
+  const calls = { usage: [], copy: 0, appended: [] };
+  const summary = {
+    run: 'run-1',
+    usage: { input: 130000, output: 1300, cacheRead: 120000, cacheWrite: null, finality: 'Final' },
+    outcome: 'failed', persistence: 'SaveFailed',
+    error: { category: 'InvalidInput', retry: 'DoNotRetry', message: 'Image rejected' },
+    session_size_warning: true, finishedAt: 1700000000000,
+  };
+  const node = (tag, className, text) => ({
+    tag, className, text, children: [], dataset: {},
+    append(...children) { this.children.push(...children); },
+    addEventListener() {},
+  });
+  const context = vm.createContext({
+    state: {
+      assistantItems: new Map([['live', { text: 'current live answer' }]]),
+      imageRetry: { text: 'retry prompt', files: [{ name: 'notes.txt' }] },
+      active: false,
+    },
+    dom: { message: { value: '', focus() {} } },
+    node,
+    copyButton() { calls.copy += 1; return node('button', 'reply-action'); },
+    usageChip(detail, usage) {
+      calls.usage.push(usage);
+      return node('span', 'usage-wrap');
+    },
+    selectedOutcome: outcome => outcome,
+    persistenceLabel: value => value,
+    retryLabel: value => value,
+    appendNode(card) { calls.appended.push(card); },
+  });
+  vm.runInContext(source.slice(
+    source.indexOf('function appendRunSummary('),
+    source.indexOf('async function verifyTerminalSnapshot('),
+  ), context);
+  vm.runInContext(
+    `appendRunSummary(${JSON.stringify(summary)}, false, ${JSON.stringify(summary)})`,
+    context,
+  );
+  assert.equal(calls.copy, 0);
+  assert.equal(calls.appended.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.usage)), [summary.usage]);
+  const card = calls.appended[0];
+  const actions = card.children[0];
+  assert.equal(actions.children.some(child => child.tag === 'button'), false);
+  assert.equal(actions.children.at(-1).tag, 'time');
+  assert.equal(
+    actions.children.at(-1).text,
+    new Date(summary.finishedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+  );
+  assert.ok(actions.children.some(child => child.text === 'Session history reached 256 MiB. Saving continues.'));
+  assert.ok(actions.children.some(child => child.text === 'SaveFailed'));
+  assert.equal(card.children[1].tag, 'details');
+  assert.equal(card.children[1].children[1].tag, 'pre');
+  assert.equal(card.children[1].children[1].text, 'Image rejected');
 });
 
 test('long histories request only the latest page until explicitly paginated', async () => {
@@ -120,7 +236,8 @@ function fixture(respond, streams) {
   let release;
   let failure;
   const context = vm.createContext({
-    state, dom, label,
+    state, dom, label, t,
+    navigator: { platform: 'Linux x86_64' },
     api: async (path, options) => {
       requests.push({ path, ...options });
       if (release) await release.promise;
@@ -129,10 +246,12 @@ function fixture(respond, streams) {
       if (path.endsWith('/history?before=latest&limit=100')) return { items: [], next_before: 1 };
       return { session: 'saved' };
     },
-    savedSessionMeta: () => ({}), rememberSession() {}, rememberCurrentSession() {},
+    savedSessionMeta: () => state.sessionMeta || {}, rememberSession() {},
+    rememberCurrentSession() {},
     stopSessionStream() {}, ensureProjectExpanded() {}, renderSidebarTree() {},
     markSessionActivity: (id) => activityMarks.push(id),
     updateSessionDisplay() {}, populateModels() {}, renderPromptInbox(inbox) { state.inbox = inbox; },
+    refreshPromptInbox: async () => {},
     refreshSavedSessions: async () => {}, setRunStatus: (label) => statuses.push(label),
     projectImageObserver: undefined, observeProjectImages() {},
     plainTitle: (title) => title,
@@ -275,6 +394,72 @@ test('after Windows Server restart history opens without silently selecting anot
   assert(f.state.savedView.needsModel);
   assert.equal(f.state.selection, null);
   assert.equal(f.requests.length, 1);
+});
+
+test('saved sessions restore cached context estimates from browser metadata', async () => {
+  const f = fixture(path => {
+    if (path.includes('/history?')) return { items: [], next_before: 1 };
+    if (path.endsWith('/inbox')) return { items: [] };
+    if (path.endsWith('/restore')) return { session: 'saved' };
+    assert.fail(`unexpected request: ${path}`);
+  });
+  f.state.savedSessions = [{ session: 'saved' }];
+  f.state.choices = [{ provider: 'local', model: 'fast', label: 'Local', detail: 'fast' }];
+  f.state.sessionMeta = {
+    provider: 'local',
+    model: 'fast',
+    context: {
+      estimated: 1234,
+      window: 10000,
+      trigger: 80,
+      target: 20,
+      maxOutput: 1000,
+      strategy: 'summarize',
+    },
+  };
+  await f.run("openSavedSession('saved')");
+  assert.equal(f.state.context.estimated, 1234);
+  assert.equal(f.state.context.window, 10000);
+  assert.equal(f.state.context.trigger, 80);
+  assert.equal(f.state.context.maxOutput, 1000);
+  f.state.sessionMeta.context = { estimated: -1, window: 0 };
+  f.state.savedSessions.push({ session: 'bad' });
+  f.state.session = 'other';
+  await f.run("openSavedSession('bad')");
+  assert.equal(f.state.context, null);
+});
+
+test('completed sessions are parked so thoughts, usage and context survive switching', async () => {
+  const f = fixture(path => {
+    if (path.includes('/history?')) return { items: [], next_before: 1 };
+    if (path.endsWith('/inbox')) return { items: [] };
+    if (path.endsWith('/restore')) return { session: 'saved' };
+    assert.fail(`unexpected request: ${path}`);
+  });
+  f.state.savedSessions = [{ session: 'saved', project: 'project-a' }];
+  f.state.projectChoices = [{ id: 'project-a' }];
+  f.state.run = 'run-a';
+  f.state.runTerminal = true;
+  f.state.lastUsage = { input: 130000, output: 1300 };
+  f.state.context = {
+    estimated: 1000, window: 10000, trigger: 80, target: 20, maxOutput: 4096, strategy: 'summarize',
+  };
+  f.state.reasoningItems.set('turn-1:reasoning', { card: { marker: 'thoughts' } });
+  f.dom.conversation.replaceChildren(
+    { tag: 'reasoning', textContent: 'thoughts' },
+    { tag: 'run-summary', textContent: 'Usage 131.3K tok' },
+  );
+  await f.run("openSavedSession('saved')");
+  const parked = f.state.parkedSessions.get('old');
+  assert.equal(parked.fields.lastUsage.input, 130000);
+  assert.equal(parked.fields.context.estimated, 1000);
+  assert.equal(parked.fields.reasoningItems.get('turn-1:reasoning').card.marker, 'thoughts');
+  assert.equal(parked.nodes.length, 2);
+  await f.run("openSavedSession('old')");
+  assert.equal(f.state.lastUsage.input, 130000);
+  assert.equal(f.state.context.estimated, 1000);
+  assert.equal(f.state.reasoningItems.get('turn-1:reasoning').card.marker, 'thoughts');
+  assert.deepEqual(f.dom.conversation.childNodes.map(node => node.tag), ['reasoning', 'run-summary']);
 });
 
 test('two conversations keep independent streams, drafts, approvals and cancellation targets', async () => {
@@ -689,6 +874,44 @@ test('model selection remains available during a run and changes the next task o
   assert.equal(f.state.sessionModel, 'fast');
   await f.run('ensureSession()');
   assert.equal(f.requests.length, 1);
+});
+
+test('active run shows platform-specific steer hints and queue fallbacks in the composer', () => {
+  const f = fixture();
+  f.state.active = true;
+  f.run('updateControls()');
+  assert.equal(f.dom.message.placeholder, 'Enter to steer · Ctrl Enter to queue');
+  assert.equal(f.dom.message.getAttribute('data-i18n-placeholder'), '');
+  assert.equal(f.dom.send['aria-label'], 'Queue');
+  assert.equal(f.dom.send.title, 'Queue for after the current run');
+  assert.equal(f.dom.send.getAttribute('data-i18n-aria-label'), '');
+  assert.equal(f.dom.send.getAttribute('data-i18n-title'), '');
+
+  f.run("navigator.platform = 'MacIntel'");
+  f.run('updateControls()');
+  assert.equal(f.dom.message.placeholder, 'Enter to steer · ⌘ Enter to queue');
+
+  f.state.cancelRequested = true;
+  f.run('updateControls()');
+  assert.equal(f.dom.message.placeholder, 'Queue for after the current run');
+  f.state.cancelRequested = false;
+  f.state.skillDraft = { id: 'review' };
+  f.run('updateControls()');
+  assert.equal(f.dom.message.placeholder, 'Queue for after the current run');
+  f.state.skillDraft = null;
+  f.state.attachmentDraft = [{ name: 'picture.png', type: 'image/png' }];
+  f.run('updateControls()');
+  assert.equal(f.dom.message.placeholder, 'Queue for after the current run');
+  f.state.attachmentDraft = [{ name: 'notes.txt', type: 'text/plain' }];
+  f.run('updateControls()');
+  assert.equal(f.dom.message.placeholder, 'Enter to steer · ⌘ Enter to queue');
+
+  f.state.active = false;
+  f.dom.message.value = ' /btw why? ';
+  f.run('updateControls()');
+  assert.equal(f.dom.send['aria-label'], 'Side question');
+  assert.equal(f.dom.send.title, 'Side question');
+  assert.equal(f.state.run, undefined, 'updating labels does not submit or alter run state');
 });
 
 test('failed model switches preserve the binding and missing persistence is explicit', async () => {

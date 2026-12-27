@@ -118,6 +118,21 @@ test('only the follow-browser preference reacts to browser language changes', as
   assert.equal(f.text.textContent, 'Settings');
 });
 
+test('dynamic queue, shortcut, task, and side-question labels have Chinese translations', async () => {
+  const { default: catalog } = await import('../web/zh-CN.mjs');
+  for (const key of [
+    'Queued', 'Steer', 'Read only', 'Resume', 'Remove',
+    'Enter to steer · ⌘ Enter to queue', 'Enter to steer · Ctrl Enter to queue',
+    'Queue for after the current run', 'Side question',
+    'Sending steer…', 'Steering queued', 'Queueing…', 'Sending…',
+    'Start a conversation before using /btw.', 'A side question is still pending.',
+    'Usage not reported', '{input} in · {output} out', 'Could not answer: {error}',
+    'Copy answer', 'Copied', 'Copy failed',
+    'Background commands', 'Tasks · {count}', 'Tasks unavailable in this session.',
+    'Stop not confirmed. Check the command status.', 'No background commands.',
+  ]) assert.equal(typeof catalog[key], 'string', key);
+});
+
 test('the embedded Chinese catalog covers marked static text and preserves template parameters', async () => {
   const { default: catalog } = await import('../web/zh-CN.mjs');
   const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');

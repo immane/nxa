@@ -1,0 +1,10 @@
+{
+  "action": "stop",
+  "id": "id-task-inspect-stop",
+  "kind": "request",
+  "offset": 0,
+  "op": "task.inspect",
+  "session": "sess-1",
+  "task_id": "task-1",
+  "v": 1
+}

@@ -1,7 +1,12 @@
 # Task 24: Session task scheduling
 
-**Status: proposal, 2026-12-26.** No background command API, shortcut or
-transport capability is enabled by this plan. Names below are provisional.
+**Status: 0.5.4-beta package feature, 2026-12-27.** The default Cargo
+build has no background command tools. The macOS DMG, Linux release archive
+and `scripts/install.sh` enable `nxa-cli/session-tasks-internal` (forwarding
+to the Server, Headless and TUI crates), which enables explicit collection,
+opt-in delivery and 24D task views in new authenticated local development
+sessions on macOS/Linux. Ubuntu sandbox tests and macOS arm64 size and
+mounted checks passed. Linux package verification and release acceptance remain open.
 
 ## Goal
 
@@ -17,11 +22,11 @@ development sessions. Keep foreground execution the default.
 
 ## Dependencies and ownership
 
-Review readiness after [Task 23E](23-unified-engine-and-platform-boundaries.md#handoff-to-task-24).
-Use 23A's reliability evidence, 23B's session assembly, 23D's Helper
-boundaries and 23E's inbox transitions. Prefer completing 23F before
-rollout; automatic stdio delivery requires a negotiated capability and
-follow-up adoption. Windows storage acceptance is independent.
+[Task 23A–F](23-unified-engine-and-platform-boundaries.md#handoff-to-task-24)
+is implemented and verified offline. Use 23A's reliability evidence, 23B's
+session assembly, 23D's Helper boundaries and 23E's inbox transitions.
+23F retains explicit stdio collection; automatic delivery still requires a
+negotiated capability and follow-up adoption. Windows storage acceptance is independent.
 
 | Owner | Responsibility |
 | --- | --- |
@@ -35,14 +40,37 @@ their own grants and collection rules. Background commands are session-owned
 OS work. Reuse the [inbox](13-session-prompt-queue.md) where appropriate;
 do not convert commands into Helpers or give Helpers command access.
 
+### 24C architecture decision: `nxa-schedule`
+
+The [scheduler](../../crates/nxa-schedule/src/lib.rs) depends only on
+`nxa-core`. Each live session owns its scheduling state.
+
+| Crate | Responsibility after extraction |
+| --- | --- |
+| `nxa-schedule` | Manage bounded FIFO queues, pause/resume, Steer eligibility, background task state transitions, single-claim completion delivery, expiry and cancellation decisions. |
+| `nxa-tools` | Spawn sandboxed processes, drain and retain bounded output, terminate process groups, reap children and report cleanup outcomes. |
+| `nxa-runtime` | Enforce permissions and budgets, bind run and call identities, and apply delivery decisions at safe model boundaries. |
+| `nxa-bootstrap` | Assemble session-scoped controls and connect the scheduler, Runtime and execution adapter to the host-owned session lifetime. |
+
+The [inbox](../../crates/nxa-schedule/src/inbox.rs) and [command transitions](../../crates/nxa-schedule/src/command.rs)
+take time, identities and observed outcomes as inputs. Bootstrap binds the
+opaque skill key to `nxa_tools::skills::SkillId`. Hosts retain
+session identity checks, reauthorization, stream ownership and follow-up adoption.
+
+Verify the extraction independently: preserve FIFO and retry identity,
+reject stale steering, keep execution capacity charged until cleanup is
+confirmed, and allow only one completion claim across explicit and automatic
+collection. Exercise these transitions with a controlled clock and no OS
+process or model provider.
+
 ## Delivery sequence
 
 | Slice | Scope | Exit evidence |
 | --- | --- | --- |
 | 24A | Measure a fresh baseline. Exercise session ownership, admission, bounded output and cleanup behind an internal execution boundary. | Demonstrate cancellation and process cleanup under load before exposing a tool. |
 | 24B | Add explicit start, list, output, wait and stop for eligible local sessions. | A second turn can collect a command from the first. Foreground behavior and unsupported hosts remain unchanged. |
-| 24C | Add opt-in completion delivery where the host and model protocol support it. | Explicit collection and automatic delivery cannot inject duplicate results. |
-| 24D | Add TUI and Web task views, running counts and stop controls. Evaluate foreground transfer separately. | Switching sessions, reconnecting and slow clients preserve ownership and bounded memory. |
+| 24C | Extract `nxa-schedule`, then add opt-in completion delivery where supported. | Existing scheduling behavior is preserved. Explicit collection and automatic delivery cannot inject duplicate results. |
+| 24D | Add TUI and Web task views, running counts and stop controls. | Switching sessions, reconnecting and slow clients preserve ownership and bounded memory. |
 
 24A–B are the minimum useful release. Gate each later slice on measured
 cost and demand. Before exposure, update the affected [tool](../contracts/02-tool.md),
@@ -50,12 +78,20 @@ cost and demand. Before exposure, update the affected [tool](../contracts/02-too
 and [stdio](../contracts/06-stdio-protocol.md) contracts, including denial
 behavior and compatibility tests. Record actual support in the user guides.
 
-## Proposed controls
+## Session controls
 
 - **Start:** `host_exec` with `background: true` requests asynchronous
-  execution. Preserve direct `argv`, workspace, network policy and sandbox
-  checks. Show background lifetime in the approval. A foreground-only grant
+  execution in eligible local development sessions. Preserve direct `argv`,
+  workspace, network policy and sandbox checks. Ordinary background starts,
+  `delivery: "steer"`, and `delivery: "queue"` inherit the same per-call
+  permission decision as the equivalent foreground command and add no separate
+  approval: forbidden calls are denied, automatic calls remain automatic, and
+  calls that require confirmation still prompt. Background, steer, queue and
+  foreground execution keep independent approval scopes so grants cannot be
+  mixed. Show background lifetime in any approval. A foreground-only grant
   cannot silently authorize a process that outlives its run.
+  `delivery: "queue"` starts a new read-only model turn with usage charges
+  after the originating run succeeds.
 - **Observe:** one `task` tool with `action: "list"` or `"output"` returns
   bounded session-local snapshots. Use an opaque task ID, stream offsets,
   truncation indicators and a next cursor. Reading logs is repeatable and
@@ -67,6 +103,9 @@ behavior and compatibility tests. Record actual support in the user guides.
   stopping from confirmed termination. Report the observed outcome if
   normal exit won the race. Stopping cannot undo file or network effects.
 
+Same-session `task` `list`, `output`, `wait` and `stop` calls are automatic
+without per-call approval under the session-bound scope and never authorize
+another session or tool. Client UI manual stop confirmation remains unchanged.
 Omitting `background` preserves existing behavior. Reject unsupported
 requests explicitly; never fall back to unsandboxed execution or silently
 start a blocking command. Do not expose background controls to read-only
@@ -112,7 +151,7 @@ Default to explicit collection. A completion carries the task identity,
 origin and terminal summary, not a new user instruction. The start call
 already received its receipt; never append a second tool response to it.
 
-For 24C, let explicit collection and automatic delivery compete for a
+For 24C, explicit collection and automatic delivery compete for a
 single notification claim. Keep status queryable after the claim. Steer
 only at a safe boundary of the originating run. Queue a typed follow-up
 only with permission to start another model turn, fresh budget checks and
@@ -121,10 +160,26 @@ claim cannot be delivered, keep the result available for explicit inspection.
 Never steer an unrelated run or revive cancelled work. Older peers remain
 explicit-only.
 
-For 24D, consider `/tasks` and a running count. A possible `Ctrl+B` action
-must transfer the existing process without re-execution, renewed deadlines
-or broader grants. Defer it if safe transfer or key availability is unclear.
-Container and Windows execution need separate lifecycle and sandbox evidence.
+For 24D, `/tasks` and a running count are implemented for new local
+development sessions on macOS/Linux when `nxa-cli/session-tasks-internal` is
+enabled (the 0.5.4-beta packages enable it by default). Web exposes `/tasks` and a running task count button that opens a
+**Background commands** dialog for explicit stdout/stderr paging, refresh and
+stop. The stdio TUI accepts `:tasks` and `/tasks` and shows a running count in
+the header; `←`/`→` select a task, `o`/`e` view stdout/stderr, `n` loads the
+next page, `s` then `y` confirms stop, and `r` returns to the list. Task
+views provide explicit observation and stop only and never claim completion
+notifications. Automatic model-facing `task` stop does not change this client
+UI manual stop confirmation. In-process TUI and restored-session task views
+are not implemented. Container and Windows execution need separate lifecycle
+and sandbox evidence.
+
+## Follow-up: move a running command to the background
+
+While a foreground command is running, the user could press `Ctrl+B` to
+let the agent continue working while the same command finishes in the
+background. The user could then check its output or stop it in `/tasks`.
+See [Task 27](27-foreground-to-background.md) for the proposal. The shortcut
+is tentative and no release is assigned.
 
 ## Acceptance and size gates
 
@@ -134,6 +189,7 @@ controlled local processes; no live provider is required.
 | Scenario | Required observation |
 | --- | --- |
 | Approval denied, expired or revoked; sandbox unavailable | No unauthorized spawn, fallback or leaked reservation. |
+| Foreground policy inheritance and scope isolation; automatic same-session `task` controls | Background, steer, and queue match foreground allow/confirm/deny; grants never cross scopes or sessions; same-session controls need no approval while foreign or restored controls are denied. |
 | Concurrent starts at capacity; lost start reply | Limits hold, stop remains usable and reconciliation observes one process. |
 | Short command exits during registration; stop races completion | One terminal outcome, one cleanup owner and no duplicate notification. |
 | Output flood on both pipes; slow or absent reader | Bounded memory, visible truncation, responsive cancellation and no pipe deadlock. |
@@ -153,3 +209,156 @@ The final DMG must remain **strictly below 1,474,560 bytes**. If the
 measured headroom cannot accommodate a slice, reduce scope or recover space
 and measure again. Keep cleanup, sandboxing and output limits mandatory.
 Measure Windows work independently under the [22W gate](22w-windows-session-store.md).
+
+## Internal verification
+
+Post-23 baseline `8443dc6`, macOS arm64, rustc 1.99.0 (`b940084d7`),
+esbuild 0.28.2, integrated assets and locales, `container`, release-package,
+ad-hoc signing and ULMO repack with the same temporary Swift module-map
+overlay as 23F: signed multicall **4,394,464 B**, DMG **1,461,718 B**,
+usable growth **12,841 B**. `check-macos-dmg.sh` passed. The offline
+Task 23 probe measured median ready **26.894 ms** and idle RSS **8,421,376 B**
+over seven starts. This baseline does not include command workers.
+
+The combined internal 24A/B working tree on `8443dc6` used the identical
+packager with only `nxa-server/session-tasks-internal` added to the Cargo
+features. Signed multicall **4,427,440 B** (+32,976), DMG **1,473,194 B**
+(+11,476; **1,365 B** usable growth). Mounted checks passed. Seven starts
+gave median ready **29.814 ms**, idle RSS **8,323,072 B**. These are local
+samples, not a latency guarantee. The macOS debug test process reached
+4,538,368 B maximum RSS during the two-command, four-pipe cancellation test.
+In a separate signed Server run, an authenticated loopback fixture started
+two commands, released them together using a workspace marker and collected
+both zero exits. Each of the four streams produced 10,000,000 bytes and
+reported 9,983,616 discarded bytes, leaving 16,384 bytes per stream.
+Server high-water RSS through collection was **10,878,976 B** (not child RSS).
+
+At `8f897e2`, using the same toolchain and overlay with XZ 5.8.4, the
+original packager produced a **1,478,830 B** internal 24A–C DMG. The revised
+[ULMO repacker](../../scripts/repack-macos-dmg.py) locates the signed
+multicall in contiguous HFS+ data, splits at sector-aligned Mach-O section
+boundaries and applies ARM64 BCJ only to the code region. It retains the
+4 MiB run cap and checks each compressed block by decoding it.
+
+| Build | Signed multicall | Rebuilt DMG | Usable growth |
+| --- | ---: | ---: | ---: |
+| `container` | 4,394,464 B | 1,439,898 B | 34,661 B |
+| `container,nxa-server/session-tasks-internal` | 4,443,968 B | 1,454,250 B | 20,309 B |
+
+Both rebuilt images passed `check-macos-dmg.sh` on macOS 26.3.1. To isolate
+compression from small image creation differences, repacking the same
+internal stock image with both strategies yielded **1,478,826 → 1,454,250 B**
+(24,576 B saved). All 14,950 internal and 14,580 default logical sectors
+matched their respective inputs. Older macOS versions remain unverified.
+
+Second size pass on `e1e854f`, same build settings: losslessly re-encoding
+the 192, 512 and 1024 px PNGs brought the internal DMG to **1,445,390 B**.
+Decoded RGBA pixels, sRGB and EXIF metadata matched the originals. Minifying
+both locale modules with the existing packaged Web build and adding `bt2`
+as an ARM64 match-finder candidate brought it to **1,444,478 B** (signed
+multicall **4,427,552 B**). The default DMG measured **1,429,126 B** (signed
+multicall **4,378,048 B**). Both passed mounted checks.
+
+After the lifecycle, budget and FIFO review fixes (working tree based on
+`d5168d0`), the internal macOS arm64 build measured **4,444,048 B** signed
+multicall and **1,449,062 B** DMG. Mounted checks passed. This leaves
+**25,497 B** of usable growth before 24D.
+
+Size pass on `ae3c221`, same internal configuration: computing the terminal
+budget from validated ID lengths yielded **1,448,822 B**. Adding `bt2`
+candidates for code and unwind data yielded **1,448,406 B** (signed multicall
+**4,444,048 B**). Mounted checks passed. Usable growth is **26,153 B**;
+small differences between freshly created images are expected.
+
+With 24D, R11 and the Web/TUI composer changes, the macOS arm64 package
+(`container,nxa-cli/session-tasks-internal`) measured **4,509,936 B** signed
+multicall and **1,470,466 B** DMG. This leaves **4,093 B** of usable growth
+under the strict `< 1,474,560 B` limit. Image verification, mounted checks
+and the offline multiline/queue/steer PTY fixture passed.
+
+On the `0.5.4-beta.0` tree with `session-tasks-internal` enabled by the
+default package scripts, the macOS arm64 package measured **4,526,384 B**
+signed multicall and **1,472,046 B** DMG, leaving **2,513 B** of usable
+growth. Signature, image and mounted checks passed.
+
+The existing `0.5.4-beta.0` arm64 DMG passed a second
+`sh scripts/check-macos-dmg.sh dist/update-0.5.4-beta.0/nxa-macos-arm64.dmg`
+check on 2026-12-27, including mounted signature verification, CLI dispatch
+and stdio TUI checks. The checked image's SHA-256 was
+`fb18c7330584c19c6f00b49a44ac8174c329f6fe2b307e2c5c7023fad9039497`.
+
+### Packaged resource measurements
+
+On 2026-12-27, the signed macOS arm64 `0.5.4-beta.0` multicall (SHA-256
+`3d797c8c9594010a984ace527cc633036f367fc2994edef07fba1ed0362adf8b`)
+ran with isolated homes, real local tools and tool networking disabled.
+Across seven launches with no configured provider, median time from spawn
+to a successful `/health` response was **28.451 ms**. All seven advertised
+`task_views: true`. Median Server RSS after one second idle was **8,404,992 B**.
+
+Three separate runs with an authenticated loopback provider repeated the
+two-command output test above. Both commands exited zero in every run.
+Each of the four streams produced 10,000,000 B, discarded 9,983,616 B and
+retained 16,384 B. Server high-water RSS (`wait4`, excluding command
+processes) was 10,747,904, 10,977,280 and 11,059,200 B, a median of
+**10,977,280 B**. These are local samples, not performance guarantees.
+
+### Focused regression checks
+
+Run these offline from the repository root, one Cargo command at a time.
+On Linux, first provision `bubblewrap` and pass the sandbox probe in
+[CI](../../.github/workflows/ci.yml). The focused `--include-ignored`
+selection includes tests that require that sandbox.
+
+```sh
+cargo test --locked --offline -p nxa-schedule -p nxa-server -p nxa-tools -p nxa-runtime \
+  --features nxa-server/session-tasks-internal --lib --test behavior -- \
+  --include-ignored command::tests inbox::tests exec::tasks background_command \
+  background_commands_inherit_foreground_consent command_steer_requires command_queue \
+  task_delivery_requires task_tool normal_task_session task_views task_view_polling
+
+cargo test --locked --offline -p nxa-headless --test stdio -- task_views_capability
+cargo test --locked --offline -p nxa-headless --features session-tasks-internal \
+  --test stdio -- task_ stalled_stdout_teardown
+cargo test --locked --offline -p nxa-tui --features session-tasks-internal \
+  --lib -- task_views task_session task_inspect task_client tasks::tests
+node --test crates/nxa-server/tests/web_tasks.mjs
+```
+
+The macOS fixtures include a real Server process
+with two live jobs, external project removal, SIGTERM cleanup, and single-request
+follow-ups under output truncation and HTTP 503. No live provider is needed.
+
+On 2026-12-27, the macOS arm64 working tree based on `0254b82` passed
+52 focused scheduler, Runtime, Server and Tools tests, 6 Headless tests
+across both feature selections and 10 TUI tests. All 258 Web tests passed,
+including 6 task-view tests. The offline release and installer suites passed
+35 and 1 tests respectively.
+
+Linux arm64 preflight on `2f4d2bf` (Docker Desktop, `rust:1.99-bookworm`,
+offline) passed 48 tests: 36 across Runtime, Schedule, Server and Tools,
+2 Headless capability and mode checks, and 10 TUI tests. The image lacked
+`bwrap`. The 15 ignored sandbox tests and four Headless process tests
+compiled but did not run. This preflight does not establish sandbox support.
+
+At `cfe9996`, [Ubuntu CI](https://github.com/immane/nxa/actions/runs/52109646565)
+provisioned `bubblewrap` and passed all 19 process tests (11 Tools, 4 Server
+and 4 Headless). Linux stdio cleanup checks track an inherited file descriptor
+because sandbox PIDs are not host PIDs. The real Server SIGTERM/project-revocation
+fixture remains macOS-only. The overall run failed Clippy and the HTTP/stdio
+Explore parity test, which compared sessions with different tool capabilities.
+
+### Remaining release checks
+
+- Confirm Clippy and cross-transport parity in a green CI run.
+- Smoke-test the extracted Linux release archive in an eligible development
+  session. Verify task-view negotiation, command collection and cleanup.
+  Record the Linux measurements and release decision before Task 25.
+
+The 24D task views add Web `/tasks` with running-count/dialog
+controls and stdio TUI `:tasks`/`/tasks` views as described above; `Ctrl+B`,
+in-process TUI and restored-session task views remain unimplemented. R11
+keeps valid UTF-8 characters intact across output page boundaries; discarded
+or invalid bytes decode lossily while byte cursors remain absolute. The
+macOS tests cover paging, task controls, workspace removal, session close,
+EOF and stalled stdout cleanup.

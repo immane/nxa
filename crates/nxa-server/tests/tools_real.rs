@@ -137,6 +137,16 @@ fn spawn_tools(mode: nxa_server::ToolsMode) -> u16 {
 /// Waits for the terminal event, then returns exactly `wanted` tool
 /// outcomes. Tool completion alone does not mean the run slot is idle.
 pub(super) fn tool_outcomes(port: u16, session: &str, run: &str, wanted: usize) -> Vec<Value> {
+    observe_tools(port, session, run, wanted, |_| {})
+}
+
+pub(super) fn observe_tools(
+    port: u16,
+    session: &str,
+    run: &str,
+    wanted: usize,
+    mut observe: impl FnMut(&Value),
+) -> Vec<Value> {
     let mut stream = TcpStream::connect(address(port)).expect("loopback connects");
     stream
         .set_read_timeout(Some(Duration::from_secs(15)))
@@ -166,6 +176,7 @@ pub(super) fn tool_outcomes(port: u16, session: &str, run: &str, wanted: usize) 
                     continue;
                 };
                 let event: Value = serde_json::from_str(payload).expect("event JSON");
+                observe(&event);
                 if event["kind"] == "tool-finished" {
                     outcomes.push(event["detail"]["outcome"].clone());
                 }

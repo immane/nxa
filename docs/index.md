@@ -184,8 +184,17 @@ plans shared session assembly and store resolution, followed by Helper and
 inbox consolidation. The storage milestone is the integration point for 22W.
 
 [Task 24: Session task scheduling](tasks/24-session-task-scheduling.md)
-proposes bounded background commands for live sessions, with explicit task
-controls first and optional completion delivery through the shared inbox.
+implements bounded background commands behind the opt-in
+`nxa-cli/session-tasks-internal` feature (enabled by default in the macOS and
+Linux 0.5.4-beta packages and `scripts/install.sh`), with explicit collection
+and opt-in completion delivery through `nxa-schedule`.
+
+Proposed follow-ups, in development order:
+
+1. [Task 25: Core stabilization and modularization](tasks/25-core-stabilization-and-modularization.md) — deliver the `0.6.0-beta` core, define open extension boundaries, measure optional features and separate their distribution. `0.6.x` is the final core repair window; before `0.7` the core's responsibilities and stable contracts are frozen, with small reviewed evolution still allowed afterward.
+2. [Task 26: Conversation rewind](tasks/26-conversation-rewind.md) — return to a user message and edit it before resubmitting.
+3. [Task 27: Foreground to background](tasks/27-foreground-to-background.md) — move a running command into `/tasks` without restarting it.
+4. [Task 28: Code checkpoints](tasks/28-code-checkpoints.md) — restore tracked file edits through an optional extension, independently or alongside rewind.
 
 ## Reading Order
 

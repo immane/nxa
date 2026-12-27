@@ -2,6 +2,26 @@
 
 Status: Implemented subset, revision `1` for operational settings. Provider/model configuration remains a separate revisioned document.
 
+## Session-command ceilings
+
+Task 24 uses fixed experimental ceilings, not new configuration keys:
+2 active jobs per live session, 8 per process, 16 records per session and
+128 records per process. At session capacity the oldest completed record
+is replaced; completed records expire after 300 seconds on registry access
+or the next Server maintenance sweep, including in non-idle sessions.
+At most 128 dispatch identities per session are retained through their
+original deadlines to prevent duplicate starts after record eviction.
+Active owners remain charged through reaping. Each stream retains its last
+16 KiB (4 MiB aggregate tail payload ceiling); each read returns at most
+2048 source bytes, further limited by the tool output budget. The execution
+deadline is the earlier of tool and run deadlines at dispatch; waits do not
+renew it. After 250 ms of unresolved cleanup, report pending cleanup and
+keep ownership. Starts at capacity are denied; controls need no job slot.
+Automatic command notifications expire 60 seconds after completion,
+independently of the longer record retention window. Queue delivery shares
+the existing inbox limits. If the inbox is full, no new turn starts and
+the terminal record remains available for explicit inspection.
+
 ## Effective Configuration
 
 Represent configuration with explicit typed profiles, not an unrestricted runtime map. Relevant groups are:

@@ -386,6 +386,26 @@ pub fn conversation_with_memory(
             ModelContextItem::assistant_text(MEMORY_KEY, format!("{MEMORY_LABEL}{memory}"))?,
         );
     }
+    // A trailing assistant message can be interpreted as a response prefill.
+    // Frame a projection-only tail as a separate exchange before the real
+    // prompt. Keep the source order, tool pairs and history cursor untouched.
+    if let Some(index) = conversation
+        .iter()
+        .rposition(ModelContextItem::starts_exchange)
+        && index + 1 < conversation.len()
+        && conversation[index + 1..].iter().all(|item| {
+            is_retained_evidence(item)
+                || is_context_notice(item)
+                || matches!(item, ModelContextItem::AssistantText { item_key, text, .. }
+                    if item_key.as_str() == MEMORY_KEY && text.as_str().starts_with(MEMORY_LABEL))
+        })
+    {
+        conversation[index..].rotate_left(1);
+        conversation.insert(
+            index,
+            ModelContextItem::user_text("Prior context only; the current request follows.")?,
+        );
+    }
     Ok(conversation)
 }
 
@@ -1849,12 +1869,33 @@ mod tests {
         let items = vec![ModelContextItem::user_text("task").unwrap()];
         let projected = conversation_with_memory(&items, Some("derived facts")).unwrap();
         assert_eq!(items.len(), 1);
-        assert_eq!(projected.len(), 2);
+        assert_eq!(projected.len(), 3);
+        assert_eq!(projected.last(), items.first());
         assert!(
             matches!(&projected[1], ModelContextItem::AssistantText { text, .. } if text.as_str().starts_with(MEMORY_LABEL))
         );
         assert_eq!(memory_bytes(None), 0);
         assert!(memory_bytes(Some("derived facts")) > "derived facts".len());
+    }
+
+    #[test]
+    fn retained_evidence_is_never_an_assistant_prefill_for_a_new_task() {
+        let prompt = ModelContextItem::user_text("save the results").unwrap();
+        let mut items = vec![prompt.clone()];
+        for n in 0..83 {
+            items.push(
+                ModelContextItem::assistant_text(EVIDENCE_KEY, format!("{EVIDENCE_LABEL}{n}"))
+                    .unwrap(),
+            );
+        }
+        for memory in [None, Some("previous task")] {
+            let request = conversation_with_memory(&items, memory).unwrap();
+            assert!(request[0].starts_exchange());
+            assert_eq!(request.last(), Some(&prompt));
+            assert_eq!(&request[request.len() - 84..request.len() - 1], &items[1..]);
+        }
+        items.extend(exchange("live", EffectState::Unknown));
+        assert_eq!(conversation_with_memory(&items, None).unwrap(), items);
     }
 
     #[test]

@@ -20,8 +20,9 @@ return `202` and enter the session FIFO. The same submission ID can recover
 its acknowledgment while retained. `GET /sessions/{id}/inbox` lists pending
 inputs, `DELETE /sessions/{id}/inbox/{submission_id}` removes a pending
 item, and `POST /sessions/{id}/inbox/{submission_id}/start` explicitly
-starts the head once the session can accept a run. Web Send uses queue
-delivery and shows pending items, removal and Resume. Successful runtime
+starts the head once the session can accept a run. Web Send and Cmd/Ctrl+Enter
+use queue delivery, Enter steers an active run, and the client shows pending
+items, removal and Resume. Successful runtime
 completion drives the next execution after the SSE subscriber releases its
 claim. `/btw` invokes `POST /sessions/{id}/side-question` in a live session
 bound to a configured model; it opens a separate answer and usage display.
@@ -47,9 +48,8 @@ below is an nxa choice, not a claim about OpenCode's child delivery default.
 
 | Web/desktop action | Effect |
 | --- | --- |
-| **Send / Enter** | Start a normal run when idle and nothing is pending; otherwise queue the prompt. This preserves the requested nxa default, unlike OpenCode TUI's default steer. |
-| **Steer current task** | Explicit composer action: deliver the message to the active run before its next safe model request. No magic text prefix and no forced interruption. |
-| **Queue** | Add the prompt to the end of the session FIFO. A pending prompt can be removed before delivery. |
+| **Enter** | Start a normal run when idle and nothing is pending. While a run is active, steer that run before its next safe model request. There is no separate Steer button. |
+| **Send (click) / Cmd+Enter / Ctrl+Enter** | Submit normally; when idle start a run, otherwise queue the prompt at the end of the session FIFO. A pending prompt can be removed before delivery. |
 | **`/btw <question>`** | Ask about the accepted conversation so far using the current model. Show an ephemeral answer separately. This is neither steering nor queueing. |
 
 `Shift+Enter` remains a newline. A pending item isn't added to the normal

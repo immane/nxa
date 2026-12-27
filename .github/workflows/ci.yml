@@ -123,6 +123,29 @@ jobs:
         with:
           tool: nextest@0.9.146
 
+      # host_exec and the ignored Linux sandbox checks require bubblewrap,
+      # which the GitHub Ubuntu image does not preinstall. Use Ubuntu's
+      # packaged bwrap and AppArmor profile instead of weakening host policy.
+      # Probe the executor's sandbox flags before the test suite relies on it.
+      - name: Provision Linux sandbox
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y bubblewrap
+          bwrap --version
+          root=$(mktemp -d /tmp/nxa-bwrap-probe.XXXXXX)
+          trap 'rm -rf "$root"' EXIT
+          bwrap --ro-bind / / --die-with-parent --new-session --unshare-all \
+            --proc /proc --dev /dev --share-net \
+            --bind /tmp /tmp --bind "$root" "$root" --chdir "$root" -- \
+            /bin/sh -c 'printf probe > marker && test "$(cat marker)" = probe'
+          bwrap --ro-bind / / --die-with-parent --new-session --unshare-all \
+            --proc /proc --dev /dev \
+            --bind /tmp /tmp --bind "$root" "$root" --chdir "$root" -- \
+            /usr/bin/true
+
       # Optional low-value targets are not even built by default locally.
       # CI also exercises ignored redundancy checks so they cannot rot.
       # Run the full suite once, rather than repeating the behavioral suite.
@@ -198,8 +221,11 @@ jobs:
       - name: Test nxa Web confirmation build patch
         run: node --test website/scripts/nxa-web-confirm-patch.test.mjs
 
-      - name: Test nxa Web themes and palette contrast
-        run: node --test crates/nxa-server/tests/web_themes.mjs crates/nxa-server/tests/web_palettes.mjs
+      - name: Test nxa Web themes, palette contrast and session tasks
+        run: |
+          node --test crates/nxa-server/tests/web_themes.mjs \
+            crates/nxa-server/tests/web_palettes.mjs \
+            crates/nxa-server/tests/web_tasks.mjs
 
       - name: Build Next.js website
         env:

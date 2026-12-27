@@ -141,28 +141,14 @@ impl WeakRuntime {
     }
 }
 
-/// Receipt for a steering input. Accepted input becomes consumed at a model boundary.
-#[derive(Clone)]
-pub struct SteeringReceipt(Arc<std::sync::atomic::AtomicU8>);
-
-impl SteeringReceipt {
-    /// True once the host has taken the input for the active conversation.
-    pub fn consumed(&self) -> bool {
-        self.0.load(Ordering::Acquire) == 1
-    }
-
-    /// Withdraws input only if the model boundary has not claimed it.
-    pub fn withdraw(&self) -> bool {
-        self.0
-            .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-}
+pub use nxa_schedule::SteeringReceipt;
 
 #[cfg(test)]
 type DispatchSample = (RunId, CallId, StdInstant, StdInstant);
 
 struct Shared {
+    #[cfg(all(unix, feature = "session-tasks-internal"))]
+    commands: std::sync::OnceLock<Option<Arc<nxa_schedule::command::Commands>>>,
     #[cfg(test)]
     dispatch_probe: StdMutex<Option<std::sync::mpsc::Sender<DispatchSample>>>,
     live_reasoning: AtomicBool,
@@ -177,7 +163,6 @@ struct Shared {
     has_approval_handler: bool,
     provider: Arc<dyn ProviderPort + Send + Sync>,
     tools: HashMap<String, RegisteredTool>,
-    tool_order: Vec<String>,
     tool_definitions: Vec<ToolSpec>,
     helper_edit_schema: Option<(ToolSpec, CompiledSchema)>,
     session_store: Option<Arc<StdMutex<Box<dyn SessionStore + Send>>>>,
@@ -497,6 +482,7 @@ struct ActiveRun {
     read_only: bool,
     allow_helper_edits: bool,
     child_follow_up: bool,
+    command_follow_up: bool,
     started: StdInstant,
     deadline: StdInstant,
     token: CancellationToken,
@@ -814,6 +800,11 @@ impl Shared {
 }
 
 impl Runtime {
+    #[cfg(all(unix, feature = "session-tasks-internal"))]
+    /// Bind a command lease before the first run, even for explicit-only collection.
+    pub fn bind_commands(&self, commands: Option<Arc<nxa_schedule::command::Commands>>) {
+        self.shared.commands.get_or_init(|| commands);
+    }
     /// Routes metadata-only runtime diagnostics to a host-owned writer instead
     /// of stderr. Install before submitting runs; the host owns file retention.
     /// Write failure falls back to redirected (never terminal) stderr.
@@ -960,7 +951,7 @@ impl Runtime {
             ));
         }
         let mut registry: HashMap<String, RegisteredTool> = HashMap::new();
-        let mut order: Vec<String> = Vec::with_capacity(tools.len());
+        let mut tool_definitions = Vec::with_capacity(tools.len());
         for registration in tools {
             let (tool, access) = registration.into_parts();
             let spec = tool.describe();
@@ -981,7 +972,7 @@ impl Runtime {
                 ));
             }
             let schema = CompiledSchema::compile(spec.input_schema_json())?;
-            order.push(id.name().to_owned());
+            tool_definitions.push(spec.clone());
             registry.insert(
                 id.name().to_owned(),
                 RegisteredTool {
@@ -992,10 +983,6 @@ impl Runtime {
                 },
             );
         }
-        let tool_definitions: Vec<ToolSpec> = order
-            .iter()
-            .filter_map(|name| registry.get(name).map(|tool| tool.spec.clone()))
-            .collect();
         let effective_output_budget = config
             .limits
             .max_tool_output_bytes
@@ -1043,9 +1030,10 @@ impl Runtime {
             has_approval_handler: config.has_approval_handler,
             provider,
             tools: registry,
-            tool_order: order,
             tool_definitions,
             helper_edit_schema: None,
+            #[cfg(all(unix, feature = "session-tasks-internal"))]
+            commands: Default::default(),
             session_store,
             store_uncertain: AtomicBool::new(false),
             state: Mutex::new(State {
@@ -1500,6 +1488,8 @@ impl Runtime {
         let history_omitted = history_omitted_items > 0;
         let history_len = conversation.len();
         let child_follow_up = matches!(&item, ModelContextItem::ChildCompletion(_));
+        let command_follow_up =
+            matches!(&item, ModelContextItem::ChildCompletion(result) if result.is_command());
         conversation.push(item.clone());
         let source_cursor = conversation.len();
         let already_initialized = state.durable_sessions.contains(&session);
@@ -1562,6 +1552,7 @@ impl Runtime {
             read_only,
             allow_helper_edits,
             child_follow_up,
+            command_follow_up,
             started: now,
             deadline,
             token: CancellationToken::new(),
@@ -2464,9 +2455,7 @@ impl Runtime {
         let item = ModelContextItem::user_text(text).ok()?;
         let mut state = self.shared.state.lock().await;
         let active = state.active.as_mut()?;
-        active
-            .steering
-            .retain(|(_, _, receipt)| receipt.0.load(Ordering::Acquire) == 0);
+        active.steering.retain(|(_, _, receipt)| receipt.pending());
         if &active.run != run
             || active.terminal.is_some()
             || active.token.is_cancelled()
@@ -2475,7 +2464,7 @@ impl Runtime {
         {
             return None;
         }
-        let receipt = SteeringReceipt(Arc::new(std::sync::atomic::AtomicU8::new(0)));
+        let receipt = SteeringReceipt::default();
         active.steering.push_back((request, item, receipt.clone()));
         Some(receipt)
     }
@@ -2886,6 +2875,11 @@ impl Runtime {
             {
                 return Err(Terminal::limit("model turn budget exhausted"));
             }
+            if active.command_follow_up && active.turn_seq != 0 {
+                return Err(Terminal::limit(
+                    "command follow-up allows one model request",
+                ));
+            }
             let compacted = if active.pending_compaction.is_some() {
                 // The staged summary owns the transaction; a second reduction
                 // would invalidate its snapshot before the atomic commit.
@@ -3044,6 +3038,11 @@ impl Runtime {
             }
             let context = ProviderContext::new(active.started.elapsed(), active.cancelled, None)
                 .with_control(active.token.clone(), active.deadline);
+            let context = if active.command_follow_up {
+                context.with_single_attempt()
+            } else {
+                context
+            };
             (
                 request,
                 context,
@@ -3270,6 +3269,7 @@ impl Runtime {
                     let adapter_reported_retry = adapter_reported_retry(&events, &prefix);
                     let replayed_without_output = events.len() == 1 && prefix.event_count == 0;
                     if response_validated
+                        && !context.single_attempt()
                         && let Some(ProviderEvent::Failed(error)) = events.last()
                         && provider_access_failure(error)
                     {
@@ -3472,8 +3472,11 @@ impl Runtime {
             let Some(active) = state.active.as_mut().filter(|active| &active.run == run) else {
                 return Ok(());
             };
+            let idle = active.steering.is_empty() && !active.explorations.has_steering();
+            #[cfg(all(unix, feature = "session-tasks-internal"))]
+            let idle = idle && !matches!(self.shared.commands.get(), Some(Some(_)));
             if active.continuation.is_some()
-                || (active.steering.is_empty() && !active.explorations.has_steering())
+                || idle
                 || active.terminal.is_some()
                 || active.token.is_cancelled()
                 || StdInstant::now() >= active.deadline
@@ -3487,11 +3490,7 @@ impl Runtime {
             }
             let mut deliveries = Vec::new();
             for (request, item, receipt) in std::mem::take(&mut active.steering) {
-                if receipt
-                    .0
-                    .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-                    .is_err()
-                {
+                if !receipt.consume() {
                     continue;
                 }
                 let ModelContextItem::UserText(text) = &item else {
@@ -3510,7 +3509,7 @@ impl Runtime {
                 .sum::<usize>()
                 .saturating_add(active.instruction_bytes)
                 .saturating_add(active.context_note_bytes);
-            active.explorations.steer(run, |result| {
+            let mut accept = |result: nxa_core::provider::ChildCompletion| {
                 let item = ModelContextItem::ChildCompletion(result.clone());
                 let next = bytes.saturating_add(item.payload_bytes());
                 if conversation.len() >= self.shared.context_items_bound
@@ -3522,7 +3521,12 @@ impl Runtime {
                 conversation.push(item);
                 deliveries.push(EventPayload::ChildDelivered(result));
                 true
-            });
+            };
+            active.explorations.steer(run, &mut accept);
+            #[cfg(all(unix, feature = "session-tasks-internal"))]
+            if let Some(Some(commands)) = self.shared.commands.get() {
+                commands.steer(run, StdInstant::now(), accept);
+            }
             deliveries
         };
         if deliveries.is_empty() {
@@ -3808,13 +3812,17 @@ impl Runtime {
                     active.token.cancel();
                     return;
                 }
-                prefix
-                    .text
-                    .entry(item_key.clone())
-                    .or_default()
-                    .push_str(&text);
+                let accumulated = prefix.text.entry(item_key.clone()).or_default();
+                let held = possible_projection_echo(accumulated);
+                accumulated.push_str(&text);
                 if active.pending_compaction.is_none() {
-                    buffer_text_fragments(&self.shared, active, run, turn, &item_key, &text);
+                    // Reuse the bounded validation buffer. Never publish a
+                    // possible prefill echo before checking the final batch.
+                    if possible_projection_echo(accumulated) {
+                        return;
+                    }
+                    let visible = if held { accumulated.as_str() } else { &text };
+                    buffer_text_fragments(&self.shared, active, run, turn, &item_key, visible);
                     flush_text(&self.shared, active);
                 }
             }
@@ -4091,9 +4099,20 @@ impl Runtime {
                 }
             }
         }
+        if successful_turn
+            && text_items
+                .iter()
+                .any(|(_, text)| projection_echo(active, text))
+        {
+            return Err(Terminal::failed(runtime_error(
+                ErrorCategory::Protocol,
+                "provider echoed internal context instead of answering the request",
+            )));
+        }
         let mut remaining_prefix: HashMap<String, usize> = prefix
             .text
             .iter()
+            .filter(|(_, text)| !possible_projection_echo(text))
             .map(|(key, text)| (key.clone(), text.len()))
             .collect();
         // Keep the authoritative trace for replay, while publishing only the
@@ -4266,7 +4285,8 @@ impl Runtime {
                 OutputLimitNotice::Empty
             };
             output_limit = Some(kind);
-            recovery_attempted = active.pending_output_retry.is_none()
+            recovery_attempted = !active.command_follow_up
+                && active.pending_output_retry.is_none()
                 && active.continuation.is_none()
                 && continuation.is_none()
                 && continuation_compatible
@@ -4337,6 +4357,7 @@ impl Runtime {
                 if error.category() == ErrorCategory::Cancelled {
                     Err(Terminal::cancelled_with(error))
                 } else if provider_access_failure(&error)
+                    && !active.command_follow_up
                     && active.continuation.is_none()
                     && partial_output
                     && active.access_failure_attempts < MAX_PROVIDER_RECOVERY_ATTEMPTS
@@ -5853,7 +5874,16 @@ impl Runtime {
         } else {
             (outcome, error)
         };
+        #[cfg(all(unix, feature = "session-tasks-internal"))]
+        if let Some(Some(commands)) = self.shared.commands.get() {
+            commands.finish_parent(run, outcome == RunOutcome::Completed);
+        }
         if outcome != RunOutcome::Completed {
+            // Session command workers retain the originating dispatch token.
+            #[cfg(all(unix, feature = "session-tasks-internal"))]
+            if self.shared.commands.get().is_some() {
+                active.token.cancel();
+            }
             active.explorations.cancel_all();
         } else {
             active.explorations.cancel_edits();
@@ -6295,6 +6325,51 @@ fn current_call_id(active: &ActiveRun) -> Option<CallId> {
 
 fn abandon_pending(active: &mut ActiveRun) {
     active.pending.clear();
+}
+
+fn possible_projection_echo(text: &str) -> bool {
+    [nxa_context::EVIDENCE_LABEL, nxa_context::MEMORY_LABEL]
+        .iter()
+        .any(|label| label.starts_with(text) || text.starts_with(label))
+}
+
+// Match the actual projection, not mere mentions of a label. Consecutive
+// assistant items are joined with a newline by Chat Completions.
+fn projection_echo(active: &ActiveRun, mut text: &str) -> bool {
+    if let Some(rest) = text.strip_prefix(nxa_context::MEMORY_LABEL) {
+        let Some(rest) = active
+            .derived_memory
+            .as_deref()
+            .and_then(|m| rest.strip_prefix(m))
+        else {
+            return false;
+        };
+        if rest.is_empty() {
+            return true;
+        }
+        let Some(rest) = rest.strip_prefix('\n') else {
+            return false;
+        };
+        text = rest;
+    }
+    if !text.starts_with(nxa_context::EVIDENCE_LABEL) {
+        return false;
+    }
+    for item in &active.conversation {
+        if is_retained_evidence(item)
+            && let ModelContextItem::AssistantText { text: record, .. } = item
+            && let Some(rest) = text.strip_prefix(record.as_str())
+        {
+            if rest.is_empty() {
+                return true;
+            }
+            let Some(rest) = rest.strip_prefix('\n') else {
+                return false;
+            };
+            text = rest;
+        }
+    }
+    false
 }
 
 fn append_assistant_text(
@@ -10476,6 +10551,46 @@ mod cov_runtime_private {
     /// channels; the covered helpers never invoke it.
     struct NoopProvider;
 
+    #[cfg(all(unix, feature = "session-tasks-internal"))]
+    #[tokio::test]
+    async fn command_steer_requires_active_parent_and_delivers_once() {
+        use nxa_core::provider::{ChildCompletion, ChildStatus};
+        use nxa_schedule::command::{Commands, Delivery};
+        let (runtime, mut streams) = Runtime::new(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(NoopProvider),
+            Vec::new(),
+        );
+        let commands = Arc::new(Commands::default());
+        runtime.bind_commands(Some(commands.clone()));
+        let parent = RunId::new("origin").unwrap();
+        let other = RunId::new("other").unwrap();
+        let notice = commands.register(parent.clone(), Delivery::Steer);
+        let result = ChildCompletion::new(
+            parent.clone(),
+            RequestId::new("command-t1").unwrap(),
+            ChildStatus::Completed,
+            "exit 7".into(),
+            false,
+        )
+        .unwrap();
+        commands.complete(&notice, result.clone(), StdInstant::now());
+        runtime.shared.state.lock().await.active = Some(active_for(&other));
+        assert!(runtime.deliver_steering(&other).await.is_ok());
+        assert!(streams.control.try_recv().is_err());
+        runtime.shared.state.lock().await.active = Some(active_for(&parent));
+        assert!(runtime.deliver_steering(&parent).await.is_ok());
+        assert!(
+            matches!(streams.control.try_recv().unwrap().payload(), EventPayload::ChildDelivered(delivered) if delivered == &result)
+        );
+        assert!(runtime.deliver_steering(&parent).await.is_ok());
+        assert!(streams.control.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn exploration_steering_claims_only_at_its_parent_boundary() {
         use crate::delegation::Job;
@@ -10920,6 +11035,7 @@ mod cov_runtime_private {
             read_only: false,
             allow_helper_edits: false,
             child_follow_up: false,
+            command_follow_up: false,
             started: StdInstant::now(),
             deadline: StdInstant::now() + Duration::from_secs(60),
             token: CancellationToken::new(),
@@ -12873,6 +12989,7 @@ mod cov_runtime_topup_private {
             read_only: false,
             allow_helper_edits: false,
             child_follow_up: false,
+            command_follow_up: false,
             started: now,
             deadline: now + Duration::from_secs(60),
             token: CancellationToken::new(),
@@ -13487,6 +13604,86 @@ mod cov_runtime_topup_private {
                 );
             }
         }
+    }
+
+    #[test]
+    fn streamed_projection_echo_is_not_displayed_or_committed() {
+        test_rt().block_on(async {
+            let mut bed = make_bed(Limits::m0_test(), true, vec![], None, None);
+            let run = run_id("echo");
+            let turn = turn_id("echo");
+            let mut active = active_for(&run);
+            active
+                .conversation
+                .push(ModelContextItem::user_text("save the results").unwrap());
+            let records =
+                ["first", "second"].map(|s| format!("{}{s}", nxa_context::EVIDENCE_LABEL));
+            for text in &records {
+                active.conversation.push(
+                    ModelContextItem::assistant_text(nxa_context::EVIDENCE_KEY, text.clone())
+                        .unwrap(),
+                );
+            }
+            active.derived_memory = Some("previous task".into());
+            let echo = records.join("\n");
+            assert!(projection_echo(
+                &active,
+                &format!("{}previous task\n{echo}", nxa_context::MEMORY_LABEL)
+            ));
+            assert!(!projection_echo(
+                &active,
+                &format!("{echo}\nActual explanation.")
+            ));
+            let original = active.conversation.clone();
+            install(&bed, active).await;
+            let mut prefix = StreamedPrefix::default();
+            for fragment in [&echo[..3], &echo[3..]] {
+                bed.runtime
+                    .publish_provisional(&run, &turn, stop_turn(fragment)[0].clone(), &mut prefix)
+                    .await;
+            }
+            let terminal = bed
+                .runtime
+                .ingest_model_batch(&run, &turn, stop_turn(&echo), &mut prefix)
+                .await
+                .expect_err("echo rejected");
+            assert_eq!(terminal.outcome, RunOutcome::Failed);
+            assert_eq!(terminal.error.unwrap().category(), ErrorCategory::Protocol);
+            assert_eq!(
+                inspect(&bed, |active| active.conversation.clone()).await,
+                Some(original)
+            );
+            assert!(bed.data.try_recv().is_err());
+        });
+    }
+
+    #[test]
+    fn ordinary_stream_diverging_from_projection_label_is_delivered_once() {
+        test_rt().block_on(async {
+            let mut bed = make_bed(Limits::m0_test(), true, vec![], None, None);
+            let run = run_id("ordinary");
+            let turn = turn_id("ordinary");
+            install(&bed, active_for(&run)).await;
+            let mut prefix = StreamedPrefix::default();
+            for fragment in ["nxa ", "is ready"] {
+                bed.runtime
+                    .publish_provisional(&run, &turn, stop_turn(fragment)[0].clone(), &mut prefix)
+                    .await;
+            }
+            let terminal = bed
+                .runtime
+                .ingest_model_batch(&run, &turn, stop_turn("nxa is ready."), &mut prefix)
+                .await
+                .expect_err("completed");
+            assert_eq!(terminal.outcome, RunOutcome::Completed);
+            let mut visible = String::new();
+            while let Ok(event) = bed.data.try_recv() {
+                if let EventPayload::AssistantTextDelta(fragment) = event.payload() {
+                    visible.push_str(&fragment.text);
+                }
+            }
+            assert_eq!(visible, "nxa is ready.");
+        });
     }
 
     #[test]
@@ -15981,15 +16178,15 @@ mod cov_runtime_topup_private {
         )
         .unwrap();
         assert_eq!(
-            runtime.shared.tool_order.len(),
+            runtime.shared.tool_definitions.len(),
             nxa_core::provider::MAX_TOOL_DEFINITIONS
         );
         assert!(
             !runtime
                 .shared
-                .tool_order
+                .tool_definitions
                 .iter()
-                .any(|name| name == "host_archive")
+                .any(|spec| spec.id().name() == "host_archive")
         );
         drop(runtime);
         std::fs::remove_dir_all(directory).unwrap();
@@ -16018,9 +16215,9 @@ mod cov_runtime_topup_private {
         assert!(
             runtime
                 .shared
-                .tool_order
+                .tool_definitions
                 .iter()
-                .any(|name| name == "host_archive")
+                .any(|spec| spec.id().name() == "host_archive")
         );
         assert!(runtime.shared.tool_definitions.iter().any(|spec| {
             spec.id().name() == "host_archive"
