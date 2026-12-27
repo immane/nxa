@@ -39,6 +39,17 @@ pub struct ProjectCompletion {
     pub truncated: bool,
 }
 
+/// Completion prioritizes prefix matches; browsing prioritizes directories.
+/// Within each group paths are lexical, so tied entries are interchangeable.
+pub(crate) fn rank_paths(paths: &mut Vec<(String, bool)>, limit: usize) -> bool {
+    paths.sort_unstable_by(|(a, priority_a), (b, priority_b)| {
+        priority_b.cmp(priority_a).then_with(|| a.cmp(b))
+    });
+    let truncated = paths.len() > limit;
+    paths.truncate(limit);
+    truncated
+}
+
 /// Completes `query` beneath `root`.
 ///
 /// The prefix is matched case-insensitively against relative paths. Prefix
@@ -60,7 +71,7 @@ pub fn complete_project_paths(root: &Path, query: &str, limit: usize) -> Project
     let started = Instant::now();
     let mut visited = 0usize;
     let mut stack = vec![(root, String::new(), 0usize)];
-    let mut matches = Vec::<(bool, String)>::new();
+    let mut matches = Vec::new();
     let mut truncated = false;
     while let Some((directory, prefix, depth)) = stack.pop() {
         if visited >= MAX_VISITED || started.elapsed() >= BUDGET {
@@ -110,7 +121,7 @@ pub fn complete_project_paths(root: &Path, query: &str, limit: usize) -> Project
                     } else {
                         relative.clone()
                     };
-                    matches.push((needle.starts_with(&query), display));
+                    matches.push((display, needle.starts_with(&query)));
                 }
             }
             if is_dir && depth < MAX_DEPTH && !EXCLUDED.contains(&name.as_str()) {
@@ -118,18 +129,9 @@ pub fn complete_project_paths(root: &Path, query: &str, limit: usize) -> Project
             }
         }
     }
-    matches.sort_by(|(prefix_a, path_a), (prefix_b, path_b)| {
-        prefix_b.cmp(prefix_a).then_with(|| path_a.cmp(path_b))
-    });
-    if matches.len() > limit {
-        truncated = true;
-    }
+    truncated |= rank_paths(&mut matches, limit);
     ProjectCompletion {
-        paths: matches
-            .into_iter()
-            .take(limit)
-            .map(|(_, path)| path)
-            .collect(),
+        paths: matches.into_iter().map(|(path, _)| path).collect(),
         truncated,
     }
 }

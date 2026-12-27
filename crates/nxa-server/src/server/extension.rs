@@ -33,10 +33,7 @@ impl Server {
             ));
         }
         if request.path.contains('?') {
-            return Some(json_response(
-                400,
-                &json::error_body("invalid extension request"),
-            ));
+            return Some(error_response(400, "invalid extension request"));
         }
         let (Some(grant), Some(installation)) = (
             request.header("x-nxa-grant"),
@@ -48,7 +45,7 @@ impl Server {
         };
         let Some((session, run)) = nxa_extensions::protocol::events_target(request.route_path())
         else {
-            return Some(json_response(404, &json::error_body("unknown route")));
+            return Some(error_response(404, "unknown route"));
         };
         let scoped = match control.authorize_session(
             grant,
@@ -61,7 +58,7 @@ impl Server {
         };
         let run = match RunId::new(run) {
             Ok(run) => run,
-            Err(_) => return Some(json_response(400, &json::error_body("run id is invalid"))),
+            Err(_) => return Some(error_response(400, "run id is invalid")),
         };
         let Some(entry) = self.session(session) else {
             return Some(extension_error(
@@ -87,7 +84,7 @@ impl Server {
             && !admitted
             && !Self::has_retained_event(&entry, &run)
         {
-            return Some(json_response(404, &json::error_body("unknown run")));
+            return Some(error_response(404, "unknown run"));
         }
         drop(runtime);
         if !Self::extension_run_owned(&entry, &run, grant, installation, session) {
@@ -98,17 +95,14 @@ impl Server {
         {
             let mut streaming = entry.streaming.lock().expect("stream flag lockable");
             if *streaming {
-                return Some(json_response(
-                    409,
-                    &json::error_body("event stream already attached"),
-                ));
+                return Some(error_response(409, "event stream already attached"));
             }
             let pending = entry.pending.lock().expect("pending lockable");
             if pending.runnable_drain().is_some()
                 || pending.deferred_drains.len() >= MAX_EXTENSION_RUNS
                 || (!pending.can_receive_more() && !pending.has_run(&run))
             {
-                return Some(json_response(409, &json::error_body("event drain pending")));
+                return Some(error_response(409, "event drain pending"));
             }
             *streaming = true;
         }
@@ -131,9 +125,9 @@ impl Server {
             .iter()
             .any(|state| state.ordering.active_run() == Some(&run));
         if legacy_retained {
-            return Some(json_response(
+            return Some(error_response(
                 409,
-                &json::error_body("legacy event stream state is retained for this run"),
+                "legacy event stream state is retained for this run",
             ));
         }
         if entry
@@ -142,9 +136,9 @@ impl Server {
             .expect("scoped observed lockable")
             .contains(&run)
         {
-            return Some(json_response(
+            return Some(error_response(
                 409,
-                &json::error_body("events for this run were already consumed"),
+                "events for this run were already consumed",
             ));
         }
         if http::write_sse_headers(stream).is_err() {
@@ -450,7 +444,7 @@ impl Server {
             return extension_error(nxa_extensions::control::ControlError::Forbidden);
         }
         if request.method == "POST" && request.path.contains('?') {
-            return json_response(400, &json::error_body("invalid extension request"));
+            return error_response(400, "invalid extension request");
         }
         let (Some(grant), Some(installation)) = (
             request.header("x-nxa-grant"),
@@ -462,12 +456,12 @@ impl Server {
         match (request.method.as_str(), segments.as_slice()) {
             ("GET", ["", "extensions", "v1", "capabilities"]) => {
                 if request.path.contains('?') {
-                    return json_response(400, &json::error_body("invalid extension request"));
+                    return error_response(400, "invalid extension request");
                 }
                 match control.discover(grant, installation) {
                     Ok(view) => json_response(
                         200,
-                        &body_json(serde_json::json!({
+                        body_json(serde_json::json!({
                             "protocol": { "min": 1, "max": 1 },
                             "features": view.operations,
                             "models": view.models,
@@ -500,12 +494,12 @@ impl Server {
                     {
                         body
                     }
-                    _ => return json_response(400, &json::error_body("invalid extension request")),
+                    _ => return error_response(400, "invalid extension request"),
                 };
                 let provider = body.get("provider").and_then(Value::as_str);
                 let model = body.get("model").and_then(Value::as_str);
                 let (Some(provider), Some(model)) = (provider, model) else {
-                    return json_response(400, &json::error_body("invalid extension request"));
+                    return error_response(400, "invalid extension request");
                 };
                 if !view.models.iter().any(|allowed| allowed == model) {
                     return extension_error(nxa_extensions::control::ControlError::Forbidden);
@@ -524,7 +518,7 @@ impl Server {
                 let (token, session) = match new_session_identity() {
                     Ok(identity) => identity,
                     Err(_) => {
-                        return json_response(503, &json::error_body("session unavailable"));
+                        return error_response(503, "session unavailable");
                     }
                 };
                 let correlation = nxa_extensions::control::OperationCorrelation {
@@ -560,14 +554,11 @@ impl Server {
                         ) {
                             Ok(_) => json_response(
                                 201,
-                                &body_json(serde_json::json!({ "session": token })),
+                                body_json(serde_json::json!({ "session": token })),
                             ),
                             Err(_) => {
                                 control.release_session(grant, &token);
-                                json_response(
-                                    400,
-                                    &json::error_body("session could not be created"),
-                                )
+                                error_response(400, "session could not be created")
                             }
                         }
                     },
@@ -579,7 +570,7 @@ impl Server {
                 let body = match extension_json_body(request) {
                     Some(body) => body,
                     None => {
-                        return json_response(400, &json::error_body("invalid extension request"));
+                        return error_response(400, "invalid extension request");
                     }
                 };
                 let mode = match body.get("delivery") {
@@ -587,7 +578,7 @@ impl Server {
                     Some(Value::String(delivery)) if delivery == "queue" => 1,
                     Some(Value::String(delivery)) if delivery == "steer" => 2,
                     Some(_) => {
-                        return json_response(400, &json::error_body("invalid extension request"));
+                        return error_response(400, "invalid extension request");
                     }
                 };
                 let allowed: &[&str] = match mode {
@@ -596,15 +587,15 @@ impl Server {
                     _ => &["delivery", "input", "profile", "run", "submission_id"],
                 };
                 if !body.keys().all(|key| allowed.contains(&key.as_str())) {
-                    return json_response(400, &json::error_body("invalid extension request"));
+                    return error_response(400, "invalid extension request");
                 }
                 let Some(input) = body.get("input").and_then(Value::as_str) else {
-                    return json_response(400, &json::error_body("invalid extension request"));
+                    return error_response(400, "invalid extension request");
                 };
                 let profile = match body.get("profile") {
                     None => "extension",
                     Some(Value::String(profile)) => profile.as_str(),
-                    _ => return json_response(400, &json::error_body("invalid extension request")),
+                    _ => return error_response(400, "invalid extension request"),
                 };
                 let submission_id = match mode {
                     0 => None,
@@ -614,10 +605,7 @@ impl Server {
                             .and_then(Value::as_str)
                             .and_then(|id| RequestId::new(id).ok())
                         else {
-                            return json_response(
-                                400,
-                                &json::error_body("invalid extension request"),
-                            );
+                            return error_response(400, "invalid extension request");
                         };
                         Some(id)
                     }
@@ -629,10 +617,7 @@ impl Server {
                             .and_then(Value::as_str)
                             .and_then(|run| RunId::new(run).ok())
                         else {
-                            return json_response(
-                                400,
-                                &json::error_body("invalid extension request"),
-                            );
+                            return error_response(400, "invalid extension request");
                         };
                         Some(run)
                     }
@@ -812,9 +797,7 @@ impl Server {
                                 },
                                 &mut accepted_new,
                             )
-                            .unwrap_or_else(|| {
-                                json_response(400, &json::error_body("run was refused"))
-                            });
+                            .unwrap_or_else(|| error_response(400, "run was refused"));
                         if let Some(reservation) = reservation
                             && !accepted_new
                         {
@@ -845,12 +828,12 @@ impl Server {
                     {
                         body
                     }
-                    _ => return json_response(400, &json::error_body("invalid extension request")),
+                    _ => return error_response(400, "invalid extension request"),
                 };
                 let provider = body.get("provider").and_then(Value::as_str);
                 let model = body.get("model").and_then(Value::as_str);
                 let (Some(provider), Some(model)) = (provider, model) else {
-                    return json_response(400, &json::error_body("invalid extension request"));
+                    return error_response(400, "invalid extension request");
                 };
                 if !view.models.iter().any(|allowed| allowed == model) {
                     return extension_error(nxa_extensions::control::ControlError::Forbidden);
@@ -913,14 +896,14 @@ impl Server {
                         ) {
                             Ok(_) => json_response(
                                 200,
-                                &body_json(serde_json::json!({
+                                body_json(serde_json::json!({
                                     "session": session,
                                     "restored": true,
                                 })),
                             ),
                             Err(error) => {
                                 control.release_session(grant, session);
-                                json_response(error.status(), &json::error_body(error.message()))
+                                error_response(error.status(), error.message())
                             }
                         }
                     },
@@ -959,7 +942,7 @@ impl Server {
                 let valid_body =
                     matches!(extension_json_body(request), Some(body) if body.is_empty());
                 if !valid_body {
-                    return json_response(400, &json::error_body("invalid extension request"));
+                    return error_response(400, "invalid extension request");
                 }
                 let correlation = nxa_extensions::control::OperationCorrelation {
                     session: Some((*session).to_owned()),
@@ -968,7 +951,7 @@ impl Server {
                 let run = match RunId::new(*run) {
                     Ok(run) => run,
                     Err(_) => {
-                        return json_response(400, &json::error_body("run id is invalid"));
+                        return error_response(400, "run id is invalid");
                     }
                 };
                 let Some(entry) = self.session(session) else {
@@ -1011,9 +994,8 @@ impl Server {
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
                         }
-                        self.cancel(&current, run.as_str()).unwrap_or_else(|| {
-                            json_response(400, &json::error_body("run was refused"))
-                        })
+                        self.cancel(&current, run.as_str())
+                            .unwrap_or_else(|| error_response(400, "run was refused"))
                     },
                 )
             }
@@ -1042,15 +1024,12 @@ impl Server {
                             })
                             .unwrap_or("");
                         if run.is_empty() {
-                            return json_response(
-                                400,
-                                &json::error_body("invalid extension request"),
-                            );
+                            return error_response(400, "invalid extension request");
                         }
                         let run = match RunId::new(run) {
                             Ok(run) => run,
                             Err(_) => {
-                                return json_response(400, &json::error_body("run id is invalid"));
+                                return error_response(400, "run id is invalid");
                             }
                         };
                         let Some(entry) = self.session(scoped.session()) else {
@@ -1070,10 +1049,9 @@ impl Server {
                             installation,
                             scoped.session(),
                         ) {
-                            let response =
-                                self.snapshot(&entry, run.as_str()).unwrap_or_else(|| {
-                                    json_response(404, &json::error_body("unknown run"))
-                                });
+                            let response = self
+                                .snapshot(&entry, run.as_str())
+                                .unwrap_or_else(|| error_response(404, "unknown run"));
                             if response.status == 404 {
                                 return response;
                             }
@@ -1081,9 +1059,9 @@ impl Server {
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
                         }
-                        let response = self.snapshot(&entry, run.as_str()).unwrap_or_else(|| {
-                            json_response(404, &json::error_body("unknown run"))
-                        });
+                        let response = self
+                            .snapshot(&entry, run.as_str())
+                            .unwrap_or_else(|| error_response(404, "unknown run"));
                         // Do not deliver data if the scope was revoked or
                         // expired or the run/session ownership changed while
                         // the snapshot was being collected.
@@ -1114,7 +1092,7 @@ impl Server {
                     Err(error) => extension_error(error),
                 }
             }
-            _ => json_response(404, &json::error_body("unknown route")),
+            _ => error_response(404, "unknown route"),
         }
     }
 
@@ -1164,7 +1142,7 @@ impl Server {
         dispatch: impl FnOnce() -> Response,
     ) -> Response {
         let Some(operation_id) = request.header("x-nxa-operation") else {
-            return json_response(400, &json::error_body("operation identity is required"));
+            return error_response(400, "operation identity is required");
         };
         match control.begin_operation_correlated(
             token,
@@ -1196,10 +1174,7 @@ impl Server {
                 }
                 match ticket.finish(Some((response.status, response.body.clone()))) {
                     Ok(()) => response,
-                    Err(_) => json_response(
-                        503,
-                        &json::error_body("extension operation outcome is uncertain"),
-                    ),
+                    Err(_) => error_response(503, "extension operation outcome is uncertain"),
                 }
             }
             Err(error) => extension_error(error),
@@ -1228,7 +1203,7 @@ fn extension_json_body(request: &Request) -> Option<serde_json::Map<String, Valu
 
 fn extension_error(error: nxa_extensions::control::ControlError) -> Response {
     let (status, message) = nxa_extensions::protocol::error_reply(error);
-    json_response(status, &json::error_body(message))
+    error_response(status, message)
 }
 
 #[cfg(test)]

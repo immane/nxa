@@ -1688,12 +1688,11 @@ impl Inner {
     }
 
     fn serialize_ledger(&self) -> Result<Vec<u8>, ControlError> {
-        let mut floor_keys: Vec<_> = self.floors.keys().cloned().collect();
-        floor_keys.sort();
-        let floors: Vec<Value> = floor_keys
+        let mut floor_entries: Vec<_> = self.floors.iter().collect();
+        floor_entries.sort_unstable_by_key(|(key, _)| *key);
+        let floors: Vec<Value> = floor_entries
             .into_iter()
-            .map(|(principal, installation)| {
-                let generation = self.floors[&(principal.clone(), installation.clone())];
+            .map(|((principal, installation), generation)| {
                 json!({
                     "principal": principal,
                     "installation": installation,
@@ -1701,11 +1700,10 @@ impl Inner {
                 })
             })
             .collect();
-        let mut scope_keys: Vec<_> = self.scopes.keys().cloned().collect();
-        scope_keys.sort();
-        let mut scopes = Vec::with_capacity(scope_keys.len());
-        for key in scope_keys {
-            let record = &self.scopes[&key];
+        let mut scope_entries: Vec<_> = self.scopes.iter().collect();
+        scope_entries.sort_unstable_by_key(|(key, _)| *key);
+        let mut scopes = Vec::with_capacity(scope_entries.len());
+        for (key, record) in scope_entries {
             let mut receipts: Vec<&Receipt> = record.receipts.iter().collect();
             receipts.sort_by(|left, right| left.operation_id.cmp(&right.operation_id));
             let operations: Vec<Value> = receipts

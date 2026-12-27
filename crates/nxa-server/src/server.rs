@@ -388,7 +388,7 @@ fn inbox_list(
         .collect();
     json_response(
         200,
-        &body_json(serde_json::json!({
+        body_json(serde_json::json!({
         "items": items, "recent": recent, "paused": inbox.paused,
         "active_run": active_run.map(RunId::as_str),
         "pending_child_results": pending_handoffs,
@@ -398,23 +398,20 @@ fn inbox_list(
 }
 
 fn inbox_conflicting_id() -> Response {
-    json_response(
-        409,
-        &json::error_body("submission id already identifies another input"),
-    )
+    error_response(409, "submission id already identifies another input")
 }
 
 fn inbox_queued(id: &RequestId) -> Response {
     json_response(
         202,
-        &body_json(serde_json::json!({"reply": "queued", "id": id.as_str()})),
+        body_json(serde_json::json!({"reply": "queued", "id": id.as_str()})),
     )
 }
 
 fn inbox_steering(id: &RequestId) -> Response {
     json_response(
         202,
-        &body_json(serde_json::json!({"reply": "steering", "id": id.as_str()})),
+        body_json(serde_json::json!({"reply": "steering", "id": id.as_str()})),
     )
 }
 
@@ -426,24 +423,22 @@ fn inbox_decision_response(id: Option<&RequestId>, decision: InboxDecision) -> R
         }
         InboxDecision::Started(run) => json_response(
             201,
-            &body_json(serde_json::json!({"reply": "accepted", "run": run.as_str()})),
+            body_json(serde_json::json!({"reply": "accepted", "run": run.as_str()})),
         ),
         InboxDecision::Removed => {
-            json_response(200, &body_json(serde_json::json!({"reply": "removed"})))
+            json_response(200, body_json(serde_json::json!({"reply": "removed"})))
         }
         InboxDecision::Conflict => inbox_conflicting_id(),
-        InboxDecision::AlreadyRemoved => json_response(
+        InboxDecision::AlreadyRemoved => {
+            error_response(409, "submission was removed; use a new id")
+        }
+        InboxDecision::AlreadyDelivered => {
+            error_response(409, "steering input was already delivered")
+        }
+        InboxDecision::Full => error_response(409, INBOX_FULL_MESSAGE),
+        InboxDecision::ImagesFull => error_response(
             409,
-            &json::error_body("submission was removed; use a new id"),
-        ),
-        InboxDecision::AlreadyDelivered => json_response(
-            409,
-            &json::error_body("steering input was already delivered"),
-        ),
-        InboxDecision::Full => json_response(409, &json::error_body(INBOX_FULL_MESSAGE)),
-        InboxDecision::ImagesFull => json_response(
-            409,
-            &json::error_body("the inbox's image budget is full; wait for a queued image to start"),
+            "the inbox's image budget is full; wait for a queued image to start",
         ),
     }
 }
@@ -2264,10 +2259,7 @@ impl Server {
                             Some(self.extension_route(&request, control))
                         }
                     } else {
-                        Some(json_response(
-                            403,
-                            &json::error_body("host or origin is not allowed"),
-                        ))
+                        Some(error_response(403, "host or origin is not allowed"))
                     };
                     if let Some(response) = response {
                         write_logged_response(&mut stream, Some(&request), &response, started);
@@ -2297,28 +2289,20 @@ impl Server {
                 };
                 let response = match auth::authorize(&request, port, token, required) {
                     Ok(()) => self.route(&request, &mut stream),
-                    Err(auth::AccessError::Unauthorized) => Some(json_response(
-                        401,
-                        &json::error_body("bearer authentication required"),
-                    )),
-                    Err(auth::AccessError::Forbidden) => Some(json_response(
-                        403,
-                        &json::error_body("host or origin is not allowed"),
-                    )),
-                    Err(auth::AccessError::NotReady) => Some(json_response(
+                    Err(auth::AccessError::Unauthorized) => {
+                        Some(error_response(401, "bearer authentication required"))
+                    }
+                    Err(auth::AccessError::Forbidden) => {
+                        Some(error_response(403, "host or origin is not allowed"))
+                    }
+                    Err(auth::AccessError::NotReady) => Some(error_response(
                         503,
-                        &json::error_body("server authentication is not configured"),
+                        "server authentication is not configured",
                     )),
                 };
                 (Some(request), response)
             }
-            Err(error) => (
-                None,
-                Some(json_response(
-                    error.status,
-                    &json::error_body(error.message),
-                )),
-            ),
+            Err(error) => (None, Some(error_response(error.status, error.message))),
         };
         if let Some(response) = response {
             write_logged_response(&mut stream, request.as_ref(), &response, started);
@@ -2339,10 +2323,7 @@ impl Server {
             }) {
                 Some(value) => value,
                 None => {
-                    return Some(json_response(
-                        400,
-                        &json::error_body("plugin request is invalid"),
-                    ));
+                    return Some(error_response(400, "plugin request is invalid"));
                 }
             }
         } else if request.body.is_empty() {
@@ -2351,10 +2332,7 @@ impl Server {
             match serde_json::from_slice(&request.body) {
                 Ok(value) => value,
                 Err(_) => {
-                    return Some(json_response(
-                        400,
-                        &json::error_body("request body is invalid"),
-                    ));
+                    return Some(error_response(400, "request body is invalid"));
                 }
             }
         };
@@ -2389,49 +2367,35 @@ impl Server {
             let writable = false;
             if !writable {
                 if self.config_path.is_some() {
-                    return Some(json_response(
+                    return Some(error_response(
                         501,
-                        &json::error_body(
-                            "explicit provider files are read-only on Windows; launch without --config and NXA_CONFIG to edit managed settings",
-                        ),
+                        "explicit provider files are read-only on Windows; launch without --config and NXA_CONFIG to edit managed settings",
                     ));
                 }
                 return Some(unavailable_on_windows());
             }
         }
         match route {
-            Route::Health => Some(json_response(200, &body_json(crate::json::health_json()))),
+            Route::Health => Some(json_response(200, body_json(crate::json::health_json()))),
             Route::DesktopLogin => {
                 let Some(code) = body_str(body, "code") else {
-                    return Some(json_response(
-                        401,
-                        &json::error_body("desktop login failed"),
-                    ));
+                    return Some(error_response(401, "desktop login failed"));
                 };
                 let Some(token) = self.redeem_desktop_login(code) else {
-                    return Some(json_response(
-                        401,
-                        &json::error_body("desktop login failed"),
-                    ));
+                    return Some(error_response(401, "desktop login failed"));
                 };
                 Some(json_response(
                     200,
-                    &body_json(serde_json::json!({ "token": token })),
+                    body_json(serde_json::json!({ "token": token })),
                 ))
             }
             Route::IssueDesktopLogin => {
                 let Some(code) = body_str(body, "code") else {
-                    return Some(json_response(
-                        400,
-                        &json::error_body("invalid login request"),
-                    ));
+                    return Some(error_response(400, "invalid login request"));
                 };
                 match self.issue_desktop_login(code) {
-                    Ok(()) => Some(json_response(204, b"")),
-                    Err(_) => Some(json_response(
-                        400,
-                        &json::error_body("invalid login request"),
-                    )),
+                    Ok(()) => Some(json_response(204, Vec::new())),
+                    Err(_) => Some(error_response(400, "invalid login request")),
                 }
             }
             Route::ListSessions => Some(self.saved_sessions_page(request.query("cursor"))),
@@ -2456,7 +2420,7 @@ impl Server {
                 let task_completions = match body.get("task_completions") {
                     None => false,
                     Some(Value::Bool(enabled)) => *enabled,
-                    _ => return Some(json_response(400, &json::error_body("task_completions must be a boolean"))),
+                    _ => return Some(error_response(400, "task_completions must be a boolean")),
                 };
                 match self.create_session_inner(provider, model, project, delegation, task_completions) {
                     Ok(token) => {
@@ -2477,12 +2441,9 @@ impl Server {
                         if let Some(project) = project {
                             reply["project"] = Value::String(project.to_owned());
                         }
-                        Some(json_response(201, &body_json(reply)))
+                        Some(json_response(201, body_json(reply)))
                     }
-                    Err(error) => Some(json_response(
-                        error.status(),
-                        &json::error_body(error.message()),
-                    )),
+                    Err(error) => Some(error_response(error.status(), error.message())),
                 }
             }
             Route::RestoreSaved { session } => {
@@ -2495,12 +2456,12 @@ impl Server {
                     Err(response) => return Some(response),
                 };
                 let binding = if let Some(store)=self.session_store.as_ref().filter(|s|s.indexed()){
-                    let Ok(id)=SessionId::new(session) else{return Some(json_response(400,&json::error_body("invalid session")))};
+                    let Ok(id)=SessionId::new(session) else{return Some(error_response(400, "invalid session"))};
                     match store.saved_identity(&id){
                         Ok(Some((project,_,_))) if project==DEFAULT_PROJECT_ID && self.catalog_root().is_none()=>Some(None),
                         Ok(Some((project,_,_)))=>Some(Some(project)),
-                        Ok(None)=>return Some(json_response(404,&json::error_body("saved session was not found"))),
-                        Err(_)=>return Some(json_response(503,&json::error_body("session index is unavailable"))),
+                        Ok(None)=>return Some(error_response(404, "saved session was not found")),
+                        Err(_)=>return Some(error_response(503, "session index is unavailable")),
                     }
                 }else{self
                     .session_projects
@@ -2512,16 +2473,13 @@ impl Server {
                 if let (Some(requested), Some(bound)) = (project, &binding)
                     && Some(requested) != bound.as_deref()
                 {
-                    return Some(json_response(
-                        409,
-                        &json::error_body("requested project conflicts with the saved project"),
-                    ));
+                    return Some(error_response(409, "requested project conflicts with the saved project"));
                 }
                 let project = self.session_project(binding.as_ref().map_or(project, |bound| bound.as_deref()));
                 match self.restore_session(session, provider, model, project, delegation) {
                     Ok(token) => Some(json_response(
                         200,
-                        &body_json(serde_json::json!({
+                        body_json(serde_json::json!({
                             "session": token,
                             "restored": true,
                             "project": project,
@@ -2529,10 +2487,7 @@ impl Server {
                             "writable_helpers": self.session_writable_helpers(&token),
                         })),
                     )),
-                    Err(error) => Some(json_response(
-                        error.status(),
-                        &json::error_body(error.message()),
-                    )),
+                    Err(error) => Some(error_response(error.status(), error.message())),
                 }
             }
             Route::ImportSessionProjects => Some(self.import_session_projects(body)),
@@ -2551,10 +2506,7 @@ impl Server {
                         value => match value.parse::<u64>() {
                             Ok(cursor) if cursor > 0 => cursor,
                             _ => {
-                                return Some(json_response(
-                                    400,
-                                    &json::error_body("invalid history cursor"),
-                                ));
+                                return Some(error_response(400, "invalid history cursor"));
                             }
                         },
                     };
@@ -2572,10 +2524,7 @@ impl Server {
             #[cfg(any(unix, all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
             Route::ProjectImage { session } => self.with_session(session, |entry| {
                 let Some(path) = body_str(body, "path") else {
-                    return Some(json_response(
-                        400,
-                        &json::error_body("image path is required"),
-                    ));
+                    return Some(error_response(400, "image path is required"));
                 };
                 let response = match entry
                     .project_images
@@ -2583,18 +2532,15 @@ impl Server {
                     .map(|reader| reader.read(path))
                 {
                     Some(Ok(bytes)) => Response::new(200, "application/octet-stream", bytes),
-                    Some(Err(message)) => json_response(404, &json::error_body(message)),
-                    None => json_response(404, &json::error_body("project image is unavailable")),
+                    Some(Err(message)) => error_response(404, message),
+                    None => error_response(404, "project image is unavailable"),
                 };
                 Some(response)
             }),
             Route::DeleteSaved { session } => Some(self.delete_saved_session(session)),
             Route::StageAttachments { session } => self.with_session(session, |entry| {
                 if entry.provider.is_none() {
-                    return Some(json_response(
-                        409,
-                        &json::error_body("attachments need a configured model"),
-                    ));
+                    return Some(error_response(409, "attachments need a configured model"));
                 }
                 let result = entry
                     .attachments
@@ -2603,9 +2549,9 @@ impl Server {
                     .stage(body);
                 Some(match result {
                     Ok(()) => {
-                        json_response(201, &body_json(serde_json::json!({"reply": "staged"})))
+                        json_response(201, body_json(serde_json::json!({"reply": "staged"})))
                     }
-                    Err((status, message)) => json_response(status, &json::error_body(message)),
+                    Err((status, message)) => error_response(status, message),
                 })
             }),
             Route::SubmitRun { session } => self.with_session(session, |entry| {
@@ -2625,15 +2571,12 @@ impl Server {
             }),
             Route::SideQuestion { session } => self.with_session(session, |entry| {
                 let Some(provider) = entry.provider.as_deref() else {
-                    return Some(json_response(
-                        409,
-                        &json::error_body("side questions need a configured model"),
-                    ));
+                    return Some(error_response(409, "side questions need a configured model"));
                 };
                 let (adapter, _) = match self.select_provider(provider, entry.model.as_deref()) {
                     Ok(selection) => selection,
                     Err(error) => {
-                        return Some(json_response(error.status, &json::error_body(error.message)));
+                        return Some(error_response(error.status, error.message));
                     }
                 };
                 let runtime = match entry
@@ -2643,7 +2586,7 @@ impl Server {
                     .with_provider(Arc::new(adapter))
                 {
                     Ok(runtime) => runtime,
-                    Err(_) => return Some(json_response(400, &json::error_body("provider capabilities do not satisfy runtime requirements"))),
+                    Err(_) => return Some(error_response(400, "provider capabilities do not satisfy runtime requirements")),
                 };
                 let question = body_str(body, "question").unwrap_or("");
                 Some(
@@ -2653,7 +2596,7 @@ impl Server {
                     {
                         Ok((answer, usage)) => json_response(
                             200,
-                            &body_json(serde_json::json!({
+                            body_json(serde_json::json!({
                                 "answer": answer, "usage": json::usage_json(&usage)
                             })),
                         ),
@@ -2665,7 +2608,7 @@ impl Server {
                             };
                             json_response(
                                 status,
-                                &body_json(serde_json::json!({ "error": error.message() })),
+                                body_json(serde_json::json!({ "error": error.message() })),
                             )
                         }
                     },
@@ -2674,7 +2617,7 @@ impl Server {
             #[cfg(unix)]
             Route::HelperPreview { session, run, job } => self.with_session(session, |entry| {
                 let (Ok(run), Ok(job)) = (RunId::new(run), RequestId::new(job)) else {
-                    return Some(json_response(400, &json::error_body("invalid helper identity")));
+                    return Some(error_response(400, "invalid helper identity"));
                 };
                 let runtime = entry.runtime.lock().expect("runtime lockable").clone();
                 Some(match self.handle.block_on(runtime.exploration_preview(&run, &job)) {
@@ -2687,9 +2630,9 @@ impl Server {
                         if !preview.edits.is_empty() {
                             value["edits"] = exploration::edits_json(&preview.edits);
                         }
-                        json_response(200, &body_json(value))
+                        json_response(200, body_json(value))
                     },
-                    None => json_response(404, &json::error_body("unknown helper")),
+                    None => error_response(404, "unknown helper"),
                 })
             }),
             Route::ListInbox { session } => self.with_session(session, |entry| {
@@ -2761,7 +2704,7 @@ impl Server {
                     self.drain_ready_inbox(&entry);
                     response
                 }
-                None => Some(json_response(404, &json::error_body("unknown session"))),
+                None => Some(error_response(404, "unknown session")),
             },
             Route::Config => Some(self.config_summary()),
             Route::UpdateThinking => Some(self.update_thinking(body)),
@@ -2773,7 +2716,7 @@ impl Server {
             Route::UpsertModel => Some(self.upsert_model(None, body)),
             Route::EditModel { model } => Some(self.upsert_model(Some(model), body)),
             Route::RemoveModel { model } => Some(self.remove_model(model)),
-            Route::Projects => Some(json_response(200, &self.projects_body())),
+            Route::Projects => Some(json_response(200, self.projects_body())),
             #[cfg(unix)]
             Route::Skills => Some(self.local_skills(None)),
             #[cfg(unix)]
@@ -2795,7 +2738,7 @@ impl Server {
                     _ if self.catalog_root().is_some() => {
                         let mut catalog = self.projects.lock().expect("projects lockable");
                         if self.reload_projects_locked(&mut catalog).is_err() {
-                            return Some(json_response(503, &json::error_body("project catalog is unavailable")));
+                            return Some(error_response(503, "project catalog is unavailable"));
                         }
                         catalog
                             .find(project)
@@ -2823,14 +2766,14 @@ impl Server {
                             .collect();
                         json_response(
                             200,
-                            &body_json(serde_json::json!({
+                            body_json(serde_json::json!({
                                 "items": items,
                                 "truncated": browse.truncated,
                             })),
                         )
                     }
                     None => {
-                        json_response(404, &json::error_body("project directory is unavailable"))
+                        error_response(404, "project directory is unavailable")
                     }
                 })
             }
@@ -2854,7 +2797,7 @@ impl Server {
                 Some(self.remove_project_inner(project, true))
             }
             Route::RenameProject { project } => Some(self.rename_project(project, body)),
-            Route::NotFound => Some(json_response(404, &json::error_body("unknown route"))),
+            Route::NotFound => Some(error_response(404, "unknown route")),
         }
     }
 
@@ -2866,7 +2809,7 @@ impl Server {
     ) -> Option<Response> {
         match self.session(token) {
             Some(entry) => handler(entry),
-            None => Some(json_response(404, &json::error_body("unknown session"))),
+            None => Some(error_response(404, "unknown session")),
         }
     }
 
@@ -2884,7 +2827,7 @@ impl Server {
             .expect("sessions lockable")
             .get(token)
             .cloned()
-            .ok_or_else(|| json_response(404, &json::error_body("unknown session")))?;
+            .ok_or_else(|| error_response(404, "unknown session"))?;
         if session
             .extension_owner
             .lock()
@@ -2892,9 +2835,9 @@ impl Server {
             .is_some()
             || session.commands.is_none()
         {
-            return Err(json_response(
+            return Err(error_response(
                 403,
-                &json::error_body("task views are unavailable for this session"),
+                "task views are unavailable for this session",
             ));
         }
         if !session
@@ -2902,9 +2845,9 @@ impl Server {
             .as_ref()
             .is_some_and(nxa_tools::SessionTasks::authorized)
         {
-            return Err(json_response(
+            return Err(error_response(
                 409,
-                &json::error_body("command session is no longer available"),
+                "command session is no longer available",
             ));
         }
         Ok(session)
@@ -2924,7 +2867,7 @@ impl Server {
             .as_ref()
             .expect("eligible task session owns commands");
         match commands.inspect("list", None, None, 0) {
-            Ok(tasks) => json_response(200, &body_json(serde_json::json!({ "tasks": tasks }))),
+            Ok(tasks) => json_response(200, body_json(serde_json::json!({ "tasks": tasks }))),
             Err(message) => task_error_response(message),
         }
     }
@@ -2944,7 +2887,7 @@ impl Server {
             Some(value) => match value.parse::<u64>() {
                 Ok(offset) => offset,
                 Err(_) => {
-                    return json_response(400, &json::error_body("invalid output offset"));
+                    return error_response(400, "invalid output offset");
                 }
             },
         };
@@ -2953,7 +2896,7 @@ impl Server {
             .as_ref()
             .expect("eligible task session owns commands");
         match commands.inspect("output", Some(task), Some(stream), offset) {
-            Ok(page) => json_response(200, &body_json(page)),
+            Ok(page) => json_response(200, body_json(page)),
             Err(message) => task_error_response(message),
         }
     }
@@ -2968,17 +2911,14 @@ impl Server {
             Err(response) => return response,
         };
         if !body.as_object().is_some_and(|fields| fields.is_empty()) {
-            return json_response(
-                400,
-                &json::error_body("task stop body must be an empty object"),
-            );
+            return error_response(400, "task stop body must be an empty object");
         }
         let commands = entry
             .commands
             .as_ref()
             .expect("eligible task session owns commands");
         match commands.inspect("stop", Some(task), None, 0) {
-            Ok(snapshot) => json_response(200, &body_json(snapshot)),
+            Ok(snapshot) => json_response(200, body_json(snapshot)),
             Err(message) => task_error_response(message),
         }
     }
@@ -2994,7 +2934,7 @@ impl Server {
         let Some(store) = self.session_store.clone() else {
             return json_response(
                 200,
-                &body_json(serde_json::json!({ "enabled": false, "sessions": [] })),
+                body_json(serde_json::json!({ "enabled": false, "sessions": [] })),
             );
         };
         let live: std::collections::HashSet<String> = self
@@ -3008,17 +2948,14 @@ impl Server {
             use nxa_core::store::SessionCursor;
             let cursor = if let Some(token) = cursor {
                 let Some(cursor) = SessionCursor::decode(token) else {
-                    return json_response(400, &json::error_body("invalid session cursor"));
+                    return error_response(400, "invalid session cursor");
                 };
                 Some(cursor)
             } else {
                 None
             };
             let Ok(page) = store.list_page(cursor.as_ref(), 100) else {
-                return json_response(
-                    409,
-                    &json::error_body("session listing changed or unavailable; refresh"),
-                );
+                return error_response(409, "session listing changed or unavailable; refresh");
             };
             let next = page.next.map(|c| c.encode());
             let items = page.sessions.into_iter().zip(page.projects).map(|(m, project)| {
@@ -3030,7 +2967,7 @@ impl Server {
             }).collect::<Vec<_>>();
             return json_response(
                 200,
-                &body_json(
+                body_json(
                     serde_json::json!({"enabled":true,"project_bindings":true,"sessions":items,"next_cursor":next}),
                 ),
             );
@@ -3038,7 +2975,7 @@ impl Server {
         let sessions = match store.list_sessions(nxa_core::store::MAX_SESSIONS) {
             Ok(sessions) => sessions,
             Err(_) => {
-                return json_response(503, &json::error_body("session store is unavailable"));
+                return error_response(503, "session store is unavailable");
             }
         };
         let (project_bindings, bindings) = self
@@ -3106,12 +3043,12 @@ impl Server {
             }
             document
         };
-        json_response(200, &body_json(document))
+        json_response(200, body_json(document))
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     fn select_desktop_session(&self, body: &Value) -> Response {
-        let fail = |status, message| json_response(status, &json::error_body(message));
+        let fail = error_response;
         let (Some(selection), Some(store), Some(_)) = (
             &self.windows_selection,
             &self.session_store,
@@ -3143,13 +3080,13 @@ impl Server {
             .expect("desktop selection lockable")
             .save(id.as_ref())
         {
-            Ok(()) => json_response(204, b""),
+            Ok(()) => json_response(204, Vec::new()),
             Err(_) => fail(503, "desktop session selection could not be saved"),
         }
     }
 
     fn import_session_projects(&self, body: &Value) -> Response {
-        let fail = |status, message| json_response(status, &json::error_body(message));
+        let fail = error_response;
         if self.auth_token.is_none() || self.catalog_root().is_none() {
             return fail(409, "project import requires authenticated local projects");
         }
@@ -3211,7 +3148,7 @@ impl Server {
         bindings.entries = entries;
         json_response(
             200,
-            &body_json(serde_json::json!({ "imported": requested.len() })),
+            body_json(serde_json::json!({ "imported": requested.len() })),
         )
     }
 
@@ -3230,12 +3167,12 @@ impl Server {
         important: bool,
     ) -> Response {
         let Some(store) = self.session_store.clone() else {
-            return json_response(409, &json::error_body("session persistence is not enabled"));
+            return error_response(409, "session persistence is not enabled");
         };
         let session = match SessionId::new(session) {
             Ok(session) => session,
             Err(_) => {
-                return json_response(400, &json::error_body("session identity is invalid"));
+                return error_response(400, "session identity is invalid");
             }
         };
         let store = self
@@ -3255,30 +3192,27 @@ impl Server {
             match store.saved_identity(&session) {
                 Ok(Some((_, revision, generation))) => (revision, Some(generation)),
                 Ok(None) => {
-                    return json_response(404, &json::error_body("saved session was not found"));
+                    return error_response(404, "saved session was not found");
                 }
                 Err(_) => {
-                    return json_response(503, &json::error_body("session index unavailable"));
+                    return error_response(503, "session index unavailable");
                 }
             }
         } else {
             match store.load_session(&session) {
                 Ok(checkpoint) => (checkpoint.logical_revision(), None),
                 Err(_) => {
-                    return json_response(404, &json::error_body("saved session was not found"));
+                    return error_response(404, "saved session was not found");
                 }
             }
         };
         let last = match store.last_source_sequence(&session) {
             Ok(last) => last,
             Err(error) if error.retry() == nxa_core::RetryGuidance::RetryAfterBackoff => {
-                return json_response(
-                    409,
-                    &json::error_body("saved session is in use by another writer"),
-                );
+                return error_response(409, "saved session is in use by another writer");
             }
             Err(_) => {
-                return json_response(503, &json::error_body("session history is unavailable"));
+                return error_response(503, "session history is unavailable");
             }
         };
         // Each read pins its own lease. A delete and recreation between
@@ -3296,22 +3230,19 @@ impl Server {
                 let start = cursor.saturating_sub(101).max(1);
                 let count = (cursor - start) as usize;
                 let Ok(mut records) = store.load_source_records(&session, start - 1, count) else {
-                    return json_response(503, &json::error_body("session history is unavailable"));
+                    return error_response(503, "session history is unavailable");
                 };
                 while records.last().is_some_and(|r| r.sequence() < cursor - 1) {
                     let after = records.last().unwrap().sequence();
                     let Ok(tail) =
                         store.load_source_records(&session, after, (cursor - 1 - after) as usize)
                     else {
-                        return json_response(
-                            503,
-                            &json::error_body("session history is unavailable"),
-                        );
+                        return error_response(503, "session history is unavailable");
                     };
                     records = tail;
                 }
                 if records.last().is_none_or(|r| r.sequence() != cursor - 1) {
-                    return json_response(409, &json::error_body("history changed; refresh"));
+                    return error_response(409, "history changed; refresh");
                 }
                 scanned += records.len();
                 let end = cursor;
@@ -3341,11 +3272,11 @@ impl Server {
             }
             items.reverse();
             if changed() {
-                return json_response(409, &json::error_body("history changed; refresh"));
+                return error_response(409, "history changed; refresh");
             }
             return json_response(
                 200,
-                &body_json(serde_json::json!({
+                body_json(serde_json::json!({
                     "session": session.as_str(),
                     "items": items,
                     "last_sequence": last,
@@ -3358,17 +3289,17 @@ impl Server {
         let records = match store.load_source_records(&session, after, limit) {
             Ok(records) => records,
             Err(_) => {
-                return json_response(503, &json::error_body("session history is unavailable"));
+                return error_response(503, "session history is unavailable");
             }
         };
         if changed() {
-            return json_response(409, &json::error_body("history changed; refresh"));
+            return error_response(409, "history changed; refresh");
         }
         let next_after = records.last().map_or(after, |record| record.sequence());
         let items: Vec<Value> = records.iter().map(json::history_item_json).collect();
         json_response(
             200,
-            &body_json(serde_json::json!({
+            body_json(serde_json::json!({
                 "session": session.as_str(),
                 "logical_revision": revision,
                 "generation":generation,
@@ -3382,20 +3313,15 @@ impl Server {
     /// Deletes history and closes its open runtime if no work is in progress.
     fn delete_saved_session(&self, session: &str) -> Response {
         let Some(store) = self.session_store.clone() else {
-            return json_response(409, &json::error_body("session persistence is not enabled"));
+            return error_response(409, "session persistence is not enabled");
         };
         let session = match SessionId::new(session) {
             Ok(session) => session,
             Err(_) => {
-                return json_response(400, &json::error_body("session identity is invalid"));
+                return error_response(400, "session identity is invalid");
             }
         };
-        let busy = || {
-            json_response(
-                409,
-                &json::error_body("session is busy; try again after the run finishes"),
-            )
-        };
+        let busy = || error_response(409, "session is busy; try again after the run finishes");
         let id = session.as_str();
         let candidate = self
             .sessions
@@ -3435,10 +3361,10 @@ impl Server {
                     .map(|saved| saved.iter().any(|entry| entry.session == session))
             };
             let Ok(exists) = exists else {
-                return json_response(503, &json::error_body("session store is unavailable"));
+                return error_response(503, "session store is unavailable");
             };
             if !exists {
-                return json_response(404, &json::error_body("saved session was not found"));
+                return error_response(404, "saved session was not found");
             }
             let owner = candidate
                 .as_ref()
@@ -3453,10 +3379,7 @@ impl Server {
                 if error.retry() == nxa_core::RetryGuidance::RetryAfterBackoff {
                     return busy();
                 }
-                return json_response(
-                    503,
-                    &json::error_body("session deletion could not be confirmed"),
-                );
+                return error_response(503, "session deletion could not be confirmed");
             }
             sessions.remove(id);
             if let Some(bindings) = self
@@ -3473,7 +3396,7 @@ impl Server {
         if let Some(run) = last_run {
             self.record_model_use(run.as_str());
         }
-        json_response(200, &body_json(serde_json::json!({ "reply": "deleted" })))
+        json_response(200, body_json(serde_json::json!({ "reply": "deleted" })))
     }
 
     /// Returns the redacted configuration summary: identities, labels,
@@ -3483,25 +3406,22 @@ impl Server {
         let config = self.config.lock().expect("config lockable");
         let mut document = summary(&config);
         document["version"] = Value::String(env!("CARGO_PKG_VERSION").to_owned());
-        json_response(200, &body_json(document))
+        json_response(200, body_json(document))
     }
 
     /// Updates generation behavior only; display and historical replay are independent.
     fn update_thinking(&self, body: &Value) -> Response {
         if self.auth_token.is_none() {
-            return json_response(
-                503,
-                &json::error_body("server authentication is not configured"),
-            );
+            return error_response(503, "server authentication is not configured");
         }
         if !body.as_object().is_some_and(|fields| fields.len() == 1)
             || body.get("task_reasoning_effort").is_none()
         {
-            return json_response(400, &json::error_body("task reasoning effort is required"));
+            return error_response(400, "task reasoning effort is required");
         }
         let effort = match optional_task_reasoning_effort(body) {
             Ok(Some(effort)) => effort,
-            _ => return json_response(400, &json::error_body("task reasoning effort is invalid")),
+            _ => return error_response(400, "task reasoning effort is invalid"),
         };
         let mut config = self.config.lock().expect("config lockable");
         let result = self.apply_config_edit(&mut config, |next| -> Result<(), ConfigError> {
@@ -3509,9 +3429,9 @@ impl Server {
             Ok(())
         });
         if result.is_err() {
-            return json_response(500, &json::error_body("configuration could not be saved"));
+            return error_response(500, "configuration could not be saved");
         }
-        json_response(200, &body_json(summary(&config)))
+        json_response(200, body_json(summary(&config)))
     }
 
     /// Reports the local real-tool mode, the reserved startup workspace, and
@@ -3652,33 +3572,27 @@ impl Server {
         picker: impl FnOnce() -> Result<Option<PathBuf>, crate::project_picker::PickerError>,
     ) -> Response {
         if self.auth_token.is_none() {
-            return json_response(
-                503,
-                &json::error_body("server authentication is not configured"),
-            );
+            return error_response(503, "server authentication is not configured");
         }
         if self.catalog_root().is_none() {
-            return json_response(409, &json::error_body("projects are not enabled"));
+            return error_response(409, "projects are not enabled");
         }
         let Ok(_guard) = self.project_picker.try_lock() else {
-            return json_response(
-                409,
-                &json::error_body("a folder dialog is already open on the server"),
-            );
+            return error_response(409, "a folder dialog is already open on the server");
         };
         match picker() {
             Ok(Some(path)) => match crate::projects::validate_project_root(&path) {
                 Ok(path) => json_response(
                     200,
-                    &body_json(serde_json::json!({
+                    body_json(serde_json::json!({
                         "path": path.to_str(),
                         "name": path.file_name().and_then(|name| name.to_str()),
                     })),
                 ),
-                Err(error) => json_response(400, &json::error_body(error.message())),
+                Err(error) => error_response(400, error.message()),
             },
-            Ok(None) => json_response(200, &body_json(serde_json::json!({ "cancelled": true }))),
-            Err(error) => json_response(503, &json::error_body(error.message())),
+            Ok(None) => json_response(200, body_json(serde_json::json!({ "cancelled": true }))),
+            Err(error) => error_response(503, error.message()),
         }
     }
 
@@ -3686,22 +3600,19 @@ impl Server {
     /// writable catalog path for durable admission.
     fn add_project(&self, body: &Value) -> Response {
         if self.auth_token.is_none() {
-            return json_response(
-                503,
-                &json::error_body("server authentication is not configured"),
-            );
+            return error_response(503, "server authentication is not configured");
         }
         if self.catalog_root().is_none() {
-            return json_response(409, &json::error_body("projects are not enabled"));
+            return error_response(409, "projects are not enabled");
         }
         let name = match body.get("name") {
             None => "",
             Some(Value::String(name)) => name,
-            Some(_) => return json_response(400, &json::error_body("project name is invalid")),
+            Some(_) => return error_response(400, "project name is invalid"),
         };
         let path = match body_str(body, "path") {
             Some(path) => path,
-            None => return json_response(400, &json::error_body("project path is invalid")),
+            None => return error_response(400, "project path is invalid"),
         };
         let default_root = self
             .catalog_root()
@@ -3709,7 +3620,7 @@ impl Server {
         if let (Some(default_root), Ok(candidate)) = (default_root, std::fs::canonicalize(path))
             && default_root == candidate
         {
-            return json_response(409, &json::error_body("project path is already registered"));
+            return error_response(409, "project path is already registered");
         }
         let project = {
             let mut catalog = self.projects.lock().expect("projects lockable");
@@ -3720,15 +3631,20 @@ impl Server {
                         ProjectErrorKind::Conflict => 409,
                         ProjectErrorKind::Io => 500,
                     };
-                    json_response(status, &json::error_body(error.message()))
+                    error_response(status, error.message())
                 })?;
                 if let Some(store) = self.session_store.as_ref().filter(|s| s.indexed()) {
-                    let scoped = store.project_handle(Some(&project.id))
-                        .map_err(|_| json_response(503, &json::error_body("project history unavailable")))?;
-                    let history = scoped.list_sessions(1)
-                        .map_err(|_| json_response(503, &json::error_body("project history unavailable")))?;
+                    let scoped = store
+                        .project_handle(Some(&project.id))
+                        .map_err(|_| error_response(503, "project history unavailable"))?;
+                    let history = scoped
+                        .list_sessions(1)
+                        .map_err(|_| error_response(503, "project history unavailable"))?;
                     if !history.is_empty() {
-                        return Err(json_response(409, &json::error_body("project ID already has history; restore the matching project catalog")));
+                        return Err(error_response(
+                            409,
+                            "project ID already has history; restore the matching project catalog",
+                        ));
                     }
                 }
                 Ok(project)
@@ -3747,23 +3663,20 @@ impl Server {
         if reply["mode"] != "container" {
             reply["project"]["path"] = serde_json::json!(project.path_text());
         }
-        json_response(201, &body_json(reply))
+        json_response(201, body_json(reply))
     }
 
     fn rename_project(&self, id: &str, body: &Value) -> Response {
         if self.auth_token.is_none() {
-            return json_response(
-                503,
-                &json::error_body("server authentication is not configured"),
-            );
+            return error_response(503, "server authentication is not configured");
         }
         let Some(root) = self.catalog_root() else {
-            return json_response(409, &json::error_body("projects are not enabled"));
+            return error_response(409, "projects are not enabled");
         };
         let Some(name) =
             body_str(body, "name").filter(|_| body.as_object().is_some_and(|body| body.len() == 1))
         else {
-            return json_response(400, &json::error_body("project name is invalid"));
+            return error_response(400, "project name is invalid");
         };
         {
             let mut catalog = self.projects.lock().expect("projects lockable");
@@ -3774,11 +3687,11 @@ impl Server {
             };
             let result = self.update_projects(&mut catalog, |updated| {
                 if id != DEFAULT_PROJECT_ID && updated.find(id).is_none() {
-                    return Err(json_response(404, &json::error_body("project is unknown")));
+                    return Err(error_response(404, "project is unknown"));
                 }
                 updated
                     .rename(id, name, startup_root)
-                    .map_err(|error| json_response(400, &json::error_body(error.message())))
+                    .map_err(|error| error_response(400, error.message()))
             });
             match result {
                 Ok(()) => {}
@@ -3788,7 +3701,7 @@ impl Server {
                 }
             }
         }
-        json_response(200, &self.projects_body())
+        json_response(200, self.projects_body())
     }
 
     /// Removes one project. The reserved startup workspace cannot be removed
@@ -3800,13 +3713,10 @@ impl Server {
 
     fn remove_project_inner(&self, id: &str, delete_sessions: bool) -> Response {
         if self.auth_token.is_none() {
-            return json_response(
-                503,
-                &json::error_body("server authentication is not configured"),
-            );
+            return error_response(503, "server authentication is not configured");
         }
         if self.catalog_root().is_none() {
-            return json_response(409, &json::error_body("projects are not enabled"));
+            return error_response(409, "projects are not enabled");
         }
         #[cfg(all(unix, feature = "container"))]
         if self.catalog_containers.is_some()
@@ -3815,16 +3725,13 @@ impl Server {
                 .as_ref()
                 .is_some_and(|(manager, _)| manager.mounts().iter().any(|(name, _)| *name == id))
         {
-            return json_response(
+            return error_response(
                 409,
-                &json::error_body("remove this mount in Execution settings and restart first"),
+                "remove this mount in Execution settings and restart first",
             );
         }
         if id == DEFAULT_PROJECT_ID {
-            return json_response(
-                400,
-                &json::error_body("the startup project cannot be removed"),
-            );
+            return error_response(400, "the startup project cannot be removed");
         }
         let mut deleted = Vec::new();
         {
@@ -3835,45 +3742,33 @@ impl Server {
                 .expect("session projects lockable");
             let mut catalog = self.projects.lock().expect("projects lockable");
             let result = self.update_projects(&mut catalog, |updated| {
-                updated.remove(id).map_err(|e| json_response(404, &json::error_body(e.message())))?;
+                updated.remove(id).map_err(|e| error_response(404, e.message()))?;
                 let mut affected = std::collections::BTreeSet::new();
                 for (token, session) in sessions.iter() {
                     if session.project.as_deref() != Some(id) {
                         continue;
                     }
                     if !delete_sessions {
-                        return Err(json_response(409, &json::error_body(
-                            "project is still used by a session",
-                        )));
+                        return Err(error_response(409, "project is still used by a session"));
                     }
                     if Arc::strong_count(session) != 1 || !self.session_is_reclaimable(session) {
-                        return Err(json_response(409, &json::error_body(
-                            "a project session is busy; try again after it finishes",
-                        )));
+                        return Err(error_response(409, "a project session is busy; try again after it finishes"));
                     }
                     affected.insert(token.clone());
                 }
                 if let Some(store) = self.session_store.as_ref().filter(|s| s.indexed()) {
                     let Ok(scoped) = store.project_handle(Some(id)) else {
-                        return Err(json_response(
-                            503,
-                            &json::error_body("project history unavailable"),
-                        ));
+                        return Err(error_response(503, "project history unavailable"));
                     };
                     loop {
                         let Ok(page) = scoped.list_sessions(100) else {
-                            return Err(json_response(
-                                503,
-                                &json::error_body("session store is unavailable"),
-                            ));
+                            return Err(error_response(503, "session store is unavailable"));
                         };
                         if page.is_empty() {
                             break;
                         }
                         if !delete_sessions {
-                            return Err(json_response(409, &json::error_body(
-                                "project still has saved sessions",
-                            )));
+                            return Err(error_response(409, "project still has saved sessions"));
                         }
                         for row in page {
                             let token = row.session.as_str();
@@ -3891,7 +3786,7 @@ impl Server {
                             {
                                 return Err(json_response(
                                     409,
-                                    &body_json(
+                                    body_json(
                                         serde_json::json!({"error":"project removal stopped; session busy or unavailable","deleted_sessions":deleted}),
                                     ),
                                 ));
@@ -3916,10 +3811,7 @@ impl Server {
                         && !store.indexed()
                     {
                         let Ok(saved) = store.list_sessions(nxa_core::store::MAX_SESSIONS) else {
-                            return Err(json_response(
-                                503,
-                                &json::error_body("session store is unavailable"),
-                            ));
+                            return Err(error_response(503, "session store is unavailable"));
                         };
                         for session in saved
                             .into_iter()
@@ -3928,7 +3820,7 @@ impl Server {
                             if store.delete_session(&session.session).is_err() {
                                 return Err(json_response(
                                     503,
-                                    &body_json(serde_json::json!({
+                                    body_json(serde_json::json!({
                                         "error": "project removal stopped while deleting sessions; some sessions may already have been deleted",
                                         "deleted_sessions": deleted,
                                     })),
@@ -3947,7 +3839,7 @@ impl Server {
                         {
                             return Err(json_response(
                                 503,
-                                &body_json(serde_json::json!({
+                                body_json(serde_json::json!({
                                     "error": "project removal stopped while saving session bindings",
                                     "deleted_sessions": deleted,
                                 })),
@@ -3970,7 +3862,7 @@ impl Server {
                     if delete_sessions {
                         return json_response(
                             500,
-                            &body_json(serde_json::json!({
+                            body_json(serde_json::json!({
                                 "error": error.message(),
                                 "deleted_sessions": deleted,
                             })),
@@ -3982,29 +3874,26 @@ impl Server {
         }
         let body = self.projects_body();
         if !delete_sessions {
-            return json_response(200, &body);
+            return json_response(200, body);
         }
         let mut inventory: Value =
             serde_json::from_slice(&body).expect("projects body is valid JSON");
         inventory["deleted_sessions"] = serde_json::json!(deleted);
-        json_response(200, &body_json(inventory))
+        json_response(200, body_json(inventory))
     }
 
     /// Adds or replaces one provider profile and optionally stores its key.
     /// Responses contain the credential reference, not the key.
     fn upsert_provider(&self, body: &Value) -> Response {
         if self.auth_token.is_none() {
-            return json_response(
-                503,
-                &json::error_body("server authentication is not configured"),
-            );
+            return error_response(503, "server authentication is not configured");
         }
         if body.get("preset").is_some() {
             return self.create_preset_provider(body);
         }
         let id = match body_str(body, "id") {
             Some(id) if !id.is_empty() => id.to_owned(),
-            _ => return json_response(400, &json::error_body("provider id is invalid")),
+            _ => return error_response(400, "provider id is invalid"),
         };
         let mut config = self.config.lock().expect("config lockable");
         let existing = config.provider(&id).cloned();
@@ -4013,14 +3902,14 @@ impl Server {
             None => match &existing {
                 Some(profile) => profile.display_name.clone(),
                 None => {
-                    return json_response(400, &json::error_body("display name is invalid"));
+                    return error_response(400, "display name is invalid");
                 }
             },
         };
         let adapter = match body_str(body, "adapter") {
             Some(value) => match AdapterKind::parse(value) {
                 Ok(adapter) => adapter,
-                Err(_) => return json_response(400, &json::error_body("adapter kind is invalid")),
+                Err(_) => return error_response(400, "adapter kind is invalid"),
             },
             None => match &existing {
                 Some(profile) => profile.adapter,
@@ -4031,7 +3920,7 @@ impl Server {
             Some(value) => match ProtocolKind::parse(value) {
                 Ok(protocol) => protocol,
                 Err(_) => {
-                    return json_response(400, &json::error_body("provider protocol is invalid"));
+                    return error_response(400, "provider protocol is invalid");
                 }
             },
             None => match &existing {
@@ -4046,25 +3935,19 @@ impl Server {
             Some(Value::Null) => None,
             Some(Value::String(text)) if text.trim().is_empty() => None,
             Some(Value::String(text)) => Some(text.clone()),
-            Some(_) => return json_response(400, &json::error_body("endpoint is invalid")),
+            Some(_) => return error_response(400, "endpoint is invalid"),
         };
         let credential = match body.get("credential") {
             None => match &existing {
                 Some(profile) => profile.credential.clone(),
                 None => {
-                    return json_response(
-                        400,
-                        &json::error_body("credential reference is invalid"),
-                    );
+                    return error_response(400, "credential reference is invalid");
                 }
             },
             Some(value) => match parse_credential(value) {
                 Some(credential) => credential,
                 None => {
-                    return json_response(
-                        400,
-                        &json::error_body("credential reference is invalid"),
-                    );
+                    return error_response(400, "credential reference is invalid");
                 }
             },
         };
@@ -4072,13 +3955,13 @@ impl Server {
             Some(name) => name.to_owned(),
             None => match &existing {
                 Some(profile) => profile.default_model.clone(),
-                None => return json_response(400, &json::error_body("model name is invalid")),
+                None => return error_response(400, "model name is invalid"),
             },
         };
         let context_window = match optional_positive_u32(body, "context_window_tokens") {
             Ok(Some(value)) => value,
             Ok(None) => existing.as_ref().and_then(|p| p.context_window_tokens),
-            Err(_) => return json_response(400, &json::error_body("context window is invalid")),
+            Err(_) => return error_response(400, "context window is invalid"),
         };
         let task_reasoning_effort = match optional_task_reasoning_effort(body) {
             Ok(Some(effort)) => effort,
@@ -4086,14 +3969,14 @@ impl Server {
                 .as_ref()
                 .and_then(|profile| profile.task_reasoning_effort),
             Err(()) => {
-                return json_response(400, &json::error_body("task reasoning effort is invalid"));
+                return error_response(400, "task reasoning effort is invalid");
             }
         };
         let enabled = match body.get("enabled") {
             None | Some(Value::Null) => existing.as_ref().is_none_or(|profile| profile.enabled),
             Some(Value::Bool(enabled)) => *enabled,
             Some(_) => {
-                return json_response(400, &json::error_body("provider enabled flag is invalid"));
+                return error_response(400, "provider enabled flag is invalid");
             }
         };
         let api_token = match body.get("api_token") {
@@ -4105,16 +3988,14 @@ impl Server {
             {
                 Some(value.clone())
             }
-            Some(_) => return json_response(400, &json::error_body("API token is invalid")),
+            Some(_) => return error_response(400, "API token is invalid"),
         };
         if api_token.is_some()
             && !matches!(&credential, CredentialRef::Stored { provider } if provider == &id)
         {
-            return json_response(
+            return error_response(
                 400,
-                &json::error_body(
-                    "API token requires a stored credential reference for this provider",
-                ),
+                "API token requires a stored credential reference for this provider",
             );
         }
         let profile = match ProviderProfile::new_with_protocol(
@@ -4127,7 +4008,7 @@ impl Server {
             default_model,
         ) {
             Ok(profile) => profile,
-            Err(error) => return json_response(400, &json::error_body(error.message())),
+            Err(error) => return error_response(400, error.message()),
         };
         let mut profile = profile;
         profile.context_window_tokens = context_window;
@@ -4139,9 +4020,9 @@ impl Server {
             && !nxa_openai::OpenAiProvider::from_profile(&profile, &profile.default_model)
                 .is_ok_and(|adapter| adapter.allows_saved_key())
         {
-            return json_response(
+            return error_response(
                 400,
-                &json::error_body("saved API keys require HTTPS or a literal loopback address"),
+                "saved API keys require HTTPS or a literal loopback address",
             );
         }
         self.save_provider(&mut config, profile, api_token.as_deref(), false)
@@ -4169,19 +4050,19 @@ impl Server {
             if let Some(id) = model {
                 result["added_model"] = id.into();
             }
-            json_response(200, &body_json(result))
+            json_response(200, body_json(result))
         };
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if let Some(store) = &self.windows_config {
             let mut next = config.clone();
             let model = match edit(&mut next) {
                 Ok(model) => model,
-                Err(error) => return json_response(400, &json::error_body(error.message())),
+                Err(error) => return error_response(400, error.message()),
             };
             if let Err(error) =
                 store.update(config, &next, api_token.map(|token| (provider_id, token)))
             {
-                return json_response(500, &json::error_body(error.message()));
+                return error_response(500, error.message());
             }
             *config = next;
             return response(config, model);
@@ -4190,14 +4071,14 @@ impl Server {
             let mut next = config.clone();
             let model = match edit(&mut next) {
                 Ok(model) => model,
-                Err(error) => return json_response(400, &json::error_body(error.message())),
+                Err(error) => return error_response(400, error.message()),
             };
             if let Some(token) = api_token
                 && self.credentials_path().is_none_or(|path| {
                     store_stored_credential_at(&path, provider_id, token).is_err()
                 })
             {
-                return json_response(500, &json::error_body("API token could not be saved"));
+                return error_response(500, "API token could not be saved");
             }
             *config = next;
             return response(config, model);
@@ -4209,23 +4090,23 @@ impl Server {
             edit,
         ) {
             Ok(model) => response(config, model),
-            Err(UpdateError::Edit(error)) => json_response(400, &json::error_body(error.message())),
-            Err(UpdateError::Save(error)) => json_response(500, &json::error_body(error.message())),
-            Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
+            Err(UpdateError::Edit(error)) => error_response(400, error.message()),
+            Err(UpdateError::Save(error)) => error_response(500, error.message()),
+            Err(_) => error_response(500, "configuration could not be saved"),
         }
     }
 
     fn create_preset_provider(&self, body: &Value) -> Response {
         let Some(preset) = body_str(body, "preset").and_then(provider_preset) else {
-            return json_response(400, &json::error_body("unknown provider preset"));
+            return error_response(400, "unknown provider preset");
         };
         let token = match preset_token(body, &preset) {
             Ok(token) => token,
-            Err(message) => return json_response(400, &json::error_body(message)),
+            Err(message) => return error_response(400, message),
         };
         let Some(model) = body_str(body, "default_model").filter(|model| !model.trim().is_empty())
         else {
-            return json_response(400, &json::error_body("choose a default API model ID"));
+            return error_response(400, "choose a default API model ID");
         };
         let mut config = self.config.lock().expect("config lockable");
         let id = preset.provider_id(&config);
@@ -4240,52 +4121,43 @@ impl Server {
             model,
         ) {
             Ok(profile) => profile,
-            Err(error) => return json_response(400, &json::error_body(error.message())),
+            Err(error) => return error_response(400, error.message()),
         };
         self.save_provider(&mut config, profile, Some(token), true)
     }
 
     fn model_catalog(&self, body: &Value) -> Response {
         if self.auth_token.is_none() {
-            return json_response(
-                503,
-                &json::error_body("server authentication is not configured"),
-            );
+            return error_response(503, "server authentication is not configured");
         }
         let catalog = match (body_str(body, "preset"), body_str(body, "provider")) {
             (Some(id), None) if id == nxa_config::presets::FREE.id => {
                 if body.get("api_token").is_some() {
-                    return json_response(400, &json::error_body("Free does not accept API keys"));
+                    return error_response(400, "Free does not accept API keys");
                 }
                 nxa_openai::preset_models(nxa_config::presets::FREE, "")
             }
             (Some(id), None) => {
                 let Some(preset) = provider_preset(id) else {
-                    return json_response(400, &json::error_body("unknown provider preset"));
+                    return error_response(400, "unknown provider preset");
                 };
                 let token = match preset_token(body, &preset) {
                     Ok(token) => token,
-                    Err(message) => return json_response(400, &json::error_body(message)),
+                    Err(message) => return error_response(400, message),
                 };
                 nxa_openai::preset_models(preset, token)
             }
             (None, Some(id)) if body.get("api_token").is_none() => {
                 let config = self.config.lock().expect("config lockable");
                 let Some(profile) = config.provider(id).filter(|profile| profile.enabled) else {
-                    return json_response(
-                        404,
-                        &json::error_body("provider is unknown or disabled"),
-                    );
+                    return error_response(404, "provider is unknown or disabled");
                 };
                 let Some(endpoint) = profile
                     .endpoint
                     .as_deref()
                     .filter(|_| profile.adapter == AdapterKind::Direct)
                 else {
-                    return json_response(
-                        400,
-                        &json::error_body("this provider has no direct model directory"),
-                    );
+                    return error_response(400, "this provider has no direct model directory");
                 };
                 let adapter = match nxa_openai::OpenAiProvider::new_for_protocol(
                     endpoint,
@@ -4295,34 +4167,25 @@ impl Server {
                 ) {
                     Ok(adapter) => adapter,
                     Err(_) => {
-                        return json_response(
-                            400,
-                            &json::error_body("provider endpoint is invalid"),
-                        );
+                        return error_response(400, "provider endpoint is invalid");
                     }
                 };
                 let token = match self.resolve_provider_credential(&config, &profile.credential) {
                     Ok(token) => token,
                     Err(_) if adapter.is_ollama_endpoint() => String::new(),
                     Err(_) => {
-                        return json_response(
-                            422,
-                            &json::error_body("provider credential is unavailable"),
-                        );
+                        return error_response(422, "provider credential is unavailable");
                     }
                 };
                 drop(config);
                 adapter.list_models(&token)
             }
             _ => {
-                return json_response(
-                    400,
-                    &json::error_body("select a preset or a saved provider"),
-                );
+                return error_response(400, "select a preset or a saved provider");
             }
         };
         match catalog {
-            Ok(models) => json_response(200, &body_json(serde_json::json!({ "models": models }))),
+            Ok(models) => json_response(200, body_json(serde_json::json!({ "models": models }))),
             Err(error) => {
                 use nxa_core::ErrorCategory::*;
                 let status = match error.category() {
@@ -4334,7 +4197,7 @@ impl Server {
                 };
                 json_response(
                     status,
-                    &body_json(serde_json::json!({ "error": error.message() })),
+                    body_json(serde_json::json!({ "error": error.message() })),
                 )
             }
         }
@@ -4344,10 +4207,7 @@ impl Server {
     /// corresponding secret. Models still referencing it are a conflict.
     fn remove_provider(&self, id: &str) -> Response {
         if self.auth_token.is_none() {
-            return json_response(
-                503,
-                &json::error_body("server authentication is not configured"),
-            );
+            return error_response(503, "server authentication is not configured");
         }
         let mut config = self.config.lock().expect("config lockable");
         let existing = match self.apply_config_edit(
@@ -4365,44 +4225,39 @@ impl Server {
                     "provider is unknown" => 404,
                     _ => 400,
                 };
-                return json_response(status, &json::error_body(error.message()));
+                return error_response(status, error.message());
             }
             Err(_) => {
-                return json_response(500, &json::error_body("configuration could not be saved"));
+                return error_response(500, "configuration could not be saved");
             }
         };
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         if self.windows_config.is_some() {
-            return json_response(200, &body_json(summary(&config)));
+            return json_response(200, body_json(summary(&config)));
         }
         if let Some(existing) = &existing
             && matches!(&existing.credential, CredentialRef::Stored { provider } if provider == id)
             && let Some(path) = self.credentials_path()
             && remove_stored_credential_at(&path, id).is_err()
         {
-            return json_response(
+            return error_response(
                 500,
-                &json::error_body(
-                    "provider was removed but its stored credential could not be removed",
-                ),
+                "provider was removed but its stored credential could not be removed",
             );
         }
-        json_response(200, &body_json(summary(&config)))
+        json_response(200, body_json(summary(&config)))
     }
 
     /// Adds or replaces one selectable model. Omitted optional fields keep
     /// their previous values, so a form edit cannot silently discard limits.
     fn upsert_model(&self, original: Option<&str>, body: &Value) -> Response {
         if self.auth_token.is_none() {
-            return json_response(
-                503,
-                &json::error_body("server authentication is not configured"),
-            );
+            return error_response(503, "server authentication is not configured");
         }
         let automatic = body.get("id").is_none() && original.is_none();
         let requested = body_str(body, "id").filter(|id| !id.is_empty());
         if !automatic && requested.is_none() {
-            return json_response(400, &json::error_body("model id is invalid"));
+            return error_response(400, "model id is invalid");
         }
         let mut config = self.config.lock().expect("config lockable");
         let result = self.apply_config_edit(&mut config, |fresh| -> Result<String, &'static str> {
@@ -4488,7 +4343,7 @@ impl Server {
                 if automatic {
                     result["added_model"] = id.into();
                 }
-                json_response(200, &body_json(result))
+                json_response(200, body_json(result))
             }
             Err(UpdateError::Edit(message)) => {
                 let status = match message {
@@ -4497,24 +4352,21 @@ impl Server {
                     | "this API model is already added for the provider" => 409,
                     _ => 400,
                 };
-                json_response(status, &json::error_body(message))
+                error_response(status, message)
             }
-            Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
+            Err(_) => error_response(500, "configuration could not be saved"),
         }
     }
 
     fn remove_model(&self, id: &str) -> Response {
         if self.auth_token.is_none() {
-            return json_response(
-                503,
-                &json::error_body("server authentication is not configured"),
-            );
+            return error_response(503, "server authentication is not configured");
         }
         let mut config = self.config.lock().expect("config lockable");
         match self.apply_config_edit(&mut config, |fresh| fresh.remove_model_and_references(id)) {
-            Ok(()) => json_response(200, &body_json(summary(&config))),
-            Err(UpdateError::Edit(_)) => json_response(404, &json::error_body("model is unknown")),
-            Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
+            Ok(()) => json_response(200, body_json(summary(&config))),
+            Err(UpdateError::Edit(_)) => error_response(404, "model is unknown"),
+            Err(_) => error_response(500, "configuration could not be saved"),
         }
     }
 
@@ -4525,17 +4377,17 @@ impl Server {
         let id = match body_str(body, "id") {
             Some(id) => id.to_owned(),
             None => {
-                return json_response(400, &json::error_body("favourite identity is invalid"));
+                return error_response(400, "favourite identity is invalid");
             }
         };
         let mut config = self.config.lock().expect("config lockable");
         match self.apply_config_edit(&mut config, |fresh| fresh.add_favourite(&id)) {
-            Ok(()) => json_response(200, &Self::favourites_body(&config)),
+            Ok(()) => json_response(200, Self::favourites_body(&config)),
             Err(UpdateError::Edit(error)) if error.message() == "favourite list is full" => {
-                json_response(409, &json::error_body("favourite list is full"))
+                error_response(409, "favourite list is full")
             }
-            Err(UpdateError::Edit(error)) => json_response(400, &json::error_body(error.message())),
-            Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
+            Err(UpdateError::Edit(error)) => error_response(400, error.message()),
+            Err(_) => error_response(500, "configuration could not be saved"),
         }
     }
 
@@ -4545,11 +4397,9 @@ impl Server {
     fn remove_favourite(&self, model: &str) -> Response {
         let mut config = self.config.lock().expect("config lockable");
         match self.apply_config_edit(&mut config, |fresh| fresh.remove_favourite(model)) {
-            Ok(()) => json_response(200, &Self::favourites_body(&config)),
-            Err(UpdateError::Edit(_)) => {
-                json_response(404, &json::error_body("favourite is unknown"))
-            }
-            Err(_) => json_response(500, &json::error_body("configuration could not be saved")),
+            Ok(()) => json_response(200, Self::favourites_body(&config)),
+            Err(UpdateError::Edit(_)) => error_response(404, "favourite is unknown"),
+            Err(_) => error_response(500, "configuration could not be saved"),
         }
     }
 
@@ -4597,10 +4447,7 @@ impl Server {
         use nxa_tools::skills::{SkillCatalog, SkillId};
 
         if self.auth_token.is_none() {
-            return json_response(
-                403,
-                &json::error_body("skills require an authenticated server"),
-            );
+            return error_response(403, "skills require an authenticated server");
         }
         // Project Skills require a separate trust decision. Browsing a
         // project or selecting it for tools does not make it a Skill source.
@@ -4611,19 +4458,19 @@ impl Server {
                 .and_then(Value::as_str)
                 .and_then(|id| SkillId::parse(id).ok())
             else {
-                return json_response(400, &json::error_body("invalid skill ID"));
+                return error_response(400, "invalid skill ID");
             };
             return match catalog.load(&id) {
-                Ok(text) => json_response(200, &body_json(serde_json::json!({"text":text}))),
+                Ok(text) => json_response(200, body_json(serde_json::json!({"text":text}))),
                 Err(error)
                     if matches!(
                         error.kind(),
                         std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
                     ) =>
                 {
-                    json_response(404, &json::error_body("skill not available"))
+                    error_response(404, "skill not available")
                 }
-                Err(_) => json_response(422, &json::error_body("skill could not be read")),
+                Err(_) => error_response(422, "skill could not be read"),
             };
         }
         match catalog.discover() {
@@ -4631,9 +4478,9 @@ impl Server {
                 let items: Vec<_> = entries.into_iter().map(|(id, entry)| {
                     serde_json::json!({"id":id.to_string(),"name":entry.name,"description":entry.description})
                 }).collect();
-                json_response(200, &body_json(serde_json::json!({"items": items})))
+                json_response(200, body_json(serde_json::json!({"items": items})))
             }
-            Err(_) => json_response(500, &json::error_body("skill directory could not be read")),
+            Err(_) => error_response(500, "skill directory could not be read"),
         }
     }
 
@@ -4674,7 +4521,7 @@ impl Server {
             {
                 Ok(input) => input,
                 Err((status, message)) => {
-                    return Some(json_response(status, &json::error_body(message)));
+                    return Some(error_response(status, message));
                 }
             }
         } else {
@@ -4683,9 +4530,9 @@ impl Server {
         let profile = body_str(body, "profile").unwrap_or(WEB_PROFILE);
         let steer_run = if body_str(body, "delivery") == Some("steer") {
             let Some(run) = body_str(body, "run").and_then(|id| RunId::new(id).ok()) else {
-                return Some(json_response(
+                return Some(error_response(
                     400,
-                    &json::error_body("steering requires a valid active run id"),
+                    "steering requires a valid active run id",
                 ));
             };
             Some(run)
@@ -4697,38 +4544,35 @@ impl Server {
             Some(value) if matches!(value.as_str(), Some("queue" | "steer")) => {
                 let id = body_str(body, "submission_id").and_then(|id| RequestId::new(id).ok());
                 let Some(id) = id else {
-                    return Some(json_response(
+                    return Some(error_response(
                         400,
-                        &json::error_body("queue delivery requires a valid submission id"),
+                        "queue delivery requires a valid submission id",
                     ));
                 };
                 Some(id)
             }
             Some(_) => {
-                return Some(json_response(
-                    400,
-                    &json::error_body("submit delivery is invalid"),
-                ));
+                return Some(error_response(400, "submit delivery is invalid"));
             }
         };
         if !images.is_empty() && steer_run.is_some() {
-            return Some(json_response(
+            return Some(error_response(
                 409,
-                &json::error_body("send or queue images; steering supports text only"),
+                "send or queue images; steering supports text only",
             ));
         }
         let read_only = match body.get("mode") {
             None => false,
             Some(_) if steer_run.is_some() => {
-                return Some(json_response(
+                return Some(error_response(
                     409,
-                    &json::error_body("steering cannot change the active run mode"),
+                    "steering cannot change the active run mode",
                 ));
             }
             Some(value) => match value.as_str() {
                 Some("auto") => false,
                 Some("read_only") => true,
-                _ => return Some(json_response(400, &json::error_body("invalid run mode"))),
+                _ => return Some(error_response(400, "invalid run mode")),
             },
         };
         let allow_helper_edits = match body.get("allow_helper_edits") {
@@ -4737,26 +4581,21 @@ impl Server {
             None => !read_only && steer_run.is_none() && self.helper_edits_eligible(session),
             Some(value) => {
                 let Some(allow) = value.as_bool() else {
-                    return Some(json_response(
-                        400,
-                        &json::error_body("allow_helper_edits must be a boolean"),
-                    ));
+                    return Some(error_response(400, "allow_helper_edits must be a boolean"));
                 };
                 if steer_run.is_some() {
-                    return Some(json_response(
+                    return Some(error_response(
                         409,
-                        &json::error_body("steering cannot change Helper edit authority"),
+                        "steering cannot change Helper edit authority",
                     ));
                 }
                 allow
             }
         };
         if allow_helper_edits && (read_only || !self.helper_edits_eligible(session)) {
-            return Some(json_response(
+            return Some(error_response(
                 409,
-                &json::error_body(
-                    "writable Helpers require a writable, teamwork-enabled local project task",
-                ),
+                "writable Helpers require a writable, teamwork-enabled local project task",
             ));
         }
         #[cfg(not(unix))]
@@ -4772,15 +4611,12 @@ impl Server {
                 .and_then(|id| nxa_tools::skills::SkillId::parse(id).ok())
                 .filter(nxa_tools::skills::SkillId::is_user)
             else {
-                return Some(json_response(
-                    400,
-                    &json::error_body("invalid local user skill ID"),
-                ));
+                return Some(error_response(400, "invalid local user skill ID"));
             };
             if self.auth_token.is_none() || session.provider.is_none() || steer_run.is_some() {
-                return Some(json_response(
+                return Some(error_response(
                     409,
-                    &json::error_body("skills require a configured model and Send or Queue"),
+                    "skills require a configured model and Send or Queue",
                 ));
             }
             Some(skill)
@@ -4796,10 +4632,7 @@ impl Server {
             read_only,
         };
         if command.validate().is_err() {
-            return Some(json_response(
-                400,
-                &json::error_body("submit input is invalid"),
-            ));
+            return Some(error_response(400, "submit input is invalid"));
         }
         let mut inbox = session.inbox.lock().expect("inbox lockable");
         inbox.settle_steering(false);
@@ -4820,7 +4653,7 @@ impl Server {
         if let Some(run) = steer_run {
             let id = queue_id.expect("steering requires an input id");
             if !inbox.has_room(command.input.len()) {
-                return Some(json_response(409, &json::error_body(INBOX_FULL_MESSAGE)));
+                return Some(error_response(409, INBOX_FULL_MESSAGE));
             }
             let receipt = {
                 let runtime = session.runtime.lock().expect("runtime lockable");
@@ -4828,9 +4661,9 @@ impl Server {
                     .block_on(runtime.steer(&run, id.clone(), &command.input))
             };
             let Some(receipt) = receipt else {
-                return Some(json_response(
+                return Some(error_response(
                     409,
-                    &json::error_body("the run no longer accepts steering; send again to queue"),
+                    "the run no longer accepts steering; send again to queue",
                 ));
             };
             let response = inbox_steering(&id);
@@ -4865,7 +4698,7 @@ impl Server {
                 }
                 None => json_response(
                     409,
-                    &body_json(
+                    body_json(
                         serde_json::json!({ "reply": "busy", "error": "session has queued prompts" }),
                     ),
                 ),
@@ -4900,7 +4733,7 @@ impl Server {
         {
             return json_response(
                 201,
-                &body_json(serde_json::json!({ "reply": "accepted", "run": run.as_str() })),
+                body_json(serde_json::json!({ "reply": "accepted", "run": run.as_str() })),
             );
         }
         let Some(entry) = inbox
@@ -4908,25 +4741,16 @@ impl Server {
             .front()
             .filter(|entry| entry.id.as_str() == id && entry.steering.is_none())
         else {
-            return json_response(
-                409,
-                &json::error_body("only the current inbox head can start"),
-            );
+            return error_response(409, "only the current inbox head can start");
         };
         let extension_scope = entry.extension_scope.clone();
         if let Some(scope) = &extension_scope
             && !self.extension_queue_live(session, scope)
         {
-            return json_response(
-                409,
-                &json::error_body("extension grant no longer authorizes queued work"),
-            );
+            return error_response(409, "extension grant no longer authorizes queued work");
         }
         if *session.streaming.lock().expect("stream flag lockable") {
-            return json_response(
-                409,
-                &json::error_body("earlier event stream is still attached"),
-            );
+            return error_response(409, "earlier event stream is still attached");
         }
         let input = entry.input.clone();
         let id = entry.id.clone();
@@ -5264,7 +5088,7 @@ impl Server {
             if let Some(commands) = &session.commands {
                 commands.request_close();
             }
-            return json_response(409, &json::error_body("project binding changed"));
+            return error_response(409, "project binding changed");
         }
         #[cfg(all(
             feature = "session-tasks-internal",
@@ -5277,10 +5101,7 @@ impl Server {
                     .as_ref()
                     .is_some_and(nxa_tools::SessionTasks::authorized))
         {
-            return json_response(
-                409,
-                &json::error_body("command session no longer available"),
-            );
+            return error_response(409, "command session no longer available");
         }
         if matches!(&input, InboxInput::User(_, _, true)) && !self.helper_edits_eligible(session) {
             if !queue_if_busy {
@@ -5288,10 +5109,7 @@ impl Server {
                     "Writable Helpers are no longer available. Restore eligibility or remove the queued prompt.",
                 );
             }
-            return json_response(
-                409,
-                &json::error_body("writable Helper authorization is no longer eligible"),
-            );
+            return error_response(409, "writable Helper authorization is no longer eligible");
         }
         #[cfg(unix)]
         self.bind_child_handoff(session);
@@ -5311,7 +5129,7 @@ impl Server {
             .expect("pending lockable")
             .can_receive_more()
         {
-            return json_response(409, &json::error_body("session event backlog is full"));
+            return error_response(409, "session event backlog is full");
         }
         // Before a newer accepted run can replace Runtime's single retained
         // `last` snapshot, settle the previous run's usage association if it
@@ -5341,9 +5159,7 @@ impl Server {
                     }
                     return json_response(
                         409,
-                        &body_json(
-                            serde_json::json!({ "reply": "busy", "run": previous.as_str() }),
-                        ),
+                        body_json(serde_json::json!({ "reply": "busy", "run": previous.as_str() })),
                     );
                 }
                 self.record_model_use(previous.as_str());
@@ -5359,7 +5175,7 @@ impl Server {
                     if !queue_if_busy {
                         inbox.paused = Some(error.message);
                     }
-                    return json_response(error.status, &json::error_body(error.message));
+                    return error_response(error.status, error.message);
                 }
             },
         };
@@ -5380,10 +5196,7 @@ impl Server {
                     .is_some()
                     && !adapter.supports_child_completion()
                 {
-                    return json_response(
-                        409,
-                        &json::error_body("command completion delivery unavailable"),
-                    );
+                    return error_response(409, "command completion delivery unavailable");
                 }
                 let mut cache = session
                     .discovery_adapter
@@ -5397,11 +5210,9 @@ impl Server {
                 match runtime.with_provider(adapter) {
                     Ok(runtime) => runtime,
                     Err(_) => {
-                        return json_response(
+                        return error_response(
                             400,
-                            &json::error_body(
-                                "provider capabilities do not satisfy runtime requirements",
-                            ),
+                            "provider capabilities do not satisfy runtime requirements",
                         );
                     }
                 }
@@ -5410,7 +5221,7 @@ impl Server {
         };
         let mut run_models = self.run_models.lock().expect("run model map lockable");
         if model.is_some() && run_models.len() >= MAX_USAGE_ASSOCIATIONS {
-            return json_response(503, &json::error_body("usage association capacity is full"));
+            return error_response(503, "usage association capacity is full");
         }
         let original = queue_id.as_ref().map(|_| input.clone());
         #[cfg(unix)]
@@ -5426,11 +5237,9 @@ impl Server {
                                 "Selected Skill is unavailable. Restore it and resume, or remove the queued prompt.",
                             );
                         }
-                        return json_response(
+                        return error_response(
                             422,
-                            &json::error_body(
-                                "selected skill is no longer available or could not be read",
-                            ),
+                            "selected skill is no longer available or could not be read",
                         );
                     }
                 }
@@ -5591,7 +5400,7 @@ impl Server {
         if let Some(error) = reply.error() {
             body["error"] = serde_json::Value::String(error.message().to_owned());
         }
-        json_response(status, &body_json(body))
+        json_response(status, body_json(body))
     }
 
     /// Watches a bound-model run independently of its SSE client. The
@@ -5654,7 +5463,7 @@ impl Server {
     fn snapshot(&self, session: &Arc<Session>, run: &str) -> Option<Response> {
         let run = match RunId::new(run) {
             Ok(run) => run,
-            Err(_) => return Some(json_response(400, &json::error_body("run id is invalid"))),
+            Err(_) => return Some(error_response(400, "run id is invalid")),
         };
         let command = GetSnapshotCommand {
             request: session.request_id(),
@@ -5665,11 +5474,11 @@ impl Server {
         match (response.reply(), snapshot) {
             (CommandReply::Accepted, Some(snapshot)) => Some(json_response(
                 200,
-                &body_json(crate::json::snapshot_json(&snapshot)),
+                body_json(crate::json::snapshot_json(&snapshot)),
             )),
             (reply, _) => Some(json_response(
                 crate::json::reply_status(reply),
-                &body_json(serde_json::json!({ "reply": crate::json::reply_name(reply) })),
+                body_json(serde_json::json!({ "reply": crate::json::reply_name(reply) })),
             )),
         }
     }
@@ -5678,7 +5487,7 @@ impl Server {
     fn cancel(&self, session: &Arc<Session>, run: &str) -> Option<Response> {
         let run = match RunId::new(run) {
             Ok(run) => run,
-            Err(_) => return Some(json_response(400, &json::error_body("run id is invalid"))),
+            Err(_) => return Some(error_response(400, "run id is invalid")),
         };
         let command = nxa_core::CancelCommand {
             request: session.request_id(),
@@ -5701,34 +5510,25 @@ impl Server {
     ) -> Option<Response> {
         let run = match RunId::new(run) {
             Ok(run) => run,
-            Err(_) => return Some(json_response(400, &json::error_body("run id is invalid"))),
+            Err(_) => return Some(error_response(400, "run id is invalid")),
         };
         let approval = match body_str(body, "approval").map(nxa_core::ApprovalId::new) {
             Some(Ok(approval)) => approval,
             _ => {
-                return Some(json_response(
-                    400,
-                    &json::error_body("approval identity is invalid"),
-                ));
+                return Some(error_response(400, "approval identity is invalid"));
             }
         };
         let call = match body_str(body, "call").map(nxa_core::CallId::new) {
             Some(Ok(call)) => call,
             _ => {
-                return Some(json_response(
-                    400,
-                    &json::error_body("call identity is invalid"),
-                ));
+                return Some(error_response(400, "call identity is invalid"));
             }
         };
         let runtime = session.runtime.lock().expect("runtime lockable");
         let reply = match decision {
             Decision::Approve => {
                 if body.get("scope").is_some_and(|value| !value.is_string()) {
-                    return Some(json_response(
-                        400,
-                        &json::error_body("approval scope is invalid"),
-                    ));
+                    return Some(error_response(400, "approval scope is invalid"));
                 }
                 let command = ApproveCommand {
                     request: session.request_id(),
@@ -5746,10 +5546,7 @@ impl Server {
                         self.handle.block_on(runtime.approve_session_tool(command))
                     }
                     _ => {
-                        return Some(json_response(
-                            400,
-                            &json::error_body("approval scope is invalid"),
-                        ));
+                        return Some(error_response(400, "approval scope is invalid"));
                     }
                 }
             }
@@ -5777,7 +5574,7 @@ impl Server {
     ) -> Option<Response> {
         let run = match RunId::new(run) {
             Ok(run) => run,
-            Err(_) => return Some(json_response(400, &json::error_body("run id is invalid"))),
+            Err(_) => return Some(error_response(400, "run id is invalid")),
         };
         if session
             .scoped_observed
@@ -5785,9 +5582,9 @@ impl Server {
             .expect("scoped observed lockable")
             .contains(&run)
         {
-            return Some(json_response(
+            return Some(error_response(
                 409,
-                &json::error_body("events for this run were consumed by a scoped observer"),
+                "events for this run were consumed by a scoped observer",
             ));
         }
         let admission = session.inbox.lock().expect("inbox lockable");
@@ -5805,7 +5602,7 @@ impl Server {
             && !admitted_with_inbox
             && !Self::has_retained_event(session, &run)
         {
-            return Some(json_response(404, &json::error_body("unknown run")));
+            return Some(error_response(404, "unknown run"));
         }
         drop(runtime);
         #[cfg(test)]
@@ -5815,10 +5612,7 @@ impl Server {
         {
             let mut streaming = session.streaming.lock().expect("stream flag lockable");
             if *streaming {
-                return Some(json_response(
-                    409,
-                    &json::error_body("event stream already attached"),
-                ));
+                return Some(error_response(409, "event stream already attached"));
             }
             *streaming = true;
         }
@@ -5829,9 +5623,9 @@ impl Server {
             .expect("scoped observed lockable")
             .contains(&run)
         {
-            return Some(json_response(
+            return Some(error_response(
                 409,
-                &json::error_body("events for this run were consumed by a scoped observer"),
+                "events for this run were consumed by a scoped observer",
             ));
         }
         drop(admission);
@@ -5849,10 +5643,7 @@ impl Server {
                     {
                         deliveries.remove(index);
                     } else {
-                        return Some(json_response(
-                            409,
-                            &json::error_body("resume retained event streams first"),
-                        ));
+                        return Some(error_response(409, "resume retained event streams first"));
                     }
                 }
                 deliveries.push(SseDelivery::new(&run));
@@ -6494,10 +6285,7 @@ fn selected_identities(body: &Value) -> Result<SelectedIdentities<'_>, Response>
     };
     match (field("provider"), field("model"), field("project")) {
         (Ok(provider), Ok(model), Ok(project)) => Ok((provider, model, project)),
-        _ => Err(json_response(
-            400,
-            &json::error_body("selected identity is invalid"),
-        )),
+        _ => Err(error_response(400, "selected identity is invalid")),
     }
 }
 
@@ -6507,10 +6295,7 @@ fn requested_delegation(body: &Value) -> Result<bool, Response> {
     match body.get("delegation") {
         None | Some(Value::Null) => Ok(true),
         Some(Value::Bool(enabled)) => Ok(*enabled),
-        Some(_) => Err(json_response(
-            400,
-            &json::error_body("delegation must be a boolean"),
-        )),
+        Some(_) => Err(error_response(400, "delegation must be a boolean")),
     }
 }
 
@@ -6556,10 +6341,7 @@ fn optional_text<'a>(body: &'a Value, key: &str) -> Result<Option<&'a str>, Resp
     match body.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => Ok(Some(text.as_str())),
-        Some(_) => Err(json_response(
-            400,
-            &json::error_body("selection field is not text"),
-        )),
+        Some(_) => Err(error_response(400, "selection field is not text")),
     }
 }
 
@@ -6600,10 +6382,7 @@ fn resolve_selection(
 /// Static: no caller text is echoed, and the message names neither the
 /// requested nor the bound identity.
 fn selection_mismatch() -> Response {
-    json_response(
-        400,
-        &json::error_body("submit selection conflicts with the session binding"),
-    )
+    error_response(400, "submit selection conflicts with the session binding")
 }
 
 fn command_reply(reply: nxa_core::CommandResponse) -> Response {
@@ -6637,24 +6416,28 @@ fn command_reply(reply: nxa_core::CommandResponse) -> Response {
             );
         }
     }
-    json_response(status, &body_json(body))
+    json_response(status, body_json(body))
 }
 
 /// Serializes a JSON body.
 fn body_json(body: Value) -> Vec<u8> {
     serde_json::to_vec(&body).expect("API body encodes")
 }
-/// Frames a JSON response.
+
 fn project_save_error(error: crate::projects::ProjectError) -> Response {
     let status = match error.kind() {
         ProjectErrorKind::Invalid | ProjectErrorKind::Conflict => 409,
         ProjectErrorKind::Io => 500,
     };
-    json_response(status, &json::error_body(error.message()))
+    error_response(status, error.message())
 }
 
-fn json_response(status: u16, body: &[u8]) -> Response {
-    Response::new(status, "application/json", body.to_vec())
+fn error_response(status: u16, message: &'static str) -> Response {
+    json_response(status, json::error_body(message))
+}
+
+fn json_response(status: u16, body: Vec<u8>) -> Response {
+    Response::new(status, "application/json", body)
 }
 
 #[cfg(all(
@@ -6673,14 +6456,14 @@ fn task_error_response(message: &'static str) -> Response {
     } else {
         400
     };
-    json_response(status, &json::error_body(message))
+    error_response(status, message)
 }
 
 #[cfg(not(unix))]
 fn unavailable_on_windows() -> Response {
-    json_response(
+    error_response(
         501,
-        &json::error_body("this feature is unavailable on the Windows native server"),
+        "this feature is unavailable on the Windows native server",
     )
 }
 

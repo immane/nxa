@@ -161,11 +161,7 @@ impl ProjectImageReader {
                 }
             }
         }
-        results.sort_unstable_by(|(a, ad), (b, bd)| bd.cmp(ad).then_with(|| a.cmp(b)));
-        if results.len() > BROWSE_RESULT_LIMIT {
-            results.truncate(BROWSE_RESULT_LIMIT);
-            truncated = true;
-        }
+        truncated |= crate::project_complete::rank_paths(&mut results, BROWSE_RESULT_LIMIT);
         Some(ProjectBrowse {
             entries: results,
             truncated,
