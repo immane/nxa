@@ -94,6 +94,11 @@ For [22T](tasks/22t-tui-workspace-onboarding.md), build `cargo build
 crates/nxa-tui/tests/workspace_onboarding.py target/debug/nxa-tui` to cover
 both standalone backends. The multicall invocation also exercises the live
 desktop Server and saved-session handoff against a loopback fixture.
+The multicall run continues the same session through Desktop, TUI,
+Desktop, direct stdio and Desktop, checking each turn exactly once and
+no replay of an approved write. On macOS/Linux also run
+`python3 -B scripts/check-unix-sessions.py target/debug/nxa` for offline
+inspection, missing locks, torn tails and stale deletion previews.
 
 For [22U](tasks/22u-reasoning-budget-and-output-limit-recovery.md), build
 `cargo build --locked --offline -p nxa-tui -p nxa-headless -p nxa-server`.

@@ -620,6 +620,19 @@ fn live_server_reloads_external_catalog_additions_for_listing_and_sessions() {
         status, 400,
         "externally removed project is unknown: {refused}"
     );
+    let runs = format!("/sessions/{}/runs", created["session"].as_str().unwrap());
+    let submit = || post(port, &runs, r#"{"input":"check binding"}"#);
+    assert_eq!(submit().0, 409);
+    let mut replacement = ProjectCatalog::default();
+    let other = root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    assert_eq!(replacement.add("Other", &other).unwrap().id, external.id);
+    replacement.save(&catalog_path).unwrap();
+    assert_eq!(submit().0, 409, "a reused ID must not retarget live tools");
+    let mut restored = ProjectCatalog::default();
+    restored.add("Renamed", &external_root).unwrap();
+    restored.save(&catalog_path).unwrap();
+    assert_eq!(submit().0, 201, "the original root remains authorized");
     std::fs::remove_dir_all(root).unwrap();
 }
 

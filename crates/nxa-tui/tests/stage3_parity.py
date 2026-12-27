@@ -469,6 +469,12 @@ def check_onboarding(binary, mode, root):
         tui.write(b"\r")
         tui.wait(lambda: tui.status() == "finished: Completed", "first task")
         assert Provider.requests[-1]["model"] == "model-one"
+        if mode in ("stdio", "multicall", "installed"):
+            tools = {tool["function"]["name"]: tool["function"]
+                     for tool in Provider.requests[-1]["tools"]}
+            assert {"delegate_start", "delegate_await"} <= tools.keys(), tools.keys()
+            properties = tools["delegate_start"]["parameters"]["properties"]
+            assert "delivery" not in properties and "files" not in properties
         tui.submit("/connect")
         tui.wait(lambda: tui.contains("Connect a provider"), "connect shortcut")
         tui.write(b"\r")

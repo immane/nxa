@@ -6,17 +6,19 @@
 //! credentials; the credential lookup is supplied by the caller.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use nxa_config::{
     ConfigError, CredentialRef, ModelEntry, ProviderProfile, ProviderSettings, ToolsSettings,
     UserConfig,
 };
 use nxa_core::{
-    ContextManagementSettings, Limits, ProviderCapabilities, ProviderPort, ReasoningEffort,
-    ToolRegistration,
+    CommandResponse, ContextManagementSettings, Limits, ModelInstructions, ProviderCapabilities,
+    ProviderPort, ReasoningEffort, RequestId, RestoreSessionCommand, SessionId, ToolRegistration,
+    ToolSpec,
 };
 use nxa_openai::OpenAiProvider;
-use nxa_runtime::Policy;
+use nxa_runtime::{EventStreams, Policy, Runtime, RuntimeConfig, SessionStoreHandle};
 
 /// Tool wiring for runtime sessions. `RealFiles` executes jailed `host_read`, `host_list`,
 /// `host_search`, `host_write`, `host_patch`, and sandboxed `host_exec` tools (strict mutations and exec require approval); the root is
@@ -145,67 +147,90 @@ pub struct SessionToolsRequest<'a> {
     pub desktop_launcher: bool,
 }
 
-/// Builds the policy and built-in tool registrations for one session root.
-/// A project override must come from the transport's authorized catalog.
-pub fn session_tools(
-    request: SessionToolsRequest<'_>,
-) -> Result<(Policy, Vec<ToolRegistration>), SessionBuildError> {
-    session_tools_with_allocation(
-        request,
-        #[cfg(all(unix, feature = "container"))]
-        None,
-    )
+/// Built-in tools, policy, and effective local workspace for one session.
+pub struct SessionAssembly {
+    pub policy: Policy,
+    pub tools: Vec<ToolRegistration>,
+    pub workspace: Option<PathBuf>,
 }
 
-/// Supply a backend-owned manager only when the operator opted into reuse.
-pub fn session_tools_with_allocation(
-    request: SessionToolsRequest<'_>,
-    #[cfg(all(unix, feature = "container"))] managed: Option<(
-        &nxa_container::ContainerManager,
-        nxa_container::ContainerAllocation,
-    )>,
-) -> Result<(Policy, Vec<ToolRegistration>), SessionBuildError> {
-    match request.mode {
-        ToolsMode::Fakes => {
-            if request.project_root.is_some() {
-                return Err(invalid("projects are not enabled"));
+/// Host-composed Helper controls and instructions registered into a runtime.
+pub struct HelperRegistration {
+    pub tools: [ToolRegistration; 2],
+    pub note: &'static str,
+    pub edit_schema: Option<ToolSpec>,
+}
+
+impl SessionAssembly {
+    /// Builds the policy and built-in registrations for one session root.
+    /// A project override must come from the transport's authorized catalog.
+    pub fn prepare(request: SessionToolsRequest<'_>) -> Result<Self, SessionBuildError> {
+        Self::prepare_with_allocation(
+            request,
+            #[cfg(all(unix, feature = "container"))]
+            None,
+        )
+    }
+
+    /// Supplies a backend-owned container manager only when the operator
+    /// opted into reuse on Unix.
+    pub fn prepare_with_allocation(
+        request: SessionToolsRequest<'_>,
+        #[cfg(all(unix, feature = "container"))] managed: Option<(
+            &nxa_container::ContainerManager,
+            nxa_container::ContainerAllocation,
+        )>,
+    ) -> Result<Self, SessionBuildError> {
+        match request.mode {
+            ToolsMode::Fakes => {
+                if request.project_root.is_some() {
+                    return Err(invalid("projects are not enabled"));
+                }
+                Ok(Self {
+                    policy: Policy::m0_test(),
+                    tools: Vec::new(),
+                    workspace: None,
+                })
             }
-            Ok((Policy::m0_test(), Vec::new()))
-        }
-        #[cfg(unix)]
-        ToolsMode::Development { root } => {
-            let root = request.project_root.unwrap_or(root);
-            let policy =
-                Policy::development(root).map_err(|_| internal("tool permissions are invalid"))?;
-            let tools = nxa_tools::development_tools_with_ownership(
-                root,
-                request.settings,
-                request.mutation_ownership.cloned(),
-            )
-            .map_err(|_| internal("tool wiring is invalid"))?;
-            Ok((policy, tools))
-        }
-        #[cfg(unix)]
-        ToolsMode::RealFiles { root } => {
-            let root = request.project_root.unwrap_or(root);
-            let tools = nxa_tools::strict_tools_with_settings(root, request.settings)
+            #[cfg(unix)]
+            ToolsMode::Development { root } => {
+                let root = request.project_root.unwrap_or(root);
+                let policy = Policy::development(root)
+                    .map_err(|_| internal("tool permissions are invalid"))?;
+                let tools = nxa_tools::development_tools_with_ownership(
+                    root,
+                    request.settings,
+                    request.mutation_ownership.cloned(),
+                )
                 .map_err(|_| internal("tool wiring is invalid"))?;
-            Ok((Policy::m0_test(), tools))
-        }
-        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        ToolsMode::RealFiles { root } => {
-            #[cfg(feature = "windows-beta")]
-            if request.windows_beta.is_some() && request.project_root.is_some() {
-                return Err(conflict("Windows Beta uses only the startup project"));
+                Ok(Self {
+                    policy,
+                    tools,
+                    workspace: Some(root.to_path_buf()),
+                })
             }
-            let tools = nxa_tools::windows_workspace_read_tools(
-                request.project_root.unwrap_or(root),
-                request.settings,
-            )
-            .map_err(|_| internal("Windows project read tools are unavailable"))?;
-            #[cfg(feature = "windows-beta")]
-            let (policy, tools) =
-                {
+            #[cfg(unix)]
+            ToolsMode::RealFiles { root } => {
+                let root = request.project_root.unwrap_or(root);
+                let tools = nxa_tools::strict_tools_with_settings(root, request.settings)
+                    .map_err(|_| internal("tool wiring is invalid"))?;
+                Ok(Self {
+                    policy: Policy::m0_test(),
+                    tools,
+                    workspace: Some(root.to_path_buf()),
+                })
+            }
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            ToolsMode::RealFiles { root } => {
+                #[cfg(feature = "windows-beta")]
+                if request.windows_beta.is_some() && request.project_root.is_some() {
+                    return Err(conflict("Windows Beta uses only the startup project"));
+                }
+                let root = request.project_root.unwrap_or(root);
+                let tools = nxa_tools::windows_workspace_read_tools(root, request.settings)
+                    .map_err(|_| internal("Windows project read tools are unavailable"))?;
+                #[cfg(feature = "windows-beta")]
+                let (policy, tools) = {
                     let mut tools = tools;
                     let mut policy = Policy::m0_test();
                     if let Some(command) = request.windows_beta {
@@ -223,47 +248,150 @@ pub fn session_tools_with_allocation(
                     }
                     (policy, tools)
                 };
-            #[cfg(not(feature = "windows-beta"))]
-            let policy = Policy::m0_test();
-            Ok((policy, tools))
-        }
-        #[cfg(not(any(
-            unix,
-            all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
-        )))]
-        ToolsMode::RealFiles { root: _ } => Err(conflict("tool mode is unavailable on Windows")),
-        #[cfg(not(unix))]
-        _ => Err(conflict("tool mode is unavailable on Windows")),
-        #[cfg(all(unix, feature = "container"))]
-        ToolsMode::Container {
-            root,
-            gateway_image,
-            workload_image,
-        } => {
-            let root = request.project_root.unwrap_or(root);
-            let tools = match managed {
-                Some((manager, allocation)) => manager.tools(
-                    allocation,
-                    root,
-                    gateway_image,
-                    workload_image,
-                    request.settings,
-                ),
-                None => nxa_container::tool_registrations_with_settings(
-                    root,
-                    gateway_image,
-                    workload_image,
-                    request.settings,
-                ),
+                #[cfg(not(feature = "windows-beta"))]
+                let policy = Policy::m0_test();
+                Ok(Self {
+                    policy,
+                    tools,
+                    workspace: Some(root.to_path_buf()),
+                })
             }
-            .map_err(|error| {
-                // ContainerError contains fixed host-side diagnostics only,
-                // never Docker output, environment values, or credentials.
-                unavailable("container environment is unavailable").with_detail(error.to_string())
-            })?;
-            Ok((Policy::container(), tools))
+            #[cfg(not(any(
+                unix,
+                all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+            )))]
+            ToolsMode::RealFiles { root: _ } => {
+                Err(conflict("tool mode is unavailable on Windows"))
+            }
+            #[cfg(not(unix))]
+            _ => Err(conflict("tool mode is unavailable on Windows")),
+            #[cfg(all(unix, feature = "container"))]
+            ToolsMode::Container {
+                root,
+                gateway_image,
+                workload_image,
+            } => {
+                let root = request.project_root.unwrap_or(root);
+                let tools = match managed {
+                    Some((manager, allocation)) => manager.tools(
+                        allocation,
+                        root,
+                        gateway_image,
+                        workload_image,
+                        request.settings,
+                    ),
+                    None => nxa_container::tool_registrations_with_settings(
+                        root,
+                        gateway_image,
+                        workload_image,
+                        request.settings,
+                    ),
+                }
+                .map_err(|error| {
+                    // ContainerError contains fixed host-side diagnostics only,
+                    // never Docker output, environment values, or credentials.
+                    unavailable("container environment is unavailable")
+                        .with_detail(error.to_string())
+                })?;
+                Ok(Self {
+                    policy: Policy::container(),
+                    tools,
+                    workspace: None,
+                })
+            }
         }
     }
+
+    /// Completes assembly with a provider, optional scoped history handle,
+    /// host notes, and optional Helper controls. The host binds controls and
+    /// installs diagnostics after this returns.
+    pub fn build(
+        mut self,
+        limits: Limits,
+        provider: Arc<dyn ProviderPort + Send + Sync>,
+        store: Option<SessionStoreHandle>,
+        image_note: &str,
+        helpers: Option<HelperRegistration>,
+    ) -> Result<(Runtime, EventStreams), SessionBuildError> {
+        let (helper_note, edit_schema) = match helpers {
+            Some(helpers) => {
+                self.tools.extend(helpers.tools);
+                self.policy = self.policy.with_exploration();
+                (helpers.note, helpers.edit_schema)
+            }
+            None => ("", None),
+        };
+        let instructions = if image_note.is_empty() && helper_note.is_empty() {
+            ModelInstructions::default()
+        } else {
+            ModelInstructions::new("", format!("{image_note}\n{helper_note}").trim())
+                .map_err(|_| internal("session instructions are invalid"))?
+        };
+        let instructions = crate::instructions::with_workspace_instructions(
+            self.workspace.as_deref(),
+            instructions,
+        );
+        let config = RuntimeConfig {
+            limits,
+            policy: self.policy,
+            has_approval_handler: true,
+        };
+        let (runtime, streams) = match store {
+            Some(store) => Runtime::try_new_with_session_store_handle(
+                config,
+                provider,
+                self.tools,
+                instructions,
+                store,
+            ),
+            None => Runtime::try_new_with_instructions(config, provider, self.tools, instructions),
+        }
+        .map_err(|_| internal("session wiring is invalid"))?;
+        let runtime = match edit_schema {
+            Some(spec) => runtime
+                .with_helper_edit_schema(spec)
+                .map_err(|_| internal("writable Helper tool wiring is invalid"))?,
+            None => runtime,
+        };
+        Ok((runtime, streams))
+    }
+}
+
+/// Builds the policy and built-in tool registrations for one session root.
+/// Compatibility wrapper for callers that do not need the effective workspace.
+pub fn session_tools(
+    request: SessionToolsRequest<'_>,
+) -> Result<(Policy, Vec<ToolRegistration>), SessionBuildError> {
+    SessionAssembly::prepare(request).map(|assembly| (assembly.policy, assembly.tools))
+}
+
+/// Supplies a backend-owned manager only when the operator opted into reuse.
+/// Compatibility wrapper preserving the former allocation signature.
+pub fn session_tools_with_allocation(
+    request: SessionToolsRequest<'_>,
+    #[cfg(all(unix, feature = "container"))] managed: Option<(
+        &nxa_container::ContainerManager,
+        nxa_container::ContainerAllocation,
+    )>,
+) -> Result<(Policy, Vec<ToolRegistration>), SessionBuildError> {
+    SessionAssembly::prepare_with_allocation(
+        request,
+        #[cfg(all(unix, feature = "container"))]
+        managed,
+    )
+    .map(|assembly| (assembly.policy, assembly.tools))
+}
+
+/// Restores saved history into a freshly assembled runtime without inference
+/// or grants. The host owns reservation, publication, and error mapping.
+pub async fn restore_history(
+    runtime: &Runtime,
+    request: RequestId,
+    session: SessionId,
+) -> CommandResponse {
+    runtime
+        .restore_before_model_selection(RestoreSessionCommand { request, session })
+        .await
 }
 
 /// Returns the stored-credential file beside the configuration file, or the
@@ -487,6 +615,63 @@ where
         context_management,
         adapter,
     })
+}
+
+/// Check the frozen parent binding against the host's current allowlist.
+/// Return the credential reference separately so a host can release its
+/// configuration lock before consulting private storage.
+pub fn prepare_child_provider(
+    config: &UserConfig,
+    parent: Option<(&ProviderProfile, &ModelEntry)>,
+    allowed_models: &[String],
+    requested: Option<&str>,
+    thinking: &str,
+    settings: &ProviderSettings,
+) -> Result<(OpenAiProvider, CredentialRef), &'static str> {
+    use nxa_config::ExplorationThinking;
+    let thinking = match thinking.to_ascii_lowercase().as_str() {
+        "inherit" => ExplorationThinking::Inherit,
+        "off" => ExplorationThinking::Off,
+        "low" => ExplorationThinking::Low,
+        _ => {
+            return Err("invalid delegation thinking; use inherit, off, or low (or omit thinking)");
+        }
+    };
+    let selected = config
+        .exploration_model(parent, requested, allowed_models, thinking)
+        .map_err(|error| error.message())?;
+    let adapter = OpenAiProvider::for_exploration(&selected, settings).map_err(|error| {
+        if error.category() == nxa_core::ErrorCategory::UnsupportedCapability
+            && !matches!(thinking, ExplorationThinking::Inherit)
+        {
+            "Selected endpoint does not support explicit thinking. Omit thinking to inherit settings if acceptable."
+        } else {
+            "delegation model or inherited thinking is unsupported"
+        }
+    })?;
+    Ok((adapter, selected.provider.credential))
+}
+
+/// Prepares a configured or Free provider without context discovery.
+/// Authorization (for example Free's local authentication requirement),
+/// credential resolution, and discovery timing remain host-owned.
+pub fn prepare_provider<F>(
+    config: &UserConfig,
+    id: &str,
+    model: Option<&str>,
+    settings: &ProviderSettings,
+    limits: &Limits,
+    resolve_credential: F,
+) -> Result<(OpenAiProvider, Option<(ProviderProfile, ModelEntry)>), SessionBuildError>
+where
+    F: FnMut(&UserConfig, &CredentialRef) -> Result<String, ConfigError>,
+{
+    if id == nxa_config::presets::FREE.id {
+        return free_provider(model.unwrap_or_default(), settings, limits)
+            .map(|adapter| (adapter, None));
+    }
+    select_provider(config, id, model, settings, limits, resolve_credential)
+        .map(SelectedProvider::into_parts)
 }
 
 fn saved_credential_transport_allowed(

@@ -253,7 +253,7 @@ fn missing_store_error() -> AgentError {
 
 /// Opens the private local session store used by the production TUI.
 pub fn application_session_store() -> io::Result<SessionStoreHandle> {
-    open_application_store(None)
+    open_application_store(None, false).map(|(store, _)| store)
 }
 
 /// Opens an already mapped store without onboarding.
@@ -263,12 +263,13 @@ pub fn application_session_store_with_source(
     projects_path: Option<std::path::PathBuf>,
     default_project_root: Option<std::path::PathBuf>,
 ) -> io::Result<SessionStoreHandle> {
-    open_application_store(Some(nxa_session::SharedHistorySource::scoped(
+    let source = nxa_session::SharedHistorySource::scoped(
         shared_store,
         config.tools_root.as_deref(),
         projects_path,
         default_project_root,
-    )))
+    );
+    open_application_store(Some(source), false).map(|(store, _)| store)
 }
 
 /// Opens the production store for an interactive TUI launch and performs
@@ -286,43 +287,15 @@ pub fn application_session_store_with_source_and_onboarding(
         projects_path,
         default_project_root,
     );
-    let added = onboard_tui_workspace(&source)?;
-    let store = open_application_store(Some(source))?;
-    Ok((store, added))
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn onboarding_error(error: AgentError) -> io::Error {
-    io::Error::other(format!("workspace onboarding failed: {error}"))
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn onboard_tui_workspace(source: &nxa_session::SharedHistorySource) -> io::Result<bool> {
-    nxa_bootstrap::onboard_tui_workspace(source).map_err(onboarding_error)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn onboard_tui_workspace(_source: &nxa_session::SharedHistorySource) -> io::Result<bool> {
-    Ok(false)
+    open_application_store(Some(source), true)
 }
 
 fn open_application_store(
     source: Option<nxa_session::SharedHistorySource>,
-) -> io::Result<SessionStoreHandle> {
-    let directory = nxa_session::default_data_dir().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "private local session storage is unavailable on this platform",
-        )
-    })?;
-    nxa_bootstrap::open_directory_session_store_with_source(&directory, source).map_err(|error| {
-        match error {
-            nxa_bootstrap::BootstrapError::DirectorySessionStoreUnavailable { detail } => {
-                io::Error::other(detail)
-            }
-            other => io::Error::other(format!("{other:?}")),
-        }
-    })
+    interactive: bool,
+) -> io::Result<(SessionStoreHandle, bool)> {
+    let opened = nxa_bootstrap::open_workspace_history(None, source, interactive)?;
+    Ok((opened.handle, opened.added))
 }
 
 /// One mutation table per TUI process, shared by every slot's development
@@ -1270,16 +1243,19 @@ mod tests {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn onboarding_failure_keeps_the_safe_cause() {
-        let error = AgentError::new(
-            ErrorCategory::StorageFailure,
-            "project catalog is full",
-            RetryGuidance::DoNotRetry,
+        let source = nxa_session::SharedHistorySource::scoped(None, None, None, None);
+        let mapped = nxa_bootstrap::open_workspace_history(
+            Some(std::path::Path::new(".")),
+            Some(source),
+            true,
         )
-        .expect("static test error");
-        let mapped = onboarding_error(error);
+        .err()
+        .expect("missing workspace fails before opening");
         assert_eq!(mapped.kind(), io::ErrorKind::Other);
         assert!(
-            mapped.to_string().contains("project catalog is full"),
+            mapped
+                .to_string()
+                .contains("workspace onboarding failed: workspace is unavailable"),
             "{mapped}"
         );
     }

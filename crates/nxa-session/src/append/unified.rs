@@ -89,9 +89,24 @@ fn is_unified(root: &Path) -> Result<bool, AgentError> {
 }
 
 impl DirectorySessionStore {
-    /// Open only existing metadata. CLI previews must not initialize, repair
-    /// or truncate a store on the user's behalf.
-    pub fn inspect_unified(root: &Path) -> Result<AppendOnlySessionStore, AgentError> {
+    /// Shared opener for a Unix append-only store. Normal use may create the
+    /// store; inspection and maintenance open only existing data with all
+    /// required coordination locks present and private.
+    pub fn open_unix(
+        root: &Path,
+        mode: UnixStoreMode,
+    ) -> Result<AppendOnlySessionStore, AgentError> {
+        match mode {
+            UnixStoreMode::Normal => Self::open_unified(root),
+            UnixStoreMode::Inspect => Self::inspect_unified_mode(root, mode),
+            UnixStoreMode::Maintenance => Self::inspect_unified(root),
+        }
+    }
+
+    fn inspect_unified_mode(
+        root: &Path,
+        mode: UnixStoreMode,
+    ) -> Result<AppendOnlySessionStore, AgentError> {
         let root = std::path::absolute(root).map_err(io_error)?;
         check_directory(&root)?;
         let guard = existing(&sibling(&root, ".migration.lock")?, false)?;
@@ -113,6 +128,7 @@ impl DirectorySessionStore {
         Ok(AppendOnlySessionStore {
             root,
             project: None,
+            mode,
             workspace: None,
             migration_guard: Some(guard),
             _legacy_guard: legacy,
@@ -120,6 +136,13 @@ impl DirectorySessionStore {
             provisional: HashSet::new(),
             read_cache: Mutex::new(None),
         })
+    }
+
+    /// Open only existing metadata as an explicit maintenance capability.
+    /// Callers must keep previews read-only; only an explicit rewrite may
+    /// acquire an exclusive session lease or publish changed metadata.
+    pub fn inspect_unified(root: &Path) -> Result<AppendOnlySessionStore, AgentError> {
+        Self::inspect_unified_mode(root, UnixStoreMode::Maintenance)
     }
 
     /// The sibling lock also protects the gap between migration renames.

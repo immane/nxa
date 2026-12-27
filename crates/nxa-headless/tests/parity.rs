@@ -3,9 +3,14 @@
 //! Cross-transport parity: loopback HTTP (`nxa-server`) against a real
 //! `nxa-headless --stdio` child.
 //!
-//! Both transports use the same scripted provider and fake tools. Results are
+//! Both transports use the same scripted provider and fake tools; results are
 //! normalized rather than compared byte-for-byte: ids, timestamps, transport
 //! framing and text-delta batching boundaries are not part of the comparison.
+//! The `explore` submodule adds a real loopback provider with explicit Helper
+//! collection and asserts the permitted host tool-schema differences.
+
+#[path = "parity/explore.rs"]
+mod explore;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -71,16 +76,20 @@ fn address(port: u16) -> String {
 
 /// Starts the demo server on an ephemeral loopback port.
 fn spawn_server() -> u16 {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ephemeral port binds");
-    let port = listener.local_addr().expect("port known").port();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_time()
         .build()
         .expect("test executor builds");
-    let server = Arc::new(nxa_server::Server::scripted_for_tests(
-        runtime.handle().clone(),
-    ));
+    let server = nxa_server::Server::scripted_for_tests(runtime.handle().clone());
+    serve(server, runtime)
+}
+
+/// Serves one configured server on an ephemeral loopback port.
+fn serve(server: nxa_server::Server, runtime: tokio::runtime::Runtime) -> u16 {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ephemeral port binds");
+    let port = listener.local_addr().expect("port known").port();
+    let server = Arc::new(server);
     std::thread::spawn(move || {
         // The executor outlives the test: it is reclaimed at process exit.
         std::mem::forget(runtime);
@@ -92,7 +101,29 @@ fn spawn_server() -> u16 {
     port
 }
 
-fn round_trip(port: u16, raw: &str) -> (u16, Vec<u8>) {
+fn http_request(
+    port: u16,
+    token: Option<&str>,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> (u16, Value) {
+    let payload = body.map(Value::to_string);
+    let mut raw = format!("{method} {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\n");
+    if let Some(token) = token {
+        raw.push_str(&format!("authorization: Bearer {token}\r\n"));
+    }
+    raw.push_str("connection: close\r\n");
+    if let Some(payload) = &payload {
+        raw.push_str(&format!(
+            "content-type: application/json\r\ncontent-length: {}\r\n",
+            payload.len()
+        ));
+    }
+    raw.push_str("\r\n");
+    if let Some(payload) = payload {
+        raw.push_str(&payload);
+    }
     let mut stream = TcpStream::connect(address(port)).expect("loopback connects");
     stream.set_read_timeout(Some(WAIT)).expect("timeout sets");
     stream.write_all(raw.as_bytes()).expect("request writes");
@@ -106,27 +137,18 @@ fn round_trip(port: u16, raw: &str) -> (u16, Vec<u8>) {
         .expect("status line")
         .parse()
         .expect("numeric status");
-    (status, payload.as_bytes().to_vec())
+    (
+        status,
+        serde_json::from_str(payload).expect("JSON response body"),
+    )
 }
 
 fn get_json(port: u16, path: &str) -> (u16, Value) {
-    let (status, body) = round_trip(
-        port,
-        &format!("GET {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\n\r\n"),
-    );
-    (status, serde_json::from_slice(&body).expect("JSON body"))
+    http_request(port, None, "GET", path, None)
 }
 
 fn post_json(port: u16, path: &str, body: &Value) -> (u16, Value) {
-    let body = body.to_string();
-    let (status, raw) = round_trip(
-        port,
-        &format!(
-            "POST {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\ncontent-length: {}\r\n\r\n{body}",
-            body.len()
-        ),
-    );
-    (status, serde_json::from_slice(&raw).expect("JSON body"))
+    http_request(port, None, "POST", path, Some(body))
 }
 
 fn http_create(port: u16) -> String {
@@ -155,14 +177,23 @@ struct EventStream {
 
 impl EventStream {
     fn attach(port: u16, session: &str, run: &str) -> Self {
+        Self::attach_with_auth(port, session, run, None)
+    }
+
+    fn attach_with_auth(port: u16, session: &str, run: &str, token: Option<&str>) -> Self {
         let mut socket = TcpStream::connect(address(port)).expect("loopback connects");
         socket
             .set_read_timeout(Some(STREAM_TIMEOUT))
             .expect("timeout sets");
+        let auth = token
+            .map(|token| format!("authorization: Bearer {token}\r\n"))
+            .unwrap_or_default();
         socket
             .write_all(
-                format!("GET /sessions/{session}/runs/{run}/events HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\n\r\n")
-                    .as_bytes(),
+                format!(
+                    "GET /sessions/{session}/runs/{run}/events HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\n{auth}\r\n"
+                )
+                .as_bytes(),
             )
             .expect("SSE subscribes");
         Self {
@@ -251,23 +282,30 @@ fn child_options(home: &TempDir) -> SpawnOptions {
 }
 
 fn child_create(client: &StdioClient) -> SessionId {
+    child_create_session(client, None, false).0
+}
+
+fn child_create_session(
+    client: &StdioClient,
+    model: Option<&str>,
+    helpers: bool,
+) -> (SessionId, Value) {
     let reply = runtime()
         .block_on(client.request(
             Op::SessionCreate {
-                model: None,
+                model: model.map(str::to_owned),
                 project_root: None,
-                helpers: false,
+                helpers,
             },
             WAIT,
         ))
         .expect("session.create replies");
     assert_eq!(reply.reply, CommandReply::Accepted, "{reply:?}");
-    SessionId::new(
-        reply.result.as_ref().expect("result")["session"]
-            .as_str()
-            .expect("session id"),
+    let result = reply.result.expect("result");
+    (
+        SessionId::new(result["session"].as_str().expect("session id")).expect("valid session id"),
+        result,
     )
-    .expect("valid session id")
 }
 
 fn child_submit(client: &StdioClient, session: &SessionId, input: &str) -> (String, RunId) {
@@ -348,6 +386,10 @@ fn child_decide(
 }
 
 fn child_snapshot(client: &StdioClient, run: &RunId) -> SnapshotView {
+    SnapshotView::from_json(&child_snapshot_json(client, run))
+}
+
+fn child_snapshot_json(client: &StdioClient, run: &RunId) -> Value {
     let reply = runtime()
         .block_on(client.request(
             Op::Snapshot(GetSnapshotCommand {
@@ -358,7 +400,7 @@ fn child_snapshot(client: &StdioClient, run: &RunId) -> SnapshotView {
         ))
         .expect("snapshot replies");
     assert_eq!(reply.reply, CommandReply::Accepted, "{reply:?}");
-    SnapshotView::from_json(reply.result.as_ref().expect("snapshot result"))
+    reply.result.expect("snapshot result")
 }
 
 // ---------------------------------------------------------------------------

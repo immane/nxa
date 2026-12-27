@@ -36,10 +36,15 @@ nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE
                      [--scripted-provider]
 ```
 
-`--history DIR` opens that directory store with its writer lock; without it
-the child keeps no history. `--history-default` uses the child's own platform
+Omitting both history options requests an ephemeral child. `--history DIR`
+selects an explicit store; `--history-default` uses the child's own platform
 default history directory (the same one the in-process TUI uses) and is the
 form the TUI passes, so the client does not need session-storage path helpers.
+The options are mutually exclusive. A requested store that cannot be opened
+fails startup. On macOS and Linux the writer lease is per session. With
+history enabled, `session.create.project_root` must resolve to the launch
+workspace; it cannot select a different tools root for the same history.
+Ephemeral sessions retain their existing per-session override behavior.
 `--scripted-provider` is test-only: it allows
 `session.create` without a model to use the scripted offline provider. Without
 the flag, `session.create` without a model still succeeds. A workspace session
@@ -112,8 +117,9 @@ through `diagnostics.status`.
    10 seconds it exits `3`.
 
 Revision-1 capabilities: `sessions`, `submit`, `submit-model`, `submit-read-only`, `helpers`,
-`skills`, `skills-catalog`, `project-complete`, `cancel`, `approvals`,
-`snapshot`, `config`, `diagnostics`, and `history` (only with `--history`).
+`helpers-late-model-v1`, `skills`, `skills-catalog`, `project-complete`, `cancel`, `approvals`,
+`snapshot`, `config`, `diagnostics`, and `history` (only after opening a
+store with `--history` or `--history-default`).
 The client must not send an
 operation whose capability is absent. If it does, the child replies `rejected`
 with `error.category` `unsupported-capability` (for example
@@ -150,7 +156,7 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `op` | Fields | `result` on `accepted` |
 | --- | --- | --- |
 | `session.create` | `model?`, `project_root?`, `helpers?` | `session`, `model`, `writable`, `helpers` |
-| `session.close` | `session` | none. Rejected while a run is active |
+| `session.close` | `session` | none. Rejected while a run is active. Accepted close signals any remaining Helpers to stop; it does not imply worker exit or immediate lease release. |
 | `submit` | `session`, `request`, `input`, `profile`, `read_only?`, `images?`, `skill?`, `model?` | `run`, `model` |
 | `cancel` | `request`, `run` | none |
 | `approve` / `approve-session-directory` / `deny` | `request`, `run`, `call`, `approval` | none |
@@ -202,7 +208,7 @@ the stdio equivalent of the Server's `503` response. The result otherwise
 matches the in-process container session, and Helpers remain unavailable.
 
 `session.create.helpers` defaults to false. When true and the child has a tools
-root, local execution, and a per-run model, it registers the same read-only
+root, local execution, and live model binding, it registers the same read-only
 `delegate_start` and `delegate_await` tools, policy exploration permission and
 environment note as the in-process TUI. Helper children get only project
 read/list/search tools and must be collected explicitly with `delegate_await`;
@@ -212,6 +218,31 @@ registered; otherwise the session still succeeds with `helpers: false`, and the
 client shows its existing Helpers-unavailable notice. Helper events stay
 ordinary run events (for example child completion); no new event kinds are
 added.
+
+**Optional late binding (23F).** `helpers-late-model-v1` describes support
+for requesting those same tools before selecting a model. Clients require
+all three of `helpers`, `submit-model` and `helpers-late-model-v1` for
+that request, plus a local, non-demo project. Older clients can ignore
+the extra name. With an older child, request Helpers only at create with
+a selected model and `helpers`. An absent or false registration result
+means unavailable. Changing model cannot install tools. Restore takes no
+Helper option and reinstates no grants. Registration does not guarantee
+model availability: each accepted run freezes its selection; child model
+identity, allowlist, credentials and thinking still have to validate.
+
+**Authority and adoption.** No launcher is trusted for stdio Helper Edit
+in v1. There is no consent flag; `writable`, approval of a parent tool,
+and omission of fields cannot opt in. Any future Edit requires separate
+launcher policy and positive, revocable per-run consent, never inherited
+by read-only runs, restore or child follow-ups. Propose remains await-only.
+There is no automatic delivery, inbox operation or unsolicited run.
+For a subsequent turn the client submits again and adopts only the accepted
+session/run before merging events, even if already buffered. Busy and
+rejected replies adopt nothing. Usage, approval, cancellation and terminal
+events belong to that run. Late child output cannot target a new selection.
+Close, EOF and writer failure cannot enqueue a successor. A future automatic
+delivery capability would require separate negotiation and typed origin,
+model and run adoption before events; never submit a child result as user text.
 
 `history.list` may include `shared_unavailable: true` in an accepted result
 when a selected shared source or required mapping is unavailable. The

@@ -73,11 +73,33 @@ struct Writer {
     _lease: File,
 }
 
+/// Access intent for opening a Unix append-only session store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnixStoreMode {
+    /// Normal session use may create the store, index and lock files.
+    Normal,
+    /// Read-only inspection and previews never create or modify storage.
+    Inspect,
+    /// An existing store opened for explicit maintenance. Previews remain
+    /// read-only and only an explicit rewrite may create locks or write data.
+    Maintenance,
+}
+
+fn busy_lease_error() -> AgentError {
+    AgentError::new(
+        ErrorCategory::StorageFailure,
+        "session is in use by another writer",
+        RetryGuidance::RetryAfterBackoff,
+    )
+    .expect("static message")
+}
+
 /// A shared directory with independent writer lifetimes per open session.
 /// Drop the handle or explicitly close an idle session to release its lease.
 pub struct AppendOnlySessionStore {
     root: PathBuf,
     project: Option<String>,
+    mode: UnixStoreMode,
     workspace: Option<(ProjectMapping, PathBuf)>,
     migration_guard: Option<File>,
     _legacy_guard: File,
@@ -100,6 +122,7 @@ impl DirectorySessionStore {
         let store = AppendOnlySessionStore {
             root,
             project: Some("default".into()),
+            mode: UnixStoreMode::Normal,
             workspace: None,
             migration_guard: None,
             _legacy_guard: guard,
@@ -146,6 +169,7 @@ impl AppendOnlySessionStore {
         Ok(Self {
             root: self.root.clone(),
             project: Some(project),
+            mode: self.mode,
             workspace: self.workspace.clone(),
             migration_guard: self
                 .migration_guard
@@ -165,28 +189,36 @@ impl AppendOnlySessionStore {
     }
 
     fn index_lock(&self) -> Result<File, AgentError> {
-        let file = lock_file(&self.root.join("index.lock"))?;
+        let path = self.root.join("index.lock");
+        let file = if self.mode == UnixStoreMode::Normal {
+            lock_file(&path)?
+        } else {
+            existing(&path, false)?
+        };
         file.lock().map_err(io_error)?;
         Ok(file)
     }
 
+    /// Normal sessions keep the original create-if-missing lease path.
+    /// Inspection and maintenance open only an existing, private session lock;
+    /// a missing lock fails closed without creating any file or directory.
     fn lease(&self, id: &SessionId, write: bool) -> Result<File, AgentError> {
         let path = self.root.join("locks");
         check_directory(&path)?;
-        let file = lock_file(&path.join(format!("{}.lock", session_hex(id))))?;
+        let lock = path.join(format!("{}.lock", session_hex(id)));
+        let file = if self.mode == UnixStoreMode::Normal {
+            lock_file(&lock)?
+        } else {
+            existing(&lock, false)?
+        };
         let result = if write {
             file.try_lock()
         } else {
             file.try_lock_shared()
         };
         result.map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => AgentError::new(
-                ErrorCategory::StorageFailure,
-                "session is in use by another writer",
-                RetryGuidance::RetryAfterBackoff,
-            )
-            .expect("static message"),
-            std::fs::TryLockError::Error(e) => io_error(e),
+            std::fs::TryLockError::WouldBlock => busy_lease_error(),
+            std::fs::TryLockError::Error(error) => io_error(error),
         })?;
         Ok(file)
     }
@@ -251,6 +283,9 @@ impl AppendOnlySessionStore {
         id: &SessionId,
         create: Option<&SessionCheckpoint>,
     ) -> Result<bool, AgentError> {
+        if self.mode != UnixStoreMode::Normal {
+            return Err(store_error("session store is not writable for session use"));
+        }
         if let Some(writer) = self.writers.get(id) {
             self.check_writer(writer)?;
             return Ok(false);
@@ -441,6 +476,9 @@ impl SessionStore for AppendOnlySessionStore {
     }
 
     fn delete_session(&mut self, id: &SessionId) -> Result<(), AgentError> {
+        if self.mode == UnixStoreMode::Inspect {
+            return Err(store_error("session store is read-only"));
+        }
         let _lease = if let Some(writer) = self.writers.get(id) {
             self.check_writer(writer)?;
             None
