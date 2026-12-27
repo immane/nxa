@@ -15,7 +15,8 @@ DMG="$OUT/nxa-macos-arm64.dmg"
 APP="$OUT/nxa.app"
 TARGET=aarch64-apple-darwin
 PROFILE=release-package
-BUILD="$ROOT/target/stage4-implementation"
+# Keep older deployment-target artifacts out of the package cache.
+BUILD="$ROOT/target/package-macos13"
 APP_ICON="$ROOT/docs/icons/nxa-icon-1024.png"
 VERSION=$(awk -F '"' '/^version = / { print $2; exit }' "$ROOT/crates/nxa-tui/Cargo.toml" | sed 's/-.*//')
 SWIFTC=${SWIFTC:-$(xcrun --sdk macosx --find swiftc)}
@@ -45,7 +46,10 @@ if ! xz --arm64 --lzma2 </dev/null >/dev/null; then
 fi
 # Repeated ARM64 instruction sequences compress better in ULMO than the
 # smaller executable produced by outlining. Scope this to the final LTO link.
-CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z cargo rustc --profile "$PROFILE" --locked \
+# Match the launcher and Info.plist. Targeting macOS 13 also reduces the
+# compressed size of the bundled multicall executable.
+MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z \
+  cargo rustc --profile "$PROFILE" --locked \
   --target "$TARGET" --target-dir "$BUILD" -p nxa-cli --features container,session-tasks-internal --bin nxa \
   -- -C llvm-args=--enable-machine-outliner=never
 
