@@ -94,6 +94,9 @@ test('scrollbars keep a transparent track so hover and drag show only the thumb'
   assert.match(fallback, /scrollbar-width:\s*auto\s*;/);
   assert.match(fallback, /\*::-webkit-scrollbar-thumb\s*\{[^}]*background:\s*var\(--scrollbar-thumb\)\s+padding-box\s*;/);
   assert.match(fallback, /\*::-webkit-scrollbar-track,\s*\*::-webkit-scrollbar-corner,\s*\*::-webkit-scrollbar-button\s*\{[^}]*background:\s*transparent\s*;/);
+  assert.match(css, /\.macos-app,\s*\.macos-app \*\s*\{\s*scrollbar-width:\s*auto\s*;\s*\}/);
+  const thin = rules.filter(({ body }) => /scrollbar-width:\s*thin\s*;/.test(body));
+  assert.deepEqual(thin.map(({ selectors }) => selectors), ['*'], 'no component scroll area may override thin');
 });
 
 test('framed controls keep their normal border', () => {
