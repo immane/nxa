@@ -282,15 +282,7 @@ impl Policy {
         }
         let target = self.development_target(call)?;
         #[cfg(feature = "session-tasks-internal")]
-        if call.tool().name() == "host_exec"
-            && parse_object_args(call)?.get("background") == Some(&Value::Bool(true))
-        {
-            if target.is_some() {
-                return Err(policy_error(
-                    ErrorCategory::PermissionDenied,
-                    "background commands require workspace scope",
-                ));
-            }
+        if background_scope(call)?.is_some() {
             return Ok(true);
         }
         if let Some(path) = target {
@@ -669,16 +661,9 @@ impl Policy {
                 return self.authorize(call);
             }
             #[cfg(feature = "session-tasks-internal")]
-            if call.tool().name() == "host_exec"
-                && parse_object_args(call)?.get("background") == Some(&Value::Bool(true))
-            {
-                if self.development_target(call)?.is_some() {
-                    return Err(policy_error(
-                        ErrorCategory::PermissionDenied,
-                        "background commands require workspace scope",
-                    ));
-                }
-                return bounded_scope("exec:background");
+            if let Some(scope) = background_scope(call)? {
+                self.development_target(call)?;
+                return bounded_scope(scope);
             }
             return match self.development_target(call)? {
                 Some(path) => {
@@ -749,7 +734,15 @@ impl Policy {
         let name = call.tool().name();
         #[cfg(feature = "session-tasks-internal")]
         let name = if name == "host_exec" && args.get("background") == Some(&Value::Bool(true)) {
-            "host_exec (background: may continue after this run)"
+            match args.get("delivery").and_then(Value::as_str) {
+                Some("queue") => {
+                    "host_exec (background: may continue after this run and start one new read-only model turn with usage charges)"
+                }
+                Some("steer") => {
+                    "host_exec (background: may continue after this run; notify only this run)"
+                }
+                _ => "host_exec (background: may continue after this run)",
+            }
         } else {
             name
         };
@@ -1067,6 +1060,36 @@ fn policy_error(category: ErrorCategory, message: &'static str) -> AgentError {
         .expect("static safe policy message builds")
 }
 
+#[cfg(feature = "session-tasks-internal")]
+fn background_scope(call: &ToolCall) -> Result<Option<&'static str>, AgentError> {
+    if call.tool().name() != "host_exec" {
+        return Ok(None);
+    }
+    let args = parse_object_args(call)?;
+    let invalid = || {
+        policy_error(
+            ErrorCategory::PermissionDenied,
+            "invalid background command scope or delivery",
+        )
+    };
+    if args.get("background") != Some(&Value::Bool(true)) {
+        return if args.contains_key("delivery") {
+            Err(invalid())
+        } else {
+            Ok(None)
+        };
+    }
+    if args.contains_key("write_dir") {
+        return Err(invalid());
+    }
+    match args.get("delivery") {
+        None => Ok(Some("exec:background")),
+        Some(value) if value == "queue" => Ok(Some("exec:background:queue")),
+        Some(value) if value == "steer" => Ok(Some("exec:background:steer")),
+        _ => Err(invalid()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1286,6 +1309,33 @@ mod tests {
             r#"{"argv":["true"],"write_dir":".","background":true}"#,
         );
         assert!(policy.approval_scope(&external).is_err());
+        for mode in ["steer", "queue"] {
+            let request = call(
+                "host_exec",
+                M0_REVISION,
+                &format!(r#"{{"argv":["true"],"background":true,"delivery":"{mode}"}}"#),
+            );
+            assert!(
+                policy
+                    .call_requires_approval(&request, &[], ToolAccess::Process)
+                    .unwrap()
+            );
+            assert_eq!(
+                policy.approval_scope(&request).unwrap().as_str(),
+                format!("exec:background:{mode}")
+            );
+        }
+        for args in [
+            r#"{"argv":["true"],"delivery":"queue"}"#,
+            r#"{"argv":["true"],"background":true,"delivery":"invalid"}"#,
+        ] {
+            let request = call("host_exec", M0_REVISION, args);
+            assert!(
+                policy
+                    .call_requires_approval(&request, &[], ToolAccess::Process)
+                    .is_err()
+            );
+        }
     }
 
     #[test]

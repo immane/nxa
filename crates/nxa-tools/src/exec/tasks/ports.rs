@@ -29,8 +29,14 @@ impl ToolPort for Local {
         let spec = &self.exec.spec;
         let mut schema: Value = serde_json::from_str(DEVELOPMENT_EXEC_SCHEMA).unwrap();
         schema["properties"]["background"] = json!({"type":"boolean"});
+        let delivery = if self.schedule.is_some() {
+            schema["properties"]["delivery"] = json!({"type":"string"});
+            " Optional delivery: steer at the next safe boundary of this run, or queue a read-only follow-up after success. Omit for explicit wait."
+        } else {
+            ""
+        };
         ToolSpec::new(spec.id().clone(), format!(
-            "{} Set background:true for a separately approved workspace command that may outlive this run. A task ID confirms start only. Use task to collect exit status.",
+            "{} Set background:true for a separately approved workspace command that may outlive this run. A task ID confirms start only. Use task to collect exit status.{delivery}",
             spec.description()), schema.to_string()).expect("static background spec")
     }
 

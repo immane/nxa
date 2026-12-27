@@ -184,8 +184,8 @@ plans shared session assembly and store resolution, followed by Helper and
 inbox consolidation. The storage milestone is the integration point for 22W.
 
 [Task 24: Session task scheduling](tasks/24-session-task-scheduling.md)
-proposes bounded background commands for live sessions, with explicit task
-controls first and optional completion delivery through the shared inbox.
+implements bounded background commands in an internal Server build, with
+explicit collection and opt-in completion delivery through `nxa-schedule`.
 
 ## Reading Order
 

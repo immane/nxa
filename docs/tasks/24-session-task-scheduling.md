@@ -1,9 +1,9 @@
 # Task 24: Session task scheduling
 
-**Status: 24A and 24B internal implementation, 2026-12-27.** The default
+**Status: 24A–C internal implementation, 2026-12-27.** The default
 build has no background command tools. The `nxa-server/session-tasks-internal`
-feature exercises explicit collection in new authenticated local development
-sessions. Release acceptance remains open. 24C and 24D are proposals.
+feature exercises explicit collection and opt-in delivery in new authenticated
+local development sessions. Release acceptance remains open. 24D is proposed.
 
 ## Goal
 
@@ -39,9 +39,8 @@ do not convert commands into Helpers or give Helpers command access.
 
 ### 24C architecture decision: `nxa-schedule`
 
-Keep the 24A–B implementation in its current modules. At the start of 24C,
-extract shared scheduling decisions into `nxa-schedule` before adding
-automatic completion delivery. Each live session owns its scheduling state.
+The [scheduler](../../crates/nxa-schedule/src/lib.rs) depends only on
+`nxa-core`. Each live session owns its scheduling state.
 
 | Crate | Responsibility after extraction |
 | --- | --- |
@@ -50,11 +49,9 @@ automatic completion delivery. Each live session owns its scheduling state.
 | `nxa-runtime` | Enforce permissions and budgets, bind run and call identities, and apply delivery decisions at safe model boundaries. |
 | `nxa-bootstrap` | Assemble session-scoped controls and connect the scheduler, Runtime and execution adapter to the host-owned session lifetime. |
 
-Move the pure transitions from the [23E inbox](../../crates/nxa-bootstrap/src/inbox.rs)
-and [background command registry](../../crates/nxa-tools/src/exec/tasks.rs).
-Pass time, identities and observed outcomes as inputs. Keep adapter-specific
-types such as `nxa_tools::skills::SkillId` at the boundary so `nxa-schedule`
-does not depend on Tools, Runtime, Bootstrap or a transport. Hosts retain
+The [inbox](../../crates/nxa-schedule/src/inbox.rs) and [command transitions](../../crates/nxa-schedule/src/command.rs)
+take time, identities and observed outcomes as inputs. Bootstrap binds the
+opaque skill key to `nxa_tools::skills::SkillId`. Hosts retain
 session identity checks, reauthorization, stream ownership and follow-up adoption.
 
 Verify the extraction independently: preserve FIFO and retry identity,
@@ -140,7 +137,7 @@ Default to explicit collection. A completion carries the task identity,
 origin and terminal summary, not a new user instruction. The start call
 already received its receipt; never append a second tool response to it.
 
-For 24C, let explicit collection and automatic delivery compete for a
+For 24C, explicit collection and automatic delivery compete for a
 single notification claim. Keep status queryable after the claim. Steer
 only at a safe boundary of the originating run. Queue a typed follow-up
 only with permission to start another model turn, fresh budget checks and
@@ -205,8 +202,10 @@ both zero exits. Each of the four streams produced 10,000,000 bytes and
 reported 9,983,616 discarded bytes, leaving 16,384 bytes per stream.
 Server high-water RSS through collection was **10,878,976 B** (not child RSS).
 
-Run `cargo test --locked --offline -p nxa-server -p nxa-tools -p nxa-runtime
+Run `cargo test --locked --offline -p nxa-schedule -p nxa-server -p nxa-tools -p nxa-runtime
 --features nxa-server/session-tasks-internal --lib --test behavior --
-exec::tasks background_command_collects background_requires_separate`
+command::tests inbox::tests exec::tasks background_command_collects
+background_requires_separate command_steer_requires command_queue_delivers
+task_delivery_requires`
 for the internal boundary. No live provider is needed. The Linux Server
 fixture requires an explicitly provisioned sandbox and `--ignored`.

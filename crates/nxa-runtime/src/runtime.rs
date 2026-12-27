@@ -141,28 +141,14 @@ impl WeakRuntime {
     }
 }
 
-/// Receipt for a steering input. Accepted input becomes consumed at a model boundary.
-#[derive(Clone)]
-pub struct SteeringReceipt(Arc<std::sync::atomic::AtomicU8>);
-
-impl SteeringReceipt {
-    /// True once the host has taken the input for the active conversation.
-    pub fn consumed(&self) -> bool {
-        self.0.load(Ordering::Acquire) == 1
-    }
-
-    /// Withdraws input only if the model boundary has not claimed it.
-    pub fn withdraw(&self) -> bool {
-        self.0
-            .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-}
+pub use nxa_schedule::SteeringReceipt;
 
 #[cfg(test)]
 type DispatchSample = (RunId, CallId, StdInstant, StdInstant);
 
 struct Shared {
+    #[cfg(all(unix, feature = "session-tasks-internal"))]
+    commands: std::sync::OnceLock<Arc<nxa_schedule::command::Commands>>,
     #[cfg(test)]
     dispatch_probe: StdMutex<Option<std::sync::mpsc::Sender<DispatchSample>>>,
     live_reasoning: AtomicBool,
@@ -814,6 +800,10 @@ impl Shared {
 }
 
 impl Runtime {
+    #[cfg(all(unix, feature = "session-tasks-internal"))]
+    pub fn bind_commands(&self, commands: Arc<nxa_schedule::command::Commands>) {
+        self.shared.commands.get_or_init(|| commands);
+    }
     /// Routes metadata-only runtime diagnostics to a host-owned writer instead
     /// of stderr. Install before submitting runs; the host owns file retention.
     /// Write failure falls back to redirected (never terminal) stderr.
@@ -1046,6 +1036,8 @@ impl Runtime {
             tool_order: order,
             tool_definitions,
             helper_edit_schema: None,
+            #[cfg(all(unix, feature = "session-tasks-internal"))]
+            commands: Default::default(),
             session_store,
             store_uncertain: AtomicBool::new(false),
             state: Mutex::new(State {
@@ -2464,9 +2456,7 @@ impl Runtime {
         let item = ModelContextItem::user_text(text).ok()?;
         let mut state = self.shared.state.lock().await;
         let active = state.active.as_mut()?;
-        active
-            .steering
-            .retain(|(_, _, receipt)| receipt.0.load(Ordering::Acquire) == 0);
+        active.steering.retain(|(_, _, receipt)| receipt.pending());
         if &active.run != run
             || active.terminal.is_some()
             || active.token.is_cancelled()
@@ -2475,7 +2465,7 @@ impl Runtime {
         {
             return None;
         }
-        let receipt = SteeringReceipt(Arc::new(std::sync::atomic::AtomicU8::new(0)));
+        let receipt = SteeringReceipt::default();
         active.steering.push_back((request, item, receipt.clone()));
         Some(receipt)
     }
@@ -3472,8 +3462,11 @@ impl Runtime {
             let Some(active) = state.active.as_mut().filter(|active| &active.run == run) else {
                 return Ok(());
             };
+            let idle = active.steering.is_empty() && !active.explorations.has_steering();
+            #[cfg(all(unix, feature = "session-tasks-internal"))]
+            let idle = idle && self.shared.commands.get().is_none();
             if active.continuation.is_some()
-                || (active.steering.is_empty() && !active.explorations.has_steering())
+                || idle
                 || active.terminal.is_some()
                 || active.token.is_cancelled()
                 || StdInstant::now() >= active.deadline
@@ -3487,11 +3480,7 @@ impl Runtime {
             }
             let mut deliveries = Vec::new();
             for (request, item, receipt) in std::mem::take(&mut active.steering) {
-                if receipt
-                    .0
-                    .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-                    .is_err()
-                {
+                if !receipt.consume() {
                     continue;
                 }
                 let ModelContextItem::UserText(text) = &item else {
@@ -3510,7 +3499,7 @@ impl Runtime {
                 .sum::<usize>()
                 .saturating_add(active.instruction_bytes)
                 .saturating_add(active.context_note_bytes);
-            active.explorations.steer(run, |result| {
+            let mut accept = |result: nxa_core::provider::ChildCompletion| {
                 let item = ModelContextItem::ChildCompletion(result.clone());
                 let next = bytes.saturating_add(item.payload_bytes());
                 if conversation.len() >= self.shared.context_items_bound
@@ -3522,7 +3511,12 @@ impl Runtime {
                 conversation.push(item);
                 deliveries.push(EventPayload::ChildDelivered(result));
                 true
-            });
+            };
+            active.explorations.steer(run, &mut accept);
+            #[cfg(all(unix, feature = "session-tasks-internal"))]
+            if let Some(commands) = self.shared.commands.get() {
+                commands.steer(run, StdInstant::now(), accept);
+            }
             deliveries
         };
         if deliveries.is_empty() {
@@ -5853,6 +5847,10 @@ impl Runtime {
         } else {
             (outcome, error)
         };
+        #[cfg(all(unix, feature = "session-tasks-internal"))]
+        if let Some(commands) = self.shared.commands.get() {
+            commands.finish_parent(run, outcome == RunOutcome::Completed);
+        }
         if outcome != RunOutcome::Completed {
             // Session command workers retain the originating dispatch token.
             #[cfg(feature = "session-tasks-internal")]
@@ -10480,6 +10478,46 @@ mod cov_runtime_private {
     /// Minimal provider only used to build a real `Shared` with its bounded
     /// channels; the covered helpers never invoke it.
     struct NoopProvider;
+
+    #[cfg(all(unix, feature = "session-tasks-internal"))]
+    #[tokio::test]
+    async fn command_steer_requires_active_parent_and_delivers_once() {
+        use nxa_core::provider::{ChildCompletion, ChildStatus};
+        use nxa_schedule::command::{Commands, Delivery};
+        let (runtime, mut streams) = Runtime::new(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(NoopProvider),
+            Vec::new(),
+        );
+        let commands = Arc::new(Commands::default());
+        runtime.bind_commands(commands.clone());
+        let parent = RunId::new("origin").unwrap();
+        let other = RunId::new("other").unwrap();
+        let notice = commands.register(parent.clone(), Delivery::Steer);
+        let result = ChildCompletion::new(
+            parent.clone(),
+            RequestId::new("command-t1").unwrap(),
+            ChildStatus::Completed,
+            "exit 7".into(),
+            false,
+        )
+        .unwrap();
+        commands.complete(&notice, result.clone(), StdInstant::now());
+        runtime.shared.state.lock().await.active = Some(active_for(&other));
+        assert!(runtime.deliver_steering(&other).await.is_ok());
+        assert!(streams.control.try_recv().is_err());
+        runtime.shared.state.lock().await.active = Some(active_for(&parent));
+        assert!(runtime.deliver_steering(&parent).await.is_ok());
+        assert!(
+            matches!(streams.control.try_recv().unwrap().payload(), EventPayload::ChildDelivered(delivered) if delivered == &result)
+        );
+        assert!(runtime.deliver_steering(&parent).await.is_ok());
+        assert!(streams.control.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn exploration_steering_claims_only_at_its_parent_boundary() {

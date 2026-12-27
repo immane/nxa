@@ -82,6 +82,38 @@ fn fixture() -> (PluginScratch, SessionTasks) {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn explicit_wait_claims_before_parent_success_but_status_remains_readable() {
+    let (_root, owner) = fixture();
+    let owner = owner.with_delivery();
+    let schedule = owner.schedule().unwrap();
+    schedule.bind(|_| panic!("explicit wait must suppress queue delivery"));
+    let [exec, control] = owner.tools();
+    let ctx = context("run", "exec:background:queue", CancellationToken::new());
+    let mut args = command("exit 7");
+    args["delivery"] = json!("queue");
+    let wrong = context("run", "exec:background", CancellationToken::new());
+    assert_eq!(
+        invoke(&exec, &wrong, "wrong", args.clone()).status(),
+        ExecutionStatus::Denied
+    );
+    let receipt = value(invoke(&exec, &ctx, "start", args));
+    let observer = context("run", "tool:task", CancellationToken::new());
+    let wait = || {
+        value(invoke(
+            &control,
+            &observer,
+            "wait",
+            json!({"action":"wait","task_id":receipt["task_id"]}),
+        ))
+    };
+    let result = wait();
+    assert_eq!(result["exit_code"], 7);
+    schedule.finish_parent(ctx.run().unwrap(), true);
+    assert_eq!(wait(), result);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn concurrent_retries_share_one_owner_and_shutdown_reaps_live_work() {
     let (_root, owner) = fixture();
     let [exec, _] = owner.tools();

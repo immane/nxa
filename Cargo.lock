@@ -424,6 +424,7 @@ dependencies = [
  "nxa-core",
  "nxa-openai",
  "nxa-runtime",
+ "nxa-schedule",
  "nxa-session",
  "nxa-tools",
  "serde_json",
@@ -563,10 +564,18 @@ dependencies = [
  "nxa-core",
  "nxa-frontend",
  "nxa-permissions",
+ "nxa-schedule",
  "nxa-session",
  "nxa-validation",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "nxa-schedule"
+version = "0.5.2-beta.5"
+dependencies = [
+ "nxa-core",
 ]
 
 [[package]]
@@ -611,6 +620,7 @@ dependencies = [
  "nxa-fakes",
  "nxa-permissions",
  "nxa-runtime",
+ "nxa-schedule",
  "nxa-validation",
  "nxa-windows",
  "rustix",

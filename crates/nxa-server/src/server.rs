@@ -1356,7 +1356,7 @@ impl Server {
         provider: Option<&str>,
         model: Option<&str>,
     ) -> Result<String, SessionError> {
-        self.create_session_inner(provider, model, None, true)
+        self.create_session_inner(provider, model, None, true, false)
     }
 
     /// Creates a session bound to a configured project root. The reserved
@@ -1369,7 +1369,7 @@ impl Server {
         model: Option<&str>,
         project: &str,
     ) -> Result<String, SessionError> {
-        self.create_session_inner(provider, model, Some(project), true)
+        self.create_session_inner(provider, model, Some(project), true, false)
     }
 
     fn create_session_inner(
@@ -1378,12 +1378,22 @@ impl Server {
         model: Option<&str>,
         project: Option<&str>,
         delegation: bool,
+        task_completions: bool,
     ) -> Result<String, SessionError> {
         // Session identities outlive a server process when storage is enabled.
         // Use OS entropy rather than a process-local counter or wall clock;
         // failure must not silently fall back to a reusable identity.
         let (token, session) = new_session_identity()?;
-        self.build_session(session, provider, model, project, delegation, false, None)?;
+        self.build_session(
+            session,
+            provider,
+            model,
+            project,
+            delegation,
+            false,
+            None,
+            task_completions,
+        )?;
         Ok(token)
     }
 
@@ -1493,6 +1503,7 @@ impl Server {
             delegation,
             true,
             extension_owner,
+            false,
         )
     }
 
@@ -1506,6 +1517,7 @@ impl Server {
         delegation: bool,
         restore: bool,
         extension_owner: Option<&str>,
+        task_completions: bool,
     ) -> Result<String, SessionError> {
         // Reserve capacity under the map lock, then release it before any
         // provider/container construction so existing sessions remain
@@ -1580,6 +1592,15 @@ impl Server {
                     self.tools_settings.network_access,
                 )
                 .map_err(|_| SessionError::new(503, "task workspace unavailable"))?;
+                let owner = if task_completions
+                    && provider
+                        .as_ref()
+                        .is_some_and(|(adapter, _)| adapter.supports_child_completion())
+                {
+                    owner.with_delivery()
+                } else {
+                    owner
+                };
                 let [exec, control] = owner.tools();
                 let port = assembly
                     .tools
@@ -1594,6 +1615,25 @@ impl Server {
             };
             (assembly, commands)
         };
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        let supports_tasks = commands
+            .as_ref()
+            .and_then(nxa_tools::SessionTasks::schedule)
+            .is_some();
+        #[cfg(not(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        )))]
+        let supports_tasks = false;
+        if task_completions && !supports_tasks {
+            return Err(SessionError::new(
+                409,
+                "command completion delivery unavailable",
+            ));
+        }
         #[cfg(unix)]
         let exploration = match (
             &provider,
@@ -1682,6 +1722,16 @@ impl Server {
         };
         if self.auth_token.is_some() && extension_owner.is_none() {
             runtime.enable_web_reasoning();
+        }
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        if let Some(schedule) = commands
+            .as_ref()
+            .and_then(nxa_tools::SessionTasks::schedule)
+        {
+            runtime.bind_commands(schedule.clone());
         }
         #[cfg(unix)]
         if let Some(exploration) = &exploration {
@@ -2324,13 +2374,21 @@ impl Server {
                     Err(response) => return Some(response),
                 };
                 let project = self.session_project(project);
-                match self.create_session_inner(provider, model, project, delegation) {
+                let task_completions = match body.get("task_completions") {
+                    None => false,
+                    Some(Value::Bool(enabled)) => *enabled,
+                    _ => return Some(json_response(400, &json::error_body("task_completions must be a boolean"))),
+                };
+                match self.create_session_inner(provider, model, project, delegation, task_completions) {
                     Ok(token) => {
                         let mut reply = serde_json::json!({
                             "session": token,
                             "delegation": self.session_delegation(&token),
                             "writable_helpers": self.session_writable_helpers(&token),
                         });
+                        if task_completions {
+                            reply["task_completions"] = Value::Bool(true);
+                        }
                         if let Some(id) = provider {
                             reply["provider"] = Value::String(id.to_owned());
                         }
@@ -4744,6 +4802,53 @@ impl Server {
             })
     }
 
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    fn bind_command_handoff(self: &Arc<Self>, session: &Arc<Session>) {
+        let Some(schedule) = session
+            .commands
+            .as_ref()
+            .and_then(nxa_tools::SessionTasks::schedule)
+        else {
+            return;
+        };
+        let server = Arc::downgrade(self);
+        let owner = Arc::downgrade(session);
+        let handle = self.handle.clone();
+        let pending = session.pending_handoffs.clone();
+        schedule.bind(move |notice| {
+            // Completion can race parent finalization under the Runtime lock.
+            // Enter the host only on a separate worker, never synchronously.
+            pending.fetch_add(1, Ordering::AcqRel);
+            let guard = PendingChildHandoff(pending.clone());
+            let (server, owner) = (server.clone(), owner.clone());
+            handle.spawn_blocking(move || {
+                let _guard = guard;
+                let (Some(server), Some(session)) = (server.upgrade(), owner.upgrade()) else {
+                    return;
+                };
+                if !server
+                    .session(session.session.as_str())
+                    .is_some_and(|entry| Arc::ptr_eq(&entry, &session))
+                {
+                    return;
+                }
+                let mut inbox = session.inbox.lock().expect("inbox lockable");
+                let now = Instant::now();
+                inbox.expire_children(now);
+                inbox.settle_steering(false);
+                if notice.offer(now, |result, expires| {
+                    inbox.admit_child(session.request_id(), result, expires)
+                }) {
+                    server.watch_inbox_run(&session, &mut inbox);
+                    server.drain_inbox_locked(&session, &mut inbox);
+                }
+            });
+        });
+    }
+
     #[cfg(unix)]
     fn bind_child_handoff(self: &Arc<Self>, session: &Arc<Session>) {
         let Some(controls) = &session.exploration else {
@@ -4938,6 +5043,11 @@ impl Server {
         }
         #[cfg(unix)]
         self.bind_child_handoff(session);
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        self.bind_command_handoff(session);
         // Keep the global lock order runtime -> usage map. A run can finish
         // before this request thread resumes from `submit`; holding the map
         // lock ensures its SSE consumer cannot remove a not-yet-registered
@@ -5007,6 +5117,22 @@ impl Server {
             .map(|(adapter, binding)| (binding.clone(), adapter.supports_child_completion()));
         let run_runtime = match selection {
             Some((mut adapter, _)) => {
+                #[cfg(all(
+                    feature = "session-tasks-internal",
+                    any(target_os = "macos", target_os = "linux")
+                ))]
+                if session
+                    .commands
+                    .as_ref()
+                    .and_then(nxa_tools::SessionTasks::schedule)
+                    .is_some()
+                    && !adapter.supports_child_completion()
+                {
+                    return json_response(
+                        409,
+                        &json::error_body("command completion delivery unavailable"),
+                    );
+                }
                 let mut cache = session
                     .discovery_adapter
                     .lock()

@@ -34,6 +34,15 @@ restored and ordinary builds retain their existing schemas.
   Foreign and expired IDs share one denial. Missing authority, unavailable
   sandbox, capacity refusal and invalid cursors never trigger fallback.
 
+When the Server confirms `task_completions` at session creation, background
+starts can request `delivery: "steer"` or `"queue"`. Omission always means
+explicit collection. Each choice has its own single-use approval scope;
+queue approval explicitly authorizes a new read-only model turn and its
+usage. Foreground calls, unknown delivery values and combinations with
+`write_dir` cannot request delivery. Only a terminal `task.wait` claims the
+notification explicitly. Polling a running task, listing or reading logs
+does not claim it. Terminal status remains inspectable after delivery.
+
 ## Descriptor and Call
 
 `ToolSpec` identifies a namespaced tool, implementation revision, description, object-root input schema, optional output schema, and declared requirements. The host associates it with authoritative permissions, limits, and conservative effect classifications.

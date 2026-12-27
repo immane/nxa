@@ -556,6 +556,7 @@ impl Server {
                             false,
                             false,
                             Some(grant),
+                            false,
                         ) {
                             Ok(_) => json_response(
                                 201,
@@ -1267,6 +1268,7 @@ mod tests {
             false,
             false,
             Some("grant"),
+            false,
         ) {
             Ok(token) => token,
             Err(error) => panic!("session builds: {} {}", error.status(), error.message()),
@@ -1450,6 +1452,7 @@ mod tests {
             false,
             false,
             Some(&token),
+            false,
         ) {
             Ok(session) => session,
             Err(error) => panic!("session builds: {} {}", error.status(), error.message()),

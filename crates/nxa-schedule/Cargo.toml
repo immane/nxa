@@ -1,0 +1,8 @@
+[package]
+name = "nxa-schedule"
+version = "0.5.2-beta.5"
+edition = "2024"
+publish = false
+
+[dependencies]
+nxa-core = { path = "../nxa-core" }

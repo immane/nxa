@@ -27,6 +27,7 @@ nxa-validation = { path = "../nxa-validation" }
 serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]
+nxa-schedule = { path = "../nxa-schedule" }
 rustix = { version = "1.1.5", features = ["event", "fs", "process"] }
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]

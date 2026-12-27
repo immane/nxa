@@ -18,6 +18,7 @@ container = [
 windows-beta = ["nxa-tools/windows-exec-beta"]
 
 [dependencies]
+nxa-schedule = { path = "../nxa-schedule" }
 # User configuration, operational settings, and the adjacent project catalog.
 nxa-config = { path = "../nxa-config" }
 # Explicitly selected private session persistence.

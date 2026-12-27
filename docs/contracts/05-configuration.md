@@ -16,6 +16,10 @@ Active owners remain charged through reaping. Each stream retains its last
 deadline is the earlier of tool and run deadlines at dispatch; waits do not
 renew it. After 250 ms of unresolved cleanup, report pending cleanup and
 keep ownership. Starts at capacity are denied; controls need no job slot.
+Automatic command notifications expire 60 seconds after completion,
+independently of the longer record retention window. Queue delivery shares
+the existing inbox limits. If the inbox is full, no new turn starts and
+the terminal record remains available for explicit inspection.
 
 ## Effective Configuration
 

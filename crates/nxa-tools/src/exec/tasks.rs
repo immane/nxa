@@ -1,7 +1,9 @@
 //! Internal local command ownership. Only the host holds the session lease;
 //! retaining a port or an output reader cannot keep the lease alive.
 use super::*;
+use nxa_core::provider::{ChildCompletion, ChildStatus};
 use nxa_core::{CallId, RunId, SessionId, ToolRegistration};
+use nxa_schedule::command::{self, Commands, Delivery, Notice, Phase};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::os::unix::fs::MetadataExt;
@@ -14,11 +16,10 @@ use ports::Control;
 #[cfg(test)]
 mod tests;
 
-const ACTIVE: usize = 2;
-const RECORDS: usize = 16;
+#[cfg(all(test, target_os = "macos"))]
+use command::{RECORD_LIMIT as RECORDS, RETENTION as TTL};
 const TAIL: usize = 16 * 1024;
 const PAGE: usize = 2048;
-const TTL: Duration = Duration::from_secs(300);
 const TICK: Duration = Duration::from_millis(10);
 static HOST_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static HOST_RECORDS: AtomicUsize = AtomicUsize::new(0);
@@ -83,15 +84,14 @@ impl Tail {
 #[derive(Default)]
 struct State {
     pipes: [Tail; 2],
-    stop: bool,
-    overdue: bool,
-    finished: Option<(Instant, Value)>,
+    phase: Phase<Value>,
 }
 
 struct Task {
     id: String,
     run: RunId,
     call: CallId,
+    notification: Option<(Arc<Commands>, Arc<Notice>)>,
     state: Mutex<State>,
     changed: Condvar,
     _record: Slot,
@@ -100,18 +100,21 @@ struct Task {
 impl Task {
     fn stop(&self) {
         let mut state = self.state.lock().unwrap();
-        if state.finished.is_none() {
-            state.stop = true;
-            self.changed.notify_all();
+        if state.phase.finished_at().is_none()
+            && let Some((_, notice)) = &self.notification
+        {
+            notice.collect();
         }
+        state.phase.stop();
+        self.changed.notify_all();
     }
 
     fn snapshot(&self, state: &State) -> Value {
-        let mut value = match &state.finished {
-            Some((_, result)) => result.clone(),
-            None if state.overdue => json!({"status":"cleanup_pending"}),
-            None if state.stop => json!({"status":"stopping"}),
-            None => json!({"status":"running"}),
+        let mut value = match &state.phase {
+            Phase::Finished(_, result) => result.clone(),
+            Phase::CleanupPending => json!({"status":"cleanup_pending"}),
+            Phase::Stopping => json!({"status":"stopping"}),
+            Phase::Running => json!({"status":"running"}),
         };
         value["task_id"] = json!(self.id);
         value["run"] = json!(self.run.as_str());
@@ -121,17 +124,28 @@ impl Task {
 
     fn wait(&self, until: Instant, observer: Option<&ToolContext>) -> ResultOf<Value> {
         let mut state = self.state.lock().unwrap();
-        while state.finished.is_none() {
+        while state.phase.finished_at().is_none() {
             if observer.is_some_and(ToolContext::is_cancelled) {
                 return Err("wait cancelled");
             }
             let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() || (observer.is_some() && state.overdue) {
+            if left.is_zero()
+                || (observer.is_some() && matches!(state.phase, Phase::CleanupPending))
+            {
                 break;
             }
             state = self.changed.wait_timeout(state, left.min(TICK)).unwrap().0;
         }
-        Ok(self.snapshot(&state))
+        let snapshot = self.snapshot(&state);
+        if let Some(ctx) = observer
+            && state.phase.finished_at().is_some()
+            && let Some((_, notice)) = &self.notification
+            && !ctx.is_cancelled()
+            && snapshot.to_string().len() <= ctx.output_budget_bytes()
+        {
+            notice.collect();
+        }
+        Ok(snapshot)
     }
 }
 
@@ -147,14 +161,8 @@ struct Registry {
 impl Registry {
     fn prune(&mut self, now: Instant) {
         self.admitted.retain(|(_, _, deadline)| *deadline > now);
-        self.jobs.retain(|job| {
-            job.state
-                .lock()
-                .unwrap()
-                .finished
-                .as_ref()
-                .is_none_or(|(at, _)| now.saturating_duration_since(*at) < TTL)
-        });
+        self.jobs
+            .retain(|job| !job.state.lock().unwrap().phase.expired(now));
     }
 }
 
@@ -163,6 +171,7 @@ struct Local {
     exec: SandboxedExecutor,
     root: (u64, u64),
     registry: Mutex<Registry>,
+    schedule: Option<Arc<Commands>>,
 }
 
 fn identity(path: &Path) -> Option<(u64, u64)> {
@@ -187,7 +196,20 @@ impl SessionTasks {
             exec,
             root,
             registry: Mutex::default(),
+            schedule: None,
         })))
+    }
+
+    /// Install before registration, only for a negotiated model and client.
+    pub fn with_delivery(mut self) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("unregistered tools")
+            .schedule = Some(Arc::default());
+        self
+    }
+
+    pub fn schedule(&self) -> Option<&Arc<Commands>> {
+        self.0.schedule.as_ref()
     }
 
     /// Replaces the ordinary development exec registration for this session only.
@@ -206,6 +228,9 @@ impl SessionTasks {
             registry.jobs.clone()
         };
         for job in &jobs {
+            if let Some((_, notice)) = &job.notification {
+                notice.collect();
+            }
             job.stop();
         }
         let deadline = Instant::now() + CLEANUP_GRACE;
@@ -215,7 +240,7 @@ impl SessionTasks {
         let mut registry = self.0.registry.lock().unwrap();
         registry
             .jobs
-            .retain(|job| job.state.lock().unwrap().finished.is_none());
+            .retain(|job| job.state.lock().unwrap().phase.finished_at().is_none());
         registry.jobs.is_empty()
     }
 
@@ -226,7 +251,7 @@ impl SessionTasks {
         registry
             .jobs
             .iter()
-            .any(|task| task.state.lock().unwrap().finished.is_none())
+            .any(|task| task.state.lock().unwrap().phase.finished_at().is_none())
     }
 }
 
@@ -254,9 +279,22 @@ impl Local {
         if context.output_budget_bytes() < 64 {
             return Err("task receipt exceeds output budget");
         }
-        if context.scope().as_str() != "exec:background"
+        let delivery = match args.get("delivery") {
+            None => None,
+            Some(v) if self.schedule.is_some() && v == "steer" => Some(Delivery::Steer),
+            Some(v) if self.schedule.is_some() && v == "queue" => Some(Delivery::Queue),
+            _ => return Err("unsupported task delivery"),
+        };
+        let scope = match delivery {
+            None => "exec:background",
+            Some(Delivery::Queue) => "exec:background:queue",
+            Some(Delivery::Steer) => "exec:background:steer",
+        };
+        if context.scope().as_str() != scope
             || args["background"] != true
-            || args.as_object().is_none_or(|obj| obj.len() != 2)
+            || args
+                .as_object()
+                .is_none_or(|obj| obj.len() != 2 + usize::from(delivery.is_some()))
         {
             return Err("background workspace approval required");
         }
@@ -309,18 +347,14 @@ impl Local {
         if registry.admitted.len() >= 128 {
             return Err("task receipt capacity reached");
         }
-        let mut completed = Vec::new();
-        for (i, job) in registry.jobs.iter().enumerate() {
-            if let Some((at, _)) = job.state.lock().unwrap().finished.as_ref() {
-                completed.push((*at, i));
-            }
-        }
-        if registry.jobs.len() - completed.len() >= ACTIVE {
-            return Err("session task capacity reached");
-        }
+        let eviction = command::admit(
+            registry
+                .jobs
+                .iter()
+                .map(|job| job.state.lock().unwrap().phase.finished_at()),
+        )?;
         let active = Slot::reserve(&HOST_ACTIVE, 8)?;
-        if registry.jobs.len() == RECORDS {
-            let (_, index) = completed.into_iter().min().ok_or("task capacity reached")?;
+        if let Some(index) = eviction {
             registry.jobs.swap_remove(index);
         }
         let record = Slot::reserve(&HOST_RECORDS, 128)?;
@@ -331,6 +365,16 @@ impl Local {
             id: format!("t{id:x}"),
             run: call.run().clone(),
             call: call.call().clone(),
+            notification: self
+                .schedule
+                .as_ref()
+                .zip(delivery)
+                .map(|(schedule, mode)| {
+                    (
+                        schedule.clone(),
+                        schedule.register(call.run().clone(), mode),
+                    )
+                }),
             state: Mutex::default(),
             changed: Condvar::new(),
             _record: record,
@@ -393,7 +437,26 @@ fn supervise(
     };
     let mut state = job.state.lock().unwrap();
     drop(active);
-    state.finished = Some((Instant::now(), result));
+    let now = Instant::now();
+    state.phase = Phase::Finished(now, result);
+    if let Some((schedule, notice)) = &job.notification
+        && identity(&path) == Some(root)
+        && !origin.is_cancelled()
+    {
+        let mut summary = job.snapshot(&state);
+        summary["kind"] = json!("background_command_completion");
+        // The envelope reports completion of observation, not command success.
+        let id = nxa_core::RequestId::new(format!("command-{}", job.id)).expect("bounded task id");
+        if let Ok(result) = ChildCompletion::new(
+            job.run.clone(),
+            id,
+            ChildStatus::Completed,
+            summary.to_string(),
+            false,
+        ) {
+            schedule.complete(notice, result, now);
+        }
+    }
     job.changed.notify_all();
 }
 
@@ -424,7 +487,7 @@ fn monitor(
         }
         let now = Instant::now();
         if exit.is_none() && reason.is_none() {
-            if job.state.lock().unwrap().stop || origin.is_cancelled() {
+            if matches!(job.state.lock().unwrap().phase, Phase::Stopping) || origin.is_cancelled() {
                 reason = Some("cancelled");
             } else if origin.check_active().is_err() {
                 reason = Some("timed_out");
@@ -471,7 +534,7 @@ fn monitor(
         }
         if cleanup.is_some_and(|until| now >= until) {
             let mut state = job.state.lock().unwrap();
-            state.overdue = true;
+            state.phase = Phase::CleanupPending;
             reason = Some("cleanup_failed");
             job.changed.notify_all();
         }

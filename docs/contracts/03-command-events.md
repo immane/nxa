@@ -10,11 +10,24 @@ The baseline uses one active run and one authoritative event consumer. Additiona
 
 In the [internal session-command build](02-tool.md#internal-session-commands-task-24),
 each start and control uses the existing approval and tool event pair.
-The receipt completes the start call. No second result, unsolicited model
-turn or raw log event follows. A successful origin may leave work for a
+The receipt completes the start call. No second tool result or raw log
+event follows. A successful origin may leave work for a
 later run in the same live session; other terminal outcomes cancel unfinished
 origin work. Cancelling an observer stops only its wait. Session teardown
 revokes admission and requests cleanup; transcript restore grants no control.
+
+The internal Server accepts `task_completions: true` only on `POST /sessions`
+for eligible new development sessions using Chat Completions. The client
+must see `task_completions: true` in the create reply before relying on
+delivery. Unsupported requests return 409; older clients remain explicit-only.
+`steer` can deliver only at a safe boundary of the originating run. `queue`
+requires that run to succeed and enters the bounded session FIFO. The
+client adopts the accepted run through the inbox before attaching SSE.
+Follow-ups are read-only and tool-free. The existing typed child-completion
+envelope carries `command-<task_id>` and a `background_command_completion`
+summary with run, call, task ID and observed outcome. Envelope completion
+indicates that observation finished; consult `exit_code` and `status` for
+command success. No output bytes are copied into the notification.
 
 Ship a Grok Build-style full-screen TUI and headless entry point over the same port. Headless mode MUST NOT initialize terminal state, introduce a mandatory service, or auto-approve confirmation-required calls. When no explicit approval handler exists, deny such calls and expose the permission outcome.
 

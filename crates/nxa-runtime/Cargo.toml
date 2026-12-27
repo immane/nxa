@@ -9,6 +9,7 @@ container = []
 session-tasks-internal = []
 
 [dependencies]
+nxa-schedule = { path = "../nxa-schedule" }
 nxa-permissions = { path = "../nxa-permissions" }
 # Core domain types plus the synchronous provider/tool ports (P2). All
 # behavior (lifecycle, policy, events) lives in this crate.

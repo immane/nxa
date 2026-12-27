@@ -363,6 +363,93 @@ fn background_command_collects_after_parent_run_and_hides_controls_in_plan() {
 }
 
 #[test]
+fn task_delivery_requires_eligible_host_and_explicit_negotiation() {
+    let f = Fixture::new(true, 8192);
+    let body =
+        json!({"provider":"mock","model":"parent","project":"default","task_completions":true});
+    assert_eq!(f.post("/sessions", body).0, 409);
+    let session = f.session(true, false, false);
+    let run = f.submit(&session, json!({"input":"ordinary session"}));
+    let request = f.request();
+    assert!(request.1["tools"].as_array().unwrap().iter().all(|tool| {
+        tool["function"]["name"] != "host_exec"
+            || tool["function"]["parameters"]["properties"]
+                .get("delivery")
+                .is_none()
+    }));
+    request.answer();
+    f.drain(&session, &run, 0);
+}
+
+#[cfg(all(feature = "session-tasks-internal", target_os = "macos"))]
+#[test]
+fn command_queue_delivers_one_tool_free_follow_up_without_logs() {
+    let f = Fixture::new(false, 8192);
+    let (status, created) = f.post(
+        "/sessions",
+        json!({"provider":"mock","model":"parent","project":"default","task_completions":true}),
+    );
+    assert_eq!(status, 201, "{created}");
+    assert_eq!(created["task_completions"], true);
+    let session = created["session"].as_str().unwrap();
+    let run = f.submit(session, json!({"input":"queue command"}));
+    let request = f.request();
+    request.calls(vec![call("queued","host_exec",json!({"background":true,"delivery":"queue","argv":["/bin/sh","-c","printf private-log; exit 7"]}))]);
+    let port = f.web.port;
+    let receipt = thread::scope(|scope| {
+        let drain = scope.spawn(|| {
+            super::tools_real::observe_tools(port, session, &run, 1, |event| {
+                if event["kind"] == "approval-required" {
+                    let detail = &event["detail"];
+                    assert_eq!(detail["scope"], "exec:background:queue");
+                    assert!(
+                        detail["args_preview"]
+                            .as_str()
+                            .unwrap()
+                            .contains("usage charges")
+                    );
+                    let body = json!({"approval":detail["approval"],"call":detail["call"]});
+                    assert_eq!(
+                        post(
+                            port,
+                            &format!("/sessions/{session}/runs/{run}/approve"),
+                            &body.to_string()
+                        )
+                        .0,
+                        200
+                    );
+                }
+            });
+        });
+        let next = f.request();
+        let result = next.tool_output("host_exec");
+        next.answer();
+        drain.join().unwrap();
+        result
+    });
+    let follow_up = f.request();
+    assert!(
+        follow_up
+            .1
+            .get("tools")
+            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+    );
+    let text = follow_up.last();
+    assert!(text.contains("background_command_completion"), "{text}");
+    assert!(text.contains(receipt["task_id"].as_str().unwrap()));
+    assert!(!text.contains("private-log"));
+    let (_, inbox) = f.get(&format!("/sessions/{session}/inbox"), 'a');
+    let recent = inbox["recent"].as_array().unwrap();
+    assert_eq!(recent.len(), 1, "{inbox}");
+    let summary: Value = serde_json::from_str(recent[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(summary["exit_code"], 7);
+    assert_eq!(summary["run"], run);
+    assert_eq!(summary["task_id"], receipt["task_id"]);
+    follow_up.answer();
+    f.drain(session, recent[0]["run"].as_str().unwrap(), 0);
+}
+
+#[test]
 fn writable_helpers_default_on_for_eligible_tasks_and_opt_out_is_checked_on_queue() {
     let f = Fixture::new(false, 8192);
     let session = f.session(true, true, true);
