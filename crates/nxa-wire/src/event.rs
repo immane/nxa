@@ -5,20 +5,21 @@ use std::time::Duration;
 
 use nxa_core::provider::{ChildCompletion, ChildStatus, ImageInput};
 use nxa_core::{
-    AgentError, ApprovalNotice, AssistantText, CallCandidate, CallId, CommandReply,
-    CommandResponse, ContextCompactionStrategy, ContextReductionMethod, CorrelationData,
-    EffectState, EventPayload, Evidence, ExecutionStatus, ModelContextItem, ModelRequestPurpose,
-    NormalizedArgs, OutcomeSummary, OutputLimitNotice, PersistenceState, RequestId, RunEvent,
-    RunFinished, RunId, RunLifecycle, RunOutcome, SessionId, SessionMetadata, Snapshot,
-    TextContent, ToolCall, ToolFinishedInfo, ToolId, ToolOutcome, ToolProgress, ToolStartedInfo,
-    Usage, UsageFinality,
+    AgentError, ApprovalNotice, AssistantText, CallCandidate, CommandReply, CommandResponse,
+    ContextCompactionStrategy, ContextReductionMethod, CorrelationData, EffectState, EventPayload,
+    Evidence, ExecutionStatus, ModelContextItem, ModelRequestPurpose, NormalizedArgs,
+    OutcomeSummary, OutputLimitNotice, PersistenceState, RunEvent, RunFinished, RunId,
+    RunLifecycle, RunOutcome, SessionId, SessionMetadata, Snapshot, TextContent, ToolCall,
+    ToolFinishedInfo, ToolId, ToolOutcome, ToolProgress, ToolStartedInfo, Usage, UsageFinality,
 };
 use serde_json::{Map, Value, json};
 
 use crate::envelope::{
-    DecodeError, category_name, optional_bool, optional_str, optional_u64, parse_category,
-    parse_retry, parse_turn, required_bool, required_str, required_u32, required_u64,
-    required_usize, retry_name,
+    DecodeError, base, category_name, insert_str, optional_bool, optional_str, optional_u64,
+    parse_approval as parse_approval_id, parse_call as parse_call_id, parse_category,
+    parse_request as parse_request_id, parse_retry, parse_run as parse_run_id,
+    parse_session as parse_session_id, parse_turn, required_bool, required_str, required_u32,
+    required_u64, required_usize, retry_name,
 };
 
 /// Stable wire name for a command reply.
@@ -48,11 +49,9 @@ pub fn parse_reply(name: &str) -> Result<CommandReply, DecodeError> {
 /// Encodes a complete run-event frame.
 #[must_use]
 pub fn encode_run_event(event: &RunEvent) -> Value {
-    let mut map = Map::new();
-    map.insert("v".to_owned(), json!(1));
-    map.insert("kind".to_owned(), json!("event"));
-    map.insert("session".to_owned(), json!(event.session().as_str()));
-    map.insert("run".to_owned(), json!(event.run().as_str()));
+    let mut map = base("event");
+    insert_str(&mut map, "session", event.session().as_str());
+    insert_str(&mut map, "run", event.run().as_str());
     map.insert("seq".to_owned(), json!(event.seq()));
     map.insert("payload".to_owned(), encode_payload(event.payload()));
     Value::Object(map)
@@ -60,10 +59,8 @@ pub fn encode_run_event(event: &RunEvent) -> Value {
 
 /// Decodes a complete run-event frame.
 pub fn decode_run_event(map: &Map<String, Value>) -> Result<RunEvent, DecodeError> {
-    let session = SessionId::new(required_str(map, "session")?)
-        .map_err(|_| DecodeError::InvalidField("session"))?;
-    let run =
-        RunId::new(required_str(map, "run")?).map_err(|_| DecodeError::InvalidField("run"))?;
+    let session = parse_session_id(map, "session")?;
+    let run = parse_run_id(map, "run")?;
     let seq = required_u64(map, "seq")?;
     let payload = map
         .get("payload")
@@ -84,18 +81,20 @@ fn encode_payload(payload: &EventPayload) -> Value {
             value["type"] = json!("child-completion");
             value
         }
-        EventPayload::AssistantTextDelta(fragment) => json!({
-            "type": "assistant-text",
-            "turn": fragment.turn.as_str(),
-            "item": fragment.item_key,
-            "text": fragment.text,
-        }),
-        EventPayload::AssistantReasoningDelta(fragment) => json!({
-            "type": "assistant-reasoning",
-            "turn": fragment.turn.as_str(),
-            "item": fragment.item_key,
-            "text": fragment.text,
-        }),
+        EventPayload::AssistantTextDelta(fragment)
+        | EventPayload::AssistantReasoningDelta(fragment) => {
+            let kind = if matches!(payload, EventPayload::AssistantTextDelta(_)) {
+                "assistant-text"
+            } else {
+                "assistant-reasoning"
+            };
+            json!({
+                "type": kind,
+                "turn": fragment.turn.as_str(),
+                "item": fragment.item_key,
+                "text": fragment.text,
+            })
+        }
         EventPayload::ContextReduced {
             method,
             removed_items,
@@ -558,13 +557,13 @@ fn decode_outcome_summary(value: &Value) -> Result<OutcomeSummary, DecodeError> 
 #[must_use]
 pub fn encode_command_response(response: &CommandResponse) -> Value {
     let mut map = Map::new();
-    map.insert("request".to_owned(), json!(response.request().as_str()));
-    map.insert("reply".to_owned(), json!(reply_name(response.reply())));
+    insert_str(&mut map, "request", response.request().as_str());
+    insert_str(&mut map, "reply", reply_name(response.reply()));
     if let Some(error) = response.error() {
         map.insert("error".to_owned(), encode_agent_error(error));
     }
     if let Some(run) = response.run() {
-        map.insert("run".to_owned(), json!(run.as_str()));
+        insert_str(&mut map, "run", run.as_str());
     }
     if response.has_sessions() {
         if response.shared_history_unavailable() {
@@ -592,7 +591,7 @@ pub fn encode_command_response(response: &CommandResponse) -> Value {
         );
     }
     if let Some(session) = response.restored_session() {
-        map.insert("restored_session".to_owned(), json!(session.as_str()));
+        insert_str(&mut map, "restored_session", session.as_str());
     }
     if !response.restored_history().is_empty() || response.restored_omitted_items() > 0 {
         map.insert(
@@ -976,36 +975,6 @@ fn optional_u32(map: &Map<String, Value>, field: &'static str) -> Result<Option<
     optional_u64(map, field)?
         .map(|value| u32::try_from(value).map_err(|_| DecodeError::InvalidField(field)))
         .transpose()
-}
-
-fn parse_session_id(
-    map: &Map<String, Value>,
-    field: &'static str,
-) -> Result<SessionId, DecodeError> {
-    SessionId::new(required_str(map, field)?).map_err(|_| DecodeError::InvalidField(field))
-}
-
-fn parse_run_id(map: &Map<String, Value>, field: &'static str) -> Result<RunId, DecodeError> {
-    RunId::new(required_str(map, field)?).map_err(|_| DecodeError::InvalidField(field))
-}
-
-fn parse_request_id(
-    map: &Map<String, Value>,
-    field: &'static str,
-) -> Result<RequestId, DecodeError> {
-    RequestId::new(required_str(map, field)?).map_err(|_| DecodeError::InvalidField(field))
-}
-
-fn parse_call_id(map: &Map<String, Value>, field: &'static str) -> Result<CallId, DecodeError> {
-    CallId::new(required_str(map, field)?).map_err(|_| DecodeError::InvalidField(field))
-}
-
-fn parse_approval_id(
-    map: &Map<String, Value>,
-    field: &'static str,
-) -> Result<nxa_core::ApprovalId, DecodeError> {
-    nxa_core::ApprovalId::new(required_str(map, field)?)
-        .map_err(|_| DecodeError::InvalidField(field))
 }
 
 fn purpose_name(purpose: ModelRequestPurpose) -> &'static str {

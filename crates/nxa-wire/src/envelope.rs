@@ -317,7 +317,7 @@ pub fn encode(frame: &Frame) -> Value {
         Frame::Hello { min, max, client } => {
             let mut map = base("hello");
             map.insert("protocol".to_owned(), json!({ "min": min, "max": max }));
-            map.insert("client".to_owned(), json!(client));
+            insert_str(&mut map, "client", client);
             Value::Object(map)
         }
         Frame::Ready {
@@ -329,7 +329,7 @@ pub fn encode(frame: &Frame) -> Value {
         } => {
             let mut map = base("ready");
             map.insert("protocol".to_owned(), json!(protocol));
-            map.insert("server".to_owned(), json!(server));
+            insert_str(&mut map, "server", server);
             map.insert("capabilities".to_owned(), json!(capabilities));
             map.insert(
                 "limits".to_owned(),
@@ -343,7 +343,7 @@ pub fn encode(frame: &Frame) -> Value {
                 let mut workspace_map = serde_json::Map::new();
                 workspace_map.insert("root".to_owned(), json!(workspace.root));
                 if let Some(execution) = workspace.execution.as_deref() {
-                    workspace_map.insert("execution".to_owned(), json!(execution));
+                    insert_str(&mut workspace_map, "execution", execution);
                 }
                 map.insert("workspace".to_owned(), Value::Object(workspace_map));
             }
@@ -355,9 +355,9 @@ pub fn encode(frame: &Frame) -> Value {
             supported,
         } => {
             let mut map = base("protocol-error");
-            map.insert("code".to_owned(), json!(code));
+            insert_str(&mut map, "code", code);
             if let Some(message) = message {
-                map.insert("message".to_owned(), json!(message));
+                insert_str(&mut map, "message", message);
             }
             if let Some(supported) = supported {
                 map.insert(
@@ -369,7 +369,7 @@ pub fn encode(frame: &Frame) -> Value {
         }
         Frame::Request { id, op } => {
             let mut map = base("request");
-            map.insert("id".to_owned(), json!(id));
+            insert_str(&mut map, "id", id);
             encode_op(op, &mut map);
             Value::Object(map)
         }
@@ -380,8 +380,8 @@ pub fn encode(frame: &Frame) -> Value {
             result,
         } => {
             let mut map = base("reply");
-            map.insert("id".to_owned(), json!(id));
-            map.insert("reply".to_owned(), json!(event::reply_name(*reply)));
+            insert_str(&mut map, "id", id);
+            insert_str(&mut map, "reply", event::reply_name(*reply));
             if let Some(error) = error {
                 map.insert("error".to_owned(), encode_wire_error(error));
             }
@@ -412,10 +412,10 @@ pub fn decode(map: Map<String, Value>) -> Result<Frame, DecodeError> {
     }
 }
 
-fn base(kind: &str) -> Map<String, Value> {
+pub(crate) fn base(kind: &str) -> Map<String, Value> {
     let mut map = Map::new();
     map.insert("v".to_owned(), json!(WIRE_REVISION));
-    map.insert("kind".to_owned(), json!(kind));
+    insert_str(&mut map, "kind", kind);
     map
 }
 
@@ -508,54 +508,52 @@ fn decode_reply(map: &Map<String, Value>) -> Result<Frame, DecodeError> {
     })
 }
 
+pub(crate) fn insert_str(map: &mut Map<String, Value>, key: &str, value: &str) {
+    map.insert(key.to_owned(), Value::String(value.to_owned()));
+}
+
 fn encode_op(op: &Op, map: &mut Map<String, Value>) {
     match op {
         Op::SessionCreate {
             model,
             project_root,
             helpers,
-        } => {
-            map.insert("op".to_owned(), json!("session.create"));
-            if let Some(model) = model {
-                map.insert("model".to_owned(), json!(model));
-            }
-            if let Some(project_root) = project_root {
-                map.insert("project_root".to_owned(), json!(project_root));
-            }
-            if *helpers {
-                map.insert("helpers".to_owned(), json!(true));
-            }
         }
-        Op::TaskSessionCreate {
+        | Op::TaskSessionCreate {
             model,
             project_root,
             helpers,
         } => {
-            map.insert("op".to_owned(), json!("session.create-tasks"));
+            let name = if matches!(op, Op::TaskSessionCreate { .. }) {
+                "session.create-tasks"
+            } else {
+                "session.create"
+            };
+            insert_str(map, "op", name);
             if let Some(model) = model {
-                map.insert("model".to_owned(), json!(model));
+                insert_str(map, "model", model);
             }
             if let Some(project_root) = project_root {
-                map.insert("project_root".to_owned(), json!(project_root));
+                insert_str(map, "project_root", project_root);
             }
             if *helpers {
                 map.insert("helpers".to_owned(), json!(true));
             }
         }
         Op::SessionClose { session } => {
-            map.insert("op".to_owned(), json!("session.close"));
-            map.insert("session".to_owned(), json!(session.as_str()));
+            insert_str(map, "op", "session.close");
+            insert_str(map, "session", session.as_str());
         }
         Op::Submit {
             command,
             skill,
             model,
         } => {
-            map.insert("op".to_owned(), json!("submit"));
-            map.insert("request".to_owned(), json!(command.request.as_str()));
-            map.insert("session".to_owned(), json!(command.session.as_str()));
-            map.insert("input".to_owned(), json!(command.input));
-            map.insert("profile".to_owned(), json!(command.profile));
+            insert_str(map, "op", "submit");
+            insert_str(map, "request", command.request.as_str());
+            insert_str(map, "session", command.session.as_str());
+            insert_str(map, "input", &command.input);
+            insert_str(map, "profile", &command.profile);
             if !command.images.is_empty() {
                 map.insert(
                     "images".to_owned(),
@@ -572,10 +570,10 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
                 map.insert("read_only".to_owned(), json!(true));
             }
             if let Some(skill) = skill {
-                map.insert("skill".to_owned(), json!(skill));
+                insert_str(map, "skill", skill);
             }
             if let Some(model) = model {
-                map.insert("model".to_owned(), json!(model));
+                insert_str(map, "model", model);
             }
         }
         Op::Steer {
@@ -584,27 +582,27 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
             request,
             text,
         } => {
-            map.insert("op".to_owned(), json!("steer"));
-            map.insert("session".to_owned(), json!(session.as_str()));
-            map.insert("run".to_owned(), json!(run.as_str()));
-            map.insert("request".to_owned(), json!(request.as_str()));
-            map.insert("text".to_owned(), json!(text));
+            insert_str(map, "op", "steer");
+            insert_str(map, "session", session.as_str());
+            insert_str(map, "run", run.as_str());
+            insert_str(map, "request", request.as_str());
+            insert_str(map, "text", text);
         }
         Op::Cancel(command) => {
-            map.insert("op".to_owned(), json!("cancel"));
-            map.insert("request".to_owned(), json!(command.request.as_str()));
-            map.insert("run".to_owned(), json!(command.run.as_str()));
+            insert_str(map, "op", "cancel");
+            insert_str(map, "request", command.request.as_str());
+            insert_str(map, "run", command.run.as_str());
         }
         Op::Approve(command) => {
-            map.insert("op".to_owned(), json!("approve"));
+            insert_str(map, "op", "approve");
             encode_approve(command, map);
         }
         Op::ApproveSessionDirectory(command) => {
-            map.insert("op".to_owned(), json!("approve-session-directory"));
+            insert_str(map, "op", "approve-session-directory");
             encode_approve(command, map);
         }
         Op::Deny(command) => {
-            map.insert("op".to_owned(), json!("deny"));
+            insert_str(map, "op", "deny");
             encode_approve_like(
                 &command.request,
                 &command.run,
@@ -614,61 +612,61 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
             );
         }
         Op::Snapshot(command) => {
-            map.insert("op".to_owned(), json!("snapshot"));
-            map.insert("request".to_owned(), json!(command.request.as_str()));
-            map.insert("run".to_owned(), json!(command.run.as_str()));
+            insert_str(map, "op", "snapshot");
+            insert_str(map, "request", command.request.as_str());
+            insert_str(map, "run", command.run.as_str());
         }
         Op::HistoryList { command, cursor } => {
-            map.insert("op".to_owned(), json!("history.list"));
-            map.insert("request".to_owned(), json!(command.request.as_str()));
+            insert_str(map, "op", "history.list");
+            insert_str(map, "request", command.request.as_str());
             map.insert("limit".to_owned(), json!(command.limit));
             if let Some(cursor) = cursor {
-                map.insert("cursor".to_owned(), json!(cursor));
+                insert_str(map, "cursor", cursor);
             }
         }
         Op::HistoryRestore { target } => {
-            map.insert("op".to_owned(), json!("history.restore"));
-            map.insert("target".to_owned(), json!(target.as_str()));
+            insert_str(map, "op", "history.restore");
+            insert_str(map, "target", target.as_str());
         }
         Op::HistoryStatus => {
-            map.insert("op".to_owned(), json!("history.status"));
+            insert_str(map, "op", "history.status");
         }
         Op::HistoryImport => {
-            map.insert("op".to_owned(), json!("history.import"));
+            insert_str(map, "op", "history.import");
         }
         Op::HistoryDelete { target } => {
-            map.insert("op".to_owned(), json!("history.delete"));
-            map.insert("target".to_owned(), json!(target.as_str()));
+            insert_str(map, "op", "history.delete");
+            insert_str(map, "target", target.as_str());
         }
         Op::ConfigGet => {
-            map.insert("op".to_owned(), json!("config.get"));
+            insert_str(map, "op", "config.get");
         }
         Op::ConfigReload => {
-            map.insert("op".to_owned(), json!("config.reload"));
+            insert_str(map, "op", "config.reload");
         }
         Op::ConfigRecordUse { model } => {
-            map.insert("op".to_owned(), json!("config.record-use"));
-            map.insert("model".to_owned(), json!(model));
+            insert_str(map, "op", "config.record-use");
+            insert_str(map, "model", model);
         }
         Op::ConfigSetShowReasoning { show } => {
-            map.insert("op".to_owned(), json!("config.set-show-reasoning"));
+            insert_str(map, "op", "config.set-show-reasoning");
             map.insert("show".to_owned(), json!(show));
         }
         Op::SkillsList => {
-            map.insert("op".to_owned(), json!("skills.list"));
+            insert_str(map, "op", "skills.list");
         }
         Op::SkillsPreview { skill } => {
-            map.insert("op".to_owned(), json!("skills.preview"));
+            insert_str(map, "op", "skills.preview");
             // `id` is reserved for request correlation; the Skill identity
             // travels as `skill`, matching `submit.skill`.
-            map.insert("skill".to_owned(), json!(skill));
+            insert_str(map, "skill", skill);
         }
         Op::DiagnosticsStatus => {
-            map.insert("op".to_owned(), json!("diagnostics.status"));
+            insert_str(map, "op", "diagnostics.status");
         }
         Op::ProjectComplete { prefix, limit } => {
-            map.insert("op".to_owned(), json!("project.complete"));
-            map.insert("prefix".to_owned(), json!(prefix));
+            insert_str(map, "op", "project.complete");
+            insert_str(map, "prefix", prefix);
             map.insert("limit".to_owned(), json!(limit));
         }
         Op::TaskInspect {
@@ -678,14 +676,14 @@ fn encode_op(op: &Op, map: &mut Map<String, Value>) {
             stream,
             offset,
         } => {
-            map.insert("op".to_owned(), json!("task.inspect"));
-            map.insert("session".to_owned(), json!(session.as_str()));
-            map.insert("action".to_owned(), json!(action));
+            insert_str(map, "op", "task.inspect");
+            insert_str(map, "session", session.as_str());
+            insert_str(map, "action", action);
             if let Some(task_id) = task_id {
-                map.insert("task_id".to_owned(), json!(task_id));
+                insert_str(map, "task_id", task_id);
             }
             if let Some(stream) = stream {
-                map.insert("stream".to_owned(), json!(stream));
+                insert_str(map, "stream", stream);
             }
             map.insert("offset".to_owned(), json!(offset));
         }
@@ -709,10 +707,10 @@ fn encode_approve_like(
     approval: &ApprovalId,
     map: &mut Map<String, Value>,
 ) {
-    map.insert("request".to_owned(), json!(request.as_str()));
-    map.insert("run".to_owned(), json!(run.as_str()));
-    map.insert("call".to_owned(), json!(call.as_str()));
-    map.insert("approval".to_owned(), json!(approval.as_str()));
+    insert_str(map, "request", request.as_str());
+    insert_str(map, "run", run.as_str());
+    insert_str(map, "call", call.as_str());
+    insert_str(map, "approval", approval.as_str());
 }
 
 fn decode_op(map: &Map<String, Value>, id: &str) -> Result<Op, DecodeError> {
@@ -1011,23 +1009,35 @@ pub(crate) fn required_string_array(
         .collect()
 }
 
-fn parse_session(map: &Map<String, Value>, field: &'static str) -> Result<SessionId, DecodeError> {
+pub(crate) fn parse_session(
+    map: &Map<String, Value>,
+    field: &'static str,
+) -> Result<SessionId, DecodeError> {
     SessionId::new(required_str(map, field)?).map_err(|_| DecodeError::InvalidField(field))
 }
 
-fn parse_run(map: &Map<String, Value>, field: &'static str) -> Result<RunId, DecodeError> {
+pub(crate) fn parse_run(
+    map: &Map<String, Value>,
+    field: &'static str,
+) -> Result<RunId, DecodeError> {
     RunId::new(required_str(map, field)?).map_err(|_| DecodeError::InvalidField(field))
 }
 
-fn parse_request(map: &Map<String, Value>, field: &'static str) -> Result<RequestId, DecodeError> {
+pub(crate) fn parse_request(
+    map: &Map<String, Value>,
+    field: &'static str,
+) -> Result<RequestId, DecodeError> {
     RequestId::new(required_str(map, field)?).map_err(|_| DecodeError::InvalidField(field))
 }
 
-fn parse_call(map: &Map<String, Value>, field: &'static str) -> Result<CallId, DecodeError> {
+pub(crate) fn parse_call(
+    map: &Map<String, Value>,
+    field: &'static str,
+) -> Result<CallId, DecodeError> {
     CallId::new(required_str(map, field)?).map_err(|_| DecodeError::InvalidField(field))
 }
 
-fn parse_approval(
+pub(crate) fn parse_approval(
     map: &Map<String, Value>,
     field: &'static str,
 ) -> Result<ApprovalId, DecodeError> {
