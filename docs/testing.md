@@ -388,6 +388,58 @@ a disposable profile, launch from Finder and verify embedded login, browser
 login, project selection, restart with a new owned child, and quit with no
 child left running.
 
+### Local macOS App build and update rules
+
+The 0.5.4-beta macOS and Linux packages, and `scripts/install.sh`, enable both
+`container` and `session-tasks-internal` by default. Use the packaging scripts
+rather than a plain `cargo build` when validating a release App: a plain build
+omits `session-tasks-internal` unless requested, and omits Web asset
+minification when `NXA_ESBUILD` is unset. These rules must be followed for any
+local App update:
+
+1. **Pinned Web minifier.** Set `NXA_ESBUILD` to esbuild 0.28.2 as shown above.
+   `crates/nxa-server/build.rs` minifies `app.js`, `app.css`, `i18n.mjs` and
+   `zh-CN.mjs` into `OUT_DIR`; `index.html`, the manifest, service worker and
+   icons are embedded directly from `crates/nxa-server/web/`. Edit only files
+   under `web/`, never generated output. The packager rejects a missing or
+   wrong esbuild version.
+2. **Fresh output directory.** `scripts/package-macos-dmg.sh` refuses to
+   overwrite an existing `nxa.app` or `nxa-macos-arm64.dmg`. Build with:
+   `NXA_ESBUILD=... CARGO_NET_OFFLINE=true sh scripts/package-macos-dmg.sh
+   "$PWD/dist/<fresh-name>"`. It builds the `release-package` multicall with
+   `--features container,session-tasks-internal`, signs with 16 KiB pages,
+   repacks the ULMO DMG and enforces the strict `< 1,474,560` byte limit.
+3. **Known Command Line Tools Swift overlay.** If the local standalone
+   Command Line Tools report duplicate `SwiftBridging` modules, compile the
+   launcher through an invocation-only VFS overlay instead of modifying system
+   files. For example:
+
+   ```sh
+   work=$(mktemp -d)
+   : > "$work/empty.modulemap"
+   printf '{"version":0,"roots":[{"name":"/Library/Developer/CommandLineTools/usr/include/swift/module.modulemap","type":"file","external-contents":"%s/empty.modulemap"}]}\n' "$work" > "$work/vfs.json"
+   swiftc_path=$(xcrun --sdk macosx --find swiftc)
+   printf '#!/bin/sh\nexec %s -vfsoverlay "%s" "$@"\n' "$swiftc_path" "$work/vfs.json" > "$work/swiftc"
+   chmod +x "$work/swiftc"
+   SWIFTC="$work/swiftc" NXA_ESBUILD="$NXA_ESBUILD" CARGO_NET_OFFLINE=true \
+     sh scripts/package-macos-dmg.sh "$PWD/dist/<fresh-name>"
+   ```
+
+   Omit the `SWIFTC` override when the selected toolchain does not have the
+   duplicate-module error. Run `sh scripts/check-macos-dmg.sh OUT/nxa-macos-arm64.dmg`
+   before replacing an installed App.
+4. **macOS scrollbars (#207/#208).** The launcher targets macOS 13.0
+   but must record the selected build SDK in `LC_BUILD_VERSION`. The
+   packager passes `-isysroot` through to Clang and checks the linked SDK
+   after stripping. Inspect it with `xcrun vtool -show-build
+   /Applications/nxa.app/Contents/MacOS/nxa`. With automatic scrollbars,
+   scroll the sidebar and conversation, hover and drag each thumb, then
+   move away. Check for a transparent track and native automatic hiding.
+5. **Install verification.** Quit the running App cleanly before replacement,
+   copy the new signed `nxa.app`, verify `codesign --verify --deep --strict`,
+   launch it, and check that its `/health` response advertises
+   `"task_views": true` (the task features are enabled by the package build).
+
 The default `credential_env` regression (macOS and Linux) also needs `cc`,
 which Rust already requires as its linker. It compiles a temporary shim and
 preloads it into the TUI (`DYLD_INSERT_LIBRARIES` / `LD_PRELOAD`) to record

@@ -231,6 +231,11 @@ keeps the server token in memory without using the macOS Keychain. Restarting
 the service keeps the same token; quitting and relaunching generates a new
 one. If an older browser tab loses access, use **Open in Default Browser**
 again. **Open nxa** focuses the built-in window.
+The 0.5.4-beta macOS App package enables `container` and
+`session-tasks-internal` by default; see [local App build and update
+rules](docs/testing.md#local-macos-app-build-and-update-rules) before rebuilding
+it locally.
+
 If the project is on an external volume, macOS may ask for file access again
 after a new build; allow it in **System Settings → Privacy & Security →
 Files and Folders**. Saved conversations are shared, but browser-local
