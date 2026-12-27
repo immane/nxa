@@ -44,7 +44,7 @@ impl ToolPort for Local {
         schema["properties"]["background"] = json!({"type":"boolean"});
         let delivery = if self.schedule.is_some() {
             schema["properties"]["delivery"] = json!({"type":"string"});
-            " Optional delivery: steer at the next safe boundary of this run, or queue a separately approved read-only follow-up after success. Omit for explicit wait."
+            " Optional delivery: steer at the next safe boundary of this run, or queue a read-only follow-up after success. Omit for explicit wait."
         } else {
             ""
         };

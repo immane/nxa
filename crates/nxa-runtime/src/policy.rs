@@ -295,12 +295,9 @@ impl Policy {
         let target = self.development_target(call)?;
         #[cfg(feature = "session-tasks-internal")]
         {
-            // Queue authorizes a new model turn. Explicit collection and
-            // steering stay within the normal workspace execution policy.
-            if let Some(scope) = background_scope(call)?
-                && !(self.session_commands
-                    && matches!(scope, "exec:background" | "exec:background:steer"))
-            {
+            // Background, steering, and queued follow-up starts inherit the
+            // same per-call permission decision as foreground execution.
+            if background_scope(call)?.is_some() && !self.session_commands {
                 return Ok(true);
             }
             if self.session_commands
@@ -1306,7 +1303,7 @@ mod tests {
 
     #[cfg(feature = "session-tasks-internal")]
     #[test]
-    fn background_requires_separate_consent_only_for_queue() {
+    fn background_commands_inherit_foreground_consent() {
         let mut policy = Policy::development(&std::env::temp_dir()).unwrap();
         policy.enable_session_commands();
         let foreground = call("host_exec", M0_REVISION, r#"{"argv":["true"]}"#);
@@ -1352,14 +1349,18 @@ mod tests {
                 policy
                     .call_requires_approval(&request, &[], ToolAccess::Process)
                     .unwrap(),
-                mode == "queue"
+                policy
+                    .call_requires_approval(&foreground, &[], ToolAccess::Process)
+                    .unwrap(),
+                "{mode} must match foreground policy"
             );
-            let automatic = policy.authorize_with_directories(&request, &[], ToolAccess::Process);
-            if mode == "queue" {
-                assert!(automatic.is_err());
-            } else {
-                assert_eq!(automatic.unwrap().as_str(), "exec:background:steer");
-            }
+            assert_eq!(
+                policy
+                    .authorize_with_directories(&request, &[], ToolAccess::Process)
+                    .unwrap()
+                    .as_str(),
+                format!("exec:background:{mode}")
+            );
             assert_eq!(
                 policy.approval_scope(&request).unwrap().as_str(),
                 format!("exec:background:{mode}")

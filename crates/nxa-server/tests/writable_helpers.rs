@@ -683,28 +683,6 @@ fn check_command_follow_up(reply: impl FnOnce(Request), expected: &str) {
             let mut approvals = 0usize;
             super::tools_real::observe_tools(port, session, &run, 1, |event| {
                 if event["kind"] == "approval-required" {
-                    assert_eq!(
-                        approvals, 0,
-                        "queue command requested a second approval: {event}"
-                    );
-                    let detail = &event["detail"];
-                    assert_eq!(detail["scope"], "exec:background:queue");
-                    assert!(
-                        detail["args_preview"]
-                            .as_str()
-                            .unwrap()
-                            .contains("usage charges")
-                    );
-                    let body = json!({"approval":detail["approval"],"call":detail["call"]});
-                    assert_eq!(
-                        post(
-                            port,
-                            &format!("/sessions/{session}/runs/{run}/approve"),
-                            &body.to_string()
-                        )
-                        .0,
-                        200
-                    );
                     approvals += 1;
                 }
             });
@@ -715,8 +693,8 @@ fn check_command_follow_up(reply: impl FnOnce(Request), expected: &str) {
         next.answer();
         let approvals = drain.join().unwrap();
         assert_eq!(
-            approvals, 1,
-            "queue command must request exactly one approval"
+            approvals, 0,
+            "queue command must inherit foreground policy without approval"
         );
         result
     });

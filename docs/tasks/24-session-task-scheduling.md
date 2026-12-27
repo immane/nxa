@@ -82,16 +82,16 @@ behavior and compatibility tests. Record actual support in the user guides.
 
 - **Start:** `host_exec` with `background: true` requests asynchronous
   execution in eligible local development sessions. Preserve direct `argv`,
-  workspace, network policy and sandbox checks. Ordinary background starts and
-  `delivery: "steer"` inherit the same per-call permission decision as the
-  equivalent foreground command and add no separate approval: forbidden calls
-  are denied, automatic calls remain automatic, and calls that require
-  confirmation still prompt. Background, steer, queue and foreground execution
-  keep independent approval scopes so grants cannot be mixed. Show background
-  lifetime in any approval. A foreground-only grant cannot silently authorize
-  a process that outlives its run. `delivery: "queue"` always requires one
-  explicit one-call approval because it authorizes a new read-only model turn
-  and its usage.
+  workspace, network policy and sandbox checks. Ordinary background starts,
+  `delivery: "steer"`, and `delivery: "queue"` inherit the same per-call
+  permission decision as the equivalent foreground command and add no separate
+  approval: forbidden calls are denied, automatic calls remain automatic, and
+  calls that require confirmation still prompt. Background, steer, queue and
+  foreground execution keep independent approval scopes so grants cannot be
+  mixed. Show background lifetime in any approval. A foreground-only grant
+  cannot silently authorize a process that outlives its run.
+  `delivery: "queue"` starts a new read-only model turn with usage charges
+  after the originating run succeeds.
 - **Observe:** one `task` tool with `action: "list"` or `"output"` returns
   bounded session-local snapshots. Use an opaque task ID, stream offsets,
   truncation indicators and a next cursor. Reading logs is repeatable and
@@ -189,7 +189,7 @@ controlled local processes; no live provider is required.
 | Scenario | Required observation |
 | --- | --- |
 | Approval denied, expired or revoked; sandbox unavailable | No unauthorized spawn, fallback or leaked reservation. |
-| Foreground policy inheritance and scope isolation; queue approval; automatic same-session `task` controls | Background and steer match foreground allow/confirm/deny; queue still needs one explicit approval; grants never cross scopes or sessions; same-session controls need no approval while foreign or restored controls are denied. |
+| Foreground policy inheritance and scope isolation; automatic same-session `task` controls | Background, steer, and queue match foreground allow/confirm/deny; grants never cross scopes or sessions; same-session controls need no approval while foreign or restored controls are denied. |
 | Concurrent starts at capacity; lost start reply | Limits hold, stop remains usable and reconciliation observes one process. |
 | Short command exits during registration; stop races completion | One terminal outcome, one cleanup owner and no duplicate notification. |
 | Output flood on both pipes; slow or absent reader | Bounded memory, visible truncation, responsive cancellation and no pipe deadlock. |
@@ -314,7 +314,7 @@ selection includes tests that require that sandbox.
 cargo test --locked --offline -p nxa-schedule -p nxa-server -p nxa-tools -p nxa-runtime \
   --features nxa-server/session-tasks-internal --lib --test behavior -- \
   --include-ignored command::tests inbox::tests exec::tasks background_command \
-  background_requires_separate command_steer_requires command_queue \
+  background_commands_inherit_foreground_consent command_steer_requires command_queue \
   task_delivery_requires task_tool normal_task_session task_views task_view_polling
 
 cargo test --locked --offline -p nxa-headless --test stdio -- task_views_capability

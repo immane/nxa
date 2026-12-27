@@ -12,10 +12,10 @@ In builds with the
 [session-command feature](02-tool.md#session-task-commands-task-24), each start
 and control uses the existing tool event pair; a call that requires approval
 also uses the existing approval event pair. Ordinary background and steer
-starts inherit the foreground permission decision, and same-session `task`
-controls are automatic, so calls that need no approval emit no approval event.
-Queue starts still require one explicit approval. Background, steer, queue and
-foreground approvals retain independent scopes so grants cannot be mixed. The
+and queue starts inherit the foreground permission decision, and same-session
+`task` controls are automatic, so calls that need no approval emit no approval
+event. Background, steer, queue and foreground approvals retain independent
+scopes so grants cannot be mixed. The
 receipt completes the start call. No second tool result or raw log
 event follows. A successful origin may leave work for a
 later run in the same live session; other terminal outcomes cancel unfinished
@@ -73,10 +73,10 @@ offers are ordered by eligibility: results already published when the parent
 succeeds retain scheduler publication order, followed by later publications.
 Host worker scheduling does not determine their order. The
 client adopts the accepted run through the inbox before attaching SSE.
-Command follow-ups are read-only and tool-free. Queue approval covers at most
-one model request, including transport attempts. There is no automatic retry,
-continuation or model-based summary; if the result cannot be delivered in
-that budget the task remains available for explicit inspection.
+Command follow-ups are read-only and tool-free. A queued follow-up covers at
+most one model request, including transport attempts. There is no automatic
+retry, continuation or model-based summary; if the result cannot be delivered
+in that budget the task remains available for explicit inspection.
 The existing typed child-completion
 envelope carries `command-<task_id>` and a `background_command_completion`
 summary with run, call, task ID and observed outcome. Envelope completion
