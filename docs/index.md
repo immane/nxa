@@ -184,8 +184,10 @@ plans shared session assembly and store resolution, followed by Helper and
 inbox consolidation. The storage milestone is the integration point for 22W.
 
 [Task 24: Session task scheduling](tasks/24-session-task-scheduling.md)
-implements bounded background commands in an internal Server build, with
-explicit collection and opt-in completion delivery through `nxa-schedule`.
+implements bounded background commands behind the opt-in
+`nxa-cli/session-tasks-internal` feature (enabled by default in the macOS and
+Linux 0.5.4-beta packages and `scripts/install.sh`), with explicit collection
+and opt-in completion delivery through `nxa-schedule`.
 
 Proposed follow-ups, in development order:
 

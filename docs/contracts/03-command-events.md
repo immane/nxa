@@ -8,20 +8,21 @@ The runtime owns execution state. Frontends submit typed commands and maintain t
 
 The baseline uses one active run and one authoritative event consumer. Additional subscribers require an explicit delivery policy; do not replace required delivery with a lossy broadcast by default.
 
-In the [internal session-command build](02-tool.md#internal-session-commands-task-24),
-each start and control uses the existing approval and tool event pair.
+In builds with the
+[session-command feature](02-tool.md#session-task-commands-task-24), each start
+and control uses the existing approval and tool event pair.
 The receipt completes the start call. No second tool result or raw log
 event follows. A successful origin may leave work for a
 later run in the same live session; other terminal outcomes cancel unfinished
 origin work. Cancelling an observer stops only its wait. Session teardown
 revokes admission and requests cleanup; transcript restore grants no control.
-The internal local development Server handles SIGINT, SIGTERM and SIGHUP
+The local development Server handles SIGINT, SIGTERM and SIGHUP
 by revoking command admission and waiting for supervised cleanup before exit.
 For catalog projects, dispatch and live workers recheck the persisted
 project binding. Observed removal, replacement or an unreadable binding
 revokes the command lease; a fresh session is required to start commands again.
 
-### Internal live session task views (Task 24D)
+### Live session task views (Task 24D)
 
 Only builds with `nxa-server/session-tasks-internal` on macOS/Linux advertise
 `"task_views": true` in the public `GET /health` response. The field is absent
@@ -56,7 +57,7 @@ refresh session idle activity and cannot keep an idle session alive; session
 teardown or authority revocation rejects later views and requests cleanup.
 Responses are direct snapshot/page objects, never SSE or synthetic run history.
 
-The internal Server accepts `task_completions: true` only on `POST /sessions`
+The Server accepts `task_completions: true` only on `POST /sessions`
 for eligible new development sessions using Chat Completions. The client
 must see `task_completions: true` in the create reply before relying on
 delivery. Unsupported requests return 409; older clients remain explicit-only.

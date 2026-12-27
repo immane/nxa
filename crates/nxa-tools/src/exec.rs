@@ -802,17 +802,19 @@ fn check_active(context: &ToolContext) -> Result<(), Failure> {
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 pub(crate) struct PluginScratch(pub(crate) PathBuf);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 impl PluginScratch {
+    #[cfg(target_os = "macos")]
     pub(crate) fn new() -> IoResult<Self> {
         let base = std::fs::canonicalize("/private/tmp")
             .or_else(|_| std::fs::canonicalize(std::env::temp_dir()))?;
         Self::create(base, "nxa-plugin")
     }
 
+    #[cfg(target_os = "macos")]
     fn session() -> IoResult<Self> {
         // Keep browser profiles outside the general tool temp roots and Unix
         // socket paths short enough for Chromium.
@@ -843,7 +845,7 @@ impl PluginScratch {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 impl Drop for PluginScratch {
     fn drop(&mut self) {
         // Never follow links planted by the plugin while cleaning the tree.

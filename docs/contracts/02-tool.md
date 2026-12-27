@@ -9,7 +9,7 @@ Status: Draft contract, revision `draft-1`. Read the [common contract](00-common
 
 Registration is not permission to execute. The runtime controls resolution, validation, approval, dispatch, and outcome recording. A tool MUST NOT directly mutate the conversation, schedule another run, or grant itself capabilities.
 
-## Internal session commands (Task 24)
+## Session task commands (Task 24)
 
 Only builds using the `nxa-cli/session-tasks-internal` feature (or the
 component `session-tasks-internal` features it forwards) register these process
@@ -55,7 +55,7 @@ usage. Foreground calls, unknown delivery values and combinations with
 `write_dir` cannot request delivery. Only a terminal `task.wait` claims the
 notification explicitly. Polling a running task, listing or reading logs,
 task views, and stopping do not claim it. Terminal status remains inspectable
-after delivery. Internal task views reuse these snapshots and pages for
+after delivery. Task views reuse these snapshots and pages for
 explicit observation and idempotent stop only; they grant no execution
 authority and never claim completion notifications.
 

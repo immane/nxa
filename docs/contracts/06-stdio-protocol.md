@@ -329,7 +329,7 @@ exists; it is available only with the `history` capability.
 
 ## Session task views (Task 24D)
 
-`task-views-v1` is an internal capability advertised only by macOS/Linux
+`task-views-v1` is a capability advertised only by macOS/Linux
 children built with the `session-tasks-internal` feature. It is a negotiation
 precondition, not authority: the client may request task views only for a new
 local, writable development workspace session by sending the independent
@@ -354,11 +354,11 @@ the capability/operation reply `unsupported` and remain compatible.
 
 A task-view session installs the same local development `host_exec`
 background form and `task` control tool described in the
-[command/event contract](03-command-events.md#internal-live-session-task-views-task-24d),
+[command/event contract](03-command-events.md#live-session-task-views-task-24d),
 with explicit collection only: no automatic completion delivery, inbox
 follow-up, `task_completions` field or run adoption is offered. `plan`/
 read-only runs still omit command tools. Approval, policy, limits and output
-bounds follow the [tool contract](02-tool.md#internal-session-commands-task-24).
+bounds follow the [tool contract](02-tool.md#session-task-commands-task-24).
 Task views stay bound to the exact live session or workspace authority; a
 closed, restored, foreign or revoked session cannot inspect or control them.
 
@@ -536,10 +536,10 @@ cancelled, never approved.
   Equivalent configurations must give equal replies, effects and terminal
   states over both transports, not equal bytes.
 - `task-views-v1`, `session.create-tasks` and `task.inspect` are additive
-  internal macOS/Linux capabilities. Older clients ignore the capability and
-  keep `session.create`; older children reject the unknown operations with
-  `unsupported`; restored sessions and ordinary creates keep their prior
-  behavior.
+  macOS/Linux capabilities gated by `session-tasks-internal`. Older clients
+  ignore the capability and keep `session.create`; older children reject the
+  unknown operations with `unsupported`; restored sessions and ordinary
+  creates keep their prior behavior.
 - `steer-v1` and `steer` are an additive revision-1 capability and operation.
   Older children reject the unknown operation with `unsupported`; clients
   without the advertised capability report steering unavailable and keep the
@@ -576,7 +576,7 @@ over-budget/limit fixture; and an
 HTTP-vs-stdio comparison of replies, effects and terminal outcome.
 
 Task-view regressions additionally require: `task-views-v1` omitted by default
-and advertised only by internal macOS/Linux builds; `session.create-tasks`
+and advertised only by `session-tasks-internal` macOS/Linux builds; `session.create-tasks`
 success with explicit `task_views: true` and rejection for scripted, strict,
 container, workspace-less, restored and older-peer paths without fallback;
 ordinary `session.create` and restore result shapes unchanged; `task.inspect`

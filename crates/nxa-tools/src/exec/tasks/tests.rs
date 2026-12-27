@@ -1,5 +1,14 @@
 use super::*;
 use nxa_core::{ApprovedScope, CancellationToken, NormalizedArgs, TurnId};
+use nxa_schedule::command::{RECORD_LIMIT as RECORDS, RETENTION as TTL};
+
+fn scratch() -> PluginScratch {
+    #[cfg(target_os = "macos")]
+    let root = PluginScratch::new();
+    #[cfg(target_os = "linux")]
+    let root = PluginScratch::create(std::env::temp_dir().canonicalize().unwrap(), "nxa-tasks");
+    root.unwrap()
+}
 
 fn context_with_budget(
     run: &str,
@@ -36,7 +45,6 @@ fn invoke(port: &ToolRegistration, ctx: &ToolContext, id: &str, args: Value) -> 
     port.port().execute(&call, ctx)
 }
 
-#[cfg(target_os = "macos")]
 fn value(outcome: ToolOutcome) -> Value {
     assert_eq!(
         outcome.status(),
@@ -170,17 +178,20 @@ fn unavailable_sandbox_and_foreground_grant_never_reserve() {
     assert!(owner.close());
 }
 
-#[cfg(target_os = "macos")]
 fn fixture() -> (PluginScratch, SessionTasks) {
-    let root = PluginScratch::new().unwrap();
+    let root = scratch();
     let owner = SessionTasks::new(SessionId::new("session").unwrap(), &root.0, false).unwrap();
     let _guard = session::TEST_PROBE.lock().unwrap();
     assert!(owner.0.exec.sandbox_available());
     (root, owner)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
 fn explicit_wait_claims_before_parent_success_but_status_remains_readable() {
     let (_root, owner) = fixture();
     let owner = owner.with_delivery();
@@ -211,8 +222,12 @@ fn explicit_wait_claims_before_parent_success_but_status_remains_readable() {
     assert_eq!(wait(), result);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
 fn concurrent_retries_share_one_owner_and_shutdown_reaps_live_work() {
     let (_root, owner) = fixture();
     let [exec, _] = owner.tools();
@@ -227,15 +242,19 @@ fn concurrent_retries_share_one_owner_and_shutdown_reaps_live_work() {
     assert!(!owner.busy());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
 fn workspace_replacement_cancels_owner_and_denies_new_starts() {
     let (root, owner) = fixture();
     let [exec, _] = owner.tools();
     let ctx = context("run", "exec:background", CancellationToken::new());
     value(invoke(&exec, &ctx, "first", command("exec /bin/sleep 20")));
     let job = owner.0.registry.lock().unwrap().jobs[0].clone();
-    let moved = PluginScratch::new().unwrap();
+    let moved = scratch();
     std::fs::rename(&root.0, moved.0.join("original")).unwrap();
     std::fs::create_dir(&root.0).unwrap();
     assert_eq!(
@@ -248,8 +267,12 @@ fn workspace_replacement_cancels_owner_and_denies_new_starts() {
     assert_eq!(terminal["status"], "cancelled");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
 fn observer_cancellation_does_not_extend_or_cancel_execution() {
     let (_root, owner) = fixture();
     let [exec, control] = owner.tools();
@@ -275,8 +298,12 @@ fn observer_cancellation_does_not_extend_or_cancel_execution() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
 fn repeated_start_stop_reclaims_capacity_without_replaying_evicted_calls() {
     let (_root, owner) = fixture();
     let [exec, control] = owner.tools();
@@ -312,8 +339,12 @@ fn repeated_start_stop_reclaims_capacity_without_replaying_evicted_calls() {
     assert!(!owner.busy());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
 fn later_turn_collects_one_exit_and_restore_cannot_see_it() {
     let (root, owner) = fixture();
     let [exec, control] = owner.tools();
@@ -411,8 +442,12 @@ fn maintenance_releases_expired_capacity_but_retains_pending_cleanup() {
     pending.state.lock().unwrap().phase = Phase::Finished(now, json!({}));
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
 fn failed_pipe_setup_still_reaps_the_group() {
     let (_root, owner) = fixture();
     let origin = context("parent", "exec:background", CancellationToken::new());
@@ -457,8 +492,12 @@ fn failed_pipe_setup_still_reaps_the_group() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
 fn flood_both_pipes_at_capacity_then_cancel_and_reap_descendants() {
     let (_root, owner) = fixture();
     let [exec, control] = owner.tools();
@@ -517,8 +556,12 @@ fn flood_both_pipes_at_capacity_then_cancel_and_reap_descendants() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
 fn low_budget_is_refused_before_spawn_and_minimum_budget_collects() {
     let (root, owner) = fixture();
     let [exec, control] = owner.tools();
@@ -604,8 +647,12 @@ fn low_budget_is_refused_before_spawn_and_minimum_budget_collects() {
     assert!(owner.close());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
 fn maximum_identifiers_collect_complete_terminal_snapshot_and_output() {
     let (_root, owner) = fixture();
     let [exec, control] = owner.tools();
@@ -663,8 +710,12 @@ fn maximum_identifiers_collect_complete_terminal_snapshot_and_output() {
     assert!(owner.close());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
 fn stop_effect_is_not_denied_when_snapshot_exceeds_caller_budget() {
     let (_root, owner) = fixture();
     let [exec, control] = owner.tools();

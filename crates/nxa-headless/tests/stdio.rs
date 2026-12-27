@@ -4531,7 +4531,7 @@ fn background_command_args(pid_file: &str) -> Value {
         "argv": [
             "/bin/sh",
             "-c",
-            "echo $$ > \"$1\"; printf hello; exec /bin/sleep 30",
+            "exec 9>\"$1\"; echo $$ >&9; printf hello; exec /bin/sleep 30",
             "sh",
             pid_file,
         ],
@@ -4601,17 +4601,75 @@ fn start_background_task(child: &mut StdioChild, id: &str, session: &str) -> Str
     receipt["task_id"].as_str().expect("task id").to_owned()
 }
 
+// The Linux sandbox uses a PID namespace, so the shell's `$$` is not a host
+// PID. Its inherited descriptor on the marker file remains visible as a host
+// `/proc/*/fd` entry for as long as the command lives, even if the workspace
+// directory is removed.
 #[cfg(all(
     feature = "session-tasks-internal",
     any(target_os = "macos", target_os = "linux")
 ))]
-fn wait_pid_file(path: &std::path::Path, timeout: Duration) -> String {
+struct BackgroundProcess {
+    #[cfg(target_os = "macos")]
+    pid: String,
+    #[cfg(target_os = "linux")]
+    marker_dev_ino: (u64, u64),
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+impl BackgroundProcess {
+    fn alive(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("kill")
+                .args(["-0", &self.pid])
+                .status()
+                .is_ok_and(|status| status.success())
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+
+            std::fs::read_dir("/proc")
+                .expect("host process directory")
+                .flatten()
+                .any(|entry| {
+                    std::fs::metadata(entry.path().join("fd/9"))
+                        .is_ok_and(|m| (m.dev(), m.ino()) == self.marker_dev_ino)
+                })
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn wait_background_process(path: &std::path::Path, timeout: Duration) -> BackgroundProcess {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            let pid = text.trim();
-            if !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()) {
-                return pid.to_owned();
+        if let Ok(mut file) = std::fs::File::open(path) {
+            let mut text = String::new();
+            if file.read_to_string(&mut text).is_ok() {
+                let pid = text.trim();
+                if !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()) {
+                    #[cfg(target_os = "macos")]
+                    return BackgroundProcess {
+                        pid: pid.to_owned(),
+                    };
+                    #[cfg(target_os = "linux")]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+
+                        let metadata = file.metadata().expect("marker file metadata");
+                        return BackgroundProcess {
+                            marker_dev_ino: (metadata.dev(), metadata.ino()),
+                        };
+                    }
+                }
             }
         }
         assert!(
@@ -4620,17 +4678,6 @@ fn wait_pid_file(path: &std::path::Path, timeout: Duration) -> String {
         );
         thread::sleep(Duration::from_millis(10));
     }
-}
-
-#[cfg(all(
-    feature = "session-tasks-internal",
-    any(target_os = "macos", target_os = "linux")
-))]
-fn process_alive(pid: &str) -> bool {
-    Command::new("kill")
-        .args(["-0", pid])
-        .status()
-        .is_ok_and(|status| status.success())
 }
 
 #[cfg(all(
@@ -4775,8 +4822,8 @@ fn task_views_list_output_stop_and_boundaries() {
 
     let session = create_task_session(&mut child, "create-tasks", "model-a");
     let task_id = start_background_task(&mut child, "start-task", &session);
-    let pid = wait_pid_file(&pid_path, WAIT);
-    assert!(process_alive(&pid), "background command is still running");
+    let process = wait_background_process(&pid_path, WAIT);
+    assert!(process.alive(), "background command is still running");
 
     let list = send_reply(
         &mut child,
@@ -5026,7 +5073,7 @@ fn task_views_list_output_stop_and_boundaries() {
         "stop reaches one terminal snapshot"
     );
     assert!(
-        !process_alive(&pid),
+        !process.alive(),
         "stop waits for and reaps the owned process group"
     );
     assert_eq!(
@@ -5067,8 +5114,8 @@ fn task_session_close_and_eof_wait_for_owned_process_groups() {
         child.wait_for_kind("ready", WAIT);
         let session = create_task_session(&mut child, "create-task", "model-a");
         let _task_id = start_background_task(&mut child, "start-task", &session);
-        let pid = wait_pid_file(&pid_path, WAIT);
-        assert!(process_alive(&pid), "background command started");
+        let process = wait_background_process(&pid_path, WAIT);
+        assert!(process.alive(), "background command started");
         if close_session {
             let reply = send_reply(
                 &mut child,
@@ -5078,7 +5125,7 @@ fn task_session_close_and_eof_wait_for_owned_process_groups() {
             );
             assert_eq!(reply["reply"], "accepted", "{reply:?}");
             assert!(
-                !process_alive(&pid),
+                !process.alive(),
                 "session.close must stop and reap the process group before replying"
             );
             child.close_stdin();
@@ -5087,7 +5134,7 @@ fn task_session_close_and_eof_wait_for_owned_process_groups() {
             child.close_stdin();
             assert_eq!(child.wait_exit(WAIT).code(), Some(0));
             assert!(
-                !process_alive(&pid),
+                !process.alive(),
                 "stdio EOF must stop and reap the process group before exiting"
             );
         }
@@ -5114,8 +5161,8 @@ fn workspace_removal_revokes_task_views_and_reaps_owned_processes() {
     child.wait_for_kind("ready", WAIT);
     let session = create_task_session(&mut child, "create-task", "model-a");
     let task_id = start_background_task(&mut child, "start-task", &session);
-    let pid = wait_pid_file(&pid_path, WAIT);
-    assert!(process_alive(&pid), "background command started");
+    let process = wait_background_process(&pid_path, WAIT);
+    assert!(process.alive(), "background command started");
 
     std::fs::remove_dir_all(&workspace.path).expect("workspace root removal");
     let denied = send_reply(
@@ -5145,7 +5192,7 @@ fn workspace_removal_revokes_task_views_and_reaps_owned_processes() {
         "{denied_stop:?}"
     );
     let deadline = Instant::now() + WAIT;
-    while process_alive(&pid) {
+    while process.alive() {
         assert!(
             Instant::now() < deadline,
             "workspace revocation must cancel and reap the owned process group"
@@ -5207,8 +5254,8 @@ fn stalled_stdout_teardown_reaps_owned_process_group() {
     child.wait_for_kind("ready", WAIT);
     let session = create_task_session(&mut child, "create-task", "model-a");
     let _task_id = start_background_task(&mut child, "start-task", &session);
-    let pid = wait_pid_file(&pid_path, WAIT);
-    assert!(process_alive(&pid), "background command started");
+    let process = wait_background_process(&pid_path, WAIT);
+    assert!(process.alive(), "background command started");
 
     child.pause_reading();
     child.send_value(&request(
@@ -5223,7 +5270,7 @@ fn stalled_stdout_teardown_reaps_owned_process_group() {
     ));
     assert_eq!(child.wait_exit(Duration::from_secs(8)).code(), Some(1));
     assert!(
-        !process_alive(&pid),
+        !process.alive(),
         "stalled stdout teardown must reap owned process groups before exit"
     );
 }

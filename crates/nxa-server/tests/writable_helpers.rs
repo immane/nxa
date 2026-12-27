@@ -620,13 +620,27 @@ fn background_command_server_shutdown_and_project_revocation_reap_live_jobs() {
     assert!(!alive(local), "server exited before reaping its command");
 }
 
-#[cfg(all(feature = "session-tasks-internal", target_os = "macos"))]
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
 #[test]
 fn command_queue_delivers_one_tool_free_follow_up_without_logs() {
     check_command_follow_up(Request::answer, "completed");
 }
 
-#[cfg(all(feature = "session-tasks-internal", target_os = "macos"))]
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "requires an explicitly provisioned Linux sandbox"
+)]
 #[test]
 fn command_queue_never_retries_a_charged_follow_up() {
     check_command_follow_up(
@@ -644,7 +658,10 @@ fn command_queue_never_retries_a_charged_follow_up() {
     );
 }
 
-#[cfg(all(feature = "session-tasks-internal", target_os = "macos"))]
+#[cfg(all(
+    feature = "session-tasks-internal",
+    any(target_os = "macos", target_os = "linux")
+))]
 fn check_command_follow_up(reply: impl FnOnce(Request), expected: &str) {
     let f = Fixture::new(false, 8192);
     let (status, created) = f.post(
@@ -1374,22 +1391,19 @@ fn task_views_reject_strict_and_restored_sessions() {
     let store_dir = private.0.join("store");
     std::fs::create_dir(&store_dir).unwrap();
     std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    {
-        let mut store = nxa_session::FileSessionStore::open(&store_dir).unwrap();
-        store
-            .initialize_session(
-                &SessionCheckpoint::new(
-                    SessionId::new("restored-taskless").unwrap(),
-                    STORE_FORMAT_REVISION,
-                    1,
-                    Vec::new(),
-                    "web-test",
-                )
-                .unwrap(),
+    let mut store = nxa_session::FileSessionStore::open(&store_dir).unwrap();
+    store
+        .initialize_session(
+            &SessionCheckpoint::new(
+                SessionId::new("restored-taskless").unwrap(),
+                STORE_FORMAT_REVISION,
+                1,
+                Vec::new(),
+                "web-test",
             )
-            .unwrap();
-    }
-    let store = nxa_session::FileSessionStore::open(&store_dir).unwrap();
+            .unwrap(),
+        )
+        .unwrap();
     let mut config = UserConfig::default_config();
     config
         .add_provider(

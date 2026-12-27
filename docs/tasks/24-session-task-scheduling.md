@@ -78,7 +78,7 @@ cost and demand. Before exposure, update the affected [tool](../contracts/02-too
 and [stdio](../contracts/06-stdio-protocol.md) contracts, including denial
 behavior and compatibility tests. Record actual support in the user guides.
 
-## Proposed controls
+## Session controls
 
 - **Start:** `host_exec` with `background: true` requests asynchronous
   execution. Preserve direct `argv`, workspace, network policy and sandbox
@@ -268,17 +268,56 @@ default package scripts, the macOS arm64 package measured **4,526,384 B**
 signed multicall and **1,472,046 B** DMG, leaving **2,513 B** of usable
 growth. Signature, image and mounted checks passed.
 
-Run `cargo test --locked --offline -p nxa-schedule -p nxa-server -p nxa-tools -p nxa-runtime
---features nxa-server/session-tasks-internal --lib --test behavior --
-command::tests inbox::tests exec::tasks background_command
-background_requires_separate command_steer_requires command_queue
-task_delivery_requires task_tool normal_task_session`
-for the internal boundary. The macOS fixtures include a real Server process
-with two live jobs, external project removal, SIGTERM cleanup, and single-request
-follow-ups under output truncation and HTTP 503. No live provider is needed. The Linux Server
-fixture requires an explicitly provisioned sandbox and `--ignored`.
+The existing `0.5.4-beta.0` arm64 DMG passed a second
+`sh scripts/check-macos-dmg.sh dist/update-0.5.4-beta.0/nxa-macos-arm64.dmg`
+check on 2026-12-27, including mounted signature verification, CLI dispatch
+and stdio TUI checks. The checked image's SHA-256 was
+`fb18c7330584c19c6f00b49a44ac8174c329f6fe2b307e2c5c7023fad9039497`.
 
-The 24D internal task views add Web `/tasks` with running-count/dialog
+### Focused regression checks
+
+Run these offline from the repository root, one Cargo command at a time.
+On Linux, first provision `bubblewrap` and pass the sandbox probe in
+[CI](../../.github/workflows/ci.yml). The focused `--include-ignored`
+selection includes tests that require that sandbox.
+
+```sh
+cargo test --locked --offline -p nxa-schedule -p nxa-server -p nxa-tools -p nxa-runtime \
+  --features nxa-server/session-tasks-internal --lib --test behavior -- \
+  --include-ignored command::tests inbox::tests exec::tasks background_command \
+  background_requires_separate command_steer_requires command_queue \
+  task_delivery_requires task_tool normal_task_session task_views task_view_polling
+
+cargo test --locked --offline -p nxa-headless --test stdio -- task_views_capability
+cargo test --locked --offline -p nxa-headless --features session-tasks-internal \
+  --test stdio -- task_ stalled_stdout_teardown
+cargo test --locked --offline -p nxa-tui --features session-tasks-internal \
+  --lib -- task_views task_session task_inspect task_client tasks::tests
+node --test crates/nxa-server/tests/web_tasks.mjs
+```
+
+The macOS fixtures include a real Server process
+with two live jobs, external project removal, SIGTERM cleanup, and single-request
+follow-ups under output truncation and HTTP 503. No live provider is needed.
+
+On 2026-12-27, the macOS arm64 working tree based on `0254b82` passed
+52 focused scheduler, Runtime, Server and Tools tests, 6 Headless tests
+across both feature selections and 10 TUI tests. All 258 Web tests passed,
+including 6 task-view tests. The offline release and installer suites passed
+35 and 1 tests respectively.
+
+### Remaining release checks
+
+- Run the focused checks on Linux and record the revision and results.
+  Confirm that the 11 sandboxed Tools cases and 4 sandboxed Server cases
+  actually run. The real Server SIGTERM/project-revocation fixture remains
+  macOS-only. Linux stdio cleanup checks track an inherited file descriptor
+  because sandbox PIDs are not host PIDs.
+- Smoke-test the extracted Linux release archive in an eligible development
+  session. Verify task-view negotiation, command collection and cleanup.
+  Record the release decision and final resource measurements before Task 25.
+
+The 24D task views add Web `/tasks` with running-count/dialog
 controls and stdio TUI `:tasks`/`/tasks` views as described above; `Ctrl+B`,
 in-process TUI and restored-session task views remain unimplemented. R11
 keeps valid UTF-8 characters intact across output page boundaries; discarded

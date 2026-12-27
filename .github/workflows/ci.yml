@@ -221,8 +221,11 @@ jobs:
       - name: Test nxa Web confirmation build patch
         run: node --test website/scripts/nxa-web-confirm-patch.test.mjs
 
-      - name: Test nxa Web themes and palette contrast
-        run: node --test crates/nxa-server/tests/web_themes.mjs crates/nxa-server/tests/web_palettes.mjs
+      - name: Test nxa Web themes, palette contrast and session tasks
+        run: |
+          node --test crates/nxa-server/tests/web_themes.mjs \
+            crates/nxa-server/tests/web_palettes.mjs \
+            crates/nxa-server/tests/web_tasks.mjs
 
       - name: Build Next.js website
         env:

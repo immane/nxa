@@ -16,8 +16,6 @@ use ports::Control;
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, target_os = "macos"))]
-use command::{RECORD_LIMIT as RECORDS, RETENTION as TTL};
 const TAIL: usize = 16 * 1024;
 const PAGE: usize = 2048;
 // Worst-case JSON framing for a page at u64::MAX stream cursors. Text is

@@ -2,7 +2,7 @@
 
 Status: Implemented subset, revision `1` for operational settings. Provider/model configuration remains a separate revisioned document.
 
-## Internal session-command ceilings
+## Session-command ceilings
 
 Task 24 uses fixed experimental ceilings, not new configuration keys:
 2 active jobs per live session, 8 per process, 16 records per session and
