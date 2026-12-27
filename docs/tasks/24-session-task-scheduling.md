@@ -274,6 +274,22 @@ check on 2026-12-27, including mounted signature verification, CLI dispatch
 and stdio TUI checks. The checked image's SHA-256 was
 `fb18c7330584c19c6f00b49a44ac8174c329f6fe2b307e2c5c7023fad9039497`.
 
+### Packaged resource measurements
+
+On 2026-12-27, the signed macOS arm64 `0.5.4-beta.0` multicall (SHA-256
+`3d797c8c9594010a984ace527cc633036f367fc2994edef07fba1ed0362adf8b`)
+ran with isolated homes, real local tools and tool networking disabled.
+Across seven launches with no configured provider, median time from spawn
+to a successful `/health` response was **28.451 ms**. All seven advertised
+`task_views: true`. Median Server RSS after one second idle was **8,404,992 B**.
+
+Three separate runs with an authenticated loopback provider repeated the
+two-command output test above. Both commands exited zero in every run.
+Each of the four streams produced 10,000,000 B, discarded 9,983,616 B and
+retained 16,384 B. Server high-water RSS (`wait4`, excluding command
+processes) was 10,747,904, 10,977,280 and 11,059,200 B, a median of
+**10,977,280 B**. These are local samples, not performance guarantees.
+
 ### Focused regression checks
 
 Run these offline from the repository root, one Cargo command at a time.
@@ -306,16 +322,22 @@ across both feature selections and 10 TUI tests. All 258 Web tests passed,
 including 6 task-view tests. The offline release and installer suites passed
 35 and 1 tests respectively.
 
+Linux arm64 preflight on `2f4d2bf` (Docker Desktop, `rust:1.99-bookworm`,
+offline) passed 48 tests: 36 across Runtime, Schedule, Server and Tools,
+2 Headless capability and mode checks, and 10 TUI tests. The image lacked
+`bwrap`. The 15 ignored sandbox tests and four Headless process tests
+compiled but did not run. This preflight does not establish sandbox support.
+
 ### Remaining release checks
 
-- Run the focused checks on Linux and record the revision and results.
-  Confirm that the 11 sandboxed Tools cases and 4 sandboxed Server cases
-  actually run. The real Server SIGTERM/project-revocation fixture remains
+- Run the focused checks on a Linux host with working `bwrap` and record
+  the revision and results. Confirm that all 19 process tests run (11 Tools,
+  4 Server and 4 Headless). The real Server SIGTERM/project-revocation fixture remains
   macOS-only. Linux stdio cleanup checks track an inherited file descriptor
   because sandbox PIDs are not host PIDs.
 - Smoke-test the extracted Linux release archive in an eligible development
   session. Verify task-view negotiation, command collection and cleanup.
-  Record the release decision and final resource measurements before Task 25.
+  Record the Linux measurements and release decision before Task 25.
 
 The 24D task views add Web `/tasks` with running-count/dialog
 controls and stdio TUI `:tasks`/`/tasks` views as described above; `Ctrl+B`,
@@ -323,4 +345,4 @@ in-process TUI and restored-session task views remain unimplemented. R11
 keeps valid UTF-8 characters intact across output page boundaries; discarded
 or invalid bytes decode lossily while byte cursors remain absolute. The
 macOS tests cover paging, task controls, workspace removal, session close,
-EOF and stalled stdout cleanup. Linux execution remains unverified.
+EOF and stalled stdout cleanup. Linux sandbox execution remains unverified.
