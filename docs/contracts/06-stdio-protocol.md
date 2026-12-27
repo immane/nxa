@@ -9,12 +9,13 @@ can select it with `--backend stdio`. This is the private pipe mapping of the
 It is not a network API, a replacement for the HTTP/SSE mapping, or the
 One-shot Mode report. See [task 17](../tasks/17-shared-engine-bootstrap.md).
 
-The Task 24D internal stdio build (`session-tasks-internal`, macOS/Linux
-only) can explicitly negotiate session-scoped command views with
+The Task 24D stdio build (`session-tasks-internal`, macOS/Linux only) can
+explicitly negotiate session-scoped command views with
 `session.create-tasks` and `task.inspect`, as described below. It adds no
 automatic completion, inbox/follow-up delivery or run adoption: commands are
-collected explicitly with the existing `task` tool or `task.inspect`. Default,
-Windows and older builds advertise no task-view capability and reject the new
+collected explicitly with the existing `task` tool or `task.inspect`. Builds
+without the feature, Windows and older builds advertise no task-view
+capability and reject the new
 operations; their `session.create` and `history.restore` behavior is unchanged.
 
 Ordinary user steering is separate from task views and Helpers: every build
@@ -133,7 +134,7 @@ Revision-1 capabilities: `sessions`, `submit`, `submit-model`, `submit-read-only
 `helpers-late-model-v1`, `skills`, `skills-catalog`, `project-complete`, `cancel`, `approvals`,
 `snapshot`, `config`, `diagnostics`, `history` (only after opening a
 store with `--history` or `--history-default`), `steer-v1`, and `task-views-v1`
-(only for internal `session-tasks-internal` builds on macOS/Linux).
+(only for `session-tasks-internal` builds on macOS/Linux).
 The client must not send an
 operation whose capability is absent. If it does, the child replies `rejected`
 with `error.category` `unsupported-capability` (for example

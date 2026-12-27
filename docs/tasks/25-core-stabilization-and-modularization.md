@@ -125,7 +125,7 @@ framework before the first working consumer exists.
 
 ## 25A — Measure the actual release
 
-The last [Task 24 measurement](24-session-task-scheduling.md#internal-verification)
+A prior [Task 24 measurement](24-session-task-scheduling.md#internal-verification)
 was **4,509,936 B** for the signed multicall and **1,470,466 B** for the
 macOS arm64 DMG with `container,nxa-cli/session-tasks-internal`. That left
 **4,093 B** of usable growth. It was an internal build, not the Task 25

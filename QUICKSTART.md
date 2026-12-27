@@ -1113,8 +1113,9 @@ existing development permissions; strict and container setups keep their own
 default labels and rules. Changing the badge affects new submissions only,
 not active or already queued runs.
 
-In internal builds with `nxa-cli/session-tasks-internal` on macOS/Linux, new
-local development sessions can expose background-command views. Web provides `/tasks`
+The macOS and Linux 0.5.4-beta packages enable
+`nxa-cli/session-tasks-internal` by default: new local development sessions
+on macOS/Linux can expose background-command views. Web provides `/tasks`
 and a task count button to open **Background commands** for explicit output
 inspection, paging and stop. In the stdio TUI, use `:tasks` or `/tasks`; the
 header shows a running count. Use ←/→ to select a task, `o`/`e` for

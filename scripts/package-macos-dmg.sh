@@ -46,7 +46,7 @@ fi
 # Repeated ARM64 instruction sequences compress better in ULMO than the
 # smaller executable produced by outlining. Scope this to the final LTO link.
 CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z cargo rustc --profile "$PROFILE" --locked \
-  --target "$TARGET" --target-dir "$BUILD" -p nxa-cli --features container --bin nxa \
+  --target "$TARGET" --target-dir "$BUILD" -p nxa-cli --features container,session-tasks-internal --bin nxa \
   -- -C llvm-args=--enable-machine-outliner=never
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

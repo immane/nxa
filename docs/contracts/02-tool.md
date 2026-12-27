@@ -11,13 +11,13 @@ Registration is not permission to execute. The runtime controls resolution, vali
 
 ## Internal session commands (Task 24)
 
-Only internal builds using the `nxa-cli/session-tasks-internal` feature (or the
+Only builds using the `nxa-cli/session-tasks-internal` feature (or the
 component `session-tasks-internal` features it forwards) register these process
 tools for new, authenticated, non-extension local development sessions on
-macOS/Linux. The internal Server may also allow `task_completions` delivery;
-internal stdio task-view sessions are explicit collection only. Plan requests
+macOS/Linux. The Server may also allow `task_completions` delivery;
+stdio task-view sessions are explicit collection only. Plan requests
 omit both tools and reject process dispatch. Strict, container, in-process,
-restored and ordinary builds retain their existing schemas and behavior.
+restored and builds without the feature retain their existing schemas and behavior.
 
 - `host_exec` without `background` or with `false` executes in the foreground.
   `true` requires separate one-call `exec:background` approval, direct `argv`

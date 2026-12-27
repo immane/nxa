@@ -1,12 +1,12 @@
 # Task 24: Session task scheduling
 
-**Status: 24A–D internal implementation, 2026-12-27.** The default
-build has no background command tools. Only the internal
-`nxa-cli/session-tasks-internal` feature (forwarding to the Server, Headless
-and TUI crates) enables explicit collection, opt-in delivery and 24D task
-views in new authenticated local development sessions on macOS/Linux. Release
-acceptance and Linux verification remain open. The internal macOS arm64
-image passed the size and mounted checks below.
+**Status: 0.5.4-beta package feature, 2026-12-27.** The default Cargo
+build has no background command tools. The macOS DMG, Linux release archive
+and `scripts/install.sh` enable `nxa-cli/session-tasks-internal` (forwarding
+to the Server, Headless and TUI crates), which enables explicit collection,
+opt-in delivery and 24D task views in new authenticated local development
+sessions on macOS/Linux. Release acceptance and Linux verification remain
+open. The packaged macOS arm64 image passed the size and mounted checks below.
 
 ## Goal
 
@@ -149,9 +149,9 @@ claim cannot be delivered, keep the result available for explicit inspection.
 Never steer an unrelated run or revive cancelled work. Older peers remain
 explicit-only.
 
-For 24D, `/tasks` and a running count are implemented only in internal
-`nxa-cli/session-tasks-internal` builds for new local development sessions on
-macOS/Linux. Web exposes `/tasks` and a running task count button that opens a
+For 24D, `/tasks` and a running count are implemented for new local
+development sessions on macOS/Linux when `nxa-cli/session-tasks-internal` is
+enabled (the 0.5.4-beta packages enable it by default). Web exposes `/tasks` and a running task count button that opens a
 **Background commands** dialog for explicit stdout/stderr paging, refresh and
 stop. The stdio TUI accepts `:tasks` and `/tasks` and shows a running count in
 the header; `←`/`→` select a task, `o`/`e` view stdout/stderr, `n` loads the
@@ -262,6 +262,11 @@ With 24D, R11 and the Web/TUI composer changes, the macOS arm64 package
 multicall and **1,470,466 B** DMG. This leaves **4,093 B** of usable growth
 under the strict `< 1,474,560 B` limit. Image verification, mounted checks
 and the offline multiline/queue/steer PTY fixture passed.
+
+On the `0.5.4-beta.0` tree with `session-tasks-internal` enabled by the
+default package scripts, the macOS arm64 package measured **4,526,384 B**
+signed multicall and **1,472,046 B** DMG, leaving **2,513 B** of usable
+growth. Signature, image and mounted checks passed.
 
 Run `cargo test --locked --offline -p nxa-schedule -p nxa-server -p nxa-tools -p nxa-runtime
 --features nxa-server/session-tasks-internal --lib --test behavior --

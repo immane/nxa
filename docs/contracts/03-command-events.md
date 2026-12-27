@@ -25,8 +25,8 @@ revokes the command lease; a fresh session is required to start commands again.
 
 Only builds with `nxa-server/session-tasks-internal` on macOS/Linux advertise
 `"task_views": true` in the public `GET /health` response. The field is absent
-for ordinary builds and other platforms; clients MUST NOT poll task views
-without the advertised capability. Unavailable sessions are refused without
+for builds without the feature and other platforms; clients MUST NOT poll
+task views without the advertised capability. Unavailable sessions are refused without
 fallback: `404` for a missing session, `403` for an ineligible session
 (strict, fake, restored or extension-owned) and `409` for revoked or closed
 command authority.
