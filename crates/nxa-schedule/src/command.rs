@@ -1,6 +1,7 @@
 //! Session command lifecycle and single-claim notification transitions.
 use crate::inbox::CHILD_RESULT_RETENTION;
 use nxa_core::{RunId, provider::ChildCompletion};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -117,18 +118,49 @@ impl Notice {
     }
 }
 
-type Wake = Box<dyn Fn(Arc<Notice>) + Send + Sync>;
+type Wake = Box<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct Index {
+    notices: Vec<Weak<Notice>>,
+    eligible: VecDeque<Arc<Notice>>,
+}
+
+impl Index {
+    fn matching(&self, parent: &RunId) -> Vec<Arc<Notice>> {
+        self.notices
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|notice| &notice.parent == parent)
+            .collect()
+    }
+
+    fn enqueue(&mut self, notice: Arc<Notice>) -> bool {
+        // A delayed host cannot retain unbounded results across record eviction.
+        if self.eligible.len() >= RECORD_LIMIT {
+            return false;
+        }
+        self.eligible.push_back(notice);
+        self.eligible.len() == 1
+    }
+}
 
 /// One live session. No host or worker is kept alive by this index.
 #[derive(Default)]
 pub struct Commands {
-    notices: Mutex<Vec<Weak<Notice>>>,
+    index: Mutex<Index>,
     wake: OnceLock<Wake>,
 }
 
 impl Commands {
-    pub fn bind(&self, wake: impl Fn(Arc<Notice>) + Send + Sync + 'static) {
+    pub fn bind(&self, wake: impl Fn() + Send + Sync + 'static) {
         self.wake.get_or_init(|| Box::new(wake));
+    }
+
+    /// Take one FIFO batch under the host's inbox lock. A wake is just a
+    /// readiness signal; worker scheduling cannot reorder individual offers.
+    pub fn take_eligible(&self) -> VecDeque<Arc<Notice>> {
+        std::mem::take(&mut self.index.lock().unwrap().eligible)
     }
 
     pub fn register(&self, parent: RunId, delivery: Delivery) -> Arc<Notice> {
@@ -137,37 +169,42 @@ impl Commands {
             delivery,
             claim: Mutex::default(),
         });
-        let mut notices = self.notices.lock().unwrap();
-        notices.retain(|entry| entry.strong_count() != 0);
-        notices.push(Arc::downgrade(&notice));
+        let mut index = self.index.lock().unwrap();
+        index.notices.retain(|entry| entry.strong_count() != 0);
+        index.notices.push(Arc::downgrade(&notice));
         notice
     }
 
-    fn matching(&self, parent: &RunId) -> Vec<Arc<Notice>> {
-        self.notices
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(Weak::upgrade)
-            .filter(|notice| &notice.parent == parent)
-            .collect()
-    }
-
     pub fn complete(&self, notice: &Arc<Notice>, result: ChildCompletion, now: Instant) {
+        let mut index = self.index.lock().unwrap();
+        let Some(position) = index
+            .notices
+            .iter()
+            .position(|n| n.as_ptr() == Arc::as_ptr(notice))
+        else {
+            return;
+        };
         let mut claim = notice.claim.lock().unwrap();
         if claim.closed || claim.ready.is_some() || result.parent() != &notice.parent {
             return;
         }
         claim.ready = Some((now + CHILD_RESULT_RETENTION, result));
-        let wake = claim.parent_complete;
+        // If the parent finishes later, its completed notices are already
+        // ordered by publication, even when clock readings tie.
+        let entry = index.notices.remove(position);
+        index.notices.push(entry);
+        let wake = claim.parent_complete && index.enqueue(notice.clone());
         drop(claim);
+        drop(index);
         if wake && let Some(send) = self.wake.get() {
-            send(notice.clone());
+            send();
         }
     }
 
     pub fn finish_parent(&self, parent: &RunId, success: bool) {
-        for notice in self.matching(parent) {
+        let mut index = self.index.lock().unwrap();
+        let mut wake = false;
+        for notice in index.matching(parent) {
             if !success || notice.delivery == Delivery::Steer {
                 notice.collect();
                 continue;
@@ -177,11 +214,13 @@ impl Commands {
                 continue;
             }
             claim.parent_complete = true;
-            let wake = claim.ready.is_some();
-            drop(claim);
-            if wake && let Some(send) = self.wake.get() {
-                send(notice);
+            if claim.ready.is_some() {
+                wake |= index.enqueue(notice.clone());
             }
+        }
+        drop(index);
+        if wake && let Some(send) = self.wake.get() {
+            send();
         }
     }
 
@@ -191,10 +230,18 @@ impl Commands {
         now: Instant,
         mut accept: impl FnMut(ChildCompletion) -> bool,
     ) {
-        for notice in self.matching(parent) {
-            if notice.delivery == Delivery::Steer {
-                notice.offer(now, |result, _| accept(result));
-            }
+        // Snapshot only published results: a later completion must not jump
+        // ahead through an earlier registration position in this boundary.
+        let notices = {
+            let index = self.index.lock().unwrap();
+            let mut notices = index.matching(parent);
+            notices.retain(|n| {
+                n.delivery == Delivery::Steer && n.claim.lock().unwrap().ready.is_some()
+            });
+            notices
+        };
+        for notice in notices {
+            notice.offer(now, |result, _| accept(result));
         }
     }
 }
@@ -248,7 +295,7 @@ mod tests {
                 let commands = Commands::default();
                 let wakes = Arc::new(Mutex::new(Vec::new()));
                 let received = wakes.clone();
-                commands.bind(move |notice| received.lock().unwrap().push(notice));
+                commands.bind(move || received.lock().unwrap().push(()));
                 let parent = RunId::new("parent").unwrap();
                 let notice = commands.register(parent.clone(), Delivery::Queue);
                 if parent_first {
@@ -265,6 +312,32 @@ mod tests {
                 assert!(!notice.offer(now, |_, _| true));
             }
         }
+    }
+
+    #[test]
+    fn delayed_host_receives_one_fifo_batch_across_parent_completion() {
+        let commands = Commands::default();
+        let (send, wakes) = std::sync::mpsc::channel();
+        commands.bind(move || send.send(()).unwrap());
+        let parent = RunId::new("parent").unwrap();
+        let register = || commands.register(parent.clone(), Delivery::Queue);
+        let [a, b, c, d] = [register(), register(), register(), register()];
+        let now = Instant::now();
+        let publish = |notice| commands.complete(notice, completion(&parent), now);
+        publish(&b);
+        publish(&a);
+        commands.finish_parent(&parent, true);
+        publish(&c);
+        a.collect();
+        assert_eq!(wakes.try_iter().count(), 1);
+        let mut batch = commands.take_eligible();
+        publish(&d);
+        assert_eq!(wakes.try_iter().count(), 1);
+        batch.retain(|notice| notice.offer(now, |_, _| true));
+        assert_eq!(batch.len(), 2);
+        assert!(Arc::ptr_eq(&batch[0], &b));
+        assert!(Arc::ptr_eq(&batch[1], &c));
+        assert!(Arc::ptr_eq(&commands.take_eligible()[0], &d));
     }
 
     #[test]

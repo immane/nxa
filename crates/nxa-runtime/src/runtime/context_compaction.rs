@@ -667,28 +667,53 @@ fn estimate(active: &ActiveRun, request: &ModelRequest) -> u64 {
     active.token_estimator.estimate(request)
 }
 
+#[cfg(all(unix, feature = "session-tasks-internal"))]
+fn task_tool_excluded(shared: &Shared, active: &ActiveRun, name: &str) -> bool {
+    active.read_only && shared.commands.get().is_some() && matches!(name, "host_exec" | "task")
+}
+
+#[cfg(not(all(unix, feature = "session-tasks-internal")))]
+fn task_tool_excluded(_shared: &Shared, _active: &ActiveRun, _name: &str) -> bool {
+    false
+}
+
+fn task_tool_spec<'a>(shared: &'a Shared, active: &ActiveRun, spec: &'a ToolSpec) -> &'a ToolSpec {
+    if active.allow_helper_edits
+        && let Some((helper, _)) = &shared.helper_edit_schema
+        && spec.id() == helper.id()
+    {
+        helper
+    } else {
+        spec
+    }
+}
+
+/// Effective task tool definitions in registration order after applying the
+/// read-only plan exclusion and any run-scoped Helper schema variant.
+fn task_tool_definitions<'a>(
+    shared: &'a Shared,
+    active: &'a ActiveRun,
+) -> impl Iterator<Item = &'a ToolSpec> {
+    shared
+        .tool_definitions
+        .iter()
+        .filter(move |spec| !task_tool_excluded(shared, active, spec.id().name()))
+        .map(move |spec| task_tool_spec(shared, active, spec))
+}
+
 fn task_tool_definition_metrics(shared: &Shared, active: &ActiveRun) -> (usize, usize) {
     if active.child_follow_up {
         return (0, 0);
     }
-    let mut bytes = 0usize;
-    let mut count = 0usize;
-    for spec in &shared.tool_definitions {
-        let chosen = if active.allow_helper_edits
-            && let Some((helper, _)) = &shared.helper_edit_schema
-            && spec.id() == helper.id()
-        {
-            helper
-        } else {
-            spec
-        };
-        bytes = bytes
-            .saturating_add(chosen.id().name().len())
-            .saturating_add(chosen.description().len())
-            .saturating_add(chosen.input_schema_json().len());
-        count += 1;
-    }
-    (bytes, count)
+    task_tool_definitions(shared, active).fold((0usize, 0usize), |(bytes, count), spec| {
+        (
+            bytes
+                .saturating_add(spec.id().name().len())
+                .saturating_add(spec.description().len())
+                .saturating_add(spec.input_schema_json().len()),
+            count + 1,
+        )
+    })
 }
 
 /// Estimates a projected task request directly from its components. Unlike
@@ -773,10 +798,8 @@ fn request_for(
     let enabled = if summary || active.child_follow_up {
         Vec::new()
     } else {
-        shared
-            .tool_order
-            .iter()
-            .filter_map(|name| shared.tools.get(name).map(|tool| tool.spec.id().clone()))
+        task_tool_definitions(shared, active)
+            .map(|spec| spec.id().clone())
             .collect()
     };
     let request = ModelRequest::new(
@@ -817,17 +840,7 @@ fn request_for(
     if summary || active.child_follow_up {
         Ok(request)
     } else {
-        let mut definitions = shared.tool_definitions.clone();
-        #[cfg(feature = "session-tasks-internal")]
-        if active.read_only && shared.tools.contains_key("task") {
-            definitions.retain(|spec| !matches!(spec.id().name(), "host_exec" | "task"));
-        }
-        if active.allow_helper_edits
-            && let Some((spec, _)) = &shared.helper_edit_schema
-            && let Some(base) = definitions.iter_mut().find(|base| base.id() == spec.id())
-        {
-            *base = spec.clone();
-        }
+        let definitions = task_tool_definitions(shared, active).cloned().collect();
         request
             .with_tool_definitions(definitions)
             .map_err(Terminal::failed)
@@ -3498,6 +3511,182 @@ mod tests {
     fn prepare(shared: &Arc<Shared>, active: &mut ActiveRun) -> ModelRequest {
         prepare_context_request(shared, active, &turn())
             .unwrap_or_else(|terminal| panic!("prepare failed: {:?}", terminal.error))
+    }
+
+    fn task_tool_runtime(task_registered: bool, helper_edit: bool) -> Runtime {
+        use crate::runtime::tests::{FakeProvider, FakeTool};
+        let mut tools = vec![ToolRegistration::read(Arc::new(FakeTool::succeeding(
+            "host_read",
+            nxa_core::M0_REVISION,
+        )))];
+        if task_registered {
+            tools.push(ToolRegistration::process(Arc::new(FakeTool::succeeding(
+                "task",
+                nxa_core::M0_REVISION,
+            ))));
+        }
+        tools.push(ToolRegistration::read(Arc::new(FakeTool::succeeding(
+            "delegate_start",
+            nxa_core::M0_REVISION,
+        ))));
+        tools.push(ToolRegistration::process(Arc::new(FakeTool::succeeding(
+            "host_exec",
+            nxa_core::M0_REVISION,
+        ))));
+        tools.push(ToolRegistration::mutation(Arc::new(FakeTool::succeeding(
+            "host_write",
+            nxa_core::M0_REVISION,
+        ))));
+        let (runtime, _streams) = Runtime::new(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::development(&std::env::temp_dir())
+                    .expect("development policy accepts temp directory"),
+                has_approval_handler: false,
+            },
+            Arc::new(FakeProvider::new(Vec::new())),
+            tools,
+        );
+        #[cfg(all(unix, feature = "session-tasks-internal"))]
+        if task_registered {
+            runtime.bind_commands(None);
+        }
+        if helper_edit {
+            runtime
+                .with_helper_edit_schema(
+                    ToolSpec::new(
+                        ToolId::new("delegate_start", nxa_core::M0_REVISION)
+                            .expect("valid tool identity"),
+                        "writable Helper startup schema",
+                        r#"{"type":"object","properties":{"files":{"type":"array","items":{"type":"string"}}}}"#,
+                    )
+                    .expect("valid Helper edit schema"),
+                )
+                .expect("runtime accepts Helper edit schema")
+        } else {
+            runtime
+        }
+    }
+
+    fn request_tool_views(
+        shared: &Shared,
+        active: &ActiveRun,
+    ) -> (ModelRequest, Vec<String>, (usize, usize)) {
+        let request = normal_request(shared, active, &turn(), &active.conversation)
+            .unwrap_or_else(|terminal| panic!("request failed: {:?}", terminal.error));
+        let names = request
+            .enabled_tools()
+            .iter()
+            .map(|tool| tool.name().to_owned())
+            .collect();
+        let metrics = task_tool_definition_metrics(shared, active);
+        (request, names, metrics)
+    }
+
+    fn definition_metrics(request: &ModelRequest) -> (usize, usize) {
+        request
+            .tool_definitions()
+            .iter()
+            .fold((0usize, 0usize), |(bytes, count), spec| {
+                (
+                    bytes
+                        .saturating_add(spec.id().name().len())
+                        .saturating_add(spec.description().len())
+                        .saturating_add(spec.input_schema_json().len()),
+                    count + 1,
+                )
+            })
+    }
+
+    #[test]
+    fn read_only_plan_excludes_task_tools_from_every_tool_view() {
+        let runtime = task_tool_runtime(true, false);
+        let mut active = context_run();
+        active.read_only = true;
+        let (request, enabled, metrics) = request_tool_views(&runtime.shared, &active);
+        let expected: &[&str] = if cfg!(all(unix, feature = "session-tasks-internal")) {
+            &["host_read", "delegate_start", "host_write"]
+        } else {
+            &[
+                "host_read",
+                "task",
+                "delegate_start",
+                "host_exec",
+                "host_write",
+            ]
+        };
+        let enabled_names: Vec<&str> = enabled.iter().map(String::as_str).collect();
+        let definitions: Vec<&str> = request
+            .tool_definitions()
+            .iter()
+            .map(|spec| spec.id().name())
+            .collect();
+        assert_eq!(enabled_names.as_slice(), expected);
+        assert_eq!(definitions.as_slice(), expected);
+        assert_eq!(metrics, definition_metrics(&request));
+        assert_eq!(metrics.1, expected.len());
+    }
+
+    #[test]
+    fn normal_task_session_keeps_tools_order_and_helper_schema_metrics() {
+        let runtime = task_tool_runtime(true, true);
+        let mut active = context_run();
+        active.allow_helper_edits = true;
+        let (request, enabled, metrics) = request_tool_views(&runtime.shared, &active);
+        let expected = [
+            "host_read",
+            "task",
+            "delegate_start",
+            "host_exec",
+            "host_write",
+        ];
+        let enabled_names: Vec<&str> = enabled.iter().map(String::as_str).collect();
+        let definitions: Vec<&str> = request
+            .tool_definitions()
+            .iter()
+            .map(|spec| spec.id().name())
+            .collect();
+        assert_eq!(enabled_names.as_slice(), expected.as_slice());
+        assert_eq!(definitions.as_slice(), expected.as_slice());
+        let helper = request
+            .tool_definitions()
+            .iter()
+            .find(|spec| spec.id().name() == "delegate_start")
+            .expect("delegate_start definition");
+        assert_eq!(helper.description(), "writable Helper startup schema");
+        assert_eq!(
+            helper.input_schema_json(),
+            r#"{"type":"object","properties":{"files":{"type":"array","items":{"type":"string"}}}}"#
+        );
+        assert_eq!(metrics, definition_metrics(&request));
+        assert_eq!(metrics.1, expected.len());
+
+        let mut child = context_run();
+        child.child_follow_up = true;
+        let (child_request, child_enabled, child_metrics) =
+            request_tool_views(&runtime.shared, &child);
+        assert!(child_enabled.is_empty());
+        assert!(child_request.tool_definitions().is_empty());
+        assert_eq!(child_metrics, (0, 0));
+    }
+
+    #[test]
+    fn read_only_session_without_registered_task_tool_keeps_existing_tools() {
+        let runtime = task_tool_runtime(false, false);
+        let mut active = context_run();
+        active.read_only = true;
+        let (request, enabled, metrics) = request_tool_views(&runtime.shared, &active);
+        let expected = ["host_read", "delegate_start", "host_exec", "host_write"];
+        let enabled_names: Vec<&str> = enabled.iter().map(String::as_str).collect();
+        let definitions: Vec<&str> = request
+            .tool_definitions()
+            .iter()
+            .map(|spec| spec.id().name())
+            .collect();
+        assert_eq!(enabled_names.as_slice(), &expected);
+        assert_eq!(definitions.as_slice(), &expected);
+        assert_eq!(metrics, definition_metrics(&request));
+        assert_eq!(metrics.1, expected.len());
     }
 
     #[test]

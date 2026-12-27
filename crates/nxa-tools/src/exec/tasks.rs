@@ -20,12 +20,38 @@ mod tests;
 use command::{RECORD_LIMIT as RECORDS, RETENTION as TTL};
 const TAIL: usize = 16 * 1024;
 const PAGE: usize = 2048;
+// Worst-case JSON framing for a page at u64::MAX stream cursors. Text is
+// bounded below assuming every raw byte escapes as a six-byte sequence.
+const PAGE_OVERHEAD: usize = 147;
+const PAGE_ESCAPE_BYTES: usize = 6;
+const MIN_OUTPUT_BUDGET: usize = PAGE_OVERHEAD + PAGE_ESCAPE_BYTES;
 const TICK: Duration = Duration::from_millis(10);
 static HOST_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static HOST_RECORDS: AtomicUsize = AtomicUsize::new(0);
 static NEXT: AtomicUsize = AtomicUsize::new(1);
 
 type ResultOf<T> = Result<T, &'static str>;
+
+fn output_page_size(budget: usize) -> usize {
+    PAGE.min(budget.saturating_sub(PAGE_OVERHEAD) / PAGE_ESCAPE_BYTES)
+}
+
+/// Budget needed for the receipt, every terminal snapshot shape, and a
+/// non-empty output page for this call's identities at the maximum task ID.
+fn minimum_task_budget(run: &RunId, call: &CallId) -> usize {
+    let id = format!("t{:x}", usize::MAX);
+    // This also covers the smaller start receipt. Unix exit codes and signals
+    // fit within the four bytes reserved by each null.
+    let terminal = json!({
+        "task_id": id,
+        "run": run.as_str(),
+        "call": call.as_str(),
+        "status": "cleanup_failed",
+        "exit_code": null,
+        "signal": null,
+    });
+    terminal.to_string().len().max(MIN_OUTPUT_BUDGET)
+}
 
 struct Slot(&'static AtomicUsize);
 
@@ -291,6 +317,14 @@ impl SessionTasks {
         registry.jobs.is_empty()
     }
 
+    /// Sweep retained payloads independently of session activity. A busy
+    /// registry is already being serviced and can wait until the next sweep.
+    pub fn expire_records(&self, now: Instant) {
+        if let Ok(mut registry) = self.0.registry.try_lock() {
+            registry.prune(now);
+        }
+    }
+
     /// Prevent idle reclamation during execution and unresolved cleanup.
     pub fn busy(&self) -> bool {
         let mut registry = self.0.registry.lock().unwrap();
@@ -323,8 +357,8 @@ impl Local {
 
     fn start(&self, call: &ToolCall, context: &ToolContext, args: &Value) -> ResultOf<Value> {
         self.check(call, context)?;
-        if context.output_budget_bytes() < 64 {
-            return Err("task receipt exceeds output budget");
+        if context.output_budget_bytes() < minimum_task_budget(call.run(), call.call()) {
+            return Err("task output budget too small");
         }
         let delivery = match args.get("delivery") {
             None => None,
@@ -468,12 +502,14 @@ fn supervise(
     let mut stdout = child.stdout.take().expect("piped stdout");
     let mut stderr = child.stderr.take().expect("piped stderr");
     let result = if !both_pipes_nonblocking(set_nonblocking(&stdout), set_nonblocking(&stderr)) {
-        abort_unreadable_pipes(&mut child, stdout, stderr);
-        json!({"status":"cleanup_failed"})
+        // Never drain potentially blocking descriptors. The same supervisor
+        // must still confirm both leader reaping and process group removal.
+        drop((stdout, stderr));
+        monitor(&mut child, &mut [], &job, &origin, &authority)
     } else {
         monitor(
             &mut child,
-            [&mut stdout, &mut stderr],
+            &mut [&mut stdout, &mut stderr],
             &job,
             &origin,
             &authority,
@@ -506,7 +542,7 @@ fn supervise(
 
 fn monitor(
     child: &mut Child,
-    mut pipes: [&mut dyn Read; 2],
+    pipes: &mut [&mut dyn Read],
     job: &Task,
     origin: &ToolContext,
     authority: &Authority,
@@ -517,7 +553,7 @@ fn monitor(
         CapturedOutput::new(DRAIN_QUANTUM),
     ];
     let mut exit: Option<ExitStatus> = None;
-    let mut reason = None;
+    let mut reason = pipes.is_empty().then_some("cleanup_failed");
     let mut cleanup = None;
     let mut check_root = Instant::now();
     let mut group_gone = false;
@@ -546,12 +582,12 @@ fn monitor(
             cleanup = Some(now + CLEANUP_GRACE);
         }
         let mut busy = false;
-        for (i, buffer) in buffers.iter_mut().enumerate() {
+        for (i, (pipe, buffer)) in pipes.iter_mut().zip(&mut buffers).enumerate() {
             if buffer.eof {
                 continue;
             }
             buffer.bytes.clear();
-            if drain_pipe(&mut pipes[i], buffer).is_err() {
+            if drain_pipe(pipe, buffer).is_err() {
                 reason = Some("cleanup_failed");
                 buffer.eof = true;
             }
@@ -565,7 +601,7 @@ fn monitor(
                 group_gone =
                     rustix::process::test_kill_process_group(group) == Err(rustix::io::Errno::SRCH);
             }
-            if group_gone && buffers.iter().all(|b| b.eof) {
+            if group_gone && buffers[..pipes.len()].iter().all(|b| b.eof) {
                 let result = match (reason, status.signal()) {
                     (Some("cleanup_failed"), _) => "cleanup_failed",
                     (Some(cause), Some(9)) => cause,

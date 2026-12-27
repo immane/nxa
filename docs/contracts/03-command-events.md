@@ -26,7 +26,10 @@ for eligible new development sessions using Chat Completions. The client
 must see `task_completions: true` in the create reply before relying on
 delivery. Unsupported requests return 409; older clients remain explicit-only.
 `steer` can deliver only at a safe boundary of the originating run. `queue`
-requires that run to succeed and enters the bounded session FIFO. The
+requires that run to succeed and enters the bounded session FIFO. Command
+offers are ordered by eligibility: results already published when the parent
+succeeds retain scheduler publication order, followed by later publications.
+Host worker scheduling does not determine their order. The
 client adopts the accepted run through the inbox before attaching SSE.
 Command follow-ups are read-only and tool-free. Approval covers at most one
 model request, including transport attempts. There is no automatic retry,

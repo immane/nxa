@@ -20,6 +20,10 @@ restored and ordinary builds retain their existing schemas.
   `true` requires separate one-call `exec:background` approval, direct `argv`
   and the configured sandbox/network policy. `write_dir` is unsupported in
   the background. A receipt `{started:true,task_id}` confirms spawn only.
+  Start requires enough output budget for that receipt, every terminal
+  snapshot for its run/call identities and maximum task ID size, and a
+  non-empty `output` page; lower budgets are denied before spawn without
+  widening the caller's normal budget.
 - `task` requires one-call approval. `list` returns retained snapshots;
   `output`, `wait` and `stop` require the opaque `task_id`. `output` selects
   `stream` (`stdout` by default or `stderr`) and absolute byte `offset`
@@ -31,8 +35,10 @@ restored and ordinary builds retain their existing schemas.
   nonterminal. Terminal snapshots distinguish `exited`, `signalled`,
   `timed_out`, `cancelled` and `cleanup_failed`, with observed exit code or
   signal where available. Only an observed zero exit establishes success.
-  Foreign and expired IDs share one denial. Missing authority, unavailable
-  sandbox, capacity refusal and invalid cursors never trigger fallback.
+  Once `stop` has applied, an over-budget response is a succeeded, explicitly
+  truncated outcome rather than a denial claiming nothing started. Foreign and
+  expired IDs share one denial. Missing authority, unavailable sandbox,
+  capacity refusal and invalid cursors never trigger fallback.
 
 When the Server confirms `task_completions` at session creation, background
 starts can request `delivery: "steer"` or `"queue"`. Omission always means

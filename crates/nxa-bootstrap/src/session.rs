@@ -162,6 +162,29 @@ pub struct HelperRegistration {
 }
 
 impl SessionAssembly {
+    /// Replace the development executor in place, preserving registration order.
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    pub fn install_commands(
+        &mut self,
+        owner: &nxa_tools::SessionTasks,
+    ) -> Result<(), SessionBuildError> {
+        if !self.policy.is_development() {
+            return Err(conflict("session commands require development tools"));
+        }
+        let [exec, control] = owner.tools();
+        let port = self
+            .tools
+            .iter_mut()
+            .find(|tool| tool.port().describe().id().name() == "host_exec")
+            .ok_or_else(|| unavailable("local executor unavailable"))?;
+        *port = exec;
+        self.tools.push(control);
+        Ok(())
+    }
+
     /// Builds the policy and built-in registrations for one session root.
     /// A project override must come from the transport's authorized catalog.
     pub fn prepare(request: SessionToolsRequest<'_>) -> Result<Self, SessionBuildError> {

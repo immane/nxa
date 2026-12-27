@@ -12,7 +12,7 @@ path = "src/main.rs"
 [features]
 default = []
 testing = ["dep:nxa-fakes"]
-session-tasks-internal = ["nxa-tools/session-tasks-internal", "nxa-runtime/session-tasks-internal", "dep:signal-hook"]
+session-tasks-internal = ["nxa-bootstrap/session-tasks-internal", "dep:signal-hook"]
 windows-beta = ["nxa-tools/windows-exec-beta", "nxa-bootstrap/windows-beta"]
 container = [
     "nxa-runtime/container",

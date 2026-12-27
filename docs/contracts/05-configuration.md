@@ -7,7 +7,8 @@ Status: Implemented subset, revision `1` for operational settings. Provider/mode
 Task 24 uses fixed experimental ceilings, not new configuration keys:
 2 active jobs per live session, 8 per process, 16 records per session and
 128 records per process. At session capacity the oldest completed record
-is replaced; completed records expire after 300 seconds on registry access.
+is replaced; completed records expire after 300 seconds on registry access
+or the next Server maintenance sweep, including in non-idle sessions.
 At most 128 dispatch identities per session are retained through their
 original deadlines to prevent duplicate starts after record eviction.
 Active owners remain charged through reaping. Each stream retains its last

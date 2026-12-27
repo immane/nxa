@@ -226,15 +226,18 @@ Decoded RGBA pixels, sRGB and EXIF metadata matched the originals. Minifying
 both locale modules with the existing packaged Web build and adding `bt2`
 as an ARM64 match-finder candidate brought it to **1,444,478 B** (signed
 multicall **4,427,552 B**). The default DMG measured **1,429,126 B** (signed
-multicall **4,378,048 B**). Both passed mounted checks. Use the internal
-build's **30,081 B** of usable growth as the pre-24D reference; a 13,000 B
-increase would leave 17,081 B. Rebuild to check actual compressed growth.
+multicall **4,378,048 B**). Both passed mounted checks.
+
+After the lifecycle, budget and FIFO review fixes (working tree based on
+`d5168d0`), the internal macOS arm64 build measured **4,444,048 B** signed
+multicall and **1,449,062 B** DMG. Mounted checks passed. This leaves
+**25,497 B** of usable growth before 24D. Rebuild to check compressed growth.
 
 Run `cargo test --locked --offline -p nxa-schedule -p nxa-server -p nxa-tools -p nxa-runtime
 --features nxa-server/session-tasks-internal --lib --test behavior --
 command::tests inbox::tests exec::tasks background_command
 background_requires_separate command_steer_requires command_queue
-task_delivery_requires`
+task_delivery_requires task_tool normal_task_session`
 for the internal boundary. The macOS fixtures include a real Server process
 with two live jobs, external project removal, SIGTERM cleanup, and single-request
 follow-ups under output truncation and HTTP 503. No live provider is needed. The Linux Server

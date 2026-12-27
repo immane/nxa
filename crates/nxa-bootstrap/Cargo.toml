@@ -6,6 +6,7 @@ publish = false
 
 [features]
 default = []
+session-tasks-internal = ["nxa-tools/session-tasks-internal", "nxa-runtime/session-tasks-internal"]
 # Mirrors the server's optional container execution selection. The bootstrap
 # validates the selected mode and builds its tools inside the same feature.
 container = [

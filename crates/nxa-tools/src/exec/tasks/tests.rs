@@ -1,12 +1,26 @@
 use super::*;
 use nxa_core::{ApprovedScope, CancellationToken, NormalizedArgs, TurnId};
 
+fn context_with_budget(
+    run: &str,
+    scope: &str,
+    token: CancellationToken,
+    output_budget: usize,
+) -> ToolContext {
+    let deadline = Duration::from_secs(10);
+    ToolContext::new(
+        output_budget,
+        deadline,
+        false,
+        ApprovedScope::new(scope).unwrap(),
+    )
+    .unwrap()
+    .with_source_scope(SessionId::new("session").unwrap(), RunId::new(run).unwrap())
+    .with_control(token, Instant::now() + deadline)
+}
+
 fn context(run: &str, scope: &str, token: CancellationToken) -> ToolContext {
-    let budget = Duration::from_secs(10);
-    ToolContext::new(16384, budget, false, ApprovedScope::new(scope).unwrap())
-        .unwrap()
-        .with_source_scope(SessionId::new("session").unwrap(), RunId::new(run).unwrap())
-        .with_control(token, Instant::now() + budget)
+    context_with_budget(run, scope, token, 16384)
 }
 
 fn invoke(port: &ToolRegistration, ctx: &ToolContext, id: &str, args: Value) -> ToolOutcome {
@@ -48,6 +62,66 @@ fn cursor_is_absolute_repeatable_and_reports_loss() {
     assert_eq!(page, tail.page(0, 10).unwrap());
     assert_eq!(tail.page((2 * TAIL) as u64, 10).unwrap()["text"], "end");
     assert!(tail.page(u64::MAX, 1).is_err());
+}
+
+#[test]
+fn task_budget_covers_extreme_snapshots_pages_and_identifiers() {
+    let max_id = format!("t{:x}", usize::MAX);
+    let run = RunId::new("r".repeat(nxa_core::ids::MAX_ID_LEN)).unwrap();
+    let call = CallId::new("c".repeat(nxa_core::ids::MAX_ID_LEN)).unwrap();
+    let required = minimum_task_budget(&run, &call);
+    let receipt = json!({"started":true,"task_id":&max_id}).to_string();
+    assert!(receipt.len() <= required);
+    static EXTREME_RECORDS: AtomicUsize = AtomicUsize::new(0);
+    let task = Task {
+        id: max_id.clone(),
+        run: run.clone(),
+        call: call.clone(),
+        notification: None,
+        state: Mutex::new(State {
+            phase: Phase::Finished(
+                Instant::now(),
+                json!({"status":"cleanup_failed","exit_code":null,"signal":null}),
+            ),
+            ..State::default()
+        }),
+        changed: Condvar::new(),
+        _record: Slot::reserve(&EXTREME_RECORDS, 1).unwrap(),
+    };
+    let snapshot = task.snapshot(&task.state.lock().unwrap()).to_string();
+    assert_eq!(snapshot.len(), required);
+    let short_run = RunId::new("run").unwrap();
+    let short_call = CallId::new("call").unwrap();
+    assert_eq!(
+        minimum_task_budget(&short_run, &short_call),
+        MIN_OUTPUT_BUDGET
+    );
+    assert_eq!(output_page_size(MIN_OUTPUT_BUDGET - 1), 0);
+    assert_eq!(output_page_size(usize::MAX), PAGE);
+    for budget in [MIN_OUTPUT_BUDGET, MIN_OUTPUT_BUDGET + 5, 256, 4096] {
+        let size = output_page_size(budget);
+        assert!(size > 0);
+        let page = json!({
+            "offset": u64::MAX,
+            "next": u64::MAX,
+            "end": u64::MAX,
+            "discarded": u64::MAX,
+            "truncated": false,
+            "text": "\u{1}".repeat(size),
+        })
+        .to_string();
+        assert!(page.len() <= budget, "{} > {budget}", page.len());
+    }
+    let overhead = json!({
+        "offset": u64::MAX,
+        "next": u64::MAX,
+        "end": u64::MAX,
+        "discarded": u64::MAX,
+        "truncated": false,
+        "text": "",
+    })
+    .to_string();
+    assert_eq!(overhead.len(), PAGE_OVERHEAD);
 }
 
 #[test]
@@ -111,7 +185,7 @@ fn explicit_wait_claims_before_parent_success_but_status_remains_readable() {
     let (_root, owner) = fixture();
     let owner = owner.with_delivery();
     let schedule = owner.schedule().unwrap();
-    schedule.bind(|_| panic!("explicit wait must suppress queue delivery"));
+    schedule.bind(|| panic!("explicit wait must suppress queue delivery"));
     let [exec, control] = owner.tools();
     let ctx = context("run", "exec:background:queue", CancellationToken::new());
     let mut args = command("exit 7");
@@ -287,7 +361,7 @@ fn later_turn_collects_one_exit_and_restore_cannot_see_it() {
         invoke(&other.tools()[1], &observer, "wait", wait).status(),
         ExecutionStatus::Denied
     );
-    owner.0.registry.lock().unwrap().prune(Instant::now() + TTL);
+    owner.expire_records(Instant::now() + TTL);
     assert_eq!(
         value(invoke(
             &control,
@@ -296,6 +370,90 @@ fn later_turn_collects_one_exit_and_restore_cannot_see_it() {
             json!({"action":"list"})
         )),
         json!([])
+    );
+}
+
+#[test]
+fn maintenance_releases_expired_capacity_but_retains_pending_cleanup() {
+    static RECORDS_IN_USE: AtomicUsize = AtomicUsize::new(0);
+    let owner = SessionTasks::new(
+        SessionId::new("session").unwrap(),
+        &std::env::temp_dir(),
+        false,
+    )
+    .unwrap();
+    let now = Instant::now();
+    let record = |id: &str, phase| {
+        Arc::new(Task {
+            id: id.into(),
+            run: RunId::new("parent").unwrap(),
+            call: CallId::new(id).unwrap(),
+            notification: None,
+            state: Mutex::new(State {
+                phase,
+                ..State::default()
+            }),
+            changed: Condvar::new(),
+            _record: Slot::reserve(&RECORDS_IN_USE, 2).unwrap(),
+        })
+    };
+    let pending = record("live", Phase::CleanupPending);
+    owner.0.registry.lock().unwrap().jobs.extend([
+        record("done", Phase::Finished(now, json!({}))),
+        pending.clone(),
+    ]);
+    owner.expire_records(now + command::RETENTION - TICK);
+    assert!(Slot::reserve(&RECORDS_IN_USE, 2).is_err());
+    owner.expire_records(now + command::RETENTION);
+    let _other_session = Slot::reserve(&RECORDS_IN_USE, 2).unwrap();
+    assert!(Slot::reserve(&RECORDS_IN_USE, 2).is_err());
+    assert!(owner.busy());
+    pending.state.lock().unwrap().phase = Phase::Finished(now, json!({}));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn failed_pipe_setup_still_reaps_the_group() {
+    let (_root, owner) = fixture();
+    let origin = context("parent", "exec:background", CancellationToken::new());
+    let job = Task {
+        id: "test".into(),
+        run: origin.run().unwrap().clone(),
+        call: CallId::new("start").unwrap(),
+        notification: None,
+        state: Mutex::default(),
+        changed: Condvar::new(),
+        _record: Slot::reserve(&HOST_RECORDS, 128).unwrap(),
+    };
+    let mut child = owner
+        .0
+        .exec
+        .prepare_command(
+            &["/bin/sh", "-c", "/bin/sleep 20 & echo ready; wait"],
+            None,
+            CommandMode::Exec,
+        )
+        .ok()
+        .unwrap()
+        .command
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let group = rustix::process::Pid::from_child(&child);
+    let mut marker = [0; 6];
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_exact(&mut marker)
+        .unwrap();
+    assert_eq!(&marker, b"ready\n");
+    let result = monitor(&mut child, &mut [], &job, &origin, &owner.0.authority);
+    assert_eq!(result["status"], "cleanup_failed");
+    assert_eq!(result["signal"], 9);
+    assert_eq!(
+        rustix::process::test_kill_process_group(group),
+        Err(rustix::io::Errno::SRCH)
     );
 }
 
@@ -357,4 +515,207 @@ fn flood_both_pipes_at_capacity_then_cancel_and_reap_descendants() {
         .status(),
         ExecutionStatus::Denied
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn low_budget_is_refused_before_spawn_and_minimum_budget_collects() {
+    let (root, owner) = fixture();
+    let [exec, control] = owner.tools();
+    let run = "run";
+    let call = "start";
+    let required = minimum_task_budget(&RunId::new(run).unwrap(), &CallId::new(call).unwrap());
+    assert!(required > 64);
+    let marker = root.0.join("marker");
+    let script = "printf started > marker; printf hi; exit 7";
+    for budget in [64, required - 1] {
+        let ctx = context_with_budget(run, "exec:background", CancellationToken::new(), budget);
+        let denied = invoke(&exec, &ctx, call, command(script));
+        assert_eq!(
+            denied.status(),
+            ExecutionStatus::Denied,
+            "{}",
+            denied.content()
+        );
+        assert_eq!(denied.effect(), EffectState::NotStarted);
+        assert!(!marker.exists());
+        assert!(owner.0.registry.lock().unwrap().jobs.is_empty());
+    }
+    assert!(!owner.busy());
+    let ctx = context_with_budget(run, "exec:background", CancellationToken::new(), required);
+    let started = invoke(&exec, &ctx, call, command(script));
+    assert_eq!(
+        started.status(),
+        ExecutionStatus::Succeeded,
+        "{}",
+        started.content()
+    );
+    assert!(started.content().len() <= required);
+    let receipt: Value = serde_json::from_str(started.content()).unwrap();
+    let id = receipt["task_id"].clone();
+    let observer = context_with_budget(run, "tool:task", CancellationToken::new(), required);
+    let waited = invoke(
+        &control,
+        &observer,
+        "wait",
+        json!({"action":"wait","task_id":id}),
+    );
+    assert_eq!(
+        waited.status(),
+        ExecutionStatus::Succeeded,
+        "{}",
+        waited.content()
+    );
+    assert!(waited.content().len() <= required);
+    assert!(!waited.is_truncated());
+    let terminal: Value = serde_json::from_str(waited.content()).unwrap();
+    assert_eq!(terminal["status"], "exited");
+    assert_eq!(terminal["exit_code"], 7);
+    assert_eq!(terminal["run"], run);
+    assert_eq!(terminal["call"], call);
+    let mut offset = 0;
+    let mut text = String::new();
+    loop {
+        let page_out = invoke(
+            &control,
+            &observer,
+            "output",
+            json!({"action":"output","task_id":id,"offset":offset}),
+        );
+        assert_eq!(
+            page_out.status(),
+            ExecutionStatus::Succeeded,
+            "{}",
+            page_out.content()
+        );
+        assert!(page_out.content().len() <= required);
+        assert!(!page_out.is_truncated());
+        let page: Value = serde_json::from_str(page_out.content()).unwrap();
+        text.push_str(page["text"].as_str().unwrap());
+        let next = page["next"].as_u64().unwrap();
+        if next >= page["end"].as_u64().unwrap() {
+            break;
+        }
+        assert!(next > offset);
+        offset = next;
+    }
+    assert_eq!(text, "hi");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "started");
+    assert!(owner.close());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn maximum_identifiers_collect_complete_terminal_snapshot_and_output() {
+    let (_root, owner) = fixture();
+    let [exec, control] = owner.tools();
+    let run = "r".repeat(nxa_core::ids::MAX_ID_LEN);
+    let call = "c".repeat(nxa_core::ids::MAX_ID_LEN);
+    let required = minimum_task_budget(&RunId::new(&run).unwrap(), &CallId::new(&call).unwrap());
+    assert!(required > MIN_OUTPUT_BUDGET);
+    let ctx = context_with_budget(&run, "exec:background", CancellationToken::new(), required);
+    let started = invoke(&exec, &ctx, &call, command("printf ok; exit 7"));
+    assert_eq!(
+        started.status(),
+        ExecutionStatus::Succeeded,
+        "{}",
+        started.content()
+    );
+    assert!(started.content().len() <= required);
+    let receipt: Value = serde_json::from_str(started.content()).unwrap();
+    let id = receipt["task_id"].clone();
+    let observer = context_with_budget(&run, "tool:task", CancellationToken::new(), required);
+    let waited = invoke(
+        &control,
+        &observer,
+        "wait",
+        json!({"action":"wait","task_id":id}),
+    );
+    assert_eq!(
+        waited.status(),
+        ExecutionStatus::Succeeded,
+        "{}",
+        waited.content()
+    );
+    assert!(waited.content().len() <= required);
+    assert!(!waited.is_truncated());
+    let terminal: Value = serde_json::from_str(waited.content()).unwrap();
+    assert_eq!(terminal["run"], run);
+    assert_eq!(terminal["call"], call);
+    assert_eq!(terminal["status"], "exited");
+    assert_eq!(terminal["exit_code"], 7);
+    let page_out = invoke(
+        &control,
+        &observer,
+        "output",
+        json!({"action":"output","task_id":id}),
+    );
+    assert_eq!(
+        page_out.status(),
+        ExecutionStatus::Succeeded,
+        "{}",
+        page_out.content()
+    );
+    assert!(page_out.content().len() <= required);
+    assert!(!page_out.is_truncated());
+    let page: Value = serde_json::from_str(page_out.content()).unwrap();
+    assert_eq!(page["text"], "ok");
+    assert!(owner.close());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn stop_effect_is_not_denied_when_snapshot_exceeds_caller_budget() {
+    let (_root, owner) = fixture();
+    let [exec, control] = owner.tools();
+    let run = "r".repeat(nxa_core::ids::MAX_ID_LEN);
+    let call = "c".repeat(nxa_core::ids::MAX_ID_LEN);
+    let required = minimum_task_budget(&RunId::new(&run).unwrap(), &CallId::new(&call).unwrap());
+    let start = context_with_budget(&run, "exec:background", CancellationToken::new(), required);
+    let receipt = value(invoke(&exec, &start, &call, command("exec /bin/sleep 20")));
+    let id = receipt["task_id"].clone();
+    let tight = context_with_budget(&run, "tool:task", CancellationToken::new(), 64);
+    let stopped = invoke(
+        &control,
+        &tight,
+        "stop",
+        json!({"action":"stop","task_id":id}),
+    );
+    assert_eq!(
+        stopped.status(),
+        ExecutionStatus::Succeeded,
+        "{}",
+        stopped.content()
+    );
+    assert_ne!(stopped.effect(), EffectState::NotStarted);
+    assert!(stopped.is_truncated());
+    assert!(stopped.content().len() <= 64);
+    let compact: Value = serde_json::from_str(stopped.content()).unwrap();
+    assert!(matches!(
+        compact["status"].as_str(),
+        Some("stopping" | "cancelled" | "cleanup_pending")
+    ));
+    let observer = context_with_budget(&run, "tool:task", CancellationToken::new(), required);
+    let terminal = value(invoke(
+        &control,
+        &observer,
+        "wait",
+        json!({"action":"wait","task_id":id}),
+    ));
+    assert_eq!(terminal["status"], "cancelled");
+    let again = invoke(
+        &control,
+        &tight,
+        "stop",
+        json!({"action":"stop","task_id":id}),
+    );
+    assert_eq!(
+        again.status(),
+        ExecutionStatus::Succeeded,
+        "{}",
+        again.content()
+    );
+    assert_ne!(again.effect(), EffectState::NotStarted);
+    assert!(again.is_truncated());
+    assert!(owner.close());
 }

@@ -148,7 +148,7 @@ type DispatchSample = (RunId, CallId, StdInstant, StdInstant);
 
 struct Shared {
     #[cfg(all(unix, feature = "session-tasks-internal"))]
-    commands: std::sync::OnceLock<Arc<nxa_schedule::command::Commands>>,
+    commands: std::sync::OnceLock<Option<Arc<nxa_schedule::command::Commands>>>,
     #[cfg(test)]
     dispatch_probe: StdMutex<Option<std::sync::mpsc::Sender<DispatchSample>>>,
     live_reasoning: AtomicBool,
@@ -163,7 +163,6 @@ struct Shared {
     has_approval_handler: bool,
     provider: Arc<dyn ProviderPort + Send + Sync>,
     tools: HashMap<String, RegisteredTool>,
-    tool_order: Vec<String>,
     tool_definitions: Vec<ToolSpec>,
     helper_edit_schema: Option<(ToolSpec, CompiledSchema)>,
     session_store: Option<Arc<StdMutex<Box<dyn SessionStore + Send>>>>,
@@ -802,7 +801,8 @@ impl Shared {
 
 impl Runtime {
     #[cfg(all(unix, feature = "session-tasks-internal"))]
-    pub fn bind_commands(&self, commands: Arc<nxa_schedule::command::Commands>) {
+    /// Bind a command lease before the first run, even for explicit-only collection.
+    pub fn bind_commands(&self, commands: Option<Arc<nxa_schedule::command::Commands>>) {
         self.shared.commands.get_or_init(|| commands);
     }
     /// Routes metadata-only runtime diagnostics to a host-owned writer instead
@@ -951,7 +951,7 @@ impl Runtime {
             ));
         }
         let mut registry: HashMap<String, RegisteredTool> = HashMap::new();
-        let mut order: Vec<String> = Vec::with_capacity(tools.len());
+        let mut tool_definitions = Vec::with_capacity(tools.len());
         for registration in tools {
             let (tool, access) = registration.into_parts();
             let spec = tool.describe();
@@ -972,7 +972,7 @@ impl Runtime {
                 ));
             }
             let schema = CompiledSchema::compile(spec.input_schema_json())?;
-            order.push(id.name().to_owned());
+            tool_definitions.push(spec.clone());
             registry.insert(
                 id.name().to_owned(),
                 RegisteredTool {
@@ -983,10 +983,6 @@ impl Runtime {
                 },
             );
         }
-        let tool_definitions: Vec<ToolSpec> = order
-            .iter()
-            .filter_map(|name| registry.get(name).map(|tool| tool.spec.clone()))
-            .collect();
         let effective_output_budget = config
             .limits
             .max_tool_output_bytes
@@ -1034,7 +1030,6 @@ impl Runtime {
             has_approval_handler: config.has_approval_handler,
             provider,
             tools: registry,
-            tool_order: order,
             tool_definitions,
             helper_edit_schema: None,
             #[cfg(all(unix, feature = "session-tasks-internal"))]
@@ -3479,7 +3474,7 @@ impl Runtime {
             };
             let idle = active.steering.is_empty() && !active.explorations.has_steering();
             #[cfg(all(unix, feature = "session-tasks-internal"))]
-            let idle = idle && self.shared.commands.get().is_none();
+            let idle = idle && !matches!(self.shared.commands.get(), Some(Some(_)));
             if active.continuation.is_some()
                 || idle
                 || active.terminal.is_some()
@@ -3529,7 +3524,7 @@ impl Runtime {
             };
             active.explorations.steer(run, &mut accept);
             #[cfg(all(unix, feature = "session-tasks-internal"))]
-            if let Some(commands) = self.shared.commands.get() {
+            if let Some(Some(commands)) = self.shared.commands.get() {
                 commands.steer(run, StdInstant::now(), accept);
             }
             deliveries
@@ -5865,13 +5860,13 @@ impl Runtime {
             (outcome, error)
         };
         #[cfg(all(unix, feature = "session-tasks-internal"))]
-        if let Some(commands) = self.shared.commands.get() {
+        if let Some(Some(commands)) = self.shared.commands.get() {
             commands.finish_parent(run, outcome == RunOutcome::Completed);
         }
         if outcome != RunOutcome::Completed {
             // Session command workers retain the originating dispatch token.
-            #[cfg(feature = "session-tasks-internal")]
-            if self.shared.tools.contains_key("task") {
+            #[cfg(all(unix, feature = "session-tasks-internal"))]
+            if self.shared.commands.get().is_some() {
                 active.token.cancel();
             }
             active.explorations.cancel_all();
@@ -10511,7 +10506,7 @@ mod cov_runtime_private {
             Vec::new(),
         );
         let commands = Arc::new(Commands::default());
-        runtime.bind_commands(commands.clone());
+        runtime.bind_commands(Some(commands.clone()));
         let parent = RunId::new("origin").unwrap();
         let other = RunId::new("other").unwrap();
         let notice = commands.register(parent.clone(), Delivery::Steer);
@@ -16043,15 +16038,15 @@ mod cov_runtime_topup_private {
         )
         .unwrap();
         assert_eq!(
-            runtime.shared.tool_order.len(),
+            runtime.shared.tool_definitions.len(),
             nxa_core::provider::MAX_TOOL_DEFINITIONS
         );
         assert!(
             !runtime
                 .shared
-                .tool_order
+                .tool_definitions
                 .iter()
-                .any(|name| name == "host_archive")
+                .any(|spec| spec.id().name() == "host_archive")
         );
         drop(runtime);
         std::fs::remove_dir_all(directory).unwrap();
@@ -16080,9 +16075,9 @@ mod cov_runtime_topup_private {
         assert!(
             runtime
                 .shared
-                .tool_order
+                .tool_definitions
                 .iter()
-                .any(|name| name == "host_archive")
+                .any(|spec| spec.id().name() == "host_archive")
         );
         assert!(runtime.shared.tool_definitions.iter().any(|spec| {
             spec.id().name() == "host_archive"

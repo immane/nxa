@@ -1657,14 +1657,9 @@ impl Server {
                 } else {
                     owner
                 };
-                let [exec, control] = owner.tools();
-                let port = assembly
-                    .tools
-                    .iter_mut()
-                    .find(|tool| tool.port().describe().id().name() == "host_exec")
-                    .ok_or_else(|| SessionError::new(503, "local executor unavailable"))?;
-                *port = exec;
-                assembly.tools.push(control);
+                assembly
+                    .install_commands(&owner)
+                    .map_err(SessionError::from)?;
                 Some(owner)
             } else {
                 None
@@ -1783,11 +1778,8 @@ impl Server {
             feature = "session-tasks-internal",
             any(target_os = "macos", target_os = "linux")
         ))]
-        if let Some(schedule) = commands
-            .as_ref()
-            .and_then(nxa_tools::SessionTasks::schedule)
-        {
-            runtime.bind_commands(schedule.clone());
+        if let Some(owner) = &commands {
+            runtime.bind_commands(owner.schedule().cloned());
         }
         #[cfg(unix)]
         if let Some(exploration) = &exploration {
@@ -2176,6 +2168,27 @@ impl Server {
     }
 
     fn cleanup_idle_sessions_at(&self, now: Instant) {
+        #[cfg(all(
+            feature = "session-tasks-internal",
+            any(target_os = "macos", target_os = "linux")
+        ))]
+        {
+            // Record retention is shorter than session lifetime. Release
+            // the map lock before touching individual command registries.
+            let owners: Vec<_> = self
+                .sessions
+                .lock()
+                .expect("sessions lockable")
+                .values()
+                .filter(|s| s.commands.is_some())
+                .cloned()
+                .collect();
+            for session in owners {
+                if let Some(owner) = &session.commands {
+                    owner.expire_records(now);
+                }
+            }
+        }
         let idle = Duration::from_secs(self.server_settings.session_idle_seconds);
         let candidates = {
             let sessions = self.sessions.lock().expect("sessions lockable");
@@ -4881,15 +4894,18 @@ impl Server {
         let owner = Arc::downgrade(session);
         let handle = self.handle.clone();
         let pending = session.pending_handoffs.clone();
-        schedule.bind(move |notice| {
+        let scheduler = Arc::downgrade(schedule);
+        schedule.bind(move || {
             // Completion can race parent finalization under the Runtime lock.
             // Enter the host only on a separate worker, never synchronously.
             pending.fetch_add(1, Ordering::AcqRel);
             let guard = PendingChildHandoff(pending.clone());
-            let (server, owner) = (server.clone(), owner.clone());
+            let (server, owner, scheduler) = (server.clone(), owner.clone(), scheduler.clone());
             handle.spawn_blocking(move || {
                 let _guard = guard;
-                let (Some(server), Some(session)) = (server.upgrade(), owner.upgrade()) else {
+                let (Some(server), Some(session), Some(schedule)) =
+                    (server.upgrade(), owner.upgrade(), scheduler.upgrade())
+                else {
                     return;
                 };
                 if !session
@@ -4897,7 +4913,9 @@ impl Server {
                     .as_ref()
                     .is_some_and(nxa_tools::SessionTasks::authorized)
                 {
-                    notice.collect();
+                    for notice in schedule.take_eligible() {
+                        notice.collect();
+                    }
                     return;
                 }
                 if !server
@@ -4910,9 +4928,13 @@ impl Server {
                 let now = Instant::now();
                 inbox.expire_children(now);
                 inbox.settle_steering(false);
-                if notice.offer(now, |result, expires| {
-                    inbox.admit_child(session.request_id(), result, expires)
-                }) {
+                let mut admitted = false;
+                for notice in schedule.take_eligible() {
+                    admitted |= notice.offer(now, |result, expires| {
+                        inbox.admit_child(session.request_id(), result, expires)
+                    });
+                }
+                if admitted {
                     server.watch_inbox_run(&session, &mut inbox);
                     server.drain_inbox_locked(&session, &mut inbox);
                 }

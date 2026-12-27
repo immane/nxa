@@ -47,9 +47,13 @@ Tool-network regression tests cover configuration inheritance/CLI overrides and
 macOS sandboxed TCP/UDP loopback connectivity/denial in strict and development
 modes, including a spawned child and IPv6 TCP when available. The UDP test uses
 `cc` to build a project-local client. They use a reachable local control service,
-not public endpoints. Linux sandbox variants remain ignored
-until explicitly provisioned; run `network_policy_reaches_live_service` with
-`--run-ignored all` on such a host. The container offline namespace/readiness
+not public endpoints. Linux sandbox variants remain ignored unless selected;
+the Linux CI job installs Ubuntu's packaged `bubblewrap` and runs a `bwrap`
+probe with the executor's namespace and mount flags before the test suite,
+leaving the distribution's AppArmor policy in place. Local Linux runs need a
+working `bwrap` and its distribution AppArmor profile for unprivileged user
+namespaces; run `network_policy_reaches_live_service` with `--run-ignored all`
+on such a host. The container offline namespace/readiness
 check is also opt-in: see [container network checks](../containers/README.md#tool-network-selection).
 The `--network disabled` flag disables tool networking, not provider requests.
 
@@ -439,7 +443,8 @@ cargo nextest run --workspace --all-features --locked --offline --run-ignored al
 ```
 
 The macOS/Linux CI suite includes ignored tests except four checks that need
-external fixtures:
+external fixtures. On Linux, the test job provisions and probes `bubblewrap`
+first, so the sandbox-dependent ignored checks run against a real backend:
 
 - `nxa-container`'s `gateway::tests::offline_gateway_and_shared_namespace_have_no_external_routes`
   needs a Docker daemon and a cached gateway image (`NXA_TEST_GATEWAY_IMAGE`).
