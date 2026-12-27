@@ -558,6 +558,26 @@ pub fn select_provider<F>(
 where
     F: FnMut(&UserConfig, &CredentialRef) -> Result<String, ConfigError>,
 {
+    select_provider_inner(
+        config,
+        id,
+        model,
+        provider_settings,
+        limits,
+        &mut resolve_credential,
+    )
+}
+
+// Share provider setup across the generic wrapper's credential-callback
+// monomorphizations without allocating or changing the public signature.
+fn select_provider_inner(
+    config: &UserConfig,
+    id: &str,
+    model: Option<&str>,
+    provider_settings: &ProviderSettings,
+    limits: &Limits,
+    resolve_credential: &mut dyn FnMut(&UserConfig, &CredentialRef) -> Result<String, ConfigError>,
+) -> Result<SelectedProvider, SessionBuildError> {
     let profile = config
         .provider(id)
         .ok_or_else(|| invalid("selected provider is unknown"))?
