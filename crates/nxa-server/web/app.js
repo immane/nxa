@@ -876,7 +876,7 @@ function buildProjectChoices(projects) {
     choices.push({
       id: projects.default.id,
       label: projects.default.name || 'Startup workspace',
-      path: typeof projects.default.path === 'string' ? projects.default.path : '',
+      path: textOf(projects.default.path),
     });
   }
   if (Array.isArray(projects.projects)) {
@@ -884,8 +884,8 @@ function buildProjectChoices(projects) {
       if (!project || typeof project.id !== 'string') continue;
       choices.push({
         id: project.id,
-        label: typeof project.name === 'string' ? project.name : project.id,
-        path: typeof project.path === 'string' ? project.path : '',
+        label: textOf(project.name, project.id),
+        path: textOf(project.path),
       });
     }
   }
@@ -2870,8 +2870,8 @@ function renderHistoricalAssistant(text) {
 // A helper result delivered at a model boundary or as a follow-up. The text is
 // untrusted model output, rendered only through the DOM-building Markdown path.
 function renderChildCompletion(item) {
-  const status = typeof item.status === 'string' ? item.status : 'unknown';
-  const job = typeof item.job_id === 'string' ? item.job_id : '';
+  const status = textOf(item.status, 'unknown');
+  const job = textOf(item.job_id);
   const known = job ? state.delegateJobs.get(job) : null;
   // An adopted follow-up and its own event can both report the same job.
   if (known?.shown) return;
@@ -3980,7 +3980,7 @@ async function askSideQuestion(draft, question) {
     const [input, output] = [reply.usage?.input, reply.usage?.output];
     dom.sideQuestionUsage.textContent = !Number.isFinite(input) && !Number.isFinite(output)
       ? t('Usage not reported')
-      : t('{input} in · {output} out', {input: Number.isFinite(input) ? formatCompactTokens(input) : '—', output: Number.isFinite(output) ? formatCompactTokens(output) : '—'});
+      : t('{input} in · {output} out', {input: formatCompactTokens(input), output: formatCompactTokens(output)});
     if (dom.sideQuestion.open) {
       state.sideDraft = null;
       if (dom.message.value === draft) dom.message.value = '';
@@ -5934,7 +5934,7 @@ function markStreamingDone() {
 }
 
 function appendAssistantText(detail) {
-  const text = typeof detail.text === 'string' ? detail.text : '';
+  const text = textOf(detail.text);
   if (!text) return;
   const key = `${detail.turn ?? ''}:${detail.item ?? ''}`;
   let record = state.assistantItems.get(key);
@@ -6062,11 +6062,11 @@ function appendReasoning(detail) {
 
 function appendContextNotice(detail) {
   const removed = Number.isFinite(detail.removed_items) ? detail.removed_items : 'some';
-  const method = typeof detail.method === 'string' ? detail.method : 'unknown method';
-  const retainedItems = Number.isFinite(detail.retained_items) ? detail.retained_items : null;
-  const itemLimit = Number.isFinite(detail.item_limit) ? detail.item_limit : null;
-  const retainedBytes = Number.isFinite(detail.retained_bytes) ? detail.retained_bytes : null;
-  const byteLimit = Number.isFinite(detail.byte_limit) ? detail.byte_limit : null;
+  const method = textOf(detail.method, 'unknown method');
+  const retainedItems = finiteOrNull(detail.retained_items);
+  const itemLimit = finiteOrNull(detail.item_limit);
+  const retainedBytes = finiteOrNull(detail.retained_bytes);
+  const byteLimit = finiteOrNull(detail.byte_limit);
   const itemText = retainedItems !== null && itemLimit !== null
     ? ` · ${retainedItems}/${itemLimit} items retained`
     : '';
@@ -6088,7 +6088,7 @@ function appendContextNotice(detail) {
 function toolPresentation(tool, preview) {
   let args;
   try {
-    const text = typeof preview === 'string' ? preview.trim() : '';
+    const text = textOf(preview).trim();
     args = JSON.parse(text.startsWith(`${tool} `) ? text.slice(tool.length + 1) : text);
   } catch {
     // Previews may be truncated; keep the original text available below.
@@ -6120,8 +6120,8 @@ function toolPresentation(tool, preview) {
     result.targetKnown = true;
   }
   if (tool === 'task') {
-    const action = typeof args.action === 'string' ? args.action : '';
-    const taskId = typeof args.task_id === 'string' ? args.task_id : '';
+    const action = textOf(args.action);
+    const taskId = textOf(args.task_id);
     if (action === 'list') {
       result.target = 'List background tasks';
       result.targetKnown = true;
@@ -6148,7 +6148,7 @@ function toolPresentation(tool, preview) {
     return {
       label: 'RUN', target: command, kind: 'exec', targetKnown: true,
       sections: [{ label: 'Command', text: command }],
-      directory: typeof args.write_dir === 'string' ? args.write_dir : '',
+      directory: textOf(args.write_dir),
     };
   }
   if ((tool === 'host_write' || tool === 'host_patch') && typeof args.path === 'string') {
@@ -6167,6 +6167,10 @@ function toolPresentation(tool, preview) {
 
 const DELEGATE_ROLES = { explore: 'Explore', propose: 'Propose', edit: 'Edit' };
 
+function textOf(value, fallback = '') {
+  return typeof value === 'string' ? value : fallback;
+}
+
 function delegateRoleLabel(role) {
   return DELEGATE_ROLES[role] || 'Helper';
 }
@@ -6179,12 +6183,12 @@ function shortJob(id) {
 // Helper tools are shown as the task they delegate, not as raw JSON calls.
 function delegatePresentation(tool, args) {
   if (tool === 'delegate_start') {
-    const task = typeof args.task === 'string' ? args.task : '';
-    const role = typeof args.role === 'string' ? args.role : '';
+    const task = textOf(args.task);
+    const role = textOf(args.role);
     const facts = [];
     if (typeof args.model === 'string') facts.push(`Model: ${args.model}`);
     if (typeof args.thinking === 'string') facts.push(`Thinking: ${args.thinking}`);
-    facts.push(`Delivery: ${typeof args.delivery === 'string' ? args.delivery : role === 'edit' ? 'await' : 'default'}`);
+    facts.push(`Delivery: ${textOf(args.delivery, role === 'edit' ? 'await' : 'default')}`);
     return {
       label: 'HELPER', kind: 'delegate', targetKnown: Boolean(task),
       target: task ? `${delegateRoleLabel(role)} · ${task.replace(/\s+/g, ' ').trim()}` : 'Task preview unavailable',
@@ -6193,7 +6197,7 @@ function delegatePresentation(tool, args) {
       delegate: { start: true, role, task },
     };
   }
-  const job = typeof args.job_id === 'string' ? args.job_id : '';
+  const job = textOf(args.job_id);
   const known = job ? state.delegateJobs.get(job) : null;
   return {
     label: 'COLLECT', kind: 'delegate', targetKnown: Boolean(job),
@@ -6221,8 +6225,7 @@ function delegateStatusLabel(status) {
 
 function delegateUsageText(input, output) {
   if (!Number.isFinite(input) && !Number.isFinite(output)) return '';
-  const part = (value) => Number.isFinite(value) ? formatCompactTokens(value) : '—';
-  return `Helper usage ${part(input)} in · ${part(output)} out`;
+  return `Helper usage ${formatCompactTokens(input)} in · ${formatCompactTokens(output)} out`;
 }
 
 // Only inspect a live helper while its card or Markdown dialog is open.
@@ -6440,8 +6443,8 @@ function finishDelegateTool(record, content, toolSucceeded) {
     return null;
   }
   if (!value || typeof value !== 'object') return null;
-  const status = typeof value.status === 'string' ? value.status : '';
-  const job = typeof value.job_id === 'string' ? value.job_id : record.delegate.job;
+  const status = textOf(value.status);
+  const job = textOf(value.job_id, record.delegate.job);
   const edits = editReceipt(value.edits);
   if (record.delegate.start) {
     if (toolSucceeded && status === 'accepted' && job) {
@@ -6451,7 +6454,7 @@ function finishDelegateTool(record, content, toolSucceeded) {
     }
   } else if (job) {
     const known = state.delegateJobs.get(job);
-    const text = typeof value.text === 'string' ? value.text : '';
+    const text = textOf(value.text);
     const truncated = value.truncated === true;
     if (known?.response && status && status !== 'collected') {
       known.controller?.abort();
@@ -6469,7 +6472,7 @@ function finishDelegateTool(record, content, toolSucceeded) {
     const proposal = value.proposal && typeof value.proposal === 'object' ? value.proposal : null;
     if (toolSucceeded && proposal && typeof proposal.old_text === 'string' && typeof proposal.new_text === 'string') {
       const diff = toolPatchDiff(proposal.old_text, proposal.new_text);
-      diff.label = `Proposed edit · ${typeof proposal.path === 'string' ? proposal.path : 'file'}`;
+      diff.label = `Proposed edit · ${textOf(proposal.path, 'file')}`;
       appendToolSection(record.resultSlot, diff,
         helperInspect(() => showHelperResponse({ ...result, role: 'propose', diff })));
       record.resultSlot.append(node('p', 'tool-note', 'A proposal is data only; the agent applies it with its normal edit tool if it chooses to.'));
@@ -6675,7 +6678,7 @@ function startTool(detail) {
   if (!call || state.tools.has(call)) return;
   flushText();
   if (!state.historyRender) markStreamingDone();
-  const toolName = typeof detail.tool === 'string' ? detail.tool : 'tool';
+  const toolName = textOf(detail.tool, 'tool');
   if (HIDDEN_TOOL_NAMES.has(toolName)) {
     setRunStatus(toolName === 'host_list' ? 'Listing project files…' : 'Reading project file…', 'busy');
     if (state.projects?.mode !== 'windows-read-only') return;
@@ -6768,7 +6771,7 @@ function updateToolOutput(detail) {
   const call = String(detail.call ?? '');
   const record = state.tools.get(call);
   if (!record || record.finished) return;
-  const preview = typeof detail.preview === 'string' ? detail.preview : '';
+  const preview = textOf(detail.preview);
   const visible = record.filterOutput ? record.filterOutput(preview) : preview;
   if (visible) {
     record.outputSection.hidden = false;
@@ -6827,7 +6830,7 @@ function finishTool(detail) {
       summary.append(node('span', 'tool-name', 'Tool not run'), node('span', 'tool-status', 'Denied'));
       root.append(summary);
       const body = node('div', 'tool-body');
-      const reason = typeof outcome.content === 'string' ? clip(outcome.content, MAX_TOOL_CHARS) : '';
+      const reason = clip(textOf(outcome.content), MAX_TOOL_CHARS);
       if (reason) body.append(node('pre', '', reason));
       root.append(body);
       appendNode(root);
@@ -6838,8 +6841,8 @@ function finishTool(detail) {
   if (record.finished) return;
   flushText();
   record.finished = true;
-  const status = typeof outcome.status === 'string' ? outcome.status : 'Unknown';
-  const content = typeof outcome.content === 'string' ? outcome.content : '';
+  const status = textOf(outcome.status, 'Unknown');
+  const content = textOf(outcome.content);
   if (content) {
     // The final result replaces the stream; it starts in plain text state.
     const visible = record.filterOutput ? commandOutputFilter()(content) : content;
@@ -6862,7 +6865,7 @@ function finishTool(detail) {
   setStatus(record.status, label, tone);
   record.root.dataset.state = tone;
   if (!record.targetKnown && record.target && (record.kind === 'write' || record.kind === 'patch')) {
-    const result = typeof outcome.content === 'string' ? outcome.content.trim() : '';
+    const result = textOf(outcome.content).trim();
     if (result) {
       record.target.textContent = clip(result, 240);
       record.target.title = clip(result, MAX_TOOL_CHARS);
@@ -7079,28 +7082,20 @@ function formatTokenCount(value) {
 
 function usageParts() {
   const parts = [];
-  if (state.lastUsage?.input !== null && state.lastUsage?.input !== undefined) {
-    parts.push(`${formatTokenCount(state.lastUsage.input)} in`);
-  }
-  if (state.lastUsage?.output !== null && state.lastUsage?.output !== undefined) {
-    parts.push(`${formatTokenCount(state.lastUsage.output)} out`);
-  }
-  if (state.lastUsage?.cacheRead !== null && state.lastUsage?.cacheRead !== undefined) {
-    parts.push(`${formatTokenCount(state.lastUsage.cacheRead)} cache read`);
-  }
-  if (state.lastUsage?.cacheWrite !== null && state.lastUsage?.cacheWrite !== undefined) {
-    parts.push(`${formatTokenCount(state.lastUsage.cacheWrite)} cache write`);
+  for (const [key, name] of [['input', 'in'], ['output', 'out'], ['cacheRead', 'cache read'], ['cacheWrite', 'cache write']]) {
+    const value = state.lastUsage?.[key];
+    if (value !== null && value !== undefined) parts.push(`${formatTokenCount(value)} ${name}`);
   }
   return parts;
 }
 
 function updateUsage(detail) {
   state.lastUsage = {
-    input: Number.isFinite(detail.input) ? detail.input : null,
-    output: Number.isFinite(detail.output) ? detail.output : null,
-    cacheRead: Number.isFinite(detail.cache_read) ? detail.cache_read : null,
-    cacheWrite: Number.isFinite(detail.cache_write) ? detail.cache_write : null,
-    finality: typeof detail.finality === 'string' ? detail.finality : '',
+    input: finiteOrNull(detail.input),
+    output: finiteOrNull(detail.output),
+    cacheRead: finiteOrNull(detail.cache_read),
+    cacheWrite: finiteOrNull(detail.cache_write),
+    finality: textOf(detail.finality),
   };
 }
 
@@ -8337,13 +8332,17 @@ function updateContextEstimate(detail) {
   state.context = {
     estimated,
     window,
-    trigger: Number.isFinite(detail.context_trigger_percent) ? detail.context_trigger_percent : null,
-    target: Number.isFinite(detail.context_target_percent) ? detail.context_target_percent : null,
-    maxOutput: Number.isFinite(detail.max_output_tokens) ? detail.max_output_tokens : null,
+    trigger: finiteOrNull(detail.context_trigger_percent),
+    target: finiteOrNull(detail.context_target_percent),
+    maxOutput: finiteOrNull(detail.max_output_tokens),
     strategy: typeof detail.compaction_strategy === 'string' ? detail.compaction_strategy : '',
   };
   if (state.session && !state.replayingSession) rememberSession(state.session, { context: state.context });
   renderContextMeter();
+}
+
+function finiteOrNull(value) {
+  return Number.isFinite(value) ? value : null;
 }
 
 const popoverSupported = (() => {
@@ -8495,12 +8494,12 @@ let popoverSequence = 0;
 // include cached tokens in input; Anthropic Messages reports them separately.
 function usageBreakdown(usage, protocol) {
   if (!usage) return null;
-  const known = (value) => Number.isFinite(value);
+  const known = (key) => Number.isFinite(usage[key]) ? usage[key] : null;
   const inclusive = protocol !== 'anthropic_messages';
-  const cacheRead = known(usage.cacheRead) ? usage.cacheRead : null;
-  const cacheWrite = known(usage.cacheWrite) ? usage.cacheWrite : null;
-  const input = known(usage.input) ? usage.input : null;
-  const output = known(usage.output) ? usage.output : null;
+  const cacheRead = known('cacheRead');
+  const cacheWrite = known('cacheWrite');
+  const input = known('input');
+  const output = known('output');
   if (input === null && output === null) return null;
   const promptTotal = input === null ? null
     : inclusive ? input : input + (cacheRead || 0) + (cacheWrite || 0);
