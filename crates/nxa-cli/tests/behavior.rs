@@ -118,13 +118,46 @@ fn maintenance_requires_confirmation_and_a_fresh_version() {
     assert!(invoke(&["list", "--json"], 0).contains("demo"));
     delete(&["--dry-run"], 1);
     drop(writer);
+    let lock = fs::read_dir(root.join("locks"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let index_lock = root.join("index.lock");
+    let legacy_lock = root.join("session-store.lock");
+    let migration_lock = root.with_file_name("sessions.migration.lock");
+    let hidden = install.root.join("held-lock");
     let preview = store.delete_records(&id, &[1], None).unwrap();
     let version = preview["version"].as_str().unwrap();
+    for path in [&index_lock, &legacy_lock, &migration_lock] {
+        fs::rename(path, &hidden).unwrap();
+        invoke(&["list", "--json"], 1);
+        assert!(!path.exists());
+        fs::rename(&hidden, path).unwrap();
+    }
+    fs::rename(&lock, &hidden).unwrap();
+    assert!(invoke(&["list", "--json"], 0).contains("demo"));
+    assert!(!lock.exists());
+    invoke(&["records", "demo", "--json"], 1);
+    assert!(!lock.exists());
+    delete(&["--dry-run"], 1);
+    assert!(!lock.exists());
+    delete(&["--yes", "--if-version", version], 1);
+    assert!(!lock.exists());
+    let hidden_dir = install.root.join("held-directory");
+    fs::rename(root.join("locks"), &hidden_dir).unwrap();
+    invoke(&["records", "demo", "--json"], 1);
+    assert!(!root.join("locks").exists());
+    fs::rename(&hidden_dir, root.join("locks")).unwrap();
+    fs::rename(&hidden, &lock).unwrap();
     assert!(invoke(&["records", "demo", "--json", "--limit", "1"], 0).contains(version));
     assert!(delete(&["--dry-run"], 0).contains(version));
     delete(&[], 1);
     delete(&["--yes"], 2);
     delete(&["--yes", "--if-version", version], 0);
+    assert!(lock.is_file());
+    assert!(index_lock.is_file());
     delete(&["--yes", "--if-version", version], 1);
     let records = invoke(&["records", "demo", "--json"], 0);
     assert!(!records.contains("first"));

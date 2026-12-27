@@ -143,7 +143,12 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
         return usage();
     };
     let run = || {
-        let store = nxa_session::DirectorySessionStore::inspect_unified(&root)?;
+        let mode = if command == Some("delete-records") && !dry {
+            nxa_session::UnixStoreMode::Maintenance
+        } else {
+            nxa_session::UnixStoreMode::Inspect
+        };
+        let store = nxa_session::DirectorySessionStore::open_unix(&root, mode)?;
         let limit = limit.unwrap_or(50);
         let Some(id) = id.as_ref() else {
             return store.session_metadata_page(cursor.as_ref(), limit);

@@ -27,6 +27,7 @@ use nxa_runtime::SessionStoreHandle;
 use nxa_session::FileSessionStore;
 
 pub mod delegation;
+pub mod inbox;
 pub mod instructions;
 pub mod session;
 
@@ -583,11 +584,22 @@ pub fn resolve_local_image(reference: &str) -> Result<String, String> {
 pub fn open_session_store(
     resolved: &ResolvedLaunch,
 ) -> Result<Option<OpenedSessionStore>, BootstrapError> {
-    let Some(directory) = resolved.session_store.as_deref() else {
+    open_server_history(resolved.session_store.as_deref())
+}
+
+/// Only the multi-project host keeps an unscoped metadata handle. It must
+/// select a project separately for every new or restored Runtime.
+pub fn open_server_history(
+    directory: Option<&str>,
+) -> Result<Option<OpenedSessionStore>, BootstrapError> {
+    let Some(directory) = directory else {
         return Ok(None);
     };
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let store = nxa_session::DirectorySessionStore::open_unified(Path::new(directory));
+    let store = nxa_session::DirectorySessionStore::open_unix(
+        Path::new(directory),
+        nxa_session::UnixStoreMode::Normal,
+    );
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let store = FileSessionStore::open(directory);
     let store = store.map_err(|error| BootstrapError::SessionStoreUnavailable {
@@ -597,6 +609,32 @@ pub fn open_session_store(
         handle: SessionStoreHandle::new(Box::new(store)),
         directory: directory.to_owned(),
     }))
+}
+
+/// Resolve an explicitly selected catalog entry from a fresh host snapshot.
+/// The reserved default uses the startup jail and never a catalog override.
+pub fn project_workspace<'a>(
+    catalog: &'a ProjectCatalog,
+    id: &str,
+) -> Result<&'a Path, &'static str> {
+    let project = catalog.find(id).ok_or("project is unknown")?;
+    if !project.available() {
+        return Err("project path is unavailable");
+    }
+    Ok(&project.path)
+}
+
+pub fn project_history(
+    store: Option<&SessionStoreHandle>,
+    project: Option<&str>,
+) -> Result<Option<SessionStoreHandle>, nxa_core::AgentError> {
+    store
+        .map(|store| {
+            store.project_handle(Some(
+                project.unwrap_or(nxa_config::projects::DEFAULT_PROJECT_ID),
+            ))
+        })
+        .transpose()
 }
 
 /// Opens the automatic directory session store under `directory` and wraps it
@@ -648,6 +686,57 @@ pub fn onboard_tui_workspace(
     )
 }
 
+pub struct WorkspaceHistory {
+    pub handle: SessionStoreHandle,
+    /// Local legacy status is independent of a selected shared source.
+    pub local_directory: PathBuf,
+    pub added: bool,
+}
+
+/// A requested default directory must resolve. Ephemeral hosts skip this
+/// operation. Registration is allowed only during interactive startup.
+pub fn open_workspace_history(
+    directory: Option<&Path>,
+    source: Option<nxa_session::SharedHistorySource>,
+    interactive: bool,
+) -> std::io::Result<WorkspaceHistory> {
+    let local_directory = directory
+        .map(Path::to_owned)
+        .or_else(nxa_session::default_data_dir)
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "private local session storage is unavailable on this platform",
+            )
+        })?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let added = match source.as_ref() {
+        Some(source) if interactive => onboard_tui_workspace(source).map_err(|error| {
+            std::io::Error::other(format!("workspace onboarding failed: {}", error.message()))
+        })?,
+        _ => false,
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let added = {
+        let _ = interactive;
+        false
+    };
+    let handle =
+        open_directory_session_store_with_source(&local_directory, source).map_err(|error| {
+            match error {
+                BootstrapError::DirectorySessionStoreUnavailable { detail } => {
+                    std::io::Error::other(detail)
+                }
+                _ => std::io::Error::other("history store is unavailable"),
+            }
+        })?;
+    Ok(WorkspaceHistory {
+        handle,
+        local_directory,
+        added,
+    })
+}
+
 /// Both TUI transports use the same store owner for local and shared history.
 pub fn open_directory_session_store_with_source(
     directory: &Path,
@@ -656,8 +745,11 @@ pub fn open_directory_session_store_with_source(
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let store = match source {
         Some(source) => source.open_unified(directory),
-        None => nxa_session::DirectorySessionStore::open_unified(directory)
-            .and_then(|store| store.for_project("default")),
+        None => nxa_session::DirectorySessionStore::open_unix(
+            directory,
+            nxa_session::UnixStoreMode::Normal,
+        )
+        .and_then(|store| store.for_project("default")),
     }
     .map_err(|e| BootstrapError::DirectorySessionStoreUnavailable {
         detail: e.message().to_owned(),
@@ -831,6 +923,91 @@ mod tests {
     fn resolve(config: &LaunchRequest) -> Result<ResolvedLaunch, BootstrapError> {
         let loaded = load_configuration(config)?;
         resolve_launch(&loaded, config)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn assembled_restore_competes_for_a_session_lease_without_starting_a_run() {
+        use crate::session::{
+            SessionAssembly, SessionToolsRequest, ToolsMode, prepare_provider, restore_history,
+        };
+        use nxa_core::{CommandReply, RequestId, SessionCheckpoint, SessionId, SessionStore};
+        use std::sync::Arc;
+
+        let fixture = Fixture::new("assembly");
+        let store =
+            nxa_session::DirectorySessionStore::open_unified(&fixture.path("store")).unwrap();
+        let session = SessionId::new("saved").unwrap();
+        let mut writer = store.for_project("default").unwrap();
+        let checkpoint = SessionCheckpoint::new(
+            session.clone(),
+            nxa_core::STORE_FORMAT_REVISION,
+            0,
+            vec![],
+            "test",
+        )
+        .unwrap();
+        writer.save_checkpoint(&checkpoint).unwrap();
+        let history = SessionStoreHandle::new(Box::new(store.for_project("default").unwrap()));
+        let assemble = || {
+            let limits = nxa_config::SettingsProfile::Server.default_limits();
+            let (adapter, binding) = prepare_provider(
+                &nxa_config::UserConfig::default_config(),
+                nxa_config::presets::FREE.id,
+                Some("free/Vireonix/auto"),
+                &nxa_config::ProviderSettings::default(),
+                &limits,
+                |_, _| panic!("Free must not resolve operator credentials"),
+            )
+            .unwrap();
+            assert!(binding.is_none());
+            SessionAssembly::prepare(SessionToolsRequest {
+                mode: &ToolsMode::Fakes,
+                project_root: None,
+                settings: &nxa_config::ToolsSettings::default(),
+                mutation_ownership: None,
+                desktop_launcher: false,
+            })
+            .unwrap()
+            .build(limits, Arc::new(adapter), Some(history.clone()), "", None)
+            .unwrap()
+        };
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        executor.block_on(async {
+            let (first, _events) = assemble();
+            let (second, _other_events) = assemble();
+            let restore = async |runtime: &nxa_runtime::Runtime, request: &str| {
+                let response =
+                    restore_history(runtime, RequestId::new(request).unwrap(), session.clone())
+                        .await;
+                assert!(response.run().is_none());
+                assert!(!runtime.has_unconfirmed_work().await);
+                response.reply()
+            };
+            assert_eq!(restore(&first, "busy").await, CommandReply::Rejected);
+            drop(writer);
+            assert_eq!(restore(&first, "retry").await, CommandReply::Accepted);
+            assert_eq!(restore(&second, "compete").await, CommandReply::Rejected);
+            // Simulate a blocking store worker outliving its client. The
+            // actual runtime cancellation path is covered by
+            // interrupted_store_worker_is_owned_and_does_not_block_runtime_state.
+            let handle = first.session_store_handle().unwrap();
+            let saved = session.clone();
+            let (release, wait) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                wait.recv().unwrap();
+                handle.load_session(&saved).unwrap();
+            });
+            drop(first);
+            assert_eq!(restore(&second, "draining").await, CommandReply::Rejected);
+            assert!(history.delete_session(&session).is_err());
+            release.send(()).unwrap();
+            worker.join().unwrap();
+            assert_eq!(restore(&second, "handoff").await, CommandReply::Accepted);
+        });
     }
 
     fn failure(result: Result<ResolvedLaunch, BootstrapError>) -> BootstrapError {

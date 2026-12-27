@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(entries.len(), MAX_PLUGINS);
         assert_eq!(enabled_tools(&entries), MAX_ENABLED_PLUGIN_TOOLS);
         assert!(!entries[MAX_ENABLED_PLUGIN_TOOLS].grant.is_enabled());
-        let (_, tools) = server.session_tools(None).ok().unwrap();
+        let tools = server.session_assembly(None).ok().unwrap().tools;
         assert_eq!(
             tools.len() + super::super::exploration::Controls::REGISTRATION_COUNT + 1,
             nxa_core::MAX_TOOL_DEFINITIONS
@@ -443,14 +443,14 @@ mod tests {
                 .contains("session tool limit")
         );
         assert_eq!(
-            server.session_tools(None).ok().unwrap().1.len(),
+            server.session_assembly(None).ok().unwrap().tools.len(),
             LOCAL_TOOL_COUNT
         );
         edit(json!({"action":"disable","id":extra_id}))
             .ok()
             .unwrap();
         assert_eq!(
-            server.session_tools(None).ok().unwrap().1.len(),
+            server.session_assembly(None).ok().unwrap().tools.len(),
             LOCAL_TOOL_COUNT + MAX_ENABLED_PLUGIN_TOOLS
         );
         std::fs::remove_file(path).unwrap();
@@ -493,15 +493,23 @@ mod tests {
                 .status(),
             400
         );
-        let (_, tools) = server.session_tools(None).map_err(|e| e.message()).unwrap();
+        let tools = server
+            .session_assembly(None)
+            .map_err(|e| e.message())
+            .unwrap()
+            .tools;
         assert!(
             !tools
                 .iter()
                 .any(|tool| tool.port().describe().id().name() == "plugin_example_echo")
         );
         edit(json!({"action":"enable","id":"example"}));
-        let (policy, tools) = server.session_tools(None).map_err(|e| e.message()).unwrap();
-        let plugin = tools
+        let assembly = server
+            .session_assembly(None)
+            .map_err(|e| e.message())
+            .unwrap();
+        let plugin = assembly
+            .tools
             .iter()
             .find(|tool| tool.port().describe().id().name() == "plugin_example_echo")
             .unwrap();
@@ -513,7 +521,8 @@ mod tests {
             nxa_core::NormalizedArgs::new(r#"{"text":"hello"}"#).unwrap(),
         );
         assert!(
-            policy
+            assembly
+                .policy
                 .call_requires_approval(&call, &[], plugin.access())
                 .unwrap()
         );

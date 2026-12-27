@@ -310,8 +310,12 @@ impl AppendOnlySessionStore {
         selected: &[u64],
         version: Option<&str>,
     ) -> Result<Value, AgentError> {
+        if version.is_some() && self.mode == UnixStoreMode::Inspect {
+            return Err(store_error("session store is read-only"));
+        }
         let entry = self.lookup(id)?.ok_or_else(session_unavailable_error)?;
-        let _lease = self.lease(id, true)?;
+        let exclusive = version.is_some() || self.mode == UnixStoreMode::Normal;
+        let _lease = self.lease(id, exclusive)?;
         if self.lookup(id)?.as_ref() != Some(&entry) {
             return Err(invalid());
         }

@@ -61,6 +61,16 @@ impl ReadyInfo {
             .iter()
             .any(|candidate| candidate == capability)
     }
+
+    /// Returns whether the child supports requesting Helpers before a model
+    /// is selected. All three capabilities are required: `helpers`,
+    /// `submit-model`, and `helpers-late-model-v1`.
+    #[must_use]
+    pub fn supports_late_helpers(&self) -> bool {
+        self.supports("helpers")
+            && self.supports("submit-model")
+            && self.supports("helpers-late-model-v1")
+    }
 }
 
 /// One decoded child reply.
@@ -699,5 +709,44 @@ fn read_loop(stdout: ChildStdout, shared: Arc<Shared>, handshake: std_mpsc::Send
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready(capabilities: &[&str]) -> ReadyInfo {
+        ReadyInfo {
+            protocol: WIRE_REVISION,
+            server: "nxa-headless/test".to_owned(),
+            capabilities: capabilities.iter().map(|name| (*name).to_owned()).collect(),
+            limits: Limits {
+                max_frame_bytes: 1_048_576,
+                max_pending_requests: 64,
+                max_sessions: 8,
+            },
+            workspace: None,
+        }
+    }
+
+    #[test]
+    fn late_helpers_require_helpers_submit_model_and_late_capability() {
+        let all = ["helpers", "submit-model", "helpers-late-model-v1"];
+        assert!(ready(&all).supports_late_helpers());
+        for missing in all {
+            let capabilities: Vec<&str> = all
+                .into_iter()
+                .filter(|capability| *capability != missing)
+                .collect();
+            assert!(
+                !ready(&capabilities).supports_late_helpers(),
+                "missing {missing} must not advertise late Helpers"
+            );
+        }
+        assert!(!ready(&[]).supports_late_helpers());
+        assert!(!ready(&["helpers"]).supports_late_helpers());
+        assert!(!ready(&["submit-model"]).supports_late_helpers());
+        assert!(!ready(&["helpers-late-model-v1"]).supports_late_helpers());
     }
 }

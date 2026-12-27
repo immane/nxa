@@ -343,6 +343,102 @@ fn rewrite_recovery_finishes_before_or_after_the_body_rename() {
 }
 
 #[test]
+fn inspection_is_strictly_read_only_and_missing_locks_fail_without_creation() {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let root = Root::new();
+    prepare_directory(&root.0).unwrap();
+    let store_path = root.0.join("store");
+    let id = SessionId::new("inspect").unwrap();
+    let lock = store_path
+        .join("locks")
+        .join(format!("{}.lock", session_hex(&id)));
+    let index_lock = store_path.join("index.lock");
+    let legacy_lock = store_path.join("session-store.lock");
+    let migration_lock = root.0.join("store.migration.lock");
+    let private_empty = |path: &Path| {
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap();
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+    };
+    {
+        let store = DirectorySessionStore::open_unified(&store_path).unwrap();
+        let mut writer = store.for_project("default").unwrap();
+        writer.save_checkpoint(&checkpoint("inspect", 0)).unwrap();
+        writer
+            .append_source_items(&id, &run(), &[user("first")])
+            .unwrap();
+        assert!(lock.is_file());
+        assert!(index_lock.is_file());
+        assert!(legacy_lock.is_file());
+        assert!(migration_lock.is_file());
+        let reader = DirectorySessionStore::open_unix(&store_path, UnixStoreMode::Inspect).unwrap();
+        assert!(reader.list_sessions(10).is_ok());
+        assert!(reader.load_source_records(&id, 0, 10).is_err());
+        assert!(reader.delete_records(&id, &[1], None).is_err());
+    }
+    let before_index = fs::read(&index_lock).unwrap();
+    let before_legacy = fs::read(&legacy_lock).unwrap();
+    let mut inspection =
+        DirectorySessionStore::open_unix(&store_path, UnixStoreMode::Inspect).unwrap();
+    let preview = inspection.delete_records(&id, &[1], None).unwrap();
+    assert_eq!(preview["applied"], false);
+    let version = preview["version"].as_str().unwrap();
+    assert!(inspection.delete_records(&id, &[1], Some(version)).is_err());
+    assert!(inspection.save_checkpoint(&checkpoint("other", 0)).is_err());
+    assert!(inspection.delete_session(&id).is_err());
+    assert_eq!(fs::read(&index_lock).unwrap(), before_index);
+    assert_eq!(fs::read(&legacy_lock).unwrap(), before_legacy);
+    assert_eq!(inspection.load_source_records(&id, 0, 10).unwrap().len(), 1);
+
+    let maintenance =
+        DirectorySessionStore::open_unix(&store_path, UnixStoreMode::Maintenance).unwrap();
+    let maintenance_preview = maintenance.delete_records(&id, &[1], None).unwrap();
+    assert_eq!(maintenance_preview["version"], preview["version"]);
+    assert_eq!(fs::read(&index_lock).unwrap(), before_index);
+    assert_eq!(fs::read(&legacy_lock).unwrap(), before_legacy);
+
+    fs::remove_file(&lock).unwrap();
+    let missing = DirectorySessionStore::open_unix(&store_path, UnixStoreMode::Inspect).unwrap();
+    assert_eq!(missing.list_sessions(10).unwrap().len(), 1);
+    assert!(!lock.exists());
+    assert!(missing.load_source_records(&id, 0, 10).is_err());
+    assert!(missing.delete_records(&id, &[1], None).is_err());
+    assert!(!lock.exists());
+    let missing_maintenance =
+        DirectorySessionStore::open_unix(&store_path, UnixStoreMode::Maintenance).unwrap();
+    assert!(missing_maintenance.delete_records(&id, &[1], None).is_err());
+    assert!(
+        missing_maintenance
+            .delete_records(&id, &[1], Some(version))
+            .is_err()
+    );
+    assert!(!lock.exists());
+
+    fs::remove_dir(store_path.join("locks")).unwrap();
+    let missing_dir =
+        DirectorySessionStore::open_unix(&store_path, UnixStoreMode::Inspect).unwrap();
+    assert!(missing_dir.list_sessions(10).is_ok());
+    assert!(missing_dir.load_source_records(&id, 0, 10).is_err());
+    assert!(missing_dir.delete_records(&id, &[1], None).is_err());
+    assert!(!store_path.join("locks").exists());
+
+    for path in [&index_lock, &legacy_lock, &migration_lock] {
+        fs::remove_file(path).unwrap();
+        assert!(DirectorySessionStore::open_unix(&store_path, UnixStoreMode::Inspect).is_err());
+        assert!(DirectorySessionStore::open_unix(&store_path, UnixStoreMode::Maintenance).is_err());
+        assert!(!path.exists());
+        private_empty(path);
+    }
+}
+
+#[test]
 fn manual_rewrite_preserves_uncertain_operations_and_invalidates_previews() {
     let root = Root::new();
     let mut store = root.open();

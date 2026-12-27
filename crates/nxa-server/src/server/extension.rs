@@ -74,9 +74,7 @@ impl Server {
             ));
         }
         let admission = entry.inbox.lock().expect("inbox lockable");
-        let admitted = admission.receipts.iter().any(|receipt| {
-            matches!(&receipt.state, PromptReceiptState::Started { run: started, stream_done: false, .. } if started == &run)
-        });
+        let admitted = admission.stream_pending(&run);
         let request_id = entry.request_id();
         let runtime = entry.runtime.lock().expect("runtime lockable");
         let (reply, _) = self
@@ -438,19 +436,7 @@ impl Server {
     }
 
     fn mark_scoped_stream_done(entry: &Session, run: &RunId) {
-        let mut inbox = entry.inbox.lock().expect("inbox lockable");
-        for receipt in &mut inbox.receipts {
-            if let PromptReceiptState::Started {
-                run: started,
-                stream_done,
-                ..
-            } = &mut receipt.state
-                && started == run
-            {
-                *stream_done = true;
-                break;
-            }
-        }
+        entry.inbox.lock().expect("inbox lockable").stream_done(run);
     }
 
     /// Experimental scoped extension routes. Only reachable when a trusted
@@ -1247,6 +1233,7 @@ fn extension_error(error: nxa_extensions::control::ControlError) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nxa_bootstrap::inbox::{InboxInput, PromptReceipt, PromptReceiptState};
     use nxa_core::{EventPayload, PersistenceState, RunEvent, RunFinished, RunOutcome};
 
     fn drain_event(session: &SessionId, run: &RunId, seq: u64, terminal: bool) -> RunEvent {

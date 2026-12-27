@@ -114,6 +114,14 @@ class StdioProtocolTests(unittest.TestCase):
         with self.assertRaises(ControlError) as caught:
             ready(frame, "/other")
         self.assertEqual(caught.exception.code, "protocol")
+        frame["capabilities"].extend(
+            ["helpers", "submit-model", "helpers-late-model-v1"]
+        )
+        ready(frame, "/work")
+        frame["capabilities"].remove("submit-read-only")
+        with self.assertRaises(ControlError) as caught:
+            ready(frame, "/work")
+        self.assertEqual(caught.exception.code, "unsupported")
         result = RunResult("r1", "completed", "answer", 5, 6)
         snapshot = {
             "v": 1,
@@ -272,6 +280,130 @@ class StdioProtocolTests(unittest.TestCase):
                     )
                 self.assertEqual(caught.exception.code, "rejected")
             self.assertEqual(state.read_text(), "closed")
+
+
+    @unittest.skipIf(os.name == "nt", "executable fake child wrapper uses a POSIX shebang")
+    def test_late_model_ready_is_compatible_without_implicit_helper_or_edit_grants(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temp_path = Path(temp)
+            wrapper = temp_path / "fake-nxa"
+            wrapper.write_text(
+                f"#!{sys.executable}\n"
+                "import runpy\n"
+                f"runpy.run_path({str(FAKE_CHILD)!r}, run_name='__main__')\n"
+            )
+            wrapper.chmod(0o755)
+            log = temp_path / "requests.jsonl"
+
+            def run_case(
+                mode: str,
+                model: str,
+                expected_error: str | None = None,
+            ) -> tuple[RunResult | None, list[dict]]:
+                log.unlink(missing_ok=True)
+                env = {"FAKE_CHILD_LOG": str(log), "FAKE_CHILD_MODE": mode}
+                launch = Launch(
+                    binary=str(wrapper),
+                    config=str(temp_path / "config.json"),
+                    model=model,
+                    root=str(temp_path / "workspace"),
+                )
+                observations: list[Observation] = []
+                with patch.dict(os.environ, env, clear=False):
+                    if expected_error is not None:
+                        with self.assertRaises(ControlError) as caught:
+                            with_session(
+                                launch,
+                                lambda session: session.run(
+                                    "request-1", "hello", observations.append, timeout=5
+                                ),
+                                timeout=5,
+                            )
+                        self.assertEqual(caught.exception.code, expected_error)
+                        result = None
+                    else:
+                        result = with_session(
+                            launch,
+                            lambda session: session.run(
+                                "request-1", "hello", observations.append, timeout=5
+                            ),
+                            timeout=5,
+                        )
+                entries = [
+                    json.loads(line)
+                    for line in log.read_text(encoding="utf-8").splitlines()
+                ]
+                return result, entries
+
+            for mode in ("", "late-model"):
+                with self.subTest(mode=mode or "old-ready"):
+                    result, entries = run_case(mode, "m")
+                    assert result is not None
+                    self.assertEqual(result.text, "hello 世界")
+                    argv = next(entry["argv"] for entry in entries if "argv" in entry)
+                    self.assertIn("--strict-tools", argv)
+                    self.assertEqual(
+                        argv[argv.index("--network") + 1],
+                        "disabled",
+                    )
+                    requests = [
+                        entry["request"] for entry in entries if "request" in entry
+                    ]
+                    self.assertEqual(
+                        [request["kind"] for request in requests[:2]],
+                        ["hello", "request"],
+                    )
+                    create = next(
+                        request
+                        for request in requests
+                        if request.get("op") == "session.create"
+                    )
+                    self.assertEqual(create["model"], "m")
+                    self.assertNotIn("helpers", create)
+                    self.assertNotIn("project_root", create)
+                    submit = next(
+                        request for request in requests if request.get("op") == "submit"
+                    )
+                    self.assertIs(submit.get("read_only"), True)
+                    self.assertEqual(submit["profile"], "plan")
+                    self.assertNotIn("model", submit)
+                    for forbidden in (
+                        "helpers",
+                        "allow_helper_edits",
+                        "writable",
+                        "delegate_start",
+                        "delegate_await",
+                        "delivery",
+                    ):
+                        self.assertNotIn(forbidden, submit)
+                    self.assertEqual(
+                        {
+                            request.get("op")
+                            for request in requests
+                            if request.get("kind") == "request"
+                        },
+                        {"session.create", "submit", "snapshot"},
+                    )
+
+            _, entries = run_case("late-model-no-read-only", "m", "unsupported")
+            requests = [
+                entry["request"] for entry in entries if "request" in entry
+            ]
+            self.assertEqual([request["kind"] for request in requests], ["hello"])
+
+            _, entries = run_case("late-model", "helpers", "protocol")
+            requests = [
+                entry["request"] for entry in entries if "request" in entry
+            ]
+            create = next(
+                request
+                for request in requests
+                if request.get("op") == "session.create"
+            )
+            self.assertNotIn("helpers", create)
+            self.assertFalse(
+                any(request.get("op") == "submit" for request in requests)
+            )
 
 
 if __name__ == "__main__":

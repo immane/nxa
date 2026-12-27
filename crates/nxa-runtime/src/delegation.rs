@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use nxa_core::ErrorCategory;
 use nxa_core::provider::{ChildCompletion, ChildStatus};
 use nxa_core::{
     CancelCommand, EventPayload, RequestId, RunId, RunOutcome, SessionId, SubmitCommand, Usage,
@@ -33,16 +34,53 @@ impl ExplorationWorkers {
         id: RequestId,
         job: Arc<Job>,
         deadline: Instant,
-    ) -> Result<ExplorationWorker, &'static str> {
+        admission_deadline: Option<Instant>,
+    ) -> Result<ExplorationWorker, (ErrorCategory, &'static str)> {
+        self.track_with_clock(parent, id, job, deadline, admission_deadline, Instant::now)
+    }
+
+    fn track_with_clock(
+        &self,
+        parent: RunId,
+        id: RequestId,
+        job: Arc<Job>,
+        deadline: Instant,
+        admission_deadline: Option<Instant>,
+        now: impl Fn() -> Instant,
+    ) -> Result<ExplorationWorker, (ErrorCategory, &'static str)> {
         let key = (parent, id);
         let mut workers = self.0.lock().expect("child workers lock");
         if workers.stopped {
-            return Err("Helper workers are shutting down");
+            return Err((
+                ErrorCategory::PermissionDenied,
+                "Helper workers are shutting down",
+            ));
+        }
+        let expired = || {
+            let current = now();
+            current >= deadline || admission_deadline.is_some_and(|limit| current >= limit)
+        };
+        if expired() {
+            job.revoke_edits();
+            return Err((
+                ErrorCategory::Timeout,
+                "exploration deadline already elapsed",
+            ));
         }
         // This unique job, registered under its host run/call identity,
         // owns the lease. No model-supplied name participates in ownership.
         if let Some(authority) = &job.authority {
-            authority.activate(deadline)?;
+            authority
+                .activate(deadline)
+                .map_err(|message| (ErrorCategory::PermissionDenied, message))?;
+        }
+        // The lease keeps the child deadline; admission may not finish late.
+        if expired() {
+            job.revoke_edits();
+            return Err((
+                ErrorCategory::Timeout,
+                "exploration deadline already elapsed",
+            ));
         }
         workers.jobs.insert(key.clone(), job);
         Ok(ExplorationWorker {
@@ -688,6 +726,8 @@ mod tests {
 
     struct EditProbe {
         active: AtomicBool,
+        revoked: AtomicBool,
+        activated_deadline: Mutex<Option<Instant>>,
         effects: Mutex<Vec<EditEffect>>,
     }
 
@@ -696,13 +736,18 @@ mod tests {
             std::path::Path::new("/project")
         }
 
-        fn activate(&self, _: Instant) -> Result<(), &'static str> {
+        fn activate(&self, deadline: Instant) -> Result<(), &'static str> {
+            *self
+                .activated_deadline
+                .lock()
+                .expect("activated deadline lockable") = Some(deadline);
             self.active.store(true, Ordering::Release);
             Ok(())
         }
 
         fn revoke(&self) {
             self.active.store(false, Ordering::Release);
+            self.revoked.store(true, Ordering::Release);
         }
 
         fn effects(&self) -> Vec<EditEffect> {
@@ -716,6 +761,8 @@ mod tests {
 
         let authority = Arc::new(EditProbe {
             active: AtomicBool::new(false),
+            revoked: AtomicBool::new(false),
+            activated_deadline: Mutex::new(None),
             effects: Mutex::new(vec![EditEffect {
                 path: "file.txt".into(),
                 applied_patches: 1,
@@ -732,6 +779,7 @@ mod tests {
                 id.clone(),
                 job.clone(),
                 Instant::now() + Duration::from_secs(1),
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -774,6 +822,8 @@ mod tests {
         let workers = ExplorationWorkers::default();
         let authority = Arc::new(EditProbe {
             active: AtomicBool::new(false),
+            revoked: AtomicBool::new(false),
+            activated_deadline: Mutex::new(None),
             effects: Mutex::default(),
         });
         let parent = RunId::new("parent").unwrap();
@@ -781,16 +831,92 @@ mod tests {
         let job = Job::with_authority(Some(authority.clone()));
         let deadline = Instant::now() + Duration::from_secs(1);
         let _pending = workers
-            .track(parent.clone(), id.clone(), job.clone(), deadline)
+            .track(parent.clone(), id.clone(), job.clone(), deadline, None)
             .unwrap();
         job.append_preview("partial response", true);
         workers.stop();
         assert!(!authority.active.load(Ordering::Acquire));
-        assert!(workers.track(parent, id, job.clone(), deadline).is_err());
+        assert!(
+            workers
+                .track(parent, id, job.clone(), deadline, None)
+                .is_err()
+        );
         assert_eq!(workers.len(), 1);
         assert_eq!(job.preview().status, Some(ChildStatus::Cancelled));
         assert_eq!(job.preview().text, "partial response");
         assert_eq!(job.take().await, ExplorationWait::ParentStopped);
+    }
+
+    #[test]
+    fn expired_admission_is_revoked_before_activation_and_insertion() {
+        let before = Instant::now();
+        let deadline = before + Duration::from_secs(3);
+        let authority = Arc::new(EditProbe {
+            active: AtomicBool::new(true),
+            revoked: AtomicBool::new(false),
+            activated_deadline: Mutex::new(None),
+            effects: Mutex::default(),
+        });
+        let workers = ExplorationWorkers::default();
+        let parent = RunId::new("parent").unwrap();
+        let id = RequestId::new("job").unwrap();
+        let job = Job::with_authority(Some(authority.clone()));
+        let error = workers
+            .track_with_clock(parent, id, job, deadline, Some(before), || before)
+            .err()
+            .expect("expired registration must fail");
+        assert_eq!(error.0, ErrorCategory::Timeout);
+        assert_eq!(workers.len(), 0);
+        assert!(!authority.active.load(Ordering::Acquire));
+        assert!(authority.revoked.load(Ordering::Acquire));
+        assert!(
+            authority
+                .activated_deadline
+                .lock()
+                .expect("activated deadline lockable")
+                .is_none(),
+            "activation is skipped after the admission deadline"
+        );
+    }
+
+    #[test]
+    fn admission_timeout_during_activation_revokes_without_shortening_child_deadline() {
+        let before = Instant::now();
+        let deadline = before + Duration::from_secs(3);
+        let admission_deadline = before + Duration::from_secs(1);
+        let after = before + Duration::from_secs(2);
+        let ticks = std::cell::Cell::new(0);
+        let clock = || {
+            let tick = ticks.get();
+            ticks.set(tick + 1);
+            if tick == 0 { before } else { after }
+        };
+        let authority = Arc::new(EditProbe {
+            active: AtomicBool::new(false),
+            revoked: AtomicBool::new(false),
+            activated_deadline: Mutex::new(None),
+            effects: Mutex::default(),
+        });
+        let workers = ExplorationWorkers::default();
+        let parent = RunId::new("parent").unwrap();
+        let id = RequestId::new("job").unwrap();
+        let job = Job::with_authority(Some(authority.clone()));
+        let error = workers
+            .track_with_clock(parent, id, job, deadline, Some(admission_deadline), clock)
+            .err()
+            .expect("late activation must fail");
+        assert_eq!(error.0, ErrorCategory::Timeout);
+        assert_eq!(workers.len(), 0);
+        assert!(!authority.active.load(Ordering::Acquire));
+        assert!(authority.revoked.load(Ordering::Acquire));
+        assert_eq!(
+            *authority
+                .activated_deadline
+                .lock()
+                .expect("activated deadline lockable"),
+            Some(deadline),
+            "the successful child deadline is not shortened to the admission limit"
+        );
     }
 
     #[test]
@@ -830,6 +956,30 @@ mod tests {
             job.try_deliver(|_| panic!("collected result offered twice")),
             ExplorationClaim::Collected
         );
+    }
+
+    #[tokio::test]
+    async fn handoff_requires_parent_success_and_expires_only_unclaimed_results() {
+        for collect_first in [false, true] {
+            let job = Job::new();
+            let handoff = ExplorationHandoff::new(job.clone());
+            job.finish(stopped(RunOutcome::Completed, false));
+            assert_eq!(
+                handoff.offer(|_| panic!("parent is still active")),
+                ExplorationClaim::Deferred
+            );
+            assert!(!handoff.expire());
+            job.parent_completed.send_replace(true);
+            assert!(handoff.ready().await);
+            assert_eq!(handoff.offer(|_| false), ExplorationClaim::Deferred);
+            if collect_first {
+                assert!(matches!(job.take().await, ExplorationWait::Finished(_)));
+            }
+            assert_eq!(handoff.expire(), !collect_first);
+            assert!(!handoff.ready().await);
+            assert!(!handoff.expire());
+            assert_eq!(job.take().await, ExplorationWait::Collected);
+        }
     }
 
     #[tokio::test]

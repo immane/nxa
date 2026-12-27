@@ -10652,6 +10652,78 @@ mod cov_main_topup {
         );
     }
 
+    #[test]
+    fn follow_up_events_wait_for_accepted_adoption_and_stale_runs_are_rejected() {
+        let first = run_id("run-first-follow-up");
+        let second = run_id("run-second-follow-up");
+        let mut front = Frontend::new(session());
+        let apply = |front: &mut Frontend, events: Vec<RunEvent>| {
+            for event in events {
+                let pushed = front.merger.push(event);
+                front.apply_events(pushed);
+            }
+        };
+        let accepted = |front: &mut Frontend, run: &RunId| {
+            let reply = CommandResponse::new(
+                front.next_request(),
+                CommandReply::Accepted,
+                Some(run.clone()),
+            );
+            assert!(settle_submit(front, "turn", &reply, false));
+        };
+        accepted(&mut front, &first);
+        apply(&mut front, vec![started(&first, 0), finished(&first, 1)]);
+        assert!(front.merger.is_finalized());
+
+        // A follow-up turn's events cannot merge before its accepted reply.
+        assert!(front.merger.push(started(&second, 0)).is_empty());
+        assert!(front.merger.is_finalized());
+        assert_eq!(front.merger.active_run(), Some(&first));
+        assert_eq!(front.state.last_seq(), Some(1));
+        let rejected = front.merger.rejected();
+
+        // Busy and rejected replies adopt nothing, so the events stay rejected.
+        for reply in [CommandReply::Busy, CommandReply::Rejected] {
+            let response = CommandResponse::new(front.next_request(), reply, Some(second.clone()));
+            assert!(!settle_submit(&mut front, "turn", &response, false));
+            assert_eq!(front.merger.active_run(), Some(&first));
+            assert!(front.merger.push(started(&second, 0)).is_empty());
+        }
+        assert_eq!(front.merger.rejected(), rejected + 2);
+
+        // Only the accepted reply adopts the new run; buffered events then merge.
+        accepted(&mut front, &second);
+        assert_eq!(front.merger.active_run(), Some(&second));
+        assert!(!front.merger.is_finalized());
+        apply(&mut front, vec![started(&second, 0), finished(&second, 1)]);
+        assert!(front.merger.is_finalized());
+        assert_eq!(front.state.last_seq(), Some(1));
+
+        // The previous run is stale and cannot merge into the new turn.
+        assert!(front.merger.push(text(&first, 2, "stale")).is_empty());
+        assert_eq!(front.merger.rejected(), rejected + 3);
+    }
+
+    #[tokio::test]
+    async fn duplicate_submit_while_active_preserves_draft_and_adopts_nothing() {
+        let (runtime, _streams) = build_runtime().expect("demo wiring is valid");
+        let run = run_id("run-active-duplicate");
+        let mut front = Frontend::new(session());
+        front.merger.adopt(&run);
+        front.apply_events(vec![started(&run, 0)]);
+        front.state.composer_type('h');
+        front.state.composer_type('i');
+        assert!(!handle_key(&mut front, &runtime, press(KeyCode::Enter)).await);
+        assert_eq!(front.state.composer(), "hi");
+        assert_eq!(front.request_counter, 0, "no duplicate submit is sent");
+        assert_eq!(front.merger.active_run(), Some(&run));
+        assert_eq!(user_line_count(&front), 0);
+        assert!(
+            transcript(&front).contains("previous run is still being reconciled"),
+            "the duplicate submit is refused with the existing notice"
+        );
+    }
+
     /// Applies queued events until the run finalizes or an approval awaits.
     async fn drain_until_settled(
         front: &mut Frontend,
@@ -12397,6 +12469,59 @@ mod stdio_backend_tests {
     }
 
     #[test]
+    fn stdio_late_helpers_require_all_three_capabilities_and_local_project() {
+        let late = ready_with(&["helpers", "submit-model", "helpers-late-model-v1"]);
+        let root = Some(std::path::PathBuf::from("/workspace"));
+        assert!(late.supports_late_helpers());
+        assert!(backend::helpers_requested(
+            &late,
+            &helper_session(None, root.clone(), ExecutionMode::Local, false),
+        ));
+        assert!(backend::helpers_requested(
+            &late,
+            &helper_session(Some("model-a"), root.clone(), ExecutionMode::Local, false),
+        ));
+        assert!(!backend::helpers_requested(
+            &late,
+            &helper_session(None, root.clone(), ExecutionMode::Local, true),
+        ));
+        assert!(!backend::helpers_requested(
+            &late,
+            &helper_session(None, root.clone(), ExecutionMode::Container, false),
+        ));
+        assert!(!backend::helpers_requested(
+            &late,
+            &helper_session(None, None, ExecutionMode::Local, false),
+        ));
+        for missing in ["helpers", "submit-model", "helpers-late-model-v1"] {
+            let capabilities: Vec<&str> = ["helpers", "submit-model", "helpers-late-model-v1"]
+                .into_iter()
+                .filter(|capability| *capability != missing)
+                .collect();
+            let ready = ready_with(&capabilities);
+            assert!(!ready.supports_late_helpers(), "missing {missing}");
+            assert!(
+                !backend::helpers_requested(
+                    &ready,
+                    &helper_session(None, root.clone(), ExecutionMode::Local, false),
+                ),
+                "missing {missing} must not request late Helpers"
+            );
+        }
+        // An older child keeps the create-time selected-model path only.
+        let old = ready_with(&["helpers"]);
+        assert!(!old.supports_late_helpers());
+        assert!(backend::helpers_requested(
+            &old,
+            &helper_session(Some("model-a"), root.clone(), ExecutionMode::Local, false),
+        ));
+        assert!(!backend::helpers_requested(
+            &old,
+            &helper_session(None, root, ExecutionMode::Local, false),
+        ));
+    }
+
+    #[test]
     fn stdio_session_create_encodes_the_helpers_field() {
         let frame = nxa_wire::Frame::Request {
             id: "id-helpers".to_owned(),
@@ -12424,12 +12549,27 @@ mod stdio_backend_tests {
     #[test]
     fn stdio_helpers_notice_matches_the_child_reply() {
         let capable = ready_with(&["helpers"]);
+        let late = ready_with(&["helpers", "submit-model", "helpers-late-model-v1"]);
         let old = ready_with(&["submit-model"]);
         let enabled = serde_json::json!({"helpers": true});
         let disabled = serde_json::json!({"helpers": false});
+        let missing = serde_json::json!({});
         assert_eq!(backend::helpers_notice(&capable, Some(&enabled)), None);
+        assert_eq!(backend::helpers_notice(&late, Some(&enabled)), None);
         assert_eq!(
             backend::helpers_notice(&capable, Some(&disabled)).as_deref(),
+            Some("Helpers are unavailable in stdio mode")
+        );
+        assert_eq!(
+            backend::helpers_notice(&late, Some(&disabled)).as_deref(),
+            Some("Helpers are unavailable in stdio mode")
+        );
+        assert_eq!(
+            backend::helpers_notice(&capable, None).as_deref(),
+            Some("Helpers are unavailable in stdio mode")
+        );
+        assert_eq!(
+            backend::helpers_notice(&late, Some(&missing)).as_deref(),
             Some("Helpers are unavailable in stdio mode")
         );
         assert_eq!(

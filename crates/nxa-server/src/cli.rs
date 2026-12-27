@@ -22,7 +22,7 @@ use crate::{Server, ToolsMode};
 use nxa_bootstrap::initialize_windows_configuration;
 use nxa_bootstrap::{
     BootstrapError, DEFAULT_PORT, ExecutionMode, LaunchRequest, ResolvedLaunch, load_configuration,
-    open_session_store, resolve_launch,
+    open_server_history, resolve_launch,
 };
 #[cfg(test)]
 const BENCHMARK_MAX_MODEL_TURNS: u32 = 500;
@@ -566,8 +566,6 @@ pub fn run(argv: &[String]) {
     };
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
     let token = env_token();
-    let opened_session_store =
-        open_session_store(&resolved).unwrap_or_else(|error| bootstrap_failure(error));
     let ResolvedLaunch {
         config,
         config_path: path,
@@ -583,11 +581,33 @@ pub fn run(argv: &[String]) {
         windows_beta,
         project_catalog,
         projects_path,
+        session_store,
         ..
     } = resolved;
-    let session_store = opened_session_store.map(|opened| (opened.handle, opened.directory));
     // These are consumed by platform/feature-specific startup branches below.
     let _ = (&gateway_image, &workload_image, windows_beta);
+    #[cfg(unix)]
+    let desktop_launcher =
+        std::env::var_os("NXA_DESKTOP_LAUNCHER").is_some_and(|value| value == "1");
+    #[cfg(unix)]
+    let tools_root = tools_real.then(|| {
+        let root = tools_root.as_deref().unwrap_or(".");
+        if desktop_launcher {
+            crate::projects::validate_project_root(std::path::Path::new(root)).unwrap_or_else(
+                |_| {
+                    eprintln!("nxa-server: desktop project directory is not an allowed root");
+                    std::process::exit(2);
+                },
+            )
+        } else {
+            std::fs::canonicalize(root).unwrap_or_else(|error| {
+                eprintln!("nxa-server: real tool root is unusable ({error}): {root}");
+                std::process::exit(1);
+            })
+        }
+    });
+    let history = open_server_history(session_store.as_deref())
+        .unwrap_or_else(|error| bootstrap_failure(error));
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|error| {
         eprintln!("nxa-server: cannot bind 127.0.0.1:{port} ({error})");
         std::process::exit(1);
@@ -605,9 +625,6 @@ pub fn run(argv: &[String]) {
             std::process::exit(1);
         });
     let mut server = Server::new(runtime.handle().clone());
-    #[cfg(unix)]
-    let desktop_launcher =
-        std::env::var_os("NXA_DESKTOP_LAUNCHER").is_some_and(|value| value == "1");
     #[cfg(unix)]
     if desktop_launcher {
         server.set_desktop_launcher();
@@ -631,16 +648,6 @@ pub fn run(argv: &[String]) {
     if let Err(error) = server.set_tools_settings(settings.tools()) {
         eprintln!("nxa-server: invalid tool settings ({error})");
         std::process::exit(2);
-    }
-    if let Some((store, directory)) = session_store {
-        server.set_session_store(store);
-        if server
-            .load_session_projects(std::path::Path::new(&directory))
-            .is_err()
-        {
-            eprintln!("nxa-server: cannot open session project bindings");
-            std::process::exit(1);
-        }
     }
     server.set_projects(project_catalog, projects_path);
     if benchmark_pilot {
@@ -682,6 +689,16 @@ pub fn run(argv: &[String]) {
         eprintln!("nxa-server: the desktop workspace requires a real project");
         std::process::exit(2);
     }
+    if let Some(opened) = history {
+        server.set_session_store(opened.handle);
+        if server
+            .load_session_projects(std::path::Path::new(&opened.directory))
+            .is_err()
+        {
+            eprintln!("nxa-server: cannot open session project bindings");
+            std::process::exit(1);
+        }
+    }
     if tools_real {
         #[cfg(unix)]
         eprintln!(
@@ -694,18 +711,10 @@ pub fn run(argv: &[String]) {
         );
         // Fail fast on an unreadable jail: a missing default working
         // directory and an explicit bad root are both startup errors.
-        let root = tools_root.unwrap_or_else(|| ".".to_owned());
         #[cfg(unix)]
-        let root = if desktop_launcher {
-            crate::projects::validate_project_root(std::path::Path::new(&root)).unwrap_or_else(
-                |_| {
-                    eprintln!("nxa-server: desktop project directory is not an allowed root");
-                    std::process::exit(2);
-                },
-            )
-        } else {
-            PathBuf::from(root)
-        };
+        let root = tools_root.expect("real tools resolved before opening history");
+        #[cfg(not(unix))]
+        let root = tools_root.unwrap_or_else(|| ".".to_owned());
         #[cfg(not(unix))]
         let root = std::path::absolute(&root).unwrap_or_else(|_| {
             eprintln!("nxa-server: Windows project directory must be an absolute NTFS path");
