@@ -55,6 +55,183 @@ a disposable profile. `protocol.test.mts` also reads the Rust wire fixtures.
 If TypeScript and Node types are already available, check with
 `tsc --noEmit --strict --target es2022 --module nodenext --allowImportingTsExtensions --types node extensions/typescript/*.mts extensions/typescript/sdk/*.mts extensions/typescript/tests/*.mts`.
 
+## Independent local distribution (experimental)
+
+The Goal host also ships as a small, pinned, first-party local artifact that
+can be installed and activated outside the repository without a package
+manager, registry, network service, dependency resolution or changes to NXA.
+Nothing discovers, downloads, installs or activates it automatically; all
+steps are explicit operator actions.
+
+- **Identity and version:** `nxa.goal` `1.0.0`, distribution format `1`,
+  protocol revision `1` (`min: 1, max: 1`). Required child capabilities are
+  `sessions`, `submit`, `submit-read-only`, `cancel` and `snapshot`.
+  The only command is the static `/goal`; there are no dependencies.
+- **Hosts and platforms:** Node `>=22.18.0` with unflagged `.mts` support
+  (tested on 22.23.1) on macOS (`darwin`) or Linux;
+  POSIX only. Node is the host runtime and is not bundled. The artifact uses
+  only Node built-ins and the existing Goal/SDK files.
+- **Data locations:** each installed version is an explicit
+  `$ROOT/<version>/` directory containing only its manifest and allowlisted
+  files (`data.install` in `distribution.json`). There is no shared marker or
+  mutable `current` link; activation names the chosen version directory.
+  Goal objectives remain in operator-supplied private state directories
+  outside the installation root and projects (`data.state`); the installer
+  stores no user data there.
+- **Pinned integrity:** `distribution.json` pins each allowlisted file's
+  SHA-256 and byte count. Its manifest matches one closed template exactly
+  except canonical semver and file hashes. `releases/goal-1.0.0.json` pins the
+  complete deterministic gzip artifact (only the zlib OS header byte is
+  normalized): `nxa-goal-1.0.0.json.gz`, SHA-256
+  `1b98d2332dc76c3e3e6a23f1686d54c735ecc619f7fdce20b476dad9bf6d6cf0`,
+  9,163 bytes (installed logical bytes: 28,209). Unknown fields, files,
+  paths, digests or noncanonical versions fail closed. The installer requires
+  the expected artifact SHA-256, verifies it before decompressing or writing
+  anything, verifies every bundled file and its allowlisted path, then writes
+  only new files under the explicit version directory.
+
+Build an artifact locally (deterministic on the same Node host) and compare
+its printed `sha256` with the release pin above:
+
+```sh
+ARTIFACTS=$(mktemp -d "$HOME/nxa-goal-artifact.XXXXXXXX")
+node extensions/typescript/scripts/package-goal.mts --out "$ARTIFACTS"
+```
+
+`package-goal.mts` refuses to overwrite an artifact or package if source files, `distribution.json` or
+the release pin disagree. It never uploads or downloads anything. Maintainers
+can deliberately refresh both pinned files with `--refresh-pin` after a
+reviewed source change.
+
+### Clean installation and activation
+
+Choose an installation root whose parent exists, is owned by you and is
+private enough that the root is not group/world writable. The root must be
+absent or empty; the installer creates it with mode `0700` if absent and
+never changes permissions of existing files. Copy the artifact path from the
+command above:
+
+```sh
+ROOT="$HOME/.local/share/nxa-goal"
+node extensions/typescript/scripts/goal-dist.mts install \
+  --root "$ROOT" \
+  --artifact "$ARTIFACTS/nxa-goal-1.0.0.json.gz" \
+  --sha256 1b98d2332dc76c3e3e6a23f1686d54c735ecc619f7fdce20b476dad9bf6d6cf0
+```
+
+Installation creates only the immutable `$ROOT/1.0.0/` directory (staged and
+atomically renamed). `verify --root "$ROOT" --version 1.0.0` rechecks that
+version's manifest template, allowlisted layout and file digests. The root may
+contain only explicit semver version directories.
+
+Activation is still only the existing explicit operator invocation of the
+installed host. The trust constraints are unchanged: `/goal` remains static,
+no third-party manifest or plugin is loaded, no approval or provider
+configuration is added, and only `resume`, `recover` and `rotate` launch the
+private `nxa headless --stdio` child with a fresh explicit `--allow-run`
+grant, read-only plan profile, empty tools root and disabled tool network.
+Use one private `0700` state directory per objective outside all projects:
+
+```sh
+STATE=$(mktemp -d "$HOME/nxa-goal.XXXXXXXX")
+NXA=/absolute/path/to/configured/nxa
+CONFIG=/absolute/path/to/your/config.json
+MODEL=your-configured-model-id
+node "$ROOT/1.0.0/host.mts" "$STATE" /goal create selection.json
+node "$ROOT/1.0.0/host.mts" "$STATE" /goal status
+node "$ROOT/1.0.0/host.mts" "$STATE" /goal resume --allow-run "$NXA" "$CONFIG" "$MODEL"
+```
+
+Stop or cancel an active foreground host (`/goal cancel` or SIGTERM) before
+updating, rolling back or removing it. Its grant is process-local and is not
+persisted or inherited by a replacement.
+
+### Compatible update, manual rollback and incompatible rejection
+
+A compatible update installs the next pinned artifact alongside the retained
+version: same id and major version, strictly newer version, same closed
+template (protocol `1`, capabilities, platforms, Node floor, static `/goal`,
+no dependencies) and valid file hashes. There is no update/rollback manager
+or shared pointer; manual activation selects the version directory:
+
+```sh
+node extensions/typescript/scripts/goal-dist.mts install \
+  --root "$ROOT" --artifact "$NEXT_ARTIFACT" --sha256 "$NEXT_SHA256"
+node "$ROOT/1.1.0/host.mts" "$STATE" /goal status
+# Roll back by activating the retained directory explicitly:
+node "$ROOT/1.0.0/host.mts" "$STATE" /goal status
+```
+
+Installing adjacent `1.1.0` leaves `$ROOT/1.0.0/` untouched. Incompatible or
+tampered installs fail before writing a version directory: changed identity,
+closed-template mismatch, downgrade, same version, major-version change,
+unsupported platform or Node below `22.18.0`, non-empty dependencies, changed
+command, bad pin/digest, malformed bundle, path escape, extra/missing file,
+noncanonical version or symlink/unexpected root entry. `verify --root "$ROOT"
+--version VERSION` checks a retained version offline. Already installed
+versions are never overwritten.
+
+### Removal: keep or delete Goal state
+
+Removing a version never deletes Goal state by default. Stop the host first,
+then remove the explicit version directory:
+
+```sh
+node extensions/typescript/scripts/goal-dist.mts remove \
+  --root "$ROOT" --version 1.0.0
+```
+
+Removal verifies the root contains only semver version directories and the
+target version matches the exact allowlisted layout, closed manifest template
+and file content hashes, then unlinks only those files and empty directories.
+The root is removed only when it becomes empty. It never recursively deletes
+an arbitrary path: a wrong directory, extra entry, missing/extra file,
+symlink, mismatched manifest or modified content is refused and preserved.
+Existing Goal state directories, the NXA executable and unrelated sessions
+are untouched.
+
+To explicitly delete verified Goal state as part of removal, pass private
+state directories (or remove them later with `remove-data`):
+
+```sh
+node extensions/typescript/scripts/goal-dist.mts remove \
+  --root "$ROOT" --version 1.0.0 --delete-data "$STATE"
+node extensions/typescript/scripts/goal-dist.mts remove-data --dir "$STATE"
+```
+
+Data deletion validates every supplied directory before deleting anything:
+it must be an absolute, canonical, private (`0700`), owner-owned directory
+outside the installation root containing only a valid `goal.json`. Each
+`writer.lock` is acquired with exclusive create (`wx`) before validation and
+held through deletion, then released in `finally` on failure; an already
+active/uncertain `writer.lock`, symlink, unexpected entry or overlapping path
+fails closed, and validation of any later directory releases all acquired
+locks without deleting code or data. Invalid, missing or unverified data is
+never treated as disposable.
+
+### Local measurements (macOS arm64, Node 22.23.1, 2026-12-28)
+
+Against the fixed `measurement-no-container` signed multicall, one warm-up
+and seven fresh installs of the paused Goal were timed from spawning the
+installed host until the loopback provider consumed its first request;
+RSS was sampled at that point (Node host plus its direct `nxa headless`
+child, summed RSS, not PSS; includes the request fixture, not provider
+latency).
+
+| Measurement | Result |
+| --- | ---: |
+| Artifact `nxa-goal-1.0.0.json.gz` | 9,163 B |
+| Installed logical bytes (5 files + manifest) | 28,209 B |
+| Start to first loopback request, median | 70.29 ms |
+| Node host RSS, median | 83,132,416 B (81,184 KiB) |
+| Headless child RSS, median | 8,863,744 B (8,656 KiB) |
+| Combined host + child RSS, median | 91,930,624 B (89,776 KiB) |
+
+The artifact and installation add no bytes to the NXA binary and no Cargo or
+Node package dependencies. The optional Node host remains a material
+opt-in process cost; do not start it by default or assume one process per
+Goal scales. Linux measurements were not run on this host.
+
 ## Use a configured model
 
 Only `resume`, `recover` and `rotate` activate inference. They send the

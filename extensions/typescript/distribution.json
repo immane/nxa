@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "id": "nxa.goal",
+  "version": "1.0.0",
+  "protocol": {
+    "min": 1,
+    "max": 1
+  },
+  "requires": [
+    "sessions",
+    "submit",
+    "submit-read-only",
+    "cancel",
+    "snapshot"
+  ],
+  "hosts": [
+    "node"
+  ],
+  "platforms": [
+    "darwin",
+    "linux"
+  ],
+  "node": ">=22.18.0",
+  "dependencies": [],
+  "commands": [
+    "/goal"
+  ],
+  "data": {
+    "install": "operator-chosen-versioned-directory",
+    "state": "operator-private-goal-directories"
+  },
+  "files": [
+    {
+      "path": "goal.mts",
+      "sha256": "38162d6b56156b114225de9e3bf52de4d3b206a8970d929a5206753c95498935",
+      "bytes": 6559
+    },
+    {
+      "path": "host.mts",
+      "sha256": "7175404faf77a87aee1d4f4c1d340e41cbb1945198c93f9104fd05b817389396",
+      "bytes": 6605
+    },
+    {
+      "path": "sdk/protocol.mts",
+      "sha256": "86392b68989f4025d223b006149b8fe16da775b54b5e084c46edaa16bcb3c930",
+      "bytes": 6425
+    },
+    {
+      "path": "sdk/stdio.mts",
+      "sha256": "e725e58be135815d845d9d745d7c1ded978fd68cafd2990784b35139f8465d1b",
+      "bytes": 4746
+    },
+    {
+      "path": "state.mts",
+      "sha256": "ec5afbdaaec7f61d3e8f0892266c19f0ab258f34230ca97eac1b7d5917f18ce4",
+      "bytes": 2641
+    }
+  ]
+}
