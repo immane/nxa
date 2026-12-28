@@ -1258,7 +1258,9 @@ and non-ASCII characters, all three checks passed:
 
 The portable launcher `nxa.exe` was built and manifest/PE-verified but not
 launched for the full Beta desktop handoff: the pinned MXC release fetch
-returned HTTP 404 on this host.
+returned HTTP 404 on this host. The native packaging CTest suite
+(`-DNXA_BUILD_WORKSPACE_VIEW=OFF`) passed 4/4: loopback origin, Server ready
+protocol, Windows argument handling and owned-Server handoff.
 
 Not established by these checks: hardware power-loss ordering at every
 barrier (directory flush API acceptance only), packaged `nxa.exe` desktop

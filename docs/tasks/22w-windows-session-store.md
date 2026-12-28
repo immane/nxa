@@ -761,7 +761,9 @@ portable package build at `fee2159d` produced a 2,887,764 B ZIP; extraction to
 a path with spaces/non-ASCII passed `check-windows-package.py`,
 `check-release-cli.py` and `check-windows-sessions.py` (listing, inspection,
 preview, deletion, stale-token refusal, restart continuation and legacy
-refusal). Pre-existing `nxa-windows --test ntfs` ReplaceFileW DACL probes and
+refusal), and the native packaging CTest suite
+(`-DNXA_BUILD_WORKSPACE_VIEW=OFF`) passed 4/4. Pre-existing
+`nxa-windows --test ntfs` ReplaceFileW DACL probes and
 six unrelated `nxa-tui --lib` local config/tool-policy tests fail on this
 host; neither path is used by revision-6 publication. Full logs/counts are in
 [measurements](../measurements.md#windows-11-x64-native-revision-6-acceptance-2026-12-29).
