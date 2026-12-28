@@ -183,7 +183,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 - **모델 선택.** Free를 사용하거나 DeepSeek, OpenAI, Anthropic, OpenRouter 같은 프로바이더를 연결하거나 [로컬에서 Ollama](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)를 실행하세요.
 - **실행 중에도 작업 계속.** Web과 데스크톱에서는 후속 요청을 대기열에 넣거나 다음 턴을 스티어링하거나 별도의 `/btw` 질문을 할 수 있습니다. 지원되는 로컬 프로젝트에서는 Helpers가 병렬로 탐색하거나 서로 다른 파일을 편집할 수 있습니다.
 - **중단한 지점에서 이어서 하기.** macOS에서는 App에서 대화를 닫고 TUI에서 계속할 수 있습니다. 세션을 복원해도 도구 호출이 다시 재생되지 않습니다.
-- **작업 자동화.** `nxa run "Explain HTTP 429"`로 [도구 없는 프롬프트](../../QUICKSTART.md#run-one-prompt-from-the-command-line)를 보내거나, [Python](../../extensions/python/README.md) 또는 [TypeScript](../../extensions/typescript/README.md)에서 Headless 세션을 구동하세요.
+- **작업 자동화.** `nxa run "Explain HTTP 429"`로 [도구 없는 프롬프트](../../QUICKSTART.md#run-one-prompt-from-the-command-line)를 보내거나, [Python](../../extensions/sdk/python/README.md) 또는 [TypeScript](../../extensions/sdk/typescript/README.md)에서 Headless 세션을 구동하세요.
 
 ## 시작하기
 
@@ -361,7 +361,7 @@ sequenceDiagram
 ### 확장
 
 - **nxa에 도구 추가.** Web 또는 데스크톱의 **Settings → Plugins**에서 로컬 명령 매니페스트를 가져오세요. [선택적 플러그인](../../plugins/README.md)은 Git 리뷰, 프로젝트 검사, 문서 조회, LSP 탐색, 선택한 stdio MCP 도구로의 브리지를 추가합니다. [플러그인 가이드](../design/04-tool-plugins.md)
-- **애플리케이션에 nxa 추가.** [확장 SDK](../../extensions/README.md)는 비공개 Headless 세션과 호스트가 활성화하는 실험적 HTTP/SSE 제어 API를 지원합니다. [Goal 예제](../../extensions/typescript/README.md), [프로토콜](../../extensions/protocol/), [제어 계약](../contracts/07-extension-control.md)을 참조하세요.
+- **애플리케이션에 nxa 추가.** [확장 SDK](../../extensions/README.md)는 비공개 Headless 세션과 호스트가 활성화하는 실험적 HTTP/SSE 제어 API를 지원합니다. [Goal 예제](../../extensions/apps/goal/README.md), [프로토콜](../../extensions/protocol/), [제어 계약](../contracts/07-extension-control.md)을 참조하세요.
 
 ## 안전과 신뢰
 

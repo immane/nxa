@@ -283,7 +283,7 @@ that follows describes possible additions, not advertised capabilities.
 | --- | --- | --- |
 | Events | Goal owns a private stdio child. The [scoped projection](../contracts/07-extension-control.md#8-scoped-observation-engine-e15e17-prototype) is experimental, single-reader and not durable replay. | A second observer must not compete with the operator; require bounded independent delivery and explicit gaps before sharing. |
 | Hooks | The host checks effects; observing a completed tool cannot intercept it. | Task 28 needs acknowledged pre-write capture, not a blanket callback for every tool. |
-| Commands | The [Goal host](../../extensions/typescript/README.md) owns `/goal` and validates its static registry. | Shared discovery needs a real client, name collision rules and an explicit grant for each requested operation. |
+| Commands | The [Goal host](../../extensions/apps/goal/README.md) owns `/goal` and validates its static registry. | Shared discovery needs a real client, name collision rules and an explicit grant for each requested operation. |
 | Context | Skills supply selected instructions. Runtime controls inclusion and history. | A memory provider must demonstrate attribution, expiration, budget enforcement and measurable retrieval quality before activation. |
 | Tools | The [LSP sample](../../plugins/README.md#multi-language-code-navigation-with-lsp) uses a separately installed command and a session worker. | Exercise revocation, deadline and worker teardown through the existing plugin profile before adding another transport. |
 | Services | Container file worker v2 is bounded but does not cover execution or lifecycle. | Prove an independently installed backend can manage a full session under host policy; see [Container analysis](#first-extraction-container). |
@@ -548,7 +548,7 @@ provides those guarantees and a matched package demonstrates a net benefit.
 ### First extraction: Container
 
 Start with the [current Container implementation](../../crates/nxa-container/src)
-and [worker compatibility rules](../../extensions/container/README.md). Trace allocation,
+and [worker compatibility rules](../../extensions/apps/container/README.md). Trace allocation,
 file tools, command dispatch, gateway/network policy, ownership and shutdown
 through Server and Headless. Identify what is already outside the package.
 Disabling a Cargo feature demonstrates size potential only.
@@ -600,7 +600,7 @@ For each package publish its identity, version, supported hosts and platforms,
 required capabilities, dependencies, integrity checks and data locations.
 
 **Distribution decision.** Keep the integrated Container release for this
-gate. The [experimental companion](../../extensions/container/README.md#local-container-backend-companion)
+gate. The [experimental companion](../../extensions/apps/container/README.md#local-container-backend-companion)
 is a real alternative build, with 17,060 B of [measured host savings](../measurements.md#task-25-combined-macos-builds)
 but an extra 348,282 B download for Container users. Current installations
 need no migration. A separate copy of the whole host would duplicate the
@@ -609,7 +609,7 @@ and workload execution into a trusted child; host-side leases, approvals,
 project mapping and fixed tool contracts remain shared. Require native
 platform acceptance and a supported upgrade path before changing defaults.
 
-The [Goal installation guide](../../extensions/typescript/README.md) and
+The [Goal installation guide](../../extensions/apps/goal/README.md) and
 [LSP sample](../../plugins/README.md#multi-language-code-navigation-with-lsp)
 use explicit local installation and activation. Neither requires special
 access to the agent or a new extension registry.
@@ -654,9 +654,9 @@ last two checks do not exercise installation into the packaged host.
 
 ```sh
 NXA_TEST_BINARY="$out/measurement-no-container/nxa.app/Contents/Resources/nxa" \
-  node --test extensions/typescript/tests/*.test.mts
-PYTHONPATH=extensions/python/sdk python3 -B -m unittest discover \
-  -s extensions/python/tests -p 'test_*.py'
+  node --test extensions/sdk/typescript/tests/*.test.mts extensions/apps/goal/tests/*.test.mts
+PYTHONPATH=extensions/sdk/python/sdk python3 -B -m unittest discover \
+  -s extensions/sdk/python/tests -p 'test_*.py'
 node --test --test-name-pattern=LSP plugins/tests/plugins.test.mjs
 ```
 
@@ -674,7 +674,7 @@ disabled. Both checked the container working directory, non-root identity,
 capabilities, read-only root and absence of external routes. The companion
 passed concurrent Shared/Dedicated and multi-project checks, mode changes,
 stale scope denial and cancellation after an observable file effect. No
-ownership files or test containers remained. [Backend checks](../../extensions/container/README.md#offline-acceptance)
+ownership files or test containers remained. [Backend checks](../../extensions/apps/container/README.md#offline-acceptance)
 also rejected protocol revisions 0 and 2, disconnected during execution,
 then reopened and observed the original effect exactly once. Fake peers
 covered a crash after accepting a write, incorrect capability, stale and
@@ -699,7 +699,7 @@ cargo test -p nxa-headless --features container,nxa-server/container-companion \
 
 The first command passed 92 Container unit, 10 integration and 47 extension
 tests. Four ignored cases include the child fixture and opt-in Docker tests;
-the two [live lifecycle cases](../../extensions/container/README.md#offline-acceptance)
+the two [live lifecycle cases](../../extensions/apps/container/README.md#offline-acceptance)
 also passed separately with the candidate backend. Reversed concurrent
 responses reached their own callers, a lost close acknowledgement blocked
 replacement, and the handshake timeout and environment allowlist were tested.
@@ -734,7 +734,7 @@ same revision. Local hashes below identify test inputs only.
   child transport for Goal. Its format-1 local bundle needs an explicit
   Node host and separate private state. The LSP sample uses the existing
   session plugin manifest v2 and requires operator import and grants.
-- [Companion revision 1](../../extensions/container/README.md#protocol-and-failure-behavior)
+- [Companion revision 1](../../extensions/apps/container/README.md#protocol-and-failure-behavior)
   and worker v2 are private Container protocols, not third-party execution
   or administration APIs. Use the integrated host for existing installations.
   No default configuration, session history or plugin grant migration is

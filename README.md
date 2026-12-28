@@ -201,8 +201,8 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 - **Pick up where you left off.** On macOS, close a conversation in the App
   and continue in the TUI. Restoring a session never replays tool calls.
 - **Automate a task.** Send a [tool-free prompt](QUICKSTART.md#run-one-prompt-from-the-command-line)
-  with `nxa run "Explain HTTP 429"`, or drive a Headless session from [Python](extensions/python/README.md)
-  or [TypeScript](extensions/typescript/README.md).
+  with `nxa run "Explain HTTP 429"`, or drive a Headless session from [Python](extensions/sdk/python/README.md)
+  or [TypeScript](extensions/sdk/typescript/README.md).
 
 ## Get started
 
@@ -406,7 +406,7 @@ sequenceDiagram
   selected stdio MCP tools. [Plugin guide](docs/design/04-tool-plugins.md)
 - **Add nxa to an application.** The [extension SDKs](extensions/README.md)
   support private Headless sessions and an experimental, host-enabled HTTP/SSE
-  control API. See the [Goal example](extensions/typescript/README.md),
+  control API. See the [Goal example](extensions/apps/goal/README.md),
   [protocol](extensions/protocol/), and [control contract](docs/contracts/07-extension-control.md).
 
 ## Safety and Trust

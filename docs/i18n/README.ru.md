@@ -220,8 +220,8 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 - **Автоматизируйте задачи.** Отправьте [запрос без
   инструментов](../../QUICKSTART.md#run-one-prompt-from-the-command-line) с помощью
   `nxa run "Explain HTTP 429"` или управляйте сессией Headless из
-  [Python](../../extensions/python/README.md) или
-  [TypeScript](../../extensions/typescript/README.md).
+  [Python](../../extensions/sdk/python/README.md) или
+  [TypeScript](../../extensions/sdk/typescript/README.md).
 
 ## Начало работы
 
@@ -435,7 +435,7 @@ sequenceDiagram
 - **Встраивайте nxa в приложение.** [SDK расширений](../../extensions/README.md)
   поддерживают приватные сессии Headless и экспериментальный HTTP/SSE API
   управления, включаемый хостом. См. [пример
-  Goal](../../extensions/typescript/README.md),
+  Goal](../../extensions/apps/goal/README.md),
   [протокол](../../extensions/protocol/) и [контракт
   управления](../contracts/07-extension-control.md).
 

@@ -155,7 +155,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 - **选择你的模型。** 使用 Free，连接 DeepSeek、OpenAI、Anthropic 或 OpenRouter 等提供商，或在本地运行 [Ollama](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)。
 - **在运行期间继续工作。** 在 Web 和桌面端，可以排队后续消息、引导下一轮，或提出独立的 `/btw` 问题。在受支持的本地项目中，Helpers 可以并行探索或编辑不同的文件。
 - **从上次中断处继续。** 在 macOS 上，可以在 App 中关闭对话，再到 TUI 中继续。恢复会话绝不会重放工具调用。
-- **自动化任务。** 使用 `nxa run "Explain HTTP 429"` 发送[无工具的提示词](../../QUICKSTART.md#run-one-prompt-from-the-command-line)，或从 [Python](../../extensions/python/README.md) 或 [TypeScript](../../extensions/typescript/README.md) 驱动 Headless 会话。
+- **自动化任务。** 使用 `nxa run "Explain HTTP 429"` 发送[无工具的提示词](../../QUICKSTART.md#run-one-prompt-from-the-command-line)，或从 [Python](../../extensions/sdk/python/README.md) 或 [TypeScript](../../extensions/sdk/typescript/README.md) 驱动 Headless 会话。
 
 ## 开始使用
 
@@ -332,7 +332,7 @@ sequenceDiagram
 ### 扩展
 
 - **为 nxa 添加工具。** 在 Web 或桌面端的**设置 → 插件**中导入本地命令清单。[可选插件](../../plugins/README.md)添加 Git 审查、项目检查、文档获取、LSP 导航，以及针对选定 stdio MCP 工具的桥接。[插件指南](../design/04-tool-plugins.md)
-- **将 nxa 添加到应用程序中。** [扩展 SDK](../../extensions/README.md)支持私有 Headless 会话，以及需由宿主启用的实验性 HTTP/SSE 控制 API。请参阅 [Goal 示例](../../extensions/typescript/README.md)、[协议](../../extensions/protocol/)和[控制契约](../contracts/07-extension-control.md)。
+- **将 nxa 添加到应用程序中。** [扩展 SDK](../../extensions/README.md)支持私有 Headless 会话，以及需由宿主启用的实验性 HTTP/SSE 控制 API。请参阅 [Goal 示例](../../extensions/apps/goal/README.md)、[协议](../../extensions/protocol/)和[控制契约](../contracts/07-extension-control.md)。
 
 ## 安全与信任
 

@@ -5,16 +5,19 @@ for nxa. Installation and activation are explicit.
 
 ## Layout
 
-- [`container/`](container/README.md) — gateway and workload image recipes,
-  policy checks and packaging for the trusted Container companion. The Rust
-  implementation lives in [`nxa-container`](../crates/nxa-container). Release
-  builds still include the integrated backend; the companion is opt-in.
+- [`apps/container/`](apps/container/README.md) — gateway and workload image
+  recipes, policy checks and packaging for the trusted Container companion. The
+  Rust implementation lives in [`nxa-container`](../crates/nxa-container).
+  Release builds still include the integrated backend; the companion is opt-in.
+- [`apps/goal/`](apps/goal/README.md) — reference Goal host and policy,
+  deterministic evidence/verifier helpers, pinned local distribution and Node
+  tests. This is the reference application for
+  [design 17](../docs/design/17-extensibility.md).
 - [`protocol/`](protocol/) — language-neutral closed protocol contract:
   `v1.schema.json` (revision 1) and conformance/wire fixtures.
-- [`typescript/`](typescript/README.md) — TypeScript SDK, reference Goal host and
-  policy, deterministic evidence/verifier helpers, and Node tests. This is the
-  reference implementation for [design 17](../docs/design/17-extensibility.md).
-- [`python/`](python/README.md) — dependency-free Python SDK for private
+- [`sdk/typescript/`](sdk/typescript/README.md) — TypeScript SDK for private
+  stdio child sessions and browser-compatible scoped HTTP/SSE.
+- [`sdk/python/`](sdk/python/README.md) — dependency-free Python SDK for private
   stdio child sessions and scoped HTTP/SSE.
 
 The Rust host side of scoped extension control lives in the
@@ -33,7 +36,7 @@ The Rust host side of scoped extension control lives in the
   they never receive the operator bearer or an approval surface.
 - The reference Goal host is trusted local operator-side code, not a sandbox for
   hostile code. Third-party activation and automatic installation remain
-  disabled.
+  disabled. SDK packages do not depend on applications under `apps/`.
 
 See the [extensibility design](../docs/design/17-extensibility.md),
 [control contract](../docs/contracts/07-extension-control.md),

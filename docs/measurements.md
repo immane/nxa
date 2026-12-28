@@ -134,7 +134,7 @@ descriptors, framing and supervision cost 31,316 B. This misses the first
 recovery target by 20,110 B. The higher local peak (+196,608 B versus the
 combined integrated build) is a measured tradeoff, not evidence of a leak.
 
-`extensions/container/package-backend.sh "$out/backend"` produced a 348,045 B native
+`extensions/apps/container/package-backend.sh "$out/backend"` produced a 348,045 B native
 archive (719,560 B extracted: 717,728 B executable, 1,063 B license and
 769 B manifest). The checksum and ad hoc signature verified after extraction.
 Running Container therefore requires **1,788,155 B** for the two downloads,
@@ -147,7 +147,7 @@ the direct Server or Headless process and its backend gave peak samples of
 after rollback. These samples include shared pages twice, exclude Docker
 and its guests, and are not comparable to the local output stress probe.
 
-The separately installed [Goal package](../extensions/typescript/README.md)
+The separately installed [Goal package](../extensions/apps/goal/README.md)
 was 9,163 B compressed and 28,209 B installed, excluding Node. Its measured
 median start through the first loopback request was 70.29 ms; median summed
 Node and Headless RSS was 91,930,624 B. Neither optional package is fetched
@@ -1010,7 +1010,7 @@ time or TUI first input. RSS samples are neither peak nor tree-wide.
 
 **Optional host cost, measured separately:** the same sample count and
 percentiles with the candidate, Node and a local HTTP provider. Create a
-paused two-candidate Goal in advance. Time a fresh `node extensions/typescript/host.mts
+paused two-candidate Goal in advance. Time a fresh `node extensions/apps/goal/host.mts
 … /goal resume …` process until the server consumes its first full request,
 then sample the Node PID before replying with a valid one-test selection.
 Startup including Node, SDK, state I/O, child launch and first local request

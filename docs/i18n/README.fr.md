@@ -216,8 +216,8 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 - **Automatiser une tâche.** Envoyez une
   [invite sans outils](../../QUICKSTART.md#run-one-prompt-from-the-command-line)
   avec `nxa run "Explain HTTP 429"`, ou pilotez une session Headless depuis
-  [Python](../../extensions/python/README.md) ou
-  [TypeScript](../../extensions/typescript/README.md).
+  [Python](../../extensions/sdk/python/README.md) ou
+  [TypeScript](../../extensions/sdk/typescript/README.md).
 
 ## Premiers pas
 
@@ -430,7 +430,7 @@ sequenceDiagram
 - **Ajouter nxa à une application.** Les
   [SDK d'extension](../../extensions/README.md) prennent en charge des sessions
   Headless privées et une API de contrôle HTTP/SSE expérimentale, activée par
-  l'hôte. Voir l'[exemple Goal](../../extensions/typescript/README.md), le
+  l'hôte. Voir l'[exemple Goal](../../extensions/apps/goal/README.md), le
   [protocole](../../extensions/protocol/) et le
   [contrat de contrôle](../contracts/07-extension-control.md).
 

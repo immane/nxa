@@ -18,13 +18,13 @@ Unclassified paths, unavailable comparisons and manual runs select all checks.
 
 ## Normal workflow
 
-The optional [TypeScript Goal profile](../extensions/typescript/README.md) has
+The optional [TypeScript Goal profile](../extensions/apps/goal/README.md) has
 separate Node tests. Build `cargo build -p nxa-cli --locked --offline`, then
-run `node --test extensions/typescript/tests/*.test.mts`. The tests exercise
+run `node --test extensions/sdk/typescript/tests/*.test.mts extensions/apps/goal/tests/*.test.mts`. The tests exercise
 v1 fixtures, a real private child with a loopback provider, verification,
 cancellation and interruption. The dependency-free Python SDK has separate
 standard-library tests:
-`PYTHONPATH=extensions/python/sdk python3 -B -m unittest discover -s extensions/python/tests -p 'test_*.py'`.
+`PYTHONPATH=extensions/sdk/python/sdk python3 -B -m unittest discover -s extensions/sdk/python/tests -p 'test_*.py'`.
 Run the paired Rust suites and cross-transport parity with
 `cargo nextest run -p nxa-headless -p nxa-wire --locked --offline`.
 See [task 20](tasks/20-extensibility.md) for acceptance and measurement scope.
@@ -54,7 +54,7 @@ leaving the distribution's AppArmor policy in place. Local Linux runs need a
 working `bwrap` and its distribution AppArmor profile for unprivileged user
 namespaces; run `network_policy_reaches_live_service` with `--run-ignored all`
 on such a host. The container offline namespace/readiness
-check is also opt-in: see [container network checks](../extensions/container/README.md#tool-network-selection).
+check is also opt-in: see [container network checks](../extensions/apps/container/README.md#tool-network-selection).
 The `--network disabled` flag disables tool networking, not provider requests.
 
 Release packaging has offline stdlib-only regression tests:
@@ -438,7 +438,7 @@ local App update:
    for measurement only; it provides no replacement Container backend.
    For the experimental host, use `--measurement-companion OUT` instead.
    This selects `container-companion,session-tasks-internal` and writes to
-   `OUT/measurement-companion/`. Follow the [backend installation steps](../extensions/container/README.md#local-container-backend-companion)
+   `OUT/measurement-companion/`. Follow the [backend installation steps](../extensions/apps/container/README.md#local-container-backend-companion)
    before testing Container mode.
 3. **Known Command Line Tools Swift overlay.** If the local standalone
    Command Line Tools report duplicate `SwiftBridging` modules, compile the
@@ -539,7 +539,7 @@ first, so the sandbox-dependent ignored checks run against a real backend:
 
 - `nxa-container`'s `gateway::tests::offline_gateway_and_shared_namespace_have_no_external_routes`
   needs a Docker daemon and a cached gateway image (`NXA_TEST_GATEWAY_IMAGE`).
-  Run the [container network check](../extensions/container/README.md#tool-network-selection)
+  Run the [container network check](../extensions/apps/container/README.md#tool-network-selection)
   separately on a provisioned host.
 - `nxa-container`'s `container_mode_switch_recreates_environment_and_revokes_old_scopes`
   and `docker_managed_sessions_reuse_and_release` also need a cached workload

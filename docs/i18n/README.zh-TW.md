@@ -155,7 +155,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 - **選擇你的模型。** 使用 Free、連接 DeepSeek、OpenAI、Anthropic 或 OpenRouter 等供應商，或在[本機執行 Ollama](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)。
 - **在代理程式執行期間繼續作業。** 在 Web 與桌面端中，可以將後續提示排入佇列、引導下一個回合，或提出獨立的 `/btw` 問題。在受支援的本機專案上，Helpers 可以平行探索或編輯各自獨立的檔案。
 - **從上次中斷處繼續。** 在 macOS 上，關閉 App 中的對話後，可在 TUI 中繼續。還原工作階段絕不會重播工具呼叫。
-- **自動化任務。** 使用 `nxa run "Explain HTTP 429"` 傳送[無需工具的提示詞](../../QUICKSTART.md#run-one-prompt-from-the-command-line)，或從 [Python](../../extensions/python/README.md) 或 [TypeScript](../../extensions/typescript/README.md) 驅動 Headless 工作階段。
+- **自動化任務。** 使用 `nxa run "Explain HTTP 429"` 傳送[無需工具的提示詞](../../QUICKSTART.md#run-one-prompt-from-the-command-line)，或從 [Python](../../extensions/sdk/python/README.md) 或 [TypeScript](../../extensions/sdk/typescript/README.md) 驅動 Headless 工作階段。
 
 ## 開始使用
 
@@ -332,7 +332,7 @@ sequenceDiagram
 ### 擴充功能
 
 - **為 nxa 新增工具。** 在 Web 或桌面端的**設定 → 外掛**中匯入本機指令資訊清單。[選用外掛](../../plugins/README.md)新增 Git 審查、專案檢查、文件查詢、LSP 導覽，以及針對所選 stdio MCP 工具的橋接。[外掛指南](../design/04-tool-plugins.md)
-- **將 nxa 加入應用程式。** [擴充功能 SDK](../../extensions/README.md)支援私有 Headless 工作階段，以及實驗性、由主機啟用的 HTTP/SSE 控制 API。請參閱 [Goal 範例](../../extensions/typescript/README.md)、[通訊協定](../../extensions/protocol/)與[控制契約](../contracts/07-extension-control.md)。
+- **將 nxa 加入應用程式。** [擴充功能 SDK](../../extensions/README.md)支援私有 Headless 工作階段，以及實驗性、由主機啟用的 HTTP/SSE 控制 API。請參閱 [Goal 範例](../../extensions/apps/goal/README.md)、[通訊協定](../../extensions/protocol/)與[控制契約](../contracts/07-extension-control.md)。
 
 ## 安全與信任
 

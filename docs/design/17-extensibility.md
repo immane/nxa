@@ -3,7 +3,7 @@
 **Status: design proposal with a narrow working pilot.** The
 [decision log](decisions/02-extension-boundary.md) separates established
 constraints from experiments. [Contract 07](../contracts/07-extension-control.md)
-owns transport semantics. [Goal](../../extensions/typescript/README.md) owns the example,
+owns transport semantics. [Goal](../../extensions/apps/goal/README.md) owns the example,
 state and recovery procedures. [Task 20](../tasks/20-extensibility.md) tracks
 dependencies, verification, budgets and outstanding gates.
 
@@ -55,7 +55,7 @@ Neither an SDK nor a separately installed host becomes part of the runtime's
 trusted computing base for policy enforcement. An operator trusting an
 application with OS access is a **separate** trust decision.
 
-**Pilot:** a small optional TypeScript application in `extensions/typescript/` with
+**Pilot:** a small optional TypeScript application in `extensions/apps/goal/` with
 one reviewed, statically registered command and a pure Goal policy. It owns
 an exclusive child, checks support and session identity, submits read-only
 tasks, observes bounded metadata, checks the terminal snapshot and persists
@@ -157,12 +157,12 @@ or access to a shared transport.
 ## 4. SDK and optional host
 
 **SDK.** The protocol defines behavior across languages. The dependency-free
-TypeScript SDK in `extensions/typescript/sdk/` provides transport-neutral
+TypeScript SDK in `extensions/sdk/typescript/` provides transport-neutral
 application types, a v1 frame decoder (`protocol.mts`), Node process I/O
 (`stdio.mts`), and a browser-compatible scoped HTTP/SSE client (`http.mts`).
 The pilot exposes `withSession(launch, signal, use)` and a scoped
 `Session.run` with typed observations and result. No automatic write retry.
-The dependency-free Python SDK in `extensions/python/sdk/nxa_sdk/` speaks the same
+The dependency-free Python SDK in `extensions/sdk/python/sdk/nxa_sdk/` speaks the same
 protocol over private stdio children and scoped HTTP/SSE; it uses only the
 standard library and is also outside the Rust release packages.
 [Contract 07](../contracts/07-extension-control.md) lists unsupported

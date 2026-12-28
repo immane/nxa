@@ -209,8 +209,8 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 - **Retoma donde lo dejaste.** En macOS, cierra una conversación en la App y
   continúa en la TUI. Restaurar una sesión nunca repite llamadas a herramientas.
 - **Automatiza una tarea.** Envía una [indicación sin herramientas](../../QUICKSTART.md#run-one-prompt-from-the-command-line)
-  con `nxa run "Explain HTTP 429"`, o controla una sesión Headless desde [Python](../../extensions/python/README.md)
-  o [TypeScript](../../extensions/typescript/README.md).
+  con `nxa run "Explain HTTP 429"`, o controla una sesión Headless desde [Python](../../extensions/sdk/python/README.md)
+  o [TypeScript](../../extensions/sdk/typescript/README.md).
 
 ## Primeros pasos
 
@@ -416,7 +416,7 @@ sequenceDiagram
   [Guía de plugins](../design/04-tool-plugins.md)
 - **Añade nxa a una aplicación.** Los [SDK de extensión](../../extensions/README.md)
   admiten sesiones Headless privadas y una API de control HTTP/SSE experimental
-  habilitada por el host. Consulta el [ejemplo Goal](../../extensions/typescript/README.md),
+  habilitada por el host. Consulta el [ejemplo Goal](../../extensions/apps/goal/README.md),
   el [protocolo](../../extensions/protocol/) y el [contrato de control](../contracts/07-extension-control.md).
 
 ## Seguridad y confianza

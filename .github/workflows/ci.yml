@@ -156,22 +156,25 @@ jobs:
       - name: Benchmark tooling tests (offline)
         run: python3 -B -m unittest discover -s tools/benchmarks -p 'test_*.py'
 
+      - name: Build CLI for extension tests
+        run: cargo build -p nxa-cli --locked --offline
+
       - name: Python extension SDK tests (offline)
         env:
-          PYTHONPATH: extensions/python/sdk
+          PYTHONPATH: extensions/sdk/python/sdk
         run: >-
-          python3 -B -m unittest discover -s extensions/python/tests -p 'test_*.py'
-          && python3 -B extensions/python/scripts/generate_schema.py --check
+          python3 -B -m unittest discover -s extensions/sdk/python/tests -p 'test_*.py'
+          && python3 -B extensions/sdk/python/scripts/generate_schema.py --check
 
       - uses: actions/setup-node@v4
         with:
           node-version: "22.23.1"
 
-      - name: Build CLI for TypeScript extension tests
-        run: cargo build -p nxa-cli --locked --offline
-
       - name: TypeScript extension SDK and Goal tests (offline)
-        run: node --test extensions/typescript/tests/*.test.mts
+        run: node --test extensions/sdk/typescript/tests/*.test.mts extensions/apps/goal/tests/*.test.mts
+
+      - name: Container policy tests (offline)
+        run: python3 -B -m unittest extensions/apps/container/test_policy.py
 
       - name: CLI and release packaging tests (offline)
         run: |

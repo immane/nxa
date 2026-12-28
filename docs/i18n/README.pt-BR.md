@@ -209,7 +209,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
   TUI. Restaurar uma sessão nunca repete chamadas de ferramentas.
 - **Automatize uma tarefa.** Envie um [prompt sem ferramentas](../../QUICKSTART.md#run-one-prompt-from-the-command-line)
   com `nxa run "Explain HTTP 429"`, ou controle uma sessão Headless a partir de
-  [Python](../../extensions/python/README.md) ou [TypeScript](../../extensions/typescript/README.md).
+  [Python](../../extensions/sdk/python/README.md) ou [TypeScript](../../extensions/sdk/typescript/README.md).
 
 ## Como começar
 
@@ -417,7 +417,7 @@ sequenceDiagram
 - **Adicione o nxa a uma aplicação.** Os
   [SDKs de extensão](../../extensions/README.md) dão suporte a sessões Headless
   privadas e a uma API de controle HTTP/SSE experimental, habilitada pelo host.
-  Veja o [exemplo Goal](../../extensions/typescript/README.md), o
+  Veja o [exemplo Goal](../../extensions/apps/goal/README.md), o
   [protocolo](../../extensions/protocol/) e o
   [contrato de controle](../contracts/07-extension-control.md).
 

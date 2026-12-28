@@ -210,8 +210,8 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
   Unterhaltung in der App und setze sie in der TUI fort. Das Wiederherstellen
   einer Sitzung spielt niemals Tool-Aufrufe erneut ab.
 - **Automatisiere eine Aufgabe.** Sende eine [Aufforderung ohne Tools](../../QUICKSTART.md#run-one-prompt-from-the-command-line)
-  mit `nxa run "Explain HTTP 429"` oder steuere eine Headless-Sitzung aus [Python](../../extensions/python/README.md)
-  oder [TypeScript](../../extensions/typescript/README.md).
+  mit `nxa run "Explain HTTP 429"` oder steuere eine Headless-Sitzung aus [Python](../../extensions/sdk/python/README.md)
+  oder [TypeScript](../../extensions/sdk/typescript/README.md).
 
 ## Erste Schritte
 
@@ -417,7 +417,7 @@ sequenceDiagram
   eine Brücke für ausgewählte stdio-MCP-Tools. [Plugin-Leitfaden](../design/04-tool-plugins.md)
 - **Bette nxa in eine Anwendung ein.** Die [Erweiterungs-SDKs](../../extensions/README.md)
   unterstützen private Headless-Sitzungen und eine experimentelle, vom Host
-  aktivierbare HTTP/SSE-Kontroll-API. Siehe das [Goal-Beispiel](../../extensions/typescript/README.md),
+  aktivierbare HTTP/SSE-Kontroll-API. Siehe das [Goal-Beispiel](../../extensions/apps/goal/README.md),
   das [Protokoll](../../extensions/protocol/) und den [Kontrollvertrag](../contracts/07-extension-control.md).
 
 ## Sicherheit und Vertrauen

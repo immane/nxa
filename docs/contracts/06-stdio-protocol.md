@@ -83,7 +83,7 @@ remain unavailable in container mode.
 
 The experimental `container-companion` multicall uses the same stdio
 contract. The operator supplies `NXA_CONTAINER_BACKEND` in the host
-environment, never in a session request. Its [private lifecycle channel](../../extensions/container/README.md#protocol-and-failure-behavior)
+environment, never in a session request. Its [private lifecycle channel](../../extensions/apps/container/README.md#protocol-and-failure-behavior)
 is independent of stdio revision 1. A missing or incompatible backend
 fails image resolution at startup; a later lost connection never authorizes
 local execution or replay.

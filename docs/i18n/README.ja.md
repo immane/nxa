@@ -163,7 +163,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 - **モデルを選択。** Free を使用するか、DeepSeek、OpenAI、Anthropic、OpenRouter などのプロバイダーに接続するか、[Ollama をローカルで実行](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)できます。
 - **実行中も作業を継続。** Web とデスクトップでは、フォローアップをキューに入れたり、次のターンをステアリングしたり、独立した `/btw` 質問をしたりできます。対応するローカルプロジェクトでは、Helpers が並行して探索したり、別々のファイルを編集したりできます。
 - **続きから再開。** macOS では、App で会話を閉じて TUI で続行できます。セッションを復元しても、ツール呼び出しが再生されることはありません。
-- **タスクを自動化。** `nxa run "Explain HTTP 429"` で[ツールなしのプロンプト](../../QUICKSTART.md#run-one-prompt-from-the-command-line)を送信するか、[Python](../../extensions/python/README.md) または [TypeScript](../../extensions/typescript/README.md) から Headless セッションを操作します。
+- **タスクを自動化。** `nxa run "Explain HTTP 429"` で[ツールなしのプロンプト](../../QUICKSTART.md#run-one-prompt-from-the-command-line)を送信するか、[Python](../../extensions/sdk/python/README.md) または [TypeScript](../../extensions/sdk/typescript/README.md) から Headless セッションを操作します。
 
 ## はじめに
 
@@ -339,7 +339,7 @@ sequenceDiagram
 ### 拡張機能
 
 - **nxa にツールを追加。** Web またはデスクトップの **Settings → Plugins** でローカルコマンドのマニフェストをインポートします。[オプションのプラグイン](../../plugins/README.md)は、Git レビュー、プロジェクトチェック、ドキュメント検索、LSP ナビゲーション、および選択した stdio MCP ツールへのブリッジを追加します。[プラグインガイド](../design/04-tool-plugins.md)
-- **アプリケーションに nxa を追加。** [拡張 SDK](../../extensions/README.md)は、プライベートな Headless セッションと、実験的なホスト有効化 HTTP/SSE 制御 API をサポートします。[Goal の例](../../extensions/typescript/README.md)、[プロトコル](../../extensions/protocol/)、[制御契約](../contracts/07-extension-control.md)を参照してください。
+- **アプリケーションに nxa を追加。** [拡張 SDK](../../extensions/README.md)は、プライベートな Headless セッションと、実験的なホスト有効化 HTTP/SSE 制御 API をサポートします。[Goal の例](../../extensions/apps/goal/README.md)、[プロトコル](../../extensions/protocol/)、[制御契約](../contracts/07-extension-control.md)を参照してください。
 
 ## 安全性と信頼
 
