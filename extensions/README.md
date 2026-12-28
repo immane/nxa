@@ -1,11 +1,14 @@
 # Extensions
 
-Optional, experimental application-level extension support for nxa. Nothing in
-this directory is discovered automatically, loaded by the standard runtime, or
-bundled into the release packages.
+Optional SDKs, application extensions and first-party execution components
+for nxa. Installation and activation are explicit.
 
 ## Layout
 
+- [`container/`](container/README.md) — gateway and workload image recipes,
+  policy checks and packaging for the trusted Container companion. The Rust
+  implementation lives in [`nxa-container`](../crates/nxa-container). Release
+  builds still include the integrated backend; the companion is opt-in.
 - [`protocol/`](protocol/) — language-neutral closed protocol contract:
   `v1.schema.json` (revision 1) and conformance/wire fixtures.
 - [`typescript/`](typescript/README.md) — TypeScript SDK, reference Goal host and
@@ -19,6 +22,8 @@ The Rust host side of scoped extension control lives in the
 
 ## Trust boundary
 
+- The Container backend manages Docker resources through a private host
+  protocol. It is not a model-callable plugin or an extension-control client.
 - Application extensions are separate from command-tool manifests in
   [`plugins/`](../plugins/README.md).
 - No extension control plane is enabled by a CLI flag, configuration value, or

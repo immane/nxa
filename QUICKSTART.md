@@ -266,7 +266,7 @@ local testing; it is not ready for direct public distribution.
 
 Release builds with Container support include the host implementation.
 Only the experimental `container-companion` build requires a separately
-installed [backend and explicit operator path](containers/README.md#local-container-backend-companion).
+installed [backend and explicit operator path](extensions/container/README.md#local-container-backend-companion).
 If that backend is unavailable, Container requests fail. Local mode works
 without installing it.
 
@@ -275,7 +275,7 @@ the TUI and server installed by `scripts/install.sh`. This
 does **not** provide a validated isolation boundary: native Linux host/LAN,
 metadata, IPv6/DNS, and public-egress checks remain outstanding. Do not use it
 with secrets or valuable workspace data. The workspace is live-mounted and
-container tool calls can modify it. See [`containers/README.md`](containers/README.md)
+container tool calls can modify it. See [`extensions/container/README.md`](extensions/container/README.md)
 and the [container design](docs/design/11-container-execution.md) before opting
 in. In the TUI, Tab selects the next task's mode. A task that changes between
 Build and Plan recreates the environment before running, discards container-local
@@ -627,7 +627,7 @@ Search examines a bounded prefix and reports truncation; an incomplete final
 UTF-8 character at the byte boundary is excluded from that prefix.
 Container workers now require protocol version 2. Rebuild workload images from
 this revision before using container tools; old images fail explicitly rather
-than ignoring configured budgets (see [container build instructions](containers/README.md#build-and-checks)).
+than ignoring configured budgets (see [container build instructions](extensions/container/README.md#build-and-checks)).
 
 ```sh
 cargo run -p nxa-tui --locked --offline -- --tools-root /path/to/project

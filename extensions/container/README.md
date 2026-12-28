@@ -237,8 +237,8 @@ nftables and dnsmasq packages from the configured public Alpine repository. No
 project code is uploaded.
 
 ```sh
-python3 -m unittest -v containers/test_policy.py
-containers/check-docker.sh
+python3 -m unittest -v extensions/container/test_policy.py
+extensions/container/check-docker.sh
 ```
 
 The separate workload image is a development prototype and is built from the
@@ -246,7 +246,7 @@ repository root (choose `linux/arm64` or `linux/amd64` for the local engine):
 
 ```sh
 docker buildx build --platform linux/arm64 --load \
-  -f containers/workload/Dockerfile \
+  -f extensions/container/workload/Dockerfile \
   -t nxa-workload-prototype:dev .
 ```
 
@@ -273,7 +273,7 @@ checks that the shared-namespace workload is blocked by the exact host-CIDR
 rule:
 
 ```sh
-CHECK_LINUX_HOST_ISOLATION=1 containers/check-docker.sh
+CHECK_LINUX_HOST_ISOLATION=1 extensions/container/check-docker.sh
 ```
 
 The opt-in preflight rejects Docker Desktop/LinuxKit, non-default contexts,
@@ -319,7 +319,7 @@ runs Cargo with `--locked --offline`, `--no-default-features`,
 and verifies it with `codesign`.
 
 ```sh
-containers/package-backend.sh ./dist-backend
+extensions/container/package-backend.sh ./dist-backend
 ```
 
 The script refuses to overwrite an existing
@@ -466,7 +466,7 @@ state directory and cached image IDs in `NXA_TEST_GATEWAY_IMAGE` and
 `NXA_TEST_WORKLOAD_IMAGE`, run from the repository root:
 
 ```sh
-python3 -B containers/check-backend.py "$NXA_CONTAINER_BACKEND"
+python3 -B extensions/container/check-backend.py "$NXA_CONTAINER_BACKEND"
 python3 -B crates/nxa-tui/tests/core_workflow.py "$host" --multicall --container
 cargo test -p nxa-container --locked --offline --features companion-client \
   --lib -- --ignored --test-threads=1 docker_managed_sessions_reuse_and_release \

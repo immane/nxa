@@ -1,13 +1,13 @@
 #!/bin/sh
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 NAME=nxa-container-backend
 BUILD="$ROOT/target/package-backend"
 
 usage() {
   cat <<'EOF'
-Usage: containers/package-backend.sh OUT
+Usage: extensions/container/package-backend.sh OUT
 
 Build the local first-party nxa-container-backend companion into the explicit
 output directory OUT as a native macOS or Linux tar.gz archive and SHA-256

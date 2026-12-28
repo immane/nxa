@@ -51,7 +51,7 @@ Baseline before this change, compared with the implementation:
 Relevant implementation boundaries are `nxa-tools/src/exec.rs`,
 `nxa-tools/src/development.rs`, `nxa-container/src/gateway.rs`, and
 `nxa-container/src/workload.rs`. The container policy and its tests live under
-`containers/`. Container native Linux isolation validation remains outstanding;
+`extensions/container/`. Container native Linux isolation validation remains outstanding;
 passing policy unit tests does not prove effective network isolation.
 
 The previous security design described disabled local networking. The updated

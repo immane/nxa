@@ -134,7 +134,7 @@ descriptors, framing and supervision cost 31,316 B. This misses the first
 recovery target by 20,110 B. The higher local peak (+196,608 B versus the
 combined integrated build) is a measured tradeoff, not evidence of a leak.
 
-`containers/package-backend.sh "$out/backend"` produced a 348,045 B native
+`extensions/container/package-backend.sh "$out/backend"` produced a 348,045 B native
 archive (719,560 B extracted: 717,728 B executable, 1,063 B license and
 769 B manifest). The checksum and ad hoc signature verified after extraction.
 Running Container therefore requires **1,788,155 B** for the two downloads,

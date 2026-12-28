@@ -54,7 +54,7 @@ leaving the distribution's AppArmor policy in place. Local Linux runs need a
 working `bwrap` and its distribution AppArmor profile for unprivileged user
 namespaces; run `network_policy_reaches_live_service` with `--run-ignored all`
 on such a host. The container offline namespace/readiness
-check is also opt-in: see [container network checks](../containers/README.md#tool-network-selection).
+check is also opt-in: see [container network checks](../extensions/container/README.md#tool-network-selection).
 The `--network disabled` flag disables tool networking, not provider requests.
 
 Release packaging has offline stdlib-only regression tests:
@@ -438,7 +438,7 @@ local App update:
    for measurement only; it provides no replacement Container backend.
    For the experimental host, use `--measurement-companion OUT` instead.
    This selects `container-companion,session-tasks-internal` and writes to
-   `OUT/measurement-companion/`. Follow the [backend installation steps](../containers/README.md#local-container-backend-companion)
+   `OUT/measurement-companion/`. Follow the [backend installation steps](../extensions/container/README.md#local-container-backend-companion)
    before testing Container mode.
 3. **Known Command Line Tools Swift overlay.** If the local standalone
    Command Line Tools report duplicate `SwiftBridging` modules, compile the
@@ -539,7 +539,7 @@ first, so the sandbox-dependent ignored checks run against a real backend:
 
 - `nxa-container`'s `gateway::tests::offline_gateway_and_shared_namespace_have_no_external_routes`
   needs a Docker daemon and a cached gateway image (`NXA_TEST_GATEWAY_IMAGE`).
-  Run the [container network check](../containers/README.md#tool-network-selection)
+  Run the [container network check](../extensions/container/README.md#tool-network-selection)
   separately on a provisioned host.
 - `nxa-container`'s `container_mode_switch_recreates_environment_and_revokes_old_scopes`
   and `docker_managed_sessions_reuse_and_release` also need a cached workload

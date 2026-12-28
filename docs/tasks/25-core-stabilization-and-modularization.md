@@ -548,7 +548,7 @@ provides those guarantees and a matched package demonstrates a net benefit.
 ### First extraction: Container
 
 Start with the [current Container implementation](../../crates/nxa-container/src)
-and [worker compatibility rules](../../containers/README.md). Trace allocation,
+and [worker compatibility rules](../../extensions/container/README.md). Trace allocation,
 file tools, command dispatch, gateway/network policy, ownership and shutdown
 through Server and Headless. Identify what is already outside the package.
 Disabling a Cargo feature demonstrates size potential only.
@@ -600,7 +600,7 @@ For each package publish its identity, version, supported hosts and platforms,
 required capabilities, dependencies, integrity checks and data locations.
 
 **Distribution decision.** Keep the integrated Container release for this
-gate. The [experimental companion](../../containers/README.md#local-container-backend-companion)
+gate. The [experimental companion](../../extensions/container/README.md#local-container-backend-companion)
 is a real alternative build, with 17,060 B of [measured host savings](../measurements.md#task-25-combined-macos-builds)
 but an extra 348,282 B download for Container users. Current installations
 need no migration. A separate copy of the whole host would duplicate the
@@ -674,7 +674,7 @@ disabled. Both checked the container working directory, non-root identity,
 capabilities, read-only root and absence of external routes. The companion
 passed concurrent Shared/Dedicated and multi-project checks, mode changes,
 stale scope denial and cancellation after an observable file effect. No
-ownership files or test containers remained. [Backend checks](../../containers/README.md#offline-acceptance)
+ownership files or test containers remained. [Backend checks](../../extensions/container/README.md#offline-acceptance)
 also rejected protocol revisions 0 and 2, disconnected during execution,
 then reopened and observed the original effect exactly once. Fake peers
 covered a crash after accepting a write, incorrect capability, stale and
@@ -699,7 +699,7 @@ cargo test -p nxa-headless --features container,nxa-server/container-companion \
 
 The first command passed 92 Container unit, 10 integration and 47 extension
 tests. Four ignored cases include the child fixture and opt-in Docker tests;
-the two [live lifecycle cases](../../containers/README.md#offline-acceptance)
+the two [live lifecycle cases](../../extensions/container/README.md#offline-acceptance)
 also passed separately with the candidate backend. Reversed concurrent
 responses reached their own callers, a lost close acknowledgement blocked
 replacement, and the handshake timeout and environment allowlist were tested.
@@ -734,7 +734,7 @@ same revision. Local hashes below identify test inputs only.
   child transport for Goal. Its format-1 local bundle needs an explicit
   Node host and separate private state. The LSP sample uses the existing
   session plugin manifest v2 and requires operator import and grants.
-- [Companion revision 1](../../containers/README.md#protocol-and-failure-behavior)
+- [Companion revision 1](../../extensions/container/README.md#protocol-and-failure-behavior)
   and worker v2 are private Container protocols, not third-party execution
   or administration APIs. Use the integrated host for existing installations.
   No default configuration, session history or plugin grant migration is
@@ -753,7 +753,7 @@ migration instructions to the [core inventory](#release-inventory) and
 | --- | --- | --- |
 | macOS arm64 | In addition to the [DMG](../measurements.md#task-25-combined-macos-builds), packaged the two signed Resources executables as `nxa-darwin-arm64.tgz` (2,172,230 B). Extracted to a path with spaces. `scripts/check-release-cli.py` and `scripts/check-unix-sessions.py` passed. `NXA_SESSION_BINARY` set to that CLI: all 12 `scripts/test-migrate-macos-sessions.py` cases passed. | Repeat on the release revision; these checks do not cover Finder or the oldest supported OS. |
 | WebVM | Offline `nxa-webvm-builder:p1` with rustc 1.99.0 and esbuild 0.28.2, `cargo build --locked --offline -p nxa-cli --profile release-linux-package --target i686-unknown-linux-musl`. Static Intel 80386 ELF, 4,852,540 B of 16,777,216 allowed. `scripts/webvm/spike-v86.mjs` passed in Chrome with the production guest (28.8 s) and a separate fixture guest with `--with-mock` (30.4 s). | Rebuild on the release revision. Guest checks do not cover native Linux. |
-| Windows x64 | Three portable CMake tests passed on macOS. Synthetic PE fixtures verified the versioned ZIP name, manifest, checksums and overwrite refusal. | Native `windows-2025` clean build, extracted CLI, desktop and MXC verification remain open. |
+| Windows x64 | [Native Windows tests and desktop build](https://github.com/immane/nxa/actions/runs/52233065127) and [extracted CLI smoke](https://github.com/immane/nxa/actions/runs/52233065443/job/161525079110) passed on `windows-2025` at `6ec92b86` (ZIP 2,850,260 B). | Interactive desktop and real MXC verification remain open. |
 | Linux x64 | Installed GNU archive passed the [task and sandbox checks](24-session-task-scheduling.md#remaining-release-checks) and both local coding loops in an independent Debian x86_64 guest. | Repeat on the clean release revision in Ubuntu CI. |
 
 **Linux candidate.** Built offline with `rust:1.99.0-bookworm` (amd64),
@@ -839,7 +839,8 @@ and platform-specific gaps. Check off only demonstrated outcomes.
       [mounted checks](../../scripts/check-macos-dmg.sh) pass. Record startup,
       idle RSS and peak memory against 25A, including any accepted regressions.
 - [x] Verify Linux x64 separately with the original sandbox and the installed archive.
-- [ ] Finish Windows native package and desktop acceptance. Preserve
+- [x] Verify the Windows package and extracted CLI on native x64 CI.
+- [ ] Finish Windows desktop and MXC acceptance. Preserve
       unsupported-platform denials and document any remaining limitations.
 - [ ] Publish the core inventory, supported contract versions, migration
       instructions and the Task 26–28 boundary review before later feature

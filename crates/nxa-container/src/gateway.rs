@@ -511,12 +511,12 @@ impl std::fmt::Display for ContainerError {
             Self::UnsafeDockerContext => "Docker must use a local default engine context",
             Self::SessionCapacity => "container session capacity is exhausted",
             Self::OwnershipUnresolved => {
-                "container ownership state is unresolved; see containers/README.md#recovering-after-an-interrupted-session"
+                "container ownership state is unresolved; see extensions/container/README.md#recovering-after-an-interrupted-session"
             }
             Self::DockerFailure => "Docker gateway lifecycle operation failed",
             Self::Timeout => "Docker gateway operation timed out",
             Self::CleanupUncertain { .. } => {
-                "gateway cleanup is uncertain; see containers/README.md#recovering-after-an-interrupted-session"
+                "gateway cleanup is uncertain; see extensions/container/README.md#recovering-after-an-interrupted-session"
             }
         })
     }

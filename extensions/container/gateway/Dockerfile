@@ -1,7 +1,7 @@
 FROM nginx:alpine@sha256:54f2a904c251d5a34adf545a72d32515a15e08418dae0266e23be2e18c66fefa
 
 # Versions pinned to the base image's public Alpine v3.23/aarch64 index
-# observed 2026-10-23 (index SHA-256 recorded in containers/README.md).
+# observed 2026-10-23 (index SHA-256 recorded in extensions/container/README.md).
 RUN apk add --no-cache nftables=1.1.5-r2 dnsmasq=2.91-r1
 
 COPY nftables.conf /etc/nftables.conf

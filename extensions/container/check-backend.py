@@ -84,7 +84,7 @@ def run(binary, root, version, interrupt):
 
 if __name__ == "__main__":
     if not __debug__ or len(sys.argv) != 2:
-        raise SystemExit("usage: python3 -B containers/check-backend.py BACKEND (without -O)")
+        raise SystemExit("usage: python3 -B extensions/container/check-backend.py BACKEND (without -O)")
     binary = Path(sys.argv[1]).resolve(strict=True)
     # Preserve the disposable state for manual reconciliation on failure.
     root = Path(tempfile.mkdtemp(prefix="nxa-backend-", dir="/tmp")).resolve()

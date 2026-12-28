@@ -7,7 +7,7 @@ local Docker engine, and recreates the environment when a task changes between
 Build and Plan. Docker Desktop smoke tests cover both workload architectures;
 native Linux permission and isolation acceptance remains open.
 
-**0.4.2-beta.1:** The [server allocation preview](../../containers/README.md#server-allocation-preview)
+**0.4.2-beta.1:** The [server allocation preview](../../extensions/container/README.md#server-allocation-preview)
 adds opt-in Shared and Dedicated allocation, same-root session reuse, exclusive
 run leases, and last-user cleanup.
 

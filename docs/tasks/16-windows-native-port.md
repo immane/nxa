@@ -2527,7 +2527,7 @@ durability receipt.
 
 ### D. Validate the optional container path separately
 
-The current [workload recipe](../../containers/workload/Dockerfile) is pinned
+The current [workload recipe](../../extensions/container/workload/Dockerfile) is pinned
 to arm64. The host implementation also has Unix-specific process and socket
 assumptions. These are separate from the native command sandbox.
 
@@ -2542,7 +2542,7 @@ assumptions. These are separate from the native command sandbox.
 - [ ] Validate the declared gateway behavior with controlled network
       fixtures, including online/offline modes and host/LAN and metadata
       restrictions. Follow the existing
-      [container validation notes](../../containers/README.md#validation-status)
+      [container validation notes](../../extensions/container/README.md#validation-status)
       and record Windows-specific limits. Keep the experimental label; a
       passing workload does not establish general isolation.
 
