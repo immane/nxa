@@ -18,13 +18,26 @@ Unclassified paths, unavailable comparisons and manual runs select all checks.
 
 ## Normal workflow
 
-The optional [TypeScript Goal profile](../extensions/typescript/README.md) has
+The [Rust SDK](../extensions/sdk/rust/README.md) is a separate workspace.
+For SDK or protocol changes, run its checks from the repository root:
+
+```sh
+cargo build --locked --offline -p nxa-cli
+cargo fmt --manifest-path extensions/sdk/rust/Cargo.toml -- --check
+cargo clippy --manifest-path extensions/sdk/rust/Cargo.toml --locked --all-targets -- -D warnings
+NXA_TEST_BINARY="$PWD/target/debug/nxa" NXA_SDK_FIXTURE_KEY=fixture \
+  cargo test --manifest-path extensions/sdk/rust/Cargo.toml --locked -- --include-ignored
+```
+
+The opt-in test uses a disposable workspace and a loopback-only provider.
+
+The optional [TypeScript Goal profile](../extensions/apps/goal/README.md) has
 separate Node tests. Build `cargo build -p nxa-cli --locked --offline`, then
-run `node --test extensions/typescript/tests/*.test.mts`. The tests exercise
+run `node --test extensions/sdk/typescript/tests/*.test.mts extensions/apps/goal/tests/*.test.mts`. The tests exercise
 v1 fixtures, a real private child with a loopback provider, verification,
 cancellation and interruption. The dependency-free Python SDK has separate
 standard-library tests:
-`PYTHONPATH=extensions/python/sdk python3 -B -m unittest discover -s extensions/python/tests -p 'test_*.py'`.
+`PYTHONPATH=extensions/sdk/python/sdk python3 -B -m unittest discover -s extensions/sdk/python/tests -p 'test_*.py'`.
 Run the paired Rust suites and cross-transport parity with
 `cargo nextest run -p nxa-headless -p nxa-wire --locked --offline`.
 See [task 20](tasks/20-extensibility.md) for acceptance and measurement scope.
@@ -54,7 +67,7 @@ leaving the distribution's AppArmor policy in place. Local Linux runs need a
 working `bwrap` and its distribution AppArmor profile for unprivileged user
 namespaces; run `network_policy_reaches_live_service` with `--run-ignored all`
 on such a host. The container offline namespace/readiness
-check is also opt-in: see [container network checks](../containers/README.md#tool-network-selection).
+check is also opt-in: see [container network checks](../extensions/apps/container/README.md#tool-network-selection).
 The `--network disabled` flag disables tool networking, not provider requests.
 
 Release packaging has offline stdlib-only regression tests:
@@ -76,7 +89,16 @@ i686 WebVM package build with esbuild 0.28.2 minifying the embedded Web assets
 by default; the WebVM rootfs keeps the kernel-compatible gzip format (compressed
 with zopfli) and does not require a kernel rebuild. The Linux workflow installs
 into a path with spaces and runs the CLI and both PTY fixtures against the
-installed `nxa`. The WebVM guest QuickJS CGI/JSON helper and the 8 KiB guest
+installed `nxa`. With the distribution's `bubblewrap` installed, run
+`python3 -B crates/nxa-tui/tests/linux_release_tasks.py /path/to/bin/nxa`
+as an ordinary Linux user. This requires a working sandbox and visible
+same-user `/proc` descriptors. It checks `task-views-v1`, collection of a
+nonzero exit and output, and release of a live command's descriptor on
+session close. The Linux release builds on Ubuntu 24.04 and verifies the
+checksummed archive on Ubuntu 26.04 with the same sandbox probes as CI
+and the local coding loop below. The 24.04 hosted runner denied `bwrap`
+UID mapping; keep the stock security policy on both runners.
+The WebVM guest QuickJS CGI/JSON helper and the 8 KiB guest
 instruction bound are covered by
 `node --test website/scripts/quickjs-guest.test.mjs`; Brotli package staging
 and raw-fallback wiring are covered by
@@ -90,6 +112,8 @@ python3 -B scripts/check-release-cli.py /path/to/bin/nxa
 python3 -B crates/nxa-tui/tests/input_pressure.py /path/to/bin/nxa --multicall
 python3 -B crates/nxa-tui/tests/stage3_parity.py /path/to/bin/nxa --multicall
 python3 -B crates/nxa-tui/tests/workspace_onboarding.py /path/to/bin/nxa --multicall
+python3 -B crates/nxa-tui/tests/core_workflow.py /path/to/bin/nxa --multicall
+python3 -B crates/nxa-tui/tests/plugin_lifecycle.py /path/to/bin/nxa --multicall
 sh scripts/check-macos-dmg.sh /path/to/package.dmg
 ```
 
@@ -103,6 +127,16 @@ Desktop, direct stdio and Desktop, checking each turn exactly once and
 no replay of an approved write. On macOS/Linux also run
 `python3 -B scripts/check-unix-sessions.py target/debug/nxa` for offline
 inspection, missing locks, torn tails and stale deletion previews.
+
+For [25B](tasks/25-core-stabilization-and-modularization.md#25b--define-the-minimum-complete-product),
+use the signed `nxa.app/Contents/Resources/nxa` from each comparison image.
+Run the mounted checks (including `core_workflow.py`) and `workspace_onboarding.py`
+above. The separate LSP lifecycle check requires Node and the repository's
+sample plugin, installed into an isolated temporary directory. The coding
+workflow requires a working local sandbox, a loopback provider fixture
+and no external service. A missing sandbox is a failed prerequisite;
+never substitute a local unsandboxed run. Use the packaged TUI and
+interactive Headless for tool use; `nxa run` is a tool-free one-shot.
 
 For [22U](tasks/22u-reasoning-budget-and-output-limit-recovery.md), build
 `cargo build --locked --offline -p nxa-tui -p nxa-headless -p nxa-server`.
@@ -390,7 +424,7 @@ child left running.
 
 ### Local macOS App build and update rules
 
-The 0.5.4-beta macOS and Linux packages, and `scripts/install.sh`, enable both
+The macOS and Linux release scripts and `scripts/install.sh` enable both
 `container` and `session-tasks-internal` by default. Use the packaging scripts
 rather than a plain `cargo build` when validating a release App: a plain build
 omits `session-tasks-internal` unless requested, and omits Web asset
@@ -409,6 +443,16 @@ local App update:
    "$PWD/dist/<fresh-name>"`. It builds the `release-package` multicall with
    `--features container,session-tasks-internal`, signs with 16 KiB pages,
    repacks the ULMO DMG and enforces the strict `< 1,474,560` byte limit.
+   For the [Task 25A comparison](tasks/25-core-stabilization-and-modularization.md#25a--measure-the-actual-release),
+   repeat with `--measurement-no-container OUT` under the same environment.
+   This requires an explicit output directory, writes to
+   `OUT/measurement-no-container/` and keeps `session-tasks-internal` enabled.
+   Run `scripts/check-macos-dmg.sh` on both images. The comparison image is
+   for measurement only; it provides no replacement Container backend.
+   For the experimental host, use `--measurement-companion OUT` instead.
+   This selects `container-companion,session-tasks-internal` and writes to
+   `OUT/measurement-companion/`. Follow the [backend installation steps](../extensions/apps/container/README.md#local-container-backend-companion)
+   before testing Container mode.
 3. **Known Command Line Tools Swift overlay.** If the local standalone
    Command Line Tools report duplicate `SwiftBridging` modules, compile the
    launcher through an invocation-only VFS overlay instead of modifying system
@@ -508,7 +552,7 @@ first, so the sandbox-dependent ignored checks run against a real backend:
 
 - `nxa-container`'s `gateway::tests::offline_gateway_and_shared_namespace_have_no_external_routes`
   needs a Docker daemon and a cached gateway image (`NXA_TEST_GATEWAY_IMAGE`).
-  Run the [container network check](../containers/README.md#tool-network-selection)
+  Run the [container network check](../extensions/apps/container/README.md#tool-network-selection)
   separately on a provisioned host.
 - `nxa-container`'s `container_mode_switch_recreates_environment_and_revokes_old_scopes`
   and `docker_managed_sessions_reuse_and_release` also need a cached workload

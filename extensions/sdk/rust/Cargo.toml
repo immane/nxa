@@ -1,0 +1,17 @@
+[package]
+name = "nxa-sdk"
+version = "0.6.0-beta"
+edition = "2024"
+publish = false
+
+# Keep client-only dependencies out of host builds and release lockfiles.
+[workspace]
+
+[dependencies]
+serde = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["process", "io-util", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt", "net"] }

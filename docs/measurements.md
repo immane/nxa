@@ -7,6 +7,166 @@ document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
 evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
+## Task 25A — macOS Container comparison
+
+Preliminary local comparison on `baae8ca2` (`v0.5.4-beta.1`) with the
+measurement switch added to the packager. Keep these builds separate from
+the [published artifacts](tasks/24-session-task-scheduling.md#release-evidence).
+On macOS 26.3.1 arm64 with rustc 1.99.0 (`b940084d7`), esbuild 0.28.2,
+XZ 5.8.4 and the [temporary Swift overlay](testing.md#local-macos-app-build-and-update-rules),
+use the same exported `SWIFTC` and `NXA_ESBUILD` for both builds:
+
+```sh
+set -eu
+out=$(mktemp -d)
+export CARGO_NET_OFFLINE=true
+sh scripts/package-macos-dmg.sh "$out/release"
+sh scripts/package-macos-dmg.sh --measurement-no-container "$out"
+for image in "$out/release" "$out/measurement-no-container"; do
+  sh scripts/check-macos-dmg.sh "$image/nxa-macos-arm64.dmg"
+  wc -c "$image/nxa.app/Contents/Resources/nxa" "$image/nxa-macos-arm64.dmg"
+done
+```
+
+Both target `aarch64-apple-darwin` (macOS 13), `release-package`, `opt-level=z`,
+fat LTO, machine outliner disabled, integrated Web assets and locales,
+16 KiB ad-hoc signature pages and HFS+ ULMO with the ARM64 BCJ repacker.
+Both enable `session-tasks-internal`. The comparison excludes Container
+without adding a replacement; the difference is not a migration saving.
+
+| Build | Signed multicall (B) | DMG, first / repeat (B) | Minimum usable growth (B) |
+| --- | ---: | ---: | ---: |
+| Release features | 4,474,784 | 1,458,418 / 1,458,426 | 16,133 |
+| Without Container | 4,326,528 | 1,408,374 / 1,408,378 | 66,181 |
+
+All four mounted checks passed. Removing Container reduced the signed
+binary by 148,256 B and the image by 50,044–50,048 B. The larger comparison
+image leaves **11,622 B** for net adapter growth under the 1,420,000 B
+recovery target. Remeasure the combined build before deciding on extraction.
+
+| Repeat image | Median ready (ms) | Median idle RSS (B) | Concurrent output peak RSS (B) |
+| --- | ---: | ---: | ---: |
+| Release features | 19.000 | 7,913,472 | 11,288,576 |
+| Without Container | 19.349 | 7,847,936 | 11,288,576 |
+
+For each signed multicall, a temporary offline probe launched `nxa server
+--port 0` seven times with fresh isolated HOME, XDG and temporary directories
+and no provider. Time from spawn to the first successful loopback `/health`
+response (`status=ok`, `task_views=true`); sample `ps -o rss= -p "$pid"`
+one second later and multiply KiB by 1,024. These are Server measurements,
+not launcher or WebView startup.
+
+For one separate peak sample per binary, an authenticated loopback provider
+started two local background commands with tool networking disabled. Release
+both via a workspace marker; each runs `dd if=/dev/zero bs=10000000 count=1`
+once per stream, concurrently. Both exited zero. Paging each of four streams
+confirmed 10,000,000 bytes, 9,983,616 discarded and 16,384 retained. Record
+the Server's `wait4` high-water RSS after SIGTERM, excluding children.
+With `bs=100000 count=100` and each writer's exit checked directly, the
+release-feature build reported `end=9,997,408` on stdout instead of
+10,000,000. A short read could leave less than 8 KiB in a 64 KiB drain
+quantum. The next read consumed a full block but only the portion fitting
+the staging buffer reached the task's absolute byte cursor.
+
+After bounding each read by the remaining quantum in the working tree on
+`baae8ca2`, both rebuilt images passed the mounted checks. The short-read
+regression `task_staging_drain_short_read_preserves_continuation` failed
+before the fix and passed afterward. Repeating the **multi-block** workload
+20 times per build yielded exact end, discarded and retained counts for
+all 160 streams. Ready and idle are medians of seven starts; peak is the
+median of the 20 Server high-water marks. Signed multicall sizes were unchanged.
+
+| Fixed build | DMG (B) | Ready (ms) | Idle RSS (B) | Peak RSS (B) |
+| --- | ---: | ---: | ---: | ---: |
+| Release features | 1,457,706 | 19.057 | 7,880,704 | 10,469,376 |
+| Without Container | 1,408,794 | 19.087 | 7,847,936 | 10,526,720 |
+
+The fixed pair differs by 48,912 B, leaving 11,206 B for net adapter
+growth at the first recovery target. Use this pair for follow-up estimates.
+
+### Task 25 combined macOS builds
+
+**Local `0.6.0-beta` candidate, 2026-12-28.** Both ad hoc signed images
+passed the mounted checks. Same commands, sampling and release profiles
+as below, after updating the workspace version and sharing one cancellation
+deadline across sending and waiting for acknowledgement.
+
+| Host | Signed multicall (B) | DMG (B) | Ready (ms) | Idle RSS (B) | Peak RSS (B) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Integrated | 4,474,784 | 1,457,770 | 18.545 | 7,897,088 | 10,608,640 |
+| Companion | 4,425,408 | 1,440,710 | 18.812 | 7,733,248 | 10,469,376 |
+
+The integrated image has 16,789 B of usable growth under the strict limit.
+Compared with the fixed 25A integrated baseline, idle and peak medians rose
+16,384 and 139,264 B respectively. Accept these small differences for this
+candidate: all seven starts advertised task views and all 20 four-stream
+runs completed on each host with the expected byte counts. Splitting saves
+17,060 B but misses 1,420,000 B by 20,710 B. The backend archive adds
+348,282 B (719,558 B extracted), bringing both downloads to 1,788,992 B.
+
+Local SHA-256 values identify the tested artifacts, not published builds:
+
+```text
+ba62d8c5f785c3649530c4066c536ce67711b1c9974515258d5507da2ba594d5  nxa-macos-arm64.dmg
+13a1af1b793b66a39fdcfe8579240264ef981de30ce5e273e8dc84f822eef3aa  measurement-companion/nxa-macos-arm64.dmg
+f435fa9a113086a3f6a5bd63beb93176dc6628aa8bbfbd2bd3d0c1a9794eb5d2  nxa-container-backend-0.6.0-beta-aarch64-apple-darwin.tar.gz
+```
+
+**Pre-bump comparison (`0.5.4-beta.1`).**
+
+Working tree on `baae8ca2`, same toolchain, version, signing and release
+profile as above. Repeat the release command in a fresh directory and add
+`sh scripts/package-macos-dmg.sh --measurement-companion "$out"`. Check
+`$out/measurement-companion/nxa-macos-arm64.dmg` with the same mounted
+script. Both passed, including the offline Server and Headless coding loop.
+Repeat the seven-start and 20 multi-block output probes above on each app.
+
+| Host | Signed multicall (B) | DMG (B) | Ready (ms) | Idle RSS (B) | Peak RSS (B) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Integrated, release features | 4,474,800 | 1,457,938 | 13.077 | 7,897,088 | 10,469,376 |
+| `container-companion,session-tasks-internal` | 4,425,424 | 1,440,110 | 16.353 | 7,962,624 | 10,665,984 |
+
+The integrated build leaves 16,621 B under the strict gate. Startup varied
+between runs; do not infer a speedup over 25A. The companion saves 17,828 B
+on the DMG, not the 48,912 B suggested by disabling Container. Relative to
+the fixed no-Container control, the host's policy, leases, grants, tool
+descriptors, framing and supervision cost 31,316 B. This misses the first
+recovery target by 20,110 B. The higher local peak (+196,608 B versus the
+combined integrated build) is a measured tradeoff, not evidence of a leak.
+
+`extensions/apps/container/package-backend.sh "$out/backend"` produced a 348,045 B native
+archive (719,560 B extracted: 717,728 B executable, 1,063 B license and
+769 B manifest). The checksum and ad hoc signature verified after extraction.
+Running Container therefore requires **1,788,155 B** for the two downloads,
+excluding existing Docker and image prerequisites. Median spawn through
+the first `ready` frame was 3.709 ms (one warm-up, seven fresh processes,
+without image inspection). Sampling `ps -axo pid=,ppid=,rss=,comm=` about
+every 120 ms during `core_workflow.py --multicall --container` and summing
+the direct Server or Headless process and its backend gave peak samples of
+11,780,096 and 12,419,072 B for the installed release binary before and
+after rollback. These samples include shared pages twice, exclude Docker
+and its guests, and are not comparable to the local output stress probe.
+
+The separately installed [Goal package](../extensions/apps/goal/README.md)
+was 9,163 B compressed and 28,209 B installed, excluding Node. Its measured
+median start through the first loopback request was 70.29 ms; median summed
+Node and Headless RSS was 91,930,624 B. Neither optional package is fetched
+on first launch.
+
+### Original build resource inspection
+
+`size -m` reported `__text` of 3,004,492 vs 2,875,736 B. Counting exact
+matches of the minified [build outputs](../crates/nxa-server/build.rs)
+in both signed binaries found one copy each of `app.js` (251,648 B),
+`app.css` (81,233 B), `i18n.mjs` (1,898 B) and `zh-CN.mjs` (28,719 B).
+These are uncompressed sizes, not additive DMG savings.
+
+The [Rust presets](../crates/nxa-config/src/presets.rs) and the separate
+[configuration helper](../scripts/config.sh) both carry provider origins
+and protocols, including DeepSeek, OpenCode Go and OpenAI. The helper
+occupies 28,204 B before compression. Removing repeated labels or origins
+would not remove the host's responsibility for validating destinations.
+
 ## macOS desktop package size
 
 Local Apple Silicon builds of `0.3.0-alpha` compare the previous packaging
@@ -850,7 +1010,7 @@ time or TUI first input. RSS samples are neither peak nor tree-wide.
 
 **Optional host cost, measured separately:** the same sample count and
 percentiles with the candidate, Node and a local HTTP provider. Create a
-paused two-candidate Goal in advance. Time a fresh `node extensions/typescript/host.mts
+paused two-candidate Goal in advance. Time a fresh `node extensions/apps/goal/host.mts
 … /goal resume …` process until the server consumes its first full request,
 then sample the Node PID before replying with a valid one-test selection.
 Startup including Node, SDK, state I/O, child launch and first local request

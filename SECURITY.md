@@ -76,7 +76,7 @@ nxa-specific impact in the private report here.
   Desktop and benchmark results do not verify native Linux host/LAN,
   metadata, DNS/IPv6, or public-egress behavior. Use only disposable workspaces
   without secrets or valuable data. See the
-  [container validation notes](containers/README.md#validation-status).
+  [container validation notes](extensions/apps/container/README.md#validation-status).
 - **Credentials and workspace data.** Provider requests may include prompts,
   attachments, source, and tool results. Use only endpoints authorized to
   receive that data. Stored provider keys are in an owner-only plaintext file,

@@ -1,6 +1,6 @@
 [package]
 name = "nxa-server"
-version = "0.5.4-beta.1"
+version = "0.6.0-beta"
 edition = "2024"
 autotests = false
 autobins = false
@@ -10,6 +10,7 @@ name = "nxa-server"
 path = "src/main.rs"
 
 [features]
+container-companion = ["container", "nxa-container/companion-client"]
 default = []
 testing = ["dep:nxa-fakes"]
 session-tasks-internal = ["nxa-bootstrap/session-tasks-internal", "dep:signal-hook"]

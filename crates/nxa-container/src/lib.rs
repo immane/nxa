@@ -8,6 +8,10 @@
 #![forbid(unsafe_code)]
 
 mod allocation;
+#[cfg(any(feature = "companion-client", feature = "companion-server"))]
+mod companion;
+#[cfg(any(feature = "companion-client", feature = "companion-server"))]
+pub use companion::serve;
 mod exec;
 pub mod file_tools;
 pub mod gateway;
@@ -25,9 +29,31 @@ pub use gateway::{
 };
 pub use workload::{WorkloadLimits, tool_registrations, tool_registrations_with_settings};
 
+/// Reject an operator-selected backend inside the tools root before even
+/// starting the short-lived image resolver.
+pub fn validate_backend_location(root: &std::path::Path) -> Result<(), ContainerError> {
+    if cfg!(feature = "companion-client")
+        && let Some(path) = std::env::var_os("NXA_CONTAINER_BACKEND")
+        && std::path::Path::new(&path).starts_with(
+            root.canonicalize()
+                .map_err(|_| ContainerError::InvalidWorkspace)?,
+        )
+    {
+        return Err(ContainerError::InvalidWorkspace);
+    }
+    Ok(())
+}
+
 /// Resolves a mutable local Docker reference to the immutable local image ID.
 /// This only inspects the local daemon; it never pulls or builds an image.
 pub fn resolve_local_image(reference: &str) -> Result<String, ContainerError> {
+    #[cfg(feature = "companion-client")]
+    return companion::remote::resolve(reference);
+    #[cfg(not(feature = "companion-client"))]
+    resolve_local_image_integrated(reference)
+}
+
+fn resolve_local_image_integrated(reference: &str) -> Result<String, ContainerError> {
     let overrides = [
         "DOCKER_HOST",
         "DOCKER_CONTEXT",

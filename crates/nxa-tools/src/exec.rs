@@ -902,7 +902,9 @@ fn drain_pipe(reader: &mut impl Read, output: &mut CapturedOutput) -> IoResult<(
     let mut buffer = [0_u8; 8192];
     let mut drained = 0;
     while drained < DRAIN_QUANTUM {
-        match reader.read(&mut buffer) {
+        // After a short read, leave bytes beyond the task staging buffer for the next drain.
+        let chunk = buffer.len().min(DRAIN_QUANTUM - drained);
+        match reader.read(&mut buffer[..chunk]) {
             Ok(0) => {
                 output.eof = true;
                 return Ok(());
@@ -1637,6 +1639,29 @@ mod tests {
         assert!(output.truncated);
         assert!(output.eof);
         assert_eq!(input.position(), 10);
+    }
+
+    #[test]
+    fn task_staging_drain_short_read_preserves_continuation() {
+        let limit = super::DRAIN_QUANTUM;
+        let first = Cursor::new(b"a");
+        let mut body = vec![b'x'; limit];
+        body[limit - 1] = b'Z';
+        let mut input = first.chain(Cursor::new(body));
+        let mut output = CapturedOutput::new(limit);
+
+        drain_pipe(&mut input, &mut output).unwrap();
+        assert!(!output.truncated);
+        assert!(!output.eof);
+        assert_eq!(output.bytes.len(), limit);
+        assert_eq!(output.bytes.first(), Some(&b'a'));
+        assert_eq!(output.bytes.last(), Some(&b'x'));
+
+        output.bytes.clear();
+        drain_pipe(&mut input, &mut output).unwrap();
+        assert!(!output.truncated);
+        assert!(output.eof);
+        assert_eq!(output.bytes, b"Z");
     }
 
     struct EndlessReader(usize);

@@ -1055,6 +1055,9 @@ pub fn find_project_paths(root: &std::path::Path, query: &str) -> Vec<String> {
 /// Resolves configured container image references to immutable local IDs.
 #[cfg(all(unix, feature = "container"))]
 pub fn resolve_container_images(session_config: &mut SessionConfig) -> io::Result<()> {
+    if let Some(root) = session_config.tools_root.as_deref() {
+        nxa_bootstrap::validate_backend_location(root).map_err(io::Error::other)?;
+    }
     let resolve = |image: Option<String>, label: &str| -> io::Result<String> {
         let image = image.ok_or_else(|| {
             io::Error::new(

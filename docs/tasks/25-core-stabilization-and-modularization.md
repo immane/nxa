@@ -1,11 +1,15 @@
 # Task 25: Core stabilization and modularization
 
-**Status: Proposed for `0.6.0-beta`.** Completing Task 25 releases
+**Status: macOS, Linux x64 and WebVM candidate checks passed; Windows and publication pending.** The [Task 24 release evidence](24-session-task-scheduling.md#release-evidence)
+establishes the feature set. Use the [fixed macOS comparison](../measurements.md#task-25a--macos-container-comparison)
+for development. The [published Linux baseline](24-session-task-scheduling.md#remaining-release-checks)
+passed in a full-system Debian guest.
+Completing Task 25 releases
 `0.6.0-beta`. The `0.6.x` line is the final core repair window. Before `0.7`,
 freeze the core's responsibilities, trust boundary and stable contracts, not
 all future evolution: `0.7` and later allow small, reviewed core additions.
-This proposal does not imply an existing package split, extension API or size
-saving.
+The [combined measurements](../measurements.md#task-25-combined-macos-builds)
+describe local artifacts. The companion and Goal package are experimental.
 
 ## Goal and direction
 
@@ -25,8 +29,9 @@ The architecture direction is:
 - **Freeze the kernel's responsibilities, not its possibilities.** Preserve a
   stable contract while allowing compatible capabilities to be added.
 
-Finish [Task 24](24-session-task-scheduling.md) acceptance first, including
-Linux verification and a decision on release exposure. Freeze new product
+Preserve the shipped [Task 24](24-session-task-scheduling.md) eligibility
+rules. Repeat the Linux task check against the candidate archive;
+macOS measurements cannot satisfy it. Freeze new product
 features during Task 25. Use [Task 26](26-conversation-rewind.md),
 [Task 27](27-foreground-to-background.md) and
 [Task 28](28-code-checkpoints.md) only to check that the boundary can support
@@ -175,20 +180,38 @@ saved conversation where supported. Preserve CLI, TUI, Web and Server entry
 points and their documented differences. Test with a local fixture without
 requiring Docker, an extension runtime or a live hosted provider.
 
-| Built-in responsibility | Boundary |
-| --- | --- |
-| Runtime and model interaction | One execution loop, provider protocols, tool results, context budgets, basic compaction and recovery. |
-| Local tools | Read, list, search, write, patch and sandboxed execution with bounded results. |
-| Authority | Workspace binding, credentials, approval, policy, network limits and validation of effects stay with the host. |
-| Session and scheduling | History, restore, inbox, Helper grants, task ownership, deadlines, delivery, cancellation and cleanup. Preserve Task 24 eligibility rules. |
-| Clients | Basic project selection, input, attachments, approval, status, output and error handling. |
-| Integration | Only the host adapters, validation and capability negotiation required by supported integrations. |
+### Release inventory
 
-For each shipped feature record its current clients and platforms, dependencies,
-privileges, fallback behavior, package cost and proposed owner. Distinguish
-code already excluded from the release from actual extraction candidates.
-The [sample plugins](../../plugins/README.md) and [external SDKs and Goal
-host](../../extensions/README.md) are already distributed separately.
+Use the [release workflow](../../.github/workflows/release.yml) and
+[multicall manifest](../../crates/nxa-cli/Cargo.toml), not a default Cargo
+build, to decide what counts toward the package.
+
+| Distribution | Current contents and prerequisites | Scope of the comparison |
+| --- | --- | --- |
+| macOS arm64 | Swift/AppKit/WebKit launcher, multicall and shell/Python configuration wizard; `container,session-tasks-internal` | The DMG includes all three. The terminal tarball omits the launcher. |
+| Linux x86_64 | Same features, multicall, wizard and archive installer; Python 3 for installation, `bwrap` for sandboxed commands | Different package profile; compare separately. |
+| [Windows x64](../../packaging/windows/README.md) | `windows-beta`, desktop and console executables in the ZIP; external WebView2 Runtime and MXC for desktop, no Unix wizard | Snapshot store; no Container or background tools. Terminal does not offer the desktop MXC mode. |
+| [WebVM](../../website/README.md) | i686 musl guest without the three native feature flags; site, VM and bridge shipped separately | Guest and site sizes are not DMG savings. |
+
+On the native Unix packages, Web and desktop use authenticated loopback
+Server for live work; TUI owns a private Headless stdio child. The
+in-process development TUI is excluded. The fixed macOS local-only
+comparison is **1,408,794 B** including the capabilities below other than
+Container. Unless stated otherwise, marginal compressed costs are unknown,
+not zero; measure them individually before extraction.
+
+| Core owner | Current consumers and dependencies | Required behavior when unavailable or denied |
+| --- | --- | --- |
+| Runtime and bootstrap | Both hosts share provider selection, protocol adapters, run admission, context limits, tool results and recovery. [One-shot](../../crates/nxa-headless/src/one_shot.rs) uses the configured model without tools or history. | Reject invalid configuration or missing credentials. Never expose operator credentials or delegate approval to a model. |
+| Local tools and policy | Both hosts bind project reads, list, search, write, patch and bounded execution to host policy. Local commands require the platform sandbox. | Refuse unavailable execution. Preserve Plan restrictions, strict approvals, network policy, deadlines and actual effect status. |
+| History and scheduling | [Unix store](../contracts/04-session-store.md), TUI history and configured Server history; operator inbox, steering and [eligible session tasks](../contracts/02-tool.md#session-task-commands-task-24). | Restore without replaying effects or grants. No command adoption on restore; stdio collects explicitly. Revocation or close stops owned work. |
+| Client and platform adapters | CLI dispatch, project selection, input, attachments, approval, status, cancellation and errors. Web assets are embedded; the TUI uses [negotiated stdio](../contracts/06-stdio-protocol.md). | Reject unsupported actions explicitly, retain drafts on rejected input and report failed persistence. |
+| Integration host | Unix Skills supply instructions. Web/desktop plugin import registers sandboxed tools; [scoped extension control](../contracts/07-extension-control.md) requires an explicit trusted host. | Missing Skills confer no privileges; missing or revoked registrations cannot run. No automatic activation or broad bearer delegation. |
+
+The [sample plugins](../../plugins/README.md), MCP bridge, language servers,
+[SDKs and Goal host](../../extensions/README.md) already ship separately.
+Their optional runtimes and data are external costs. Their host-side
+validation, adapters and cleanup still count toward the core.
 
 Choose the least powerful mechanism that fits:
 
@@ -203,6 +226,30 @@ Choose the least powerful mechanism that fits:
 These are responsibilities, not five new plugin systems. Reuse the existing
 protocols where they cover a consumer. A missing feature should use the
 least powerful mechanism that actually preserves its security and workflow.
+
+### Local workflow evidence
+
+The [fixed macOS comparison](../measurements.md#task-25a--macos-container-comparison)
+without Container is a test of local operation, not the final core package.
+The [mounted checks](../../scripts/check-macos-dmg.sh) exercised dispatch,
+configuration, cancellation during streaming, approvals, restore without
+replay and Plan write denial. The additional [workspace handoff](../../crates/nxa-tui/tests/workspace_onboarding.py)
+passed all five scenarios, including continued use of one saved session
+across Server, TUI and direct stdio with each turn recorded once.
+The [coding fixture](../../crates/nxa-tui/tests/core_workflow.py) also
+passed against that signed binary on both Server and Headless. Each run
+checked eight tool outcomes, including the expected failing check, the
+failure text returned to the model, a corrective patch, a passing rerun and
+the complete final workspace contents.
+
+With `nxa server --port 0`, loopback GETs for `/`, `/health` and the four
+minified assets (`app.js`, `app.css`, `i18n.mjs`, `zh-CN.mjs` under
+`/assets/`) returned HTTP 200 and nonempty bodies. This checks asset
+delivery, not browser interactions. With a temporary tools root, explicit
+`--execution container` and digest-pinned gateway and worker references,
+Server (`--tools real --container-image`) exited 2; Headless (`--stdio
+--workload-image`) exited 1 with `protocol-error` / `startup-failed`.
+Both reported disabled Container execution before accepting any local work.
 
 ## 25C — Design open extension boundaries
 
@@ -226,6 +273,24 @@ Skills    Plugins    Extensions    Execution backends    Data
                         Trusted NXA core
      Runtime · Scheduler · Permissions · Budgets · Sandbox · Policy
 ```
+
+### Consumer review against the current release
+
+Use the existing contracts below for the first consumers. The priority table
+that follows describes possible additions, not advertised capabilities.
+
+| Boundary | Usable today | What would justify a new contract |
+| --- | --- | --- |
+| Events | Goal owns a private stdio child. The [scoped projection](../contracts/07-extension-control.md#8-scoped-observation-engine-e15e17-prototype) is experimental, single-reader and not durable replay. | A second observer must not compete with the operator; require bounded independent delivery and explicit gaps before sharing. |
+| Hooks | The host checks effects; observing a completed tool cannot intercept it. | Task 28 needs acknowledged pre-write capture, not a blanket callback for every tool. |
+| Commands | The [Goal host](../../extensions/apps/goal/README.md) owns `/goal` and validates its static registry. | Shared discovery needs a real client, name collision rules and an explicit grant for each requested operation. |
+| Context | Skills supply selected instructions. Runtime controls inclusion and history. | A memory provider must demonstrate attribution, expiration, budget enforcement and measurable retrieval quality before activation. |
+| Tools | The [LSP sample](../../plugins/README.md#multi-language-code-navigation-with-lsp) uses a separately installed command and a session worker. | Exercise revocation, deadline and worker teardown through the existing plugin profile before adding another transport. |
+| Services | Container file worker v2 is bounded but does not cover execution or lifecycle. | Prove an independently installed backend can manage a full session under host policy; see [Container analysis](#first-extraction-container). |
+| UI | Existing clients render their own controls. Goal's output is not a shared view. | Require one real cross-client view with inert content and separately authorized actions before defining a vocabulary. |
+| State | Goal persists its own workflow state separately from the session store. | A shared storage grant needs a consumer with explicit scope, quota, revocation and deletion requirements. |
+
+### Proposed priorities
 
 | Boundary | Priority and `0.6.0-beta` target |
 | --- | --- |
@@ -435,32 +500,78 @@ For each implemented contract:
 | [27 — Foreground to background](27-foreground-to-background.md) | Core transfers supervision of the same process with explicit authority and one cleanup owner. External automation cannot grant permission. |
 | [28 — Code checkpoints](28-code-checkpoints.md) | Host can coordinate pre-write capture and authorized restoration. An optional first-party extension owns snapshots, diffs, retention and restore proposals. |
 
-For each, trace one success and one interrupted operation, identify the owner
-of each state transition and list any missing contract. Defer unused hooks,
-shortcuts, checkpoint storage and new UI surfaces to their respective tasks.
+The following is a design review, not a list of implemented operations.
+
+| Task | Successful transition | Interrupted transition | Missing contract |
+| --- | --- | --- | --- |
+| 26 | Client selects a message; Runtime validates the live revision, retires discarded work and rebuilds from retained source. Store commits the active boundary before the client receives an editable draft. | If inbox delivery wins withdrawal, report delivery and revalidate the run. If persistence fails after cancellation, keep the previous committed history recoverable and report stopped work; never replay tools. | A revision-checked active boundary in append-only history and invalidation of stale events, summaries and provider continuations. No extension grant needed. |
+| 27 | Host rechecks background permission and capacity for the exact live call. One supervisor keeps the process, pipe cursors and deadline, publishes the task and returns one receipt. | If exit wins, report the foreground result and free the reservation. After a lost acknowledgment, reconcile by call identity; cancellation still targets the same owner. | Negotiated transfer with an atomic outcome and a shared foreground/background supervisor. A new `host_exec` call cannot implement transfer. |
+| 28 | Host checks workspace and grant before a tracked write. Extension confirms bounded preimage storage and later proposes a diff. Host confirms restore, checks expected file identity and state, and applies authorized changes. | A capture timeout cannot count as coverage. Stop a restore on conflict or lost acknowledgment, reconcile actual file states and report partial file and conversation outcomes separately. | Pre-mutation acknowledgment, scoped snapshot lifetime and a conflict-checked restore plan. A post-write event cannot recover the preimage. |
+
+Defer unused hooks, shortcuts, checkpoint storage and new UI surfaces to
+their respective tasks.
 
 ## 25E — Extract optional capabilities
 
 Use the least powerful mechanism that fits. Candidate ownership and
 conditions are:
 
-| Priority | Candidate | Proposed split and condition |
+| Candidate | Current consumers, dependencies and cost | Proposed owner and failure boundary |
 | --- | --- | --- |
-| P0 | Container | Independently distributed execution backend. Prove installation, isolation and cleanup before removing integrated support. |
-| P1 | Provider presets | Move changeable model names and recommendations to validated data if smaller. Keep usable built-in defaults, credential binding and endpoint validation. |
-| P1 | Free discovery | Separate catalog updates and selection policy where practical. Preserve first-use access, explicit data notice and trusted destinations. Catalog data cannot redirect credentials. |
-| P1 | Helper roles | Move optional exploration, review and proposal guidance to Skills. Keep role validation, file ownership, proposal verification and edit grants in the host. |
-| P2 | Web browsing and previews | Evaluate optional presentation for advanced browsing. Preserve workspace selection, path completion, attachment checks and basic image input. |
-| P2 | `/btw` | Consider an Extension only if scoped context access and ephemeral replies preserve isolation without duplicating history or disrupting the active stream. |
-| P3 | Advanced context policies | Allow bounded suggestions if a consumer needs them. Runtime still selects the final request and enforces limits and source-history integrity. |
+| P0 Container | Unix Server and Headless; Docker and local pinned images. Fixed DMG delta 48,912 B. | Execution backend. Reject unavailable isolation, never use local execution instead. Prove lifecycle parity before removal. |
+| P1 Provider presets | Web, TUI and Unix wizard share provider choices. The whole wizard is 28,204 B uncompressed, not all preset data. | Validated data for recommendations only if smaller. Keep manual entry, defaults, destination checks and credential binding in the host. |
+| P1 [Free discovery](../../QUICKSTART.md#free-auto) | Web and terminal use anonymous public catalogs and inference after notice. Availability and quotas vary. | Catalog updates may be data. Host fixes trusted origins and refuses keys; offer retry or explicit configuration if none qualify. Never replay a failed task. |
+| P1 [Helper roles](23-unified-engine-and-platform-boundaries.md) | Eligible Unix sessions make extra model calls. Stdio Explore/Propose require explicit collection; writable Edit needs separate host authority. | Optional guidance may become Skills. Host verifies proposals, file ownership and edit grants; stale proposals cannot authorize a write. |
+| P2 Web browsing and previews | Browser and desktop use embedded assets and project-bound routes. The four minified files total 363,498 B before compression, not the cost of previews alone. | Optional advanced rendering only. Keep selection, completion, attachment validation and basic image input. Deny unsafe paths and retain the draft. |
+| P2 `/btw` | Web/desktop makes a separate bounded, tool-free model request through Server. | Retain until an extension can receive scoped context and show an ephemeral reply without duplicating history or disrupting a run on failure. |
+| P3 Advanced context policies | Shared Runtime; optional summary calls cost tokens and time. Archive lookup needs stored source. | Extensions may suggest bounded inputs only with a consumer. Runtime preserves source, tool pairing, request selection, limits and recovery when summaries fail. |
+
+**Retention review (fixed arm64 build).** Distinct matching production
+literal fragments in the multicall were 1,474 B for presets (another 646 B
+in the wizard), 1,449 B for Free, 3,926 B for Helper roles (2,143 B of
+guidance), 1,638 B for browsing/previews, 1,998 B for `/btw` and 10,602 B
+for context policies. These are attribution samples, **not** removable code
+or compressed savings. Search decoded strings of at least eight UTF-8 bytes
+in `__TEXT,__const` and `__TEXT,__cstring`, splitting format placeholders
+and including corresponding Chinese translations. Count each distinct
+fragment once per candidate; shared strings can overlap.
+
+Retain all six for this cycle. Preset data would require synchronized
+validation in two runtimes. Free's trusted destinations, consent and
+credential isolation are inseparable from catalog selection. Optional
+Skills may supplement Helper guidance but cannot replace its authority
+rules. Preview still needs safe project reads and draft recovery. `/btw`
+needs scoped history access and ephemeral presentation, and context policies
+need lossless recovery across tool pairs. Revisit when a concrete consumer
+provides those guarantees and a matched package demonstrates a net benefit.
 
 ### First extraction: Container
 
 Start with the [current Container implementation](../../crates/nxa-container/src)
-and [worker compatibility rules](../../containers/README.md). Trace allocation,
+and [worker compatibility rules](../../extensions/apps/container/README.md). Trace allocation,
 file tools, command dispatch, gateway/network policy, ownership and shutdown
 through Server and Headless. Identify what is already outside the package.
 Disabling a Cargo feature demonstrates size potential only.
+
+**Current implementation trace.** [Server](../../crates/nxa-server/src/cli.rs)
+selects allocation and project grants; [Headless](../../crates/nxa-headless/src/stdio.rs)
+uses the unmanaged path. [Shared session assembly](../../crates/nxa-bootstrap/src/session.rs)
+binds the effective project, images and settings, selects managed or disposable
+tools and applies container policy. The [file protocol](../../crates/nxa-container/src/worker_protocol.rs)
+carries only read/list/search/write/patch and budgets. It does not establish
+network authority, spawn workloads or cancel work. [Command execution](../../crates/nxa-container/src/exec.rs)
+has a separate transport; uncertain dispatch can invalidate shared state.
+[Allocation](../../crates/nxa-container/src/allocation.rs) owns run leases and
+[ownership tracking](../../crates/nxa-container/src/ownership.rs) supports cleanup.
+
+An alternate integrated build can serve as a compatibility control, but
+replacing the main executable fails the independent-install requirement.
+Evaluate a companion first: keep the existing file protocol inside the
+backend, bind its lifetime to a host-owned session, and account for the
+cost of admission, cancellation, effect reconciliation and cleanup in the
+host. The [fixed comparison](../measurements.md#task-25a--macos-container-comparison)
+leaves 11,206 B of net DMG growth at the first recovery target. Retain
+integrated support until both clients pass the replacement checks.
 
 - Compare an optional companion executable with a separately built distribution
   before introducing another transport. Prefer reusing the existing worker
@@ -487,6 +598,21 @@ Start with explicit local installation or import and documented removal.
 Do not require a marketplace, automatic discovery or a bundled language runtime.
 For each package publish its identity, version, supported hosts and platforms,
 required capabilities, dependencies, integrity checks and data locations.
+
+**Distribution decision.** Keep the integrated Container release for this
+gate. The [experimental companion](../../extensions/apps/container/README.md#local-container-backend-companion)
+is a real alternative build, with 17,060 B of [measured host savings](../measurements.md#task-25-combined-macos-builds)
+but an extra 348,282 B download for Container users. Current installations
+need no migration. A separate copy of the whole host would duplicate the
+runtime and require replacing the agent. The companion instead moves Docker
+and workload execution into a trusted child; host-side leases, approvals,
+project mapping and fixed tool contracts remain shared. Require native
+platform acceptance and a supported upgrade path before changing defaults.
+
+The [Goal installation guide](../../extensions/apps/goal/README.md) and
+[LSP sample](../../plugins/README.md#multi-language-code-navigation-with-lsp)
+use explicit local installation and activation. Neither requires special
+access to the agent or a new extension registry.
 
 Test a clean installation outside the source tree, activation, a compatible
 upgrade, rejection of an incompatible update, rollback and removal. Verify
@@ -520,6 +646,70 @@ have a concrete consumer and leave the others as compatibility targets.
 Goal, LSP and Container are the first existing checks. Code Checkpoints is
 the planned first-party extension check for the Task 26–28 sequence.
 
+**Offline preflight, macOS arm64, 2026-12-28.** On the fixed local build
+without Container, the TypeScript suite passed 44 tests, including Goal's
+private-child integration against the signed multicall. The Python SDK passed
+20 tests and the LSP sample passed four standalone fake-peer tests. These
+last two checks do not exercise installation into the packaged host.
+
+```sh
+NXA_TEST_BINARY="$out/measurement-no-container/nxa.app/Contents/Resources/nxa" \
+  node --test extensions/sdk/typescript/tests/*.test.mts extensions/apps/goal/tests/*.test.mts
+PYTHONPATH=extensions/sdk/python/sdk python3 -B -m unittest discover \
+  -s extensions/sdk/python/tests -p 'test_*.py'
+node --test --test-name-pattern=LSP plugins/tests/plugins.test.mjs
+```
+
+**Combined acceptance on macOS arm64.** The final integrated host passed
+the 50-test TypeScript suite, including installed Goal activation, rejected
+updates, compatible side-by-side update, rollback and data retention/deletion.
+The [installed LSP test](../../crates/nxa-tui/tests/plugin_lifecycle.py)
+passed approved hover with a fixture peer, denial, stale decisions, malformed
+and incompatible imports, revocation during approval, replacement, rollback
+and removal with an unrelated core read still working.
+
+The integrated and companion hosts both passed the [offline coding workflow](../../crates/nxa-tui/tests/core_workflow.py)
+on Server and Headless with cached arm64 Docker Desktop images, networking
+disabled. Both checked the container working directory, non-root identity,
+capabilities, read-only root and absence of external routes. The companion
+passed concurrent Shared/Dedicated and multi-project checks, mode changes,
+stale scope denial and cancellation after an observable file effect. No
+ownership files or test containers remained. [Backend checks](../../extensions/apps/container/README.md#offline-acceptance)
+also rejected protocol revisions 0 and 2, disconnected during execution,
+then reopened and observed the original effect exactly once. Fake peers
+covered a crash after accepting a write, incorrect capability, stale and
+malformed replies. A cold switch between two independently installed builds
+(release → debug → release, same revision) passed both clients at each step.
+Removing both executables rejected Headless Container startup; both local
+coding loops remained usable. This tests replacement mechanics, not an
+upgrade between two published versions. The subsequent `0.6.0-beta`
+candidate also passed both clients against the earlier local backend
+(`0.5.4-beta.1`), its own backend and rollback to the earlier one. The
+earlier companion host passed with the candidate backend. Both builds
+negotiate revision 1; neither companion was publicly distributed.
+
+**Authority and failure checks.** Run the offline suites sequentially:
+
+```sh
+cargo test -p nxa-container -p nxa-extensions --features companion-client,companion-server \
+  --offline --locked --quiet -- --test-threads=1
+cargo test -p nxa-headless --features container,nxa-server/container-companion \
+  --locked --offline --test stdio -- container --test-threads=1
+```
+
+The first command passed 92 Container unit, 10 integration and 47 extension
+tests. Four ignored cases include the child fixture and opt-in Docker tests;
+the two [live lifecycle cases](../../extensions/apps/container/README.md#offline-acceptance)
+also passed separately with the candidate backend. Reversed concurrent
+responses reached their own callers, a lost close acknowledgement blocked
+replacement, and the handshake timeout and environment allowlist were tested.
+The extension tests cover grant expiry and revocation, filtered events,
+bounded queues, explicit gaps and reconnect without invented history.
+Goal's installed-host and compatibility tests cover interrupted work, static
+commands and missing read-only capabilities. LSP covers untrusted bounded
+results and revocation. General pre-effect hooks, contributed context and
+shared declarative views remain design targets, not public APIs.
+
 A working boundary has concrete evidence: an external consumer can provide
 its declared capability, survive denial and interruption, and be installed
 or removed without editing, rebuilding or republishing NXA. If a useful
@@ -530,24 +720,135 @@ extensibility that only exists as an internal Rust interface.
 
 ## 25H — Release `0.6.0-beta` and freeze criteria
 
+**Local candidate only; not tagged or published.** The [release workflow](../../.github/workflows/release.yml)
+publishes the release notes verbatim with checksums. Use its build-only
+dispatch on the reviewed revision before tagging. A release requires all
+seven binaries/archives and their seven matching checksum files from the
+same revision. Local hashes below identify test inputs only.
+
+### Release notes for review
+
+- The integrated macOS host retains the Task 24 features. Concurrent command
+  output no longer loses bytes when a short read crosses a drain boundary.
+- [Stdio revision 1](../contracts/06-stdio-protocol.md) remains the private
+  child transport for Goal. Its format-1 local bundle needs an explicit
+  Node host and separate private state. The LSP sample uses the existing
+  session plugin manifest v2 and requires operator import and grants.
+- [Companion revision 1](../../extensions/apps/container/README.md#protocol-and-failure-behavior)
+  and worker v2 are private Container protocols, not third-party execution
+  or administration APIs. Use the integrated host for existing installations.
+  No default configuration, session history or plugin grant migration is
+  required. No general hook, renderer or context-provider API is advertised.
+- The [candidate notes](../releases/v0.6.0-beta.md) and [local checksums](../measurements.md#task-25-combined-macos-builds)
+  identify the `0.6.0-beta` build. Platform acceptance and publication remain pending.
+
+### Platform evidence (2026-12-28)
+
+Local `0.6.0-beta` working tree based on `baae8ca2`, not a tagged build.
+The [release notes](../releases/v0.6.0-beta.md) map the contracts and
+migration instructions to the [core inventory](#release-inventory) and
+[review of future consumers](#check-the-boundary-against-the-next-three-tasks).
+
+| Target | Evidence | Remaining gate |
+| --- | --- | --- |
+| macOS arm64 | In addition to the [DMG](../measurements.md#task-25-combined-macos-builds), packaged the two signed Resources executables as `nxa-darwin-arm64.tgz` (2,172,230 B). Extracted to a path with spaces. `scripts/check-release-cli.py` and `scripts/check-unix-sessions.py` passed. `NXA_SESSION_BINARY` set to that CLI: all 12 `scripts/test-migrate-macos-sessions.py` cases passed. | Repeat on the release revision; these checks do not cover Finder or the oldest supported OS. |
+| WebVM | Offline `nxa-webvm-builder:p1` with rustc 1.99.0 and esbuild 0.28.2, `cargo build --locked --offline -p nxa-cli --profile release-linux-package --target i686-unknown-linux-musl`. Static Intel 80386 ELF, 4,852,540 B of 16,777,216 allowed. `scripts/webvm/spike-v86.mjs` passed in Chrome with the production guest (28.8 s) and a separate fixture guest with `--with-mock` (30.4 s). | Rebuild on the release revision. Guest checks do not cover native Linux. |
+| Windows x64 | [Native Windows tests and desktop build](https://github.com/immane/nxa/actions/runs/52233065127) and [extracted CLI smoke](https://github.com/immane/nxa/actions/runs/52233065443/job/161525079110) passed on `windows-2025` at `6ec92b86` (ZIP 2,850,260 B). | Interactive desktop and real MXC verification remain open. |
+| Linux x64 | Installed GNU archive passed the [task and sandbox checks](24-session-task-scheduling.md#remaining-release-checks) and both local coding loops in an independent Debian x86_64 guest. | Repeat on the clean release revision in Ubuntu CI. |
+
+**Cross-platform build rehearsal.** At `5249a559`, the
+[build-only workflow](https://github.com/immane/nxa/actions/runs/52234717819)
+produced seven artifacts and seven matching SHA-256 sidecars. The macOS DMG
+was 1,453,078 B. The [Linux sandbox job](https://github.com/immane/nxa/actions/runs/52234717819/job/161532173009)
+verified the Ubuntu 24.04 archive on Ubuntu 26.04 with Bubblewrap 0.11.1,
+including task collection, cleanup and both coding loops. These CI artifacts
+are distinct from the local measurements and the final release.
+
+**Linux candidate.** Built offline with `rust:1.99.0-bookworm` (amd64),
+esbuild 0.28.2 and `python3 scripts/package-release.py --offline --output-dir /dist`.
+The manifest records `source_dirty: true`, `release-linux-package` and
+`container,session-tasks-internal`. The archive was 2,455,876 B, installed
+multicall 5,452,320 B and terminal bundle 2,465,143 B. Installed under a
+path containing spaces, `check-unix-sessions.py`, `check-release-cli.py`,
+`input_pressure.py --multicall` and all eight `stage3_parity.py --multicall`
+checks passed.
+
+Booted a fresh QEMU x86_64 guest with the same Debian kernel and packaged
+`bwrap` as the published baseline, no external NIC and UID 1000. Both
+[CI probes](../../.github/workflows/ci.yml) passed without altered flags.
+After extracting and installing the candidate inside the guest, the
+[Linux release task check](../../crates/nxa-tui/tests/linux_release_tasks.py),
+`core_workflow.py --multicall` and `workspace_onboarding.py --multicall`
+passed. Additional offline probes passed HTTP task lifecycle, denial and
+shutdown, stdio close and EOF cleanup, and TUI `:tasks` paging and stop in
+the same boot (guest exit 0). The release job now runs the task check and
+coding loop. This verifies local execution, not Docker network isolation.
+
+Both WebVM runs installed the candidate over the guest channel, checked CLI
+version, PTYs, Web authentication, origin rejection and sandbox teardown.
+The production image has no mock provider (request rejected with HTTP 400).
+The fixture adds `scripts/webvm/fixtures/{mock-config.json,server.env,nxa-mock-model.c}`
+as guest configuration, environment and a compiled static test server. It
+also verified `host_exec`, `host_read`, streaming cancellation and `WEB_CANCEL`.
+
+Local SHA-256, verified against the generated sidecars:
+
+```text
+c0f43068f8300136307be549be0677c684874e5bae4358c500553a1f96ea772f  nxa-darwin-arm64.tgz
+91ec7b662637b37d512fe2d72a714e42bbeea30ccf4ecef98db46e4108e8f69e  nxa-i686-linux-musl
+bd7e7d6f8bcab78ef486ff758fc9343cba9f752f78ba232962e29a4d899c035f  nxa-0.6.0-beta-x86_64-unknown-linux-gnu.tar.gz
+7d8e66bb68b8e8d481b450aad69dfd1b060dd71d4ee655826cad22e7418f469e  nxa-linux-x64.tgz
+```
+
+**Windows prerequisite.** The repository's GitHub release lookup for
+`mxc-component-v1.1.0` returned HTTP 404. The separate local
+`nxa-mxc-1.1.0-x86_64-pc-windows-msvc.zip` (4,483,093 B) matched the pinned
+SHA-256 `d68b7f612d9c73da85a42f91a20321d4c3c3499c72cdc74162be44d5bfcfc228`.
+The ZIP includes Microsoft's MIT notice and the pinned npm executor; do
+not substitute the different GitHub binary. The main release does not
+upload this component. Keep the following gates separate:
+
+1. Run [Windows port](../../.github/workflows/windows-port.yml) with
+   `package_desktop` on the reviewed ref. Before promoting MXC, use the
+   exact local ZIP on clean Windows x64 for the [native component checks](16-windows-native-port.md#separate-mxc-component-for-windows-beta),
+   including probe, launch and loaded-module review. The workflow's two
+   archive tests do not launch the executor.
+2. After separate component publication, run `verify_mxc_release` on the
+   same ref to verify download, partial installation and offline reuse.
+   Then perform [desktop acceptance](../../packaging/windows/README.md)
+   with a fresh profile. A synthetic ZIP or a preinstalled cache cannot
+   verify first launch.
+
+**Freeze record for review.** The [repair-only policy](#version-and-freeze-policy)
+applies to `0.6.x` after release. Preserve the host authority boundary,
+wire revision 1 semantics and negotiated capability names. Goal format 1,
+the scoped control experiment and the private Container protocols do not
+become stable extension APIs by inclusion in this record. Record the tag,
+source commit, workflow runs and published checksums only after publication.
+The `0.7` baseline requires a separate review after the repair window.
+
+### Acceptance checklist
+
 Follow the [testing guide](../testing.md). Record revision, commands, results
 and platform-specific gaps. Check off only demonstrated outcomes.
 
-- [ ] Task 24 acceptance and the release feature set are recorded.
-- [ ] Matched baseline, Container comparison, per-candidate decisions and
+- [x] Task 24 acceptance and the release feature set are recorded.
+- [x] Matched baseline, Container comparison, per-candidate decisions and
       combined final measurements are reproducible.
-- [ ] The core-only install completes the local coding workflow. A second
+- [x] The core-only install completes the local coding workflow. A second
       run with optional packages verifies compatibility and feature parity.
-- [ ] Migrated features pass denial, version mismatch, revocation, interruption,
+- [x] Migrated features pass denial, version mismatch, revocation, interruption,
       upgrade and removal tests. No fallback bypasses the selected sandbox.
-- [ ] Events and hooks preserve authority; denied or failed extensions cannot
+- [x] Events and hooks preserve authority; denied or failed extensions cannot
       block cleanup or widen permissions. Commands, context and views handle
       unsupported clients and untrusted, bounded content.
-- [ ] The [release packager](../../scripts/package-macos-dmg.sh) produces a
+- [x] The [release packager](../../scripts/package-macos-dmg.sh) produces a
       signed integrated image below **1,474,560 B**; the
       [mounted checks](../../scripts/check-macos-dmg.sh) pass. Record startup,
       idle RSS and peak memory against 25A, including any accepted regressions.
-- [ ] Verify Linux and other affected release targets separately. Preserve
+- [x] Verify Linux x64 separately with the original sandbox and the installed archive.
+- [x] Verify the Windows package and extracted CLI on native x64 CI.
+- [ ] Finish Windows desktop and MXC acceptance. Preserve
       unsupported-platform denials and document any remaining limitations.
 - [ ] Publish the core inventory, supported contract versions, migration
       instructions and the Task 26–28 boundary review before later feature

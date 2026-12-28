@@ -105,7 +105,7 @@ interfaces remain proposed; this link is not a claim of completed implementation
 | [14 - Built-in web client](design/14-web-client.md) | Embedded HTML/CSS/JS session client, project selection, provider/model editing, authentication, streaming, recovery, and known limits | Live sessions and opt-in saved history |
 | [15 - Prompt cache stability](design/15-prompt-cache.md) | Append-only request-prefix invariant, diagnosed cache-prefix drift, staged repair, accounting, and validation | Owner-confirmed direction; implementation in progress |
 | [16 - Default tool network access](design/16-tool-network-access.md) | Default local/container networking, independent filesystem and approval boundaries, offline configuration, migration, and platform validation | Implemented; macOS local and Docker Desktop offline checks; native Linux validation outstanding |
-| [17 - Extensibility](design/17-extensibility.md) | Implementation audit, trust boundaries, capability model, optional SDK/host and future applications | Proposal with an experimental [Goal pilot](../extensions/typescript/README.md) |
+| [17 - Extensibility](design/17-extensibility.md) | Implementation audit, trust boundaries, capability model, optional SDK/host and future applications | Proposal with an experimental [Goal pilot](../extensions/apps/goal/README.md) |
 | [18 - Context compaction optimization](design/18-context-compaction-optimization.md) | Observed large-history compaction cost, comparison with Claude Code/Codex/OpenCode/DeepSeek Harness, and phased optimization proposal | Draft proposal; not implemented |
 | [19 - Browser Linux demo](design/19-browser-linux-demo.md) | Website migration, 32-bit guest, TUI and Web integration, network bridge, snapshots, and release gates | P0 and P1 passed; P2+ pending |
 
@@ -189,9 +189,9 @@ implements bounded background commands behind the opt-in
 Linux 0.5.4-beta packages and `scripts/install.sh`), with explicit collection
 and opt-in completion delivery through `nxa-schedule`.
 
-Proposed follow-ups, in development order:
+Current milestone and proposed follow-ups, in development order:
 
-1. [Task 25: Core stabilization and modularization](tasks/25-core-stabilization-and-modularization.md) — deliver the `0.6.0-beta` core, define open extension boundaries, measure optional features and separate their distribution. `0.6.x` is the final core repair window; before `0.7` the core's responsibilities and stable contracts are frozen, with small reviewed evolution still allowed afterward.
+1. [Task 25: Core stabilization and modularization](tasks/25-core-stabilization-and-modularization.md) — [0.6.0-beta candidate](releases/v0.6.0-beta.md), [core inventory](tasks/25-core-stabilization-and-modularization.md#release-inventory), [distribution and migration](tasks/25-core-stabilization-and-modularization.md#25f--independent-distribution-and-migration) and [Task 26–28 boundary review](tasks/25-core-stabilization-and-modularization.md#check-the-boundary-against-the-next-three-tasks). `0.6.x` is the final core repair window before the `0.7` baseline.
 2. [Task 26: Conversation rewind](tasks/26-conversation-rewind.md) — return to a user message and edit it before resubmitting.
 3. [Task 27: Foreground to background](tasks/27-foreground-to-background.md) — move a running command into `/tasks` without restarting it.
 4. [Task 28: Code checkpoints](tasks/28-code-checkpoints.md) — restore tracked file edits through an optional extension, independently or alongside rewind.

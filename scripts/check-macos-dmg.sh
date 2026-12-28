@@ -31,3 +31,4 @@ python3 -B "$ROOT/scripts/check-unix-sessions.py" "$nxa"
 python3 -B "$ROOT/scripts/check-release-cli.py" "$nxa"
 python3 -B "$ROOT/crates/nxa-tui/tests/input_pressure.py" "$nxa" --multicall
 python3 -B "$ROOT/crates/nxa-tui/tests/stage3_parity.py" "$nxa" --multicall
+python3 -B "$ROOT/crates/nxa-tui/tests/core_workflow.py" "$nxa" --multicall

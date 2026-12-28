@@ -197,7 +197,7 @@ The public composition path creates/starts a gateway and its ownership record be
 
 ### F12 — P2: Align the provided image with the Bash execution contract
 
-**References:** [exec.rs:117](../../crates/nxa-container/src/exec.rs#L117), [Dockerfile:18](../../containers/workload/Dockerfile#L18).
+**References:** [exec.rs:117](../../crates/nxa-container/src/exec.rs#L117), [Dockerfile:18](../../extensions/apps/container/workload/Dockerfile#L18).
 
 The container adapter advertises `shell_command` and dispatches `/bin/bash -c`. The supplied minimal Alpine runtime installs CA certificates and checks `/bin/sh`, but does not install Bash. Its health check can therefore pass while the advertised shell form is unavailable. Custom task images containing Bash are a separate case.
 
@@ -364,7 +364,7 @@ Each package should be a separate focused change with its relevant tests. Do not
 | `python3 -B -m unittest discover -s tools/benchmarks -p 'test_*.py'` | 123 passed. Includes the local benchmark edits present during review. |
 | `python3 -B scripts/test-release.py` | 9 passed; no native artifact rebuild. |
 | `PATH="$PWD/target/debug:$PATH" python3 -B scripts/test-config.py` outside the sandbox | 18 passed, using temporary configurations and local fake services. |
-| `python3 -B -m unittest -v containers/test_policy.py` | 10 passed; pure policy tests, not Docker isolation evidence. |
+| `python3 -B -m unittest -v extensions/apps/container/test_policy.py` | 10 passed; pure policy tests, not Docker isolation evidence. |
 | `python3 -B -m unittest discover -s tools/perf -p 'test_*.py'` inside the sandbox | 282 run: 2 failures, 2 errors, 1 skip; unavailable process/RSS observations included explicit `/bin/ps` permission errors. |
 | Same performance-tool tests outside the sandbox | Passed: 282 run, 1 platform skip. These validate harness behavior, not new application performance numbers. |
 | Temporary current-runtime probes | Reproduced F02, F03 and F04 using fixture tools/providers; no real mutation or model request. |

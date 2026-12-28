@@ -38,7 +38,7 @@ optional Unix `nxa config` wizard (Python 3).
 ## Status snapshot
 
 - See `git status` and `git log` for the current worktree and revision.
-- Implementation stage: **0.5.4-beta.1**, built on the M0 runtime:
+- Implementation stage: **0.6.0-beta**, built on the M0 runtime:
   Chat Completions, OpenAI Responses, and Anthropic Messages adapters
   (`nxa-openai`, HTTP or
   HTTPS through verified TLS) and development-mode file
@@ -231,7 +231,7 @@ keeps the server token in memory without using the macOS Keychain. Restarting
 the service keeps the same token; quitting and relaunching generates a new
 one. If an older browser tab loses access, use **Open in Default Browser**
 again. **Open nxa** focuses the built-in window.
-The 0.5.4-beta macOS App package enables `container` and
+The integrated macOS App package enables `container` and
 `session-tasks-internal` by default; see [local App build and update
 rules](docs/testing.md#local-macos-app-build-and-update-rules) before rebuilding
 it locally.
@@ -264,12 +264,18 @@ local testing; it is not ready for direct public distribution.
 
 ### Experimental container mode
 
+Release builds with Container support include the host implementation.
+Only the experimental `container-companion` build requires a separately
+installed [backend and explicit operator path](extensions/apps/container/README.md#local-container-backend-companion).
+If that backend is unavailable, Container requests fail. Local mode works
+without installing it.
+
 An explicit prototype path is available with container-enabled builds, including
 the TUI and server installed by `scripts/install.sh`. This
 does **not** provide a validated isolation boundary: native Linux host/LAN,
 metadata, IPv6/DNS, and public-egress checks remain outstanding. Do not use it
 with secrets or valuable workspace data. The workspace is live-mounted and
-container tool calls can modify it. See [`containers/README.md`](containers/README.md)
+container tool calls can modify it. See [`extensions/apps/container/README.md`](extensions/apps/container/README.md)
 and the [container design](docs/design/11-container-execution.md) before opting
 in. In the TUI, Tab selects the next task's mode. A task that changes between
 Build and Plan recreates the environment before running, discards container-local
@@ -621,7 +627,7 @@ Search examines a bounded prefix and reports truncation; an incomplete final
 UTF-8 character at the byte boundary is excluded from that prefix.
 Container workers now require protocol version 2. Rebuild workload images from
 this revision before using container tools; old images fail explicitly rather
-than ignoring configured budgets (see [container build instructions](containers/README.md#build-and-checks)).
+than ignoring configured budgets (see [container build instructions](extensions/apps/container/README.md#build-and-checks)).
 
 ```sh
 cargo run -p nxa-tui --locked --offline -- --tools-root /path/to/project
@@ -1118,7 +1124,7 @@ existing development permissions; strict and container setups keep their own
 default labels and rules. Changing the badge affects new submissions only,
 not active or already queued runs.
 
-The macOS and Linux 0.5.4-beta packages enable
+The macOS and Linux release scripts enable
 `nxa-cli/session-tasks-internal` by default: new local development sessions
 on macOS/Linux can expose background-command views. Web provides `/tasks`
 and a task count button to open **Background commands** for explicit output

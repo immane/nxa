@@ -176,9 +176,9 @@ fields (`id`, `start_url`, `scope`) unchanged.
 - [ ] Update container name generation, ownership prefixes/labels, record
   paths and validators, inspection queries, and cleanup helpers as one unit.
   Review `crates/nxa-container/src/{gateway,ownership,workload}.rs`,
-  `containers/check-docker.sh`, and benchmark cleanup in
+  `extensions/apps/container/check-docker.sh`, and benchmark cleanup in
   `tools/benchmarks/swebench.py`; do not weaken identity checks.
-- [ ] Update `containers/workload/Dockerfile` and benchmark image build inputs,
+- [ ] Update `extensions/apps/container/workload/Dockerfile` and benchmark image build inputs,
   runtime entrypoints, healthchecks, tests, and docs together. Audit
   `tools/benchmarks/local_profiles.json`, `swebench-task-image.Dockerfile`,
   and benchmark support paths/markers. Local first-party image tags are not

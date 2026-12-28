@@ -1,12 +1,12 @@
 # Task 24: Session task scheduling
 
-**Status: 0.5.4-beta package feature, 2026-12-27.** The default Cargo
+**Status: Shipped in `0.5.4-beta.1`, 2026-12-28.** The default Cargo
 build has no background command tools. The macOS DMG, Linux release archive
 and `scripts/install.sh` enable `nxa-cli/session-tasks-internal` (forwarding
 to the Server, Headless and TUI crates), which enables explicit collection,
 opt-in delivery and 24D task views in new authenticated local development
 sessions on macOS/Linux. Ubuntu sandbox tests and macOS arm64 size and
-mounted checks passed. Linux package verification and release acceptance remain open.
+mounted checks passed. Extracted Linux package acceptance remains open.
 
 ## Goal
 
@@ -348,12 +348,54 @@ because sandbox PIDs are not host PIDs. The real Server SIGTERM/project-revocati
 fixture remains macOS-only. The overall run failed Clippy and the HTTP/stdio
 Explore parity test, which compared sessions with different tool capabilities.
 
+### Release evidence
+
+- [CI on `bf0e1077`](https://github.com/immane/nxa/actions/runs/52162472907)
+  passed Clippy and the complete Ubuntu and macOS suites, including
+  [HTTP/stdio Explore parity](../../crates/nxa-headless/tests/parity/explore.rs).
+  Only README translations, README and release notes changed between that
+  revision and `baae8ca2`; the tag's documentation-only CI skipped Rust jobs.
+- The [release workflow](https://github.com/immane/nxa/actions/runs/52162972714)
+  published [v0.5.4-beta.1](https://github.com/immane/nxa/releases/tag/v0.5.4-beta.1)
+  at `baae8ca2`. Keep the [shipped eligibility rules](../releases/v0.5.4-beta.1.md)
+  and `session-tasks-internal` enabled in both Task 25A images. The published
+  Linux x86_64 GNU archive is 2,438,049 B; the macOS arm64 DMG is 1,452,790 B.
+
+### Linux package preflight
+
+At `baae8ca2`, Docker Desktop on Apple Silicon running Linux amd64
+(`rust:1.99.0-bookworm`, esbuild 0.28.2) built a local 2,454,410 B archive
+with `python3 scripts/package-release.py --offline --output-dir /dist`.
+The installed ELF was 5,450,384 B. Installation into a path with spaces and
+the [release workflow](../../.github/workflows/release.yml) Unix session,
+CLI, input pressure and stage 3 parity checks passed. These local sizes
+are distinct from the published archive above.
+
+The standard `bwrap` probe could not create a namespace on Docker Desktop.
+Runs with modified container security settings or substituted `/proc`
+mounts are excluded from acceptance. The independent guest below passed
+both [unmodified sandbox probes](../../.github/workflows/ci.yml).
+
 ### Remaining release checks
 
-- Confirm Clippy and cross-transport parity in a green CI run.
-- Smoke-test the extracted Linux release archive in an eligible development
-  session. Verify task-view negotiation, command collection and cleanup.
-  Record the Linux measurements and release decision before Task 25.
+- [x] **Linux release baseline, 2026-12-28.** Downloaded the published
+  `nxa-0.5.4-beta.1-x86_64-unknown-linux-gnu.tar.gz` (SHA-256
+  `ee38a6886cb137c343223a6e5e133543af887af1f4c0d494b360906fe35229d2`),
+  verified the GitHub asset digest and installed into a path with spaces.
+  QEMU TCG booted an independent Debian x86_64 kernel
+  `6.1.0-50-cloud-amd64` with no external NIC. UID 1000 ran Debian
+  `bubblewrap` 0.8.0 with the original namespace and `/proc` settings.
+  The [installed CLI check](../../crates/nxa-tui/tests/linux_release_tasks.py)
+  negotiated `task-views-v1`, collected exit 7 and `collected` stdout,
+  and verified the live command's inherited descriptor disappeared on close.
+  Additional loopback probes passed HTTP task paging, stop, capacity,
+  failed-origin cancellation and SIGTERM, stdio EOF cleanup, strict and
+  missing-sandbox denials, both coding loops and workspace handoff.
+  The TUI initially reported `sandbox unavailable` under emulation; the
+  same `:tasks` check passed alone on a fresh boot, including confirmed
+  stop and process cleanup. Debian 12 also printed a weak `GLIBC_2.39`
+  symbol-version warning for the published executable. These results
+  establish the task baseline, not a new minimum glibc support promise.
 
 The 24D task views add Web `/tasks` with running-count/dialog
 controls and stdio TUI `:tasks`/`/tasks` views as described above; `Ctrl+B`,

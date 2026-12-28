@@ -81,6 +81,13 @@ rejects image flags. `--execution container` over `--stdio` requires an
 interactive terminal on the client, exactly like the in-process path; Helpers
 remain unavailable in container mode.
 
+The experimental `container-companion` multicall uses the same stdio
+contract. The operator supplies `NXA_CONTAINER_BACKEND` in the host
+environment, never in a session request. Its [private lifecycle channel](../../extensions/apps/container/README.md#protocol-and-failure-behavior)
+is independent of stdio revision 1. A missing or incompatible backend
+fails image resolution at startup; a later lost connection never authorizes
+local execution or replay.
+
 `--local-reasoning` enables sensitive reasoning events on every session
 runtime the child creates. It is only for a client that owns and displays the
 child's event stream locally, such as the TUI over its private pipe; such a

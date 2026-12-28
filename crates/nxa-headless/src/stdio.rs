@@ -472,6 +472,10 @@ fn validate_container_startup(options: &mut Options) -> Result<(), StartupFailur
     }
     #[cfg(all(unix, feature = "container"))]
     {
+        nxa_bootstrap::validate_backend_location(
+            options.tools_root.as_deref().expect("checked root"),
+        )
+        .map_err(|_| startup_failure(CONTAINER_WORKSPACE_REQUIRED))?;
         let resolve = |image: &str, label: &str| -> Result<String, StartupFailure> {
             let resolved = nxa_bootstrap::resolve_local_image(image).map_err(|error| StartupFailure {
                 message: CONTAINER_RESOLUTION_FAILED,

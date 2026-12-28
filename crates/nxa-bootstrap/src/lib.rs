@@ -570,6 +570,9 @@ fn valid_image_reference(image: &str) -> bool {
         && digest[7..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+#[cfg(all(unix, feature = "container"))]
+pub use nxa_container::validate_backend_location;
+
 /// Resolves a mutable local Docker reference to the immutable local image ID.
 ///
 /// This inspects only the local daemon and never pulls or builds an image. The

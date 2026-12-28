@@ -23,13 +23,13 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="1.44 MB と書かれた nxa のフロッピーディスク" width="216" /><br />
   <strong>フロッピーディスクに収まるコーディングエージェント。</strong><br />
-  1.39 MiB の Mac 向けダウンロード 1 つで、実行方法は 5 通り。<br />
+  1.39 MiB の Mac 向けディスクイメージ 1 つで、実行方法は 5 通り。<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="ライセンス: MIT" /></a>
-  <a href="../releases/v0.5.4-beta.1.md"><img src="https://img.shields.io/badge/Stage-0.5.4--beta.1-orange.svg" alt="ステージ: ベータ" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="ステージ: ベータ" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -49,6 +49,8 @@
 # nxa
 
 バグの追跡、コードベースの説明、変更の実施とチェックの実行を nxa に依頼できます。ターミナルでは **Tab** を押して **Plan** と **Build** を切り替えます。Web クライアントでは **Read only** を選ぶと、編集やコマンドなしで調査できます。同じ Rust ランタイムが両方のインターフェースとデスクトップアプリを駆動します。
+
+**[0.6.0-beta 候補](../releases/v0.6.0-beta.md)。** macOS と Linux では、Docker、プラグイン、SDK をインストールしなくても、プロジェクトを調査し、複数のファイルを編集し、チェックを実行して失敗を修正できます。v0.5.4-beta.1 からアップグレードしても、設定、保存済みセッション、プラグインの許可は維持されます。
 
 ## 実際の動作
 
@@ -119,7 +121,8 @@ flowchart TB
 
 | 計測項目 | 結果 |
 | --- | --- |
-| [macOS Apple Silicon DMG、v0.5.2-beta.1](https://github.com/immane/nxa/releases/tag/v0.5.2-beta.1) | **1,456,938 バイト** — App、Web クライアント、サーバー、CLI、TUI が 1.44 MB のフロッピーディスクに収まります。 |
+| [Apple Silicon DMG、ローカルの 0.6.0-beta 候補](../measurements.md#task-25-combined-macos-builds) | **1,457,770 バイト** — App、Web クライアント、サーバー、CLI、TUI が 1.44 MB のフロッピーディスクに収まります。 |
+| [ローカルサーバー、同じ Mac ビルド](../measurements.md#task-25-combined-macos-builds) | 7 回の起動で、起動から最初のヘルスチェック成功までの中央値が **18.5 ms** · アイドル時 RSS の中央値が **7.53 MiB**。モデルプロバイダーは設定されていませんでした。 |
 | [ウォームターミナル起動、M0 リファレンスビルド](../tasks/04-m0-gates.md) | Linux x86_64 で **12.4 ms** · macOS arm64 で **32.3 ms**。各ホスト 30 回の起動における最初の入力応答までの中央値で、モデルのレイテンシは含みません。 |
 | ローカル Playground VM で 10 ターン後の TUI + Headless | **3.35 MiB** の比例セットサイズ (PSS) · **7.63 MiB** の合算常駐セットサイズ (RSS)。 |
 
@@ -162,12 +165,13 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 - **変更をレビュー。** プロジェクトを検索し、ファイルをまたいで呼び出しを追跡し、サンドボックス化されたコマンドでチェックを実行します。編集前に差分を説明するよう nxa に依頼できます。
 - **モデルを選択。** Free を使用するか、DeepSeek、OpenAI、Anthropic、OpenRouter などのプロバイダーに接続するか、[Ollama をローカルで実行](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)できます。
 - **実行中も作業を継続。** Web とデスクトップでは、フォローアップをキューに入れたり、次のターンをステアリングしたり、独立した `/btw` 質問をしたりできます。対応するローカルプロジェクトでは、Helpers が並行して探索したり、別々のファイルを編集したりできます。
+- **バックグラウンドコマンドを確認。** macOS または Linux の新しいローカル開発セッションでは、Web またはパッケージ版 TUI で `/tasks` を使い、直近の出力を読んだりコマンドを停止したりできます。この候補では、複数のコマンドが同時に出力を生成したときにバイトが欠落する可能性があるバグを修正しました。
 - **続きから再開。** macOS では、App で会話を閉じて TUI で続行できます。セッションを復元しても、ツール呼び出しが再生されることはありません。
-- **タスクを自動化。** `nxa run "Explain HTTP 429"` で[ツールなしのプロンプト](../../QUICKSTART.md#run-one-prompt-from-the-command-line)を送信するか、[Python](../../extensions/python/README.md) または [TypeScript](../../extensions/typescript/README.md) から Headless セッションを操作します。
+- **タスクを自動化。** `nxa run "Explain HTTP 429"` で[ツールなしのプロンプト](../../QUICKSTART.md#run-one-prompt-from-the-command-line)を送信するか、[Python](../../extensions/sdk/python/README.md)、[Rust](../../extensions/sdk/rust/README.md) または [TypeScript](../../extensions/sdk/typescript/README.md) から Headless セッションを操作します。
 
 ## はじめに
 
-**macOS または Linux でアップグレードしますか？** まず[セッションストアを確認](../releases/v0.5.4-beta.1.md)してください。新しいインデックスには title フィールドが必要で、v0.5.2-beta.0 から移行するユーザーも対象です。スタンドアロンの移行スクリプトは macOS 専用です。
+下記のインストーラーは公開済みリリースを取得します。公開前に候補を試すには、[ソースからビルド](../../QUICKSTART.md#start-from-source)してください。macOS または Linux で v0.5.2-beta.4 以前からアップグレードする場合は、まず[アップグレードガイド](../releases/v0.5.2-beta.1.md)をお読みください。スタンドアロンの移行スクリプトは macOS 専用です。
 
 **ターミナル · macOS Apple Silicon / Linux x86_64**
 
@@ -230,7 +234,7 @@ flowchart TB
     Builtin["組み込み Rust コーディングツール"]
     Bridge["コマンドプラグインアダプター<br/>マニフェスト + サンドボックス化ランタイム"]
     Plugins["ユーザーインストールのローカルコマンド<br/>チェック、LSP、MCP ブリッジ"]
-    App["オプションのアプリケーションホスト / SDK<br/>TypeScript または Python、プライベート子プロセスまたはスコープ付き HTTP"]
+    App["オプションのアプリケーションホスト / SDK<br/>Python · Rust · TypeScript"]
     Extension["nxa-extensions<br/>スコープ付きグラント、レシート、観測、プロトコル"]
 
     TUI <-->|コマンド / イベント| Headless
@@ -259,6 +263,8 @@ flowchart TB
 
 <details>
 <summary>コンテナのトポロジー</summary>
+
+ローカル実行がデフォルトです。macOS と Linux のパッケージには、Docker を明示的に選択するプロジェクト向けのコンテナバックエンドが含まれています。図はこの統合経路を示しています。[実験的なコンパニオン](../../extensions/apps/container/README.md#local-container-backend-companion)には、一致するホストビルドと明示的なバックエンドパスが必要です。そのバックエンドが利用できない場合、nxa はコマンドをローカルで実行せずに停止します。
 
 ```mermaid
 flowchart LR
@@ -339,7 +345,8 @@ sequenceDiagram
 ### 拡張機能
 
 - **nxa にツールを追加。** Web またはデスクトップの **Settings → Plugins** でローカルコマンドのマニフェストをインポートします。[オプションのプラグイン](../../plugins/README.md)は、Git レビュー、プロジェクトチェック、ドキュメント検索、LSP ナビゲーション、および選択した stdio MCP ツールへのブリッジを追加します。[プラグインガイド](../design/04-tool-plugins.md)
-- **アプリケーションに nxa を追加。** [拡張 SDK](../../extensions/README.md)は、プライベートな Headless セッションと、実験的なホスト有効化 HTTP/SSE 制御 API をサポートします。[Goal の例](../../extensions/typescript/README.md)、[プロトコル](../../extensions/protocol/)、[制御契約](../contracts/07-extension-control.md)を参照してください。
+- **nxa を中心にアプリケーションを構築。** [Python、Rust、TypeScript SDK](../../extensions/README.md)は同じ[プロトコル](../../extensions/protocol/)を使用します。プライベートな Headless 子プロセスを開始するか、[スコープ付き HTTP/SSE 制御](../contracts/07-extension-control.md)を明示的に有効にした信頼済みホストに接続します。ホストは認証情報、権限、承認の制御を保持します。
+- **スタンドアロンアプリを試す。** [Goal](../../extensions/apps/goal/README.md)はモデルにテストを選択させ、その選択が指定したラベルを網羅していることを検証します。テストは実行しません。実験的な [Goal 1.0.0 パッケージ](../../extensions/apps/goal/README.md#independent-local-distribution-experimental)は、nxa とは独立してインストールまたはロールバックできます。macOS または Linux で Node.js 22.18.0 以降が必要です。
 
 ## 安全性と信頼
 
@@ -347,7 +354,7 @@ sequenceDiagram
 
 ## プロジェクトの状態
 
-**0.5.4-beta.1.** nxa はベータ版です。アプリケーションレベルの拡張制御は実験的でオプトインです。[リリースノート](../releases/v0.5.4-beta.1.md)、[開発マイルストーン](../tasks/08-architecture-migration.md)、[コントリビュートガイド](../../CONTRIBUTING.md)を参照してください。
+**0.6.0-beta はリリース候補です。** `0.6.x` 系列は修正と互換性に重点を置いています。アプリケーションレベルの拡張制御は引き続き実験的でオプトインです。[候補リリースノート](../releases/v0.6.0-beta.md)、[プラットフォームチェックと残りのリリース手順](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)、[コントリビュートガイド](../../CONTRIBUTING.md)を参照してください。
 
 ### テストとエビデンス
 

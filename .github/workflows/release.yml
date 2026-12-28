@@ -100,6 +100,37 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Keep the build's glibc baseline. The 24.04 runner denies bwrap's UID
+  # mapping; verify the exact uploaded archive under the newer stock policy.
+  linux-sandbox:
+    needs: unix
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist
+      - name: Verify installed Linux sandbox and task lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y bubblewrap
+          bash scripts/check-linux-sandbox.sh
+          (cd dist && sha256sum --check --strict ./*.sha256)
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          tar -xzf dist/nxa-*-x86_64-unknown-linux-gnu.tar.gz -C "$scratch"
+          python3 "$scratch"/nxa-*/install.py "$scratch/install with spaces/bin"
+          nxa="$scratch/install with spaces/bin/nxa"
+          python3 -B crates/nxa-tui/tests/linux_release_tasks.py "$nxa"
+          python3 -B crates/nxa-tui/tests/core_workflow.py "$nxa" --multicall
+
   webvm:
     name: WebVM i686 musl
     runs-on: ubuntu-24.04
@@ -176,7 +207,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [unix, windows, webvm]
+    needs: [unix, linux-sandbox, windows, webvm]
     if: github.event_name == 'push' || inputs.tag != ''
     permissions:
       contents: write

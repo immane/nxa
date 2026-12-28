@@ -19,7 +19,7 @@ pub enum ContainerAllocation {
     Dedicated,
 }
 
-#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProjectMount {
     pub name: String,
@@ -28,7 +28,10 @@ pub(crate) struct ProjectMount {
     pub writable: bool,
 }
 
-fn validate_projects(primary: &Path, projects: &[ProjectMount]) -> Result<(), ContainerError> {
+pub(crate) fn validate_projects(
+    primary: &Path,
+    projects: &[ProjectMount],
+) -> Result<(), ContainerError> {
     let home = std::env::var_os("HOME").and_then(|path| std::fs::canonicalize(path).ok());
     let invalid = ContainerError::InvalidWorkspace;
     if primary.canonicalize().as_deref().ok() != Some(primary) {
