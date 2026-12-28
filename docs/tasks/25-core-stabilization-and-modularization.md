@@ -756,6 +756,14 @@ migration instructions to the [core inventory](#release-inventory) and
 | Windows x64 | [Native Windows tests and desktop build](https://github.com/immane/nxa/actions/runs/52233065127) and [extracted CLI smoke](https://github.com/immane/nxa/actions/runs/52233065443/job/161525079110) passed on `windows-2025` at `6ec92b86` (ZIP 2,850,260 B). | Interactive desktop and real MXC verification remain open. |
 | Linux x64 | Installed GNU archive passed the [task and sandbox checks](24-session-task-scheduling.md#remaining-release-checks) and both local coding loops in an independent Debian x86_64 guest. | Repeat on the clean release revision in Ubuntu CI. |
 
+**Cross-platform build rehearsal.** At `5249a559`, the
+[build-only workflow](https://github.com/immane/nxa/actions/runs/52234717819)
+produced seven artifacts and seven matching SHA-256 sidecars. The macOS DMG
+was 1,453,078 B. The [Linux sandbox job](https://github.com/immane/nxa/actions/runs/52234717819/job/161532173009)
+verified the Ubuntu 24.04 archive on Ubuntu 26.04 with Bubblewrap 0.11.1,
+including task collection, cleanup and both coding loops. These CI artifacts
+are distinct from the local measurements and the final release.
+
 **Linux candidate.** Built offline with `rust:1.99.0-bookworm` (amd64),
 esbuild 0.28.2 and `python3 scripts/package-release.py --offline --output-dir /dist`.
 The manifest records `source_dirty: true`, `release-linux-package` and

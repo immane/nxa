@@ -23,7 +23,7 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="标有 1.44 MB 的 nxa 软盘" width="216" /><br />
   <strong>一张软盘就能装下的编码智能体。</strong><br />
-  一次 1.39 MiB 的 Mac 下载。五种运行方式。<br />
+  一份 1.39 MiB 的 Mac 磁盘映像。五种运行方式。<br />
   <sub>应用 · Web · 服务器 · CLI · TUI</sub>
 </p>
 
@@ -40,6 +40,8 @@
 # nxa
 
 让 nxa 追踪缺陷、解释代码库，或做出修改并运行检查。在终端中，按 **Tab** 可在 **Plan** 和 **Build** 之间切换。在 Web 客户端中，选择 **Read only** 即可在不编辑文件或执行命令的情况下进行调查。同一个 Rust 运行时同时驱动这两种界面和桌面应用。
+
+**[0.6.0-beta 候选版](../releases/v0.6.0-beta.md)**：在 macOS 和 Linux 上，无需安装 Docker、插件或 SDK，就能浏览项目、跨文件修改代码、运行检查并修复发现的问题。从 v0.5.4-beta.1 升级时，现有配置、已保存的会话和插件授权都会保留。
 
 ## 实际效果
 
@@ -111,7 +113,8 @@ flowchart TB
 
 | 测量项目 | 结果 |
 | --- | --- |
-| [macOS Apple Silicon DMG，v0.5.2-beta.1](https://github.com/immane/nxa/releases/tag/v0.5.2-beta.1) | **1,456,938 字节**——App、Web 客户端、服务器、CLI 和 TUI 都能装在一张 1.44 MB 的软盘里。 |
+| [Apple Silicon DMG，本地 0.6.0-beta 候选版本](../measurements.md#task-25-combined-macos-builds) | **1,457,770 字节**——App、Web 客户端、服务器、CLI 和 TUI 都能装在一张 1.44 MB 的软盘里。 |
+| [同一 Mac 版本的本地服务器](../measurements.md#task-25-combined-macos-builds) | 未配置模型提供商时，七次启动到首次通过健康检查的耗时中位数为 **18.5 ms**，空闲时的 RSS 中位数为 **7.53 MiB**。 |
 | [终端热启动，M0 参考构建](../tasks/04-m0-gates.md) | Linux x86_64 上 **12.4 ms** · macOS arm64 上 **32.3 ms**。每个主机 30 次启动中首次输入响应的中位数时间，不包含模型延迟。 |
 | 本地 Playground 虚拟机中 10 轮后的 TUI + Headless | **3.35 MiB** 比例集大小（PSS）· **7.63 MiB** 合计常驻集大小（RSS）。 |
 
@@ -154,12 +157,13 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 - **审查变更。** 搜索项目，跨文件追踪调用，并用沙箱化命令运行检查。在编辑前让 nxa 解释差异。
 - **选择你的模型。** 使用 Free，连接 DeepSeek、OpenAI、Anthropic 或 OpenRouter 等提供商，或在本地运行 [Ollama](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)。
 - **在运行期间继续工作。** 在 Web 和桌面端，可以排队后续消息、引导下一轮，或提出独立的 `/btw` 问题。在受支持的本地项目中，Helpers 可以并行探索或编辑不同的文件。
+- **检查后台命令。** 在 macOS 或 Linux 上新建的本地开发会话中，可在 Web 或打包的 TUI 中使用 `/tasks` 查看最近的输出或停止命令。该候选版本修复了一个在多个命令同时产生输出时可能丢失字节的缺陷。
 - **从上次中断处继续。** 在 macOS 上，可以在 App 中关闭对话，再到 TUI 中继续。恢复会话绝不会重放工具调用。
-- **自动化任务。** 使用 `nxa run "Explain HTTP 429"` 发送[无工具的提示词](../../QUICKSTART.md#run-one-prompt-from-the-command-line)，或从 [Python](../../extensions/sdk/python/README.md) 或 [TypeScript](../../extensions/sdk/typescript/README.md) 驱动 Headless 会话。
+- **自动化任务。** 使用 `nxa run "Explain HTTP 429"` 发送[无工具的提示词](../../QUICKSTART.md#run-one-prompt-from-the-command-line)，或从 [Python](../../extensions/sdk/python/README.md)、[Rust](../../extensions/sdk/rust/README.md) 或 [TypeScript](../../extensions/sdk/typescript/README.md) 驱动 Headless 会话。
 
 ## 开始使用
 
-**在 macOS 或 Linux 上升级？** [请先查看 0.6.0-beta 候选发布说明](../releases/v0.6.0-beta.md)。从 v0.5.4-beta.1 升级无需迁移默认配置、会话历史或插件授权。更早的会话存储请先按其中链接的 v0.5.2-beta.1 升级指南操作；独立的迁移脚本仅适用于 macOS。
+下方的安装程序会获取已发布的版本。若要在发布前试用候选版本，请[从源码构建](../../QUICKSTART.md#start-from-source)。在 macOS 或 Linux 上，如果你从 v0.5.2-beta.4 或更早版本升级，请先阅读[升级指南](../releases/v0.5.2-beta.1.md)。独立的迁移脚本仅适用于 macOS。
 
 **终端 · macOS Apple Silicon / Linux x86_64**
 
@@ -223,7 +227,7 @@ flowchart TB
     Builtin["内置 Rust 编码工具"]
     Bridge["命令插件适配器<br/>清单 + 沙箱化运行时"]
     Plugins["用户安装的本地命令<br/>检查、LSP、MCP 桥接"]
-    App["可选应用宿主 / SDK<br/>TypeScript 或 Python，私有子进程或限定范围的 HTTP"]
+    App["可选应用宿主 / SDK<br/>Python · Rust · TypeScript"]
     Extension["nxa-extensions<br/>限定范围授权、回执、观察、协议"]
 
     TUI <-->|命令 / 事件| Headless
@@ -252,6 +256,8 @@ flowchart TB
 
 <details>
 <summary>容器拓扑</summary>
+
+命令默认在本地执行。macOS 和 Linux 发行包内置了容器后端，只有为项目选择 Docker 后才会启用，如下图所示。若要试用[实验性独立后端](../../extensions/apps/container/README.md#local-container-backend-companion)，需要配套的宿主程序，并手动指定后端路径。后端不可用时，nxa 会停止执行，不会改在本地运行命令。
 
 ```mermaid
 flowchart LR
@@ -332,7 +338,8 @@ sequenceDiagram
 ### 扩展
 
 - **为 nxa 添加工具。** 在 Web 或桌面端的**设置 → 插件**中导入本地命令清单。[可选插件](../../plugins/README.md)添加 Git 审查、项目检查、文档获取、LSP 导航，以及针对选定 stdio MCP 工具的桥接。[插件指南](../design/04-tool-plugins.md)
-- **将 nxa 添加到应用程序中。** [扩展 SDK](../../extensions/README.md)支持私有 Headless 会话，以及需由宿主启用的实验性 HTTP/SSE 控制 API。请参阅 [Goal 示例](../../extensions/apps/goal/README.md)、[协议](../../extensions/protocol/)和[控制契约](../contracts/07-extension-control.md)。
+- **围绕 nxa 构建应用程序。** [Python、Rust 和 TypeScript SDK](../../extensions/README.md)使用相同的[协议](../../extensions/protocol/)。可以启动私有的 Headless 子进程，或连接到显式启用[限定范围的 HTTP/SSE 控制](../contracts/07-extension-control.md)的受信任宿主。宿主保留对凭据、权限和审批的控制权。
+- **试用独立应用。** [Goal](../../extensions/apps/goal/README.md)会要求模型选择测试，并验证所选测试覆盖你的标签。它不会运行测试。可以独立于 nxa 安装或回滚实验性的 [Goal 1.0.0 包](../../extensions/apps/goal/README.md#independent-local-distribution-experimental)。在 macOS 或 Linux 上需要 Node.js 22.18.0 或更高版本。
 
 ## 安全与信任
 
@@ -341,7 +348,7 @@ sequenceDiagram
 
 ## 项目状态
 
-**0.6.0-beta。** nxa 处于 Beta 阶段。应用级扩展控制属于实验性功能，需显式启用。请参阅[发布说明](../releases/v0.6.0-beta.md)、[开发里程碑](../tasks/08-architecture-migration.md)和[参与贡献指南](../../CONTRIBUTING.md)。
+**0.6.0-beta 是发布候选版本。** `0.6.x` 系列专注于修复和兼容性。应用级扩展控制仍属实验性功能，需显式启用。请参阅[候选版本说明](../releases/v0.6.0-beta.md)、[平台检查和剩余发布步骤](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)以及[参与贡献指南](../../CONTRIBUTING.md)。
 
 ### 测试与证据
 

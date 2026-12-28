@@ -23,7 +23,7 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="disquette nxa étiquetée 1,44 Mo" width="216" /><br />
   <strong>Un agent de codage qui tient sur une disquette.</strong><br />
-  Un seul téléchargement Mac de 1,39 MiB. Cinq façons de l'utiliser.<br />
+  Une seule image disque Mac de 1,39 MiB. Cinq façons de l'utiliser.<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 
@@ -45,6 +45,12 @@ modification et d'exécuter les vérifications. Dans le terminal, appuyez sur
 **Read only** pour investiguer sans effectuer de modification ni exécuter de
 commande. Le même runtime Rust propulse ces deux interfaces et les applications
 de bureau.
+
+**[Candidat 0.6.0-beta](../releases/v0.6.0-beta.md).** Sous macOS et Linux, vous
+pouvez inspecter un projet, modifier plusieurs fichiers, exécuter des
+vérifications et corriger les échecs sans installer Docker, ni plugins, ni SDK.
+Une mise à niveau depuis la v0.5.4-beta.1 conserve votre configuration, vos
+sessions enregistrées et vos autorisations de plugins.
 
 ## En action
 
@@ -129,7 +135,8 @@ flowchart TB
 
 | Mesure | Résultat |
 | --- | --- |
-| [DMG macOS Apple Silicon, v0.5.2-beta.1](https://github.com/immane/nxa/releases/tag/v0.5.2-beta.1) | **1 456 938 octets** — l'App, le client Web, le serveur, la CLI et la TUI tiennent sur une disquette de 1,44 Mo. |
+| [DMG Apple Silicon, candidat 0.6.0-beta local](../measurements.md#task-25-combined-macos-builds) | **1 457 770 octets** — l'App, le client Web, le serveur, la CLI et la TUI tiennent sur une disquette de 1,44 Mo. |
+| [Serveur local, même build Mac](../measurements.md#task-25-combined-macos-builds) | **18,5 ms** de médiane entre le lancement et le premier contrôle de santé réussi sur sept démarrages · **7,53 MiB** de RSS médian au repos. Aucun fournisseur de modèle n'était configuré. |
 | [Démarrage à chaud du terminal, builds de référence M0](../tasks/04-m0-gates.md) | **12,4 ms** sous Linux x86_64 · **32,3 ms** sous macOS arm64. Temps médian jusqu'à la première réponse à la saisie sur 30 lancements par hôte, hors latence du modèle. |
 | TUI + Headless après 10 tours dans une VM Playground locale | **3,35 MiB** de proportional set size (PSS) · **7,63 MiB** de resident set size (RSS) cumulé. |
 
@@ -210,23 +217,28 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
   invite de suivi en file d'attente, orientez le tour suivant ou posez une
   question distincte `/btw`. Sur les projets locaux pris en charge, les Helpers
   peuvent explorer en parallèle ou modifier des fichiers distincts.
+- **Vérifier une commande en arrière-plan.** Dans une nouvelle session de
+  développement locale sous macOS ou Linux, utilisez `/tasks` dans Web ou dans la
+  TUI empaquetée pour lire la sortie récente ou arrêter une commande. Le candidat
+  corrige un bug qui pouvait perdre des octets lorsque plusieurs commandes
+  produisaient une sortie en même temps.
 - **Reprendre là où vous en étiez.** Sur macOS, fermez une conversation dans
   l'App et poursuivez-la dans la TUI. La restauration d'une session ne rejoue
   jamais les appels d'outils.
 - **Automatiser une tâche.** Envoyez une
   [invite sans outils](../../QUICKSTART.md#run-one-prompt-from-the-command-line)
   avec `nxa run "Explain HTTP 429"`, ou pilotez une session Headless depuis
-  [Python](../../extensions/sdk/python/README.md) ou
+  [Python](../../extensions/sdk/python/README.md), [Rust](../../extensions/sdk/rust/README.md) ou
   [TypeScript](../../extensions/sdk/typescript/README.md).
 
 ## Premiers pas
 
-**Vous effectuez une mise à niveau sous macOS ou Linux ?** [Consultez d'abord
-les notes candidates 0.6.0-beta](../releases/v0.6.0-beta.md). Depuis
-v0.5.4-beta.1, aucune migration de la configuration par défaut, de l'historique
-des sessions ou des autorisations de plugins n'est requise. Pour les stockages
-plus anciens, suivez d'abord le guide de mise à niveau v0.5.2-beta.1 qui y est
-lié ; le script de migration autonome n'est disponible que sous macOS.
+Les installateurs ci-dessous récupèrent une version publiée. Pour essayer le
+candidat avant sa publication, [compilez depuis les sources](../../QUICKSTART.md#start-from-source).
+Sous macOS ou Linux, si vous effectuez une mise à niveau depuis la
+v0.5.2-beta.4 ou une version antérieure, lisez d'abord le
+[guide de mise à niveau](../releases/v0.5.2-beta.1.md). Le script de migration
+autonome n'est disponible que sous macOS.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -312,7 +324,7 @@ flowchart TB
     Builtin["Outils de codage Rust intégrés"]
     Bridge["Adaptateur de plugin de commande<br/>Manifeste + runtime sandboxé"]
     Plugins["Commandes locales installées par l'utilisateur<br/>vérifications, LSP, pont MCP"]
-    App["Hôte d'application / SDK optionnel<br/>TypeScript ou Python, processus enfant privé ou HTTP étendu"]
+    App["Hôte d'application / SDK optionnel<br/>Python · Rust · TypeScript"]
     Extension["nxa-extensions<br/>Grants étendus, reçus, observation, protocole"]
 
     TUI <-->|Commandes / événements| Headless
@@ -341,6 +353,13 @@ flowchart TB
 
 <details>
 <summary>Topologie des conteneurs</summary>
+
+L'exécution locale est le mode par défaut. Les paquets macOS et Linux incluent le
+backend de conteneurs pour les projets qui sélectionnent explicitement Docker.
+Le diagramme montre ce chemin intégré. Un [outil d'accompagnement expérimental](../../extensions/apps/container/README.md#local-container-backend-companion)
+exige un build hôte correspondant et un chemin explicite vers le backend. Si ce
+backend est indisponible, nxa s'arrête plutôt que d'exécuter la commande
+localement.
 
 ```mermaid
 flowchart LR
@@ -427,12 +446,19 @@ sequenceDiagram
   vérifications de projet, la récupération de documentation, la navigation LSP
   et un pont vers certains outils MCP stdio.
   [Guide des plugins](../design/04-tool-plugins.md)
-- **Ajouter nxa à une application.** Les
-  [SDK d'extension](../../extensions/README.md) prennent en charge des sessions
-  Headless privées et une API de contrôle HTTP/SSE expérimentale, activée par
-  l'hôte. Voir l'[exemple Goal](../../extensions/apps/goal/README.md), le
-  [protocole](../../extensions/protocol/) et le
-  [contrat de contrôle](../contracts/07-extension-control.md).
+- **Construire une application autour de nxa.** Les
+  [SDK Python, Rust et TypeScript](../../extensions/README.md) utilisent le même
+  [protocole](../../extensions/protocol/). Démarrez un processus enfant Headless
+  privé ou connectez-vous à un hôte de confiance qui active explicitement le
+  [contrôle HTTP/SSE à portée limitée](../contracts/07-extension-control.md).
+  L'hôte conserve le contrôle des identifiants, des autorisations et des
+  approbations.
+- **Essayer une application autonome.** [Goal](../../extensions/apps/goal/README.md)
+  demande à un modèle de sélectionner des tests et vérifie que la sélection
+  couvre vos étiquettes. Il n'exécute pas les tests. Installez le
+  [paquet Goal 1.0.0 expérimental](../../extensions/apps/goal/README.md#independent-local-distribution-experimental)
+  indépendamment de nxa ou revenez à une version antérieure. Il nécessite
+  Node.js 22.18.0 ou version ultérieure sous macOS ou Linux.
 
 ## Sécurité et confiance
 
@@ -446,11 +472,12 @@ pas les modifications. L'exécution en conteneur est expérimentale.
 
 ## État du projet
 
-**0.6.0-beta.** nxa est en bêta. Le contrôle d'extensions au niveau application
-est expérimental et optionnel. Voir les
-[notes de version](../releases/v0.6.0-beta.md), les
-[jalons de développement](../tasks/08-architecture-migration.md) et le
-[guide de contribution](../../CONTRIBUTING.md).
+**0.6.0-beta est un candidat de version.** La série `0.6.x` se concentre sur
+les correctifs et la compatibilité. Le contrôle d'extensions au niveau
+application reste expérimental et optionnel. Voir les
+[notes du candidat](../releases/v0.6.0-beta.md), les
+[vérifications de plateforme et les étapes de publication restantes](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)
+et le [guide de contribution](../../CONTRIBUTING.md).
 
 ### Tests et preuves
 

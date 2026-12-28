@@ -23,7 +23,7 @@
 <p align="center">
   <img src="../icons/nxa-floppy.svg" alt="disquete nxa etiquetado 1.44 MB" width="216" /><br />
   <strong>Un agente de programación que cabe en un disquete.</strong><br />
-  Una descarga para Mac de 1.39 MiB. Cinco formas de ejecutarlo.<br />
+  Una imagen de disco para Mac de 1.39 MiB. Cinco formas de ejecutarlo.<br />
   <sub>App · Web · Server · CLI · TUI</sub>
 </p>
 
@@ -44,6 +44,12 @@ ejecute las comprobaciones. En la terminal, pulsa **Tab** para alternar entre
 **Plan** y **Build**. En el cliente Web, elige **Solo lectura** para investigar
 sin ediciones ni comandos. El mismo runtime de Rust impulsa ambas interfaces y
 las aplicaciones de escritorio.
+
+**[Candidato 0.6.0-beta](../releases/v0.6.0-beta.md).** En macOS y Linux, puedes
+inspeccionar un proyecto, editar varios archivos, ejecutar comprobaciones y
+corregir fallos sin instalar Docker, plugins ni un SDK. Actualizar desde la
+v0.5.4-beta.1 conserva tu configuración, tus sesiones guardadas y tus permisos
+de plugins.
 
 ## Véalo en acción
 
@@ -127,7 +133,8 @@ flowchart TB
 
 | Medición | Resultado |
 | --- | --- |
-| [DMG de macOS Apple Silicon, v0.5.2-beta.1](https://github.com/immane/nxa/releases/tag/v0.5.2-beta.1) | **1,456,938 bytes** — la App, el cliente Web, el servidor, la CLI y la TUI caben en un disquete de 1.44 MB. |
+| [DMG de Apple Silicon, candidato local 0.6.0-beta](../measurements.md#task-25-combined-macos-builds) | **1,457,770 bytes** — la App, el cliente Web, el servidor, la CLI y la TUI caben en un disquete de 1.44 MB. |
+| [Servidor local, misma compilación de Mac](../measurements.md#task-25-combined-macos-builds) | **18.5 ms** de mediana desde el lanzamiento hasta la primera comprobación de estado satisfactoria en siete inicios · **7.53 MiB** de RSS mediana en reposo. No se configuró ningún proveedor de modelo. |
 | [Arranque en caliente de la terminal, compilaciones de referencia M0](../tasks/04-m0-gates.md) | **12.4 ms** en Linux x86_64 · **32.3 ms** en macOS arm64. Mediana del tiempo hasta la primera respuesta de entrada en 30 lanzamientos por host, sin incluir la latencia del modelo. |
 | TUI + Headless tras 10 turnos en una VM local del Playground | **3.35 MiB** de tamaño de conjunto proporcional (PSS) · **7.63 MiB** de tamaño de conjunto residente (RSS) sumado. |
 
@@ -206,16 +213,23 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
   una indicación de seguimiento, orienta el siguiente turno o haz una pregunta
   independiente con `/btw`. En proyectos locales compatibles, los Helpers pueden
   explorar en paralelo o editar archivos distintos.
+- **Comprueba un comando en segundo plano.** En una nueva sesión de desarrollo
+  local en macOS o Linux, usa `/tasks` en Web o en la TUI empaquetada para leer
+  la salida reciente o detener un comando. El candidato corrige un error que
+  podía perder bytes cuando varios comandos producían salida a la vez.
 - **Retoma donde lo dejaste.** En macOS, cierra una conversación en la App y
   continúa en la TUI. Restaurar una sesión nunca repite llamadas a herramientas.
 - **Automatiza una tarea.** Envía una [indicación sin herramientas](../../QUICKSTART.md#run-one-prompt-from-the-command-line)
-  con `nxa run "Explain HTTP 429"`, o controla una sesión Headless desde [Python](../../extensions/sdk/python/README.md)
+  con `nxa run "Explain HTTP 429"`, o controla una sesión Headless desde [Python](../../extensions/sdk/python/README.md), [Rust](../../extensions/sdk/rust/README.md)
   o [TypeScript](../../extensions/sdk/typescript/README.md).
 
 ## Primeros pasos
 
-**¿Actualizas en macOS o Linux?** [Revisa primero las notas candidatas de 0.6.0-beta](../releases/v0.6.0-beta.md).
-Desde v0.5.4-beta.1 no se requiere migrar la configuración predeterminada, el historial de sesiones ni los permisos de plugins. Para almacenes más antiguos, sigue primero la guía de actualización de v0.5.2-beta.1 enlazada allí; el script de migración independiente es solo para macOS.
+Los instaladores de abajo descargan una versión publicada. Para probar el
+candidato antes de su publicación, [compila desde el código fuente](../../QUICKSTART.md#start-from-source).
+En macOS o Linux, si actualizas desde la v0.5.2-beta.4 o una versión anterior,
+lee primero la [guía de actualización](../releases/v0.5.2-beta.1.md). El script
+de migración independiente es solo para macOS.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -300,7 +314,7 @@ flowchart TB
     Builtin["Herramientas de programación Rust integradas"]
     Bridge["Adaptador de plugins de comandos<br/>Manifiesto + runtime en sandbox"]
     Plugins["Comandos locales instalados por el usuario<br/>comprobaciones, LSP, puente MCP"]
-    App["Host de aplicación opcional / SDK<br/>TypeScript o Python, hijo privado o HTTP con alcance"]
+    App["Host de aplicación opcional / SDK<br/>Python · Rust · TypeScript"]
     Extension["nxa-extensions<br/>Concesiones con alcance, recibos, observación, protocolo"]
 
     TUI <-->|Comandos / eventos| Headless
@@ -329,6 +343,13 @@ flowchart TB
 
 <details>
 <summary>Topología de contenedores</summary>
+
+La ejecución local es el modo predeterminado. Los paquetes para macOS y Linux
+incluyen el backend de contenedores para proyectos que seleccionan Docker
+explícitamente. El diagrama muestra esta ruta integrada. Un [complemento experimental](../../extensions/apps/container/README.md#local-container-backend-companion)
+requiere una compilación del host que coincida y una ruta explícita al backend.
+Si ese backend no está disponible, nxa se detiene en lugar de ejecutar el comando
+localmente.
 
 ```mermaid
 flowchart LR
@@ -414,10 +435,18 @@ sequenceDiagram
   añaden revisión de Git, comprobaciones de proyecto, consulta de documentación,
   navegación LSP y un puente para herramientas MCP stdio seleccionadas.
   [Guía de plugins](../design/04-tool-plugins.md)
-- **Añade nxa a una aplicación.** Los [SDK de extensión](../../extensions/README.md)
-  admiten sesiones Headless privadas y una API de control HTTP/SSE experimental
-  habilitada por el host. Consulta el [ejemplo Goal](../../extensions/apps/goal/README.md),
-  el [protocolo](../../extensions/protocol/) y el [contrato de control](../contracts/07-extension-control.md).
+- **Construye una aplicación en torno a nxa.** Los
+  [SDK de Python, Rust y TypeScript](../../extensions/README.md) usan el mismo
+  [protocolo](../../extensions/protocol/). Inicia un proceso hijo Headless privado
+  o conéctate a un host de confianza que habilite explícitamente el
+  [control HTTP/SSE con alcance](../contracts/07-extension-control.md). El host
+  conserva el control de las credenciales, los permisos y las aprobaciones.
+- **Prueba una aplicación independiente.** [Goal](../../extensions/apps/goal/README.md)
+  pide a un modelo que seleccione pruebas y verifica que la selección cubra tus
+  etiquetas. No ejecuta las pruebas. Instala el
+  [paquete experimental Goal 1.0.0](../../extensions/apps/goal/README.md#independent-local-distribution-experimental)
+  de forma independiente de nxa o vuelve a una versión anterior. Requiere
+  Node.js 22.18.0 o posterior en macOS o Linux.
 
 ## Seguridad y confianza
 
@@ -431,10 +460,12 @@ deshace los cambios. La ejecución en contenedores es experimental.
 
 ## Estado del proyecto
 
-**0.6.0-beta.** nxa está en beta. El control de extensiones a nivel de
-aplicación es experimental y opcional. Consulta las [notas de la versión](../releases/v0.6.0-beta.md),
-los [hitos de desarrollo](../tasks/08-architecture-migration.md) y la
-[guía de contribución](../../CONTRIBUTING.md).
+**0.6.0-beta es un candidato de lanzamiento.** La serie `0.6.x` se centra en
+correcciones y compatibilidad. El control de extensiones a nivel de aplicación
+sigue siendo experimental y opcional. Consulta las
+[notas del candidato](../releases/v0.6.0-beta.md), las
+[comprobaciones de plataforma y los pasos de lanzamiento pendientes](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)
+y la [guía de contribución](../../CONTRIBUTING.md).
 
 ### Pruebas y evidencia
 
