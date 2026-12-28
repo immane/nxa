@@ -2,7 +2,8 @@
 
 **Status (2026-12-29): 22W-A through 22W-F implemented and natively tested on
 Windows 11 x64 MSVC; not yet shipped.** Native storage, backend, client,
-maintenance CLI and legacy-removal evidence is recorded below and in
+maintenance CLI, legacy-removal, installed portable-package smoke and
+history read/working-set measurement evidence is recorded below and in
 [measurements](../measurements.md). Remaining release gates are explicit
 public-flag confirmation, packaged Beta desktop/MXC and disposable-profile
 acceptance, hardware power-loss durability evidence, and a fresh signed
@@ -571,8 +572,20 @@ Windows 11 x64 tests cover managed Server round trips, desktop selection
 persistence and deletion across restarts, two-process history contention,
 restore/continue/delete, legacy layout refusal without changes, CLI read-only
 inspection snapshots and stale-token retry, and Server↔Headless continuity on
-one checkout. These public selector names remain the proposed choices above
-and await explicit owner confirmation before shipping; full Windows Beta
+one checkout. TUI tests cover restore-and-continue through the shared Windows
+store, rejection of `session.source = "local"` and custom shared paths, and
+stdio `--history-default` forwarding. `scripts/check-windows-sessions.py`
+validates the extracted production `nxa-cli.exe` with an isolated profile,
+loopback provider and synthetic checkout; it passed listing, inspection,
+dry-run deletion, non-interactive refusal, stale-token refusal, restart
+continuation and legacy-layout refusal. `scripts/check-windows-package.py`
+verified the release-package manifest/checksum/hashes/subsystems/CLI version,
+and the Windows release workflow wires both scripts plus
+`check-release-cli.py`; `windows-port.yml` runs the history smoke against the
+built CLI. Ignored Windows measurements at 8/64/256 batches record cold
+selection, warm 64-item tail, reverse 100-item pages, peak working set and
+data-log read counts. These public selector names remain the proposed choices
+above and await explicit owner confirmation before shipping; full Windows Beta
 desktop handoff remains blocked here because `--windows-beta` attempts an MXC
 release download that returns HTTP 404.
 
@@ -717,16 +730,16 @@ Before marking 22W complete:
 - [ ] Demonstrate native private I/O, durability, recovery, bounded reads
       and same-session exclusion without a project-wide writer bottleneck.
 - [ ] Demonstrate Desktop ↔ TUI ↔ Headless continuity and project isolation.
-- [ ] Pass installed CLI preview/deletion and stale-token tests without MXC.
+- [x] Pass installed CLI preview/deletion and stale-token tests without MXC.
 - [ ] Pass native default/Beta tests, ZIP acceptance and Unix regressions;
       distinguish any unrun native GUI, sandbox and power-loss checks.
-- [ ] Remove superseded v5/Windows snapshot implementations and compatibility
+- [x] Remove superseded v5/Windows snapshot implementations and compatibility
       code (22W-F) and verify no dead legacy branches remain.
 - [ ] Rebuild the signed macOS package from the Windows-ready commit and
       show that its DMG is no larger than the pre-Windows baseline, strictly
       below 1,474,560 B, with Chinese translation still enabled and mounted
       acceptance passing.
-- [ ] Update `README.md`, `QUICKSTART.md`, `packaging/windows/README.md`,
+- [x] Update `README.md`, `QUICKSTART.md`, `packaging/windows/README.md`,
       `packaging/windows/START-HERE.txt`, contracts 04/05/06,
       `docs/testing.md`, `docs/measurements.md` and Task 22 status to match
       shipped behavior.
@@ -735,25 +748,34 @@ Before marking 22W complete:
 
 ### Verified on native Windows (2026-12-29)
 
-`nxa-session --lib` (51 passed, 2 ignored), both ignored large-log tests,
-`nxa-windows --lib` (98 passed, 6 ignored), directory namespace flush probe,
-`nxa-bootstrap --lib` (29 passed), `nxa-runtime --lib` (353 passed, 1
-ignored with `HOME` set for permission-policy tests), `nxa-server`
-`windows_native` (8 default, 10 Beta), `nxa-headless --test stdio -- history_`
-(4 passed), `nxa-tui --test behavior` (166 passed, 2 ignored), `nxa-cli --test
-behavior` (9 default, 9 Beta), and Windows clippy `-D warnings` passed.
-Pre-existing `nxa-windows --test ntfs` ReplaceFileW DACL probes and six
-unrelated `nxa-tui --lib` local config/tool-policy tests fail on this host;
-neither path is used by revision-6 publication. Full logs/counts are in
+`nxa-session --lib` (51 passed, 3 ignored), both ignored large-log tests,
+the ignored 8/64/256-batch history measurement probe, `nxa-windows --lib`
+(98 passed, 6 ignored), directory namespace flush probe, `nxa-bootstrap
+--lib` (29 passed), `nxa-runtime --lib` (353 passed, 1 ignored with `HOME` set
+for permission-policy tests), `nxa-server` `windows_native` (8 default, 10
+Beta), `nxa-headless --test stdio -- history_` (4 passed), `nxa-tui --test
+behavior` (166 passed, 2 ignored), targeted `nxa-tui --lib` restore/continue
+and stdio `--history-default` tests (2 passed), `nxa-cli --test behavior` (10
+default, 10 Beta), and Windows clippy `-D warnings` passed. The clean
+portable package build at `fee2159d` produced a 2,887,764 B ZIP; extraction to
+a path with spaces/non-ASCII passed `check-windows-package.py`,
+`check-release-cli.py` and `check-windows-sessions.py` (listing, inspection,
+preview, deletion, stale-token refusal, restart continuation and legacy
+refusal). Pre-existing `nxa-windows --test ntfs` ReplaceFileW DACL probes and
+six unrelated `nxa-tui --lib` local config/tool-policy tests fail on this
+host; neither path is used by revision-6 publication. Full logs/counts are in
 [measurements](../measurements.md#windows-11-x64-native-revision-6-acceptance-2026-12-29).
 
 Open before release: explicit owner confirmation of the proposed Windows
 binding/flag names (`--history-default --tools-root DIR`, maintenance
 `--project DIR`, no arbitrary storage paths); packaged `nxa.exe` desktop
 handoff/MXC acceptance (MXC fetch unavailable here); disposable installed
-profile GUI/WebView2 checks; hardware power-loss validation at each barrier;
-fresh signed macOS DMG zero-growth measurement with Chinese translation
-enabled.
+profile GUI/WebView2 and full interactive Desktop/TUI PTY walkthrough checks;
+hardware power-loss validation at each barrier; fresh signed macOS DMG
+zero-growth measurement with Chinese translation enabled. Native tests cover
+the TUI store restore/continue path and the installed CLI covers
+Server/Headless continuity, but that does not replace the installed GUI/TUI
+walkthrough.
 
 ### Copyable Flash kickoff prompt (F0-1 only)
 

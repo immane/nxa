@@ -1156,41 +1156,114 @@ remeasured for this refactor.
 
 ## Windows 11 x64 native revision-6 acceptance (2026-12-29)
 
-Local native checks on this Windows 11 x64 host (`x86_64-pc-windows-msvc`,
-standard user, local NTFS, disposable synthetic workspaces and injected
-disposable Local AppData roots). This is test-suite evidence, not installed
-GUI/MXC or hardware power-loss validation.
+Local native checks on this Windows 11 Pro 26300 x64 host (Intel Core
+i7-8750H, 6 cores/12 logical processors, standard non-elevated user
+`Kana\Duck`, local NTFS, disposable synthetic workspaces and injected
+disposable Local AppData roots). Rust was 1.94.0 (`4a4ef493e 2026-03-02`)
+targeting `x86_64-pc-windows-msvc`. This is test-suite evidence, not
+installed GUI/MXC or hardware power-loss validation.
 
 | Check | Result |
 | --- | --- |
 | `nxa-windows --lib` | 98 passed, 6 ignored |
 | `nxa-windows` directory namespace flush probe (ignored, exact) | 1 passed |
 | `nxa-windows --test ntfs --test-threads=1` | 35 passed, 3 failed pre-existing `ReplaceFileW` DACL probes |
-| `nxa-session --lib --test-threads=1` | 51 passed, 2 ignored |
+| `nxa-session --lib --test-threads=1` | 51 passed, 3 ignored |
 | `nxa-session` ignored large-log tests | 2 passed |
+| `nxa-session` Windows history measurement probe (ignored, `release-package`, batches 8/64/256) | 3 passed |
 | `nxa-bootstrap --lib` | 29 passed |
 | `nxa-runtime --lib` (with `HOME` set to the user profile for permission-policy tests) | 353 passed, 1 ignored |
 | `nxa-wire --lib` | 0 tests (no lib tests) |
 | `nxa-server --test behavior windows_native::` | 8 passed default; 10 passed with `windows-beta` |
 | `nxa-headless --test stdio -- history_` | 4 passed |
 | `nxa-tui --test behavior` | 166 passed, 2 ignored |
-| `nxa-cli --test behavior` | 9 passed default; 9 passed with `windows-beta` |
+| `nxa-tui --lib` targeted Windows store restore/continue and stdio `--history-default` tests | 2 passed |
+| `nxa-cli --test behavior` | 10 passed default; 10 passed with `windows-beta` |
 | Clippy `-D warnings` for Windows crates and clients | passed (default and CLI `windows-beta`) |
 
 Coverage includes managed revision-6 create/append/checkpoint/restore/delete/
 rewrite recovery, torn-tail rollback, two-process ownership, Server and
 Headless cross-client continuation on one checkout, desktop selection
-persistence/deletion across restarts, legacy layout refusal without changes,
+persistence/deletion across restarts, TUI restore-and-continue through the
+Windows store, TUI `session.source = "local"`/custom-path refusal and stdio
+`--history-default` forwarding, legacy layout refusal without changes,
 read-only CLI inspection trees, stale preview refusal, and Windows workspace
 path/project isolation. The three `nxa-windows --test ntfs` failures are
 pre-existing ReplaceFileW environment/DACL probe failures; revision-6
 publication does not use ReplaceFileW.
 
+### Windows revision-6 history measurements
+
+Each row used a fresh test process with `NXA_BENCH_BATCHES=8`, `64` or `256`
+and the `release-package` profile:
+
+```powershell
+$env:NXA_BENCH_BATCHES = '8'
+cargo test --locked --target x86_64-pc-windows-msvc --profile release-package `
+  -p nxa-session --lib -- measure_windows_history_reads --ignored --nocapture --test-threads=1
+```
+
+The fixture writes 256 one-KiB user prompts per batch into one Windows v6 log.
+Cold selection is the first `records` tail read after opening a new
+`WindowsHistoryInspection` handle and folds the log from offset 0; warm tail
+is the mean of ten `restore_window(64, 64*(1024+256))` calls; reverse page is
+the mean of ten 100-record pages read from the tail backwards. Peak working set
+is `GetProcessMemoryInfo` peak including fixture creation. Cold does not mean a
+flushed OS file cache. Single local samples, not CI thresholds.
+
+| Batches | Log B | List ms | Cold selection ms | Warm tail ms | Reverse page ms | Peak working set B |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 2,305,463 | 0.948 | 38.786 | 4.792 | 6.194 | 8,585,216 |
+| 64 | 18,456,144 | 1.378 | 228.383 | 4.886 | 6.062 | 8,032,256 |
+| 256 | 73,857,168 | 1.091 | 920.677 | 4.590 | 5.906 | 8,364,032 |
+
+Data-log read checks passed in every row: normal metadata listing issued zero
+body reads; cold selection started at offset 0; warm tail and reverse-page
+reads used only nonzero offsets and never rescanned the full prefix. Read
+calls/bytes were: 8 batches cold 319/2,593,754, warm 360/2,882,910, reverse
+465/3,790,988; 64 batches cold 2,290/18,744,691, warm 360/2,885,470, reverse
+465/3,792,012; 256 batches cold 9,053/74,145,715, warm 360/2,885,470, reverse
+465/3,792,012. Cache hits were 20 after the ten warm and ten reverse-page
+calls in every row.
+
+### Windows portable package and installed CLI smoke
+
+At commit `fee2159d` (`fee2159db42504d213938f165386b0226532f563`), the
+documented clean-checkout build:
+
+```powershell
+python -B packaging/windows/build.py --fetch-build-sdk --output-dir <fresh-output>
+```
+
+produced `nxa-0.6.0-beta-x86_64-pc-windows-msvc.zip` (**2,887,764 B**, SHA-256
+`3e596e7f106c5510754baf88bd7867914194a2e0dea6321fc51fe3214ace08f0`). The
+manifest records `build_revision` `fee2159d...`, `cli_features`
+`["windows-beta"]`, `cli_profile` `release-package`, static CRT, and the pinned
+WebView2 SDK; `nxa.exe` is 353,280 B (GUI PE subsystem) and `nxa-cli.exe` is
+7,101,952 B (console PE subsystem). After extraction into a path with spaces
+and non-ASCII characters, all three checks passed:
+
+- `python -B scripts/check-windows-package.py <zip> <extracted>` verified the
+  checksum, manifest, file hashes, PE subsystems and CLI version.
+- `python -B scripts/check-release-cli.py <nxa-cli.exe>` passed CLI, Server
+  config, one-shot, stdio Headless and TUI dispatch checks without a sibling
+  Headless executable.
+- `python -B scripts/check-windows-sessions.py <nxa-cli.exe>` passed installed
+  revision-6 listing, read-only inspection, dry-run deletion preview,
+  non-interactive refusal, version-checked deletion, stale-token refusal,
+  restart continuation through Headless and legacy-layout refusal. It used a
+  synthetic checkout, loopback provider and disposable profile; the script
+  verified the Known Folder resolved inside that profile and checked the
+  synthetic credential did not appear in output.
+
+The portable launcher `nxa.exe` was built and manifest/PE-verified but not
+launched for the full Beta desktop handoff: the pinned MXC release fetch
+returned HTTP 404 on this host.
+
 Not established by these checks: hardware power-loss ordering at every
 barrier (directory flush API acceptance only), packaged `nxa.exe` desktop
-handoff with a published MXC component (MXC release fetch returned HTTP 404),
-installed disposable-profile GUI/WebView2 checks, performance/working-set
-measurements, and fresh signed macOS DMG zero-growth comparison. Six
+handoff with a published MXC component, installed disposable-profile
+GUI/WebView2 checks, and fresh signed macOS DMG zero-growth comparison. Six
 unrelated `nxa-tui --lib` tests fail on this Windows host around local
 config/tool-policy environment assumptions; the required TUI behavior suite
-passes.
+and the new targeted store/stdio tests pass.

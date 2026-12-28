@@ -167,10 +167,19 @@ and `--features windows-beta`), `nxa-headless --test stdio -- history_`,
 `--features windows-beta`). The managed-store tests cover session lifecycle,
 interrupted create/append/delete/rewrite recovery, two-process contention,
 restore and cross-client continuity, read-only inspection and maintenance CLI
-dry-run/stale-token behavior. Run the ignored directory-flush probe and the
-two large-log session tests explicitly on a disposable Windows acceptance
-profile. Synthetic tests inject an isolated Local AppData root; installed
-package acceptance must use a disposable Windows user/profile or VM.
+dry-run/stale-token behavior. `nxa-cli` also checks Windows TUI rejection of
+`session.source = "local"` and custom shared paths, and targeted `nxa-tui`
+library tests cover restored-session continuation into the shared store and
+stdio `--history-default` forwarding. Run the ignored directory-flush probe and
+the two large-log session tests explicitly on a disposable Windows acceptance
+profile. The ignored Windows history measurement runs one fresh process per
+`NXA_BENCH_BATCHES` value (for example `8`, `64` and `256`) with
+`cargo test --locked --target x86_64-pc-windows-msvc --profile release-package
+-p nxa-session --lib -- measure_windows_history_reads --ignored --nocapture
+--test-threads=1`; record wall-clock timings, peak working set and body-read
+counts, and do not treat them as CI thresholds. Synthetic tests inject an
+isolated Local AppData root; installed package acceptance must use a disposable
+Windows user/profile or VM.
 `scripts/check-windows-sessions.py` verifies the Known Folder resolves inside
 its disposable profile before running and refuses legacy layouts without
 mutation, but process environment injection alone is not proof of isolation
