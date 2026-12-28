@@ -142,7 +142,7 @@ their callers have moved.
 | --- | --- |
 | `crates/nxa-windows/src/app_data.rs`, `ntfs.rs`, `ntfs/private.rs` | `AppData::open_project_sessions` binds the Known Folder and `BoundRoot::storage_key()` and acquires the legacy `owner` lock exclusively. Keep the identity check; replace `owner` with the v6 checkout/maintenance guard, split binding from lifetime ownership. `open_child` can create directories. A read-only inspection needs a genuine open-existing path. |
 | `crates/nxa-session/src/windows_snapshots.rs` and `windows_snapshots/{store,journal,operations,selection}.rs` | Distinguish `WindowsSessionSnapshots` from the runtime `WindowsSessionStore`. The latter scans bounded entries, takes a project-wide lease and folds bounded history. This is legacy code: remove it after the Windows v6 cutover instead of preserving a compatibility reader or tests. `WindowsDesktopSelection` maintains two presentation slots that move to the v6 path. |
-| `crates/nxa-session/src/lib.rs`, `shared.rs`, `append.rs`, `append/{index,log,unified,tests}.rs`, `append/log/rewrite.rs` | `append` is Unix-gated. Keep one v6 record codec, fold, pagination, dependency planner and evidence validator. Isolate Unix filesystem calls and startup guards. Non-Unix helper stubs are not a Windows backend. Delete superseded v5 snapshot stores, legacy decoders and legacy shared-source readers once no supported path uses them; keep only codecs v6 requires. |
+| `crates/nxa-session/src/lib.rs`, `shared.rs`, `append.rs`, `append/{index,log,unified,tests}.rs`, `append/log/rewrite.rs` | Unix and Windows x64 MSVC share the v6 reader, fold, pagination and dependency planner. Runtime writers remain Unix-only. Keep one evidence validator and isolate host I/O. Delete superseded v5 stores and legacy readers once no supported path uses them. |
 | `crates/nxa-core/src/store.rs`, `crates/nxa-runtime/src/` | Trace `SessionStore`, `SessionStoreHandle`, `StoreWrite`, indexed handles, runtime forks, restore windows, worker timeouts and size notices. Preserve durability and lease ownership through delayed worker completion. |
 | `crates/nxa-bootstrap/src/lib.rs`, `session.rs` | Extend the shipped 23C entry points `open_server_history`, `project_history` and `open_workspace_history`. Replace the non-macOS/Linux `FileSessionStore::open` fallback with verified Windows opening or an explicit unsupported error. Never convert a failed managed open to `None`. |
 | `crates/nxa-server/src/{cli,server}.rs` | Currently `windows_beta && windows_desktop_handoff` opens `WindowsSessionStore::open_for_project`; `set_windows_session_store` attaches selection and `startup_project_history`. Audit every use of `windows_selection`, `session_project`, `indexed()` and project routing, not just startup. |
@@ -245,6 +245,17 @@ Prove the ordering or supply a recovery state table and native evidence for
 an alternative publication protocol. Inspection tests and cross-builds do
 not clear this gate.
 
+**Native directory flush investigation (2026-12-29).** Microsoft describes
+[NTFS directory metadata flushes in MS-FSA](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/0de7dc40-9627-437e-a4df-c4696cdc3d02)
+and [data and metadata flushing with zero flags](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntflushbuffersfileex).
+These are reasons to test a writable, verified directory handle. They do
+not establish that a standard user can obtain that handle and persist the
+required sequence through the user-mode API. The opt-in probe below tries
+directory `sync_all` after publication, move, retirement and child creation.
+Record the actual OS error on failure. Success establishes API acceptance
+only. Before relying on it, test loss of power at each barrier, including
+first creation of every parent and the transaction intent itself.
+
 **Recovery review (pre-cutover).** The [shared recovery code](../../crates/nxa-session/src/append/index.rs)
 can use only evidence that survives the interruption:
 
@@ -326,12 +337,21 @@ managed checkout. This covers existing-file integration in tests; it does
 not supply a runtime writer or transaction recovery.
 
 Windows cursor scope is `w6-` plus the SHA-256 hex digest of the verified
-checkout key. Preview versions include generation, committed length, scope
-and session ID. These are stale-read checks, not authorization. Unix token
+checkout key. Preview versions include generation, committed length and a
+digest binding checkout scope, session ID, file identity, physical length
+and write/change stamps. These are stale-read checks, not authorization. Unix token
 formats are unchanged. Update Windows CLI version parsing before cutover.
 
-Windows CI registers synthetic checkout contention, read-only inspection
-and interrupted two-move tests. The interruption harness keeps identities
+`WindowsHistoryInspection::open_existing` resolves the Known Folder,
+requires the existing checkout guard and reads the first metadata page.
+It does not create a store. The synthetic rewrite probe reacquires an
+exclusive session lease, refolds, checks the version and streams a new
+`events.new` without replacing any occupant. It reopens and checks the
+stage, checkpoint and operation bytes; it never publishes the live name.
+
+Windows CI registers synthetic checkout contention, read-only inspection,
+two-session child contention, interrupted appends, rewrite staging
+and interrupted two-move tests. The two-move harness keeps identities
 in the parent, so it tests process termination, not persistent intent or
 power-loss ordering. Native Windows 11 x64 NTFS execution and the durable
 publication design remain outstanding. Production clients still use the
@@ -378,6 +398,14 @@ binding, generation, source sequence, operation evidence and visible list.
 
 ## 4. Client cutover
 
+Indexed Server extension restore now checks the saved project in the
+index before binding a grant. Attaching an indexed store discards any
+previously loaded legacy sidecar. The separate legacy branch is still
+needed until 22W-F. Unix mixed-layout policy still needs reconciliation:
+the Headless restart test permits a legacy marker beside valid v6 history,
+while the clean-cut contract requires refusal. Preserve existing v6 history
+when resolving this before removal.
+
 Reuse the shipped [23C integration boundary](23-unified-engine-and-platform-boundaries.md#22w-de-integration-boundary)
 once 22W-A through C supply the native backend.
 The Windows cutover does not depend on Helper or inbox changes. Keep the
@@ -418,8 +446,9 @@ $project = 'C:\fixtures\nxa test\checkout-a'
 ```
 
 Follow `next_cursor`/`--cursor` and `next_after`/`--after` to completion.
-Reuse the existing `generation:offset` string verbatim; never round-trip
-its parts through floating point. For automation, require `--yes` and
+Pass the complete returned version string verbatim, including the Windows
+scope digest; never round-trip its numeric parts through floating point.
+For automation, require `--yes` and
 `--if-version` with the exact preview version for that session and project.
 For interactive use require the existing terminal confirmation. No redirected
 stdin consent. Exit 0 success, 1 refusal/storage failure, 2 invalid usage.
@@ -571,6 +600,16 @@ If a test target is Unix-only, add a Windows-native equivalent rather
 than changing unrelated platform assertions. Run the new tests explicitly
 in both feature configurations where applicable. Include affected client,
 local backend, config, runtime and wire tests when editing their behavior.
+The hosted `windows-2025` synthetic job does not substitute for Windows 11
+standard-user evidence. Run the directory flush probe and both large-log
+tests explicitly on the disposable acceptance machine. Check for exactly
+one and two tests respectively:
+
+```powershell
+cargo test --locked --target $t -p nxa-windows --lib -- ntfs::private::durability::directory_flush_after_private_namespace_changes --exact --ignored --nocapture
+cargo test --locked --target $t -p nxa-session --lib -- append::host::tests::limits:: --ignored --test-threads=1
+```
+
 Keep optional MXC downloads, ignored probes and paid/live providers out
 of the default suite. Follow [testing](../testing.md) for broader runs.
 

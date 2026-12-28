@@ -13,8 +13,6 @@ const UNFINISHED_TITLE: &str = "Unfinished synthetic prompt";
 const PENDING: &[u8] = br#"{"epoch":1,"before":null,"after":null,"offset":0}"#;
 const PENDING_ERR: &str = "session publication requires recovery; reopen the store";
 const BUSY_REFUSAL: &str = "session is in use by another writer";
-const NEXT_BATCH: &[u8] = br#"{"kind":"source_batch","record":[{"session":"golden-session","sequence":7,"run":"run-golden","item":{"kind":"user_text","text":"Third synthetic prompt"}}]}
-"#;
 const FIRST_BATCH: &[u8] = br#"{"kind":"source_batch","record":[{"session":"golden-session","sequence":1,"run":"run-golden","item":{"kind":"user_text","text":"First prompt"}}]}
 "#;
 const NEXT_INTENT: &[u8] = br#"{"kind":"intent","record":{"run":"run-golden","call":"call-next","tool":"host_write","tool_revision":0,"args":"{}","scope":"write"}}

@@ -1075,15 +1075,28 @@ mod tests {
     fn opening_the_directory_session_store_keeps_the_underlying_failure() {
         let fixture = Fixture::new("directory-store");
         let directory = fixture.path("store");
-        let first = nxa_session::DirectorySessionStore::open(&directory).unwrap();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let holder = {
+            let first = open_directory_session_store(&directory).unwrap();
+            let second = open_directory_session_store(&directory).unwrap();
+            drop((first, second));
+            let lock = std::fs::File::open(directory.join("session-store.lock")).unwrap();
+            lock.try_lock().unwrap();
+            lock
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let holder = open_directory_session_store(&directory).unwrap();
         match open_directory_session_store(&directory) {
             Err(BootstrapError::DirectorySessionStoreUnavailable { detail }) => {
                 assert!(!detail.is_empty());
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                assert_eq!(detail, "session store already has a writer");
             }
-            Ok(_) => panic!("the same directory store must not open twice"),
+            Ok(_) => panic!("an exclusive lock must reject another open"),
             Err(other) => panic!("expected a locked directory store, got {other:?}"),
         }
-        drop(first);
+        drop(holder);
+        drop(open_directory_session_store(&directory).unwrap());
     }
 
     #[test]

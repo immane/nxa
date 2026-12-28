@@ -47,6 +47,8 @@ use super::{
 mod ephemeral;
 #[cfg(feature = "mxc-internal")]
 pub(crate) use ephemeral::EphemeralFile;
+#[cfg(test)]
+mod durability;
 mod guard;
 mod relocate;
 mod retire;

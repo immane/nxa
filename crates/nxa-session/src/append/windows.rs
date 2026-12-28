@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::io;
 
+#[path = "windows/open.rs"]
+mod open;
 #[path = "windows/stream.rs"]
 mod stream;
 pub(super) use stream::{DataFile, Stamp, private, reader, same_file};
@@ -89,10 +91,17 @@ impl WindowsHistoryInspection {
     }
 
     pub(super) fn version(&self, log: &Log) -> String {
-        format!(
-            "{}:{}:{}:{}",
-            log.entry.generation, log.end, self.scope, log.entry.id
-        )
+        // Also reject a same-length replacement with identical logical metadata.
+        let material = log.body_version();
+        let digest = Sha256::digest(
+            [
+                self.scope.as_bytes(),
+                &material,
+                log.entry.id.as_str().as_bytes(),
+            ]
+            .concat(),
+        );
+        format!("{}:{}:w6-{digest:x}", log.entry.generation, log.end)
     }
 
     pub(super) fn accepts(&self, entry: &Entry) -> bool {
@@ -197,7 +206,14 @@ impl WindowsHistoryInspection {
         let _lease = locks
             .try_guard(OsStr::new(&format!("{key}.lock")), exclusive, false)
             .map_err(access)?;
-        let entry = self.lookup(id)?.ok_or_else(session_unavailable_error)?;
+        // A mutation probe must also reject corruption after the selected row.
+        // Ordinary reads keep the shared lazy lookup path.
+        let entry = if exclusive {
+            self.index()?.find(id, true)?
+        } else {
+            self.lookup(id)?
+        }
+        .ok_or_else(session_unavailable_error)?;
         let dir = root
             .open_existing_child(OsStr::new("sessions"))
             .and_then(|sessions| sessions.open_existing_child(OsStr::new(&key)))

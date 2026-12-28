@@ -212,12 +212,18 @@ impl<'a> Plan<'a> {
         self.emit(entry, &mut |bytes| file.write_all(bytes).map_err(io_error))?;
         host::finish_stage(file)?;
         let staged = Log::fold(existing(path, false)?, entry.clone())?;
+        self.verify_stage(&staged)
+    }
+
+    #[cfg(any(unix, test))]
+    fn verify_stage(&self, staged: &Log) -> Result<(), AgentError> {
         if staged.last != self.log.last - self.removed.len() as u64
             || staged.checkpoint != self.checkpoint
+            || staged.end != staged.stamp.len()
         {
             return Err(invalid());
         }
-        self.log.verify_evidence(&staged)
+        self.log.verify_evidence(staged)
     }
 
     #[cfg(unix)]
@@ -232,7 +238,7 @@ impl<'a> Plan<'a> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 impl Log {
     // Compare every retained operation byte for byte, including duplicates.
     pub(in crate::append) fn verify_evidence(&self, staged: &Log) -> Result<(), AgentError> {
@@ -354,18 +360,17 @@ impl AppendOnlySessionStore {
         self.read(id, |log| self.plan_records(log, selected, expected_version))
     }
 
-    fn plan_records(
+    fn prepare_rewrite<'a>(
         &self,
-        log: &Log,
+        log: &'a Log,
         selected: &[u64],
         version: Option<&str>,
-    ) -> Result<Value, AgentError> {
+    ) -> Result<(String, Plan<'a>, Entry), AgentError> {
         let current = self.version(log);
         if version.is_some_and(|v| v != current) {
             return Err(store_error("stale version; preview again"));
         }
         let mut plan = Plan::build(log, selected)?;
-        let mut bytes = 0u64;
         let target = Entry {
             id: log.entry.id.clone(),
             project: log.entry.project.clone(),
@@ -373,6 +378,40 @@ impl AppendOnlySessionStore {
             revision: plan.checkpoint.logical_revision(),
             generation: self.index()?.epoch.checked_add(1).ok_or_else(invalid)?,
         };
+        Ok((current, plan, target))
+    }
+
+    #[cfg(all(windows, test))]
+    pub(in crate::append) fn stage_fixture_rewrite(
+        &self,
+        log: &Log,
+        selected: &[u64],
+        version: &str,
+        directory: &nxa_windows::ntfs::PrivateDirectory,
+    ) -> Result<(), AgentError> {
+        let (_, plan, target) = self.prepare_rewrite(log, selected, Some(version))?;
+        let mut stage = directory.stage_new().map_err(io_error)?;
+        plan.emit(&target, &mut |bytes| {
+            stage.write_all(bytes).map_err(io_error)
+        })?;
+        let name = std::ffi::OsStr::new("events.new");
+        let published = stage.publish_new(name).map_err(io_error)?;
+        let stream = directory.open_stream(name).map_err(io_error)?;
+        if stream.stamp().map_err(io_error)?.identity() != published.identity() {
+            return Err(invalid());
+        }
+        let staged = Log::fold(host::DataFile::new(stream), target)?;
+        plan.verify_stage(&staged)
+    }
+
+    fn plan_records(
+        &self,
+        log: &Log,
+        selected: &[u64],
+        version: Option<&str>,
+    ) -> Result<Value, AgentError> {
+        let (current, plan, target) = self.prepare_rewrite(log, selected, version)?;
+        let mut bytes = 0u64;
         plan.emit(&target, &mut |data| {
             bytes = bytes.checked_add(data.len() as u64).ok_or_else(invalid)?;
             Ok(())

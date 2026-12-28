@@ -8,11 +8,18 @@ on:
       - 'crates/nxa-server/src/main.rs'
       - 'crates/nxa-server/src/cli.rs'
       - 'crates/nxa-server/src/server.rs'
+      - 'crates/nxa-server/src/server/**'
       - 'crates/nxa-server/Cargo.toml'
       - 'crates/nxa-server/web/**'
       - 'crates/nxa-server/tests/windows_native.rs'
       - 'crates/nxa-tools/**'
-      - 'crates/nxa-runtime/src/policy.rs'
+      - 'crates/nxa-runtime/**'
+      - 'crates/nxa-core/**'
+      - 'crates/nxa-bootstrap/**'
+      - 'crates/nxa-cli/**'
+      - 'crates/nxa-headless/**'
+      - 'crates/nxa-tui/**'
+      - 'crates/nxa-tui-local/**'
       - 'crates/nxa-openai/**'
       - 'crates/nxa-config/**'
       - 'crates/nxa-session/**'
@@ -85,7 +92,7 @@ jobs:
           retention-days: 14
 
   desktop-build:
-    name: Windows native tests (x64)
+    name: Windows native synthetic tests (x64)
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -125,6 +132,14 @@ jobs:
             'append::host::tests::cache::warm_tail_skips_the_cold_prefix',
             'append::host::tests::append::probe_append_appends_retries_and_refreshes_records_across_two_reopens',
             'append::host::tests::append::probe_append_repairs_torn_tail_only_after_a_valid_event',
+            'append::host::tests::metadata::malformed_and_stale_metadata_pairs_are_refused_without_mutation',
+            'append::host::tests::limits::streamed_metadata_pages_700_rows_without_session_directories_or_body_reads',
+            'append::host::open::tests::opening_errors_are_sanitized_with_unavailable_and_busy_mappings',
+            'append::host::tests::process::exclusive_child_lease_blocks_a_and_releases_on_termination',
+            'append::host::tests::interruption::killed_partial_append_restores_prefix_and_applies_once',
+            'append::host::tests::interruption::killed_complete_append_before_receipt_retries_once',
+            'append::host::tests::rewrite::probe_rewrite_preserves_duplicate_operation_evidence_byte_for_byte',
+            'append::host::tests::rewrite::identical_body_replacement_invalidates_preview',
             'append::host::stream::tests::independent_cursors_and_seek_positions_match_buffered_readers'
           )
           Assert-TestGroup -Name 'nxa-windows default lib' -Arguments @(
@@ -133,6 +148,7 @@ jobs:
             'app_data::tests::inspect_existing_never_creates_partial_private_hierarchy_or_v6',
             'app_data::tests::legacy_and_unknown_checkout_entries_fail_closed_without_creating_v6',
             'app_data::tests::coordination::coordinate_guard_coordinates_child_process_and_is_released_on_termination',
+            'ntfs::private::durability::directory_flush_after_private_namespace_changes',
             'ntfs::private::guard::tests::guard_is_released_when_the_holding_process_is_terminated',
             'ntfs::private::relocate::tests::publication_gap_intruder_is_not_replaced',
             'ntfs::private::retire::tests::cross_process_handle_conflict_is_would_block',

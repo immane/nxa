@@ -2,6 +2,18 @@
 mod append;
 #[path = "tests/cache.rs"]
 mod cache;
+#[path = "tests/child.rs"]
+mod child;
+#[path = "tests/interruption.rs"]
+mod interruption;
+#[path = "tests/limits.rs"]
+mod limits;
+#[path = "tests/metadata.rs"]
+mod metadata;
+#[path = "tests/process.rs"]
+mod process;
+#[path = "tests/rewrite.rs"]
+mod rewrite;
 
 use super::*;
 use crate::session_hex;
@@ -26,6 +38,8 @@ const CORRUPT: &str = "z-corrupt";
 const TITLE: &str = "Synthetic golden prompt";
 const PREVIEW_EDIT: &[u64] = &[5];
 const PREVIEW_SEQUENCES: [u64; 2] = [5, 6];
+const NEXT_BATCH: &[u8] = br#"{"kind":"source_batch","record":[{"session":"golden-session","sequence":7,"run":"run-golden","item":{"kind":"user_text","text":"Third synthetic prompt"}}]}
+"#;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type SessionSpec<'a> = (&'a str, &'a [u8], u64, Option<&'a str>);

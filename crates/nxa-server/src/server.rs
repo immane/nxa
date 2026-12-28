@@ -1025,6 +1025,13 @@ impl Server {
     /// Startup-only; existing runtimes are unchanged. Without this opt-in,
     /// source history and tool operations remain ephemeral.
     pub fn set_session_store(&mut self, store: SessionStoreHandle) {
+        // An indexed store owns its bindings even if a sidecar was loaded first.
+        if store.indexed() {
+            *self
+                .session_projects
+                .get_mut()
+                .expect("session projects lockable") = None;
+        }
         self.session_store = Some(store);
         self.startup_project_history = false;
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -8364,7 +8371,10 @@ mod tests {
                 root: startup.clone(),
             })
             .unwrap();
+        server.load_session_projects(&base).unwrap();
         server.set_session_store(SessionStoreHandle::new(Box::new(store)));
+        server.load_session_projects(&base).unwrap();
+        assert!(server.session_projects.get_mut().unwrap().is_none());
         server.set_projects(catalog, Some(catalog_path.clone()));
 
         // An external TUI/App onboarding write adds another project to the

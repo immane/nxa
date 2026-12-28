@@ -168,6 +168,11 @@ pub(super) fn recover_append(
 }
 
 impl Log {
+    #[cfg(windows)]
+    pub(super) fn body_version(&self) -> [u8; 48] {
+        self.stamp.version_material()
+    }
+
     #[cfg(test)]
     pub(super) fn validate_unindexed_append(&self, bytes: &[u8]) -> Result<bool, AgentError> {
         let line = bytes.strip_suffix(b"\n").ok_or_else(invalid)?;

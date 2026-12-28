@@ -4,6 +4,23 @@ use nxa_core::{AgentError, SessionId};
 use std::ffi::OsStr;
 
 impl WindowsHistoryInspection {
+    /// Verify a private stage without replacing the live body or publishing metadata.
+    pub(super) fn probe_rewrite(
+        &self,
+        id: &SessionId,
+        selected: &[u64],
+        expected_version: &str,
+    ) -> Result<(), AgentError> {
+        if !matches!(self.root, Root::Fixture(_)) {
+            return Err(invalid());
+        }
+        self.with_body(id, true, |dir, entry| {
+            let stream = dir.open_stream(OsStr::new(EVENTS)).map_err(access)?;
+            let log = Log::fold(DataFile::new(stream), entry)?;
+            self.stage_fixture_rewrite(&log, selected, expected_version, dir)
+        })
+    }
+
     /// Synthetic append validation only; never exposed in production builds.
     pub(super) fn probe_append(&self, id: &SessionId, bytes: &[u8]) -> Result<bool, AgentError> {
         if !matches!(self.root, Root::Fixture(_)) {

@@ -840,13 +840,23 @@ impl Server {
                 }
                 // Explicit restore is closed to a saved session already bound
                 // to the grant's project; missing bindings fail closed.
-                let bound = self
-                    .session_projects
-                    .lock()
-                    .expect("session projects lockable")
-                    .as_ref()
-                    .and_then(|bindings| bindings.entries.get(*session).cloned())
-                    .flatten();
+                let bound = if let Some(store) = self.session_store.as_ref().filter(|s| s.indexed())
+                {
+                    let Ok(id) = SessionId::new(*session) else {
+                        return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                    };
+                    match store.saved_identity(&id) {
+                        Ok(row) => row.map(|(project, _, _)| project),
+                        Err(_) => return error_response(503, "session index is unavailable"),
+                    }
+                } else {
+                    self.session_projects
+                        .lock()
+                        .expect("session projects lockable")
+                        .as_ref()
+                        .and_then(|bindings| bindings.entries.get(*session).cloned())
+                        .flatten()
+                };
                 if bound.as_deref() != Some(view.project.as_str()) {
                     return extension_error(nxa_extensions::control::ControlError::Forbidden);
                 }
