@@ -28,8 +28,9 @@ fn event(value: &Value) -> Result<(&str, &Value), AgentError> {
 }
 
 pub(super) fn encode_event(kind: &str, record: Value) -> Result<Vec<u8>, AgentError> {
-    let mut bytes =
-        serde_json::to_vec(&json!({"kind":kind, "record":record})).map_err(|_| invalid())?;
+    let mut event = json!({"kind":kind});
+    event["record"] = record;
+    let mut bytes = serde_json::to_vec(&event).map_err(|_| invalid())?;
     bytes.push(b'\n');
     document(&bytes)?;
     Ok(bytes)
@@ -76,7 +77,7 @@ enum Change {
 const CACHE_ENTRIES: usize = 65_536;
 
 pub(super) struct Log {
-    file: File,
+    file: host::DataFile,
     pub entry: Entry,
     pub end: u64,
     pub last: u64,
@@ -92,7 +93,7 @@ pub(super) struct Log {
 }
 
 pub(super) fn recover_append(
-    path: &Path,
+    path: &host::Location,
     old: &Entry,
     new: &Entry,
     offset: u64,
@@ -135,7 +136,7 @@ impl Log {
         same_file(&self.stamp, meta)
     }
 
-    pub fn open(file: File, entry: Entry, repair: bool) -> Result<Self, AgentError> {
+    pub fn open(file: host::DataFile, entry: Entry, repair: bool) -> Result<Self, AgentError> {
         let meta = private(&file)?;
         let len = meta.len();
         let mut input = reader(&file, 0);
@@ -163,9 +164,10 @@ impl Log {
             return Err(invalid());
         }
         let end = header_len + buf.len() as u64;
-        drop(input);
+        // Keep the header reader's buffered bytes for the rest of the fold.
+        // Retry lookups use a separate positioned cursor on the same object.
         let mut log = Self {
-            file,
+            file: file.try_clone().map_err(io_error)?,
             entry,
             end,
             checkpoint,
@@ -180,8 +182,6 @@ impl Log {
             threshold: WARNING_BYTES,
         };
         let indexed_title = log.entry.title.take();
-        let scan = log.file.try_clone().map_err(io_error)?;
-        let mut input = reader(&scan, end);
         while let Some(value) = next(&mut input, &mut buf)? {
             let change = log.validate(&value)?;
             log.apply(change, buf.len() as u64);
@@ -505,12 +505,11 @@ impl Log {
                 bytes.push(b',');
             }
             let record = SourceRecord::new(self.entry.id.clone(), seq, run.clone(), item.clone())?;
-            let encoded =
-                serde_json::to_vec(&source_record_value(&record)).map_err(|_| invalid())?;
-            if bytes.len() + encoded.len() + 3 > MAX_STORE_BYTES {
+            serde_json::to_writer(&mut bytes, &source_record_value(&record))
+                .map_err(|_| invalid())?;
+            if bytes.len() + 3 > MAX_STORE_BYTES {
                 return Err(capacity_error("session batch exceeds the document limit"));
             }
-            bytes.extend_from_slice(&encoded);
         }
         bytes.extend_from_slice(b"]}\n");
         Ok(bytes)

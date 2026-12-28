@@ -1,5 +1,7 @@
 use super::*;
+use host::lock_file;
 use nxa_config::projects::{DEFAULT_PROJECT_ID, ProjectCatalog};
+use std::sync::Arc;
 
 /// Paths supplied by the host, never inferred from a session name.
 #[derive(Clone)]
@@ -88,36 +90,39 @@ fn is_unified(root: &Path) -> Result<bool, AgentError> {
     Ok(first[0] == b'[')
 }
 
-// A project fork shares the store guards, never a session writer or read cache.
-pub(super) struct Binding {
-    workspace: Option<(ProjectMapping, PathBuf)>,
-    sibling_guard: Option<File>,
-    store_guard: File,
+fn requires_migration(root: &Path) -> Result<bool, AgentError> {
+    if sibling(root, ".migration.json")?
+        .try_exists()
+        .map_err(io_error)?
+    {
+        return Ok(true);
+    }
+    if is_unified(root)? {
+        return Ok(false);
+    }
+    for name in [index::INDEX, "session-store.json", "session-pending.json"] {
+        if root.join(name).try_exists().map_err(io_error)? {
+            return Ok(true);
+        }
+    }
+    legacy_server_present(root)
 }
 
-impl Binding {
-    pub(super) fn try_clone(&self) -> Result<Self, AgentError> {
-        Ok(Self {
-            workspace: self.workspace.clone(),
-            sibling_guard: self
-                .sibling_guard
-                .as_ref()
-                .map(File::try_clone)
-                .transpose()
-                .map_err(io_error)?,
-            store_guard: self.store_guard.try_clone().map_err(io_error)?,
-        })
-    }
+// A project fork shares the store guards, never a session writer or read cache.
+#[derive(Clone)]
+pub(super) struct Binding {
+    workspace: Option<Arc<(ProjectMapping, PathBuf)>>,
+    _guards: Arc<(Option<File>, File)>,
 }
 
 impl AppendOnlySessionStore {
     pub(crate) fn bind_workspace(mut self, mapping: ProjectMapping, workspace: PathBuf) -> Self {
-        self.binding.workspace = Some((mapping, workspace));
+        self.binding.workspace = Some(Arc::new((mapping, workspace)));
         self
     }
 
     pub(super) fn check_scope(&self) -> Result<(), AgentError> {
-        if let Some((mapping, workspace)) = &self.binding.workspace
+        if let Some((mapping, workspace)) = self.binding.workspace.as_deref()
             && self.project.as_ref() != Some(&mapping.resolve(workspace)?)
         {
             return Err(session_unavailable_error());
@@ -150,8 +155,7 @@ impl DirectorySessionStore {
             project,
             Binding {
                 workspace: None,
-                sibling_guard,
-                store_guard: guard,
+                _guards: Arc::new((sibling_guard, guard)),
             },
         );
         store.initialize()?;
@@ -200,8 +204,7 @@ impl DirectorySessionStore {
             None,
             Binding {
                 workspace: None,
-                sibling_guard: Some(guard),
-                store_guard,
+                _guards: Arc::new((Some(guard), store_guard)),
             },
         ))
     }
@@ -228,21 +231,7 @@ impl DirectorySessionStore {
             check_directory(&root)
                 .map_err(|_| store_error("session store directory is not private"))?;
         }
-        if sibling(&root, ".migration.json")?
-            .try_exists()
-            .map_err(io_error)?
-            || (!is_unified(&root)?
-                && (root.join(index::INDEX).try_exists().map_err(io_error)?
-                    || root
-                        .join("session-store.json")
-                        .try_exists()
-                        .map_err(io_error)?
-                    || root
-                        .join("session-pending.json")
-                        .try_exists()
-                        .map_err(io_error)?
-                    || legacy_server_present(&root)?))
-        {
+        if requires_migration(&root)? {
             return Err(store_error(
                 "session migration required; see the session store guide",
             ));

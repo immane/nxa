@@ -10,7 +10,7 @@ for current downloads and checksums.
 ## Task 22W — first Unix I/O split
 
 Local pre-cutover comparison on 2026-12-28, macOS 26.3.1 arm64, rustc
-1.99.0 (`b940084d7`), esbuild 0.28.2. Both builds used the same source
+1.99.0 (`b940084d7`), esbuild 0.28.2. All builds used the same source
 directory, [temporary Swift overlay](testing.md#local-macos-app-build-and-update-rules)
 and `sh scripts/package-macos-dmg.sh OUT` with `CARGO_NET_OFFLINE=true`,
 `container,session-tasks-internal` and Chinese translation enabled.
@@ -18,12 +18,13 @@ and `sh scripts/package-macos-dmg.sh OUT` with `CARGO_NET_OFFLINE=true`,
 | Source | Signed multicall (B) | Signed app DMG (B) | DMG delta (B) |
 | --- | ---: | ---: | ---: |
 | `v0.6.0-beta` (`22556d0a`), rebuilt | 4,474,784 | 1,457,830 | — |
-| 22W-A working tree, Unix I/O and index split | 4,474,784 | 1,457,622 | −208 |
+| 22W-A Unix I/O and index split (`4294d34f`) | 4,474,784 | 1,457,622 | −208 |
+| 22W-A shared guards, staged I/O and single-pass fold | 4,474,800 | 1,457,450 | −380 |
 
-Both images passed `sh scripts/check-macos-dmg.sh`, including mounted
+All images passed `sh scripts/check-macos-dmg.sh`, including mounted
 session inspection, preview, deletion, stale-version refusal, inert restore
-and Server/Headless coding workflows. Both exceed the 1,450,000 B warning
-threshold. The second leaves 16,937 B below the strict size limit. Repeat
+and Server/Headless coding workflows. All exceed the 1,450,000 B warning
+threshold. The latest leaves 17,109 B below the strict size limit. Repeat
 the comparison for the final Windows-ready revision; this intermediate
 result does not establish Windows acceptance.
 

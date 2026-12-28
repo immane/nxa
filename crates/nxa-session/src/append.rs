@@ -13,7 +13,7 @@ mod index;
 mod log;
 #[cfg(unix)]
 mod unified;
-use host::{check_directory, existing, lock_file, private, reader, same_file};
+use host::{check_directory, existing, private, reader, same_file};
 use index::Entry;
 use log::{Log, encode_event};
 use nxa_core::store::{SessionCursor, SessionPage};
@@ -49,12 +49,12 @@ fn document(bytes: &[u8]) -> Result<Value, AgentError> {
 struct Writer {
     log: Log,
     bindings: Mutex<host::Stamp>,
-    _lease: File,
+    _lease: host::Lease,
 }
 
-/// Access intent for opening a Unix append-only session store.
+/// Access intent for opening an append-only session store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UnixStoreMode {
+pub enum StoreMode {
     /// Normal session use may create the store, index and lock files.
     Normal,
     /// Read-only inspection and previews never create or modify storage.
@@ -76,10 +76,10 @@ fn busy_lease_error() -> AgentError {
 /// A shared directory with independent writer lifetimes per open session.
 /// Drop the handle or explicitly close an idle session to release its lease.
 pub struct AppendOnlySessionStore {
-    root: PathBuf,
+    root: host::Root,
     project: Option<String>,
-    mode: UnixStoreMode,
-    binding: unified::Binding,
+    mode: StoreMode,
+    binding: host::Binding,
     writers: HashMap<SessionId, Writer>,
     provisional: HashSet<SessionId>,
     read_cache: Mutex<Option<Log>>,
@@ -87,10 +87,10 @@ pub struct AppendOnlySessionStore {
 
 impl AppendOnlySessionStore {
     fn from_binding(
-        root: PathBuf,
-        mode: UnixStoreMode,
+        root: host::Root,
+        mode: StoreMode,
         project: Option<String>,
-        binding: unified::Binding,
+        binding: host::Binding,
     ) -> Self {
         Self {
             root,
@@ -124,19 +124,8 @@ impl AppendOnlySessionStore {
             self.root.clone(),
             self.mode,
             Some(project),
-            self.binding.try_clone()?,
+            self.binding.clone(),
         ))
-    }
-
-    fn directory(&self, id: &SessionId) -> PathBuf {
-        self.root.join("sessions").join(session_hex(id))
-    }
-
-    fn body(&self, id: &SessionId, write: bool) -> Result<File, AgentError> {
-        check_directory(&self.root.join("sessions"))?;
-        let dir = self.directory(id);
-        check_directory(&dir)?;
-        existing(&dir.join(EVENTS), write)
     }
 
     fn check_writer(&self, writer: &Writer) -> Result<(), AgentError> {
@@ -190,7 +179,7 @@ impl AppendOnlySessionStore {
         id: &SessionId,
         create: Option<&SessionCheckpoint>,
     ) -> Result<bool, AgentError> {
-        if self.mode != UnixStoreMode::Normal {
+        if self.mode != StoreMode::Normal {
             return Err(store_error("session store is not writable for session use"));
         }
         if let Some(writer) = self.writers.get(id) {
@@ -204,9 +193,7 @@ impl AppendOnlySessionStore {
             entry
         } else {
             let cp = create.ok_or_else(session_unavailable_error)?;
-            check_directory(&self.root.join("sessions"))?;
-            prepare_directory(&self.directory(id))?;
-            sync_directory(&self.root.join("sessions"))?;
+            self.prepare_session(id)?;
             self.publish(id, None, Some(cp), None)?
                 .ok_or_else(invalid)?
         };
@@ -382,7 +369,7 @@ impl SessionStore for AppendOnlySessionStore {
     }
 
     fn delete_session(&mut self, id: &SessionId) -> Result<(), AgentError> {
-        if self.mode == UnixStoreMode::Inspect {
+        if self.mode == StoreMode::Inspect {
             return Err(store_error("session store is read-only"));
         }
         let _lease = if let Some(writer) = self.writers.get(id) {

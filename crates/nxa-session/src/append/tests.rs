@@ -198,6 +198,26 @@ fn interrupted_publication_blocks_recreating_the_missing_store() {
 }
 
 #[test]
+fn project_fork_holds_both_store_guards_until_the_last_drop() {
+    let root = Root::new();
+    let path = root.0.join("store");
+    let server = DirectorySessionStore::open_unified(&path).unwrap();
+    let project = server.for_project("project-1").unwrap();
+    drop(server);
+    let sibling = existing(&root.0.join("store.migration.lock"), false).unwrap();
+    let store = existing(&path.join("session-store.lock"), false).unwrap();
+    for guard in [&sibling, &store] {
+        assert!(matches!(
+            guard.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+    }
+    drop(project);
+    sibling.try_lock().unwrap();
+    store.try_lock().unwrap();
+}
+
+#[test]
 fn scopes_follow_bindings_across_process_handles_and_reject_foreign_cursors() {
     let root = Root::new();
     let path = root.0.join("store");

@@ -18,7 +18,10 @@ pub use directory::{DirectoryEntry, DirectoryListing, OpenedDirectory};
 pub(crate) use names::HeldEntry;
 #[cfg(feature = "mxc-internal")]
 pub(crate) use private::EphemeralFile;
-pub use private::{PrivateDirectory, PrivateLease, PrivateRetirement, PrivateWriter};
+pub use private::{
+    PrivateDirectory, PrivateGuard, PrivateLease, PrivateRetirement, PrivateStream, PrivateUpdate,
+    PrivateWriter,
+};
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -278,8 +281,8 @@ impl FileStamp {
         self.identity
     }
 
-    #[cfg(feature = "mxc-internal")]
-    pub(crate) fn size(self) -> u64 {
+    /// Length in bytes at the time this stamp was captured.
+    pub fn size(self) -> u64 {
         self.size
     }
 

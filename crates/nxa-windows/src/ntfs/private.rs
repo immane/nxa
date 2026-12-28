@@ -13,7 +13,10 @@ use std::sync::Arc;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
 };
-use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, ERROR_SUCCESS, LocalFree};
+use windows_sys::Win32::Foundation::{
+    ERROR_BUFFER_OVERFLOW, ERROR_HANDLE_EOF, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA,
+    ERROR_SHARING_VIOLATION, ERROR_SUCCESS, LocalFree,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_FILE_OBJECT,
@@ -27,8 +30,8 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_READONLY, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
-    FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA,
-    READ_CONTROL,
+    FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STREAM_INFO, FILE_TRAVERSE,
+    FILE_WRITE_DATA, FileStreamInfo, GetFileInformationByHandleEx, READ_CONTROL,
 };
 use windows_sys::Win32::System::Memory::LocalSize;
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
@@ -44,6 +47,12 @@ use super::{
 mod ephemeral;
 #[cfg(feature = "mxc-internal")]
 pub(crate) use ephemeral::EphemeralFile;
+mod guard;
+mod stream;
+mod update;
+pub use guard::PrivateGuard;
+pub use stream::PrivateStream;
+pub use update::PrivateUpdate;
 
 // The canonical 8.3 spelling needs no automatic short-name alias.
 pub(crate) const WRITER_LOCK: &str = "NXA.LCK";
@@ -164,6 +173,7 @@ impl PrivateDirectory {
             result => result?,
         };
         verify_descriptor(&file, &security)?;
+        verify_unnamed_data_stream(&file)?;
         let stamp = file_stamp(&file)?;
         if !stamp.has_single_link() {
             return Err(not_private());
@@ -202,13 +212,7 @@ impl PrivateDirectory {
             FILE_NON_DIRECTORY_FILE,
             Some(&security),
         )
-        .map_err(|error| {
-            if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) {
-                io::Error::new(io::ErrorKind::WouldBlock, "private NTFS writer is busy")
-            } else {
-                error
-            }
-        })?;
+        .map_err(|error| sharing_violation(error, "private NTFS writer is busy"))?;
         verify_descriptor(&lock, &security)?;
         let stamp = file_stamp(&lock)?;
         if !stamp.has_single_link() || stamp.size != 0 {
@@ -472,7 +476,96 @@ fn data_component(name: &OsStr) -> io::Result<Vec<u16>> {
             "private NTFS writer lock name is reserved",
         ));
     }
+    if name.eq_ignore_ascii_case("owner") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "private NTFS owner name is reserved",
+        ));
+    }
     component(name)
+}
+
+fn sharing_violation(error: io::Error, message: &'static str) -> io::Error {
+    if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) {
+        io::Error::new(io::ErrorKind::WouldBlock, message)
+    } else {
+        error
+    }
+}
+
+const STREAM_BUFFER_BYTES: usize = 4096;
+
+// The I/O manager requires FILE_STREAM_INFO records to be 8-byte aligned.
+#[repr(align(8))]
+struct StreamBuffer([u8; STREAM_BUFFER_BYTES]);
+
+const _: () = {
+    assert!(offset_of!(FILE_STREAM_INFO, StreamName) == 24);
+    assert!(STREAM_BUFFER_BYTES <= u32::MAX as usize);
+};
+
+// NTFS reports the unnamed default stream, `::$DATA`, for every file,
+// including an empty NTFS file; directories may have no streams. A missing
+// default stream, buffer overflow, extra stream, or malformed record fails
+// closed.
+fn verify_unnamed_data_stream(file: &File) -> io::Result<()> {
+    let mut buffer = StreamBuffer([0; STREAM_BUFFER_BYTES]);
+    // SAFETY: the handle is live and owned by `file`; the 4096-byte buffer is
+    // 8-byte aligned and writable for the duration of the call. FileStreamInfo
+    // writes a bounded linked list of FILE_STREAM_INFO records into it.
+    let success = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStreamInfo,
+            buffer.0.as_mut_ptr().cast(),
+            STREAM_BUFFER_BYTES as u32,
+        )
+    };
+    if success == 0 {
+        let error = io::Error::last_os_error();
+        let stream_error = matches!(
+            error.raw_os_error(),
+            Some(code)
+                if code == ERROR_MORE_DATA as i32
+                    || code == ERROR_INSUFFICIENT_BUFFER as i32
+                    || code == ERROR_BUFFER_OVERFLOW as i32
+                    || code == ERROR_HANDLE_EOF as i32
+        );
+        return if stream_error {
+            Err(not_private())
+        } else {
+            Err(error)
+        };
+    }
+    if single_unnamed_data_stream(&buffer.0) {
+        Ok(())
+    } else {
+        Err(not_private())
+    }
+}
+
+fn single_unnamed_data_stream(buffer: &[u8]) -> bool {
+    const HEADER: usize = offset_of!(FILE_STREAM_INFO, StreamName);
+    const UNNAMED_DATA: [u16; 6] = [58, 58, 68, 65, 84, 65]; // "::$DATA"
+    if buffer.len() < HEADER {
+        return false;
+    }
+    let next = u32::from_le_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]);
+    let name_length = u32::from_le_bytes([buffer[4], buffer[5], buffer[6], buffer[7]]) as usize;
+    let Some(name_end) = HEADER.checked_add(name_length) else {
+        return false;
+    };
+    if next != 0 || name_length != UNNAMED_DATA.len() * 2 || name_end > buffer.len() {
+        return false;
+    }
+    let mut name = [0u16; 6];
+    for (entry, pair) in name
+        .iter_mut()
+        .zip(buffer[HEADER..name_end].as_chunks::<2>().0)
+    {
+        *entry = u16::from_le_bytes(*pair);
+    }
+    name == UNNAMED_DATA
 }
 
 fn component(name: &OsStr) -> io::Result<Vec<u16>> {
@@ -711,3 +804,99 @@ fn is_private_owner_ace(ace: &[u8], owner: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod read_tests {
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> io::Result<Self> {
+            for _ in 0..32 {
+                let path = std::env::temp_dir().join(format!(
+                    "nxa-private-read-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Ok(Self(path)),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(io::ErrorKind::AlreadyExists.into())
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            if let Err(error) = fs::remove_dir_all(&self.0) {
+                eprintln!("private read fixture cleanup failed: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn read_accepts_empty_files_and_refuses_named_streams_and_invalid_names() -> io::Result<()> {
+        let fixture = Fixture::new()?;
+        let dir = PrivateDirectory::open_or_create(&fixture.0, OsStr::new("private"))?;
+        let empty = OsStr::new("empty.bin");
+        {
+            let mut writer = dir.try_writer()?;
+            writer.create_new(empty, b"")?;
+        }
+        assert_eq!(dir.read(empty, 16)?.as_deref(), Some(b"".as_slice()));
+
+        let name = OsStr::new("data.bin");
+        {
+            let mut writer = dir.try_writer()?;
+            writer.create_new(name, b"body")?;
+        }
+        let security = SecurityDescriptor::current_user()?;
+        let stream_component: Vec<u16> = "data.bin:hidden".encode_utf16().collect();
+        let mut stream = open_at_with_security(
+            &dir.directory,
+            &stream_component,
+            FILE_WRITE_DATA,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_OPEN_IF,
+            FILE_NON_DIRECTORY_FILE,
+            Some(&security),
+        )?;
+        stream.write_all(b"hidden")?;
+        stream.sync_all()?;
+        drop(stream);
+        assert_eq!(
+            dir.read(name, 16).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(fs::read(fixture.0.join("private").join(name))?, b"body");
+
+        for reserved in ["owner", "OWNER", "NXA.LCK", "nxa.lck"] {
+            assert_eq!(
+                dir.read(OsStr::new(reserved), 16).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{reserved}"
+            );
+        }
+        let long_valid = "a".repeat(255);
+        assert_eq!(
+            dir.read(OsStr::new(&long_valid), 16).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        let long_invalid = "a".repeat(256);
+        assert_eq!(
+            dir.read(OsStr::new(&long_invalid), 16).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        Ok(())
+    }
+}

@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 mod append;
 pub mod diagnostics;
 #[cfg(unix)]
-pub use append::{AppendOnlySessionStore, ProjectMapping, UnixStoreMode};
+pub use append::{AppendOnlySessionStore, ProjectMapping, StoreMode as UnixStoreMode};
 mod shared;
 
 pub use shared::SharedHistorySource;

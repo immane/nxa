@@ -245,6 +245,23 @@ Prove the ordering or supply a recovery state table and native evidence for
 an alternative publication protocol. Inspection tests and cross-builds do
 not clear this gate.
 
+**Recovery review (pre-cutover).** The [shared recovery code](../../crates/nxa-session/src/append/index.rs)
+can use only evidence that survives the interruption:
+
+| Visible state | Recovery boundary |
+| --- | --- |
+| Pending marker and old epoch | Match the old row, validate the body and any required stage, then finish publication. An incomplete append can roll back only at its recorded, validated boundary. |
+| Pending marker and next epoch | Verify the new row and final body. A surviving staged binding map can complete creation or deletion. Missing committed data cannot be reconstructed from the index. |
+| Missing marker with changed body or abandoned stages | There is no pending transaction to replay. A valid older index alone cannot prove the latest acknowledged state. |
+| Unexpected epoch or inconsistent evidence | Refuse recovery rather than choosing files by timestamps. |
+
+Preallocated slots still require durable first creation and a way to detect
+rollback of all visible generations. The private stream, guard and update
+primitives cover existing-file I/O only. A reader excludes updates until
+closed, so a future Windows adapter must release idle read handles before
+releasing the session lease. It must revalidate a fresh stamp on reopen and
+reconcile uncertain bytes under exclusive ownership before retrying.
+
 `PrivateWriter::append_existing` compares the complete old byte buffer
 and takes a total size limit. It is useful for the older bounded files,
 not for an unbounded v6 hot path. Do not pass `usize::MAX` and reread

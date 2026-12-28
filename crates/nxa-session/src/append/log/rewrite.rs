@@ -206,13 +206,14 @@ impl<'a> Plan<'a> {
         })
     }
 
-    pub(in crate::append) fn stage(&self, path: &Path, entry: &Entry) -> Result<(), AgentError> {
-        let mut file = std::io::BufWriter::new(create_private(path).map_err(io_error)?);
+    pub(in crate::append) fn stage(
+        &self,
+        path: &host::Location,
+        entry: &Entry,
+    ) -> Result<(), AgentError> {
+        let mut file = host::stage(path)?;
         self.emit(entry, &mut |bytes| file.write_all(bytes).map_err(io_error))?;
-        file.flush()
-            .and_then(|_| file.get_ref().sync_all())
-            .map_err(io_error)?;
-        drop(file);
+        host::finish_stage(file)?;
         let staged = Log::open(existing(path, false)?, entry.clone(), false)?;
         if staged.last != self.log.last - self.removed.len() as u64
             || staged.checkpoint != self.checkpoint
@@ -222,7 +223,10 @@ impl<'a> Plan<'a> {
         self.log.verify_evidence(&staged)
     }
 
-    pub(in crate::append) fn check_original(&self, path: &Path) -> Result<(), AgentError> {
+    pub(in crate::append) fn check_original(
+        &self,
+        path: &host::Location,
+    ) -> Result<(), AgentError> {
         if !self.log.matches(&private(&existing(path, false)?)?) {
             return Err(store_error("session changed during rewrite"));
         }
@@ -270,17 +274,24 @@ impl AppendOnlySessionStore {
         limit: usize,
     ) -> Result<Value, AgentError> {
         let page = self.list_page(cursor, limit)?;
-        let sessions:Vec<_>=page.sessions.iter().zip(page.projects).map(|(m,p)|{
-            json!({"session":m.session.as_str(),"project":p,"logical_revision":m.logical_revision})
-        }).collect();
-        Ok(json!({"sessions":sessions,"next_cursor":page.next.map(|c|c.encode())}))
+        let mut result = json!({"next_cursor":page.next.map(|c|c.encode())});
+        let mut sessions = Vec::with_capacity(page.sessions.len());
+        for (meta, project) in page.sessions.iter().zip(page.projects) {
+            sessions.push(json!({
+                "session": meta.session.as_str(),
+                "project": project,
+                "logical_revision": meta.logical_revision,
+            }));
+        }
+        result["sessions"] = Value::Array(sessions);
+        Ok(result)
     }
 
     pub fn records(&self, id: &SessionId, after: u64, limit: usize) -> Result<Value, AgentError> {
         self.lookup(id)?.ok_or_else(session_unavailable_error)?;
         self.read(id, |log| {
             let page = log.page(after, limit)?;
-            let mut rows = Vec::new();
+            let mut rows = Vec::with_capacity(page.len());
             for source in &page {
                 let item = context_item_value(source.item());
                 let preview: String = item["text"]
@@ -299,7 +310,9 @@ impl AppendOnlySessionStore {
                 .last()
                 .map(SourceRecord::sequence)
                 .filter(|n| *n < log.last);
-            Ok(json!({"version":log.version(),"records":rows,"next_after":next}))
+            let mut result = json!({"version":log.version(),"next_after":next});
+            result["records"] = Value::Array(rows);
+            Ok(result)
         })
     }
 
@@ -310,11 +323,11 @@ impl AppendOnlySessionStore {
         selected: &[u64],
         version: Option<&str>,
     ) -> Result<Value, AgentError> {
-        if version.is_some() && self.mode == UnixStoreMode::Inspect {
+        if version.is_some() && self.mode == StoreMode::Inspect {
             return Err(store_error("session store is read-only"));
         }
         let entry = self.lookup(id)?.ok_or_else(session_unavailable_error)?;
-        let exclusive = version.is_some() || self.mode == UnixStoreMode::Normal;
+        let exclusive = version.is_some() || self.mode == StoreMode::Normal;
         let _lease = self.lease(id, exclusive)?;
         if self.lookup(id)?.as_ref() != Some(&entry) {
             return Err(invalid());

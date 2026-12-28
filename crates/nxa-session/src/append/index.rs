@@ -65,8 +65,8 @@ pub(super) fn project_id(id: String) -> Result<String, AgentError> {
 // A JSON array with a format header and one sorted object per subsequent
 // line. Readers pin the descriptor, not the lock, while scanning metadata.
 pub(super) struct Index {
-    input: BufReader<File>,
-    bindings: BufReader<File>,
+    input: BufReader<host::DataFile>,
+    bindings: BufReader<host::DataFile>,
     pub epoch: u64,
     previous: Option<SessionId>,
 }
@@ -75,7 +75,7 @@ pub(super) fn header(epoch: u64) -> String {
     format!("[{{\"revision\":{REVISION},\"epoch\":{epoch}}}\n")
 }
 
-fn line(input: &mut BufReader<File>) -> Result<Vec<u8>, AgentError> {
+fn line(input: &mut BufReader<host::DataFile>) -> Result<Vec<u8>, AgentError> {
     let mut buf = Vec::new();
     input
         .take(4097)
@@ -88,7 +88,7 @@ fn line(input: &mut BufReader<File>) -> Result<Vec<u8>, AgentError> {
 }
 
 impl Index {
-    fn open_header(root: &Path) -> Result<(BufReader<File>, u64), AgentError> {
+    fn open_header(root: &host::Directory) -> Result<(BufReader<host::DataFile>, u64), AgentError> {
         let mut input = BufReader::new(existing(&root.join(INDEX), false)?);
         let first = line(&mut input)?;
         let header = document(first.strip_prefix(b"[").ok_or_else(invalid)?)?;
@@ -99,8 +99,16 @@ impl Index {
         Ok((input, number(field(&header, "epoch")?)?))
     }
 
-    pub fn open(root: &Path) -> Result<Self, AgentError> {
+    pub fn open(root: &host::Directory) -> Result<Self, AgentError> {
         let (input, epoch) = Self::open_header(root)?;
+        Self::with_bindings(root, input, epoch)
+    }
+
+    fn with_bindings(
+        root: &host::Directory,
+        input: BufReader<host::DataFile>,
+        epoch: u64,
+    ) -> Result<Self, AgentError> {
         let mut bindings = BufReader::new(existing(&root.join(BINDINGS), false)?);
         if line(&mut bindings)? != b"{" {
             return Err(invalid());
@@ -130,15 +138,15 @@ impl Index {
             &data,
             &["session", "generation", "logical_revision", "title"],
         )?;
-        let id = string(field(&data, "session")?)?;
+        let id = field(&data, "session")?.as_str().ok_or_else(invalid)?;
         let pair = if self.previous.is_some() {
             binding.strip_prefix(b",").ok_or_else(invalid)?
         } else {
             &binding
         };
         let map = document(&[b"{", pair, b"}"].concat())?;
-        check_keys(&map, &[&id])?;
-        let entry = Entry::from_fields(&data, field(&map, &id)?)?;
+        check_keys(&map, &[id])?;
+        let entry = Entry::from_fields(&data, field(&map, id)?)?;
         if entry.generation == 0
             || entry.generation > self.epoch
             || self
@@ -165,16 +173,16 @@ impl Index {
 
     fn stage(
         mut self,
-        path: &Path,
+        path: &host::Location,
         id: &SessionId,
         old: Option<&Entry>,
         new: Option<&Entry>,
     ) -> Result<(), AgentError> {
-        let mut output = std::io::BufWriter::new(create_private(path).map_err(io_error)?);
+        let mut output = host::stage(path)?;
         let mut bindings = if old.is_none() || new.is_none() {
             let path = path.with_file_name(PROJECTS_NEW);
             remove_if_present(&path)?;
-            let mut file = std::io::BufWriter::new(create_private(&path).map_err(io_error)?);
+            let mut file = host::stage(&path)?;
             file.write_all(b"{\n").map_err(io_error)?;
             Some(file)
         } else {
@@ -217,30 +225,13 @@ impl Index {
         if let Some(entry) = replacement {
             emit(entry)?;
         }
-        output
-            .write_all(b"]\n")
-            .and_then(|_| output.flush())
-            .map_err(io_error)?;
+        output.write_all(b"]\n").map_err(io_error)?;
         if let Some(mut file) = bindings {
-            file.write_all(b"}\n")
-                .and_then(|_| file.flush())
-                .and_then(|_| file.get_ref().sync_all())
-                .map_err(io_error)?;
+            file.write_all(b"}\n").map_err(io_error)?;
+            host::finish_stage(file)?;
         }
-        output.get_ref().sync_all().map_err(io_error)
+        host::finish_stage(output)
     }
-}
-
-fn write_value(
-    output: &mut std::io::BufWriter<File>,
-    value: &Value,
-    suffix: &[u8],
-) -> Result<(), AgentError> {
-    let bytes = serde_json::to_vec(value).map_err(|_| invalid())?;
-    output
-        .write_all(&bytes)
-        .and_then(|_| output.write_all(suffix))
-        .map_err(io_error)
 }
 
 pub(super) const INDEX: &str = "session-index.json";
@@ -250,18 +241,25 @@ pub(super) const BINDINGS: &str = "session-projects.json";
 const PROJECTS_NEW: &str = "projects.new";
 const INITIAL: &str = "events.new";
 
+fn write_value(output: &mut host::Stage, value: &Value, suffix: &[u8]) -> Result<(), AgentError> {
+    let bytes = serde_json::to_vec(value).map_err(|_| invalid())?;
+    output
+        .write_all(&bytes)
+        .and_then(|_| output.write_all(suffix))
+        .map_err(io_error)
+}
+
 impl AppendOnlySessionStore {
     pub(super) fn initialize(&self) -> Result<(), AgentError> {
         let _lock = self.index_lock()?;
         self.ensure_index()?;
-        Index::open_header(&self.root)?;
-        prepare_directory(&self.root.join("sessions"))?;
-        prepare_directory(&self.root.join("locks"))?;
-        sync_directory(&self.root)?;
+        let (input, epoch) = Index::open_header(&self.root)?;
+        self.prepare_layout()?;
         let Some(bytes) = self.pending()? else {
-            Index::open(&self.root)?;
+            Index::with_bindings(&self.root, input, epoch)?;
             return Ok(());
         };
+        drop(input);
         drop(_lock);
         let data = document(&bytes)?;
         check_keys(&data, &["epoch", "before", "after", "offset"])?;
@@ -284,15 +282,18 @@ impl AppendOnlySessionStore {
             Some(current) if current == bytes => {}
             _ => return Err(store_error("session publication changed; reopen the store")),
         }
-        let (_, current_epoch) = Index::open_header(&self.root)?;
-        if current_epoch == epoch.checked_add(1).ok_or_else(invalid)?
+        let dir = self.directory(id);
+        check_directory(&dir)?;
+        let next_epoch = epoch.checked_add(1).ok_or_else(invalid)?;
+        let (input, current_epoch) = Index::open_header(&self.root)?;
+        let published = current_epoch == next_epoch;
+        if published
             && (before.is_none() || after.is_none())
+            && host::present(&dir.join(PROJECTS_NEW))?
         {
-            check_directory(&self.directory(id))?;
-            self.publish_bindings(&self.directory(id))?;
+            self.publish_bindings(&dir)?;
         }
-        let current = Index::open(&self.root)?;
-        let published = current.epoch == epoch.checked_add(1).ok_or_else(invalid)?;
+        let current = Index::with_bindings(&self.root, input, current_epoch)?;
         if (!published && current.epoch != epoch)
             || current.find(id)?.as_ref()
                 != if published {
@@ -303,8 +304,6 @@ impl AppendOnlySessionStore {
         {
             return Err(invalid());
         }
-        let dir = self.directory(id);
-        check_directory(&dir)?;
         let path = dir.join(EVENTS);
         if !published {
             // Validate the entire original index before touching any body.
@@ -313,7 +312,7 @@ impl AppendOnlySessionStore {
             Index::open(&self.root)?.stage(&staged, id, before.as_ref(), after.as_ref())?;
         }
         match (&before, &after) {
-            (None, Some(entry)) if entry.generation == epoch + 1 && offset == 0 => {
+            (None, Some(entry)) if entry.generation == next_epoch && offset == 0 => {
                 let stage = dir.join(INITIAL);
                 if !host::present(&path)? {
                     if published {
@@ -327,7 +326,7 @@ impl AppendOnlySessionStore {
             (Some(old), Some(new))
                 if old.id == new.id
                     && old.project == new.project
-                    && new.generation == epoch + 1
+                    && new.generation == next_epoch
                     && old.generation <= epoch
                     && new.revision > old.revision
                     && offset == 0 =>
@@ -369,7 +368,7 @@ impl AppendOnlySessionStore {
             }
             _ => return Err(invalid()),
         }
-        sync_directory(&dir)?;
+        host::sync_parent(&dir)?;
         if !published {
             self.publish_index(&dir, before.is_none() || after.is_none())?;
         }
@@ -377,7 +376,7 @@ impl AppendOnlySessionStore {
     }
 
     fn pending(&self) -> Result<Option<Vec<u8>>, AgentError> {
-        let Some(file) = open_operations(&self.root.join(PENDING), false, false)? else {
+        let Some(file) = host::optional(&self.root.join(PENDING))? else {
             return Ok(None);
         };
         private(&file)?;
@@ -391,29 +390,25 @@ impl AppendOnlySessionStore {
 
     fn clear_pending(&self) -> Result<(), AgentError> {
         remove_if_present(&self.root.join(PENDING))?;
-        sync_directory(&self.root)
+        host::sync_parent(&self.root)
     }
 
-    fn publish_bindings(&self, dir: &Path) -> Result<(), AgentError> {
+    fn publish_bindings(&self, dir: &host::Directory) -> Result<(), AgentError> {
         let path = dir.join(PROJECTS_NEW);
-        if host::present(&path)? {
-            existing(&path, false)?;
-            host::publish_stage(&path, &self.root.join(BINDINGS))?;
-            sync_directory(&self.root)?;
-            sync_directory(dir)?;
-        }
-        Ok(())
+        existing(&path, false)?;
+        host::publish_stage(&path, &self.root.join(BINDINGS))?;
+        host::sync_parent(&self.root)?;
+        host::sync_parent(dir)
     }
 
-    fn publish_index(&self, dir: &Path, bindings: bool) -> Result<(), AgentError> {
-        sync_directory(dir)?;
+    // Both normal publication and recovery have synced the body directory.
+    fn publish_index(&self, dir: &host::Directory, bindings: bool) -> Result<(), AgentError> {
         host::publish_stage(&dir.join(STAGED), &self.root.join(INDEX))?;
-        sync_directory(&self.root)?;
+        host::sync_parent(&self.root)?;
         if bindings {
-            existing(&dir.join(PROJECTS_NEW), false)?;
-            self.publish_bindings(dir)?;
+            return self.publish_bindings(dir);
         }
-        sync_directory(dir)
+        host::sync_parent(dir)
     }
 
     pub(super) fn index(&self) -> Result<Index, AgentError> {
@@ -423,7 +418,7 @@ impl AppendOnlySessionStore {
     }
 
     fn current(&self) -> Result<Index, AgentError> {
-        if open_operations(&self.root.join(PENDING), false, false)?.is_some() {
+        if host::optional(&self.root.join(PENDING))?.is_some() {
             return Err(store_error(
                 "session publication requires recovery; reopen the store",
             ));
@@ -496,7 +491,7 @@ impl AppendOnlySessionStore {
                 )?;
                 host::publish_bytes(&dir.join(INITIAL), &body)?;
             }
-            sync_directory(&dir)?;
+            host::sync_parent(&dir)?;
             let _lock = self.index_lock()?;
             if self.current()?.epoch != epoch {
                 continue;
@@ -504,12 +499,12 @@ impl AppendOnlySessionStore {
             if let Some(plan) = rewrite {
                 plan.check_original(&path)?;
             }
-            let pending = json!({
+            let mut pending = json!({
                 "epoch": epoch,
-                "before": old.map(Entry::value),
-                "after": after.as_ref().map(Entry::value),
                 "offset": log.as_ref().map_or(0, |l| l.end),
             });
+            pending["before"] = old.map_or(Value::Null, Entry::value);
+            pending["after"] = after.as_ref().map_or(Value::Null, Entry::value);
             host::publish_bytes(
                 &self.root.join(PENDING),
                 &serde_json::to_vec(&pending).map_err(|_| invalid())?,
@@ -521,7 +516,7 @@ impl AppendOnlySessionStore {
             } else {
                 host::remove_existing(&path)?;
             }
-            sync_directory(&dir)?;
+            host::sync_parent(&dir)?;
             self.publish_index(&dir, old.is_none() || after.is_none())?;
             self.clear_pending()?;
             return Ok(after);

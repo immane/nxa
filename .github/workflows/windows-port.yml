@@ -121,6 +121,9 @@ jobs:
           ) -Required @(
             'app_data::tests::inspect_existing_never_creates_partial_private_hierarchy_or_v6',
             'app_data::tests::legacy_and_unknown_checkout_entries_fail_closed_without_creating_v6',
+            'ntfs::private::guard::tests::guard_is_released_when_the_holding_process_is_terminated',
+            'ntfs::private::stream::tests::concurrent_positioned_reads_do_not_share_a_cursor',
+            'ntfs::private::update::tests::short_and_partial_writes_poison_only_after_failure',
             'ntfs::private::tests::writer_is_released_when_the_holding_process_is_terminated'
           )
           Assert-TestGroup -Name 'nxa-windows ntfs integration' -Arguments @(

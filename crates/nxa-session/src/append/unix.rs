@@ -4,7 +4,32 @@ use super::*;
 use std::io::{Seek, SeekFrom};
 use std::os::unix::fs::{FileExt, MetadataExt};
 
+pub(super) use super::unified::Binding;
+pub(super) type Root = PathBuf;
+pub(super) type Directory = Path;
+pub(super) type Location = Path;
+pub(super) type DataFile = File;
+pub(super) type Lease = File;
 pub(super) type Stamp = fs::Metadata;
+pub(super) type Stage = std::io::BufWriter<File>;
+
+pub(super) fn stage(path: &Path) -> Result<Stage, AgentError> {
+    Ok(Stage::new(create_private(path).map_err(io_error)?))
+}
+
+pub(super) fn finish_stage(mut file: Stage) -> Result<(), AgentError> {
+    file.flush()
+        .and_then(|_| file.get_ref().sync_all())
+        .map_err(io_error)
+}
+
+pub(super) fn optional(path: &Path) -> Result<Option<File>, AgentError> {
+    open_operations(path, false, false)
+}
+
+pub(super) fn sync_parent(directory: &Path) -> Result<(), AgentError> {
+    sync_directory(directory)
+}
 
 pub(super) fn private(file: &File) -> Result<Stamp, AgentError> {
     let meta = file.metadata().map_err(io_error)?;
@@ -105,6 +130,30 @@ pub(super) fn remove_if_present(path: &Path) -> Result<(), AgentError> {
 }
 
 impl AppendOnlySessionStore {
+    pub(super) fn prepare_layout(&self) -> Result<(), AgentError> {
+        prepare_directory(&self.root.join("sessions"))?;
+        prepare_directory(&self.root.join("locks"))?;
+        sync_directory(&self.root)
+    }
+
+    pub(super) fn directory(&self, id: &SessionId) -> PathBuf {
+        self.root.join("sessions").join(session_hex(id))
+    }
+
+    pub(super) fn prepare_session(&self, id: &SessionId) -> Result<(), AgentError> {
+        let parent = self.root.join("sessions");
+        check_directory(&parent)?;
+        prepare_directory(&self.directory(id))?;
+        sync_directory(&parent)
+    }
+
+    pub(super) fn body(&self, id: &SessionId, write: bool) -> Result<File, AgentError> {
+        check_directory(&self.root.join("sessions"))?;
+        let dir = self.directory(id);
+        check_directory(&dir)?;
+        existing(&dir.join(EVENTS), write)
+    }
+
     pub(super) fn ensure_index(&self) -> Result<(), AgentError> {
         let path = self.root.join(index::INDEX);
         if present(&path)? {
@@ -155,7 +204,7 @@ impl AppendOnlySessionStore {
 
     // Inspection and maintenance require existing locks, even for a writer.
     fn open_lock(&self, path: &Path) -> Result<File, AgentError> {
-        if self.mode == UnixStoreMode::Normal {
+        if self.mode == StoreMode::Normal {
             lock_file(path)
         } else {
             existing(path, false)
