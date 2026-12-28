@@ -552,7 +552,7 @@ fn verify_unnamed_data_stream(file: &File) -> io::Result<()> {
 
 fn single_unnamed_data_stream(buffer: &[u8]) -> bool {
     const HEADER: usize = offset_of!(FILE_STREAM_INFO, StreamName);
-    const UNNAMED_DATA: [u16; 6] = [58, 58, 68, 65, 84, 65]; // "::$DATA"
+    const UNNAMED_DATA: [u16; 7] = [58, 58, 36, 68, 65, 84, 65]; // "::$DATA"
     if buffer.len() < HEADER {
         return false;
     }
@@ -561,17 +561,28 @@ fn single_unnamed_data_stream(buffer: &[u8]) -> bool {
     let Some(name_end) = HEADER.checked_add(name_length) else {
         return false;
     };
-    if next != 0 || name_length != UNNAMED_DATA.len() * 2 || name_end > buffer.len() {
+    if next != 0 || name_length % 2 != 0 || name_end > buffer.len() {
         return false;
     }
-    let mut name = [0u16; 6];
-    for (entry, pair) in name
-        .iter_mut()
-        .zip(buffer[HEADER..name_end].as_chunks::<2>().0)
-    {
-        *entry = u16::from_le_bytes(*pair);
+    // NTFS reports the unnamed stream as `::$DATA` and includes its
+    // terminating NUL in StreamNameLength (14 bytes); accept either spelling.
+    let raw = &buffer[HEADER..name_end];
+    let mut matched = 0usize;
+    let mut nul = false;
+    for pair in raw.chunks_exact(2) {
+        let unit = u16::from_le_bytes([pair[0], pair[1]]);
+        if matched < UNNAMED_DATA.len() {
+            if unit != UNNAMED_DATA[matched] {
+                return false;
+            }
+            matched += 1;
+        } else if unit == 0 && !nul {
+            nul = true;
+        } else {
+            return false;
+        }
     }
-    name == UNNAMED_DATA
+    matched == UNNAMED_DATA.len()
 }
 
 fn component(name: &OsStr) -> io::Result<Vec<u16>> {
@@ -894,10 +905,7 @@ mod read_tests {
             );
         }
         let long_valid = "a".repeat(255);
-        assert_eq!(
-            dir.read(OsStr::new(&long_valid), 16).unwrap_err().kind(),
-            io::ErrorKind::NotFound
-        );
+        assert_eq!(dir.read(OsStr::new(&long_valid), 16)?, None);
         let long_invalid = "a".repeat(256);
         assert_eq!(
             dir.read(OsStr::new(&long_invalid), 16).unwrap_err().kind(),

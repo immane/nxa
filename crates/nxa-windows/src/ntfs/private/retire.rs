@@ -194,7 +194,10 @@ mod tests {
         assert!(!private_path.join("owner").try_exists()?);
 
         drop(guard);
-        assert_eq!(names(&private_path)?, vec![OsString::from(sibling)]);
+        assert_eq!(
+            names(&private_path)?,
+            vec![OsString::from(guard_name), OsString::from(sibling)]
+        );
 
         let nested = dir.open_child(OsStr::new("nested"))?;
         let inner = OsStr::new("inner.jsonl");

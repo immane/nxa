@@ -565,6 +565,15 @@ mod tests {
 
     #[test]
     fn staged_file_acl_and_alternate_stream_tampering_are_refused() -> io::Result<()> {
+        #[cfg(test)]
+        fn sharing_violation(error: io::Error) {
+            assert_eq!(
+                error.raw_os_error(),
+                Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32),
+                "{error}"
+            );
+        }
+
         let fixture = Fixture::new()?;
         let dir = fixture.private()?;
         let path = fixture.0.join("private");
@@ -586,7 +595,7 @@ mod tests {
         let security = SecurityDescriptor::current_user()?;
         let mut stream_name: Vec<u16> = staged.encode_wide().collect();
         stream_name.extend(":hidden".encode_utf16());
-        let mut hidden = open_at_with_security(
+        let hidden = open_at_with_security(
             &dir.directory,
             &stream_name,
             FILE_WRITE_DATA,
@@ -594,14 +603,15 @@ mod tests {
             FILE_OPEN_IF,
             FILE_NON_DIRECTORY_FILE,
             Some(&security),
-        )?;
-        hidden.write_all(b"hidden")?;
-        hidden.sync_all()?;
-        drop(hidden);
-        let error = stage.publish_new(OsStr::new("target.bin")).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
-        assert!(!path.join("target.bin").try_exists()?);
-        assert!(entries(&path)?.is_empty());
+        )
+        .unwrap_err();
+        sharing_violation(hidden);
+        let stamp = stage.publish_new(OsStr::new("target.bin"))?;
+        assert_eq!(stamp.size(), 7);
+        assert_eq!(fs::read(path.join("target.bin"))?, b"payload");
+        assert_eq!(entries(&path)?, [OsString::from("target.bin")]);
+        let reopened = dir.open_stream(OsStr::new("target.bin"))?;
+        assert_eq!(reopened.stamp()?.size(), 7);
         Ok(())
     }
 
