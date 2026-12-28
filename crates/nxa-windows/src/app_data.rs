@@ -108,6 +108,16 @@ impl AppData {
         Self::bind_checkout_at(&known_local_app_data()?, project)
     }
 
+    /// Test-only checkout binding under an injected disposable Local AppData
+    /// root. Never compiled into normal builds.
+    #[cfg(feature = "test-hooks")]
+    pub fn bind_checkout_at_for_tests(
+        local_app_data: &Path,
+        project: &Path,
+    ) -> io::Result<CheckoutBinding> {
+        Self::bind_checkout_at(local_app_data, project)
+    }
+
     fn bind_checkout_at(local_app_data: &Path, project: &Path) -> io::Result<CheckoutBinding> {
         let project = Arc::new(BoundRoot::open(project)?);
         let base = BoundRoot::open(local_app_data)?;

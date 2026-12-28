@@ -17,3 +17,6 @@ rustix = { version = "1.1.5", features = ["fs"] }
 nxa-windows = { path = "../nxa-windows" }
 # Opaque checkout scope for Windows history continuations and previews.
 sha2 = "0.10"
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dev-dependencies]
+nxa-windows = { path = "../nxa-windows", features = ["test-hooks"] }

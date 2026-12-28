@@ -90,11 +90,11 @@ pub(super) struct Log<F = host::DataFile> {
     operations: HashMap<Key, Operation>,
     latest_run: Option<RunId>,
     stamp: host::Stamp,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub uncertain: bool,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub warning: bool,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub threshold: u64,
 }
 
@@ -114,6 +114,9 @@ impl<F> Log<F> {
             operations: self.operations,
             latest_run: self.latest_run,
             stamp: self.stamp,
+            uncertain: self.uncertain,
+            warning: self.warning,
+            threshold: self.threshold,
         }
     }
 }
@@ -122,6 +125,110 @@ impl<F> Log<F> {
 impl Log<()> {
     pub(super) fn reusable(&self, entry: &Entry, stamp: &host::Stamp) -> bool {
         self.entry == *entry && same_file(&self.stamp, stamp)
+    }
+}
+
+#[cfg(windows)]
+#[derive(Debug)]
+pub(super) enum EventKind {
+    Duplicate,
+    Body,
+    Title(String),
+    Checkpoint,
+}
+
+#[cfg(windows)]
+pub(super) struct ValidatedEvent {
+    change: Change,
+    len: u64,
+    kind: EventKind,
+}
+
+#[cfg(windows)]
+impl ValidatedEvent {
+    pub(super) fn is_duplicate(&self) -> bool {
+        matches!(self.kind, EventKind::Duplicate)
+    }
+
+    pub(super) fn after_entry(&self, old: &Entry) -> Option<Entry> {
+        match &self.kind {
+            EventKind::Title(title) => {
+                let mut entry = old.clone();
+                entry.title = Some(title.clone());
+                Some(entry)
+            }
+            EventKind::Checkpoint => {
+                let Change::Checkpoint(checkpoint) = &self.change else {
+                    return None;
+                };
+                let mut entry = old.clone();
+                entry.revision = checkpoint.logical_revision();
+                Some(entry)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn inspect_append(
+    file: host::DataFile,
+    old: &Entry,
+    new: &Entry,
+    offset: u64,
+) -> Result<(bool, Log<()>), AgentError> {
+    let stamp = private(&file)?;
+    let len = stamp.len();
+    if offset == 0 || offset > len {
+        return Err(invalid());
+    }
+    let mut input = reader(&file, offset);
+    let mut buf = Vec::new();
+    let complete = if let Some(value) = next(&mut input, &mut buf)? {
+        let expected = if old.revision == new.revision {
+            "source_batch"
+        } else {
+            "checkpoint"
+        };
+        if event(&value)?.0 != expected || offset + buf.len() as u64 != len {
+            return Err(invalid());
+        }
+        true
+    } else {
+        false
+    };
+    let entry = if complete { new } else { old };
+    let log = Log::fold(file, entry.clone())?;
+    if !complete && log.end != offset {
+        return Err(invalid());
+    }
+    Ok((complete, log.with_file(())))
+}
+
+#[cfg(windows)]
+impl Log {
+    pub(super) fn validate_event(&self, bytes: &[u8]) -> Result<ValidatedEvent, AgentError> {
+        let line = bytes.strip_suffix(b"\n").ok_or_else(invalid)?;
+        if bytes.len() > MAX_STORE_BYTES {
+            return Err(capacity_error(
+                "session log record exceeds the document limit",
+            ));
+        }
+        if line.contains(&b'\n') {
+            return Err(invalid());
+        }
+        let change = self.validate(&document(bytes)?)?;
+        let kind = match &change {
+            Change::Duplicate => EventKind::Duplicate,
+            Change::Checkpoint(_) => EventKind::Checkpoint,
+            Change::Sources(_, _, Some(title)) => EventKind::Title(title.clone()),
+            Change::Sources(_, _, None) | Change::Operation(..) => EventKind::Body,
+        };
+        Ok(ValidatedEvent {
+            change,
+            len: bytes.len() as u64,
+            kind,
+        })
     }
 }
 
@@ -167,12 +274,87 @@ pub(super) fn recover_append(
     Ok(complete)
 }
 
-impl Log {
-    #[cfg(windows)]
+#[cfg(windows)]
+impl<F> Log<F> {
     pub(super) fn body_version(&self) -> [u8; 48] {
         self.stamp.version_material()
     }
 
+    pub(super) fn commit_event(&mut self, event: ValidatedEvent) {
+        if !matches!(event.kind, EventKind::Duplicate) {
+            self.apply(event.change, event.len);
+        }
+    }
+
+    pub(super) fn set_stamp(&mut self, stamp: host::Stamp) {
+        self.stamp = stamp;
+    }
+}
+
+impl<F> Log<F> {
+    fn apply(&mut self, change: Change, len: u64) {
+        match change {
+            Change::Duplicate => {}
+            Change::Checkpoint(cp) => self.checkpoint = cp,
+            Change::Operation(key, op) => {
+                if self.operations.len() < CACHE_ENTRIES || self.operations.contains_key(&key) {
+                    self.operations.insert(key, op);
+                }
+            }
+            Change::Sources(last, run, title) => {
+                if title.is_some() {
+                    self.entry.title = title;
+                }
+                self.latest_run = Some(run);
+                let first = self.last + 1;
+                if self.spans.last().is_none_or(|s| {
+                    first - s.first >= 256 * self.stride
+                        || self.end - s.offset >= 1_048_576 * self.stride
+                }) {
+                    if self.spans.len() == CACHE_ENTRIES {
+                        // Double the stride in place, retaining capacity for later appends.
+                        for i in 0..CACHE_ENTRIES / 2 {
+                            self.spans[i] = self.spans[2 * i];
+                        }
+                        self.spans.truncate(CACHE_ENTRIES / 2);
+                        self.stride *= 2;
+                    }
+                    self.spans.push(Span {
+                        first,
+                        offset: self.end,
+                    });
+                }
+                self.last = last;
+            }
+        }
+        self.end += len;
+    }
+
+    pub fn encode_items(
+        &self,
+        run: &RunId,
+        items: &[ModelContextItem],
+    ) -> Result<Vec<u8>, AgentError> {
+        let mut bytes = br#"{"kind":"source_batch","record":["#.to_vec();
+        let mut seq = self.last;
+        for item in items {
+            seq = seq.checked_add(1).ok_or_else(invalid)?;
+            if seq != self.last + 1 {
+                bytes.push(b',');
+            }
+            let record = SourceRecord::new(self.entry.id.clone(), seq, run.clone(), item.clone())?;
+            serde_json::to_writer(&mut bytes, &source_record_value(&record))
+                .map_err(|_| invalid())?;
+            if bytes.len() + 3 > MAX_STORE_BYTES {
+                return Err(capacity_error("session batch exceeds the document limit"));
+            }
+        }
+        bytes.extend_from_slice(b"]}\n");
+        Ok(bytes)
+    }
+}
+
+impl Log {
     #[cfg(test)]
     pub(super) fn validate_unindexed_append(&self, bytes: &[u8]) -> Result<bool, AgentError> {
         let line = bytes.strip_suffix(b"\n").ok_or_else(invalid)?;
@@ -244,11 +426,11 @@ impl Log {
             operations: HashMap::new(),
             latest_run: None,
             stamp: meta,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             uncertain: false,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             warning: false,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             threshold: WARNING_BYTES,
         };
         let indexed_title = log.entry.title.take();
@@ -406,44 +588,6 @@ impl Log {
         }
     }
 
-    fn apply(&mut self, change: Change, len: u64) {
-        match change {
-            Change::Duplicate => {}
-            Change::Checkpoint(cp) => self.checkpoint = cp,
-            Change::Operation(key, op) => {
-                if self.operations.len() < CACHE_ENTRIES || self.operations.contains_key(&key) {
-                    self.operations.insert(key, op);
-                }
-            }
-            Change::Sources(last, run, title) => {
-                if title.is_some() {
-                    self.entry.title = title;
-                }
-                self.latest_run = Some(run);
-                let first = self.last + 1;
-                if self.spans.last().is_none_or(|s| {
-                    first - s.first >= 256 * self.stride
-                        || self.end - s.offset >= 1_048_576 * self.stride
-                }) {
-                    if self.spans.len() == CACHE_ENTRIES {
-                        // Double the stride in place, retaining capacity for later appends.
-                        for i in 0..CACHE_ENTRIES / 2 {
-                            self.spans[i] = self.spans[2 * i];
-                        }
-                        self.spans.truncate(CACHE_ENTRIES / 2);
-                        self.stride *= 2;
-                    }
-                    self.spans.push(Span {
-                        first,
-                        offset: self.end,
-                    });
-                }
-                self.last = last;
-            }
-        }
-        self.end += len;
-    }
-
     pub fn page(&self, after: u64, limit: usize) -> Result<Vec<SourceRecord>, AgentError> {
         if limit == 0 || after >= self.last {
             return Ok(Vec::new());
@@ -554,37 +698,5 @@ impl Log {
         self.warning |= old < self.threshold && self.end >= self.threshold;
         self.uncertain = false;
         Ok(())
-    }
-
-    pub fn new_title(&self, bytes: &[u8]) -> Result<Option<String>, AgentError> {
-        if self.entry.title.is_none()
-            && let Change::Sources(_, _, title) = self.validate(&document(bytes)?)?
-        {
-            return Ok(title);
-        }
-        Ok(None)
-    }
-
-    pub fn encode_items(
-        &self,
-        run: &RunId,
-        items: &[ModelContextItem],
-    ) -> Result<Vec<u8>, AgentError> {
-        let mut bytes = br#"{"kind":"source_batch","record":["#.to_vec();
-        let mut seq = self.last;
-        for item in items {
-            seq = seq.checked_add(1).ok_or_else(invalid)?;
-            if seq != self.last + 1 {
-                bytes.push(b',');
-            }
-            let record = SourceRecord::new(self.entry.id.clone(), seq, run.clone(), item.clone())?;
-            serde_json::to_writer(&mut bytes, &source_record_value(&record))
-                .map_err(|_| invalid())?;
-            if bytes.len() + 3 > MAX_STORE_BYTES {
-                return Err(capacity_error("session batch exceeds the document limit"));
-            }
-        }
-        bytes.extend_from_slice(b"]}\n");
-        Ok(bytes)
     }
 }

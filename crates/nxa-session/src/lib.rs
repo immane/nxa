@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 ))]
 mod append;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-pub use append::WindowsHistoryInspection;
+pub use append::{WindowsHistoryInspection, WindowsManagedStore};
 pub mod diagnostics;
 #[cfg(unix)]
 pub use append::{AppendOnlySessionStore, ProjectMapping, StoreMode as UnixStoreMode};

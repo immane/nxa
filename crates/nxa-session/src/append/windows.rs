@@ -6,11 +6,17 @@ use nxa_windows::ntfs::PrivateDirectory;
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::io;
+use std::sync::Arc;
 
 #[path = "windows/open.rs"]
 mod open;
+#[path = "windows/store.rs"]
+mod store;
 #[path = "windows/stream.rs"]
 mod stream;
+#[path = "windows/transaction.rs"]
+mod transaction;
+pub use store::WindowsManagedStore;
 pub(super) use stream::{DataFile, Stamp, private, reader, same_file};
 
 #[cfg(test)]
@@ -21,9 +27,9 @@ mod probe;
 mod tests;
 
 enum Root {
-    Managed(CoordinatedV6),
+    Managed(Arc<CoordinatedV6>),
     #[cfg(test)]
-    Fixture(PrivateDirectory),
+    Fixture(Arc<PrivateDirectory>),
 }
 
 /// A read-only history capability. Holds the checkout guard for its lifetime;
@@ -47,7 +53,7 @@ fn scope(key: &str) -> String {
 #[cfg(test)]
 fn inspect_fixture(directory: PrivateDirectory, key: &str) -> WindowsHistoryInspection {
     WindowsHistoryInspection {
-        root: Root::Fixture(directory),
+        root: Root::Fixture(Arc::new(directory)),
         scope: scope(key),
         cache: Mutex::new(None),
         hits: Default::default(),
@@ -69,7 +75,25 @@ impl WindowsHistoryInspection {
     pub fn new(checkout: CoordinatedV6) -> Self {
         Self {
             scope: scope(checkout.checkout_key()),
-            root: Root::Managed(checkout),
+            root: Root::Managed(Arc::new(checkout)),
+            cache: Mutex::new(None),
+            #[cfg(test)]
+            hits: Default::default(),
+            #[cfg(test)]
+            trace: Default::default(),
+        }
+    }
+
+    /// A project fork shares the pinned checkout capability and guard but has
+    /// an independent read cache; session writers are never shared.
+    pub(super) fn fork(&self) -> Self {
+        Self {
+            root: match &self.root {
+                Root::Managed(checkout) => Root::Managed(Arc::clone(checkout)),
+                #[cfg(test)]
+                Root::Fixture(directory) => Root::Fixture(Arc::clone(directory)),
+            },
+            scope: self.scope.clone(),
             cache: Mutex::new(None),
             #[cfg(test)]
             hits: Default::default(),
@@ -90,7 +114,7 @@ impl WindowsHistoryInspection {
         Some(&self.scope)
     }
 
-    pub(super) fn version(&self, log: &Log) -> String {
+    pub(super) fn version<F>(&self, log: &Log<F>) -> String {
         // Also reject a same-length replacement with identical logical metadata.
         let material = log.body_version();
         let digest = Sha256::digest(

@@ -5,7 +5,7 @@ use nxa_windows::app_data::{AppData, CheckoutMode};
 use std::io;
 use std::path::Path;
 
-fn open_error(error: io::Error) -> AgentError {
+pub(super) fn open_error(error: io::Error) -> AgentError {
     match error.kind() {
         io::ErrorKind::NotFound => {
             store_error("saved session history is unavailable for this checkout")

@@ -27,7 +27,7 @@ impl Log {
 }
 
 impl<'a> Plan<'a> {
-    fn build(log: &'a Log, selected: &[u64]) -> Result<Self, AgentError> {
+    pub(in crate::append) fn build(log: &'a Log, selected: &[u64]) -> Result<Self, AgentError> {
         let mut removed = Vec::new();
         if selected.is_empty() || selected.iter().any(|n| *n == 0 || *n > log.last) {
             return Err(store_error("unknown source sequence"));
@@ -162,7 +162,7 @@ impl<'a> Plan<'a> {
         })
     }
 
-    fn emit(
+    pub(in crate::append) fn emit(
         &self,
         entry: &Entry,
         write: &mut dyn FnMut(&[u8]) -> Result<(), AgentError>,
@@ -215,8 +215,8 @@ impl<'a> Plan<'a> {
         self.verify_stage(&staged)
     }
 
-    #[cfg(any(unix, test))]
-    fn verify_stage(&self, staged: &Log) -> Result<(), AgentError> {
+    #[cfg(any(unix, windows, test))]
+    pub(in crate::append) fn verify_stage(&self, staged: &Log) -> Result<(), AgentError> {
         if staged.last != self.log.last - self.removed.len() as u64
             || staged.checkpoint != self.checkpoint
             || staged.end != staged.stamp.len()
@@ -224,6 +224,18 @@ impl<'a> Plan<'a> {
             return Err(invalid());
         }
         self.log.verify_evidence(staged)
+    }
+
+    pub(in crate::append) fn removed(&self) -> &[u64] {
+        &self.removed
+    }
+
+    pub(in crate::append) fn revision(&self) -> u64 {
+        self.checkpoint.logical_revision()
+    }
+
+    pub(in crate::append) fn title(&mut self) -> Option<String> {
+        self.title.take()
     }
 
     #[cfg(unix)]
@@ -238,7 +250,7 @@ impl<'a> Plan<'a> {
     }
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 impl Log {
     // Compare every retained operation byte for byte, including duplicates.
     pub(in crate::append) fn verify_evidence(&self, staged: &Log) -> Result<(), AgentError> {

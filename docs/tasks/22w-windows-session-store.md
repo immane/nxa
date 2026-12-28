@@ -349,6 +349,26 @@ exclusive session lease, refolds, checks the version and streams a new
 `events.new` without replacing any occupant. It reopens and checks the
 stage, checkpoint and operation bytes; it never publishes the live name.
 
+**Core Windows v6 backend (2026-12-29).** `WindowsManagedStore` now opens
+normal or maintenance checkouts through the verified Known Folder and
+checkout guard, initializes a clean v6 store, and implements the common
+`SessionStore` writer operations (create, source batches/title, checkpoints,
+intent/outcome appends, restore windows, whole deletion and maintenance
+record rewrites) with the shared v6 codec, fold, sparse offsets and
+dependency planner. Metadata publication stages index/bindings, writes a
+durable pending marker, uses same-directory no-replace moves for the live
+index, bindings and rewrite body, flushes the verified directory namespace
+after every namespace change, and resolves pending create/delete/rewrite/
+append transactions from content validation without timestamps. Native
+fixture tests cover every create/delete/append/rewrite publication boundary,
+torn append rollback, unproven rewrite refusal, two reopens, managed Known
+Folder initialization, maintenance rewrite evidence preservation and legacy
+layout refusal. `nxa-windows` also exposes the verified directory namespace
+flush used by these moves. Native Windows 11 x64 execution of the library
+and probe tests passed locally; hardware power-loss validation and the
+pending public binding/selector choices remain release gates, and production
+clients still use the old backend.
+
 Windows CI registers synthetic checkout contention, read-only inspection,
 two-session child contention, interrupted appends, rewrite staging
 and interrupted two-move tests. The two-move harness keeps identities

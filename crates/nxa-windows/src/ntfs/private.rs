@@ -72,6 +72,7 @@ pub struct PrivateDirectory {
     directory: File,
     ancestors: Vec<File>,
     base: Arc<[File]>,
+    leaf: Box<[u16]>,
 }
 
 impl PrivateDirectory {
@@ -89,10 +90,12 @@ impl PrivateDirectory {
     }
 
     pub(crate) fn open_under(parent: &BoundRoot, name: &OsStr) -> io::Result<Self> {
+        let leaf = component(name)?;
         Ok(Self {
             directory: open_private_directory(parent.parent(&[]), name)?,
             ancestors: Vec::new(),
             base: Arc::clone(&parent.directories),
+            leaf: leaf.into_boxed_slice(),
         })
     }
 
@@ -103,6 +106,7 @@ impl PrivateDirectory {
             directory: open_existing_private_directory(parent.parent(&[]), &leaf, &security)?,
             ancestors: Vec::new(),
             base: Arc::clone(&parent.directories),
+            leaf: leaf.into_boxed_slice(),
         })
     }
 
@@ -110,11 +114,13 @@ impl PrivateDirectory {
     /// the parent by name. The caller supplies a trusted store name.
     pub fn open_child(&self, name: &OsStr) -> io::Result<Self> {
         verify_descriptor(&self.directory, &SecurityDescriptor::current_user()?)?;
+        let leaf = component(name)?;
         let ancestors = self.child_ancestors()?;
         Ok(Self {
             directory: open_private_directory(&self.directory, name)?,
             ancestors,
             base: Arc::clone(&self.base),
+            leaf: leaf.into_boxed_slice(),
         })
     }
 
@@ -130,7 +136,48 @@ impl PrivateDirectory {
             directory: open_existing_private_directory(&self.directory, &leaf, &security)?,
             ancestors,
             base: Arc::clone(&self.base),
+            leaf: leaf.into_boxed_slice(),
         })
+    }
+
+    /// Flush namespace metadata for this pinned directory through a verified
+    /// writable directory handle reopened relative to its pinned parent. The
+    /// identity and private descriptor are checked before and after reopening;
+    /// the handle is never obtained by a filesystem path. This is the Windows
+    /// equivalent of syncing a parent directory after a rename or unlink.
+    pub fn sync_namespace(&self) -> io::Result<()> {
+        let security = SecurityDescriptor::current_user()?;
+        let parent = self
+            .ancestors
+            .last()
+            .or_else(|| self.base.last())
+            .ok_or_else(|| io::Error::other("private NTFS parent handle is missing"))?;
+        let parent_identity = file_identity(parent)?;
+        let reopened = open_at(
+            parent,
+            &self.leaf,
+            FILE_GENERIC_WRITE | FILE_LIST_DIRECTORY | FILE_TRAVERSE | READ_CONTROL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_OPEN,
+            FILE_DIRECTORY_FILE,
+        )?;
+        if file_identity(parent)? != parent_identity {
+            return Err(io::Error::other("private NTFS parent identity changed"));
+        }
+        if file_identity(&reopened)? != self.identity()? {
+            return Err(io::Error::other(
+                "private NTFS directory identity changed while reopening",
+            ));
+        }
+        verify_descriptor(&reopened, &security)?;
+        reopened.sync_all()?;
+        verify_descriptor(&reopened, &security)?;
+        if self.identity()? != file_identity(&reopened)? {
+            return Err(io::Error::other(
+                "private NTFS directory identity changed during flush",
+            ));
+        }
+        Ok(())
     }
 
     fn child_ancestors(&self) -> io::Result<Vec<File>> {
@@ -561,7 +608,7 @@ fn single_unnamed_data_stream(buffer: &[u8]) -> bool {
     let Some(name_end) = HEADER.checked_add(name_length) else {
         return false;
     };
-    if next != 0 || name_length % 2 != 0 || name_end > buffer.len() {
+    if next != 0 || !name_length.is_multiple_of(2) || name_end > buffer.len() {
         return false;
     }
     // NTFS reports the unnamed stream as `::$DATA` and includes its

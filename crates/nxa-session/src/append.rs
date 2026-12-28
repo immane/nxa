@@ -19,7 +19,7 @@ mod unified;
 #[cfg(windows)]
 use WindowsHistoryInspection as AppendOnlySessionStore;
 #[cfg(windows)]
-pub use host::WindowsHistoryInspection;
+pub use host::{WindowsHistoryInspection, WindowsManagedStore};
 #[cfg(unix)]
 use host::{check_directory, existing};
 use host::{private, reader, same_file};
@@ -33,7 +33,7 @@ pub use unified::ProjectMapping;
 
 const REVISION: u64 = 6;
 const EVENTS: &str = "events.jsonl";
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const WARNING_BYTES: u64 = 256 * 1024 * 1024;
 
 fn pre_dispatch(outcome: &ToolOutcomeRecord) -> bool {

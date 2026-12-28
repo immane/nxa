@@ -71,12 +71,20 @@ pub(in crate::append) fn reader(file: &DataFile, pos: u64) -> BufReader<DataFile
 pub(in crate::append) struct Stamp(FileStamp);
 
 impl Stamp {
+    pub(in crate::append) fn from_raw(stamp: FileStamp) -> Self {
+        Self(stamp)
+    }
+
     pub(in crate::append) fn version_material(&self) -> [u8; 48] {
         self.0.version_material()
     }
 
     pub(in crate::append) fn len(&self) -> u64 {
         self.0.size()
+    }
+
+    pub(in crate::append) fn raw(&self) -> FileStamp {
+        self.0
     }
 }
 

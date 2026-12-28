@@ -14,6 +14,8 @@ mod metadata;
 mod process;
 #[path = "tests/rewrite.rs"]
 mod rewrite;
+#[path = "tests/store.rs"]
+mod store;
 
 use super::*;
 use crate::session_hex;

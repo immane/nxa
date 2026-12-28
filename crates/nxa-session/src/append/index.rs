@@ -13,20 +13,17 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    #[cfg(unix)]
-    fn index_value(&self) -> Value {
+    pub(super) fn index_value(&self) -> Value {
         json!({"session":self.id.as_str(),"generation":self.generation,"logical_revision":self.revision,"title":self.title})
     }
 
-    #[cfg(unix)]
     pub(super) fn value(&self) -> Value {
         let mut value = self.index_value();
         value["project"] = Value::String(self.project.clone());
         value
     }
 
-    #[cfg(unix)]
-    fn parse(value: &Value) -> Result<Self, AgentError> {
+    pub(super) fn parse(value: &Value) -> Result<Self, AgentError> {
         check_keys(
             value,
             &[
@@ -75,7 +72,6 @@ pub(super) struct Index {
     previous: Option<SessionId>,
 }
 
-#[cfg(unix)]
 pub(super) fn header(epoch: u64) -> String {
     format!("[{{\"revision\":{REVISION},\"epoch\":{epoch}}}\n")
 }
@@ -143,7 +139,7 @@ impl Index {
         })
     }
 
-    fn next(&mut self) -> Result<Option<Entry>, AgentError> {
+    pub(super) fn next(&mut self) -> Result<Option<Entry>, AgentError> {
         let row = line(&mut self.input)?;
         let binding = line(&mut self.bindings)?;
         if row == b"]" {
@@ -272,13 +268,10 @@ impl Index {
 
 pub(super) const INDEX: &str = "session-index.json";
 pub(super) const PENDING: &str = "session-pending.json";
-#[cfg(unix)]
-const STAGED: &str = "index.new";
+pub(super) const STAGED: &str = "index.new";
 pub(super) const BINDINGS: &str = "session-projects.json";
-#[cfg(unix)]
-const PROJECTS_NEW: &str = "projects.new";
-#[cfg(unix)]
-const INITIAL: &str = "events.new";
+pub(super) const PROJECTS_NEW: &str = "projects.new";
+pub(super) const INITIAL: &str = "events.new";
 
 #[cfg(unix)]
 fn write_value(output: &mut host::Stage, value: &Value, suffix: &[u8]) -> Result<(), AgentError> {

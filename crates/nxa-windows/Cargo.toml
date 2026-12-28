@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [features]
+# Deterministic test-only checkout paths; never enabled by normal builds.
+test-hooks = []
 # Native transport for the opt-in internal host_exec fixture; no frontend uses it.
 mxc-internal = []
 # Portable verification of the Windows Beta release component; no I/O or launch.
