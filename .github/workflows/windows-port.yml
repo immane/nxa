@@ -24,6 +24,9 @@ on:
       - 'crates/nxa-config/**'
       - 'crates/nxa-session/**'
       - 'packaging/windows/**'
+      - 'scripts/check-release-cli.py'
+      - 'scripts/check-windows-package.py'
+      - 'scripts/check-windows-sessions.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -100,6 +103,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - name: Verify native Windows test groups are registered
         shell: pwsh
         run: |
@@ -196,6 +202,10 @@ jobs:
         run: cargo test -p nxa-config --target x86_64-pc-windows-msvc --locked --lib windows_store::tests
       - name: Test Windows managed revision-6 history with disposable fixtures
         run: cargo test -p nxa-session --target x86_64-pc-windows-msvc --locked --lib -- append::host::tests::store:: --test-threads=1
+      - name: Build the Windows multicall CLI for installed-history smoke
+        run: cargo build -p nxa-cli --target x86_64-pc-windows-msvc --locked --features windows-beta
+      - name: Smoke-test Windows revision-6 history through the installed CLI
+        run: python -B scripts/check-windows-sessions.py target/x86_64-pc-windows-msvc/debug/nxa.exe
       - name: Build native desktop process owner and tray without WebView2
         shell: pwsh
         run: |
@@ -246,6 +256,21 @@ jobs:
         shell: pwsh
         run: |
           python -B packaging/windows/build.py --fetch-build-sdk --output-dir (Join-Path $env:RUNNER_TEMP 'nxa-windows-package')
+      - name: Verify the generated package and installed history
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'nxa-windows-package'
+          $archive = @(Get-ChildItem $root -Filter '*.zip')
+          if ($archive.Count -ne 1) { throw "Expected one Windows ZIP" }
+          $scratch = Join-Path $env:RUNNER_TEMP 'nxa 安装 smoke'
+          Expand-Archive -LiteralPath $archive[0].FullName -DestinationPath $scratch
+          $cli = Join-Path $scratch "$($archive[0].BaseName)/nxa-cli.exe"
+          python -B scripts/check-windows-package.py $archive[0].FullName $scratch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B scripts/check-release-cli.py $cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B scripts/check-windows-sessions.py $cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload the unpack-and-run validation candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

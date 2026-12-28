@@ -145,11 +145,19 @@ retry partial text once. For the supported route, run `cargo test --locked
 --offline --lib -p nxa-runtime -p nxa-openai output_limit` to verify the
 recorded Pi response sizes, request caps and adapter encoding without inference.
 
-The Windows release job builds `nxa-cli.exe` with `release-package` and runs
-`check-release-cli.py` on that executable after extraction. It does not replace
-interactive Windows console or WebView2/MXC acceptance. The macOS job likewise
-does not replace Finder App launch, upgrade, and mounting on the minimum
-supported macOS version.
+The Windows release job builds the portable ZIP with `release-package` and
+`windows-beta`, extracts it into a path with spaces and non-ASCII characters,
+and verifies the archive checksum, manifest, hashes, PE subsystems and CLI
+version with `scripts/check-windows-package.py`. It then runs
+`scripts/check-release-cli.py` and `scripts/check-windows-sessions.py` on the
+extracted `nxa-cli.exe` without a sibling Headless executable. The history
+smoke uses a synthetic checkout, a loopback provider and a disposable Local
+AppData root to exercise listing, read-only inspection, deletion previews,
+stale-token refusal, restart continuation and legacy-layout refusal. The
+`windows-port.yml` synthetic job runs the same history smoke against the built
+CLI. These checks do not replace interactive Windows console, WebView2/MXC or
+packaged launcher acceptance. The macOS job likewise does not replace Finder
+App launch, upgrade, and mounting on the minimum supported macOS version.
 
 Native Windows x64 MSVC revision-6 storage and client behavior are exercised
 with `cargo test --locked --target x86_64-pc-windows-msvc` for
@@ -162,11 +170,14 @@ restore and cross-client continuity, read-only inspection and maintenance CLI
 dry-run/stale-token behavior. Run the ignored directory-flush probe and the
 two large-log session tests explicitly on a disposable Windows acceptance
 profile. Synthetic tests inject an isolated Local AppData root; installed
-package acceptance must use a disposable Windows user/profile or VM. Process
-termination injection is not hardware power-loss evidence. The Windows Beta
-desktop handoff requires the separately delivered MXC component and remains
-blocked when that component is unavailable; storage and CLI maintenance work
-without MXC.
+package acceptance must use a disposable Windows user/profile or VM.
+`scripts/check-windows-sessions.py` verifies the Known Folder resolves inside
+its disposable profile before running and refuses legacy layouts without
+mutation, but process environment injection alone is not proof of isolation
+for general installed use. Process termination injection is not hardware
+power-loss evidence. The Windows Beta desktop handoff requires the separately
+delivered MXC component and remains blocked when that component is unavailable;
+storage and CLI maintenance work without MXC.
 
 Run checks for the affected packages, **sequentially**. Concurrent Cargo builds,
 tests, and clippy commands share the target directory lock and do not accelerate
