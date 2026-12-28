@@ -41,7 +41,7 @@
 
 让 nxa 追踪缺陷、解释代码库，或做出修改并运行检查。在终端中，按 **Tab** 可在 **Plan** 和 **Build** 之间切换。在 Web 客户端中，选择 **Read only** 即可在不编辑文件或执行命令的情况下进行调查。同一个 Rust 运行时同时驱动这两种界面和桌面应用。
 
-**[0.6.0-beta 候选版](../releases/v0.6.0-beta.md)**：在 macOS 和 Linux 上，无需安装 Docker、插件或 SDK，就能浏览项目、跨文件修改代码、运行检查并修复发现的问题。从 v0.5.4-beta.1 升级时，现有配置、已保存的会话和插件授权都会保留。
+**[v0.6.0-beta 已发布](https://github.com/immane/nxa/releases/tag/v0.6.0-beta)**：在 macOS 和 Linux 上，无需安装 Docker、插件或 SDK，就能浏览项目、跨文件修改代码、运行检查并修复发现的问题。从 v0.5.4-beta.1 升级时，现有配置、已保存的会话和插件授权都会保留。
 
 ## 实际效果
 
@@ -113,8 +113,8 @@ flowchart TB
 
 | 测量项目 | 结果 |
 | --- | --- |
-| [Apple Silicon DMG，本地 0.6.0-beta 候选版本](../measurements.md#task-25-combined-macos-builds) | **1,457,770 字节**——App、Web 客户端、服务器、CLI 和 TUI 都能装在一张 1.44 MB 的软盘里。 |
-| [同一 Mac 版本的本地服务器](../measurements.md#task-25-combined-macos-builds) | 未配置模型提供商时，七次启动到首次通过健康检查的耗时中位数为 **18.5 ms**，空闲时的 RSS 中位数为 **7.53 MiB**。 |
+| [Apple Silicon DMG，已发布的 v0.6.0-beta](https://github.com/immane/nxa/releases/tag/v0.6.0-beta) | **1,453,034 字节**——App、Web 客户端、服务器、CLI 和 TUI 都能装在一张 1.44 MB 的软盘里。 |
+| [本地服务器，0.6.0-beta 候选版本测量](../measurements.md#task-25-combined-macos-builds) | 未配置模型提供商时，七次启动到首次通过健康检查的耗时中位数为 **18.5 ms**，空闲时的 RSS 中位数为 **7.53 MiB**。 |
 | [终端热启动，M0 参考构建](../tasks/04-m0-gates.md) | Linux x86_64 上 **12.4 ms** · macOS arm64 上 **32.3 ms**。每个主机 30 次启动中首次输入响应的中位数时间，不包含模型延迟。 |
 | 本地 Playground 虚拟机中 10 轮后的 TUI + Headless | **3.35 MiB** 比例集大小（PSS）· **7.63 MiB** 合计常驻集大小（RSS）。 |
 
@@ -157,13 +157,13 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 - **审查变更。** 搜索项目，跨文件追踪调用，并用沙箱化命令运行检查。在编辑前让 nxa 解释差异。
 - **选择你的模型。** 使用 Free，连接 DeepSeek、OpenAI、Anthropic 或 OpenRouter 等提供商，或在本地运行 [Ollama](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)。
 - **在运行期间继续工作。** 在 Web 和桌面端，可以排队后续消息、引导下一轮，或提出独立的 `/btw` 问题。在受支持的本地项目中，Helpers 可以并行探索或编辑不同的文件。
-- **检查后台命令。** 在 macOS 或 Linux 上新建的本地开发会话中，可在 Web 或打包的 TUI 中使用 `/tasks` 查看最近的输出或停止命令。该候选版本修复了一个在多个命令同时产生输出时可能丢失字节的缺陷。
+- **检查后台命令。** 在 macOS 或 Linux 上新建的本地开发会话中，可在 Web 或打包的 TUI 中使用 `/tasks` 查看最近的输出或停止命令。本版本修复了一个在多个命令同时产生输出时可能丢失字节的缺陷。
 - **从上次中断处继续。** 在 macOS 上，可以在 App 中关闭对话，再到 TUI 中继续。恢复会话绝不会重放工具调用。
 - **自动化任务。** 使用 `nxa run "Explain HTTP 429"` 发送[无工具的提示词](../../QUICKSTART.md#run-one-prompt-from-the-command-line)，或从 [Python](../../extensions/sdk/python/README.md)、[Rust](../../extensions/sdk/rust/README.md) 或 [TypeScript](../../extensions/sdk/typescript/README.md) 驱动 Headless 会话。
 
 ## 开始使用
 
-下方的安装程序会获取已发布的版本。若要在发布前试用候选版本，请[从源码构建](../../QUICKSTART.md#start-from-source)。在 macOS 或 Linux 上，如果你从 v0.5.2-beta.4 或更早版本升级，请先阅读[升级指南](../releases/v0.5.2-beta.1.md)。独立的迁移脚本仅适用于 macOS。
+**在 macOS 或 Linux 上升级？**请先阅读[发布说明](../releases/v0.6.0-beta.md)。下方的安装程序会获取 `v0.6.0-beta`，并保留你在 v0.5.4-beta.1 中的配置、已保存的会话和插件授权。如果你从 v0.5.2-beta.4 或更早版本升级，请先阅读[升级指南](../releases/v0.5.2-beta.1.md)。独立的迁移脚本仅适用于 macOS。
 
 **终端 · macOS Apple Silicon / Linux x86_64**
 
@@ -348,7 +348,7 @@ sequenceDiagram
 
 ## 项目状态
 
-**0.6.0-beta 是发布候选版本。** `0.6.x` 系列专注于修复和兼容性。应用级扩展控制仍属实验性功能，需显式启用。请参阅[候选版本说明](../releases/v0.6.0-beta.md)、[平台检查和剩余发布步骤](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)以及[参与贡献指南](../../CONTRIBUTING.md)。
+**v0.6.0-beta 已发布。** `0.6.x` 系列专注于修复和兼容性。应用级扩展控制仍属实验性功能，需显式启用。请参阅[发布说明](../releases/v0.6.0-beta.md)、[平台检查和发布记录](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)以及[参与贡献指南](../../CONTRIBUTING.md)。
 
 ### 测试与证据
 

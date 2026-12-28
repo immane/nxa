@@ -50,7 +50,7 @@
 
 バグの追跡、コードベースの説明、変更の実施とチェックの実行を nxa に依頼できます。ターミナルでは **Tab** を押して **Plan** と **Build** を切り替えます。Web クライアントでは **Read only** を選ぶと、編集やコマンドなしで調査できます。同じ Rust ランタイムが両方のインターフェースとデスクトップアプリを駆動します。
 
-**[0.6.0-beta 候補](../releases/v0.6.0-beta.md)。** macOS と Linux では、Docker、プラグイン、SDK をインストールしなくても、プロジェクトを調査し、複数のファイルを編集し、チェックを実行して失敗を修正できます。v0.5.4-beta.1 からアップグレードしても、設定、保存済みセッション、プラグインの許可は維持されます。
+**[v0.6.0-beta をリリースしました](https://github.com/immane/nxa/releases/tag/v0.6.0-beta)。** macOS と Linux では、Docker、プラグイン、SDK をインストールしなくても、プロジェクトを調査し、複数のファイルを編集し、チェックを実行して失敗を修正できます。v0.5.4-beta.1 からアップグレードしても、設定、保存済みセッション、プラグインの許可は維持されます。
 
 ## 実際の動作
 
@@ -121,8 +121,8 @@ flowchart TB
 
 | 計測項目 | 結果 |
 | --- | --- |
-| [Apple Silicon DMG、ローカルの 0.6.0-beta 候補](../measurements.md#task-25-combined-macos-builds) | **1,457,770 バイト** — App、Web クライアント、サーバー、CLI、TUI が 1.44 MB のフロッピーディスクに収まります。 |
-| [ローカルサーバー、同じ Mac ビルド](../measurements.md#task-25-combined-macos-builds) | 7 回の起動で、起動から最初のヘルスチェック成功までの中央値が **18.5 ms** · アイドル時 RSS の中央値が **7.53 MiB**。モデルプロバイダーは設定されていませんでした。 |
+| [Apple Silicon DMG、公開済みの v0.6.0-beta](https://github.com/immane/nxa/releases/tag/v0.6.0-beta) | **1,453,034 バイト** — App、Web クライアント、サーバー、CLI、TUI が 1.44 MB のフロッピーディスクに収まります。 |
+| [ローカルサーバー、0.6.0-beta 候補バージョンの計測](../measurements.md#task-25-combined-macos-builds) | 7 回の起動で、起動から最初のヘルスチェック成功までの中央値が **18.5 ms** · アイドル時 RSS の中央値が **7.53 MiB**。モデルプロバイダーは設定されていませんでした。 |
 | [ウォームターミナル起動、M0 リファレンスビルド](../tasks/04-m0-gates.md) | Linux x86_64 で **12.4 ms** · macOS arm64 で **32.3 ms**。各ホスト 30 回の起動における最初の入力応答までの中央値で、モデルのレイテンシは含みません。 |
 | ローカル Playground VM で 10 ターン後の TUI + Headless | **3.35 MiB** の比例セットサイズ (PSS) · **7.63 MiB** の合算常駐セットサイズ (RSS)。 |
 
@@ -165,13 +165,13 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 - **変更をレビュー。** プロジェクトを検索し、ファイルをまたいで呼び出しを追跡し、サンドボックス化されたコマンドでチェックを実行します。編集前に差分を説明するよう nxa に依頼できます。
 - **モデルを選択。** Free を使用するか、DeepSeek、OpenAI、Anthropic、OpenRouter などのプロバイダーに接続するか、[Ollama をローカルで実行](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)できます。
 - **実行中も作業を継続。** Web とデスクトップでは、フォローアップをキューに入れたり、次のターンをステアリングしたり、独立した `/btw` 質問をしたりできます。対応するローカルプロジェクトでは、Helpers が並行して探索したり、別々のファイルを編集したりできます。
-- **バックグラウンドコマンドを確認。** macOS または Linux の新しいローカル開発セッションでは、Web またはパッケージ版 TUI で `/tasks` を使い、直近の出力を読んだりコマンドを停止したりできます。この候補では、複数のコマンドが同時に出力を生成したときにバイトが欠落する可能性があるバグを修正しました。
+- **バックグラウンドコマンドを確認。** macOS または Linux の新しいローカル開発セッションでは、Web またはパッケージ版 TUI で `/tasks` を使い、直近の出力を読んだりコマンドを停止したりできます。このリリースでは、複数のコマンドが同時に出力を生成したときにバイトが欠落する可能性があるバグを修正しました。
 - **続きから再開。** macOS では、App で会話を閉じて TUI で続行できます。セッションを復元しても、ツール呼び出しが再生されることはありません。
 - **タスクを自動化。** `nxa run "Explain HTTP 429"` で[ツールなしのプロンプト](../../QUICKSTART.md#run-one-prompt-from-the-command-line)を送信するか、[Python](../../extensions/sdk/python/README.md)、[Rust](../../extensions/sdk/rust/README.md) または [TypeScript](../../extensions/sdk/typescript/README.md) から Headless セッションを操作します。
 
 ## はじめに
 
-下記のインストーラーは公開済みリリースを取得します。公開前に候補を試すには、[ソースからビルド](../../QUICKSTART.md#start-from-source)してください。macOS または Linux で v0.5.2-beta.4 以前からアップグレードする場合は、まず[アップグレードガイド](../releases/v0.5.2-beta.1.md)をお読みください。スタンドアロンの移行スクリプトは macOS 専用です。
+**macOS または Linux でアップグレードする場合:** まず[リリースノート](../releases/v0.6.0-beta.md)をお読みください。下記のインストーラーは `v0.6.0-beta` を取得し、v0.5.4-beta.1 の設定、保存済みセッション、プラグインの許可を維持します。v0.5.2-beta.4 以前からアップグレードする場合は、まず[アップグレードガイド](../releases/v0.5.2-beta.1.md)をお読みください。スタンドアロンの移行スクリプトは macOS 専用です。
 
 **ターミナル · macOS Apple Silicon / Linux x86_64**
 
@@ -354,7 +354,7 @@ sequenceDiagram
 
 ## プロジェクトの状態
 
-**0.6.0-beta はリリース候補です。** `0.6.x` 系列は修正と互換性に重点を置いています。アプリケーションレベルの拡張制御は引き続き実験的でオプトインです。[候補リリースノート](../releases/v0.6.0-beta.md)、[プラットフォームチェックと残りのリリース手順](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)、[コントリビュートガイド](../../CONTRIBUTING.md)を参照してください。
+**v0.6.0-beta はリリースされました。** `0.6.x` 系列は修正と互換性に重点を置いています。アプリケーションレベルの拡張制御は引き続き実験的でオプトインです。[リリースノート](../releases/v0.6.0-beta.md)、[プラットフォームチェックとリリース記録](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)、[コントリビュートガイド](../../CONTRIBUTING.md)を参照してください。
 
 ### テストとエビデンス
 

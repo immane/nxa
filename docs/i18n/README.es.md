@@ -45,7 +45,7 @@ ejecute las comprobaciones. En la terminal, pulsa **Tab** para alternar entre
 sin ediciones ni comandos. El mismo runtime de Rust impulsa ambas interfaces y
 las aplicaciones de escritorio.
 
-**[Candidato 0.6.0-beta](../releases/v0.6.0-beta.md).** En macOS y Linux, puedes
+**[v0.6.0-beta está publicada](https://github.com/immane/nxa/releases/tag/v0.6.0-beta).** En macOS y Linux, puedes
 inspeccionar un proyecto, editar varios archivos, ejecutar comprobaciones y
 corregir fallos sin instalar Docker, plugins ni un SDK. Actualizar desde la
 v0.5.4-beta.1 conserva tu configuración, tus sesiones guardadas y tus permisos
@@ -133,8 +133,8 @@ flowchart TB
 
 | Medición | Resultado |
 | --- | --- |
-| [DMG de Apple Silicon, candidato local 0.6.0-beta](../measurements.md#task-25-combined-macos-builds) | **1,457,770 bytes** — la App, el cliente Web, el servidor, la CLI y la TUI caben en un disquete de 1.44 MB. |
-| [Servidor local, misma compilación de Mac](../measurements.md#task-25-combined-macos-builds) | **18.5 ms** de mediana desde el lanzamiento hasta la primera comprobación de estado satisfactoria en siete inicios · **7.53 MiB** de RSS mediana en reposo. No se configuró ningún proveedor de modelo. |
+| [DMG de Apple Silicon, v0.6.0-beta publicada](https://github.com/immane/nxa/releases/tag/v0.6.0-beta) | **1,453,034 bytes** — la App, el cliente Web, el servidor, la CLI y la TUI caben en un disquete de 1.44 MB. |
+| [Servidor local, medición del candidato 0.6.0-beta](../measurements.md#task-25-combined-macos-builds) | **18.5 ms** de mediana desde el lanzamiento hasta la primera comprobación de estado satisfactoria en siete inicios · **7.53 MiB** de RSS mediana en reposo. No se configuró ningún proveedor de modelo. |
 | [Arranque en caliente de la terminal, compilaciones de referencia M0](../tasks/04-m0-gates.md) | **12.4 ms** en Linux x86_64 · **32.3 ms** en macOS arm64. Mediana del tiempo hasta la primera respuesta de entrada en 30 lanzamientos por host, sin incluir la latencia del modelo. |
 | TUI + Headless tras 10 turnos en una VM local del Playground | **3.35 MiB** de tamaño de conjunto proporcional (PSS) · **7.63 MiB** de tamaño de conjunto residente (RSS) sumado. |
 
@@ -215,7 +215,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
   explorar en paralelo o editar archivos distintos.
 - **Comprueba un comando en segundo plano.** En una nueva sesión de desarrollo
   local en macOS o Linux, usa `/tasks` en Web o en la TUI empaquetada para leer
-  la salida reciente o detener un comando. El candidato corrige un error que
+  la salida reciente o detener un comando. Esta versión corrige un error que
   podía perder bytes cuando varios comandos producían salida a la vez.
 - **Retoma donde lo dejaste.** En macOS, cierra una conversación en la App y
   continúa en la TUI. Restaurar una sesión nunca repite llamadas a herramientas.
@@ -225,11 +225,12 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## Primeros pasos
 
-Los instaladores de abajo descargan una versión publicada. Para probar el
-candidato antes de su publicación, [compila desde el código fuente](../../QUICKSTART.md#start-from-source).
-En macOS o Linux, si actualizas desde la v0.5.2-beta.4 o una versión anterior,
-lee primero la [guía de actualización](../releases/v0.5.2-beta.1.md). El script
-de migración independiente es solo para macOS.
+**¿Actualizas en macOS o Linux?** [Lee primero las notas de la versión](../releases/v0.6.0-beta.md).
+Los instaladores de abajo descargan `v0.6.0-beta` y conservan tu configuración,
+tus sesiones guardadas y tus permisos de plugins desde la v0.5.4-beta.1. Si
+actualizas desde la v0.5.2-beta.4 o una versión anterior, lee primero la
+[guía de actualización](../releases/v0.5.2-beta.1.md). El script de migración
+independiente es solo para macOS.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -460,11 +461,11 @@ deshace los cambios. La ejecución en contenedores es experimental.
 
 ## Estado del proyecto
 
-**0.6.0-beta es un candidato de lanzamiento.** La serie `0.6.x` se centra en
+**v0.6.0-beta está publicada.** La serie `0.6.x` se centra en
 correcciones y compatibilidad. El control de extensiones a nivel de aplicación
 sigue siendo experimental y opcional. Consulta las
-[notas del candidato](../releases/v0.6.0-beta.md), las
-[comprobaciones de plataforma y los pasos de lanzamiento pendientes](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)
+[notas de la versión](../releases/v0.6.0-beta.md), las
+[comprobaciones de plataforma y el registro del lanzamiento](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)
 y la [guía de contribución](../../CONTRIBUTING.md).
 
 ### Pruebas y evidencia

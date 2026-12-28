@@ -1,6 +1,6 @@
 # Task 25: Core stabilization and modularization
 
-**Status: macOS, Linux x64 and WebVM candidate checks passed; Windows and publication pending.** The [Task 24 release evidence](24-session-task-scheduling.md#release-evidence)
+**Status: `v0.6.0-beta` published 2026-12-28. Windows desktop/MXC acceptance and the pre-`0.7` stable baseline remain open.** The [Task 24 release evidence](24-session-task-scheduling.md#release-evidence)
 establishes the feature set. Use the [fixed macOS comparison](../measurements.md#task-25a--macos-container-comparison)
 for development. The [published Linux baseline](24-session-task-scheduling.md#remaining-release-checks)
 passed in a full-system Debian guest.
@@ -30,7 +30,7 @@ The architecture direction is:
   stable contract while allowing compatible capabilities to be added.
 
 Preserve the shipped [Task 24](24-session-task-scheduling.md) eligibility
-rules. Repeat the Linux task check against the candidate archive;
+rules. Verify the Linux release archive with the native task check;
 macOS measurements cannot satisfy it. Freeze new product
 features during Task 25. Use [Task 26](26-conversation-rewind.md),
 [Task 27](27-foreground-to-background.md) and
@@ -720,13 +720,36 @@ extensibility that only exists as an internal Rust interface.
 
 ## 25H — Release `0.6.0-beta` and freeze criteria
 
-**Local candidate only; not tagged or published.** The [release workflow](../../.github/workflows/release.yml)
-publishes the release notes verbatim with checksums. Use its build-only
-dispatch on the reviewed revision before tagging. A release requires all
-seven binaries/archives and their seven matching checksum files from the
-same revision. Local hashes below identify test inputs only.
+**Published `v0.6.0-beta`.** The annotated tag points to merge commit
+[`22556d0adc54e5837f638bc5d0124aea05d2ac8f`](https://github.com/immane/nxa/commit/22556d0adc54e5837f638bc5d0124aea05d2ac8f)
+on `main`. [CI](https://github.com/immane/nxa/actions/runs/52243418304) and
+[CodeQL](https://github.com/immane/nxa/actions/runs/52243417147) passed. The
+[release workflow](https://github.com/immane/nxa/actions/runs/52243675185)
+built the packages, verified the archive, signed macOS bundle, installed
+Linux CLI/TUI and native sandbox checks, Windows CLI and size limit, and
+published all 14 assets. The macOS DMG's mounted checks included both local
+coding workflows in Server and Headless; the Linux sandbox job passed
+Bubblewrap 0.11.1 probes and task collection on Ubuntu 26.04. The WebVM job
+built the i686 musl CLI only; browser smoke checks were recorded pre-release.
+The [release](https://github.com/immane/nxa/releases/tag/v0.6.0-beta) was
+downloaded after publication, and all seven checksum files passed
+`sha256sum --check --strict`. The Windows executable matches the copy in
+its ZIP, whose manifest names the published commit; the Linux archive
+manifest names the same commit with `source_dirty: false`.
 
-### Release notes for review
+| Published asset | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `nxa-0.6.0-beta-aarch64-apple-darwin.dmg` | 1,453,034 | `76789399b2bba58746c1fd3d298f8a1c82d833cbe45fb5139f7d55ec6123b0ca` |
+| `nxa-0.6.0-beta-x86_64-unknown-linux-gnu.tar.gz` | 2,439,412 | `4749b112318b0915e11a4c582480d98e206b03cb9e0da39aa3720189ce96a6b9` |
+| `nxa-0.6.0-beta-x86_64-pc-windows-msvc.zip` | 2,850,256 | `c4e749f2efd9d1d5a0c9b2627c79e2f864c40f36db4a69e88d6ec02deafb537d` |
+| `nxa-darwin-arm64.tgz` | 2,155,346 | `3e8d80aaf0e11861f7565b3006190e0161bf80ef1b48ec5fa31fa96f289525e2` |
+| `nxa-linux-x64.tgz` | 2,449,007 | `bc17eaca12172f040ef634b59472438d93653bc2ac20636b4d754778541615b4` |
+| `nxa-windows-x64.exe` | 6,996,992 | `272d6820e60096256578ac11bcfa7f37a9b5ddc79f5842dd57383214f94af169` |
+| `nxa-i686-linux-musl` | 4,827,964 | `e46f9e3d3d02079b96e9cd650e99b27dc9c147c55e71a7bd3319e4ca3a82edf7` |
+
+Windows desktop/MXC acceptance remains open as described below.
+
+### Release notes
 
 - The integrated macOS host retains the Task 24 features. Concurrent command
   output no longer loses bytes when a short read crosses a drain boundary.
@@ -739,15 +762,20 @@ same revision. Local hashes below identify test inputs only.
   or administration APIs. Use the integrated host for existing installations.
   No default configuration, session history or plugin grant migration is
   required. No general hook, renderer or context-provider API is advertised.
-- The [candidate notes](../releases/v0.6.0-beta.md) and [local checksums](../measurements.md#task-25-combined-macos-builds)
-  identify the `0.6.0-beta` build. Platform acceptance and publication remain pending.
+- The [release notes](../releases/v0.6.0-beta.md) and [local checksums](../measurements.md#task-25-combined-macos-builds)
+  identify the `0.6.0-beta` build. The Windows desktop/MXC limitation below
+  remains documented in the release.
 
 ### Platform evidence (2026-12-28)
 
-Local `0.6.0-beta` working tree based on `baae8ca2`, not a tagged build.
+These checks preceded the tag and evaluate a local `0.6.0-beta` working tree
+based on `baae8ca2`; the published artifacts were rebuilt from `22556d0a`.
 The [release notes](../releases/v0.6.0-beta.md) map the contracts and
 migration instructions to the [core inventory](#release-inventory) and
 [review of future consumers](#check-the-boundary-against-the-next-three-tasks).
+The release workflow repeated applicable build and installed checks at the
+published commit as listed above; the gate notes in this table record the
+state at local candidate acceptance.
 
 | Target | Evidence | Remaining gate |
 | --- | --- | --- |
@@ -819,12 +847,11 @@ upload this component. Keep the following gates separate:
    with a fresh profile. A synthetic ZIP or a preinstalled cache cannot
    verify first launch.
 
-**Freeze record for review.** The [repair-only policy](#version-and-freeze-policy)
-applies to `0.6.x` after release. Preserve the host authority boundary,
-wire revision 1 semantics and negotiated capability names. Goal format 1,
-the scoped control experiment and the private Container protocols do not
-become stable extension APIs by inclusion in this record. Record the tag,
-source commit, workflow runs and published checksums only after publication.
+**Freeze record.** The published `v0.6.0-beta` establishes the
+[repair-only policy](#version-and-freeze-policy) for `0.6.x`. Preserve the
+host authority boundary, wire revision 1 semantics and negotiated capability
+names. Goal format 1, the scoped control experiment and the private Container
+protocols do not become stable extension APIs by inclusion in this record.
 The `0.7` baseline requires a separate review after the repair window.
 
 ### Acceptance checklist
@@ -848,14 +875,18 @@ and platform-specific gaps. Check off only demonstrated outcomes.
       idle RSS and peak memory against 25A, including any accepted regressions.
 - [x] Verify Linux x64 separately with the original sandbox and the installed archive.
 - [x] Verify the Windows package and extracted CLI on native x64 CI.
-- [ ] Finish Windows desktop and MXC acceptance. Preserve
-      unsupported-platform denials and document any remaining limitations.
-- [ ] Publish the core inventory, supported contract versions, migration
+- [ ] Finish Windows desktop and MXC acceptance on a clean Windows 11 x64
+      host. No live MXC launch or interactive desktop acceptance was performed;
+      preserve unsupported-platform denials and the published release's
+      limitations. Hosted CI and a local ZIP fixture do not establish this gate.
+- [x] Publish the core inventory, supported contract versions, migration
       instructions and the Task 26–28 boundary review before later feature
-      work is scheduled.
-- [ ] Record the `0.6.0-beta` release and its core commitments. Confirm the
-      `0.6.x` repair-only rule and the stable baseline before `0.7`; do not
-      ship an incomplete experimental boundary as stable.
+      work is scheduled. These are in the published `v0.6.0-beta` revision.
+- [x] Record the `0.6.0-beta` release, tag, source commit, workflow runs,
+      artifacts and checksums, and confirm the `0.6.x` repair-only rule.
+      Experimental boundaries remain explicitly labeled, not stable APIs.
+- [ ] Before `0.7`, finish the `0.6.x` repairs and record the frozen core
+      responsibilities, boundary and stable baseline.
 
 After `0.6.0-beta`, first consider instructions, data, existing tools and
 external workflows before touching the core. During the `0.6.x` maintenance
