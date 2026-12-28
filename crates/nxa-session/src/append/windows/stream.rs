@@ -6,9 +6,15 @@ use std::sync::Arc;
 use nxa_core::AgentError;
 use nxa_windows::ntfs::{FileStamp, PrivateStream};
 
+#[cfg(test)]
+pub(super) type ReadTrace = Arc<std::sync::Mutex<Vec<(u64, usize)>>>;
+
+#[derive(Clone)]
 pub(in crate::append) struct DataFile {
     stream: Arc<PrivateStream>,
     pos: u64,
+    #[cfg(test)]
+    pub(super) trace: Option<ReadTrace>,
 }
 
 impl DataFile {
@@ -16,20 +22,23 @@ impl DataFile {
         Self {
             stream: Arc::new(stream),
             pos: 0,
+            #[cfg(test)]
+            trace: None,
         }
     }
 
     pub(in crate::append) fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self {
-            stream: Arc::clone(&self.stream),
-            pos: self.pos,
-        })
+        Ok(self.clone())
     }
 }
 
 impl Read for DataFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let read = self.stream.read_at(buf, self.pos)?;
+        #[cfg(test)]
+        if let Some(trace) = &self.trace {
+            trace.lock().unwrap().push((self.pos, read));
+        }
         let next = self
             .pos
             .checked_add(read as u64)
@@ -53,8 +62,8 @@ impl Seek for DataFile {
 
 pub(in crate::append) fn reader(file: &DataFile, pos: u64) -> BufReader<DataFile> {
     BufReader::new(DataFile {
-        stream: Arc::clone(&file.stream),
         pos,
+        ..file.clone()
     })
 }
 

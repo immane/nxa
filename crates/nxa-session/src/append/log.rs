@@ -79,8 +79,8 @@ enum Change {
 // after saturation use the authoritative prefix, never guessed absence.
 const CACHE_ENTRIES: usize = 65_536;
 
-pub(super) struct Log {
-    file: host::DataFile,
+pub(super) struct Log<F = host::DataFile> {
+    file: F,
     pub entry: Entry,
     pub end: u64,
     pub last: u64,
@@ -96,6 +96,33 @@ pub(super) struct Log {
     pub warning: bool,
     #[cfg(unix)]
     pub threshold: u64,
+}
+
+// Detached logs retain bounded fold state but cannot perform I/O. An NTFS
+// reader must never survive its session lease, even in the idle cache.
+#[cfg(windows)]
+impl<F> Log<F> {
+    pub(super) fn with_file<T>(self, file: T) -> Log<T> {
+        Log {
+            file,
+            entry: self.entry,
+            end: self.end,
+            last: self.last,
+            checkpoint: self.checkpoint,
+            spans: self.spans,
+            stride: self.stride,
+            operations: self.operations,
+            latest_run: self.latest_run,
+            stamp: self.stamp,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Log<()> {
+    pub(super) fn reusable(&self, entry: &Entry, stamp: &host::Stamp) -> bool {
+        self.entry == *entry && same_file(&self.stamp, stamp)
+    }
 }
 
 #[cfg(unix)]
@@ -141,6 +168,20 @@ pub(super) fn recover_append(
 }
 
 impl Log {
+    #[cfg(test)]
+    pub(super) fn validate_unindexed_append(&self, bytes: &[u8]) -> Result<bool, AgentError> {
+        let line = bytes.strip_suffix(b"\n").ok_or_else(invalid)?;
+        if bytes.len() > MAX_STORE_BYTES || line.contains(&b'\n') {
+            return Err(invalid());
+        }
+        match self.validate(&document(bytes)?)? {
+            Change::Duplicate => Ok(false),
+            Change::Sources(_, _, None) | Change::Operation(..) => Ok(true),
+            // Checkpoints and first titles require a metadata transaction.
+            Change::Checkpoint(_) | Change::Sources(_, _, Some(_)) => Err(invalid()),
+        }
+    }
+
     #[cfg(all(test, unix))]
     pub fn spans_count(&self) -> usize {
         self.spans.len()
@@ -437,7 +478,6 @@ impl Log {
         Ok(page)
     }
 
-    #[cfg(unix)]
     pub fn window(
         &self,
         max_items: usize,

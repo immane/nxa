@@ -311,8 +311,19 @@ Normal opens may create the shared guard; inspection and exclusive
 maintenance require it to exist. `WindowsHistoryInspection` uses the
 shared index reader, log fold and deletion planner. It rejects pending
 publication, requires `default` bindings and releases pinned body streams
-before dropping each session lease. It deliberately refolds on a new
-operation; warm caching and runtime writers remain open work.
+before dropping each session lease. A one-session cache retains the fold
+without a file handle. Each read reacquires the lease, checks metadata,
+opens a fresh private stream and compares the full row and file stamp
+before reusing sparse offsets. Bounded restore uses the shared exchange
+window. A Windows test traces body read offsets for cold and warm pages.
+
+The synthetic-only append probe takes an exclusive existing lease and
+refolds independently of that cache. It validates one LF-terminated event
+before tail repair, refuses changes requiring index publication, closes
+all readers before opening the expected object for update, and checks
+identity, length and exact retry after reopening. It cannot mutate a
+managed checkout. This covers existing-file integration in tests; it does
+not supply a runtime writer or transaction recovery.
 
 Windows cursor scope is `w6-` plus the SHA-256 hex digest of the verified
 checkout key. Preview versions include generation, committed length, scope

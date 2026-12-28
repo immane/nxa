@@ -120,6 +120,11 @@ jobs:
             'test', '-p', 'nxa-session', '--target', 'x86_64-pc-windows-msvc', '--locked', '--lib'
           ) -Required @(
             'append::host::tests::checkouts_isolate_cursors_versions_and_records_without_leaking_keys',
+            'append::host::tests::restore_window_reuses_pages_and_only_returns_complete_exchanges',
+            'append::host::tests::cache::replaced_same_length_object_and_corrupt_complete_line_never_return_stale_state',
+            'append::host::tests::cache::warm_tail_skips_the_cold_prefix',
+            'append::host::tests::append::probe_append_appends_retries_and_refreshes_records_across_two_reopens',
+            'append::host::tests::append::probe_append_repairs_torn_tail_only_after_a_valid_event',
             'append::host::stream::tests::independent_cursors_and_seek_positions_match_buffered_readers'
           )
           Assert-TestGroup -Name 'nxa-windows default lib' -Arguments @(

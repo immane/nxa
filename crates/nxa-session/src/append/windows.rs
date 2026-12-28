@@ -12,6 +12,9 @@ mod stream;
 pub(super) use stream::{DataFile, Stamp, private, reader, same_file};
 
 #[cfg(test)]
+#[path = "windows/probe.rs"]
+mod probe;
+#[cfg(test)]
 #[path = "windows/tests.rs"]
 mod tests;
 
@@ -26,6 +29,11 @@ enum Root {
 pub struct WindowsHistoryInspection {
     root: Root,
     scope: String,
+    cache: Mutex<Option<Log<()>>>,
+    #[cfg(test)]
+    hits: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    trace: stream::ReadTrace,
 }
 
 // The continuation scope is not a grant. Never put the physical checkout
@@ -39,6 +47,9 @@ fn inspect_fixture(directory: PrivateDirectory, key: &str) -> WindowsHistoryInsp
     WindowsHistoryInspection {
         root: Root::Fixture(directory),
         scope: scope(key),
+        cache: Mutex::new(None),
+        hits: Default::default(),
+        trace: Default::default(),
     }
 }
 
@@ -57,6 +68,11 @@ impl WindowsHistoryInspection {
         Self {
             scope: scope(checkout.checkout_key()),
             root: Root::Managed(checkout),
+            cache: Mutex::new(None),
+            #[cfg(test)]
+            hits: Default::default(),
+            #[cfg(test)]
+            trace: Default::default(),
         }
     }
 
@@ -115,10 +131,63 @@ impl WindowsHistoryInspection {
         self.read_page(cursor, limit)
     }
 
+    /// Return the bounded suffix and number of omitted records without
+    /// acquiring a writer or replaying any operation.
+    pub fn restore_window(
+        &self,
+        id: &SessionId,
+        max_items: usize,
+        max_bytes: usize,
+    ) -> Result<(Vec<SourceRecord>, usize), AgentError> {
+        self.read(id, |log| log.window(max_items, max_bytes))
+    }
+
+    #[cfg(test)]
+    fn cache_hits(&self) -> usize {
+        self.hits.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    fn body_reads(&self) -> Vec<(u64, usize)> {
+        std::mem::take(&mut *self.trace.lock().unwrap())
+    }
+
     pub(super) fn read<T>(
         &self,
         id: &SessionId,
         visit: impl FnOnce(&Log) -> Result<T, AgentError>,
+    ) -> Result<T, AgentError> {
+        self.with_body(id, false, |dir, entry| {
+            let file = DataFile::new(dir.open_stream(OsStr::new(EVENTS)).map_err(access)?);
+            #[cfg(test)]
+            let file = {
+                let mut file = file;
+                file.trace = Some(self.trace.clone());
+                file
+            };
+            // Never hold the cache mutex across an I/O operation or a visitor.
+            let cached = self.cache.lock().map_err(|_| invalid())?.take();
+            let log = if let Some(state) = cached
+                && state.reusable(&entry, &private(&file)?)
+            {
+                #[cfg(test)]
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                state.with_file(file)
+            } else {
+                Log::fold(file, entry)?
+            };
+            let result = visit(&log)?;
+            let state = log.with_file(());
+            *self.cache.lock().map_err(|_| invalid())? = Some(state);
+            Ok(result)
+        })
+    }
+
+    fn with_body<T>(
+        &self,
+        id: &SessionId,
+        exclusive: bool,
+        visit: impl FnOnce(&PrivateDirectory, Entry) -> Result<T, AgentError>,
     ) -> Result<T, AgentError> {
         let root = self.directory();
         let key = session_hex(id);
@@ -126,15 +195,13 @@ impl WindowsHistoryInspection {
             .open_existing_child(OsStr::new("locks"))
             .map_err(access)?;
         let _lease = locks
-            .try_guard(OsStr::new(&format!("{key}.lock")), false, false)
+            .try_guard(OsStr::new(&format!("{key}.lock")), exclusive, false)
             .map_err(access)?;
         let entry = self.lookup(id)?.ok_or_else(session_unavailable_error)?;
         let dir = root
             .open_existing_child(OsStr::new("sessions"))
             .and_then(|sessions| sessions.open_existing_child(OsStr::new(&key)))
             .map_err(access)?;
-        let file = dir.open_stream(OsStr::new(EVENTS)).map_err(access)?;
-        let log = Log::fold(DataFile::new(file), entry)?;
-        visit(&log)
+        visit(&dir, entry)
     }
 }

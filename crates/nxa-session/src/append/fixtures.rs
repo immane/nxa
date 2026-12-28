@@ -316,6 +316,27 @@ fn complete_log_folds_expected_checkpoint_sources_title_and_pages() {
 }
 
 #[test]
+fn unindexed_append_requires_one_complete_event_and_unchanged_metadata() {
+    let temp = TempLog::new("unindexed", UNFINISHED_INTENT);
+    let log = temp.open(unfinished_entry(), false).unwrap();
+    let outcome = appended_lines(UNFINISHED_INTENT, UNFINISHED_RESOLVED);
+    assert!(log.validate_unindexed_append(outcome).unwrap());
+    assert!(
+        !log.validate_unindexed_append(line(UNFINISHED_INTENT, 3))
+            .unwrap()
+    );
+    for invalid in [
+        &outcome[..outcome.len() - 1],
+        &[outcome, outcome].concat(),
+        appended_lines(UNFINISHED_INTENT, UNFINISHED_CONFLICTING_INTENT),
+        line(COMPLETE, 6),
+    ] {
+        assert!(log.validate_unindexed_append(invalid).is_err());
+    }
+    assert_eq!(temp.bytes(), UNFINISHED_INTENT);
+}
+
+#[test]
 fn exact_retries_fold_identically_and_append_nothing() {
     let temp = TempLog::new("exact-retries", EXACT_RETRIES);
     let log = temp.open(complete_entry(), false).unwrap();

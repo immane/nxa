@@ -1,3 +1,8 @@
+#[path = "tests/append.rs"]
+mod append;
+#[path = "tests/cache.rs"]
+mod cache;
+
 use super::*;
 use crate::session_hex;
 use nxa_core::store::SessionCursor;
@@ -220,6 +225,31 @@ fn storage_error(result: Result<impl std::fmt::Debug, AgentError>) -> AgentError
 
 fn assert_storage_error(result: Result<impl std::fmt::Debug, AgentError>, message: &str) {
     assert_eq!(storage_error(result).message(), message);
+}
+
+#[test]
+fn restore_window_reuses_pages_and_only_returns_complete_exchanges() -> TestResult {
+    let fixture = Fixture::new()?;
+    let before = tree(&fixture.root);
+    let inspection = fixture.inspect(KEY_A);
+    let id = golden_id();
+    inspection.records(&id, 0, 2)?;
+    let (suffix, omitted) = inspection.restore_window(&id, 3, 4096)?;
+    assert_eq!(inspection.cache_hits(), 1);
+    assert_eq!(omitted, 4);
+    assert_eq!(suffix.len(), 2);
+    assert_eq!((suffix[0].sequence(), suffix[1].sequence()), (5, 6));
+    let bytes = suffix
+        .iter()
+        .map(|r| r.item().payload_bytes())
+        .sum::<usize>();
+    assert_eq!(inspection.restore_window(&id, 2, bytes)?, (suffix, 4));
+    for (items, budget) in [(1, 4096), (6, bytes - 1)] {
+        let error = inspection.restore_window(&id, items, budget).unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::ResourceLimit);
+    }
+    assert_eq!(tree(&fixture.root), before);
+    Ok(())
 }
 
 #[test]
