@@ -115,41 +115,13 @@ def check(binary, corrupt_index, recovery=None):
                     if proc.poll() is not None and (master not in ready or not chunk):
                         break
                     assert time.monotonic() < deadline, ("startup timed out", output)
-                if sys.platform in ("darwin", "linux"):
-                    assert proc.returncode != 0, ("legacy directory must require migration", output)
-                    assert b"session migration required" in output, output
-                    assert observed_frame_at is None, output
-                    for path, contents in fixtures.items():
-                        with open(path, "rb") as file:
-                            assert file.read() == contents, ("legacy fixture changed", path)
-                    return
-                if recovery is not None:
-                    assert observed_frame_at is not None, ("no recovered startup frame", output)
-                    assert b"historical body sentinel" not in output, output
-                    assert b"staging sentinel" not in output, output
-                    assert not os.path.exists(journal), "recovery journal remains"
-                    assert not os.path.exists(staging), "staged body was not consumed"
-                    with open(index, "r", encoding="utf-8") as file:
-                        assert json.load(file) == {"revision": 1, "sessions": (
-                            [] if recovery == "delete" else [{"session": "history", "logical_revision": 2}]
-                        )}
-                    if recovery == "delete":
-                        assert not os.path.exists(body), "deleted body remains"
-                        assert not os.listdir(bodies)
-                    else:
-                        with open(body, "rb") as file:
-                            assert file.read() == fixtures[staging], "staged body changed"
-                        assert os.listdir(bodies) == [os.path.basename(body)]
-                    return
-                assert proc.returncode != 0, ("startup unexpectedly succeeded", output)
-                expected = b"session index is invalid" if corrupt_index else b"session transaction is invalid"
-                assert expected in output, (expected, output)
-                assert b"\x1b[?25l" not in output, ("entered interactive UI", output)
-                assert b"historical body sentinel" not in output, output
+                assert proc.returncode != 0, ("legacy directory must require migration", output)
+                assert b"session migration required" in output, output
+                assert observed_frame_at is None, output
                 for path, contents in fixtures.items():
                     with open(path, "rb") as file:
-                        assert file.read() == contents, ("fixture changed", path)
-                assert set(os.listdir(bodies)) == {os.path.basename(staging), os.path.basename(body)}
+                        assert file.read() == contents, ("legacy fixture changed", path)
+                return
             finally:
                 if slave is not None:
                     os.close(slave)

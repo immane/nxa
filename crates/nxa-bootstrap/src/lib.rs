@@ -190,8 +190,9 @@ pub enum BootstrapError {
     InvalidLaunchSelection,
     /// Native Windows only accepts real strict read/list tools.
     WindowsRealToolsRequireStrict,
-    /// Native Windows has no session store.
-    WindowsSessionStoreUnavailable,
+    /// Native Windows binds session history through the verified checkout
+    /// store, never an arbitrary storage path.
+    WindowsSessionStorePathUnsupported,
     /// The project catalog cannot be loaded.
     ProjectCatalog { error: ProjectError, path: PathBuf },
     /// Container execution was selected in a local-only build.
@@ -494,7 +495,7 @@ pub fn resolve_launch(
             return Err(BootstrapError::WindowsRealToolsRequireStrict);
         }
         if options.session_store.is_some() {
-            return Err(BootstrapError::WindowsSessionStoreUnavailable);
+            return Err(BootstrapError::WindowsSessionStorePathUnsupported);
         }
     }
     #[cfg(unix)]
@@ -1211,11 +1212,11 @@ mod tests {
     fn cli_launch_options_override_settings() {
         let fixture = Fixture::new("launch");
         let base = fixture.path("base.jsonc");
-        std::fs::write(
-            &base,
-            r#"{"revision":1,"defaults":{"launch":{"server_port":9300,"server_tools":"real","strict_tools":true,"tools_root":"configured-root","session_store":"configured-store","auth_token_env":"CONFIG_TOKEN","execution":"local"}}}"#,
-        )
-        .unwrap();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let launch = r#"{"revision":1,"defaults":{"launch":{"server_port":9300,"server_tools":"real","strict_tools":true,"tools_root":"configured-root","auth_token_env":"CONFIG_TOKEN","execution":"local"}}}"#;
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        let launch = r#"{"revision":1,"defaults":{"launch":{"server_port":9300,"server_tools":"real","strict_tools":true,"tools_root":"configured-root","session_store":"configured-store","auth_token_env":"CONFIG_TOKEN","execution":"local"}}}"#;
+        std::fs::write(&base, launch).unwrap();
         let mut configured = request();
         configured.base_config = Some(base.clone());
         let resolved = resolve(&configured).unwrap();
@@ -1224,7 +1225,10 @@ mod tests {
         assert!(resolved.strict_tools);
         assert_eq!(resolved.tools_root.as_deref(), Some("configured-root"));
         assert_eq!(resolved.auth_token_env.as_deref(), Some("CONFIG_TOKEN"));
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         assert_eq!(resolved.session_store.as_deref(), Some("configured-store"));
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        assert_eq!(resolved.session_store, None);
         assert_eq!(resolved.execution, ExecutionMode::Local);
 
         let mut explicit = request();
@@ -1233,8 +1237,11 @@ mod tests {
         explicit.tools = Some(ServerToolsMode::Fake);
         explicit.tools_root = Some("cli-root".to_owned());
         explicit.auth_token_env = Some("CLI_TOKEN".to_owned());
-        explicit.session_store = Some("cli-store".to_owned());
         explicit.execution = Some(ExecutionMode::Local);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            explicit.session_store = Some("cli-store".to_owned());
+        }
         let resolved = resolve(&explicit).unwrap();
         assert_eq!(resolved.port, 9400);
         assert!(!resolved.tools_real);
@@ -1244,8 +1251,20 @@ mod tests {
         );
         assert_eq!(resolved.tools_root.as_deref(), Some("cli-root"));
         assert_eq!(resolved.auth_token_env.as_deref(), Some("CLI_TOKEN"));
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         assert_eq!(resolved.session_store.as_deref(), Some("cli-store"));
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        assert_eq!(resolved.session_store, None);
         assert_eq!(resolved.execution, ExecutionMode::Local);
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            let mut refused = explicit;
+            refused.session_store = Some("cli-store".to_owned());
+            assert!(matches!(
+                resolve(&refused),
+                Err(BootstrapError::WindowsSessionStorePathUnsupported)
+            ));
+        }
     }
 
     #[test]
@@ -1278,7 +1297,14 @@ mod tests {
         config.tools = Some(ServerToolsMode::Real);
         config.gateway_image = Some(format!("gateway@sha256:{}", "a".repeat(64)));
         config.workload_image = Some(format!("worker@sha256:{}", "b".repeat(64)));
-        match failure(resolve(&config)) {
+        let result = failure(resolve(&config));
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        match result {
+            BootstrapError::WindowsRealToolsRequireStrict => {}
+            other => panic!("Windows rejects container execution early, got {other:?}"),
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        match result {
             BootstrapError::ContainerFeatureDisabled => {}
             other => panic!("expected disabled container feature, got {other:?}"),
         }

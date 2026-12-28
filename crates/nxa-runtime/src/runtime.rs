@@ -305,14 +305,6 @@ impl SessionStoreHandle {
             .map_err(|_| runtime_error(ErrorCategory::Internal, "session store is unavailable"))?
             .delete_session(session)
     }
-
-    /// Explicitly reads and imports legacy sessions through the shared store.
-    pub fn import_legacy_sessions(&self) -> Result<usize, AgentError> {
-        self.0
-            .lock()
-            .map_err(|_| runtime_error(ErrorCategory::Internal, "session store is unavailable"))?
-            .import_legacy_sessions()
-    }
 }
 
 struct RegisteredTool {
@@ -7560,8 +7552,13 @@ mod tests {
     pub(super) fn open_test_session_store(
         directory: &std::path::Path,
     ) -> Box<dyn SessionStore + Send> {
+        let local = directory.join("local-app-data");
+        let project = directory.join("project");
+        std::fs::create_dir_all(&local).expect("synthetic local app data");
+        std::fs::create_dir_all(&project).expect("synthetic project checkout");
         Box::new(
-            nxa_session::FileSessionStore::open(directory).expect("session store snapshot opens"),
+            nxa_session::WindowsManagedStore::open_at_for_tests(&local, &project)
+                .expect("revision-6 Windows session store opens"),
         )
     }
 
@@ -7579,8 +7576,180 @@ mod tests {
 
     #[cfg(not(unix))]
     pub(super) fn stored_operations(directory: &std::path::Path) -> String {
-        std::fs::read_to_string(directory.join("session-store.operations.jsonl"))
-            .expect("operation journal is readable")
+        let root = directory.join("local-app-data/nxa/sessions");
+        let checkout = std::fs::read_dir(&root)
+            .expect("managed checkout root is readable")
+            .next()
+            .expect("managed checkout entry exists")
+            .expect("managed checkout entry is readable")
+            .path();
+        let sessions = checkout.join("v6/sessions");
+        let body = std::fs::read_dir(&sessions)
+            .expect("managed sessions root is readable")
+            .next()
+            .expect("managed session entry exists")
+            .expect("managed session entry is readable")
+            .path()
+            .join("events.jsonl");
+        std::fs::read_to_string(body).expect("revision-6 session log is readable")
+    }
+
+    #[cfg(not(unix))]
+    pub(super) struct FailingStore {
+        inner: Box<dyn SessionStore + Send>,
+        fail_intent: bool,
+        fail_outcome: bool,
+    }
+
+    #[cfg(not(unix))]
+    impl FailingStore {
+        pub(super) fn new(
+            inner: Box<dyn SessionStore + Send>,
+            fail_intent: bool,
+            fail_outcome: bool,
+        ) -> Self {
+            Self {
+                inner,
+                fail_intent,
+                fail_outcome,
+            }
+        }
+
+        fn failure() -> nxa_core::AgentError {
+            nxa_core::AgentError::new(
+                nxa_core::ErrorCategory::StorageFailure,
+                "injected session store failure",
+                nxa_core::RetryGuidance::DoNotRetry,
+            )
+            .expect("static failure diagnostic")
+        }
+    }
+
+    #[cfg(not(unix))]
+    impl SessionStore for FailingStore {
+        fn list_sessions(
+            &self,
+            limit: usize,
+        ) -> Result<Vec<nxa_core::SessionMetadata>, nxa_core::AgentError> {
+            self.inner.list_sessions(limit)
+        }
+
+        fn load_session(
+            &self,
+            id: &SessionId,
+        ) -> Result<nxa_core::SessionCheckpoint, nxa_core::AgentError> {
+            self.inner.load_session(id)
+        }
+
+        fn save_checkpoint(
+            &mut self,
+            checkpoint: &nxa_core::SessionCheckpoint,
+        ) -> Result<(), nxa_core::AgentError> {
+            self.inner.save_checkpoint(checkpoint)
+        }
+
+        fn initialize_session(
+            &mut self,
+            checkpoint: &nxa_core::SessionCheckpoint,
+        ) -> Result<bool, nxa_core::AgentError> {
+            self.inner.initialize_session(checkpoint)
+        }
+
+        fn prepare_restore(&mut self, id: &SessionId) -> Result<(), nxa_core::AgentError> {
+            self.inner.prepare_restore(id)
+        }
+
+        fn take_size_warning(&mut self, id: &SessionId) -> bool {
+            self.inner.take_size_warning(id)
+        }
+
+        fn record_intent(
+            &mut self,
+            intent: &nxa_core::ToolIntentRecord,
+        ) -> Result<(), nxa_core::AgentError> {
+            if self.fail_intent {
+                return Err(Self::failure());
+            }
+            self.inner.record_intent(intent)
+        }
+
+        fn record_session_intent(
+            &mut self,
+            id: &SessionId,
+            intent: &nxa_core::ToolIntentRecord,
+        ) -> Result<(), nxa_core::AgentError> {
+            if self.fail_intent {
+                return Err(Self::failure());
+            }
+            self.inner.record_session_intent(id, intent)
+        }
+
+        fn record_outcome(
+            &mut self,
+            outcome: &nxa_core::ToolOutcomeRecord,
+        ) -> Result<(), nxa_core::AgentError> {
+            if self.fail_outcome {
+                return Err(Self::failure());
+            }
+            self.inner.record_outcome(outcome)
+        }
+
+        fn record_session_outcome(
+            &mut self,
+            id: &SessionId,
+            outcome: &nxa_core::ToolOutcomeRecord,
+        ) -> Result<(), nxa_core::AgentError> {
+            if self.fail_outcome {
+                return Err(Self::failure());
+            }
+            self.inner.record_session_outcome(id, outcome)
+        }
+
+        fn delete_session(&mut self, id: &SessionId) -> Result<(), nxa_core::AgentError> {
+            self.inner.delete_session(id)
+        }
+
+        fn finish_restore(&mut self, id: &SessionId, accepted: bool) {
+            self.inner.finish_restore(id, accepted)
+        }
+
+        fn restore_window(
+            &self,
+            id: &SessionId,
+            max_items: usize,
+            max_bytes: usize,
+        ) -> Result<Option<(Vec<nxa_core::SourceRecord>, usize)>, nxa_core::AgentError> {
+            self.inner.restore_window(id, max_items, max_bytes)
+        }
+
+        fn append_source_record(
+            &mut self,
+            record: &nxa_core::SourceRecord,
+        ) -> Result<(), nxa_core::AgentError> {
+            self.inner.append_source_record(record)
+        }
+
+        fn load_source_records(
+            &self,
+            id: &SessionId,
+            after: u64,
+            limit: usize,
+        ) -> Result<Vec<nxa_core::SourceRecord>, nxa_core::AgentError> {
+            self.inner.load_source_records(id, after, limit)
+        }
+
+        fn last_source_sequence(&self, id: &SessionId) -> Result<u64, nxa_core::AgentError> {
+            self.inner.last_source_sequence(id)
+        }
+
+        fn append_source_items(
+            &mut self,
+            id: &SessionId,
+            run: &RunId,
+            items: &[ModelContextItem],
+        ) -> Result<u64, nxa_core::AgentError> {
+            self.inner.append_source_items(id, run, items)
+        }
     }
 
     pub(super) struct FakeProvider {
@@ -12607,6 +12776,8 @@ mod cov_runtime_private {
 #[cfg(test)]
 mod cov_runtime_topup_private {
     use super::*;
+    #[cfg(not(unix))]
+    use crate::runtime::tests::FailingStore;
     use crate::runtime::tests::{open_test_session_store, stored_operations};
     use nxa_core::{
         ApprovedScope, M0_REVISION, NormalizedArgs, ProviderCapabilities, TurnFinished,
@@ -17421,7 +17592,14 @@ mod cov_runtime_topup_private {
             std::process::id(),
             next_incarnation()
         ));
+        #[cfg(unix)]
         let store = open_test_session_store(&directory);
+        #[cfg(not(unix))]
+        let store = Box::new(FailingStore::new(
+            open_test_session_store(&directory),
+            true,
+            false,
+        )) as Box<dyn SessionStore + Send>;
         let provider = Arc::new(ScriptedProvider::new(Vec::new()));
         let read = Arc::new(ScriptedTool::new("host_read", None));
         let (runtime, _streams) = Runtime::try_new_with_session_store(
@@ -17437,8 +17615,11 @@ mod cov_runtime_topup_private {
         )
         .unwrap();
 
-        std::fs::remove_dir_all(&directory).unwrap();
-        std::fs::write(&directory, "block store directory creation").unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir_all(&directory).unwrap();
+            std::fs::write(&directory, "block store directory creation").unwrap();
+        }
         let run = run_id("persistent-intent-failure");
         let call = read_call(&run, call_id("persistent-intent-failure"));
         let mut active = active_for(&run);
@@ -17464,7 +17645,10 @@ mod cov_runtime_topup_private {
             );
         });
         drop(runtime);
+        #[cfg(unix)]
         std::fs::remove_file(directory).unwrap();
+        #[cfg(not(unix))]
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -17496,6 +17680,8 @@ mod cov_runtime_topup_private {
             )
             .unwrap();
         active.source_cursor = 1;
+        #[cfg(not(unix))]
+        let store: Box<dyn SessionStore + Send> = Box::new(FailingStore::new(store, false, true));
         let (runtime, mut streams) = Runtime::try_new_with_session_store(
             RuntimeConfig {
                 limits: Limits::m0_test(),
@@ -17519,8 +17705,11 @@ mod cov_runtime_topup_private {
             ));
             assert_eq!(read.execution_count(), 1);
 
-            std::fs::remove_dir_all(&directory).unwrap();
-            std::fs::write(&directory, "block store directory creation").unwrap();
+            #[cfg(unix)]
+            {
+                std::fs::remove_dir_all(&directory).unwrap();
+                std::fs::write(&directory, "block store directory creation").unwrap();
+            }
             assert!(matches!(
                 runtime.on_recording(&run).await,
                 Ok(RunState::Finished)
@@ -17550,6 +17739,9 @@ mod cov_runtime_topup_private {
             assert!(finished.persistence_error().is_some());
         });
         drop(runtime);
+        #[cfg(unix)]
         std::fs::remove_file(directory).unwrap();
+        #[cfg(not(unix))]
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

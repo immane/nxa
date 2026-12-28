@@ -80,7 +80,6 @@ fn writers_are_session_scoped_and_paging_survives_more_than_64_sessions() {
         }
     }
     assert_eq!(seen.len(), 72);
-    assert!(DirectorySessionStore::open(&root.0).is_err());
 }
 
 #[test]

@@ -10,12 +10,15 @@ use std::sync::Arc;
 
 #[path = "windows/open.rs"]
 mod open;
+#[path = "windows/selection.rs"]
+mod selection;
 #[path = "windows/store.rs"]
 mod store;
 #[path = "windows/stream.rs"]
 mod stream;
 #[path = "windows/transaction.rs"]
 mod transaction;
+pub use selection::WindowsDesktopSelection;
 pub use store::WindowsManagedStore;
 pub(super) use stream::{DataFile, Stamp, private, reader, same_file};
 

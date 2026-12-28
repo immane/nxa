@@ -565,6 +565,7 @@ mod tests {
         assert_eq!(found.status(), ExecutionStatus::Succeeded);
         assert!(found.content().contains("middle-marker"));
         assert!(!found.content().contains("durable head"));
+        drop(port);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

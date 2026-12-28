@@ -276,22 +276,6 @@ impl PrivateDirectory {
             _lock: lock,
         })
     }
-
-    /// Hold a private directory's exclusive writer lock for the life of a
-    /// host service. This pin keeps the directory and its ancestry bound.
-    pub fn lease(self) -> io::Result<PrivateLease> {
-        let lock = self.try_writer()?._lock;
-        Ok(PrivateLease {
-            _lock: lock,
-            _directory: self,
-        })
-    }
-}
-
-/// Exclusive ownership guard for one host service, released on close.
-pub struct PrivateLease {
-    _lock: File,
-    _directory: PrivateDirectory,
 }
 
 fn open_private_directory(base: &File, name: &OsStr) -> io::Result<File> {

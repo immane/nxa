@@ -28,8 +28,10 @@ Open `nxa.exe` from Explorer, or run `.\nxa-cli.exe tui`, `server`, or
 uses `nxa-cli.exe server` as its owned backend. TUI uses its own executable
 over private stdio; it does not offer the App/Server's Windows Beta MXC mode.
 Use `/connect` in the packaged terminal or configure providers in the desktop
-App. Both use the managed Windows store by default. An explicit `NXA_CONFIG`
-file is read-only. The Unix configuration wizard is not shipped on Windows.
+App. History uses the checkout's private revision-6 store; `nxa-cli.exe
+sessions --project DIR` inspects or prunes records without MXC. An explicit
+`NXA_CONFIG` file is read-only. The Unix configuration wizard is not shipped
+on Windows.
 
 The **Windows port** workflow can also be run manually with
 `package_desktop=true` to build and upload `nxa-windows-beta-x64` as a CI
@@ -188,7 +190,10 @@ alone, and never executes the proposed commands itself.
 These checks cover provider selection, automatic dispatch, Read only,
 cancellation, native no-clobber file creation, and an MXC command write.
 They do not validate standalone Server approval, cloud HTTPS, upstream
-credentials, session persistence, or network policy for command descendants.
+credentials, or network policy for command descendants. Revision-6 session
+persistence and maintenance CLI acceptance are covered separately by the
+native tests; hardware power-loss durability is not proven by process-kill
+tests, and packaged desktop acceptance requires the separate MXC component.
 
 ### Try a real HTTPS model
 
@@ -228,20 +233,49 @@ remain unavailable in this Beta slice.
 
 ### Conversation history
 
-The packaged Windows Beta enables private history by default. Refreshing
-the page or relaunching into the same checkout automatically opens the last
-viewed saved session, including when the new Server uses a different port.
-Selecting **New session** clears the last-view selection. If the previous
-model is unavailable or not remembered by the new WebView origin, select a
-model before sending another message.
+The packaged Windows Beta enables private revision-6 history by default.
+Refreshing the page or relaunching into the same checkout automatically
+opens the last viewed saved session, including when the new Server uses a
+different port. Selecting **New session** clears the last-view selection. If
+the previous model is unavailable or not remembered by the new WebView
+origin, select a model before sending another message.
 
-History is scoped to the NTFS checkout, not a project label, and kept
-outside the project. The standalone Windows Server does not accept an
-arbitrary `--session-store` path. Recovery shows recorded history; it
-does not replay commands, resume a killed run, or restore approvals.
-An unsubmitted composer draft is not saved. Data from earlier builds
-that ran with history disabled cannot be recovered. Each checkout can
-keep up to 64 saved sessions; delete an old session to free a slot.
+History is scoped to the verified NTFS checkout identity, not a project
+label, and kept outside the project in the current user's private Local
+AppData. The desktop handoff, TUI, direct `nxa-cli.exe headless --stdio
+--history-default --tools-root DIR`, and standalone Server `--history-default
+--tools-root DIR` opt-in share the same checkout store. The TUI requires no
+configuration for a valid workspace and rejects `session.source = "local"`
+or custom shared paths. There is no arbitrary `--session-store`, `--history
+DIR`, or Unix `--store` path on Windows. Different sessions can be written
+by different processes; at most one open writer owns a session.
+
+Inspection and maintenance use the verified project:
+
+```powershell
+$cli = '.\nxa-cli.exe'
+$project = 'C:\path\to\checkout'
+& $cli sessions list --project $project --limit 50 --json
+& $cli sessions records SESSION_ID --project $project --after 0 --limit 50 --json
+& $cli sessions delete-records SESSION_ID --project $project --seq 12,15 --dry-run
+```
+
+List/records/dry-run are read-only and never create or repair storage. Apply
+requires a terminal confirmation or `--yes --if-version` with the exact
+returned version (`GENERATION:OFFSET:w6-...`). Exit codes are 0 success,
+1 refusal/storage failure, 2 invalid usage. Deletion is logical removal; it
+is not secure erasure. Whole-session deletion remains available from the
+authorized Web/TUI controls, not as partial deletion.
+
+There is no product quota on saved sessions or history size; crossing 256
+MiB in one log only emits an advisory warning. Restore shows recorded history
+without replaying commands, resuming a killed run, or restoring approvals;
+an unsubmitted composer draft is not saved. Old Windows snapshot/legacy
+layouts are refused without modification. Close all clients, back up the old
+store if needed, and reset/remove it manually; there is no converter or
+importer, and `history.import` returns `migration-required`. Old builds do
+not understand revision 6; downgrading can strand or corrupt history.
+Deleting history is not secure erasure of NTFS backups or media.
 
 For package acceptance, run the loopback provider helper with `--relaunch`
 and leave a synthetic conversation open. Refresh and confirm its history

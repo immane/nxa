@@ -28,6 +28,7 @@ use nxa_core::{
     ToolRegistration, ToolSpec, TurnFinished, Usage, UsageFinality,
 };
 use nxa_runtime::{Policy, Runtime, RuntimeConfig};
+#[cfg(unix)]
 use nxa_session::DirectorySessionStore;
 #[cfg(unix)]
 use nxa_session::UnixStoreMode;
@@ -152,10 +153,17 @@ fn open_measurement_store(root: PathBuf) -> (Box<dyn SessionStore + Send>, &'sta
 
 #[cfg(not(unix))]
 fn open_measurement_store(root: PathBuf) -> (Box<dyn SessionStore + Send>, &'static str) {
-    // Native Windows revision-6 writing is not usable yet; keep the supported
-    // directory snapshot behavior on other targets.
-    let store = DirectorySessionStore::open(root).expect("open store");
-    (Box::new(store), "non-unix-directory-snapshot")
+    let local = root.join("local-app-data");
+    let project = root.join("project");
+    std::fs::create_dir_all(&local).expect("local app data directory");
+    std::fs::create_dir_all(&project).expect("project checkout directory");
+    let store = nxa_session::WindowsManagedStore::open_at_for_tests(&local, &project)
+        .expect("open revision-6 Windows store");
+    assert!(
+        store.indexed(),
+        "measurement requires the indexed revision-6 store"
+    );
+    (Box::new(store), "windows-v6-indexed-normal")
 }
 
 #[test]

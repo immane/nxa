@@ -1852,10 +1852,6 @@ impl Frontend {
                 ),
                 ("session list".into(), "List available sessions".into()),
                 (
-                    "session import".into(),
-                    "Explicitly read and import the legacy session file".into(),
-                ),
-                (
                     "session delete ".into(),
                     "Delete an old saved session".into(),
                 ),
@@ -2995,14 +2991,6 @@ fn handle_session_command(sessions: &mut SessionRegistry, args: &SessionArgs) ->
             }
             false
         }
-        SessionArgs::Import => {
-            sessions
-                .active_mut()
-                .front
-                .state
-                .notice("import requires the persistent interactive session store");
-            false
-        }
         SessionArgs::Restore(_) => {
             sessions
                 .active_mut()
@@ -3058,16 +3046,6 @@ fn handle_session_command(sessions: &mut SessionRegistry, args: &SessionArgs) ->
     }
 }
 
-fn legacy_import_notice(count: usize, shared_history: bool) -> String {
-    if shared_history {
-        format!(
-            "imported {count} legacy sessions; legacy history is unbound and hidden in shared mode — set session.source to \"local\" to view it"
-        )
-    } else {
-        format!("imported {count} legacy sessions; use :session list, then :session restore <id>")
-    }
-}
-
 fn saved_listing_failure(error: Option<&nxa_core::AgentError>, suffix: &str) -> String {
     match error {
         Some(error) => format!("saved session listing failed: {}{suffix}", error.message()),
@@ -3114,8 +3092,7 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
     if sessions.maintenance.is_some()
         && matches!(
             args,
-            SessionArgs::Import
-                | SessionArgs::Delete(_)
+            SessionArgs::Delete(_)
                 | SessionArgs::List
                 | SessionArgs::Restore(_)
                 | SessionArgs::Pick
@@ -3175,18 +3152,6 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                 .state
                 .open_session_picker(choices);
         }
-        SessionArgs::Import if sessions.backend.is_stdio() && sessions.backend.has_store() => {
-            sessions.active_mut().front.state.notice(
-                "importing legacy sessions through the stdio backend; this does not roll back",
-            );
-            let message = match sessions.backend.import_legacy_sessions_async().await {
-                Ok(count) => legacy_import_notice(count, sessions.shared_history),
-                Err(error) => format!(
-                    "legacy session import failed: {error}; it may be partially complete; restart the TUI to reconcile storage before retrying"
-                ),
-            };
-            sessions.active_mut().front.state.notice(&message);
-        }
         SessionArgs::Delete(id) if sessions.backend.is_stdio() && sessions.backend.has_store() => {
             let active = sessions
                 .slots
@@ -3214,26 +3179,6 @@ async fn execute_session_command(sessions: &mut SessionRegistry, args: &SessionA
                 Err(error) => delete_failure_notice(id, &error),
             };
             sessions.active_mut().front.state.notice(&message);
-        }
-        SessionArgs::Import if sessions.backend.has_store() => {
-            let backend = sessions.backend.clone();
-            sessions
-                .active_mut()
-                .front
-                .state
-                .notice("explicitly reading the legacy session file to import saved sessions in background; quitting does not roll it back");
-            let (sender, receiver) = tokio::sync::oneshot::channel();
-            let shared_history = sessions.shared_history;
-            sessions.maintenance = Some((sessions.active().front.session.clone(), receiver));
-            tokio::task::spawn_blocking(move || {
-                let message = match backend.import_legacy_sessions() {
-                    Ok(count) => legacy_import_notice(count, shared_history),
-                    Err(error) => format!(
-                        "legacy session import failed: {error}; it may be partially complete; restart the TUI to reconcile storage before retrying"
-                    ),
-                };
-                let _ = sender.send(message);
-            });
         }
         SessionArgs::Delete(id) if sessions.backend.has_store() => {
             let active = sessions
@@ -4249,15 +4194,6 @@ async fn interactive(
         front.session = session.clone();
     }
     let process_backend = process_backend.with_template(session_config.clone());
-    let legacy_present = process_backend
-        .legacy_history_present_async()
-        .await
-        .unwrap_or(false);
-    if legacy_present {
-        front.state.notice(
-            "legacy session file detected (not read); :session import explicitly reads it to import saved sessions",
-        );
-    }
     front.attach_live(
         backend_session.selection(),
         session_config.tools_root.as_deref(),
@@ -7836,10 +7772,15 @@ mod cov_main_topup {
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let mut store =
-                nxa_session::DirectorySessionStore::open(directory).expect("store opens");
+            let local = directory.join("local-app-data");
+            let project = directory.join("project");
+            std::fs::create_dir_all(&local).expect("local app data directory");
+            std::fs::create_dir_all(&project).expect("project checkout directory");
+            let mut store = nxa_session::WindowsManagedStore::open_at_for_tests(&local, &project)
+                .expect("Windows revision-6 store opens");
             for checkpoint in checkpoints {
                 save(&mut store, checkpoint);
+                store.close_session(checkpoint.session());
             }
             SessionStoreHandle::new(Box::new(store))
         }
@@ -7926,9 +7867,6 @@ mod cov_main_topup {
     }
 
     impl nxa_core::SessionStore for BlockedMaintenanceStore {
-        fn import_legacy_sessions(&mut self) -> Result<usize, nxa_core::AgentError> {
-            self.wait().map(|()| 0)
-        }
         fn delete_session(&mut self, _: &SessionId) -> Result<(), nxa_core::AgentError> {
             self.wait()
         }
@@ -7966,10 +7904,7 @@ mod cov_main_topup {
 
     #[tokio::test]
     async fn blocked_maintenance_keeps_input_responsive_and_reports_errors_to_origin() {
-        for command in [
-            SessionArgs::Import,
-            SessionArgs::Delete("sess-old".to_owned()),
-        ] {
+        for command in [SessionArgs::Delete("sess-old".to_owned())] {
             let mut sessions = registry();
             let (started, receiver) = tokio::sync::oneshot::channel();
             let (release, blocked) = std::sync::mpsc::channel();
@@ -8066,60 +8001,6 @@ mod cov_main_topup {
         let notices = transcript(&sessions.active().front);
         assert!(notices.contains("worker failed"));
         assert!(notices.contains("do not blindly retry"));
-    }
-
-    #[tokio::test]
-    async fn session_import_command_imports_legacy_history_without_opening_a_slot() {
-        use nxa_core::SessionStore;
-
-        let directory = session_store_test_directory();
-        let checkpoint = saved_checkpoint("sess-legacy");
-        let mut legacy = nxa_session::FileSessionStore::open(&directory).expect("legacy opens");
-        legacy
-            .save_checkpoint(&checkpoint)
-            .expect("save legacy history");
-        drop(legacy);
-        let backup = std::fs::read(directory.join("session-store.json")).expect("read backup");
-        let store = nxa_session::DirectorySessionStore::open(&directory).expect("store opens");
-        assert!(
-            store
-                .list_sessions(10)
-                .expect("list saved sessions")
-                .is_empty()
-        );
-        let mut sessions = registry();
-        install_store(&mut sessions, SessionStoreHandle::new(Box::new(store)));
-
-        execute_session_command(&mut sessions, &SessionArgs::Import).await;
-        finish_maintenance(&mut sessions).await;
-
-        let notices = transcript(&sessions.active().front);
-        assert!(notices.contains("explicitly reading the legacy session file"));
-        assert!(notices.contains("imported 1 legacy sessions"));
-        assert_eq!(sessions.len(), 1, "import does not restore a live session");
-        assert_eq!(sessions.active, 0);
-        execute_session_command(&mut sessions, &SessionArgs::Import).await;
-        finish_maintenance(&mut sessions).await;
-        assert!(transcript(&sessions.active().front).contains("imported 0 legacy sessions"));
-        sessions.shared_history = true;
-        execute_session_command(&mut sessions, &SessionArgs::Import).await;
-        finish_maintenance(&mut sessions).await;
-        assert!(transcript(&sessions.active().front).contains("set session.source to \"local\""));
-        drop(sessions);
-
-        let store = nxa_session::DirectorySessionStore::open(&directory).expect("store reopens");
-        assert_eq!(
-            store
-                .load_session(checkpoint.session())
-                .expect("import persisted"),
-            checkpoint
-        );
-        assert_eq!(
-            std::fs::read(directory.join("session-store.json")).expect("backup remains"),
-            backup
-        );
-        drop(store);
-        std::fs::remove_dir_all(directory).expect("remove test store");
     }
 
     #[tokio::test]

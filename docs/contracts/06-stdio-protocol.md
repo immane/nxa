@@ -301,7 +301,7 @@ when a selected shared source or required mapping is unavailable. The
 `default` sessions if only the catalog failed. The field is omitted for
 complete listings, including when no shared source was selected.
 
-**Unified history (macOS, Linux and native Windows after 22W).** Under [Task 22](../tasks/22-append-only-session-store.md),
+**Unified history (macOS, Linux and native Windows x64 MSVC).** Under [Task 22](../tasks/22-append-only-session-store.md),
 `history.list` limits apply to one metadata page. The client must be able to
 reach all saved sessions in scope, following the continuation cursor even
 when filtering leaves a page empty. A stale cursor requires a refreshed
@@ -313,9 +313,8 @@ The cursor is scoped to the project and index epoch. A terminal
 256 MiB; this is independent of the persistence result. Revision 6 is the
 only supported format; old layouts are refused without conversion.
 `history.import` returns `rejected` with `error.category`
-`unsupported-capability` and `error.code` `migration-required` on macOS and
-Linux; native Windows must return the same rejection and ships no
-compatibility importer.
+`unsupported-capability` and `error.code` `migration-required` on every
+supported platform; no compatibility importer exists.
 
 `history.restore` creates a new live session whose session id is the saved
 `target` and loads the saved history into it with the runtime's restore
@@ -333,10 +332,13 @@ or out-of-scope target is `stale` with `error.code` `unknown-target`. Capacity
 failures use `session-limit`; other restore, import, and delete failures retain
 their safe category, retry guidance, and static diagnostic with `error.code`
 `history-unavailable`. The live-session limit applies. `history.status`
-reports whether an unsupported legacy store is present so clients can show
-clean-cut reset guidance: Unix checks for `session-store.json` beside the
-history directory, and native Windows managed stores report their legacy
-snapshot layout. It is available only with the `history` capability.
+reports whether an unsupported legacy store is present beside the selected
+Unix history directory (`session-store.json`). Legacy layouts fail closed at
+startup, including native Windows managed checkout layouts outside the
+permitted `v6/` and `desktop-view/` entries, without modifying files. The
+status operation is available only with the `history` capability. On native
+Windows, `--history-default` requires `--tools-root DIR` and binds the
+verified checkout; explicit `--history DIR` is rejected before opening.
 
 ## Session task views (Task 24D)
 
@@ -577,8 +579,8 @@ events only with `--local-reasoning`; a diagnostics log written with private
 permissions and an unwritable log reported through `diagnostics.status`
 without failing the run; restore into a
 new child that keeps the saved session id, rejects a second restore as
-already open and an unknown target as stale, and reports the legacy file
-state; config
+already open and an unknown target as stale, and reports honest clean-cut
+legacy-layout status; config
 snapshot secrecy plus record-use/set-show-reasoning persistence under a
 concurrent external edit and an unwritable path; Skills catalog and preview
 equal to the in-process reader with invalid/unknown identities refused;

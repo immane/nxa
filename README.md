@@ -220,7 +220,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 **Upgrading on macOS or Linux?** [Read the release notes first](docs/releases/v0.6.0-beta.md).
 The installers below fetch `v0.6.0-beta` and keep your configuration, saved
 revision-6 sessions, and plugin grants from v0.5.4-beta.1. For revision-5
-or older session stores, [back up the old store and start fresh](docs/contracts/04-session-store.md#compatibility-and-legacy-layouts-clean-cut).
+or older session stores, [back up the old store and start fresh](docs/contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
 The current store does not import or convert old snapshots.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
@@ -243,7 +243,10 @@ The TUI needs this mapping to open shared history.
 Run `nxa` in your project, choose **Free (Auto)** or connect a provider,
 then try: *“Trace how this project starts and show me where to add a test.”*
 Use `:connect` or `/connect` to add a provider and `:model` to switch models.
-On macOS and Linux, `nxa sessions list` shows saved sessions.
+`nxa sessions list` shows saved sessions (on Windows use
+`.\nxa-cli.exe sessions list --project <checkout> --json`). On Windows the
+TUI and desktop use the private revision-6 checkout store; legacy snapshot
+layouts are refused without modification and can be backed up and reset.
 
 [Installer details and beta fallback](QUICKSTART.md#install-the-terminal) ·
 [Build from source](QUICKSTART.md#start-from-source)

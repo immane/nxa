@@ -1,6 +1,13 @@
 # 22W — Unified Windows session history: implementation handoff
 
-**Status: 22W proposed, not shipped.** Start from the published
+**Status (2026-12-29): 22W-A through 22W-F implemented and natively tested on
+Windows 11 x64 MSVC; not yet shipped.** Native storage, backend, client,
+maintenance CLI and legacy-removal evidence is recorded below and in
+[measurements](../measurements.md). Remaining release gates are explicit
+public-flag confirmation, packaged Beta desktop/MXC and disposable-profile
+acceptance, hardware power-loss durability evidence, and a fresh signed
+macOS DMG zero-growth comparison; these were not available on this Windows
+host. Start from the published
 [v0.6.0-beta](../releases/v0.6.0-beta.md) code (`22556d0a`, 2026-12-28).
 Tasks 23–25 are delivered work. Preserve their store resolution, task
 behavior and core boundaries. The [Task 25 release record](25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)
@@ -527,6 +534,18 @@ Before deletion, reconcile the F0 inventory against the current tree:
   negative fixtures and historical release evidence distinct from live
   compatibility code and current upgrade instructions.
 
+**Legacy removal status (2026-12-29).** Removed the Windows snapshot store,
+journal, operation and desktop-selection adapters (the two-slot desktop
+selection moved beside the v6 store), the v5 `FileSessionStore` and lazy
+variant, bounded snapshot `DirectorySessionStore`, revision 2–5 decoders,
+`ReadOnlyFileSessionStore` and `tui-session-projects.json` fallbacks, legacy
+TUI import UI/backend paths, legacy owner lease helpers, the Python macOS
+migration script/test and their CI/documentation references. Native Windows
+libraries, clients, maintenance CLI and regression tests compile and run on
+the shared v6 engine; macOS/Linux v6 coordinator/locks and the negative
+legacy-layout refusal behavior were preserved. Native macOS/Linux build/DMG
+verification remains a separate host gate.
+
 **Exit:** repeat the inventory across source, tests, manifests, scripts and
 current guides. Account for each remaining legacy reference by purpose.
 No supported build, including Windows default and Beta, may read, write,
@@ -713,6 +732,28 @@ Before marking 22W complete:
       shipped behavior.
       Include clean-cut reset/backup guidance, downgrade limitations and
       deletion semantics.
+
+### Verified on native Windows (2026-12-29)
+
+`nxa-session --lib` (51 passed, 2 ignored), both ignored large-log tests,
+`nxa-windows --lib` (98 passed, 6 ignored), directory namespace flush probe,
+`nxa-bootstrap --lib` (29 passed), `nxa-runtime --lib` (353 passed, 1
+ignored with `HOME` set for permission-policy tests), `nxa-server`
+`windows_native` (8 default, 10 Beta), `nxa-headless --test stdio -- history_`
+(4 passed), `nxa-tui --test behavior` (166 passed, 2 ignored), `nxa-cli --test
+behavior` (9 default, 9 Beta), and Windows clippy `-D warnings` passed.
+Pre-existing `nxa-windows --test ntfs` ReplaceFileW DACL probes and six
+unrelated `nxa-tui --lib` local config/tool-policy tests fail on this host;
+neither path is used by revision-6 publication. Full logs/counts are in
+[measurements](../measurements.md#windows-11-x64-native-revision-6-acceptance-2026-12-29).
+
+Open before release: explicit owner confirmation of the proposed Windows
+binding/flag names (`--history-default --tools-root DIR`, maintenance
+`--project DIR`, no arbitrary storage paths); packaged `nxa.exe` desktop
+handoff/MXC acceptance (MXC fetch unavailable here); disposable installed
+profile GUI/WebView2 checks; hardware power-loss validation at each barrier;
+fresh signed macOS DMG zero-growth measurement with Chinese translation
+enabled.
 
 ### Copyable Flash kickoff prompt (F0-1 only)
 

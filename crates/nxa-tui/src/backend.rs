@@ -887,33 +887,6 @@ impl InProcessBackend {
         }
     }
 
-    /// Whether the legacy session file is present beside the history
-    /// directory. In-process uses its local data directory; a stdio child
-    /// answers `history.status` when it advertises `history`.
-    pub(crate) async fn legacy_history_present_async(&self) -> Result<bool, AgentError> {
-        match self {
-            #[cfg(feature = "in-process")]
-            Self::InProcess(process) => process.legacy_history_present_async().await,
-            Self::Stdio(process) if process.ready.supports("history") => {
-                let reply = process
-                    .client
-                    .request(Op::HistoryStatus, STDIO_REQUEST_TIMEOUT)
-                    .await
-                    .map_err(|error| client_agent_error(&error))?;
-                if reply.reply != nxa_core::CommandReply::Accepted {
-                    return Err(history_reply_error(&reply));
-                }
-                reply
-                    .result
-                    .as_ref()
-                    .and_then(|result| result.get("legacy_present"))
-                    .and_then(serde_json::Value::as_bool)
-                    .ok_or_else(history_backend_error)
-            }
-            Self::Stdio(_) | Self::Empty(_) => Err(history_backend_error()),
-        }
-    }
-
     pub(crate) fn create_session(
         &self,
         session_config: &SessionConfig,
@@ -934,23 +907,6 @@ impl InProcessBackend {
         }
     }
 
-    pub(crate) fn import_legacy_sessions(&self) -> Result<usize, AgentError> {
-        match self {
-            #[cfg(feature = "in-process")]
-            Self::InProcess(process) => process.import_legacy_sessions(),
-            Self::Stdio(process) => {
-                let reply = block_on_client(
-                    process
-                        .client
-                        .request(Op::HistoryImport, STDIO_REQUEST_TIMEOUT),
-                )
-                .map_err(|error| client_agent_error(&error))?;
-                history_import_count(&reply)
-            }
-            Self::Empty(_) => Err(history_backend_error()),
-        }
-    }
-
     pub(crate) fn delete_session(&self, session: &SessionId) -> Result<(), AgentError> {
         match self {
             #[cfg(feature = "in-process")]
@@ -964,22 +920,6 @@ impl InProcessBackend {
                 ))
                 .map_err(|error| client_agent_error(&error))?;
                 accepted_or_history_error(&reply)
-            }
-            Self::Empty(_) => Err(history_backend_error()),
-        }
-    }
-
-    pub(crate) async fn import_legacy_sessions_async(&self) -> Result<usize, AgentError> {
-        match self {
-            #[cfg(feature = "in-process")]
-            Self::InProcess(process) => process.import_legacy_sessions(),
-            Self::Stdio(process) => {
-                let reply = process
-                    .client
-                    .request(Op::HistoryImport, STDIO_REQUEST_TIMEOUT)
-                    .await
-                    .map_err(|error| client_agent_error(&error))?;
-                history_import_count(&reply)
             }
             Self::Empty(_) => Err(history_backend_error()),
         }
@@ -1853,19 +1793,6 @@ fn accepted_or_history_error(reply: &Reply) -> Result<(), AgentError> {
     } else {
         Err(history_reply_error(reply))
     }
-}
-
-fn history_import_count(reply: &Reply) -> Result<usize, AgentError> {
-    if reply.reply != nxa_core::CommandReply::Accepted {
-        return Err(history_reply_error(reply));
-    }
-    reply
-        .result
-        .as_ref()
-        .and_then(|result| result.get("imported"))
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|count| usize::try_from(count).ok())
-        .ok_or_else(history_backend_error)
 }
 
 /// The model a stdio submit carries: the selection frozen before dispatch,

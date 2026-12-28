@@ -19,7 +19,7 @@ mod unified;
 #[cfg(windows)]
 use WindowsHistoryInspection as AppendOnlySessionStore;
 #[cfg(windows)]
-pub use host::{WindowsHistoryInspection, WindowsManagedStore};
+pub use host::{WindowsDesktopSelection, WindowsHistoryInspection, WindowsManagedStore};
 #[cfg(unix)]
 use host::{check_directory, existing};
 use host::{private, reader, same_file};

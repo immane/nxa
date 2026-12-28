@@ -380,7 +380,7 @@ fn bootstrap_failure(error: BootstrapError) -> ! {
             );
             2
         }
-        BootstrapError::WindowsSessionStoreUnavailable => {
+        BootstrapError::WindowsSessionStorePathUnsupported => {
             eprintln!("nxa-server: --session-store is unavailable in the Windows native server");
             2
         }

@@ -1253,51 +1253,6 @@ fn scoped_explicit_restore_requires_binding_and_restores_owned_session() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn legacy_scoped_explicit_restore_requires_binding_and_restores_owned_session() {
-    use nxa_core::{STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore};
-    use std::os::unix::fs::PermissionsExt;
-
-    let saved = "saved-session-one";
-    let store_dir = temp("restore-store");
-    std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o700))
-        .expect("private store");
-    {
-        let mut store = nxa_session::FileSessionStore::open(&store_dir).expect("store opens");
-        store
-            .initialize_session(
-                &SessionCheckpoint::new(
-                    SessionId::new(saved).unwrap(),
-                    STORE_FORMAT_REVISION,
-                    1,
-                    Vec::new(),
-                    "extension",
-                )
-                .unwrap(),
-            )
-            .expect("saved session");
-    }
-    let bindings_dir = temp("restore-bindings");
-    std::fs::write(
-        bindings_dir.join("session-projects.json"),
-        serde_json::to_vec(&json!({ saved: "project-1" })).unwrap(),
-    )
-    .unwrap();
-    let store = nxa_session::FileSessionStore::open(&store_dir).expect("store reopens");
-    let (base, mock) = serve_mock();
-    let control = Arc::new(ExtensionControl::new());
-    control.set_now(1_000).unwrap();
-    assert_scoped_explicit_restore(
-        &control,
-        &base,
-        &mock,
-        nxa_runtime::SessionStoreHandle::new(Box::new(store)),
-        Some(bindings_dir),
-        saved,
-    );
-}
-
 #[test]
 fn two_scoped_clients_and_a_legacy_peer_coexist_without_cross_access() {
     let (base, mock) = serve_mock();

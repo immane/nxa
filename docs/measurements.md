@@ -1153,3 +1153,44 @@ hook is enabled only through the crate's `test-hooks` feature in server
 dev-dependencies, never in normal/package builds. This remains a local
 executable comparison; DMG compression/RSS/cross-platform were not
 remeasured for this refactor.
+
+## Windows 11 x64 native revision-6 acceptance (2026-12-29)
+
+Local native checks on this Windows 11 x64 host (`x86_64-pc-windows-msvc`,
+standard user, local NTFS, disposable synthetic workspaces and injected
+disposable Local AppData roots). This is test-suite evidence, not installed
+GUI/MXC or hardware power-loss validation.
+
+| Check | Result |
+| --- | --- |
+| `nxa-windows --lib` | 98 passed, 6 ignored |
+| `nxa-windows` directory namespace flush probe (ignored, exact) | 1 passed |
+| `nxa-windows --test ntfs --test-threads=1` | 35 passed, 3 failed pre-existing `ReplaceFileW` DACL probes |
+| `nxa-session --lib --test-threads=1` | 51 passed, 2 ignored |
+| `nxa-session` ignored large-log tests | 2 passed |
+| `nxa-bootstrap --lib` | 29 passed |
+| `nxa-runtime --lib` (with `HOME` set to the user profile for permission-policy tests) | 353 passed, 1 ignored |
+| `nxa-wire --lib` | 0 tests (no lib tests) |
+| `nxa-server --test behavior windows_native::` | 8 passed default; 10 passed with `windows-beta` |
+| `nxa-headless --test stdio -- history_` | 4 passed |
+| `nxa-tui --test behavior` | 166 passed, 2 ignored |
+| `nxa-cli --test behavior` | 9 passed default; 9 passed with `windows-beta` |
+| Clippy `-D warnings` for Windows crates and clients | passed (default and CLI `windows-beta`) |
+
+Coverage includes managed revision-6 create/append/checkpoint/restore/delete/
+rewrite recovery, torn-tail rollback, two-process ownership, Server and
+Headless cross-client continuation on one checkout, desktop selection
+persistence/deletion across restarts, legacy layout refusal without changes,
+read-only CLI inspection trees, stale preview refusal, and Windows workspace
+path/project isolation. The three `nxa-windows --test ntfs` failures are
+pre-existing ReplaceFileW environment/DACL probe failures; revision-6
+publication does not use ReplaceFileW.
+
+Not established by these checks: hardware power-loss ordering at every
+barrier (directory flush API acceptance only), packaged `nxa.exe` desktop
+handoff with a published MXC component (MXC release fetch returned HTTP 404),
+installed disposable-profile GUI/WebView2 checks, performance/working-set
+measurements, and fresh signed macOS DMG zero-growth comparison. Six
+unrelated `nxa-tui --lib` tests fail on this Windows host around local
+config/tool-policy environment assumptions; the required TUI behavior suite
+passes.

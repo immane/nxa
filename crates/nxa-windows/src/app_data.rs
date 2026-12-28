@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
 use windows_sys::core::GUID;
 
-use crate::ntfs::{BoundRoot, FileIdentity, PrivateDirectory, PrivateLease};
+use crate::ntfs::{BoundRoot, FileIdentity, PrivateDirectory};
 use crate::path::MAX_PATH_UNITS;
 
 mod coordination;
@@ -153,26 +153,6 @@ impl AppData {
         let directory = self.open_area(AppDataArea::WebView)?;
         let path = directory.dos_path()?;
         Ok((directory, path))
-    }
-
-    /// Open a workspace-specific, exclusive history store. The reserved
-    /// `default` project designation must never bind another checkout's
-    /// saved conversation to this workspace's tools.
-    pub fn open_project_sessions(project: &Path) -> io::Result<(PrivateDirectory, PrivateLease)> {
-        Self::open_project_sessions_at(&known_local_app_data()?, project)
-    }
-
-    fn open_project_sessions_at(
-        local_app_data: &Path,
-        project: &Path,
-    ) -> io::Result<(PrivateDirectory, PrivateLease)> {
-        let binding = Self::bind_checkout_at(local_app_data, project)?;
-        let app = open_app_creating(&binding.base, binding.project.as_ref())?;
-        let directory = app
-            .open_area(AppDataArea::Sessions)?
-            .open_child(OsStr::new(&binding.storage_key))?;
-        let owner = directory.open_child(OsStr::new("owner"))?.lease()?;
-        Ok((directory, owner))
     }
 }
 

@@ -127,6 +127,26 @@ impl WindowsManagedStore {
         Ok(store)
     }
 
+    #[cfg(feature = "test-hooks")]
+    pub fn open_at_for_tests(local_appdata: &Path, project: &Path) -> Result<Self, AgentError> {
+        let binding =
+            nxa_windows::app_data::AppData::bind_checkout_at_for_tests(local_appdata, project)
+                .map_err(open::open_error)?;
+        let managed = binding.open_managed_v6().map_err(open::open_error)?;
+        let checkout = managed
+            .coordinate(nxa_windows::app_data::CheckoutMode::Normal)
+            .map_err(open::open_error)?;
+        let mut store = Self {
+            core: WindowsHistoryInspection::new(checkout),
+            mode: Mode::Normal,
+            project: Some("default".to_owned()),
+            writers: HashMap::new(),
+            provisional: HashSet::new(),
+        };
+        store.initialize()?;
+        Ok(store)
+    }
+
     pub fn open_maintenance(project: &Path) -> Result<Self, AgentError> {
         let binding =
             nxa_windows::app_data::AppData::bind_checkout(project).map_err(open::open_error)?;
@@ -576,14 +596,12 @@ impl WindowsManagedStore {
     /// Presentation-only desktop selection beside this verified checkout's
     /// v6 store. The caller must validate any returned session ID in this
     /// store before opening it.
-    pub fn desktop_selection(
-        &self,
-    ) -> Result<crate::windows_snapshots::WindowsDesktopSelection, AgentError> {
+    pub fn desktop_selection(&self) -> Result<WindowsDesktopSelection, AgentError> {
         let directory = self
             .core
             .checkout_directory()
             .ok_or_else(|| store_error("private Windows desktop selection is unavailable"))?;
-        crate::windows_snapshots::WindowsDesktopSelection::open(directory)
+        WindowsDesktopSelection::open(directory)
             .map_err(|_| store_error("private Windows desktop selection is unavailable"))
     }
 

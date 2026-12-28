@@ -769,7 +769,7 @@ Use the exact workspace directory. This assigns **all** `default` sessions
 to that directory. Ambiguous mappings and `source: "local"`
 stop startup. Close the session in one client before continuing in another.
 For old history, back up and reset the old store; legacy stores are not
-migrated or opened ([clean-cut policy](docs/contracts/04-session-store.md#compatibility-and-legacy-layouts-clean-cut)).
+migrated or opened ([clean-cut policy](docs/contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)).
 
 The macOS App uses `~/Library/Application Support/nxa/sessions`. On Linux,
 to share the TUI's default store with the browser, run from the mapped workspace:
@@ -787,14 +787,34 @@ set `shared_default_project`. This maps **all** `default` sessions in the
 source store to one workspace; use it only if they belong to that workspace.
 Unknown or unbound sessions are excluded.
 
-**Windows:** Native revision-6 shared history is delivered by Task 22W. Old
-Windows snapshot/legacy history is not opened, copied or migrated; back it up
-and reset the old location. After cutover Windows clients match the macOS and
-Linux revision-6 behavior: the TUI opens the shared store directly and
-rejects `session.source = "local"` with mapping guidance. Restoring never
+**Windows:** Native revision-6 shared history uses one private managed store
+per verified NTFS checkout under the current user's Local AppData. The TUI
+and its stdio child open the checkout store directly from the selected
+workspace; `session.source = "local"` and custom shared-store paths are
+rejected. Old Windows snapshot/legacy layouts are refused without modifying
+them; back up the old store and reset it manually. The store layout and
+private access are described in the
+[session-store contract](docs/contracts/04-session-store.md). Restoring never
 replays tools or old grants.
 
-**All platforms:** For a custom shared store or explicit default-project mapping:
+Windows session inspection and maintenance use the verified project folder:
+
+```powershell
+$cli = '.\nxa-cli.exe'
+$project = 'C:\path\to\checkout'
+& $cli sessions list --project $project --limit 50 --json
+& $cli sessions records SESSION_ID --project $project --after 0 --limit 50 --json
+& $cli sessions delete-records SESSION_ID --project $project --seq 12,15 --dry-run
+```
+
+List/inspection and dry-run are read-only. Apply deletion with a terminal
+confirmation or `--yes --if-version` using the exact returned version string
+(`GENERATION:OFFSET:w6-...` on Windows). Standalone Windows Server history is
+opt-in with `--history-default --tools-root DIR` plus `--tools real
+--strict-tools`. Deletion is logical, not secure erasure.
+
+**Unix custom store:** For a custom shared store or explicit default-project
+mapping on macOS or Linux:
 
 ```jsonc
 {
@@ -811,8 +831,8 @@ replays tools or old grants.
 This TUI-only preference file is separate from operational settings and the
 provider/model document, so older server binaries never read or reject it.
 Missing files default to `source: "shared"`; malformed or unknown fields fail
-startup explicitly. Legacy TUI-local sessions from v5 are unsupported; back up
-and reset the old store.
+startup explicitly. Legacy TUI-local sessions and legacy snapshot imports are
+unsupported; `:session import` is removed.
 
 Use `:model` (or `:model set <id>`) to select a configured model. Startup prefers
 the first recent, then favourite, then configured model. `Tab` in the composer
@@ -1168,7 +1188,9 @@ privately on the server. Stored keys are never returned to the browser. Provider
 can be deleted once all referencing models are reassigned or removed.
 Configuration edits apply to the next run, including in an already open
 conversation. Changing to a different model in the composer of an existing
-session requires `--session-store`. Active runs and project tools are unchanged.
+session requires history to be enabled (`--session-store` on Unix; on Windows
+standalone Server uses `--history-default --tools-root DIR`). Active runs and
+project tools are unchanged.
 
 After a successful connection, the bearer token is saved in same-origin browser
 storage and reused on launch. Disconnect removes it; invalid saved credentials

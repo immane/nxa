@@ -19,7 +19,9 @@ use nxa_core::{
     ApproveCommand, CancelCommand, CommandReply, DenyCommand, EventPayload, GetSnapshotCommand,
     RequestId, RunId, SessionId, SubmitCommand,
 };
-use nxa_wire::{ClientError, Op, SpawnOptions, StdioClient, decode_snapshot};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use nxa_wire::ClientError;
+use nxa_wire::{Op, SpawnOptions, StdioClient, decode_snapshot};
 use tokio::sync::mpsc;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -506,25 +508,4 @@ fn shared_history_allows_two_clients_to_open_independent_sessions() {
     let store = nxa_session::DirectorySessionStore::open_unified(&history.path).unwrap();
     assert!(store.metadata(&a).unwrap().is_some());
     assert!(store.metadata(&b).unwrap().is_some());
-}
-
-#[test]
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn locked_history_is_a_startup_failure() {
-    let home = TempDir::new("locked");
-    let history = TempDir::new("locked-store");
-    let history_arg = history.path.to_str().expect("history path");
-    let _owner = spawn(&home, &["--scripted-provider", "--history", history_arg]);
-    let error = match StdioClient::spawn_with_options(
-        &bin(),
-        &args(&["--scripted-provider", "--history", history_arg]),
-        options(&home),
-    ) {
-        Ok(_) => panic!("a second writer must fail startup"),
-        Err(error) => error,
-    };
-    assert!(
-        matches!(error, ClientError::StartupFailed { .. }),
-        "expected StartupFailed, got {error:?}"
-    );
 }

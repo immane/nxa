@@ -239,25 +239,11 @@ impl InProcessProcess {
         Ok((InProcessSession::new(runtime, binding), streams))
     }
 
-    pub fn import_legacy_sessions(&self) -> Result<usize, AgentError> {
-        match &self.store {
-            Some(store) => store.import_legacy_sessions(),
-            None => Err(missing_store_error()),
-        }
-    }
-
     pub fn delete_session(&self, session: &SessionId) -> Result<(), AgentError> {
         match &self.store {
             Some(store) => store.delete_session(session),
             None => Err(missing_store_error()),
         }
-    }
-
-    /// Whether the legacy session file is present beside the history
-    /// directory.
-    pub async fn legacy_history_present_async(&self) -> Result<bool, AgentError> {
-        Ok(nxa_session::default_data_dir()
-            .is_some_and(|directory| directory.join("session-store.json").exists()))
     }
 }
 

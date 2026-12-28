@@ -3,6 +3,9 @@ name = "nxa-session"
 version = "0.6.0-beta"
 edition = "2024"
 
+[features]
+test-hooks = []
+
 [dependencies]
 nxa-core = { path = "../nxa-core" }
 # Private owner-only file I/O and the shared bounded diagnostics log.

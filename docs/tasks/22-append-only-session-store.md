@@ -1,11 +1,13 @@
 # Task 22: Unified append-only session store
 
-**Status: 22A–22C implemented for macOS and Linux, 2026-12-24.**
+**Status: 22A–22C implemented for macOS and Linux, 2026-12-24; Windows
+revision-6 cutover and 22W-F legacy removal implemented 2026-12-29.**
 **Owner decision: clean cut — no revision-5 or old Windows compatibility.**
 
-Windows follow-up: [22W implementation handoff](22w-windows-session-store.md)
-(proposal, not shipped behavior; removes superseded implementations after
-cutover).
+Windows follow-up: [22W implementation handoff](22w-windows-session-store.md).
+The shared revision-6 engine and clients are now used on macOS, Linux and
+native Windows x64 MSVC; superseded v5 snapshot stores, Windows snapshot
+adapters and legacy import/conversion paths were removed under 22W-F.
 `DirectorySessionStore::open_append_only` selects revision 6 in an isolated
 directory. The [storage implementation](../../crates/nxa-session/src/append.rs)
 and Runtime support streamed validation, sparse reads, bounded restore,
@@ -23,10 +25,9 @@ with XDG state paths instead of desktop discovery.
 or old Windows snapshot history is required. Shipping code must not read,
 convert, import or migrate legacy stores; startup refuses old or interrupted
 layouts without modifying them. The original built-in migration and conversion
-requirements below are historical. After the Windows v6 cutover, remove the
-v5 snapshot stores/decoders, Windows snapshot adapters, legacy shared-source
-readers, `tui-session-projects.json` binding support and conversion
-scripts/tests.
+requirements below are historical. The v5 snapshot stores/decoders, Windows
+snapshot adapters, legacy shared-source readers, `tui-session-projects.json`
+binding support and conversion scripts/tests were removed with 22W-F.
 
 ## Original problem
 

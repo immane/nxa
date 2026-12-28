@@ -58,7 +58,7 @@ written; their existence is not evidence that they were committed or deployed.
 | `nxa-container/src/exec.rs`, `worker_transport.rs` | Container transport observes Docker CLI status; nonzero status is represented in text, with a `-1` fallback for no numeric code | Observer identity and absence of a code are not structured; output is collected until completion |
 | `nxa-runtime/src/runtime.rs` | Admits calls, records intent, clamps deadlines, publishes lifecycle events, and quarantines uncertain blocking workers | No bounded progress bridge during execution; late worker activity needs a progress publication fence |
 | `nxa-server/src/json.rs` | Manually encodes outcomes and progress; SSE sends idle connection pings | No process metadata or actual executor output stream |
-| `nxa-session/src/lib.rs` | Separate operation outcome records and source-history tool results; file revision 5 with an append-only operation/source-batch journal, revisions 2, 3 and 4 readable | Both persistence representations need explicit metadata compatibility handling |
+| `nxa-session/src/lib.rs` | Separate operation outcome records and source-history tool results; historical revision-5 snapshot design superseded by the sole supported revision-6 append-only store (revisions 2–5 are refused, not read) | Legacy layouts fail closed without conversion; only revision 6 is supported |
 | TUI/server CLI | One-hour tools within 24-hour runs by default; configuration can override these budgets | Longer budgets alone cannot diagnose hangs or repair worker incompatibility |
 | Scripted headless | Uses benchmark runtime limits and scripted execution | Do not advertise this as a live-provider execution frontend |
 

@@ -103,6 +103,8 @@ Tool settings use `defaults.tools` or `profiles.tui.tools` / `profiles.server.to
 
 Launch defaults use `defaults.launch` or the selected profile’s `launch`: `execution` (`local`/`container`), `strict_tools`, `tools_root`, `server_port`, `server_tools` (`fake`/`real`), `session_store`, and `auth_token_env` (environment-variable name only). Explicit CLI options take precedence. A missing field or JSON `null` is treated as omitted and inherits the preceding layer; `null` does not clear an inherited value. `server_port` is a `u16` (0–65535); `server_tools`, `server_port`, `session_store`, and `auth_token_env` affect only the server, while `execution`, `strict_tools`, and `tools_root` are consumed by the frontends that support them. Relative `tools_root` and `session_store` paths are interpreted from the process working directory. Path strings must be nonempty, at most 4096 bytes, and contain no NUL; environment-variable names must be 1–128 ASCII letters, digits, or underscores. Container image references remain in the existing user configuration or CLI and retain their existing startup validation. Launch values are startup defaults; strict mode can only be tightened by configuration, and authorization/workspace validation remains in the existing execution paths. Configuration stores no bearer-token value.
 
+Native Windows uses the verified Local AppData checkout store instead of arbitrary `session_store` paths; `--session-store` at launch and custom `session_store` values are rejected. Standalone Windows Server history is opt-in with `--history-default --tools-root DIR` (plus `--tools real --strict-tools`), and maintenance uses `nxa sessions ... --project DIR`.
+
 Both frontends accept `--check-config` and `--print-effective-config`. Effective output is plain JSON with `runtime`, `provider`, `server`, `tools`, `launch`, and `tui` objects, without comments. This diagnostic output is the resolved operational-configuration snapshot, including the explicit tool-network CLI override, not other final startup arguments or user-config image selection. Unknown keys, duplicate keys, unsupported revisions, malformed files, and invalid values (including inactive profiles) fail explicitly. Files are limited to 65,536 bytes, enforced during bounded reads before parsing. An absent conventional system base is allowed; an explicitly configured base or overlay that cannot be read is an error.
 
 ### TUI-only session source preferences
@@ -113,10 +115,10 @@ The TUI reads an optional revision-1 JSONC document at `$XDG_CONFIG_HOME/nxa/tui
 {
   "revision": 1,
   "session": {
-    "source": "shared", // required on macOS and Linux; default on all platforms
-    "shared_store": "/optional/App-or-server/session-store",
-    "shared_projects": "/optional/server/projects.json",
-    "shared_default_project": "/optional/startup-workspace"
+    "source": "shared", // required; "local" is unsupported on every supported host
+    "shared_store": "/optional/App-or-server/session-store", // Unix only
+    "shared_projects": "/optional/server/projects.json",      // Unix only
+    "shared_default_project": "/optional/startup-workspace"   // Unix only
   }
 }
 ```
@@ -124,16 +126,20 @@ The TUI reads an optional revision-1 JSONC document at `$XDG_CONFIG_HOME/nxa/tui
 The TUI continues sessions in the [unified store](04-session-store.md)
 at `$HOME/Library/Application Support/nxa/sessions` on macOS or
 `${XDG_STATE_HOME:-$HOME/.local/state}/nxa/sessions` on Linux. Native
-Windows revision 6 under [22W](../tasks/22w-windows-session-store.md)
-follows the same behavior through its verified checkout store.
-`shared_store` overrides `launch.session_store`, which overrides the
-platform default. The workspace must resolve to exactly one project through
-the catalog or an explicit `shared_default_project`. On interactive startup
-an unmapped, valid tools root is added to the selected catalog under its
-folder name. Matching uses the canonical path, never a parent or Git root.
-`source: "local"` is unsupported on unified hosts and stops startup with
-mapping guidance; legacy snapshot copying is not supported. Relative paths
-resolve from the working directory.
+Windows revision 6 uses the verified checkout store selected by the
+workspace (`--tools-root` or the current directory); a valid workspace opens
+it without preconfiguration, and workspaces are isolated by NTFS checkout
+identity. On Windows, `shared_store`, `shared_projects`,
+`shared_default_project` and custom `launch.session_store` values are
+rejected instead of selecting another location. On Unix `shared_store`
+overrides `launch.session_store`, which overrides the platform default. The
+workspace must resolve to exactly one project through the catalog or an
+explicit `shared_default_project`. On interactive Unix startup an unmapped,
+valid tools root is added to the selected catalog under its folder name.
+Matching uses the canonical path, never a parent or Git root. `source:
+"local"` is unsupported on all unified hosts and stops startup with mapping
+guidance; legacy snapshot copying and `:session import` are removed. Relative
+paths resolve from the working directory.
 
 The catalog retains up to 32 projects within a 32 KiB document. Missing
 directories count toward capacity but cannot be used until validated again.

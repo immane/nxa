@@ -75,9 +75,8 @@ Release packaging has offline stdlib-only regression tests:
 the piped installer (latest, beta fallback and corrupted downloads), archive
 determinism, checksums, installation, tampering, symlink rejection, macOS ICNS payload replacement, and
 CLI dispatch without compiling Rust. Clean-cut storage tests cover rejecting legacy or mixed layouts without
-modifying files and revision-6 operations. The legacy snapshot migration
-script and `scripts/test-migrate-macos-sessions.py` are unsupported and are
-removed in the 22W clean-cut cleanup; do not run or restore them. An actual native artifact requires
+modifying files and revision-6 operations. Legacy snapshot migration scripts
+are removed; do not run or restore them. An actual native artifact requires
 `python3 scripts/package-release.py --offline` and an extracted-install smoke
 test on each intended platform; unit tests alone do not establish binary
 compatibility.
@@ -151,6 +150,23 @@ The Windows release job builds `nxa-cli.exe` with `release-package` and runs
 interactive Windows console or WebView2/MXC acceptance. The macOS job likewise
 does not replace Finder App launch, upgrade, and mounting on the minimum
 supported macOS version.
+
+Native Windows x64 MSVC revision-6 storage and client behavior are exercised
+with `cargo test --locked --target x86_64-pc-windows-msvc` for
+`nxa-session --lib`, `nxa-server --test behavior windows_native::` (default
+and `--features windows-beta`), `nxa-headless --test stdio -- history_`,
+`nxa-tui --test behavior`, and `nxa-cli --test behavior` (default and
+`--features windows-beta`). The managed-store tests cover session lifecycle,
+interrupted create/append/delete/rewrite recovery, two-process contention,
+restore and cross-client continuity, read-only inspection and maintenance CLI
+dry-run/stale-token behavior. Run the ignored directory-flush probe and the
+two large-log session tests explicitly on a disposable Windows acceptance
+profile. Synthetic tests inject an isolated Local AppData root; installed
+package acceptance must use a disposable Windows user/profile or VM. Process
+termination injection is not hardware power-loss evidence. The Windows Beta
+desktop handoff requires the separately delivered MXC component and remains
+blocked when that component is unavailable; storage and CLI maintenance work
+without MXC.
 
 Run checks for the affected packages, **sequentially**. Concurrent Cargo builds,
 tests, and clippy commands share the target directory lock and do not accelerate

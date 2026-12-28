@@ -21,8 +21,10 @@
 //! 2 MiB overflow reserve per session; saturated streams close with a
 //! backpressure comment and run admission returns `409` until drained.
 //!
-//! `--session-store DIRECTORY` explicitly opens a private [`nxa_session::FileSessionStore`]
-//! before listening; failure aborts startup without falling back to memory.
+//! `--session-store DIRECTORY` explicitly opens a private revision-6 store
+//! on macOS and Linux; native Windows uses `--history-default --tools-root DIR`
+//! for the verified checkout store. Failure aborts startup without falling
+//! back to memory.
 //! [`Server::set_session_store`] attaches one shared [`nxa_runtime::SessionStoreHandle`]
 //! to all subsequently created runtimes. This retains original accepted source
 //! items and tool-operation records (including their full contents), not just
