@@ -18,6 +18,19 @@ Unclassified paths, unavailable comparisons and manual runs select all checks.
 
 ## Normal workflow
 
+The [Rust SDK](../extensions/sdk/rust/README.md) is a separate workspace.
+For SDK or protocol changes, run its checks from the repository root:
+
+```sh
+cargo build --locked --offline -p nxa-cli
+cargo fmt --manifest-path extensions/sdk/rust/Cargo.toml -- --check
+cargo clippy --manifest-path extensions/sdk/rust/Cargo.toml --locked --all-targets -- -D warnings
+NXA_TEST_BINARY="$PWD/target/debug/nxa" NXA_SDK_FIXTURE_KEY=fixture \
+  cargo test --manifest-path extensions/sdk/rust/Cargo.toml --locked -- --include-ignored
+```
+
+The opt-in test uses a disposable workspace and a loopback-only provider.
+
 The optional [TypeScript Goal profile](../extensions/apps/goal/README.md) has
 separate Node tests. Build `cargo build -p nxa-cli --locked --offline`, then
 run `node --test extensions/sdk/typescript/tests/*.test.mts extensions/apps/goal/tests/*.test.mts`. The tests exercise

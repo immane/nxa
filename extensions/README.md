@@ -19,6 +19,8 @@ for nxa. Installation and activation are explicit.
   stdio child sessions and browser-compatible scoped HTTP/SSE.
 - [`sdk/python/`](sdk/python/README.md) — dependency-free Python SDK for private
   stdio child sessions and scoped HTTP/SSE.
+- [`sdk/rust/`](sdk/rust/README.md) — Rust client for private Headless
+  sessions and scoped HTTP/SSE with a caller-provided transport.
 
 The Rust host side of scoped extension control lives in the
 [`nxa-extensions`](../crates/nxa-extensions) crate and the opt-in Server adapter.

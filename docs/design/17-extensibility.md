@@ -165,9 +165,12 @@ The pilot exposes `withSession(launch, signal, use)` and a scoped
 The dependency-free Python SDK in `extensions/sdk/python/sdk/nxa_sdk/` speaks the same
 protocol over private stdio children and scoped HTTP/SSE; it uses only the
 standard library and is also outside the Rust release packages.
+The [Rust client](../../extensions/sdk/rust/README.md) uses its own Cargo
+workspace, with no dependency on host crates or applications. It checks
+the shared v1 schema directly and owns its private Headless child.
 [Contract 07](../contracts/07-extension-control.md) lists unsupported
-operations and transport differences. A Go or Rust application can exchange
-the same JSON without linking either SDK.
+operations and transport differences. Applications can also exchange
+the same JSON directly.
 
 **Protocol schema and validation (implemented).** Revision 1 of the canonical
 schema lives at `extensions/protocol/v1.schema.json` with conformance and wire
