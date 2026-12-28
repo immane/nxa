@@ -27,11 +27,16 @@ fn event(value: &Value) -> Result<(&str, &Value), AgentError> {
     ))
 }
 
+fn encode_line(value: &Value) -> Result<Vec<u8>, AgentError> {
+    let mut bytes = serde_json::to_vec(value).map_err(|_| invalid())?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
 pub(super) fn encode_event(kind: &str, record: Value) -> Result<Vec<u8>, AgentError> {
     let mut event = json!({"kind":kind});
     event["record"] = record;
-    let mut bytes = serde_json::to_vec(&event).map_err(|_| invalid())?;
-    bytes.push(b'\n');
+    let bytes = encode_line(&event)?;
     document(&bytes)?;
     Ok(bytes)
 }
@@ -41,12 +46,10 @@ pub(super) fn initial(entry: &Entry, checkpoint: &[u8]) -> Result<Vec<u8>, Agent
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| invalid())?
         .as_secs();
-    let mut bytes = serde_json::to_vec(&json!({
+    let mut bytes = encode_line(&json!({
         "format":"nxa-session", "revision":REVISION, "session":entry.id.as_str(),
         "generation":entry.generation, "created_at":created
-    }))
-    .map_err(|_| invalid())?;
-    bytes.push(b'\n');
+    }))?;
     bytes.extend_from_slice(checkpoint);
     Ok(bytes)
 }
@@ -87,11 +90,15 @@ pub(super) struct Log {
     operations: HashMap<Key, Operation>,
     latest_run: Option<RunId>,
     stamp: host::Stamp,
+    #[cfg(unix)]
     pub uncertain: bool,
+    #[cfg(unix)]
     pub warning: bool,
+    #[cfg(unix)]
     pub threshold: u64,
 }
 
+#[cfg(unix)]
 pub(super) fn recover_append(
     path: &host::Location,
     old: &Entry,
@@ -111,7 +118,7 @@ pub(super) fn recover_append(
         } else {
             "checkpoint"
         };
-        // Log::open checks the resulting revision and title against the new row.
+        // The fold checks the resulting revision and title against the new row.
         if event(&value)?.0 != expected || offset + buf.len() as u64 != private(&file)?.len() {
             return Err(invalid());
         }
@@ -125,7 +132,7 @@ pub(super) fn recover_append(
         return Err(invalid());
     }
     let entry = if complete { new } else { old };
-    let log = Log::open(file, entry.clone(), false)?;
+    let log = Log::fold(file, entry.clone())?;
     if !complete && log.end != offset {
         return Err(invalid());
     }
@@ -134,7 +141,7 @@ pub(super) fn recover_append(
 }
 
 impl Log {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn spans_count(&self) -> usize {
         self.spans.len()
     }
@@ -142,7 +149,15 @@ impl Log {
         same_file(&self.stamp, meta)
     }
 
-    pub fn open(file: host::DataFile, entry: Entry, repair: bool) -> Result<Self, AgentError> {
+    #[cfg(unix)]
+    pub fn open_writer(file: host::DataFile, entry: Entry) -> Result<Self, AgentError> {
+        let mut log = Self::fold(file, entry)?;
+        host::reconcile(&log.file, log.end, log.end != log.stamp.len())?;
+        log.stamp = private(&log.file)?;
+        Ok(log)
+    }
+
+    pub(super) fn fold(file: host::DataFile, entry: Entry) -> Result<Self, AgentError> {
         let meta = private(&file)?;
         let len = meta.len();
         let mut input = reader(&file, 0);
@@ -183,8 +198,11 @@ impl Log {
             operations: HashMap::new(),
             latest_run: None,
             stamp: meta,
+            #[cfg(unix)]
             uncertain: false,
+            #[cfg(unix)]
             warning: false,
+            #[cfg(unix)]
             threshold: WARNING_BYTES,
         };
         let indexed_title = log.entry.title.take();
@@ -198,10 +216,6 @@ impl Log {
             || !log.matches(&private(&log.file)?)
         {
             return Err(invalid());
-        }
-        if repair {
-            host::reconcile(&log.file, log.end, log.end != len)?;
-            log.stamp = private(&log.file)?;
         }
         Ok(log)
     }
@@ -366,7 +380,11 @@ impl Log {
                         || self.end - s.offset >= 1_048_576 * self.stride
                 }) {
                     if self.spans.len() == CACHE_ENTRIES {
-                        self.spans = self.spans.iter().step_by(2).copied().collect();
+                        // Double the stride in place, retaining capacity for later appends.
+                        for i in 0..CACHE_ENTRIES / 2 {
+                            self.spans[i] = self.spans[2 * i];
+                        }
+                        self.spans.truncate(CACHE_ENTRIES / 2);
                         self.stride *= 2;
                     }
                     self.spans.push(Span {
@@ -419,6 +437,7 @@ impl Log {
         Ok(page)
     }
 
+    #[cfg(unix)]
     pub fn window(
         &self,
         max_items: usize,
@@ -470,7 +489,10 @@ impl Log {
         suffix.reverse();
         Ok((suffix, omitted))
     }
+}
 
+#[cfg(unix)]
+impl Log {
     pub fn append(&mut self, bytes: &[u8]) -> Result<(), AgentError> {
         let change = self.validate(&document(bytes)?)?;
         if matches!(change, Change::Duplicate) {

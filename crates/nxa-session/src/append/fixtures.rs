@@ -45,7 +45,11 @@ impl TempLog {
 
     fn open(&self, entry: Entry, repair: bool) -> Result<Log, AgentError> {
         let file = existing(&self.path, repair).unwrap();
-        Log::open(file, entry, repair)
+        if repair {
+            Log::open_writer(file, entry)
+        } else {
+            Log::fold(file, entry)
+        }
     }
 
     fn bytes(&self) -> Vec<u8> {
@@ -196,8 +200,7 @@ fn assert_complete_folded(log: &Log) {
 
 fn assert_open_rejected(label: &str, bytes: &[u8], entry: Entry, repair: bool, expected: &str) {
     let temp = TempLog::new(label, bytes);
-    let file = existing(&temp.path, repair).unwrap();
-    let error = match Log::open(file, entry, repair) {
+    let error = match temp.open(entry, repair) {
         Ok(_) => panic!("{label}: fixture must be rejected"),
         Err(error) => error,
     };

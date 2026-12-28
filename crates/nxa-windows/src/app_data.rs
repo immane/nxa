@@ -14,6 +14,9 @@ use windows_sys::core::GUID;
 use crate::ntfs::{BoundRoot, FileIdentity, PrivateDirectory, PrivateLease};
 use crate::path::MAX_PATH_UNITS;
 
+mod coordination;
+pub use coordination::{CheckoutMode, CoordinatedV6};
+
 const APP_ROOT: &str = "nxa";
 const V6_STORE: &str = "v6";
 const DESKTOP_VIEW: &str = "desktop-view";
@@ -37,9 +40,10 @@ pub struct CheckoutBinding {
 /// store directory. The project and checkout handles stay pinned for its
 /// lifetime.
 pub struct ManagedV6 {
-    _project: Arc<BoundRoot>,
+    project: Arc<BoundRoot>,
     checkout: PrivateDirectory,
     v6: PrivateDirectory,
+    storage_key: String,
 }
 
 impl ManagedV6 {
@@ -212,9 +216,10 @@ impl CheckoutBinding {
             checkout.open_existing_child(OsStr::new(V6_STORE))?
         };
         Ok(ManagedV6 {
-            _project: Arc::clone(&self.project),
+            project: Arc::clone(&self.project),
             checkout,
             v6,
+            storage_key: self.storage_key.clone(),
         })
     }
 

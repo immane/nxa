@@ -535,3 +535,5 @@ fn inspection_refuses_redirected_private_hierarchy_without_creating() -> io::Res
     fs::remove_dir(app_path.join("sessions"))?;
     Ok(())
 }
+
+mod coordination;

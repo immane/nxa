@@ -305,6 +305,27 @@ separate processes. Include error injection on write, flush and publication.
 
 ### 22W-C — Integrate logs, leases, metadata and recovery
 
+**Partial implementation (2026-12-29).** `ManagedV6::coordinate` holds
+`v6/checkout.lock` and revalidates the checkout layout and project key.
+Normal opens may create the shared guard; inspection and exclusive
+maintenance require it to exist. `WindowsHistoryInspection` uses the
+shared index reader, log fold and deletion planner. It rejects pending
+publication, requires `default` bindings and releases pinned body streams
+before dropping each session lease. It deliberately refolds on a new
+operation; warm caching and runtime writers remain open work.
+
+Windows cursor scope is `w6-` plus the SHA-256 hex digest of the verified
+checkout key. Preview versions include generation, committed length, scope
+and session ID. These are stale-read checks, not authorization. Unix token
+formats are unchanged. Update Windows CLI version parsing before cutover.
+
+Windows CI registers synthetic checkout contention, read-only inspection
+and interrupted two-move tests. The interruption harness keeps identities
+in the parent, so it tests process termination, not persistent intent or
+power-loss ordering. Native Windows 11 x64 NTFS execution and the durable
+publication design remain outstanding. Production clients still use the
+old backend.
+
 - Establish one lock order: checkout/maintenance guard, session lease,
   short metadata publication lock. Do not wait for a session
   while holding the metadata lock. Define recovery's acquire/recheck loop.
@@ -521,6 +542,7 @@ cargo check --locked --target $t -p nxa-cli
 cargo check --locked --target $t -p nxa-cli --features windows-beta
 cargo test --locked --target $t -p nxa-windows --lib
 cargo test --locked --target $t -p nxa-windows --test ntfs -- --test-threads=1
+cargo test --locked --target $t -p nxa-session --lib -- append::host:: --test-threads=1
 cargo test --locked --target $t -p nxa-session --lib -- --test-threads=1
 cargo test --locked --target $t -p nxa-bootstrap -p nxa-runtime -p nxa-wire --lib
 cargo test --locked --target $t -p nxa-headless --test stdio -- --list

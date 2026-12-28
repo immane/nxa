@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use host::remove_if_present;
 use std::io::{Seek, SeekFrom};
 
@@ -12,16 +13,19 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    #[cfg(unix)]
     fn index_value(&self) -> Value {
         json!({"session":self.id.as_str(),"generation":self.generation,"logical_revision":self.revision,"title":self.title})
     }
 
+    #[cfg(unix)]
     pub(super) fn value(&self) -> Value {
         let mut value = self.index_value();
         value["project"] = Value::String(self.project.clone());
         value
     }
 
+    #[cfg(unix)]
     fn parse(value: &Value) -> Result<Self, AgentError> {
         check_keys(
             value,
@@ -71,6 +75,7 @@ pub(super) struct Index {
     previous: Option<SessionId>,
 }
 
+#[cfg(unix)]
 pub(super) fn header(epoch: u64) -> String {
     format!("[{{\"revision\":{REVISION},\"epoch\":{epoch}}}\n")
 }
@@ -88,8 +93,15 @@ fn line(input: &mut BufReader<host::DataFile>) -> Result<Vec<u8>, AgentError> {
 }
 
 impl Index {
+    #[cfg(unix)]
     fn open_header(root: &host::Directory) -> Result<(BufReader<host::DataFile>, u64), AgentError> {
-        let mut input = BufReader::new(existing(&root.join(INDEX), false)?);
+        Self::read_header(existing(&root.join(INDEX), false)?)
+    }
+
+    pub(super) fn read_header(
+        file: host::DataFile,
+    ) -> Result<(BufReader<host::DataFile>, u64), AgentError> {
+        let mut input = BufReader::new(file);
         let first = line(&mut input)?;
         let header = document(first.strip_prefix(b"[").ok_or_else(invalid)?)?;
         check_keys(&header, &["revision", "epoch"])?;
@@ -99,17 +111,27 @@ impl Index {
         Ok((input, number(field(&header, "epoch")?)?))
     }
 
+    #[cfg(unix)]
     pub fn open(root: &host::Directory) -> Result<Self, AgentError> {
         let (input, epoch) = Self::open_header(root)?;
         Self::with_bindings(&root.join(BINDINGS), input, epoch)
     }
 
+    #[cfg(unix)]
     fn with_bindings(
         path: &host::Location,
         input: BufReader<host::DataFile>,
         epoch: u64,
     ) -> Result<Self, AgentError> {
-        let mut bindings = BufReader::new(existing(path, false)?);
+        Self::read_bindings(existing(path, false)?, input, epoch)
+    }
+
+    pub(super) fn read_bindings(
+        file: host::DataFile,
+        input: BufReader<host::DataFile>,
+        epoch: u64,
+    ) -> Result<Self, AgentError> {
+        let mut bindings = BufReader::new(file);
         if line(&mut bindings)? != b"{" {
             return Err(invalid());
         }
@@ -147,6 +169,10 @@ impl Index {
         let map = document(&[b"{", pair, b"}"].concat())?;
         check_keys(&map, &[id])?;
         let entry = Entry::from_fields(&data, field(&map, id)?)?;
+        #[cfg(windows)]
+        if entry.project != "default" {
+            return Err(invalid());
+        }
         if entry.generation == 0
             || entry.generation > self.epoch
             || self
@@ -180,6 +206,7 @@ impl Index {
         Ok(found)
     }
 
+    #[cfg(unix)]
     fn stage(
         mut self,
         path: &host::Location,
@@ -244,12 +271,16 @@ impl Index {
 }
 
 pub(super) const INDEX: &str = "session-index.json";
-const PENDING: &str = "session-pending.json";
+pub(super) const PENDING: &str = "session-pending.json";
+#[cfg(unix)]
 const STAGED: &str = "index.new";
 pub(super) const BINDINGS: &str = "session-projects.json";
+#[cfg(unix)]
 const PROJECTS_NEW: &str = "projects.new";
+#[cfg(unix)]
 const INITIAL: &str = "events.new";
 
+#[cfg(unix)]
 fn write_value(output: &mut host::Stage, value: &Value, suffix: &[u8]) -> Result<(), AgentError> {
     let bytes = serde_json::to_vec(value).map_err(|_| invalid())?;
     output
@@ -258,6 +289,7 @@ fn write_value(output: &mut host::Stage, value: &Value, suffix: &[u8]) -> Result
         .map_err(io_error)
 }
 
+#[cfg(unix)]
 impl AppendOnlySessionStore {
     pub(super) fn initialize(&self) -> Result<(), AgentError> {
         let _lock = self.index_lock()?;
@@ -328,10 +360,10 @@ impl AppendOnlySessionStore {
                     if published {
                         return Err(invalid());
                     }
-                    Log::open(existing(&stage, false)?, entry.clone(), false)?;
+                    Log::fold(existing(&stage, false)?, entry.clone())?;
                     host::publish_stage(&stage, &path)?;
                 }
-                Log::open(existing(&path, false)?, entry.clone(), false)?;
+                Log::fold(existing(&path, false)?, entry.clone())?;
             }
             (Some(old), Some(new))
                 if old.id == new.id
@@ -346,12 +378,12 @@ impl AppendOnlySessionStore {
                     if published {
                         return Err(invalid());
                     }
-                    let original = Log::open(existing(&path, false)?, old.clone(), false)?;
-                    let replacement = Log::open(existing(&stage, false)?, new.clone(), false)?;
+                    let original = Log::fold(existing(&path, false)?, old.clone())?;
+                    let replacement = Log::fold(existing(&stage, false)?, new.clone())?;
                     original.verify_evidence(&replacement)?;
                     host::publish_stage(&stage, &path)?;
                 }
-                Log::open(existing(&path, false)?, new.clone(), false)?;
+                Log::fold(existing(&path, false)?, new.clone())?;
             }
             (Some(old), Some(new))
                 if old.id == new.id
@@ -369,7 +401,7 @@ impl AppendOnlySessionStore {
             }
             (Some(old), None) if offset == 0 => {
                 if host::present(&path)? {
-                    Log::open(existing(&path, false)?, old.clone(), false)?;
+                    Log::fold(existing(&path, false)?, old.clone())?;
                     remove_if_present(&path)?;
                 }
             }
@@ -531,7 +563,9 @@ impl AppendOnlySessionStore {
             return Ok(after);
         }
     }
+}
 
+impl AppendOnlySessionStore {
     /// Lists saved metadata without opening any session body.
     pub(super) fn read_page(
         &self,
@@ -540,7 +574,7 @@ impl AppendOnlySessionStore {
     ) -> Result<SessionPage, AgentError> {
         let mut index = self.index()?;
         if let Some(cursor) = cursor {
-            if cursor.epoch != index.epoch || cursor.project != self.project {
+            if cursor.epoch != index.epoch || cursor.project.as_deref() != self.cursor_scope() {
                 return Err(store_error("session listing changed; refresh the cursor"));
             }
             index
@@ -582,7 +616,7 @@ impl AppendOnlySessionStore {
                         after: entry.id,
                         offset,
                         binding_offset,
-                        project: self.project.clone(),
+                        project: self.cursor_scope().map(str::to_owned),
                     });
                 }
                 break;

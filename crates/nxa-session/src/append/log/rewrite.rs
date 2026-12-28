@@ -1,4 +1,4 @@
-//! Offline maintenance. A plan borrows the validated log under its exclusive lease.
+//! A plan borrows a leased log. Applying it requires an exclusive lease.
 use super::*;
 
 type EventVisitor<'a> = dyn FnMut(&str, &Value, &[u8]) -> Result<(), AgentError> + 'a;
@@ -11,10 +11,6 @@ pub(in crate::append) struct Plan<'a> {
 }
 
 impl Log {
-    fn version(&self) -> String {
-        format!("{}:{}", self.entry.generation, self.end)
-    }
-
     fn scan(&self, visit: &mut EventVisitor<'_>) -> Result<(), AgentError> {
         let mut input = reader(&self.file, 0);
         let mut buf = Vec::new();
@@ -206,6 +202,7 @@ impl<'a> Plan<'a> {
         })
     }
 
+    #[cfg(unix)]
     pub(in crate::append) fn stage(
         &self,
         path: &host::Location,
@@ -214,7 +211,7 @@ impl<'a> Plan<'a> {
         let mut file = host::stage(path)?;
         self.emit(entry, &mut |bytes| file.write_all(bytes).map_err(io_error))?;
         host::finish_stage(file)?;
-        let staged = Log::open(existing(path, false)?, entry.clone(), false)?;
+        let staged = Log::fold(existing(path, false)?, entry.clone())?;
         if staged.last != self.log.last - self.removed.len() as u64
             || staged.checkpoint != self.checkpoint
         {
@@ -223,6 +220,7 @@ impl<'a> Plan<'a> {
         self.log.verify_evidence(&staged)
     }
 
+    #[cfg(unix)]
     pub(in crate::append) fn check_original(
         &self,
         path: &host::Location,
@@ -234,6 +232,7 @@ impl<'a> Plan<'a> {
     }
 }
 
+#[cfg(unix)]
 impl Log {
     // Compare every retained operation byte for byte, including duplicates.
     pub(in crate::append) fn verify_evidence(&self, staged: &Log) -> Result<(), AgentError> {
@@ -268,6 +267,11 @@ impl Log {
 }
 
 impl AppendOnlySessionStore {
+    #[cfg(unix)]
+    fn version(&self, log: &Log) -> String {
+        format!("{}:{}", log.entry.generation, log.end)
+    }
+
     pub fn session_metadata_page(
         &self,
         cursor: Option<&SessionCursor>,
@@ -288,6 +292,7 @@ impl AppendOnlySessionStore {
     }
 
     pub fn records(&self, id: &SessionId, after: u64, limit: usize) -> Result<Value, AgentError> {
+        #[cfg(unix)]
         self.lookup(id)?.ok_or_else(session_unavailable_error)?;
         self.read(id, |log| {
             let page = log.page(after, limit)?;
@@ -310,13 +315,14 @@ impl AppendOnlySessionStore {
                 .last()
                 .map(SourceRecord::sequence)
                 .filter(|n| *n < log.last);
-            let mut result = json!({"version":log.version(),"next_after":next});
+            let mut result = json!({"version":self.version(log),"next_after":next});
             result["records"] = Value::Array(rows);
             Ok(result)
         })
     }
 
     /// No version means preview only. Apply always recomputes the plan under lock.
+    #[cfg(unix)]
     pub fn delete_records(
         &self,
         id: &SessionId,
@@ -332,25 +338,62 @@ impl AppendOnlySessionStore {
         if self.lookup(id)?.as_ref() != Some(&entry) {
             return Err(invalid());
         }
-        let log = Log::open(self.body(id, false)?, entry.clone(), false)?;
-        if version.is_some_and(|v| v != log.version()) {
+        let log = Log::fold(self.body(id, false)?, entry)?;
+        self.plan_records(&log, selected, version)
+    }
+
+    /// Recompute a deletion preview under a shared lease. Even a matching
+    /// version is only a precondition for inspection, never write authority.
+    #[cfg(windows)]
+    pub fn preview_delete(
+        &self,
+        id: &SessionId,
+        selected: &[u64],
+        expected_version: Option<&str>,
+    ) -> Result<Value, AgentError> {
+        self.read(id, |log| self.plan_records(log, selected, expected_version))
+    }
+
+    fn plan_records(
+        &self,
+        log: &Log,
+        selected: &[u64],
+        version: Option<&str>,
+    ) -> Result<Value, AgentError> {
+        let current = self.version(log);
+        if version.is_some_and(|v| v != current) {
             return Err(store_error("stale version; preview again"));
         }
-        let plan = Plan::build(&log, selected)?;
+        let mut plan = Plan::build(log, selected)?;
         let mut bytes = 0u64;
-        let mut target = entry.clone();
-        target.title = plan.title.clone();
-        target.revision = plan.checkpoint.logical_revision();
-        target.generation = self.index()?.epoch.checked_add(1).ok_or_else(invalid)?;
+        let target = Entry {
+            id: log.entry.id.clone(),
+            project: log.entry.project.clone(),
+            title: plan.title.take(),
+            revision: plan.checkpoint.logical_revision(),
+            generation: self.index()?.epoch.checked_add(1).ok_or_else(invalid)?,
+        };
         plan.emit(&target, &mut |data| {
             bytes = bytes.checked_add(data.len() as u64).ok_or_else(invalid)?;
             Ok(())
         })?;
-        if version.is_some() {
-            self.publish_change(id, Some(&entry), Some(target), None, None, Some(&plan))?;
+        #[cfg(unix)]
+        let applied = version.is_some();
+        #[cfg(windows)]
+        let applied = false;
+        #[cfg(unix)]
+        if applied {
+            self.publish_change(
+                &log.entry.id,
+                Some(&log.entry),
+                Some(target),
+                None,
+                None,
+                Some(&plan),
+            )?;
         }
         Ok(
-            json!({"version":log.version(),"sequences":plan.removed,"temporary_bytes":bytes,"original_bytes":log.end,"change_bytes":bytes as i64-log.end as i64,"applied":version.is_some()}),
+            json!({"version":current,"sequences":plan.removed,"temporary_bytes":bytes,"original_bytes":log.end,"change_bytes":bytes as i64-log.end as i64,"applied":applied}),
         )
     }
 }

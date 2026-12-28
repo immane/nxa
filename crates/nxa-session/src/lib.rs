@@ -26,8 +26,13 @@ use nxa_core::{
 };
 use serde_json::{Value, json};
 
-#[cfg(unix)]
+#[cfg(any(
+    unix,
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
 mod append;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub use append::WindowsHistoryInspection;
 pub mod diagnostics;
 #[cfg(unix)]
 pub use append::{AppendOnlySessionStore, ProjectMapping, StoreMode as UnixStoreMode};

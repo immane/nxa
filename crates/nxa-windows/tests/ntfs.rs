@@ -2,6 +2,8 @@
 
 #[path = "ntfs/listing.rs"]
 mod listing;
+#[path = "ntfs/publication.rs"]
+mod publication;
 #[path = "ntfs/replace.rs"]
 mod replace;
 

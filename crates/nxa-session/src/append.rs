@@ -4,24 +4,36 @@ use super::*;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod fixtures;
 #[cfg(unix)]
 #[path = "append/unix.rs"]
+mod host;
+#[cfg(windows)]
+#[path = "append/windows.rs"]
 mod host;
 mod index;
 mod log;
 #[cfg(unix)]
 mod unified;
-use host::{check_directory, existing, private, reader, same_file};
+#[cfg(windows)]
+use WindowsHistoryInspection as AppendOnlySessionStore;
+#[cfg(windows)]
+pub use host::WindowsHistoryInspection;
+#[cfg(unix)]
+use host::{check_directory, existing};
+use host::{private, reader, same_file};
 use index::Entry;
-use log::{Log, encode_event};
+use log::Log;
+#[cfg(unix)]
+use log::encode_event;
 use nxa_core::store::{SessionCursor, SessionPage};
 #[cfg(unix)]
 pub use unified::ProjectMapping;
 
 const REVISION: u64 = 6;
 const EVENTS: &str = "events.jsonl";
+#[cfg(unix)]
 const WARNING_BYTES: u64 = 256 * 1024 * 1024;
 
 fn pre_dispatch(outcome: &ToolOutcomeRecord) -> bool {
@@ -46,6 +58,7 @@ fn document(bytes: &[u8]) -> Result<Value, AgentError> {
     nxa_validation::parse_document_object(text, MAX_STORE_BYTES).map_err(|_| invalid())
 }
 
+#[cfg(unix)]
 struct Writer {
     log: Log,
     bindings: Mutex<host::Stamp>,
@@ -54,6 +67,7 @@ struct Writer {
 
 /// Access intent for opening an append-only session store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(unix)]
 pub enum StoreMode {
     /// Normal session use may create the store, index and lock files.
     Normal,
@@ -75,6 +89,7 @@ fn busy_lease_error() -> AgentError {
 
 /// A shared directory with independent writer lifetimes per open session.
 /// Drop the handle or explicitly close an idle session to release its lease.
+#[cfg(unix)]
 pub struct AppendOnlySessionStore {
     root: host::Root,
     project: Option<String>,
@@ -86,6 +101,7 @@ pub struct AppendOnlySessionStore {
 }
 
 impl AppendOnlySessionStore {
+    #[cfg(unix)]
     fn from_binding(
         root: host::Root,
         mode: StoreMode,
@@ -103,6 +119,12 @@ impl AppendOnlySessionStore {
         }
     }
 
+    #[cfg(unix)]
+    fn cursor_scope(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
+    #[cfg(unix)]
     fn accepts(&self, entry: &Entry) -> bool {
         self.project.as_ref().is_none_or(|id| id == &entry.project)
     }
@@ -114,7 +136,10 @@ impl AppendOnlySessionStore {
         }
         Ok(entry)
     }
+}
 
+#[cfg(unix)]
+impl AppendOnlySessionStore {
     pub fn for_project(&self, project: &str) -> Result<Self, AgentError> {
         let project = index::project_id(project.into())?;
         if self.project.as_ref().is_some_and(|p| p != &project) {
@@ -160,6 +185,15 @@ impl AppendOnlySessionStore {
             return f(&writer.log);
         }
         let _lease = self.lease(id, false)?;
+        let cache = self.cached_log(id)?;
+        f(cache.as_ref().ok_or_else(invalid)?)
+    }
+
+    // The caller holds the shared session lease through the last read.
+    fn cached_log(
+        &self,
+        id: &SessionId,
+    ) -> Result<std::sync::MutexGuard<'_, Option<Log>>, AgentError> {
         let entry = self.lookup(id)?.ok_or_else(session_unavailable_error)?;
         let file = self.body(id, false)?;
         let meta = private(&file)?;
@@ -168,10 +202,10 @@ impl AppendOnlySessionStore {
             && log.entry == entry
             && log.matches(&meta)
         {
-            return f(log);
+            return Ok(cache);
         }
-        *cache = Some(Log::open(file, entry, false)?);
-        f(cache.as_ref().ok_or_else(invalid)?)
+        *cache = Some(Log::fold(file, entry)?);
+        Ok(cache)
     }
 
     fn acquire(
@@ -197,7 +231,7 @@ impl AppendOnlySessionStore {
             self.publish(id, None, Some(cp), None)?
                 .ok_or_else(invalid)?
         };
-        let log = Log::open(self.body(id, true)?, entry, true)?;
+        let log = Log::open_writer(self.body(id, true)?, entry)?;
         let bindings = Mutex::new(self.binding_stamp()?);
         self.writers.insert(
             id.clone(),
@@ -259,6 +293,7 @@ impl AppendOnlySessionStore {
     }
 }
 
+#[cfg(unix)]
 impl SessionStore for AppendOnlySessionStore {
     fn indexed(&self) -> bool {
         true
@@ -379,7 +414,7 @@ impl SessionStore for AppendOnlySessionStore {
             Some(self.lease(id, true)?)
         };
         let entry = self.lookup(id)?.ok_or_else(session_unavailable_error)?;
-        Log::open(self.body(id, false)?, entry.clone(), false)?;
+        Log::fold(self.body(id, false)?, entry.clone())?;
         self.publish(id, Some(&entry), None, None)?;
         self.close_session(id);
         Ok(())
@@ -460,5 +495,5 @@ impl SessionStore for AppendOnlySessionStore {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

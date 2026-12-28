@@ -116,11 +116,18 @@ jobs:
             Write-Host "$Name lists $($tests.Count) tests."
           }
 
+          Assert-TestGroup -Name 'nxa-session Windows v6 inspection' -Arguments @(
+            'test', '-p', 'nxa-session', '--target', 'x86_64-pc-windows-msvc', '--locked', '--lib'
+          ) -Required @(
+            'append::host::tests::checkouts_isolate_cursors_versions_and_records_without_leaking_keys',
+            'append::host::stream::tests::independent_cursors_and_seek_positions_match_buffered_readers'
+          )
           Assert-TestGroup -Name 'nxa-windows default lib' -Arguments @(
             'test', '-p', 'nxa-windows', '--target', 'x86_64-pc-windows-msvc', '--locked', '--lib'
           ) -Required @(
             'app_data::tests::inspect_existing_never_creates_partial_private_hierarchy_or_v6',
             'app_data::tests::legacy_and_unknown_checkout_entries_fail_closed_without_creating_v6',
+            'app_data::tests::coordination::coordinate_guard_coordinates_child_process_and_is_released_on_termination',
             'ntfs::private::guard::tests::guard_is_released_when_the_holding_process_is_terminated',
             'ntfs::private::relocate::tests::publication_gap_intruder_is_not_replaced',
             'ntfs::private::retire::tests::cross_process_handle_conflict_is_would_block',
@@ -132,11 +139,15 @@ jobs:
           Assert-TestGroup -Name 'nxa-windows ntfs integration' -Arguments @(
             'test', '-p', 'nxa-windows', '--target', 'x86_64-pc-windows-msvc', '--locked', '--test', 'ntfs'
           ) -Required @(
+            'publication::checkpoint_after_first_move_promotes_and_reopens_twice',
+            'publication::swapped_backup_is_rejected_and_preserves_evidence',
             'staged_create_refuses_a_target_created_at_commit',
             'private_directory_open_existing_traverses_without_creating_or_locking'
           )
       - name: Test native Windows primitives
         run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib
+      - name: Test shared v6 inspection on Windows
+        run: cargo test -p nxa-session --target x86_64-pc-windows-msvc --locked --lib -- append::host:: --test-threads=1
       - name: Test native Windows NTFS primitives serially
         run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test ntfs -- --test-threads=1
       - name: Test native Windows primitives and synthetic MXC fixtures

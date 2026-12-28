@@ -5,28 +5,34 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
 use nxa_config::projects::ProjectCatalog;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use nxa_config::projects::path_near_config;
 use nxa_core::store::SessionListing;
+use nxa_core::{AgentError, SessionId, SessionMetadata};
+#[cfg(unix)]
 use nxa_core::{
-    AgentError, SessionCheckpoint, SessionId, SessionMetadata, SessionStore, SourceRecord,
-    ToolIntentRecord, ToolOutcomeRecord,
+    SessionCheckpoint, SessionStore, SourceRecord, ToolIntentRecord, ToolOutcomeRecord,
 };
 
 use super::{
-    RecoveredSession, atomic_write, check_keys, decode, field, load_operations_from, number,
-    operations_path_for, read_snapshot, recover_session, session_unavailable_error, store_error,
-    sync_directory,
+    RecoveredSession, atomic_write, check_keys, field, number, read_snapshot,
+    session_unavailable_error, store_error, sync_directory,
 };
+#[cfg(unix)]
+use super::{decode, load_operations_from, operations_path_for, recover_session};
 
 pub(super) const BINDINGS_FILE_NAME: &str = "tui-session-projects.json";
 const BINDINGS_REVISION: u64 = 1;
 const MAX_BINDINGS_BYTES: usize = 1024 * 1024;
 const MAX_BINDING_ENTRIES: usize = nxa_core::store::MAX_SESSIONS + 64;
 // The server retains up to 128 live sessions in addition to saved sessions.
+#[cfg(unix)]
 const MAX_SERVER_BINDINGS: usize = nxa_core::store::MAX_SESSIONS + 128;
+#[cfg(unix)]
 const MAX_PROJECT_BINDINGS_BYTES: usize = 128 * 1024;
+#[cfg(unix)]
 const MAX_PROJECT_ID_BYTES: usize = 128;
 const MAX_PATH_BYTES: usize = 4096;
 
@@ -88,7 +94,7 @@ impl SharedHistorySource {
     /// Binds a shared store to the TUI's current workspace. The workspace,
     /// catalog project roots and optional default project root are matched by
     /// canonical path.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     #[must_use]
     fn new(
         directory: PathBuf,
