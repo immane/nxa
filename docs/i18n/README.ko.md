@@ -50,7 +50,7 @@
 
 nxa에 버그 추적을 요청하거나, 코드베이스를 설명하게 하거나, 변경을 적용하고 검사를 실행하게 하세요. 터미널에서는 **Tab**을 눌러 **Plan**과 **Build** 사이를 전환합니다. Web 클라이언트에서는 **Read only**를 선택해 편집이나 명령 없이 조사할 수 있습니다. 동일한 Rust 런타임이 두 인터페이스와 데스크톱 앱을 구동합니다.
 
-**[0.6.0-beta 후보](../releases/v0.6.0-beta.md).** macOS와 Linux에서는 Docker, 플러그인 또는 SDK를 설치하지 않고도 프로젝트를 살펴보고, 여러 파일을 편집하고, 검사를 실행하고, 실패를 수정할 수 있습니다. v0.5.4-beta.1에서 업그레이드해도 구성, 저장된 세션, 플러그인 권한이 유지됩니다.
+**[v0.6.0-beta가 릴리스되었습니다](https://github.com/immane/nxa/releases/tag/v0.6.0-beta).** macOS와 Linux에서는 Docker, 플러그인 또는 SDK를 설치하지 않고도 프로젝트를 살펴보고, 여러 파일을 편집하고, 검사를 실행하고, 실패를 수정할 수 있습니다. v0.5.4-beta.1에서 업그레이드해도 구성, 저장된 세션, 플러그인 권한이 유지됩니다.
 
 ## 실제 동작 보기
 
@@ -121,8 +121,8 @@ flowchart TB
 
 | 측정 항목 | 결과 |
 | --- | --- |
-| [Apple Silicon DMG, 로컬 0.6.0-beta 후보](../measurements.md#task-25-combined-macos-builds) | **1,457,770바이트** — App, Web 클라이언트, 서버, CLI, TUI가 1.44 MB 플로피 디스크에 들어갑니다. |
-| [로컬 서버, 동일한 Mac 빌드](../measurements.md#task-25-combined-macos-builds) | 7회 시작 중 실행부터 첫 헬스 체크 성공까지의 중앙값 **18.5 ms** · 유휴 RSS 중앙값 **7.53 MiB**. 모델 프로바이더는 구성되지 않았습니다. |
+| [Apple Silicon DMG, 게시된 v0.6.0-beta](https://github.com/immane/nxa/releases/tag/v0.6.0-beta) | **1,453,034바이트** — App, Web 클라이언트, 서버, CLI, TUI가 1.44 MB 플로피 디스크에 들어갑니다. |
+| [로컬 서버, 0.6.0-beta 후보 측정](../measurements.md#task-25-combined-macos-builds) | 7회 시작 중 실행부터 첫 헬스 체크 성공까지의 중앙값 **18.5 ms** · 유휴 RSS 중앙값 **7.53 MiB**. 모델 프로바이더는 구성되지 않았습니다. |
 | [웜 터미널 시작, M0 참조 빌드](../tasks/04-m0-gates.md) | Linux x86_64 **12.4 ms** · macOS arm64 **32.3 ms**. 호스트당 30회 실행에서 첫 입력 응답까지의 중앙값이며 모델 지연 시간은 제외합니다. |
 | 로컬 Playground VM에서 10턴 후 TUI + Headless | 비례 세트 크기(PSS) **3.35 MiB** · 합산 상주 세트 크기(RSS) **7.63 MiB**. |
 
@@ -185,13 +185,13 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 - **변경 사항 리뷰.** 프로젝트를 검색하고 파일 간 호출을 따라가며 샌드박스화된 명령으로 검사를 실행하세요. 편집하기 전에 nxa에 diff를 설명해 달라고 요청할 수 있습니다.
 - **모델 선택.** Free를 사용하거나 DeepSeek, OpenAI, Anthropic, OpenRouter 같은 프로바이더를 연결하거나 [로컬에서 Ollama](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)를 실행하세요.
 - **실행 중에도 작업 계속.** Web과 데스크톱에서는 후속 요청을 대기열에 넣거나 다음 턴을 스티어링하거나 별도의 `/btw` 질문을 할 수 있습니다. 지원되는 로컬 프로젝트에서는 Helpers가 병렬로 탐색하거나 서로 다른 파일을 편집할 수 있습니다.
-- **백그라운드 명령 확인.** macOS 또는 Linux의 새 로컬 개발 세션에서는 Web 또는 패키지된 TUI에서 `/tasks`를 사용해 최근 출력을 읽거나 명령을 중지할 수 있습니다. 이 후보는 여러 명령이 한꺼번에 출력을 생성할 때 바이트가 누락될 수 있는 버그를 수정합니다.
+- **백그라운드 명령 확인.** macOS 또는 Linux의 새 로컬 개발 세션에서는 Web 또는 패키지된 TUI에서 `/tasks`를 사용해 최근 출력을 읽거나 명령을 중지할 수 있습니다. 이 릴리스는 여러 명령이 한꺼번에 출력을 생성할 때 바이트가 누락될 수 있는 버그를 수정합니다.
 - **중단한 지점에서 이어서 하기.** macOS에서는 App에서 대화를 닫고 TUI에서 계속할 수 있습니다. 세션을 복원해도 도구 호출이 다시 재생되지 않습니다.
 - **작업 자동화.** `nxa run "Explain HTTP 429"`로 [도구 없는 프롬프트](../../QUICKSTART.md#run-one-prompt-from-the-command-line)를 보내거나, [Python](../../extensions/sdk/python/README.md), [Rust](../../extensions/sdk/rust/README.md) 또는 [TypeScript](../../extensions/sdk/typescript/README.md)에서 Headless 세션을 구동하세요.
 
 ## 시작하기
 
-아래 설치 프로그램은 게시된 릴리스를 가져옵니다. 게시 전에 후보를 사용해 보려면 [소스에서 빌드](../../QUICKSTART.md#start-from-source)하세요. macOS 또는 Linux 사용자가 v0.5.2-beta.4 또는 그 이전 버전에서 업그레이드하는 경우 먼저 [업그레이드 안내](../releases/v0.5.2-beta.1.md)를 읽으세요. 별도 마이그레이션 스크립트는 macOS 전용입니다.
+**macOS 또는 Linux에서 업그레이드하시나요?** 먼저 [릴리스 노트](../releases/v0.6.0-beta.md)를 읽으세요. 아래 설치 프로그램은 `v0.6.0-beta`를 가져오며 v0.5.4-beta.1의 구성, 저장된 세션, 플러그인 권한을 유지합니다. 세션 저장 형식이 리비전 5 이하라면 [기존 데이터를 백업하고 새로 시작하세요](../contracts/04-session-store.md#compatibility-and-legacy-layouts-clean-cut). 이전 스냅샷 가져오기나 변환은 지원하지 않습니다.
 
 **터미널 · macOS Apple Silicon / Linux x86_64**
 
@@ -376,7 +376,7 @@ sequenceDiagram
 
 ## 프로젝트 상태
 
-**0.6.0-beta는 릴리스 후보입니다.** `0.6.x` 시리즈는 수정과 호환성에 중점을 둡니다. 애플리케이션 수준 확장 제어는 여전히 실험적이며 옵트인입니다. [후보 릴리스 노트](../releases/v0.6.0-beta.md), [플랫폼 검사 및 남은 릴리스 단계](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria), [기여 가이드](../../CONTRIBUTING.md)를 참조하세요.
+**v0.6.0-beta가 릴리스되었습니다.** `0.6.x` 시리즈는 수정과 호환성에 중점을 둡니다. 애플리케이션 수준 확장 제어는 여전히 실험적이며 옵트인입니다. [릴리스 노트](../releases/v0.6.0-beta.md), [플랫폼 검사 및 릴리스 기록](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria), [기여 가이드](../../CONTRIBUTING.md)를 참조하세요.
 
 ### 테스트와 증거
 

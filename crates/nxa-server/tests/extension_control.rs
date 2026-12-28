@@ -2374,12 +2374,9 @@ fn separate_activation_and_later_generation_do_not_inherit_authority() {
 #[cfg(unix)]
 #[test]
 fn restored_session_with_the_same_id_cannot_inherit_extension_ownership() {
-    use std::os::unix::fs::PermissionsExt;
-
     let store_dir = temp("store");
-    std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o700))
-        .expect("private permissions");
-    let store = nxa_session::FileSessionStore::open(&store_dir).expect("private store");
+    let store = nxa_session::DirectorySessionStore::open_unified(&store_dir.join("sessions"))
+        .expect("private store");
     let (base, mock) = serve_mock();
     let control = Arc::new(ExtensionControl::new());
     control.set_now(1_000).unwrap();
@@ -2483,8 +2480,6 @@ fn restored_session_with_the_same_id_cannot_inherit_extension_ownership() {
 #[cfg(unix)]
 #[test]
 fn same_settings_legacy_restore_and_foreign_run_steer_drop_extension_access() {
-    use std::os::unix::fs::PermissionsExt;
-
     let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
     let (release_tx, release_rx) = mpsc::sync_channel(0);
     let (base, mock) = serve_mock_with_rejection(1_048_576, move |_| {
@@ -2493,9 +2488,8 @@ fn same_settings_legacy_restore_and_foreign_run_steer_drop_extension_access() {
         false
     });
     let store_dir = temp("same-settings-store");
-    std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o700))
-        .expect("private permissions");
-    let store = nxa_session::FileSessionStore::open(&store_dir).expect("private store");
+    let store = nxa_session::DirectorySessionStore::open_unified(&store_dir.join("sessions"))
+        .expect("private store");
     let control = Arc::new(ExtensionControl::new());
     control.set_now(1_000).unwrap();
     let token = issue_grant(

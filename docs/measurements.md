@@ -7,6 +7,26 @@ document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
 evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
+## Task 22W — first Unix I/O split
+
+Local pre-cutover comparison on 2026-12-28, macOS 26.3.1 arm64, rustc
+1.99.0 (`b940084d7`), esbuild 0.28.2. Both builds used the same source
+directory, [temporary Swift overlay](testing.md#local-macos-app-build-and-update-rules)
+and `sh scripts/package-macos-dmg.sh OUT` with `CARGO_NET_OFFLINE=true`,
+`container,session-tasks-internal` and Chinese translation enabled.
+
+| Source | Signed multicall (B) | Signed app DMG (B) | DMG delta (B) |
+| --- | ---: | ---: | ---: |
+| `v0.6.0-beta` (`22556d0a`), rebuilt | 4,474,784 | 1,457,830 | — |
+| 22W-A working tree, Unix I/O and index split | 4,474,784 | 1,457,622 | −208 |
+
+Both images passed `sh scripts/check-macos-dmg.sh`, including mounted
+session inspection, preview, deletion, stale-version refusal, inert restore
+and Server/Headless coding workflows. Both exceed the 1,450,000 B warning
+threshold. The second leaves 16,937 B below the strict size limit. Repeat
+the comparison for the final Windows-ready revision; this intermediate
+result does not establish Windows acceptance.
+
 ## Task 25A — macOS Container comparison
 
 Preliminary local comparison on `baae8ca2` (`v0.5.4-beta.1`) with the

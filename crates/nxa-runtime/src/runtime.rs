@@ -7546,6 +7546,43 @@ mod tests {
     use std::sync::Mutex as StdMutex;
     use std::sync::atomic::AtomicUsize;
 
+    #[cfg(unix)]
+    pub(super) fn open_test_session_store(
+        directory: &std::path::Path,
+    ) -> Box<dyn SessionStore + Send> {
+        Box::new(
+            nxa_session::DirectorySessionStore::open_append_only(directory)
+                .expect("revision-6 session store opens"),
+        )
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn open_test_session_store(
+        directory: &std::path::Path,
+    ) -> Box<dyn SessionStore + Send> {
+        Box::new(
+            nxa_session::FileSessionStore::open(directory).expect("session store snapshot opens"),
+        )
+    }
+
+    #[cfg(unix)]
+    pub(super) fn stored_operations(directory: &std::path::Path) -> String {
+        let directories = std::fs::read_dir(directory.join("sessions"))
+            .expect("revision-6 sessions directory is readable")
+            .map(|entry| entry.expect("session entry is readable").path())
+            .filter(|path| path.is_dir())
+            .collect::<Vec<_>>();
+        assert_eq!(directories.len(), 1, "fixture has one session log");
+        std::fs::read_to_string(directories[0].join("events.jsonl"))
+            .expect("revision-6 session log is readable")
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn stored_operations(directory: &std::path::Path) -> String {
+        std::fs::read_to_string(directory.join("session-store.operations.jsonl"))
+            .expect("operation journal is readable")
+    }
+
     pub(super) struct FakeProvider {
         calls: AtomicUsize,
         script: StdMutex<VecDeque<Vec<ProviderEvent>>>,
@@ -12570,6 +12607,7 @@ mod cov_runtime_private {
 #[cfg(test)]
 mod cov_runtime_topup_private {
     use super::*;
+    use crate::runtime::tests::{open_test_session_store, stored_operations};
     use nxa_core::{
         ApprovedScope, M0_REVISION, NormalizedArgs, ProviderCapabilities, TurnFinished,
         UsageFinality,
@@ -15788,7 +15826,7 @@ mod cov_runtime_topup_private {
             std::process::id(),
             next_incarnation()
         ));
-        let mut store = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let mut store = open_test_session_store(&directory);
         let provider = Arc::new(ScriptedProvider::new(Vec::new()));
         let read = Arc::new(ScriptedTool::new("host_read", None));
         let run = run_id("persistent-tool");
@@ -15802,6 +15840,13 @@ mod cov_runtime_topup_private {
         )
         .unwrap();
         store.initialize_session(&checkpoint).unwrap();
+        store
+            .append_source_items(
+                &active.session,
+                &run,
+                &[ModelContextItem::user_text("read something").unwrap()],
+            )
+            .unwrap();
         // This fixture starts after model admission; its context is outside
         // this operation-record-focused test.
         active.source_cursor = 1;
@@ -15814,7 +15859,7 @@ mod cov_runtime_topup_private {
             provider,
             vec![ToolRegistration::read(read.clone())],
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .unwrap();
         let call = read_call(&run, call_id("persistent-tool"));
@@ -15833,9 +15878,8 @@ mod cov_runtime_topup_private {
         });
         drop(runtime);
 
-        let reopened = nxa_session::FileSessionStore::open(&directory).unwrap();
-        let journal =
-            std::fs::read_to_string(directory.join("session-store.operations.jsonl")).unwrap();
+        let reopened = open_test_session_store(&directory);
+        let journal = stored_operations(&directory);
         assert!(journal.contains("run-persistent-tool"));
         assert!(journal.contains("call-persistent-tool"));
         assert!(journal.contains("succeeded"));
@@ -15962,7 +16006,7 @@ mod cov_runtime_topup_private {
             std::process::id(),
             next_incarnation()
         ));
-        let mut store = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let mut store = open_test_session_store(&directory);
         let mut active = active_for(&run);
         store
             .initialize_session(
@@ -15976,6 +16020,13 @@ mod cov_runtime_topup_private {
                 .unwrap(),
             )
             .unwrap();
+        store
+            .append_source_items(
+                &active.session,
+                &run,
+                &[ModelContextItem::user_text("read something").unwrap()],
+            )
+            .unwrap();
         active.source_cursor = 1;
         let (runtime, _streams) = Runtime::try_new_with_session_store(
             RuntimeConfig {
@@ -15986,7 +16037,7 @@ mod cov_runtime_topup_private {
             Arc::new(ScriptedProvider::new(Vec::new())),
             vec![ToolRegistration::read(tool.clone())],
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .unwrap();
         let call = read_call(&run, call_id("unavailable"));
@@ -16014,8 +16065,7 @@ mod cov_runtime_topup_private {
             assert_eq!(active.outcomes[0].effect, EffectState::KnownApplied);
         });
         drop(runtime);
-        let journal =
-            std::fs::read_to_string(directory.join("session-store.operations.jsonl")).unwrap();
+        let journal = stored_operations(&directory);
         assert!(journal.contains("call-unavailable"));
         assert!(journal.contains("known_applied"));
         std::fs::remove_dir_all(directory).unwrap();
@@ -16086,7 +16136,7 @@ mod cov_runtime_topup_private {
             std::process::id(),
             next_incarnation()
         ));
-        let store = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let store = open_test_session_store(&directory);
         let mut body = "a".repeat(4096);
         body.push_str("middle-marker");
         body.push_str(&"b".repeat(4096));
@@ -16113,7 +16163,7 @@ mod cov_runtime_topup_private {
             provider.clone(),
             vec![ToolRegistration::process(tool)],
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .unwrap();
         test_rt().block_on(async {
@@ -16139,7 +16189,7 @@ mod cov_runtime_topup_private {
             assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
         });
         drop(runtime);
-        let reopened = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let reopened = open_test_session_store(&directory);
         let session = SessionId::new("sess-1").unwrap();
         let records = reopened.load_source_records(&session, 0, 32).unwrap();
         assert!(records.iter().any(|record| matches!(
@@ -16159,7 +16209,7 @@ mod cov_runtime_topup_private {
             std::process::id(),
             next_incarnation()
         ));
-        let store = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let store = open_test_session_store(&directory);
         let tools = (0..nxa_core::provider::MAX_TOOL_DEFINITIONS)
             .map(|index| {
                 ToolRegistration::read(Arc::new(ScriptedTool::new(&format!("tool-{index}"), None)))
@@ -16174,7 +16224,7 @@ mod cov_runtime_topup_private {
             Arc::new(ScriptedProvider::new(Vec::new())),
             tools,
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .unwrap();
         assert_eq!(
@@ -16199,7 +16249,7 @@ mod cov_runtime_topup_private {
             std::process::id(),
             next_incarnation()
         ));
-        let store = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let store = open_test_session_store(&directory);
         let (runtime, _streams) = Runtime::try_new_with_session_store(
             RuntimeConfig {
                 limits: Limits::m0_test(),
@@ -16209,7 +16259,7 @@ mod cov_runtime_topup_private {
             Arc::new(ScriptedProvider::new(Vec::new())),
             Vec::new(),
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .unwrap();
         assert!(
@@ -16242,7 +16292,7 @@ mod cov_runtime_topup_private {
             std::process::id(),
             next_incarnation()
         ));
-        let store = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let store = open_test_session_store(&directory);
         let provider = Arc::new(ScriptedProvider::new(vec![stop_turn("durable answer")]));
         let (runtime, mut streams) = Runtime::try_new_with_session_store(
             RuntimeConfig {
@@ -16253,7 +16303,7 @@ mod cov_runtime_topup_private {
             provider,
             Vec::new(),
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .unwrap();
 
@@ -16280,7 +16330,7 @@ mod cov_runtime_topup_private {
         });
         drop(runtime);
 
-        let reopened = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let reopened = open_test_session_store(&directory);
         let session = SessionId::new("sess-1").unwrap();
         let records = reopened.load_source_records(&session, 0, 10).unwrap();
         assert_eq!(records.len(), 2);
@@ -16310,7 +16360,7 @@ mod cov_runtime_topup_private {
             ModelContextItem::user_text("perform a read").unwrap(),
             ModelContextItem::assistant_call("item-call", "provider-ref", call.clone()).unwrap(),
         ];
-        let mut store = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let mut store = open_test_session_store(&directory);
         store
             .initialize_session(
                 &SessionCheckpoint::new(
@@ -16338,7 +16388,7 @@ mod cov_runtime_topup_private {
             provider.clone(),
             vec![ToolRegistration::read(tool.clone())],
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .unwrap();
         test_rt().block_on(async {
@@ -16412,7 +16462,7 @@ mod cov_runtime_topup_private {
             assert_eq!(tool.execution_count(), 0, "old call is never replayed");
         });
         drop(runtime);
-        let reopened = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let reopened = open_test_session_store(&directory);
         assert_eq!(reopened.last_source_sequence(&session).unwrap(), 4);
         drop(reopened);
         std::fs::remove_dir_all(directory).unwrap();
@@ -16512,8 +16562,8 @@ mod cov_runtime_topup_private {
             std::process::id(),
             next_incarnation()
         ));
-        let store = nxa_session::FileSessionStore::open(&directory).unwrap();
-        let handle = SessionStoreHandle::new(Box::new(store));
+        let store = open_test_session_store(&directory);
+        let handle = SessionStoreHandle::new(store);
         let (first, mut streams) = Runtime::try_new_with_session_store_handle(
             RuntimeConfig {
                 limits: Limits::m0_test(),
@@ -16570,7 +16620,7 @@ mod cov_runtime_topup_private {
         drop(first);
         drop(second);
         drop(handle);
-        let reopened = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let reopened = open_test_session_store(&directory);
         assert_eq!(
             reopened
                 .last_source_sequence(&SessionId::new("sess-shared").unwrap())
@@ -16602,7 +16652,7 @@ mod cov_runtime_topup_private {
             active.source_cursor = active.conversation.len();
             let original = active.conversation.clone();
             let session = active.session.clone();
-            let mut store = nxa_session::FileSessionStore::open(&directory).unwrap();
+            let mut store = open_test_session_store(&directory);
             store
                 .initialize_session(
                     &SessionCheckpoint::new(
@@ -16632,7 +16682,7 @@ mod cov_runtime_topup_private {
                 provider,
                 Vec::new(),
                 ModelInstructions::default(),
-                Box::new(store),
+                store,
             )
             .unwrap();
             if mode < 2 {
@@ -16685,7 +16735,7 @@ mod cov_runtime_topup_private {
                 );
             });
             drop(runtime);
-            let reopened = nxa_session::FileSessionStore::open(&directory).unwrap();
+            let reopened = open_test_session_store(&directory);
             let records = reopened.load_source_records(&session, 0, 10).unwrap();
             assert_eq!(records.len(), 4, "mode {mode}");
             assert_eq!(
@@ -16777,7 +16827,7 @@ mod cov_runtime_topup_private {
         let original = active.conversation.clone();
         let recent = groups[2..].concat();
         let session = active.session.clone();
-        let mut store = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let mut store = open_test_session_store(&directory);
         store
             .initialize_session(
                 &SessionCheckpoint::new(
@@ -16809,7 +16859,7 @@ mod cov_runtime_topup_private {
             provider.clone(),
             Vec::new(),
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .unwrap();
         test_rt().block_on(async {
@@ -16927,7 +16977,7 @@ mod cov_runtime_topup_private {
             );
         });
         drop(runtime);
-        let reopened = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let reopened = open_test_session_store(&directory);
         let records = reopened.load_source_records(&session, 0, 100).unwrap();
         assert_eq!(records.len(), original.len() + 1);
         assert_eq!(
@@ -17160,7 +17210,7 @@ mod cov_runtime_topup_private {
             std::process::id(),
             next_incarnation()
         ));
-        let store = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let store = open_test_session_store(&directory);
         let read = Arc::new(ScriptedTool::new("host_read", None));
         let provider = Arc::new(ScriptedProvider::new(vec![
             {
@@ -17191,7 +17241,7 @@ mod cov_runtime_topup_private {
             provider,
             vec![ToolRegistration::read(read.clone())],
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .unwrap();
         let command = SubmitCommand::new(
@@ -17218,7 +17268,7 @@ mod cov_runtime_topup_private {
         assert_eq!(read.execution_count(), 1);
         drop(runtime);
 
-        let reopened = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let reopened = open_test_session_store(&directory);
         let session = SessionId::new("sess-1").unwrap();
         let records = reopened.load_source_records(&session, 0, 10).unwrap();
         assert_eq!(records.len(), 4);
@@ -17245,7 +17295,7 @@ mod cov_runtime_topup_private {
             std::process::id(),
             next_incarnation()
         ));
-        let mut store = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let mut store = open_test_session_store(&directory);
         let run = run_id("cancel-during-tool");
         let call = read_call(&run, call_id("cancel-during-tool"));
         let mut active = active_for(&run);
@@ -17282,7 +17332,7 @@ mod cov_runtime_topup_private {
             provider,
             vec![ToolRegistration::read(read.clone())],
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .unwrap();
         test_rt().block_on(async {
@@ -17349,7 +17399,7 @@ mod cov_runtime_topup_private {
             "continuation never replays the tool"
         );
         drop(runtime);
-        let reopened = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let reopened = open_test_session_store(&directory);
         let records = reopened.load_source_records(&session, 0, 10).unwrap();
         assert_eq!(records.len(), 5);
         assert!(matches!(
@@ -17371,7 +17421,7 @@ mod cov_runtime_topup_private {
             std::process::id(),
             next_incarnation()
         ));
-        let store = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let store = open_test_session_store(&directory);
         let provider = Arc::new(ScriptedProvider::new(Vec::new()));
         let read = Arc::new(ScriptedTool::new("host_read", None));
         let (runtime, _streams) = Runtime::try_new_with_session_store(
@@ -17383,7 +17433,7 @@ mod cov_runtime_topup_private {
             provider,
             vec![ToolRegistration::read(read.clone())],
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .unwrap();
 
@@ -17424,7 +17474,7 @@ mod cov_runtime_topup_private {
             std::process::id(),
             next_incarnation()
         ));
-        let mut store = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let mut store = open_test_session_store(&directory);
         let provider = Arc::new(ScriptedProvider::new(Vec::new()));
         let read = Arc::new(ScriptedTool::new("host_read", None));
         let run = run_id("persistent-outcome-failure");
@@ -17438,6 +17488,13 @@ mod cov_runtime_topup_private {
         )
         .unwrap();
         store.initialize_session(&checkpoint).unwrap();
+        store
+            .append_source_items(
+                &active.session,
+                &run,
+                &[ModelContextItem::user_text("read something").unwrap()],
+            )
+            .unwrap();
         active.source_cursor = 1;
         let (runtime, mut streams) = Runtime::try_new_with_session_store(
             RuntimeConfig {
@@ -17448,7 +17505,7 @@ mod cov_runtime_topup_private {
             provider,
             vec![ToolRegistration::read(read.clone())],
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .unwrap();
 

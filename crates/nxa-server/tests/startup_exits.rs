@@ -138,11 +138,29 @@ fn container_image_without_a_sha256_digest_exits_two() {
 #[cfg(unix)]
 #[test]
 fn a_locked_session_store_exits_one() {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
     let fixture = Fixture::new("locked-store");
     let config = fixture.valid_config();
     let base = fixture.base_config(r#"{"revision":1}"#);
     let store = fixture.path("store");
-    let _owner = nxa_session::FileSessionStore::open(&store).unwrap();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&store)
+        .unwrap();
+    let lock_path = store.join("session-store.lock");
+    let synthetic = b"synthetic writer lock\n";
+    let mut owner = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&lock_path)
+        .unwrap();
+    owner.write_all(synthetic).unwrap();
+    owner.sync_all().unwrap();
+    owner.lock().unwrap();
     let output = run(
         &config,
         &base,
@@ -154,6 +172,8 @@ fn a_locked_session_store_exits_one() {
         String::from_utf8(output.stderr).unwrap(),
         "nxa-server: cannot open session store (session store already has a writer)\n"
     );
+    assert_eq!(std::fs::read(&lock_path).unwrap(), synthetic);
+    assert_eq!(std::fs::read_dir(&store).unwrap().count(), 1);
 }
 
 #[test]

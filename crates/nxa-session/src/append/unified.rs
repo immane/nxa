@@ -88,7 +88,76 @@ fn is_unified(root: &Path) -> Result<bool, AgentError> {
     Ok(first[0] == b'[')
 }
 
+// A project fork shares the store guards, never a session writer or read cache.
+pub(super) struct Binding {
+    workspace: Option<(ProjectMapping, PathBuf)>,
+    sibling_guard: Option<File>,
+    store_guard: File,
+}
+
+impl Binding {
+    pub(super) fn try_clone(&self) -> Result<Self, AgentError> {
+        Ok(Self {
+            workspace: self.workspace.clone(),
+            sibling_guard: self
+                .sibling_guard
+                .as_ref()
+                .map(File::try_clone)
+                .transpose()
+                .map_err(io_error)?,
+            store_guard: self.store_guard.try_clone().map_err(io_error)?,
+        })
+    }
+}
+
+impl AppendOnlySessionStore {
+    pub(crate) fn bind_workspace(mut self, mapping: ProjectMapping, workspace: PathBuf) -> Self {
+        self.binding.workspace = Some((mapping, workspace));
+        self
+    }
+
+    pub(super) fn check_scope(&self) -> Result<(), AgentError> {
+        if let Some((mapping, workspace)) = &self.binding.workspace
+            && self.project.as_ref() != Some(&mapping.resolve(workspace)?)
+        {
+            return Err(session_unavailable_error());
+        }
+        Ok(())
+    }
+}
+
 impl DirectorySessionStore {
+    /// Opens a new or existing revision-6 store, never a v5 snapshot root.
+    pub fn open_append_only(
+        directory: impl Into<PathBuf>,
+    ) -> Result<AppendOnlySessionStore, AgentError> {
+        Self::open_normal(directory.into(), Some(DEFAULT_PROJECT_ID.into()), None)
+    }
+
+    fn open_normal(
+        root: PathBuf,
+        project: Option<String>,
+        sibling_guard: Option<File>,
+    ) -> Result<AppendOnlySessionStore, AgentError> {
+        prepare_directory(&root)?;
+        let guard = lock_file(&root.join("session-store.lock"))?;
+        guard
+            .try_lock_shared()
+            .map_err(|_| store_error("session store already has a writer"))?;
+        let store = AppendOnlySessionStore::from_binding(
+            root,
+            UnixStoreMode::Normal,
+            project,
+            Binding {
+                workspace: None,
+                sibling_guard,
+                store_guard: guard,
+            },
+        );
+        store.initialize()?;
+        Ok(store)
+    }
+
     /// Shared opener for a Unix append-only store. Normal use may create the
     /// store; inspection and maintenance open only existing data with all
     /// required coordination locks present and private.
@@ -120,22 +189,21 @@ impl DirectorySessionStore {
         {
             return Err(store_error("migration required"));
         }
-        let legacy = existing(&root.join("session-store.lock"), false)?;
-        legacy
+        let store_guard = existing(&root.join("session-store.lock"), false)?;
+        store_guard
             .try_lock_shared()
             .map_err(|_| store_error("session store already has a writer"))?;
         existing(&root.join("index.lock"), false)?;
-        Ok(AppendOnlySessionStore {
+        Ok(AppendOnlySessionStore::from_binding(
             root,
-            project: None,
             mode,
-            workspace: None,
-            migration_guard: Some(guard),
-            _legacy_guard: legacy,
-            writers: HashMap::new(),
-            provisional: HashSet::new(),
-            read_cache: Mutex::new(None),
-        })
+            None,
+            Binding {
+                workspace: None,
+                sibling_guard: Some(guard),
+                store_guard,
+            },
+        ))
     }
 
     /// Open only existing metadata as an explicit maintenance capability.
@@ -179,9 +247,6 @@ impl DirectorySessionStore {
                 "session migration required; see the session store guide",
             ));
         }
-        let mut store = Self::open_append_only(root)?;
-        store.project = None;
-        store.migration_guard = Some(guard);
-        Ok(store)
+        Self::open_normal(root, None, Some(guard))
     }
 }

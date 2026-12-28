@@ -1955,12 +1955,14 @@ async fn forward_events(
         Some("backend exited; outcome unknown".to_owned());
 }
 
+#[cfg(all(test, feature = "in-process", unix))]
+pub(crate) use nxa_tui_local::tui_mutation_ownership;
 #[cfg(all(test, feature = "in-process"))]
 pub(crate) use nxa_tui_local::{
     ActiveProvider, LiveResolve, PerRunProvider, adapter_satisfies_tui_requirements, admit_adapter,
     build_demo_runtime, build_live_runtime, build_live_runtime_with_store, live_failure,
     live_resolve_for_session_error, resolve_live_adapter, resolve_live_adapter_with_config,
-    tui_mutation_ownership, tui_provider_capabilities,
+    tui_provider_capabilities,
 };
 
 #[cfg(all(test, feature = "session-tasks-internal"))]

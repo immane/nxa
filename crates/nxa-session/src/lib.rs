@@ -1,8 +1,8 @@
 //! Session state and recovery boundary, currently providing local persistence.
 //!
-//! Production stores currently use bounded snapshots plus operation journals.
-//! The opt-in Unix append-only store uses per-session logs, sparse source
-//! offsets and a streamed metadata index. Neither opens the other's format.
+//! macOS and Linux use revision-6 per-session logs, sparse source offsets
+//! and a streamed metadata index. The Windows Desktop snapshot adapter
+//! remains separate until native revision-6 storage passes acceptance.
 //! Runtime integration is opt-in through an injected store. The bounded recovery
 //! API validates selected history without interpreting it as executable work.
 //! Model calls, tool dispatch, approvals, and cancellation belong to runtime;
@@ -398,11 +398,13 @@ pub struct DirectorySessionStore {
 }
 
 fn session_hex(session: &SessionId) -> String {
-    session
-        .as_str()
-        .bytes()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut name = String::with_capacity(session.as_str().len() * 2);
+    for byte in session.as_str().bytes() {
+        name.push(HEX[usize::from(byte >> 4)] as char);
+        name.push(HEX[usize::from(byte & 15)] as char);
+    }
+    name
 }
 
 impl DirectorySessionStore {

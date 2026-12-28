@@ -41,13 +41,15 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(all(test, feature = "in-process", unix))]
+use self::backend::tui_mutation_ownership;
 #[cfg(all(test, feature = "in-process"))]
 use self::backend::{
     ActiveProvider, LiveResolve, LiveSelection, PerRunProvider, adapter_satisfies_tui_requirements,
     admit_adapter, build_live_runtime, build_live_runtime_with_store, frozen_submit_model,
     live_failure, live_resolve_for_session_error, resolve_live_adapter,
-    resolve_live_adapter_with_config, take_selection_for_run, tui_mutation_ownership,
-    tui_provider_capabilities, wiring_notice,
+    resolve_live_adapter_with_config, take_selection_for_run, tui_provider_capabilities,
+    wiring_notice,
 };
 use crate as nxa_tui;
 use crossterm::event::{
@@ -7780,26 +7782,58 @@ mod cov_main_topup {
         .expect("valid saved checkpoint")
     }
 
+    fn open_saved_store(
+        directory: &std::path::Path,
+        checkpoints: &[nxa_core::SessionCheckpoint],
+    ) -> SessionStoreHandle {
+        use nxa_core::SessionStore;
+        let save = |store: &mut dyn SessionStore, checkpoint: &nxa_core::SessionCheckpoint| {
+            store.initialize_session(checkpoint).expect("save history");
+            let items: Vec<_> = checkpoint
+                .messages()
+                .iter()
+                .filter(|message| message.complete && message.source == "user")
+                .map(|message| {
+                    nxa_core::provider::ModelContextItem::user_text(message.text.as_str())
+                        .expect("valid saved message")
+                })
+                .collect();
+            if !items.is_empty() {
+                let run = nxa_core::RunId::new(format!("run-{}", checkpoint.session().as_str()))
+                    .expect("valid saved run id");
+                store
+                    .append_source_items(checkpoint.session(), &run, &items)
+                    .expect("save source history");
+            }
+        };
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let mut store = nxa_session::DirectorySessionStore::open_unified(directory)
+                .expect("store opens")
+                .for_project("default")
+                .expect("default project opens");
+            for checkpoint in checkpoints {
+                save(&mut store, checkpoint);
+                store.close_session(checkpoint.session());
+            }
+            SessionStoreHandle::new(Box::new(store))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let mut store =
+                nxa_session::DirectorySessionStore::open(directory).expect("store opens");
+            for checkpoint in checkpoints {
+                save(&mut store, checkpoint);
+            }
+            SessionStoreHandle::new(Box::new(store))
+        }
+    }
+
     #[tokio::test]
     async fn session_picker_restores_saved_history_and_deduplicates_live_sessions() {
-        use nxa_core::SessionStore;
-
         let directory = session_store_test_directory();
-        let mut store = nxa_session::DirectorySessionStore::open_unified(&directory)
-            .unwrap()
-            .for_project("default")
-            .unwrap();
         let checkpoint = saved_checkpoint("sess-saved-picker");
-        store.initialize_session(&checkpoint).unwrap();
-        store
-            .append_source_items(
-                checkpoint.session(),
-                &RunId::new("run-saved-picker").unwrap(),
-                &[nxa_core::provider::ModelContextItem::user_text("saved conversation").unwrap()],
-            )
-            .unwrap();
-        store.close_session(checkpoint.session());
-        let store = SessionStoreHandle::new(Box::new(store));
+        let store = open_saved_store(&directory, std::slice::from_ref(&checkpoint));
         let mut sessions = registry();
         let (runtime, streams, _) =
             build_live_runtime_with_store(sessions.backend.template(), Some(store.clone()))
@@ -8074,8 +8108,6 @@ mod cov_main_topup {
 
     #[tokio::test]
     async fn session_delete_command_refuses_active_and_background_live_slots() {
-        use nxa_core::SessionStore;
-
         let directory = session_store_test_directory();
         let mut sessions = registry();
         sessions
@@ -8085,13 +8117,7 @@ mod cov_main_topup {
             saved_checkpoint("sess-test-1"),
             saved_checkpoint("sess-test-2"),
         ];
-        let mut store = nxa_session::DirectorySessionStore::open(&directory).expect("store opens");
-        for checkpoint in &checkpoints {
-            store
-                .initialize_session(checkpoint)
-                .expect("save live history");
-        }
-        install_store(&mut sessions, SessionStoreHandle::new(Box::new(store)));
+        install_store(&mut sessions, open_saved_store(&directory, &checkpoints));
 
         for checkpoint in &checkpoints {
             execute_session_command(
@@ -8113,7 +8139,7 @@ mod cov_main_topup {
         assert_eq!(sessions.active, 0);
         drop(sessions);
 
-        let store = nxa_session::DirectorySessionStore::open(&directory).expect("store reopens");
+        let store = open_saved_store(&directory, &[]);
         for checkpoint in checkpoints {
             assert_eq!(
                 store
@@ -8128,16 +8154,14 @@ mod cov_main_topup {
 
     #[tokio::test]
     async fn session_delete_command_removes_an_old_saved_session_only() {
-        use nxa_core::SessionStore;
-
         let directory = session_store_test_directory();
         let live = saved_checkpoint("sess-test-1");
         let old = saved_checkpoint("sess-old");
-        let mut store = nxa_session::DirectorySessionStore::open(&directory).expect("store opens");
-        store.initialize_session(&live).expect("save live history");
-        store.initialize_session(&old).expect("save old history");
         let mut sessions = registry();
-        install_store(&mut sessions, SessionStoreHandle::new(Box::new(store)));
+        install_store(
+            &mut sessions,
+            open_saved_store(&directory, &[live.clone(), old.clone()]),
+        );
 
         execute_session_command(&mut sessions, &SessionArgs::Delete("sess-old".to_owned())).await;
         finish_maintenance(&mut sessions).await;
@@ -8147,7 +8171,7 @@ mod cov_main_topup {
         assert_eq!(sessions.active, 0);
         drop(sessions);
 
-        let store = nxa_session::DirectorySessionStore::open(&directory).expect("store reopens");
+        let store = open_saved_store(&directory, &[]);
         let saved = store.list_sessions(10).expect("list remaining sessions");
         assert_eq!(saved.len(), 1);
         assert_eq!(&saved[0].session, live.session());
@@ -8383,6 +8407,7 @@ mod cov_main_topup {
     }
 
     #[test]
+    #[cfg(unix)]
     fn slots_sharing_one_mutation_ownership_reject_a_concurrent_claim() {
         let root = temp_config_dir("shared-mutation-ownership");
         std::fs::write(root.join("target.txt"), "before").expect("target writes");
@@ -9399,6 +9424,7 @@ mod cov_main_topup {
         assert!(handle_key(&mut front, &runtime, press(KeyCode::Enter)).await);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn local_skill_preview_opens_without_submitting_or_recording_its_body() {
         let (runtime, _streams) = build_runtime().expect("demo wiring is valid");
@@ -9429,6 +9455,29 @@ mod cov_main_topup {
         assert!(!handle_key(&mut front, &runtime, press(KeyCode::Esc)).await);
         assert!(!front.state.help_open());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(not(unix))]
+    #[tokio::test]
+    async fn local_skills_report_unsupported_on_windows() {
+        let (runtime, _streams) = build_runtime().expect("demo wiring is valid");
+        let mut front = Frontend::new(session());
+        front.backend_is_stdio = true;
+        let message = "Local Skills are unavailable on this platform.";
+        assert_eq!(local_skill_document(None, None), Err(message));
+        assert_eq!(
+            local_skill_document(None, Some("user:review")),
+            Err(message)
+        );
+        type_command(&mut front, "skills user:review");
+        assert!(!handle_key(&mut front, &runtime, press(KeyCode::Enter)).await);
+        assert!(!front.state.help_open());
+        assert!(front.state.active_run().is_none());
+        assert!(
+            transcript(&front).contains(message),
+            "{}",
+            transcript(&front)
+        );
     }
 
     fn test_catalog_client(paths: &[&str]) -> (CatalogClient, Arc<backend::TestCatalogClient>) {

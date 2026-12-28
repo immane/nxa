@@ -191,7 +191,7 @@ and opt-in completion delivery through `nxa-schedule`.
 
 Current milestone and proposed follow-ups, in development order:
 
-1. [Task 25: Core stabilization and modularization](tasks/25-core-stabilization-and-modularization.md) — [0.6.0-beta candidate](releases/v0.6.0-beta.md), [core inventory](tasks/25-core-stabilization-and-modularization.md#release-inventory), [distribution and migration](tasks/25-core-stabilization-and-modularization.md#25f--independent-distribution-and-migration) and [Task 26–28 boundary review](tasks/25-core-stabilization-and-modularization.md#check-the-boundary-against-the-next-three-tasks). `0.6.x` is the final core repair window before the `0.7` baseline.
+1. [Task 25: Core stabilization and modularization](tasks/25-core-stabilization-and-modularization.md) — [0.6.0-beta release](releases/v0.6.0-beta.md), [core inventory](tasks/25-core-stabilization-and-modularization.md#release-inventory), [distribution and migration](tasks/25-core-stabilization-and-modularization.md#25f--independent-distribution-and-migration) and [Task 26–28 boundary review](tasks/25-core-stabilization-and-modularization.md#check-the-boundary-against-the-next-three-tasks). `0.6.x` is the final core repair window before the `0.7` baseline.
 2. [Task 26: Conversation rewind](tasks/26-conversation-rewind.md) — return to a user message and edit it before resubmitting.
 3. [Task 27: Foreground to background](tasks/27-foreground-to-background.md) — move a running command into `/tasks` without restarting it.
 4. [Task 28: Code checkpoints](tasks/28-code-checkpoints.md) — restore tracked file edits through an optional extension, independently or alongside rewind.

@@ -1367,15 +1367,12 @@ fn task_views_reject_strict_and_restored_sessions() {
     );
 
     use nxa_core::{STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore};
-    use std::os::unix::fs::PermissionsExt;
 
     let root = FixtureRoot::new();
     let private = FixtureRoot::new();
-    let store_dir = private.0.join("store");
-    std::fs::create_dir(&store_dir).unwrap();
-    std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let mut store = nxa_session::FileSessionStore::open(&store_dir).unwrap();
-    store
+    let store = nxa_session::DirectorySessionStore::open_unified(&private.0.join("store")).unwrap();
+    let mut writer = store.for_project("default").unwrap();
+    writer
         .initialize_session(
             &SessionCheckpoint::new(
                 SessionId::new("restored-taskless").unwrap(),
@@ -1387,6 +1384,7 @@ fn task_views_reject_strict_and_restored_sessions() {
             .unwrap(),
         )
         .unwrap();
+    drop(writer);
     let mut config = UserConfig::default_config();
     config
         .add_provider(

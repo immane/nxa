@@ -41,7 +41,7 @@
 
 請 nxa 追查錯誤、解釋程式碼庫，或進行變更並執行檢查。在終端機中，按 **Tab** 可在 **Plan** 與 **Build** 之間切換。在 Web 用戶端中，選擇 **Read only** 即可進行調查，而不會編輯檔案或執行指令。相同的 Rust 執行環境同時驅動這兩種介面與桌面應用程式。
 
-**[0.6.0-beta 候選版](../releases/v0.6.0-beta.md)**：在 macOS 與 Linux 上，無須安裝 Docker、外掛或 SDK，即可瀏覽專案、跨檔案修改程式碼、執行檢查並修正發現的問題。從 v0.5.4-beta.1 升級時，現有設定、已儲存的工作階段與外掛授權都會保留。
+**[v0.6.0-beta 已發佈](https://github.com/immane/nxa/releases/tag/v0.6.0-beta)**：在 macOS 與 Linux 上，無須安裝 Docker、外掛或 SDK，即可瀏覽專案、跨檔案修改程式碼、執行檢查並修正發現的問題。從 v0.5.4-beta.1 升級時，現有設定、已儲存的工作階段與外掛授權都會保留。
 
 ## 實際效果
 
@@ -113,8 +113,8 @@ flowchart TB
 
 | 量測項目 | 結果 |
 | --- | --- |
-| [Apple Silicon DMG，本機 0.6.0-beta 候選版本](../measurements.md#task-25-combined-macos-builds) | **1,457,770 位元組** — App、Web 用戶端、伺服器、CLI 與 TUI 可全部放入一張 1.44 MB 的軟碟。 |
-| [同一 Mac 版本的本機伺服器](../measurements.md#task-25-combined-macos-builds) | 未設定模型供應商時，七次啟動到首次通過健康檢查的耗時中位數為 **18.5 ms**，閒置時的 RSS 中位數為 **7.53 MiB**。 |
+| [Apple Silicon DMG，已發佈的 v0.6.0-beta](https://github.com/immane/nxa/releases/tag/v0.6.0-beta) | **1,453,034 位元組** — App、Web 用戶端、伺服器、CLI 與 TUI 可全部放入一張 1.44 MB 的軟碟。 |
+| [本機伺服器，0.6.0-beta 候選版本量測](../measurements.md#task-25-combined-macos-builds) | 未設定模型供應商時，七次啟動到首次通過健康檢查的耗時中位數為 **18.5 ms**，閒置時的 RSS 中位數為 **7.53 MiB**。 |
 | [終端機暖啟動，M0 參考建置](../tasks/04-m0-gates.md) | Linux x86_64 為 **12.4 ms** · macOS arm64 為 **32.3 ms**（每個主機 30 次啟動，至首次輸入回應的中位數時間，不含模型延遲）。 |
 | 在本機 Playground VM 中經過 10 回合後的 TUI + Headless | **3.35 MiB** 比例集大小（PSS）· **7.63 MiB** 加總常駐集大小（RSS）。 |
 
@@ -157,13 +157,13 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 - **審查變更。** 搜尋專案、跨檔案追蹤呼叫，並使用沙箱化指令執行檢查。在編輯前請 nxa 解釋差異。
 - **選擇你的模型。** 使用 Free、連接 DeepSeek、OpenAI、Anthropic 或 OpenRouter 等供應商，或在[本機執行 Ollama](../../QUICKSTART.md#test-a-real-llm-local-ollama-end-to-end)。
 - **在代理程式執行期間繼續作業。** 在 Web 與桌面端中，可以將後續提示排入佇列、引導下一個回合，或提出獨立的 `/btw` 問題。在受支援的本機專案上，Helpers 可以平行探索或編輯各自獨立的檔案。
-- **檢查背景命令。** 在 macOS 或 Linux 上新建的本機開發工作階段中，可在 Web 或封裝的 TUI 中使用 `/tasks` 查看最近的輸出或停止命令。此候選版本修正了一個在多個命令同時產生輸出時可能遺失位元組的錯誤。
+- **檢查背景命令。** 在 macOS 或 Linux 上新建的本機開發工作階段中，可在 Web 或封裝的 TUI 中使用 `/tasks` 查看最近的輸出或停止命令。此版本修正了一個在多個命令同時產生輸出時可能遺失位元組的錯誤。
 - **從上次中斷處繼續。** 在 macOS 上，關閉 App 中的對話後，可在 TUI 中繼續。還原工作階段絕不會重播工具呼叫。
 - **自動化任務。** 使用 `nxa run "Explain HTTP 429"` 傳送[無需工具的提示詞](../../QUICKSTART.md#run-one-prompt-from-the-command-line)，或從 [Python](../../extensions/sdk/python/README.md)、[Rust](../../extensions/sdk/rust/README.md) 或 [TypeScript](../../extensions/sdk/typescript/README.md) 驅動 Headless 工作階段。
 
 ## 開始使用
 
-下方的安裝程式會取得已發行的版本。若要在發行前試用候選版本，請[從原始碼建置](../../QUICKSTART.md#start-from-source)。在 macOS 或 Linux 上，如果你是從 v0.5.2-beta.4 或較舊版本升級，請先閱讀[升級指南](../releases/v0.5.2-beta.1.md)。獨立遷移指令碼僅適用於 macOS。
+**在 macOS 或 Linux 上升級？**請先閱讀[發行說明](../releases/v0.6.0-beta.md)。下方的安裝程式會取得 `v0.6.0-beta`，並保留你在 v0.5.4-beta.1 的設定、已儲存的 v6 工作階段與外掛授權。如果工作階段儲存格式為 v5 或更早版本，請[先備份舊資料再重新開始](../contracts/04-session-store.md#compatibility-and-legacy-layouts-clean-cut)。目前的儲存系統不會匯入或轉換舊快照。
 
 **終端機 · macOS Apple Silicon / Linux x86_64**
 
@@ -348,7 +348,7 @@ sequenceDiagram
 
 ## 專案狀態
 
-**0.6.0-beta 是發行候選版。** `0.6.x` 系列專注於修正與相容性。應用程式層級的擴充功能控制仍屬實驗性且需選擇性啟用。請參閱[候選版本說明](../releases/v0.6.0-beta.md)、[平台檢查與剩餘發行步驟](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)與[參與貢獻指南](../../CONTRIBUTING.md)。
+**v0.6.0-beta 已發佈。** `0.6.x` 系列專注於修正與相容性。應用程式層級的擴充功能控制仍屬實驗性且需選擇性啟用。請參閱[發行說明](../releases/v0.6.0-beta.md)、[平台檢查與發行記錄](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)與[參與貢獻指南](../../CONTRIBUTING.md)。
 
 ### 測試與證據
 

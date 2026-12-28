@@ -47,7 +47,7 @@ use nxa_bootstrap::inbox::{
     Decision as InboxDecision, InboxInput, PendingPrompt, PromptInbox, PromptReceipt,
     PromptReceiptState,
 };
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use nxa_bootstrap::inbox::{MAX_WAITING_PROMPT_BYTES, MAX_WAITING_PROMPTS};
 use nxa_config::ToolsSettings;
 use nxa_config::settings::{ProviderSettings, ServerSettings};
@@ -65,8 +65,10 @@ use nxa_core::{ModelRequest, ProviderCapabilities, ProviderContext, ProviderEven
 use nxa_fakes::FakeProvider;
 #[cfg(all(test, unix))]
 use nxa_fakes::FakeTool;
+#[cfg(unix)]
+use nxa_runtime::Policy;
 use nxa_runtime::transport::{OrderedEventConsumer, is_control_payload};
-use nxa_runtime::{Policy, Runtime, SessionStoreHandle};
+use nxa_runtime::{Runtime, SessionStoreHandle};
 
 #[cfg(any(
     unix,
@@ -6478,6 +6480,33 @@ fn desktop_login_code_matches(expected: &str, candidate: &str) -> bool {
             == 0
 }
 
+/// Serves one request on a loopback socket and returns the raw response.
+#[cfg(test)]
+pub(crate) fn loopback_exchange(server: &Arc<Server>, request: &str) -> String {
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker_server = Arc::clone(server);
+    let worker = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        worker_server.handle_connection(stream);
+    });
+    let mut client = TcpStream::connect(address).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    client
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(client, "{request} HTTP/1.1\r\nhost: {address}\r\n\r\n").unwrap();
+    let mut wire = String::new();
+    client.read_to_string(&mut wire).unwrap();
+    worker.join().unwrap();
+    wire
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -6942,9 +6971,8 @@ mod tests {
             let (mut server, runtime) = server_with_gated_config();
             server.set_auth_token(&"a".repeat(64)).unwrap();
             server.set_session_store(SessionStoreHandle::new(Box::new(
-                nxa_session::FileSessionStore::open(&directory).unwrap(),
+                nxa_session::DirectorySessionStore::open_unified(&directory).unwrap(),
             )));
-            server.load_session_projects(&directory).unwrap();
             server.set_projects(catalog.clone(), None);
             let mode = if step == 1 {
                 server.set_container_allocation(nxa_container::ContainerAllocation::Dedicated);
@@ -7076,8 +7104,10 @@ mod tests {
         ));
         let session = SessionId::new("sess-web-persisted-1").unwrap();
         let run = RunId::new("run-persisted-1").unwrap();
-        let mut store = nxa_session::FileSessionStore::open(&directory).unwrap();
-        store
+        let store_root = directory.join("sessions");
+        let store = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
+        let mut writer = store.for_project("default").unwrap();
+        writer
             .initialize_session(
                 &SessionCheckpoint::new(
                     session.clone(),
@@ -7089,7 +7119,7 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        store
+        writer
             .append_source_items(
                 &session,
                 &run,
@@ -7099,6 +7129,7 @@ mod tests {
                 ],
             )
             .unwrap();
+        drop(writer);
         drop(store);
 
         let executor = tokio::runtime::Builder::new_multi_thread()
@@ -7108,7 +7139,7 @@ mod tests {
             .unwrap();
         let mut server = Server::scripted_for_tests(executor.handle().clone());
         server.set_session_store(SessionStoreHandle::new(Box::new(
-            nxa_session::FileSessionStore::open(&directory).unwrap(),
+            nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap(),
         )));
         let listed: Value =
             serde_json::from_slice(&server.saved_sessions().body).expect("listing JSON");
@@ -7191,9 +7222,11 @@ mod tests {
             "nxa-server-restore-long-{}-{nonce}",
             std::process::id()
         ));
-        let mut store = nxa_session::FileSessionStore::open(directory.join("store")).unwrap();
+        let store_root = directory.join("store");
+        let store = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
+        let mut writer = store.for_project("default").unwrap();
         let session = SessionId::new("sess-web-long-history").unwrap();
-        store
+        writer
             .initialize_session(
                 &SessionCheckpoint::new(
                     session.clone(),
@@ -7245,7 +7278,8 @@ mod tests {
                 .unwrap(),
             );
         }
-        store.append_source_items(&session, &run, &items).unwrap();
+        writer.append_source_items(&session, &run, &items).unwrap();
+        drop(writer);
 
         let (mut server, _executor) = server_with_gated_config();
         let mut config = UserConfig::default_config();
@@ -7302,8 +7336,10 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         let session = SessionId::new("sess-web-rebind-1").unwrap();
         let run = RunId::new("run-rebind-1").unwrap();
-        let mut store = nxa_session::FileSessionStore::open(directory.join("store")).unwrap();
-        store
+        let store_root = directory.join("store");
+        let store = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
+        let mut writer = store.for_project("default").unwrap();
+        writer
             .initialize_session(
                 &SessionCheckpoint::new(
                     session.clone(),
@@ -7315,13 +7351,14 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        store
+        writer
             .append_source_items(
                 &session,
                 &run,
                 &[ModelContextItem::user_text("saved task").unwrap()],
             )
             .unwrap();
+        drop(writer);
         drop(store);
 
         let executor = tokio::runtime::Builder::new_multi_thread()
@@ -7331,7 +7368,7 @@ mod tests {
             .unwrap();
         let mut server = Server::scripted_for_tests(executor.handle().clone());
         server.set_session_store(SessionStoreHandle::new(Box::new(
-            nxa_session::FileSessionStore::open(directory.join("store")).unwrap(),
+            nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap(),
         )));
         server
             .set_tools_mode(ToolsMode::Development {
@@ -7432,7 +7469,8 @@ mod tests {
             "nxa-server-storage-refusal-{}-{nonce}",
             std::process::id()
         ));
-        let store = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let store_root = directory.join("store");
+        let store = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
         let executor = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_time()
@@ -7497,6 +7535,7 @@ mod tests {
             "nxa-server-original-sources-{}",
             std::process::id()
         ));
+        let store_root = directory.join("store");
         let mut expected = Vec::new();
         for inputs in [
             [
@@ -7506,7 +7545,7 @@ mod tests {
             ["first input after restart", "second input after restart"],
         ] {
             // Reopen the same store in a fresh server/executor, as on restart.
-            let store = nxa_session::FileSessionStore::open(&directory).unwrap();
+            let store = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
             let executor = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_time()
@@ -7569,7 +7608,7 @@ mod tests {
         }
         let identities: std::collections::HashSet<_> = expected.iter().map(|(id, _)| id).collect();
         assert_eq!(identities.len(), expected.len());
-        let reopened = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let reopened = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
         for (session, input) in expected {
             let records = reopened.load_source_records(&session, 0, 100).unwrap();
             assert_eq!(
@@ -9290,32 +9329,6 @@ mod tests {
             assert_eq!(snapshot["content_truncated"], expected_truncated);
             assert_eq!(snapshot["outcome"], "completed");
         }
-    }
-
-    /// Serves one request on a loopback socket and returns the raw response.
-    pub(super) fn loopback_exchange(server: &Arc<Server>, request: &str) -> String {
-        use std::io::Read;
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let worker_server = Arc::clone(server);
-        let worker = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            worker_server.handle_connection(stream);
-        });
-        let mut client = TcpStream::connect(address).unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        client
-            .set_write_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        write!(client, "{request} HTTP/1.1\r\nhost: {address}\r\n\r\n").unwrap();
-        let mut wire = String::new();
-        client.read_to_string(&mut wire).unwrap();
-        worker.join().unwrap();
-        wire
     }
 
     /// Real tool outcomes exhaust the runtime control outbox while no client is

@@ -5,19 +5,53 @@ use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use std::sync::Arc;
 
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
 use windows_sys::core::GUID;
 
-use crate::ntfs::{BoundRoot, PrivateDirectory, PrivateLease};
+use crate::ntfs::{BoundRoot, FileIdentity, PrivateDirectory, PrivateLease};
 use crate::path::MAX_PATH_UNITS;
 
 const APP_ROOT: &str = "nxa";
+const V6_STORE: &str = "v6";
+const DESKTOP_VIEW: &str = "desktop-view";
+const CHECKOUT_LAYOUT_LIMIT: usize = 2;
 
 /// Private per-user state outside the selected project's directory tree.
 pub struct AppData {
     root: PrivateDirectory,
+}
+
+/// A verified checkout identity bound to the current user's private
+/// application-data location. Constructing it neither creates nor locks
+/// anything; store opens revalidate overlap against the bound handles.
+pub struct CheckoutBinding {
+    base: BoundRoot,
+    project: Arc<BoundRoot>,
+    storage_key: String,
+}
+
+/// A verified checkout's private session directory and its managed revision-6
+/// store directory. The project and checkout handles stay pinned for its
+/// lifetime.
+pub struct ManagedV6 {
+    _project: Arc<BoundRoot>,
+    checkout: PrivateDirectory,
+    v6: PrivateDirectory,
+}
+
+impl ManagedV6 {
+    /// Identity of the pinned per-checkout session directory.
+    pub fn checkout_identity(&self) -> io::Result<FileIdentity> {
+        self.checkout.identity()
+    }
+
+    /// The managed revision-6 store directory.
+    pub fn v6_directory(&self) -> &PrivateDirectory {
+        &self.v6
+    }
 }
 
 /// Fixed host-owned areas. No project or model string chooses their names.
@@ -61,18 +95,24 @@ impl AppData {
     pub(crate) fn open_at(local_app_data: &Path, project: &Path) -> io::Result<Self> {
         let project = BoundRoot::open(project)?;
         let base = BoundRoot::open(local_app_data)?;
-        Self::bind(&base, &project)
+        open_app_creating(&base, &project)
     }
 
-    fn bind(base: &BoundRoot, project: &BoundRoot) -> io::Result<Self> {
-        if overlaps(base, project)? {
-            return Err(project_overlap());
-        }
-        let root = PrivateDirectory::open_under(base, OsStr::new(APP_ROOT))?;
-        if project.has_ancestor(root.identity()?)? {
-            return Err(project_overlap());
-        }
-        Ok(Self { root })
+    /// Bind the selected checkout and its private sessions identity without
+    /// creating directories or acquiring the legacy `owner` lease.
+    pub fn bind_checkout(project: &Path) -> io::Result<CheckoutBinding> {
+        Self::bind_checkout_at(&known_local_app_data()?, project)
+    }
+
+    fn bind_checkout_at(local_app_data: &Path, project: &Path) -> io::Result<CheckoutBinding> {
+        let project = Arc::new(BoundRoot::open(project)?);
+        let base = BoundRoot::open(local_app_data)?;
+        let storage_key = project.storage_key()?;
+        Ok(CheckoutBinding {
+            base,
+            project,
+            storage_key,
+        })
     }
 
     /// Open a single area lazily through the already bound private root.
@@ -80,6 +120,11 @@ impl AppData {
     /// or a WebView engine, or authorize those libraries to write directly.
     pub fn open_area(&self, area: AppDataArea) -> io::Result<PrivateDirectory> {
         self.root.open_child(OsStr::new(area.name()))
+    }
+
+    // Open an existing private area without creating it.
+    fn open_existing_area(&self, area: AppDataArea) -> io::Result<PrivateDirectory> {
+        self.root.open_existing_child(OsStr::new(area.name()))
     }
 
     /// Bind a private profile for the native desktop. Retain the returned
@@ -101,15 +146,146 @@ impl AppData {
         local_app_data: &Path,
         project: &Path,
     ) -> io::Result<(PrivateDirectory, PrivateLease)> {
-        let project = BoundRoot::open(project)?;
-        let base = BoundRoot::open(local_app_data)?;
-        let app = Self::bind(&base, &project)?;
+        let binding = Self::bind_checkout_at(local_app_data, project)?;
+        let app = open_app_creating(&binding.base, binding.project.as_ref())?;
         let directory = app
             .open_area(AppDataArea::Sessions)?
-            .open_child(OsStr::new(&project.storage_key()?))?;
+            .open_child(OsStr::new(&binding.storage_key))?;
         let owner = directory.open_child(OsStr::new("owner"))?.lease()?;
         Ok((directory, owner))
     }
+}
+
+fn open_app_creating(base: &BoundRoot, project: &BoundRoot) -> io::Result<AppData> {
+    if base.has_ancestor(project.identity())? {
+        return Err(project_overlap());
+    }
+    let root = PrivateDirectory::open_under(base, OsStr::new(APP_ROOT))?;
+    if project.has_ancestor(root.identity()?)? {
+        return Err(project_overlap());
+    }
+    Ok(AppData { root })
+}
+
+fn open_app_existing(base: &BoundRoot, project: &BoundRoot) -> io::Result<AppData> {
+    if base.has_ancestor(project.identity())? {
+        return Err(project_overlap());
+    }
+    let root = PrivateDirectory::open_under_existing(base, OsStr::new(APP_ROOT))?;
+    if project.has_ancestor(root.identity()?)? {
+        return Err(project_overlap());
+    }
+    Ok(AppData { root })
+}
+
+impl CheckoutBinding {
+    /// Open only an existing managed v6 store for inspection. This never
+    /// creates directories, lock files or metadata, and refuses legacy or
+    /// unknown checkout entries without modifying them.
+    pub fn inspect_existing(&self) -> io::Result<ManagedV6> {
+        self.bind_v6_layout(false)
+    }
+
+    /// Open or initialize the normal managed v6 store for a writer. Absent
+    /// clean locations may be created; an old or unknown checkout layout fails
+    /// closed untouched.
+    pub fn open_managed_v6(&self) -> io::Result<ManagedV6> {
+        self.bind_v6_layout(true)
+    }
+
+    fn bind_v6_layout(&self, creating: bool) -> io::Result<ManagedV6> {
+        let checkout = if creating {
+            self.open_managed_checkout()?
+        } else {
+            self.open_existing_checkout()?
+        };
+        let layout = validate_checkout_layout(&checkout)?;
+        if layout.desktop_view {
+            checkout.open_existing_child(OsStr::new(DESKTOP_VIEW))?;
+        }
+        let v6 = if creating {
+            checkout.open_child(OsStr::new(V6_STORE))?
+        } else {
+            if !layout.v6 {
+                return Err(v6_missing());
+            }
+            checkout.open_existing_child(OsStr::new(V6_STORE))?
+        };
+        Ok(ManagedV6 {
+            _project: Arc::clone(&self.project),
+            checkout,
+            v6,
+        })
+    }
+
+    fn open_existing_checkout(&self) -> io::Result<PrivateDirectory> {
+        let app = open_app_existing(&self.base, self.project.as_ref())?;
+        let sessions = app.open_existing_area(AppDataArea::Sessions)?;
+        sessions.open_existing_child(OsStr::new(&self.storage_key))
+    }
+
+    fn open_managed_checkout(&self) -> io::Result<PrivateDirectory> {
+        let app = open_app_creating(&self.base, self.project.as_ref())?;
+        let sessions = app.open_area(AppDataArea::Sessions)?;
+        sessions.open_child(OsStr::new(&self.storage_key))
+    }
+}
+
+struct CheckoutLayout {
+    v6: bool,
+    desktop_view: bool,
+}
+
+fn validate_checkout_layout(checkout: &PrivateDirectory) -> io::Result<CheckoutLayout> {
+    let listing = checkout.list(CHECKOUT_LAYOUT_LIMIT)?;
+    // Filtered entries (reparse points, staging names, invalid names) still
+    // consume the scan budget but are omitted from `entries`; comparing the
+    // counts makes any such entry fail closed.
+    if listing.truncated || listing.scanned != listing.entries.len() {
+        return Err(unsupported_layout());
+    }
+    let mut layout = CheckoutLayout {
+        v6: false,
+        desktop_view: false,
+    };
+    for entry in &listing.entries {
+        if !entry.is_dir {
+            return Err(unsupported_layout());
+        }
+        if layout_name_is(entry.name.as_os_str(), V6_STORE) {
+            if layout.v6 {
+                return Err(unsupported_layout());
+            }
+            layout.v6 = true;
+        } else if layout_name_is(entry.name.as_os_str(), DESKTOP_VIEW) {
+            if layout.desktop_view {
+                return Err(unsupported_layout());
+            }
+            layout.desktop_view = true;
+        } else {
+            return Err(unsupported_layout());
+        }
+    }
+    Ok(layout)
+}
+
+fn layout_name_is(name: &OsStr, expected: &str) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.eq_ignore_ascii_case(expected))
+}
+
+fn unsupported_layout() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "unsupported Windows session store layout; back up the store and remove or reset legacy entries",
+    )
+}
+
+fn v6_missing() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        "managed Windows v6 session store does not exist",
+    )
 }
 
 /// Check whether the bound checkout can contain or reside in private

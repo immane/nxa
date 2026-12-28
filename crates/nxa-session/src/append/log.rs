@@ -1,26 +1,6 @@
 use super::*;
-use std::io::{Seek, SeekFrom};
-use std::os::unix::fs::FileExt;
 
 pub(super) mod rewrite;
-
-// A retry lookup must not disturb an in-progress sequential fold.
-struct Cursor<'a> {
-    file: &'a File,
-    pos: u64,
-}
-
-impl Read for Cursor<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.file.read_at(buf, self.pos)?;
-        self.pos += n as u64;
-        Ok(n)
-    }
-}
-
-fn reader(file: &File, pos: u64) -> BufReader<Cursor<'_>> {
-    BufReader::new(Cursor { file, pos })
-}
 
 fn next(input: &mut impl BufRead, buf: &mut Vec<u8>) -> Result<Option<Value>, AgentError> {
     buf.clear();
@@ -105,7 +85,7 @@ pub(super) struct Log {
     stride: u64,
     operations: HashMap<Key, Operation>,
     latest_run: Option<RunId>,
-    stamp: fs::Metadata,
+    stamp: host::Stamp,
     pub uncertain: bool,
     pub warning: bool,
     pub threshold: u64,
@@ -142,21 +122,8 @@ pub(super) fn recover_append(
     if !complete && log.end != offset {
         return Err(invalid());
     }
-    log.file
-        .set_len(log.end)
-        .and_then(|_| log.file.sync_all())
-        .map_err(io_error)?;
+    host::reconcile(&log.file, log.end, true)?;
     Ok(complete)
-}
-
-pub(super) fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    a.dev() == b.dev()
-        && a.ino() == b.ino()
-        && a.len() == b.len()
-        && a.mtime() == b.mtime()
-        && a.mtime_nsec() == b.mtime_nsec()
-        && a.ctime() == b.ctime()
-        && a.ctime_nsec() == b.ctime_nsec()
 }
 
 impl Log {
@@ -164,7 +131,7 @@ impl Log {
     pub fn spans_count(&self) -> usize {
         self.spans.len()
     }
-    pub fn matches(&self, meta: &fs::Metadata) -> bool {
+    pub fn matches(&self, meta: &host::Stamp) -> bool {
         same_file(&self.stamp, meta)
     }
 
@@ -227,12 +194,7 @@ impl Log {
             return Err(invalid());
         }
         if repair {
-            if log.end != len {
-                log.file.set_len(log.end).map_err(io_error)?;
-            }
-            // A complete line may have survived an uncertain sync. Establish
-            // durability before accepting an idempotent retry from this view.
-            log.file.sync_all().map_err(io_error)?;
+            host::reconcile(&log.file, log.end, log.end != len)?;
             log.stamp = private(&log.file)?;
         }
         Ok(log)
@@ -509,13 +471,7 @@ impl Log {
             return Ok(());
         }
         self.uncertain = true;
-        if self.file.seek(SeekFrom::End(0)).map_err(io_error)? != self.end {
-            return Err(invalid());
-        }
-        self.file
-            .write_all(bytes)
-            .and_then(|_| self.file.sync_all())
-            .map_err(io_error)?;
+        host::append(&mut self.file, self.end, bytes)?;
         let old = self.end;
         self.apply(change, bytes.len() as u64);
         self.stamp = private(&self.file)?;

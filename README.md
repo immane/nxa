@@ -45,7 +45,7 @@ checks. In the terminal, press **Tab** to switch between **Plan** and
 edits or commands. The same Rust runtime powers both interfaces and the
 desktop apps.
 
-**[0.6.0-beta candidate](docs/releases/v0.6.0-beta.md).** On macOS and Linux,
+**[v0.6.0-beta is released](https://github.com/immane/nxa/releases/tag/v0.6.0-beta).** On macOS and Linux,
 you can inspect a project, edit multiple files, run checks, and fix failures
 without installing Docker, plugins, or an SDK. Upgrading from v0.5.4-beta.1
 keeps your configuration, saved sessions, and plugin grants.
@@ -127,8 +127,8 @@ flowchart TB
 
 | Measurement | Result |
 | --- | --- |
-| [Apple Silicon DMG, local 0.6.0-beta candidate](docs/measurements.md#task-25-combined-macos-builds) | **1,457,770 bytes** — the App, Web client, server, CLI, and TUI fit on a 1.44 MB floppy. |
-| [Local server, same Mac build](docs/measurements.md#task-25-combined-macos-builds) | **18.5 ms** median from launch to the first successful health check over seven starts · **7.53 MiB** median idle RSS. No model provider was configured. |
+| [Apple Silicon DMG, published v0.6.0-beta](https://github.com/immane/nxa/releases/tag/v0.6.0-beta) | **1,453,034 bytes** — the App, Web client, server, CLI, and TUI fit on a 1.44 MB floppy. |
+| [Local server, 0.6.0-beta candidate measurement](docs/measurements.md#task-25-combined-macos-builds) | **18.5 ms** median from launch to the first successful health check over seven starts · **7.53 MiB** median idle RSS. No model provider was configured. |
 | [Warm terminal startup, M0 reference builds](docs/tasks/04-m0-gates.md) | **12.4 ms** on Linux x86_64 · **32.3 ms** on macOS arm64. Median time to first input response over 30 launches per host, excluding model latency. |
 | TUI + Headless after 10 turns in a local Playground VM | **3.35 MiB** proportional set size (PSS) · **7.63 MiB** summed resident set size (RSS). |
 
@@ -206,7 +206,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
   projects, Helpers can explore in parallel or edit separate files.
 - **Check a background command.** In a new local development session on
   macOS or Linux, use `/tasks` in Web or the packaged TUI to read recent
-  output or stop a command. The candidate fixes a bug that could drop bytes
+  output or stop a command. This release fixes a bug that could drop bytes
   when several commands produced output at once.
 - **Pick up where you left off.** On macOS, close a conversation in the App
   and continue in the TUI. Restoring a session never replays tool calls.
@@ -217,13 +217,11 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## Get started
 
-The installers below fetch a published release. To try the candidate before
-publication, [build from source](QUICKSTART.md#start-from-source).
-On macOS or Linux, if you're upgrading from v0.5.2-beta.4 or older, read the
-[upgrade guide](docs/releases/v0.5.2-beta.1.md) first. Old session stores are
-not migrated or kept compatible; back up and reset the old
-[store](docs/contracts/04-session-store.md) to start fresh, and ignore the
-unsupported migration scripts described in historical release notes.
+**Upgrading on macOS or Linux?** [Read the release notes first](docs/releases/v0.6.0-beta.md).
+The installers below fetch `v0.6.0-beta` and keep your configuration, saved
+revision-6 sessions, and plugin grants from v0.5.4-beta.1. For revision-5
+or older session stores, [back up the old store and start fresh](docs/contracts/04-session-store.md#compatibility-and-legacy-layouts-clean-cut).
+The current store does not import or convert old snapshots.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -446,10 +444,10 @@ changes. Container execution is experimental. [Security](SECURITY.md) ·
 
 ## Project Status
 
-**0.6.0-beta is a release candidate.** The `0.6.x` series focuses on fixes
+**v0.6.0-beta is released.** The `0.6.x` series focuses on fixes
 and compatibility. Application-level extension control remains experimental
-and opt-in. See the [candidate notes](docs/releases/v0.6.0-beta.md),
-[platform checks and remaining release steps](docs/tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria),
+and opt-in. See the [release notes](docs/releases/v0.6.0-beta.md),
+[platform checks and release record](docs/tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria),
 and [contributing guide](CONTRIBUTING.md).
 
 ### Tests and evidence

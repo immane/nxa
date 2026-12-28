@@ -1,4 +1,5 @@
 use super::*;
+use host::remove_if_present;
 use std::io::{Seek, SeekFrom};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,8 +12,14 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    fn index_value(&self) -> Value {
+        json!({"session":self.id.as_str(),"generation":self.generation,"logical_revision":self.revision,"title":self.title})
+    }
+
     pub(super) fn value(&self) -> Value {
-        json!({"session":self.id.as_str(),"generation":self.generation,"logical_revision":self.revision,"project":self.project,"title":self.title})
+        let mut value = self.index_value();
+        value["project"] = Value::String(self.project.clone());
+        value
     }
 
     fn parse(value: &Value) -> Result<Self, AgentError> {
@@ -26,11 +33,15 @@ impl Entry {
                 "title",
             ],
         )?;
+        Self::from_fields(value, field(value, "project")?)
+    }
+
+    fn from_fields(value: &Value, project: &Value) -> Result<Self, AgentError> {
         Ok(Self {
             id: SessionId::new(string(field(value, "session")?)?).map_err(|_| invalid())?,
             generation: number(field(value, "generation")?)?,
             revision: number(field(value, "logical_revision")?)?,
-            project: project_id(string(field(value, "project")?)?)?,
+            project: project_id(string(project)?)?,
             title: match field(value, "title")? {
                 Value::Null => None,
                 Value::String(s) if !s.is_empty() && s.chars().count() <= 81 => Some(s.clone()),
@@ -60,7 +71,7 @@ pub(super) struct Index {
     previous: Option<SessionId>,
 }
 
-fn header(epoch: u64) -> String {
+pub(super) fn header(epoch: u64) -> String {
     format!("[{{\"revision\":{REVISION},\"epoch\":{epoch}}}\n")
 }
 
@@ -114,7 +125,7 @@ impl Index {
             }
             return Ok(None);
         }
-        let mut data = document(row.strip_prefix(b",").ok_or_else(invalid)?)?;
+        let data = document(row.strip_prefix(b",").ok_or_else(invalid)?)?;
         check_keys(
             &data,
             &["session", "generation", "logical_revision", "title"],
@@ -127,8 +138,7 @@ impl Index {
         };
         let map = document(&[b"{", pair, b"}"].concat())?;
         check_keys(&map, &[&id])?;
-        data["project"] = field(&map, &id)?.clone();
-        let entry = Entry::parse(&data)?;
+        let entry = Entry::from_fields(&data, field(&map, &id)?)?;
         if entry.generation == 0
             || entry.generation > self.epoch
             || self
@@ -163,7 +173,7 @@ impl Index {
         let mut output = std::io::BufWriter::new(create_private(path).map_err(io_error)?);
         let mut bindings = if old.is_none() || new.is_none() {
             let path = path.with_file_name(PROJECTS_NEW);
-            remove(&path)?;
+            remove_if_present(&path)?;
             let mut file = std::io::BufWriter::new(create_private(&path).map_err(io_error)?);
             file.write_all(b"{\n").map_err(io_error)?;
             Some(file)
@@ -175,21 +185,16 @@ impl Index {
             .map_err(io_error)?;
         let mut replacement = new;
         let mut found = false;
-        let mut separator = "";
+        let mut separator = b"".as_slice();
         let mut emit = |row: &Entry| {
             if let Some(file) = bindings.as_mut() {
-                writeln!(
-                    file,
-                    "{separator}{}:{}",
-                    json!(row.id.as_str()),
-                    json!(row.project)
-                )
-                .map_err(io_error)?;
-                separator = ",";
+                file.write_all(separator).map_err(io_error)?;
+                write_value(file, &json!(row.id.as_str()), b":")?;
+                write_value(file, &json!(row.project), b"\n")?;
+                separator = b",";
             }
-            let mut value = row.value();
-            value.as_object_mut().ok_or_else(invalid)?.remove("project");
-            writeln!(output, ",{value}").map_err(io_error)
+            output.write_all(b",").map_err(io_error)?;
+            write_value(&mut output, &row.index_value(), b"\n")
         };
         while let Some(row) = self.next()? {
             if row.id.as_str() >= id.as_str()
@@ -226,6 +231,18 @@ impl Index {
     }
 }
 
+fn write_value(
+    output: &mut std::io::BufWriter<File>,
+    value: &Value,
+    suffix: &[u8],
+) -> Result<(), AgentError> {
+    let bytes = serde_json::to_vec(value).map_err(|_| invalid())?;
+    output
+        .write_all(&bytes)
+        .and_then(|_| output.write_all(suffix))
+        .map_err(io_error)
+}
+
 pub(super) const INDEX: &str = "session-index.json";
 const PENDING: &str = "session-pending.json";
 const STAGED: &str = "index.new";
@@ -233,45 +250,10 @@ pub(super) const BINDINGS: &str = "session-projects.json";
 const PROJECTS_NEW: &str = "projects.new";
 const INITIAL: &str = "events.new";
 
-fn remove(path: &Path) -> Result<(), AgentError> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(io_error(e)),
-    }
-}
-
 impl AppendOnlySessionStore {
     pub(super) fn initialize(&self) -> Result<(), AgentError> {
         let _lock = self.index_lock()?;
-        let index = self.root.join(INDEX);
-        if !index.try_exists().map_err(io_error)? {
-            for item in fs::read_dir(&self.root).map_err(io_error)? {
-                let item = item.map_err(io_error)?;
-                if !matches!(
-                    item.file_name().to_str(),
-                    Some("index.lock" | "session-store.lock" | "session-projects.json")
-                ) {
-                    return Err(store_error(
-                        "session directory is not empty; explicit migration required",
-                    ));
-                }
-            }
-            let bindings = self.root.join(BINDINGS);
-            if bindings.try_exists().map_err(io_error)? {
-                if read_snapshot(&bindings)?.as_deref() != Some(b"{\n}\n") {
-                    return Err(invalid());
-                }
-            } else {
-                atomic_write(&bindings, b"{\n}\n", &mut false, sync_directory)?;
-            }
-            atomic_write(
-                &index,
-                format!("{}]\n", header(0)).as_bytes(),
-                &mut false,
-                sync_directory,
-            )?;
-        }
+        self.ensure_index()?;
         Index::open_header(&self.root)?;
         prepare_directory(&self.root.join("sessions"))?;
         prepare_directory(&self.root.join("locks"))?;
@@ -327,18 +309,18 @@ impl AppendOnlySessionStore {
         if !published {
             // Validate the entire original index before touching any body.
             let staged = dir.join(STAGED);
-            remove(&staged)?;
+            remove_if_present(&staged)?;
             Index::open(&self.root)?.stage(&staged, id, before.as_ref(), after.as_ref())?;
         }
         match (&before, &after) {
             (None, Some(entry)) if entry.generation == epoch + 1 && offset == 0 => {
                 let stage = dir.join(INITIAL);
-                if !path.try_exists().map_err(io_error)? {
+                if !host::present(&path)? {
                     if published {
                         return Err(invalid());
                     }
                     Log::open(existing(&stage, false)?, entry.clone(), false)?;
-                    fs::rename(stage, &path).map_err(io_error)?;
+                    host::publish_stage(&stage, &path)?;
                 }
                 Log::open(existing(&path, false)?, entry.clone(), false)?;
             }
@@ -351,14 +333,14 @@ impl AppendOnlySessionStore {
                     && offset == 0 =>
             {
                 let stage = dir.join(INITIAL);
-                if stage.try_exists().map_err(io_error)? {
+                if host::present(&stage)? {
                     if published {
                         return Err(invalid());
                     }
                     let original = Log::open(existing(&path, false)?, old.clone(), false)?;
                     let replacement = Log::open(existing(&stage, false)?, new.clone(), false)?;
                     original.verify_evidence(&replacement)?;
-                    fs::rename(stage, &path).map_err(io_error)?;
+                    host::publish_stage(&stage, &path)?;
                 }
                 Log::open(existing(&path, false)?, new.clone(), false)?;
             }
@@ -375,14 +357,14 @@ impl AppendOnlySessionStore {
                     if published {
                         return Err(invalid());
                     }
-                    remove(&dir.join(STAGED))?;
+                    remove_if_present(&dir.join(STAGED))?;
                     return self.clear_pending();
                 }
             }
             (Some(old), None) if offset == 0 => {
-                if path.try_exists().map_err(io_error)? {
+                if host::present(&path)? {
                     Log::open(existing(&path, false)?, old.clone(), false)?;
-                    remove(&path)?;
+                    remove_if_present(&path)?;
                 }
             }
             _ => return Err(invalid()),
@@ -408,15 +390,15 @@ impl AppendOnlySessionStore {
     }
 
     fn clear_pending(&self) -> Result<(), AgentError> {
-        remove(&self.root.join(PENDING))?;
+        remove_if_present(&self.root.join(PENDING))?;
         sync_directory(&self.root)
     }
 
     fn publish_bindings(&self, dir: &Path) -> Result<(), AgentError> {
         let path = dir.join(PROJECTS_NEW);
-        if path.try_exists().map_err(io_error)? {
+        if host::present(&path)? {
             existing(&path, false)?;
-            fs::rename(path, self.root.join(BINDINGS)).map_err(io_error)?;
+            host::publish_stage(&path, &self.root.join(BINDINGS))?;
             sync_directory(&self.root)?;
             sync_directory(dir)?;
         }
@@ -425,7 +407,7 @@ impl AppendOnlySessionStore {
 
     fn publish_index(&self, dir: &Path, bindings: bool) -> Result<(), AgentError> {
         sync_directory(dir)?;
-        fs::rename(dir.join(STAGED), self.root.join(INDEX)).map_err(io_error)?;
+        host::publish_stage(&dir.join(STAGED), &self.root.join(INDEX))?;
         sync_directory(&self.root)?;
         if bindings {
             existing(&dir.join(PROJECTS_NEW), false)?;
@@ -498,21 +480,21 @@ impl AppendOnlySessionStore {
             if after.as_ref().is_some_and(|entry| entry.project.is_empty()) {
                 return Err(store_error("a project is required to create a session"));
             }
-            remove(&staged)?;
+            remove_if_present(&staged)?;
             current.stage(&staged, id, old, after.as_ref())?;
             if let Some(plan) = rewrite {
                 let temp = dir.join(INITIAL);
-                remove(&temp)?;
+                remove_if_present(&temp)?;
                 plan.stage(&temp, after.as_ref().ok_or_else(invalid)?)?;
             } else if old.is_none() {
-                if path.try_exists().map_err(io_error)? {
+                if host::present(&path)? {
                     return Err(invalid());
                 }
                 let body = log::initial(
                     after.as_ref().ok_or_else(invalid)?,
                     bytes.ok_or_else(invalid)?,
                 )?;
-                atomic_write(&dir.join(INITIAL), &body, &mut false, sync_directory)?;
+                host::publish_bytes(&dir.join(INITIAL), &body)?;
             }
             sync_directory(&dir)?;
             let _lock = self.index_lock()?;
@@ -528,18 +510,16 @@ impl AppendOnlySessionStore {
                 "after": after.as_ref().map(Entry::value),
                 "offset": log.as_ref().map_or(0, |l| l.end),
             });
-            atomic_write(
+            host::publish_bytes(
                 &self.root.join(PENDING),
-                pending.to_string().as_bytes(),
-                &mut false,
-                sync_directory,
+                &serde_json::to_vec(&pending).map_err(|_| invalid())?,
             )?;
             if let Some(log) = log.as_deref_mut() {
                 log.append(bytes.ok_or_else(invalid)?)?;
             } else if after.is_some() {
-                fs::rename(dir.join(INITIAL), &path).map_err(io_error)?;
+                host::publish_stage(&dir.join(INITIAL), &path)?;
             } else {
-                fs::remove_file(&path).map_err(io_error)?;
+                host::remove_existing(&path)?;
             }
             sync_directory(&dir)?;
             self.publish_index(&dir, old.is_none() || after.is_none())?;

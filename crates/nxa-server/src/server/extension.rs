@@ -1335,7 +1335,7 @@ mod tests {
             });
         assert!(!done, "interrupted drain must not mark a terminal consumed");
 
-        let wire = super::super::tests::loopback_exchange(
+        let wire = super::super::loopback_exchange(
             &server,
             &format!(
                 "GET /sessions/{token}/runs/{}/events",

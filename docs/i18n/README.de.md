@@ -45,7 +45,7 @@ um zwischen **Plan** und **Build** zu wechseln. Wähle im Web-Client **Nur lesen
 um ohne Änderungen oder Befehle zu untersuchen. Dieselbe Rust-Runtime treibt
 beide Oberflächen und die Desktop-Apps an.
 
-**[0.6.0-beta-Kandidat](../releases/v0.6.0-beta.md).** Unter macOS und Linux
+**[v0.6.0-beta ist veröffentlicht](https://github.com/immane/nxa/releases/tag/v0.6.0-beta).** Unter macOS und Linux
 kannst du ein Projekt untersuchen, mehrere Dateien bearbeiten, Prüfungen
 ausführen und Fehler beheben, ohne Docker, Plugins oder ein SDK zu installieren.
 Ein Upgrade von v0.5.4-beta.1 behält deine Konfiguration, deine gespeicherten
@@ -132,8 +132,8 @@ flowchart TB
 
 | Messung | Ergebnis |
 | --- | --- |
-| [Apple-Silicon-DMG, lokaler 0.6.0-beta-Kandidat](../measurements.md#task-25-combined-macos-builds) | **1,457,770 bytes** — die App, Web-Client, Server, CLI und TUI passen auf eine 1,44-MB-Diskette. |
-| [Lokaler Server, derselbe Mac-Build](../measurements.md#task-25-combined-macos-builds) | **18.5 ms** Median vom Start bis zum ersten erfolgreichen Healthcheck über sieben Starts · **7.53 MiB** Median-RSS im Leerlauf. Es wurde kein Modellanbieter konfiguriert. |
+| [Apple-Silicon-DMG, veröffentlichte v0.6.0-beta](https://github.com/immane/nxa/releases/tag/v0.6.0-beta) | **1,453,034 bytes** — die App, Web-Client, Server, CLI und TUI passen auf eine 1,44-MB-Diskette. |
+| [Lokaler Server, Messung des 0.6.0-beta-Kandidaten](../measurements.md#task-25-combined-macos-builds) | **18.5 ms** Median vom Start bis zum ersten erfolgreichen Healthcheck über sieben Starts · **7.53 MiB** Median-RSS im Leerlauf. Es wurde kein Modellanbieter konfiguriert. |
 | [Aufwärmstart des Terminals, M0-Referenz-Builds](../tasks/04-m0-gates.md) | **12.4 ms** auf Linux x86_64 · **32.3 ms** auf macOS arm64. Median der Zeit bis zur ersten Eingabereaktion über 30 Starts pro Host, ohne Modelllatenz. |
 | TUI + Headless nach 10 Runden in einer lokalen Playground-VM | **3.35 MiB** Proportional Set Size (PSS) · **7.63 MiB** summierte Resident Set Size (RSS). |
 
@@ -215,7 +215,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
   Projekten können Helpers parallel erkunden oder separate Dateien bearbeiten.
 - **Prüfe einen Hintergrundbefehl.** In einer neuen lokalen Entwicklungssitzung
   unter macOS oder Linux kannst du mit `/tasks` in Web oder der gepackten TUI
-  die neueste Ausgabe lesen oder einen Befehl stoppen. Der Kandidat behebt einen
+  die neueste Ausgabe lesen oder einen Befehl stoppen. Diese Version behebt einen
   Fehler, bei dem Bytes verloren gehen konnten, wenn mehrere Befehle gleichzeitig
   Ausgaben erzeugten.
 - **Mach dort weiter, wo du aufgehört hast.** Schließe unter macOS eine
@@ -227,11 +227,11 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## Erste Schritte
 
-Die Installer unten laden eine veröffentlichte Version herunter. Um den
-Kandidaten vor der Veröffentlichung auszuprobieren, [baue ihn aus dem Quellcode](../../QUICKSTART.md#start-from-source).
-Wenn du unter macOS oder Linux von v0.5.2-beta.4 oder älter aktualisierst, lies
-zuerst die [Upgrade-Anleitung](../releases/v0.5.2-beta.1.md). Das eigenständige
-Migrationsskript ist nur für macOS verfügbar.
+**Du aktualisierst unter macOS oder Linux?** [Lies zuerst die Versionshinweise](../releases/v0.6.0-beta.md).
+Die Installer unten laden `v0.6.0-beta` herunter und behalten deine Konfiguration,
+deine gespeicherten Sitzungen und deine Plugin-Berechtigungen aus v0.5.4-beta.1 bei.
+Bei Revision 5 oder älter [sichere den Sitzungsspeicher und beginne neu](../contracts/04-session-store.md#compatibility-and-legacy-layouts-clean-cut).
+Alte Snapshots werden nicht importiert oder konvertiert.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -461,10 +461,10 @@ ist experimentell. [Sicherheit](../../SECURITY.md) ·
 
 ## Projektstatus
 
-**0.6.0-beta ist ein Release-Kandidat.** Die Serie `0.6.x` konzentriert sich auf
+**v0.6.0-beta ist veröffentlicht.** Die Serie `0.6.x` konzentriert sich auf
 Fehlerbehebungen und Kompatibilität. Die Erweiterungskontrolle auf
-Anwendungsebene bleibt experimentell und optional. Siehe die [Hinweise zum Kandidaten](../releases/v0.6.0-beta.md),
-die [Plattformprüfungen und verbleibenden Release-Schritte](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)
+Anwendungsebene bleibt experimentell und optional. Siehe die [Versionshinweise](../releases/v0.6.0-beta.md),
+die [Plattformprüfungen und das Release-Protokoll](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)
 und den [Leitfaden für Mitwirkende](../../CONTRIBUTING.md).
 
 ### Tests und Belege

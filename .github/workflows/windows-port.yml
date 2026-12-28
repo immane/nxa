@@ -93,6 +93,46 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - name: Verify native Windows test groups are registered
+        shell: pwsh
+        run: |
+          function Assert-TestGroup {
+            param(
+              [string]$Name,
+              [string[]]$Arguments,
+              [string[]]$Required
+            )
+            $listing = & cargo @Arguments -- --list
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $tests = @($listing | Where-Object { $_.TrimEnd() -match ': test$' } | ForEach-Object { $_.TrimEnd() -replace ': test$', '' })
+            if ($tests.Count -eq 0) {
+              throw "$Name test listing is empty."
+            }
+            foreach ($test in $Required) {
+              if ($tests -notcontains $test) {
+                throw "$Name test listing is missing $test."
+              }
+            }
+            Write-Host "$Name lists $($tests.Count) tests."
+          }
+
+          Assert-TestGroup -Name 'nxa-windows default lib' -Arguments @(
+            'test', '-p', 'nxa-windows', '--target', 'x86_64-pc-windows-msvc', '--locked', '--lib'
+          ) -Required @(
+            'app_data::tests::inspect_existing_never_creates_partial_private_hierarchy_or_v6',
+            'app_data::tests::legacy_and_unknown_checkout_entries_fail_closed_without_creating_v6',
+            'ntfs::private::tests::writer_is_released_when_the_holding_process_is_terminated'
+          )
+          Assert-TestGroup -Name 'nxa-windows ntfs integration' -Arguments @(
+            'test', '-p', 'nxa-windows', '--target', 'x86_64-pc-windows-msvc', '--locked', '--test', 'ntfs'
+          ) -Required @(
+            'staged_create_refuses_a_target_created_at_commit',
+            'private_directory_open_existing_traverses_without_creating_or_locking'
+          )
+      - name: Test native Windows primitives
+        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib
+      - name: Test native Windows NTFS primitives serially
+        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test ntfs -- --test-threads=1
       - name: Test native Windows primitives and synthetic MXC fixtures
         run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --features mxc-beta --lib
       - name: Check Windows Beta release feature build
@@ -112,8 +152,6 @@ jobs:
         run: cargo test -p nxa-tools --target x86_64-pc-windows-msvc --locked --features windows-exec-beta --test behavior runtime_host_write_is_automatic
       - name: Test bounded Windows search and protected entries
         run: cargo test -p nxa-tools --target x86_64-pc-windows-msvc --locked --features windows-exec-beta --test behavior workspace_search_is_bounded
-      - name: Test NTFS no-clobber publication after destination check
-        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test ntfs staged_create_refuses_a_target_created_at_commit
       - name: Test the Windows provider TLS transport (loopback only)
         run: cargo test -p nxa-openai --target x86_64-pc-windows-msvc --locked --lib native_tls_transport::tests
       - name: Test Windows provider and key storage with disposable fixtures

@@ -1,10 +1,17 @@
 # 22W — Unified Windows session history: implementation handoff
 
-**Status: proposed implementation, not shipped.** Owner decision: no legacy
-Windows/v5 compatibility (clean cut). Prepared 2026-12-24 for
-DeepSeek V4.1 Flash 1214. Reference checkout: `0543721` (Linux), following
-`3a2be14` (maintenance), `99f8793` (client cutover) and `6a656c2` (logs).
-Check the current branch and diff before starting; do not reset to these commits.
+**Status: 22W proposed, not shipped.** Start from the published
+[v0.6.0-beta](../releases/v0.6.0-beta.md) code (`22556d0a`, 2026-12-28).
+Tasks 23–25 are delivered work. Preserve their store resolution, task
+behavior and core boundaries. The [Task 25 release record](25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)
+documents the shipped Windows CLI checks; these do not establish native
+v6 storage or Desktop/MXC acceptance. Check the current branch and diff
+before starting; do not reset to the tag.
+
+**Owner decision:** Windows has no installed history to support. Ship only
+revision 6. No Windows/v5 reader, converter, migration, downgrade support
+or old-writer interoperability is required. Existing macOS/Linux v6 stores
+must continue to work.
 
 ## 1. Assignment and boundaries
 
@@ -55,7 +62,9 @@ snapshot reader. This document is a plan, not evidence of native acceptance.
   engine.
 - Keep Chinese translation enabled. Shared-code changes must keep the
   signed macOS DMG **strictly below 1,474,560 B** (warning at 1,450,000 B).
-  The Linux cutover probe was 1,473,998 B: only 561 B usable headroom.
+  The published v0.6.0-beta DMG was **1,453,034 B**; the earlier
+  [local integrated build](../measurements.md#task-25-combined-macos-builds)
+  was 1,457,770 B. Neither is a substitute for the fresh comparison below.
   Do not remove safety checks, locales or shipped features to make it fit.
 - **Zero macOS package growth.** Windows support must not increase the signed
   macOS DMG. Measure a fresh baseline from the pre-Windows source revision
@@ -101,13 +110,41 @@ defaults. Do not describe a proposed command as already available.
 
 ## 2. Starting map: inspect these symbols first
 
+### F0 — Prepare for removal before 22W-A
+
+Capture the pre-change test and signed DMG baseline first. Use the following
+as separate OpenCode Go / DeepSeek Flash Max assignments. Review each diff
+before starting the next. F0 changes tests and fixtures only; production
+removal stays in 22W-F.
+
+| Assignment | Scope and exit condition |
+| --- | --- |
+| F0-1: read-only inventory | Trace each legacy definition to production and test callers, target/feature gates, v6 replacement and deletion prerequisite. Include scripts, public exports and non-Unix fallbacks. Report in the handoff, not a new tracking file. |
+| F0-2: Runtime tests | In `crates/nxa-runtime/src/runtime.rs`, `runtime/archive.rs` and `runtime/context_compaction.rs`, move applicable persistence tests to real v6 stores. Preserve close/reopen, compaction, archive retrieval, uncertainty and no-replay assertions. |
+| F0-3: client tests | Work one crate at a time: Server, Headless, local TUI, then TUI. Replace legacy writers in rejection tests with synthetic on-disk entries. Assert refusal and unchanged files. Identify obsolete compatibility-only tests for removal in F. |
+| F0-4: shared fixtures | Prepare the fixed bytes and independent expected results in 22W-A step 1. Use the same inputs for Unix and native Windows; do not regenerate expectations with the codec under test. |
+
+Keep tests that need a native v6 backend until their replacement can run.
+Do not substitute an in-memory store, skip tests, narrow target coverage or
+change production behavior to make fixtures pass. Report semantic differences
+with the failing case and defer that case to the integration owner.
+
+After F0, Flash can handle isolated test registration, CLI argument tests,
+installed ZIP smoke tests, CI wiring and documentation. The integration
+owner defines and reviews the I/O boundary, NTFS access checks, lock order,
+lease lifetime, publication and recovery protocol, then verifies native
+evidence and package size. Assign mechanical removals only after confirming
+their callers have moved.
+
+### Current implementation
+
 | Area | Baseline and required change |
 | --- | --- |
 | `crates/nxa-windows/src/app_data.rs`, `ntfs.rs`, `ntfs/private.rs` | `AppData::open_project_sessions` binds the Known Folder and `BoundRoot::storage_key()` and acquires the legacy `owner` lock exclusively. Keep the identity check; replace `owner` with the v6 checkout/maintenance guard, split binding from lifetime ownership. `open_child` can create directories. A read-only inspection needs a genuine open-existing path. |
 | `crates/nxa-session/src/windows_snapshots.rs` and `windows_snapshots/{store,journal,operations,selection}.rs` | Distinguish `WindowsSessionSnapshots` from the runtime `WindowsSessionStore`. The latter scans bounded entries, takes a project-wide lease and folds bounded history. This is legacy code: remove it after the Windows v6 cutover instead of preserving a compatibility reader or tests. `WindowsDesktopSelection` maintains two presentation slots that move to the v6 path. |
 | `crates/nxa-session/src/lib.rs`, `shared.rs`, `append.rs`, `append/{index,log,unified,tests}.rs`, `append/log/rewrite.rs` | `append` is Unix-gated. Keep one v6 record codec, fold, pagination, dependency planner and evidence validator. Isolate Unix filesystem calls and startup guards. Non-Unix helper stubs are not a Windows backend. Delete superseded v5 snapshot stores, legacy decoders and legacy shared-source readers once no supported path uses them; keep only codecs v6 requires. |
 | `crates/nxa-core/src/store.rs`, `crates/nxa-runtime/src/` | Trace `SessionStore`, `SessionStoreHandle`, `StoreWrite`, indexed handles, runtime forks, restore windows, worker timeouts and size notices. Preserve durability and lease ownership through delayed worker completion. |
-| `crates/nxa-bootstrap/src/lib.rs`, `session.rs` | Trace `resolve`, `open_session_store` and `open_directory_session_store_with_source`. Add one managed Windows opening route reused by the clients. Never convert a failed managed open to `None`. |
+| `crates/nxa-bootstrap/src/lib.rs`, `session.rs` | Extend the shipped 23C entry points `open_server_history`, `project_history` and `open_workspace_history`. Replace the non-macOS/Linux `FileSessionStore::open` fallback with verified Windows opening or an explicit unsupported error. Never convert a failed managed open to `None`. |
 | `crates/nxa-server/src/{cli,server}.rs` | Currently `windows_beta && windows_desktop_handoff` opens `WindowsSessionStore::open_for_project`; `set_windows_session_store` attaches selection and `startup_project_history`. Audit every use of `windows_selection`, `session_project`, `indexed()` and project routing, not just startup. |
 | `crates/nxa-headless/src/stdio.rs`, `crates/nxa-tui/src/{cli,session_source}.rs`, `crates/nxa-tui-local/src/lib.rs` | `--history-default` currently calls `default_data_dir()` which returns `None` on non-Unix. Resolve managed history **after** the actual tools root is known. Keep stdio TUI independent of filesystem implementation details. |
 | `crates/nxa-cli/src/main.rs`, `tests/behavior.rs` | Reuse the existing parser, safe previews, JSON, confirmation and exit status handling. Split platform store selection from command logic. |
@@ -195,6 +232,19 @@ native calls against the pinned bindings and official Windows documentation.
 | Reader/writer coordination | Define allowed sharing for read, append, replacement and retirement. Test held readers, process exit, handle inheritance, antivirus-style sharing violations and independently opened handles. Busy is not missing. |
 | Metadata durability | Document actual data and namespace guarantees. Prove the recovery protocol under interrupted publication. Do not substitute a no-op for Unix directory sync or claim power-loss durability based only on process-kill tests. Block production cutover if the required guarantee cannot be shown. |
 
+**Open release blocker (2026-12-28):** The existing
+[NTFS create primitive](../../crates/nxa-windows/src/ntfs/create.rs) flushes
+the staged file *before* a no-replace rename. This does not prove that the
+new name survives power loss. The documented
+[file flush](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)
+and [rename](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info)
+operations alone do not establish the required ordering for a standard
+user. Before enabling a writer, document how the pending marker, body,
+bindings and index remain recoverable if any namespace change is lost.
+Prove the ordering or supply a recovery state table and native evidence for
+an alternative publication protocol. Inspection tests and cross-builds do
+not clear this gate.
+
 `PrivateWriter::append_existing` compares the complete old byte buffer
 and takes a total size limit. It is useful for the older bounded files,
 not for an unbounded v6 hot path. Do not pass `usize::MAX` and reread
@@ -249,8 +299,7 @@ binding, generation, source sequence, operation evidence and visible list.
 
 ## 4. Client cutover
 
-Coordinate 22W-D/E with [Task 23C: shared store resolution](23-unified-engine-and-platform-boundaries.md#23c-store-resolution).
-Use the [23C integration boundary](23-unified-engine-and-platform-boundaries.md#22w-de-integration-boundary)
+Reuse the shipped [23C integration boundary](23-unified-engine-and-platform-boundaries.md#22w-de-integration-boundary)
 once 22W-A through C supply the native backend.
 The Windows cutover does not depend on Helper or inbox changes. Keep the
 pre-Windows package comparison separate from concurrent engine refactoring.
@@ -335,8 +384,26 @@ the old storage implementations instead of keeping compatibility readers:
 - Update contracts, documentation and tests to expect one v6 format on every
   supported platform. Leave no dead cfg branch or stub success path.
 
-Do not delete these implementations before 22W-D/E completes; Windows still
-uses them until the v6 path is verified.
+Before deletion, reconcile the F0 inventory against the current tree:
+
+- `DirectorySessionStore` also hosts v6 `open_unix`, `open_unified`,
+  `inspect_unified` and `open_append_only` entry points. Preserve those
+  operations and their callers when removing the bounded implementation.
+- `SharedHistorySource` still resolves workspace bindings and checks for
+  orphaned project history. Preserve these checks while removing snapshot I/O.
+- Trace Unix `migration_guard`, `_legacy_guard`, `.migration.lock` and
+  `session-store.lock` through normal opens, inspection and maintenance.
+  Preserve existing v6 coordination and on-disk compatibility. Do not copy
+  obsolete lock interoperability into the Windows design.
+- Keep `migration-required` as a wire rejection, with no import path. Keep
+  negative fixtures and historical release evidence distinct from live
+  compatibility code and current upgrade instructions.
+
+**Exit:** repeat the inventory across source, tests, manifests, scripts and
+current guides. Account for each remaining legacy reference by purpose.
+No supported build, including Windows default and Beta, may read, write,
+convert or fall back to revision 2–5 snapshots. Verify that existing Unix
+v6 stores still reopen and that rejected layouts remain untouched.
 
 ## 5. Legacy data and downgrade policy: clean cut
 
@@ -453,7 +520,8 @@ headroom. A cross-compile is not a native runtime test.
 
 ## 7. Completion and handoff
 
-Work in reviewable slices A–F, with native evidence at each boundary.
+Complete F0 first, then work in reviewable slices A–F, with native evidence
+at each applicable boundary.
 After each slice report changed files, invariants tested, commands and
 counts, unresolved decisions, blockers and the next step. Keep the tree
 reviewable; commit or push only on explicit request. If context is short,
@@ -483,12 +551,24 @@ Before marking 22W complete:
       Include clean-cut reset/backup guidance, downgrade limitations and
       deletion semantics.
 
-### Copyable kickoff prompt
+### Copyable Flash kickoff prompt (F0-1 only)
+
+> Read AGENTS.md, docs/testing.md and docs/tasks/22w-windows-session-store.md.
+> The published baseline is v0.6.0-beta (`22556d0a`); Tasks 23–25 are delivered.
+> Inspect the checkout and perform F0-1 only, read-only. Trace Windows and
+> revision 2–5 snapshot dependencies, including tests, scripts and cfg gates.
+> For each, report the production and test callers, v6 replacement and safe
+> deletion point. Identify v6 behavior hidden behind legacy names. No migration
+> or compatibility reader is wanted. Do not edit files or open user history.
+> Respond in Chinese and suggest the first isolated F0-2 test change.
+
+### Integration kickoff after F0
 
 > Implement Task 22W following `docs/tasks/22w-windows-session-store.md`.
 > Read repository instructions and inspect the current checkout first.
-> Explain the existing NTFS ownership model and identify pending public
-> decisions. Start 22W-A with shared fixtures and an I/O boundary, then
+> Review the F0 inventory, fixtures and pre-change baseline. Explain the NTFS
+> ownership model and identify pending public decisions. Start 22W-A by
+> verifying the shared fixtures and defining the I/O boundary, then
 > implement and validate each slice in order. Keep the Unix engine shared,
 > preserve Windows private storage, and never touch production history.
 > Compatibility with old Windows/v5 history is not required: do not implement

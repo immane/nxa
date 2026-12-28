@@ -46,7 +46,7 @@ modification et d'exécuter les vérifications. Dans le terminal, appuyez sur
 commande. Le même runtime Rust propulse ces deux interfaces et les applications
 de bureau.
 
-**[Candidat 0.6.0-beta](../releases/v0.6.0-beta.md).** Sous macOS et Linux, vous
+**[La v0.6.0-beta est publiée](https://github.com/immane/nxa/releases/tag/v0.6.0-beta).** Sous macOS et Linux, vous
 pouvez inspecter un projet, modifier plusieurs fichiers, exécuter des
 vérifications et corriger les échecs sans installer Docker, ni plugins, ni SDK.
 Une mise à niveau depuis la v0.5.4-beta.1 conserve votre configuration, vos
@@ -135,8 +135,8 @@ flowchart TB
 
 | Mesure | Résultat |
 | --- | --- |
-| [DMG Apple Silicon, candidat 0.6.0-beta local](../measurements.md#task-25-combined-macos-builds) | **1 457 770 octets** — l'App, le client Web, le serveur, la CLI et la TUI tiennent sur une disquette de 1,44 Mo. |
-| [Serveur local, même build Mac](../measurements.md#task-25-combined-macos-builds) | **18,5 ms** de médiane entre le lancement et le premier contrôle de santé réussi sur sept démarrages · **7,53 MiB** de RSS médian au repos. Aucun fournisseur de modèle n'était configuré. |
+| [DMG Apple Silicon, v0.6.0-beta publiée](https://github.com/immane/nxa/releases/tag/v0.6.0-beta) | **1 453 034 octets** — l'App, le client Web, le serveur, la CLI et la TUI tiennent sur une disquette de 1,44 Mo. |
+| [Serveur local, mesure du candidat 0.6.0-beta](../measurements.md#task-25-combined-macos-builds) | **18,5 ms** de médiane entre le lancement et le premier contrôle de santé réussi sur sept démarrages · **7,53 MiB** de RSS médian au repos. Aucun fournisseur de modèle n'était configuré. |
 | [Démarrage à chaud du terminal, builds de référence M0](../tasks/04-m0-gates.md) | **12,4 ms** sous Linux x86_64 · **32,3 ms** sous macOS arm64. Temps médian jusqu'à la première réponse à la saisie sur 30 lancements par hôte, hors latence du modèle. |
 | TUI + Headless après 10 tours dans une VM Playground locale | **3,35 MiB** de proportional set size (PSS) · **7,63 MiB** de resident set size (RSS) cumulé. |
 
@@ -219,8 +219,8 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
   peuvent explorer en parallèle ou modifier des fichiers distincts.
 - **Vérifier une commande en arrière-plan.** Dans une nouvelle session de
   développement locale sous macOS ou Linux, utilisez `/tasks` dans Web ou dans la
-  TUI empaquetée pour lire la sortie récente ou arrêter une commande. Le candidat
-  corrige un bug qui pouvait perdre des octets lorsque plusieurs commandes
+  TUI empaquetée pour lire la sortie récente ou arrêter une commande. Cette
+  version corrige un bug qui pouvait perdre des octets lorsque plusieurs commandes
   produisaient une sortie en même temps.
 - **Reprendre là où vous en étiez.** Sur macOS, fermez une conversation dans
   l'App et poursuivez-la dans la TUI. La restauration d'une session ne rejoue
@@ -233,12 +233,12 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## Premiers pas
 
-Les installateurs ci-dessous récupèrent une version publiée. Pour essayer le
-candidat avant sa publication, [compilez depuis les sources](../../QUICKSTART.md#start-from-source).
-Sous macOS ou Linux, si vous effectuez une mise à niveau depuis la
-v0.5.2-beta.4 ou une version antérieure, lisez d'abord le
-[guide de mise à niveau](../releases/v0.5.2-beta.1.md). Le script de migration
-autonome n'est disponible que sous macOS.
+**Vous effectuez une mise à niveau sous macOS ou Linux ?** [Lisez d'abord les notes de version](../releases/v0.6.0-beta.md).
+Les installateurs ci-dessous récupèrent `v0.6.0-beta` et conservent votre
+configuration, vos sessions enregistrées et vos autorisations de plugins depuis
+v0.5.4-beta.1. Pour la révision 5 ou une version antérieure,
+[sauvegardez les sessions et repartez de zéro](../contracts/04-session-store.md#compatibility-and-legacy-layouts-clean-cut).
+Les anciens instantanés ne sont ni importés ni convertis.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -472,11 +472,11 @@ pas les modifications. L'exécution en conteneur est expérimentale.
 
 ## État du projet
 
-**0.6.0-beta est un candidat de version.** La série `0.6.x` se concentre sur
+**La v0.6.0-beta est publiée.** La série `0.6.x` se concentre sur
 les correctifs et la compatibilité. Le contrôle d'extensions au niveau
 application reste expérimental et optionnel. Voir les
-[notes du candidat](../releases/v0.6.0-beta.md), les
-[vérifications de plateforme et les étapes de publication restantes](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)
+[notes de version](../releases/v0.6.0-beta.md), les
+[vérifications de plateforme et le bilan de publication](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)
 et le [guide de contribution](../../CONTRIBUTING.md).
 
 ### Tests et preuves

@@ -1,0 +1,2 @@
+# Keep golden v6 fixtures byte-identical across checkouts and platforms.
+* -text

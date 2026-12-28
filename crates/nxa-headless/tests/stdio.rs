@@ -1898,6 +1898,58 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn legacy_history_layout_is_refused_without_modifying_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = TempDir::new("history-legacy-layout");
+    let store = fixture.path.join("store");
+    std::fs::create_dir(&store).expect("store directory");
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700))
+        .expect("private store directory");
+    let legacy_files: [(&str, &[u8]); 3] = [
+        (
+            "session-store.json",
+            br#"{"revision":5,"sessions":[],"sentinel":"legacy-snapshot"}"#,
+        ),
+        (
+            "session-store.operations.jsonl",
+            br#"{"revision":1,"kind":"intent","record":{"sentinel":"legacy-operation"}}"#,
+        ),
+        ("session-pending.json", br#"{"sentinel":"legacy-pending"}"#),
+    ];
+    for &(name, bytes) in &legacy_files {
+        std::fs::write(store.join(name), bytes).expect("legacy fixture writes");
+    }
+    let entries = |path: &std::path::Path| {
+        let mut names: Vec<_> = std::fs::read_dir(path)
+            .expect("store entries")
+            .map(|entry| entry.expect("store entry").file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before_entries = entries(&store);
+    let store_arg = store.to_str().expect("store path");
+    let output = startup_output("history-legacy-layout", &["--history", store_arg], &[]);
+    assert_startup_failure(&output, "session migration required");
+    for &(name, bytes) in &legacy_files {
+        assert_eq!(
+            std::fs::read(store.join(name))
+                .expect("legacy fixture readable")
+                .as_slice(),
+            bytes,
+            "{name} must stay unchanged"
+        );
+    }
+    assert_eq!(
+        entries(&store),
+        before_entries,
+        "the legacy store tree must stay unchanged"
+    );
+}
+
+#[test]
 fn shared_history_without_a_source_reports_unknown_targets_without_storage_errors() {
     let history = TempDir::new("history-no-source");
     let mut child = StdioChild::spawn(
@@ -2416,15 +2468,18 @@ fn too_many_pending_requests_reply_busy_once() {
 
 #[test]
 fn history_import_list_and_delete_over_stdio() {
+    use nxa_core::SessionId;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    use nxa_core::SessionStore;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     use nxa_core::store::StoredMessage;
-    use nxa_core::{STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore};
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    use nxa_core::{STORE_FORMAT_REVISION, SessionCheckpoint};
 
     let history = TempDir::new("history-import");
     let legacy_session = SessionId::new("session-legacy").expect("legacy session id");
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let mut store = nxa_session::FileSessionStore::open(&history.path).expect("legacy store");
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut store = nxa_session::DirectorySessionStore::open_unified(&history.path)
             .unwrap()
             .for_project("default")
@@ -2444,6 +2499,20 @@ fn history_import_list_and_delete_over_stdio() {
         store
             .save_checkpoint(&checkpoint)
             .expect("legacy checkpoint saves");
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        // Fixed revision-5 snapshot bytes: the legacy fixture is not rebuilt
+        // through a writer that 22W-F removes.
+        let snapshot = br#"{"revision":5,"sessions":[{"session":"session-legacy","revision":0,"logical_revision":1,"profile":"legacy-profile","messages":[{"source":"user","text":"legacy input","complete":true}]}],"intents":[],"outcomes":[],"source_records":[]}"#;
+        let snapshot_path = history.path.join("session-store.json");
+        std::fs::write(&snapshot_path, snapshot).expect("legacy snapshot fixture writes");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&snapshot_path, std::fs::Permissions::from_mode(0o600))
+                .expect("private legacy snapshot fixture");
+        }
     }
     let history_arg = history.path.to_str().expect("history path");
     let mut child = StdioChild::spawn(

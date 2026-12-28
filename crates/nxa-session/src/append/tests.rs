@@ -170,23 +170,19 @@ fn interrupted_create_and_delete_finish_from_the_pending_delta() {
 fn legacy_directory_is_not_converted() {
     let base = Root::new();
     let root = base.0.join("sessions");
-    let cp = checkpoint("legacy", 0);
-    let mut legacy = DirectorySessionStore::open(&root).unwrap();
-    assert!(legacy.initialize_session(&cp).unwrap());
-    drop(legacy);
+    prepare_directory(&root).unwrap();
     let index = root.join(index::INDEX);
-    let before = fs::read(&index).unwrap();
+    let before = br#"{"revision":1,"sessions":[{"session":"legacy","logical_revision":0}]}"#;
+    atomic_write(&index, before, &mut false, sync_directory).unwrap();
+    let body = root.join("session-store.json");
+    let snapshot = br#"{"revision":5,"sessions":[]}"#;
+    atomic_write(&body, snapshot, &mut false, sync_directory).unwrap();
     assert!(DirectorySessionStore::open_append_only(&root).is_err());
     assert!(DirectorySessionStore::open_unified(&root).is_err());
     assert!(DirectorySessionStore::inspect_unified(&root).is_err());
     assert_eq!(fs::read(index).unwrap(), before);
-    assert_eq!(
-        DirectorySessionStore::open(&root)
-            .unwrap()
-            .load_session(cp.session())
-            .unwrap(),
-        cp
-    );
+    assert_eq!(fs::read(body).unwrap(), snapshot);
+    assert!(!root.join(index::BINDINGS).exists());
 }
 
 #[test]

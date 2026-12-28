@@ -1009,6 +1009,7 @@ fn runtime_with_tools(
 }
 
 /// Returns the local Skills dialog content for a user Skill list or preview.
+#[cfg(unix)]
 pub fn local_skill_document(
     config_path: Option<&std::path::Path>,
     id: Option<&str>,
@@ -1036,9 +1037,31 @@ pub fn local_skill_document(
     ))
 }
 
+/// Local user Skills are unavailable outside Unix.
+#[cfg(not(unix))]
+pub fn local_skill_document(
+    _config_path: Option<&std::path::Path>,
+    _id: Option<&str>,
+) -> Result<(String, String), &'static str> {
+    Err("Local Skills are unavailable on this platform.")
+}
+
 /// Loads one selected user Skill body from the local catalog.
+#[cfg(unix)]
 pub fn load_skill_body(config_path: Option<&std::path::Path>, id: &SkillId) -> io::Result<String> {
     nxa_tools::skills::SkillCatalog::for_user_config(config_path).load(id)
+}
+
+/// Local user Skill bodies are unavailable outside Unix.
+#[cfg(not(unix))]
+pub fn load_skill_body(
+    _config_path: Option<&std::path::Path>,
+    _id: &SkillId,
+) -> io::Result<String> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Local Skills are unavailable on this platform.",
+    ))
 }
 
 /// Bounded path completion beneath the canonical project root.
@@ -1095,7 +1118,6 @@ mod tests {
     use nxa_core::store::StoredMessage;
     use nxa_core::{
         ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore,
-        SourceRecord,
     };
     use nxa_frontend::shared_user_config;
 
@@ -1130,36 +1152,30 @@ mod tests {
         }
     }
 
-    fn create_session(store: &mut nxa_session::FileSessionStore, id: &str) {
+    fn create_session(store: &mut nxa_session::AppendOnlySessionStore, id: &str) {
         let session = SessionId::new(id).unwrap();
-        store
-            .save_checkpoint(
-                &SessionCheckpoint::new(
-                    session.clone(),
-                    STORE_FORMAT_REVISION,
-                    1,
-                    vec![StoredMessage {
-                        source: "user".to_owned(),
-                        text: "shared input".to_owned(),
-                        complete: true,
-                    }],
-                    "tui-local-test",
-                )
-                .unwrap(),
-            )
-            .unwrap();
+        let checkpoint = SessionCheckpoint::new(
+            session.clone(),
+            STORE_FORMAT_REVISION,
+            1,
+            vec![StoredMessage {
+                source: "user".to_owned(),
+                text: "shared input".to_owned(),
+                complete: true,
+            }],
+            "tui-local-test",
+        )
+        .unwrap();
+        store.initialize_session(&checkpoint).unwrap();
         let run = RunId::new(format!("run-{id}")).unwrap();
         store
-            .append_source_record(
-                &SourceRecord::new(
-                    session,
-                    1,
-                    run,
-                    ModelContextItem::user_text("shared input").unwrap(),
-                )
-                .unwrap(),
+            .append_source_items(
+                &session,
+                &run,
+                &[ModelContextItem::user_text("shared input").unwrap()],
             )
             .unwrap();
+        store.close_session(&session);
     }
 
     #[tokio::test]
@@ -1182,35 +1198,44 @@ mod tests {
         catalog.save(&catalog_path).unwrap();
 
         let shared_directory = root.join("shared");
-        let mut writer = nxa_session::FileSessionStore::open(&shared_directory).unwrap();
-        create_session(&mut writer, "sess-shared");
-        create_session(&mut writer, "sess-other");
-        let bindings = format!(
-            r#"{{"sess-shared":"{}","sess-other":"project-999"}}"#,
-            project.id
+        let writer = nxa_session::DirectorySessionStore::open_unified(&shared_directory).unwrap();
+        {
+            let mut shared = writer.for_project(&project.id).unwrap();
+            create_session(&mut shared, "sess-shared");
+        }
+        {
+            let mut other = writer.for_project("project-999").unwrap();
+            create_session(&mut other, "sess-other");
+        }
+        let log_path = shared_directory
+            .join("sessions")
+            .join("736573732d736861726564")
+            .join("events.jsonl");
+        let shared_before = (
+            std::fs::read(shared_directory.join("session-index.json")).unwrap(),
+            std::fs::read(shared_directory.join("session-projects.json")).unwrap(),
+            std::fs::read(&log_path).unwrap(),
         );
-        nxa_config::projects::write_project_data(
-            &shared_directory.join("session-projects.json"),
-            bindings.as_bytes(),
-        )
-        .unwrap();
-        let snapshot_before = std::fs::read(shared_directory.join("session-store.json")).unwrap();
-
-        let local_directory = root.join("local");
-        let source = nxa_session::SharedHistorySource::scoped(
-            Some(shared_directory.clone()),
-            Some(&workspace),
-            Some(path_near_config(&config_path)),
-            None,
-        );
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let local_handle = {
+            let source = nxa_session::SharedHistorySource::scoped(
+                Some(shared_directory.clone()),
+                Some(&workspace),
+                Some(catalog_path.clone()),
+                None,
+            );
+            SessionStoreHandle::new(Box::new(source.open_unified(&shared_directory).unwrap()))
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let local_handle = SessionStoreHandle::new(Box::new(
-            nxa_session::DirectorySessionStore::open(&local_directory)
+            nxa_session::DirectorySessionStore::open_unified(&shared_directory)
                 .unwrap()
-                .with_shared_history(source),
+                .for_project(&project.id)
+                .unwrap(),
         ));
         let session_config = template(&workspace, &config_path);
         let process = InProcessProcess::new(session_config.clone(), Some(local_handle.clone()));
-        let (slot, _streams) = process.create_session(&session_config).unwrap();
+        let (slot, streams) = process.create_session(&session_config).unwrap();
         let listed = slot
             .handle(Command::ListSessions(
                 ListSessionsCommand::new(RequestId::new("req-list").unwrap(), 128).unwrap(),
@@ -1237,6 +1262,35 @@ mod tests {
             slot.handle(restore(target.as_str())).await.reply(),
             CommandReply::Accepted
         );
+        let busy = local_handle
+            .load_source_records(&target, 0, 10)
+            .expect_err("the restored live session owns the writer lease");
+        assert_eq!(busy.category(), ErrorCategory::StorageFailure);
+        assert!(
+            busy.message()
+                .contains("session is in use by another writer"),
+            "{busy:?}"
+        );
+        assert_eq!(
+            std::fs::read(shared_directory.join("session-index.json")).unwrap(),
+            shared_before.0,
+            "the shared index is not modified by restore"
+        );
+        assert_eq!(
+            std::fs::read(shared_directory.join("session-projects.json")).unwrap(),
+            shared_before.1,
+            "the shared project bindings are not modified by restore"
+        );
+        assert_eq!(
+            std::fs::read(&log_path).unwrap(),
+            shared_before.2,
+            "the shared session log is not modified by restore"
+        );
+        assert_eq!(writer.list_sessions(10).unwrap().len(), 2);
+
+        drop(slot);
+        drop(streams);
+        drop(process);
         assert_eq!(
             local_handle
                 .load_source_records(&target, 0, 10)
@@ -1249,14 +1303,6 @@ mod tests {
                 .load_session(&SessionId::new("sess-other").unwrap())
                 .is_err()
         );
-        assert_eq!(
-            std::fs::read(shared_directory.join("session-store.json")).unwrap(),
-            snapshot_before
-        );
-        assert_eq!(writer.list_sessions(10).unwrap().len(), 2);
-
-        drop(slot);
-        drop(process);
         drop(local_handle);
         drop(writer);
         let _ = std::fs::remove_dir_all(root);

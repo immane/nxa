@@ -66,9 +66,26 @@ impl PrivateDirectory {
         Self::open_under(&BoundRoot::open(parent)?, name)
     }
 
+    /// Bind an existing private child under an existing fixed NTFS parent.
+    /// This never creates the child or repairs its ACL; a missing entry is
+    /// reported as `NotFound`.
+    pub fn open_existing(parent: &Path, name: &OsStr) -> io::Result<Self> {
+        Self::open_under_existing(&BoundRoot::open(parent)?, name)
+    }
+
     pub(crate) fn open_under(parent: &BoundRoot, name: &OsStr) -> io::Result<Self> {
         Ok(Self {
             directory: open_private_directory(parent.parent(&[]), name)?,
+            ancestors: Vec::new(),
+            base: Arc::clone(&parent.directories),
+        })
+    }
+
+    pub(crate) fn open_under_existing(parent: &BoundRoot, name: &OsStr) -> io::Result<Self> {
+        let leaf = component(name)?;
+        let security = SecurityDescriptor::current_user()?;
+        Ok(Self {
+            directory: open_existing_private_directory(parent.parent(&[]), &leaf, &security)?,
             ancestors: Vec::new(),
             base: Arc::clone(&parent.directories),
         })
@@ -78,17 +95,37 @@ impl PrivateDirectory {
     /// the parent by name. The caller supplies a trusted store name.
     pub fn open_child(&self, name: &OsStr) -> io::Result<Self> {
         verify_descriptor(&self.directory, &SecurityDescriptor::current_user()?)?;
+        let ancestors = self.child_ancestors()?;
+        Ok(Self {
+            directory: open_private_directory(&self.directory, name)?,
+            ancestors,
+            base: Arc::clone(&self.base),
+        })
+    }
+
+    /// Bind one existing private child under this verified directory without
+    /// creating it or reopening the parent by name. Missing children return
+    /// `NotFound`; unsafe entries are refused without repair.
+    pub fn open_existing_child(&self, name: &OsStr) -> io::Result<Self> {
+        let security = SecurityDescriptor::current_user()?;
+        verify_descriptor(&self.directory, &security)?;
+        let leaf = component(name)?;
+        let ancestors = self.child_ancestors()?;
+        Ok(Self {
+            directory: open_existing_private_directory(&self.directory, &leaf, &security)?,
+            ancestors,
+            base: Arc::clone(&self.base),
+        })
+    }
+
+    fn child_ancestors(&self) -> io::Result<Vec<File>> {
         let mut ancestors = self
             .ancestors
             .iter()
             .map(File::try_clone)
             .collect::<io::Result<Vec<_>>>()?;
         ancestors.push(self.directory.try_clone()?);
-        Ok(Self {
-            directory: open_private_directory(&self.directory, name)?,
-            ancestors,
-            base: Arc::clone(&self.base),
-        })
+        Ok(ancestors)
     }
 
     pub(crate) fn identity(&self) -> io::Result<FileIdentity> {
@@ -97,6 +134,17 @@ impl PrivateDirectory {
 
     pub(crate) fn dos_path(&self) -> io::Result<std::path::PathBuf> {
         super::names::dos_path(&self.directory)
+    }
+
+    /// Bounded enumeration through this pinned private directory handle. This
+    /// does not create a writer lock or modify the directory.
+    pub fn list(&self, limit: usize) -> io::Result<super::DirectoryListing> {
+        let security = SecurityDescriptor::current_user()?;
+        verify_descriptor(&self.directory, &security)?;
+        super::directory::check_limit(limit)?;
+        let listing = super::directory::scan(&self.directory, limit)?;
+        verify_descriptor(&self.directory, &security)?;
+        Ok(listing)
     }
 
     /// Read a bounded private regular file. Only a missing leaf yields `None`.
@@ -192,19 +240,10 @@ pub struct PrivateLease {
 fn open_private_directory(base: &File, name: &OsStr) -> io::Result<File> {
     let name = component(name)?;
     let security = SecurityDescriptor::current_user()?;
-    let open = || {
-        open_at(
-            base,
-            &name,
-            FILE_TRAVERSE | FILE_LIST_DIRECTORY | READ_CONTROL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            FILE_OPEN,
-            FILE_DIRECTORY_FILE,
-        )
-    };
-    let directory = match open() {
+    let existing = || open_existing_private_directory(base, &name, &security);
+    match existing() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            match open_at_with_security(
+            let created = match open_at_with_security(
                 base,
                 &name,
                 FILE_TRAVERSE | FILE_LIST_DIRECTORY | READ_CONTROL,
@@ -215,14 +254,32 @@ fn open_private_directory(base: &File, name: &OsStr) -> io::Result<File> {
             ) {
                 // Another creator may have won. Only accept their object
                 // after the same descriptor and reparse checks.
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => open()?,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return existing(),
                 result => result?,
-            }
+            };
+            let created = check_opened_type(created, true)?;
+            verify_descriptor(&created, &security)?;
+            Ok(created)
         }
-        result => result?,
-    };
+        result => result,
+    }
+}
+
+fn open_existing_private_directory(
+    base: &File,
+    name: &[u16],
+    security: &SecurityDescriptor,
+) -> io::Result<File> {
+    let directory = open_at(
+        base,
+        name,
+        FILE_TRAVERSE | FILE_LIST_DIRECTORY | READ_CONTROL,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        FILE_OPEN,
+        FILE_DIRECTORY_FILE,
+    )?;
     let directory = check_opened_type(directory, true)?;
-    verify_descriptor(&directory, &security)?;
+    verify_descriptor(&directory, security)?;
     Ok(directory)
 }
 
@@ -236,13 +293,7 @@ pub struct PrivateWriter<'a> {
 impl PrivateWriter<'_> {
     /// Bounded enumeration through the pinned private directory handle.
     pub fn list(&self, limit: usize) -> io::Result<super::DirectoryListing> {
-        let directory = &self.store.directory;
-        let security = SecurityDescriptor::current_user()?;
-        verify_descriptor(directory, &security)?;
-        super::directory::check_limit(limit)?;
-        let listing = super::directory::scan(directory, limit)?;
-        verify_descriptor(directory, &security)?;
-        Ok(listing)
+        self.store.list(limit)
     }
 
     /// Hold the verified old private file without sharing so it can be
