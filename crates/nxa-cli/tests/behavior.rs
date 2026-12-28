@@ -649,6 +649,44 @@ fn snapshot_tree(root: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
 
 #[test]
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn windows_tui_rejects_local_and_custom_session_sources() {
+    let install = Installation::new();
+    let prefs = install.root.join("tui-preferences.json");
+    for (body, expected) in [
+        (
+            r#"{"revision":1,"session":{"source":"local"}}"#,
+            "session.source = local is unsupported",
+        ),
+        (
+            r#"{"revision":1,"session":{"source":"shared","shared_store":"shared"}}"#,
+            "Windows session history is bound to the selected checkout",
+        ),
+        (
+            r#"{"revision":1,"session":{"source":"shared","shared_projects":"projects.json"}}"#,
+            "Windows session history is bound to the selected checkout",
+        ),
+        (
+            r#"{"revision":1,"session":{"source":"shared","shared_default_project":"checkout"}}"#,
+            "Windows session history is bound to the selected checkout",
+        ),
+    ] {
+        fs::write(&prefs, body).unwrap();
+        let output = install
+            .command()
+            .arg("tui")
+            .env("NXA_TUI_CONFIG", &prefs)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{body}: {output:?}");
+        assert!(output.stdout.is_empty(), "{body}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{body}: {stderr}");
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 fn windows_sessions_maintenance_is_read_only_for_inspection_and_rejects_stale_tokens() {
     let install = Installation::new();
     let project = install.root.join("checkout 空 格");

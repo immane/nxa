@@ -8,6 +8,8 @@ mod child;
 mod interruption;
 #[path = "tests/limits.rs"]
 mod limits;
+#[path = "tests/measure.rs"]
+mod measure;
 #[path = "tests/metadata.rs"]
 mod metadata;
 #[path = "tests/process.rs"]

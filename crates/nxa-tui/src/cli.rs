@@ -7833,6 +7833,68 @@ mod cov_main_topup {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
+    #[tokio::test]
+    async fn restored_saved_session_continues_into_the_shared_store() {
+        let directory = session_store_test_directory();
+        let checkpoint = saved_checkpoint("sess-tui-continue");
+        let store = open_saved_store(&directory, std::slice::from_ref(&checkpoint));
+        let mut config = defaults_config();
+        config.demo = true;
+        let template = config.clone();
+        let (runtime, streams, _) =
+            build_live_runtime_with_store(&config, Some(store.clone())).unwrap();
+        let mut sessions = registry();
+        sessions.slots[0].backend = BackendSession::from_runtime(runtime);
+        sessions.slots[0].streams = streams;
+        sessions.slots[0].front =
+            Frontend::with_config(SessionId::new("sess-tui-new").unwrap(), config.clone());
+        sessions.backend = InProcessBackend::new(template, Some(store));
+
+        execute_session_command(
+            &mut sessions,
+            &SessionArgs::Restore(checkpoint.session().as_str().to_owned()),
+        )
+        .await;
+        assert_eq!(sessions.active().front.session, *checkpoint.session());
+        assert!(transcript(&sessions.active().front).contains("saved conversation"));
+
+        let input = "continued from restored TUI";
+        let slot = sessions.active_mut();
+        let command = submit_command(
+            slot.front.next_request(),
+            slot.front.session.clone(),
+            input,
+            DEMO_PROFILE,
+            false,
+        )
+        .expect("follow-up submit");
+        let reply = slot.backend.handle(command).await;
+        assert_eq!(reply.reply(), CommandReply::Accepted, "{reply:?}");
+        assert!(settle_submit(&mut slot.front, input, &reply, false));
+        assert!(
+            !reconcile_after_stop(&slot.backend, &mut slot.streams, &mut slot.front, "test").await,
+            "follow-up run must reconcile for cleanup"
+        );
+        drop(sessions);
+
+        let reopened = open_saved_store(&directory, &[]);
+        let records = reopened
+            .load_source_records(checkpoint.session(), 0, 100)
+            .expect("source history readable");
+        let original = nxa_core::ModelContextItem::user_text("saved conversation").unwrap();
+        let continued = nxa_core::ModelContextItem::user_text(input).unwrap();
+        assert!(
+            records.iter().any(|record| record.item() == &original),
+            "saved history was lost: {records:?}"
+        );
+        assert!(
+            records.iter().any(|record| record.item() == &continued),
+            "TUI continuation was not persisted: {records:?}"
+        );
+        drop(reopened);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     async fn finish_maintenance(sessions: &mut SessionRegistry) {
         assert!(sessions.maintenance.is_some(), "operation started");
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -12341,6 +12403,42 @@ mod stdio_backend_tests {
                 "--local-reasoning",
                 "--diagnostics-log",
                 "/data/logs/tui-runtime.log",
+            ]
+        );
+    }
+
+    #[test]
+    fn history_default_is_forwarded_without_an_explicit_history_path() {
+        let launch = StdioLaunch {
+            child: PathBuf::from("/install/nxa-headless"),
+            entry: EntryPoint::Standalone,
+            config: None,
+            base_config: None,
+            config_overlays: Vec::new(),
+            history: None,
+            diagnostics: None,
+            history_default: true,
+            diagnostics_default: false,
+            tools_root: Some(PathBuf::from("/workspace")),
+            strict_tools: true,
+            execution: ExecutionMode::Local,
+            gateway_image: None,
+            workload_image: None,
+            network: None,
+        };
+        let args: Vec<String> = stdio_child_args(&launch)
+            .into_iter()
+            .map(|arg| arg.into_string().expect("test arguments are UTF-8"))
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "--stdio",
+                "--tools-root",
+                "/workspace",
+                "--strict-tools",
+                "--history-default",
+                "--local-reasoning",
             ]
         );
     }

@@ -7,7 +7,7 @@ const BIG_BATCH: usize = 256;
 const BIG_SOURCES: usize = 29_000;
 const BIG_TEXT_BYTES: usize = 512;
 const BIG_TAIL: usize = 4;
-const INITIAL_LOG: &[u8] = br#"{"format":"nxa-session","revision":6,"session":"golden-session","generation":1,"created_at":1700000000}
+pub(super) const INITIAL_LOG: &[u8] = br#"{"format":"nxa-session","revision":6,"session":"golden-session","generation":1,"created_at":1700000000}
 {"kind":"checkpoint","record":{"session":"golden-session","revision":0,"logical_revision":1,"profile":"synthetic-profile","messages":[]}}
 "#;
 
@@ -41,7 +41,7 @@ fn publish_metadata_only(rows: usize) -> io::Result<Fixture> {
     Ok(Fixture { root })
 }
 
-fn streamed_fixture(
+pub(super) fn streamed_fixture(
     title: Option<&str>,
     write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
 ) -> io::Result<Fixture> {
