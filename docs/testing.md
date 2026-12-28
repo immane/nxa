@@ -81,7 +81,10 @@ installed `nxa`. With the distribution's `bubblewrap` installed, run
 as an ordinary Linux user. This requires a working sandbox and visible
 same-user `/proc` descriptors. It checks `task-views-v1`, collection of a
 nonzero exit and output, and release of a live command's descriptor on
-session close. The Linux release job also runs the local coding loop below.
+session close. The Linux release builds on Ubuntu 24.04 and verifies the
+checksummed archive on Ubuntu 26.04 with the same sandbox probes as CI
+and the local coding loop below. The 24.04 hosted runner denied `bwrap`
+UID mapping; keep the stock security policy on both runners.
 The WebVM guest QuickJS CGI/JSON helper and the 8 KiB guest
 instruction bound are covered by
 `node --test website/scripts/quickjs-guest.test.mjs`; Brotli package staging
