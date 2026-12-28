@@ -80,6 +80,11 @@ impl CoordinatedV6 {
         self.managed.v6_directory()
     }
 
+    /// The pinned per-checkout directory containing `v6/` and `desktop-view/`.
+    pub fn checkout_directory(&self) -> &PrivateDirectory {
+        self.managed.checkout_directory()
+    }
+
     /// The coordination mode granted by this capability.
     pub fn mode(&self) -> CheckoutMode {
         self.mode

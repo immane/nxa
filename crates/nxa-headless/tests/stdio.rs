@@ -70,12 +70,28 @@ struct StdioChild {
     stop: Arc<AtomicBool>,
     deferred: VecDeque<(Map<String, Value>, String)>,
     last_raw: Option<String>,
-    _home: TempDir,
+    _home: Arc<TempDir>,
 }
 
 impl StdioChild {
     fn spawn(label: &str, args: &[&str], envs: &[(&str, &str)]) -> Self {
-        let home = TempDir::new(label);
+        let home = Arc::new(TempDir::new(label));
+        Self::spawn_with_home(home, args, envs)
+    }
+
+    fn spawn_in(home: &Arc<TempDir>, args: &[&str], envs: &[(&str, &str)]) -> Self {
+        Self::spawn_with_home(Arc::clone(home), args, envs)
+    }
+
+    fn spawn_with_home(home: Arc<TempDir>, args: &[&str], envs: &[(&str, &str)]) -> Self {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let local_app_data = {
+            let local = home.path.join(r"AppData\Local");
+            std::fs::create_dir_all(&local).expect("synthetic local app data");
+            std::fs::create_dir_all(home.path.join(r"AppData\Roaming"))
+                .expect("synthetic roaming app data");
+            local
+        };
         let mut command = Command::new(bin());
         command
             .args(["--stdio"])
@@ -83,7 +99,13 @@ impl StdioChild {
             .env("HOME", &home.path)
             .env("XDG_CONFIG_HOME", home.path.join("config"))
             .env("XDG_DATA_HOME", home.path.join("data"))
-            .env_remove("NXA_CONFIG")
+            .env_remove("NXA_CONFIG");
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        command
+            .env("USERPROFILE", &home.path)
+            .env("LOCALAPPDATA", &local_app_data)
+            .env("APPDATA", home.path.join(r"AppData\Roaming"));
+        command
             .env_remove("DOCKER_HOST")
             .env_remove("DOCKER_CONTEXT")
             .env_remove("DOCKER_TLS_VERIFY")
@@ -678,7 +700,19 @@ fn startup_output(label: &str, args: &[&str], envs: &[(&str, &str)]) -> std::pro
         .env("HOME", &home.path)
         .env("XDG_CONFIG_HOME", home.path.join("config"))
         .env("XDG_DATA_HOME", home.path.join("data"))
-        .env_remove("NXA_CONFIG")
+        .env_remove("NXA_CONFIG");
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        let local = home.path.join(r"AppData\Local");
+        std::fs::create_dir_all(&local).expect("synthetic local app data");
+        std::fs::create_dir_all(home.path.join(r"AppData\Roaming"))
+            .expect("synthetic roaming app data");
+        command
+            .env("USERPROFILE", &home.path)
+            .env("LOCALAPPDATA", &local)
+            .env("APPDATA", home.path.join(r"AppData\Roaming"));
+    }
+    command
         .env_remove("DOCKER_HOST")
         .env_remove("DOCKER_CONTEXT")
         .env_remove("DOCKER_TLS_VERIFY")
@@ -1527,6 +1561,7 @@ fn stalled_stdout_is_detected_and_exits_one() {
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn history_list_already_open_restore_and_second_process_lock() {
     let history = TempDir::new("history-store");
     let history_arg = history.path.to_str().expect("history path");
@@ -1950,6 +1985,7 @@ fn legacy_history_layout_is_refused_without_modifying_files() {
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn shared_history_without_a_source_reports_unknown_targets_without_storage_errors() {
     let history = TempDir::new("history-no-source");
     let mut child = StdioChild::spawn(
@@ -1992,6 +2028,7 @@ fn shared_history_without_a_source_reports_unknown_targets_without_storage_error
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn history_restore_creates_the_saved_session_and_reports_workspace() {
     let history = TempDir::new("history-restore-live");
     let tools = TempDir::new("history-restore-tools");
@@ -2155,6 +2192,287 @@ fn history_restore_creates_the_saved_session_and_reports_workspace() {
 
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn finish_scripted_run(child: &mut StdioChild, label: &str) {
+    let mut approvals = 0;
+    loop {
+        let event = child.wait_for_frame(WAIT, |frame| {
+            frame.get("kind").and_then(Value::as_str) == Some("event")
+        });
+        if event["payload"]["type"] == "approval-required" {
+            approvals += 1;
+            let reply = approve_notice(child, &format!("approve-{label}-{approvals}"), &event);
+            assert_eq!(reply, "accepted", "{event:?}");
+        }
+        if event["payload"]["type"] == "run-finished" {
+            break;
+        }
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn snapshot_tree(root: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
+    fn walk(root: &std::path::Path, path: &std::path::Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(path)
+            .expect("tree entry")
+            .map(|entry| entry.expect("tree entry").path())
+            .collect();
+        entries.sort();
+        for entry in entries {
+            let relative = entry.strip_prefix(root).expect("relative entry").to_owned();
+            if entry.is_dir() {
+                out.push((relative, Vec::new()));
+                walk(root, &entry, out);
+            } else {
+                out.push((relative, std::fs::read(&entry).expect("tree file")));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out
+}
+
+#[test]
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn history_windows_list_restore_contention_and_delete() {
+    let workspace = TempDir::new("win-history-workspace");
+    let profile = Arc::new(TempDir::new("win-history-profile"));
+    let workspace_arg = workspace.path.to_str().expect("workspace path");
+    let args = [
+        "--scripted-provider",
+        "--history-default",
+        "--strict-tools",
+        "--tools-root",
+        workspace_arg,
+    ];
+    let mut first = StdioChild::spawn_in(&profile, &args, &[]);
+    first.handshake();
+    let status = send_reply(&mut first, "status", "history.status", json!({}));
+    assert_eq!(status["reply"], "accepted", "{status:?}");
+    assert_eq!(status["result"]["legacy_present"], false);
+    let imported = send_reply(&mut first, "import", "history.import", json!({}));
+    assert_eq!(imported["reply"], "rejected", "{imported:?}");
+    assert_eq!(imported["error"]["code"], "migration-required");
+    let first_session = create_session(&mut first, "create-first");
+    let first_run = submit(&mut first, "submit-first", &first_session, "first prompt");
+    finish_scripted_run(&mut first, "first");
+    assert!(!first_run.is_empty());
+    let restored_same = send_reply(
+        &mut first,
+        "restore-same",
+        "history.restore",
+        json!({ "target": first_session }),
+    );
+    assert_target_reply(&restored_same, "rejected", "already-open");
+    let mut second = StdioChild::spawn_in(&profile, &args, &[]);
+    second.handshake();
+    let listed = send_reply(
+        &mut second,
+        "list-while-first",
+        "history.list",
+        json!({ "request": "req-list-while-first", "limit": 10 }),
+    );
+    assert_eq!(listed["reply"], "accepted", "{listed:?}");
+    assert!(
+        listed["result"]["sessions"]
+            .as_array()
+            .expect("session metadata")
+            .iter()
+            .any(|metadata| metadata["session"] == first_session),
+        "{listed:?}"
+    );
+    let busy = send_reply(
+        &mut second,
+        "restore-busy",
+        "history.restore",
+        json!({ "target": first_session }),
+    );
+    assert_target_reply(&busy, "rejected", "session-busy");
+    let second_session = create_session(&mut second, "create-second");
+    let second_run = submit(
+        &mut second,
+        "submit-second",
+        &second_session,
+        "second prompt",
+    );
+    finish_scripted_run(&mut second, "second");
+    let other_busy = send_reply(
+        &mut first,
+        "restore-other-busy",
+        "history.restore",
+        json!({ "target": second_session }),
+    );
+    assert_target_reply(&other_busy, "rejected", "session-busy");
+    first.close_stdin();
+    assert_eq!(first.wait_exit(WAIT).code(), Some(0));
+    second.close_stdin();
+    assert_eq!(second.wait_exit(WAIT).code(), Some(0));
+
+    let mut third = StdioChild::spawn_in(&profile, &args, &[]);
+    third.handshake();
+    let listed = send_reply(
+        &mut third,
+        "list-both",
+        "history.list",
+        json!({ "request": "req-list-both", "limit": 10 }),
+    );
+    let sessions = listed["result"]["sessions"]
+        .as_array()
+        .expect("session metadata");
+    assert_eq!(sessions.len(), 2, "{listed:?}");
+    let restored = send_reply(
+        &mut third,
+        "restore-first",
+        "history.restore",
+        json!({ "target": first_session }),
+    );
+    assert_eq!(restored["reply"], "accepted", "{restored:?}");
+    let restored_history = restored["result"]["restored"]["restored_history"]
+        .as_array()
+        .expect("restored history");
+    assert!(
+        restored_history
+            .iter()
+            .any(|item| item["type"] == "user-text" && item["text"] == "first prompt"),
+        "{restored_history:?}"
+    );
+    let continued = submit(
+        &mut third,
+        "submit-continued",
+        &first_session,
+        "continued prompt",
+    );
+    assert_ne!(continued, first_run);
+    finish_scripted_run(&mut third, "continued");
+    let closed = send_reply(
+        &mut third,
+        "close-first",
+        "session.close",
+        json!({ "session": first_session }),
+    );
+    assert_eq!(closed["reply"], "accepted", "{closed:?}");
+    let deleted = send_reply(
+        &mut third,
+        "delete-first",
+        "history.delete",
+        json!({ "target": first_session }),
+    );
+    assert_eq!(deleted["reply"], "accepted", "{deleted:?}");
+    let listed = send_reply(
+        &mut third,
+        "list-after-delete",
+        "history.list",
+        json!({ "request": "req-list-after-delete", "limit": 10 }),
+    );
+    let sessions = listed["result"]["sessions"]
+        .as_array()
+        .expect("session metadata");
+    assert_eq!(sessions.len(), 1, "{listed:?}");
+    assert_eq!(sessions[0]["session"], second_session.as_str());
+    third.close_stdin();
+    assert_eq!(third.wait_exit(WAIT).code(), Some(0));
+
+    let mut fourth = StdioChild::spawn_in(&profile, &args, &[]);
+    fourth.handshake();
+    let listed = send_reply(
+        &mut fourth,
+        "list-reopened",
+        "history.list",
+        json!({ "request": "req-list-reopened", "limit": 10 }),
+    );
+    let sessions = listed["result"]["sessions"]
+        .as_array()
+        .expect("session metadata");
+    assert_eq!(sessions.len(), 1, "{listed:?}");
+    assert_eq!(sessions[0]["session"], second_session.as_str());
+    let stale = send_reply(
+        &mut fourth,
+        "restore-deleted",
+        "history.restore",
+        json!({ "target": first_session }),
+    );
+    assert_target_reply(&stale, "stale", "unknown-target");
+    assert!(!second_run.is_empty());
+    fourth.close_stdin();
+    assert_eq!(fourth.wait_exit(WAIT).code(), Some(0));
+}
+
+#[test]
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn history_windows_legacy_layout_is_refused_without_changes() {
+    let workspace = TempDir::new("win-history-legacy-workspace");
+    let profile = Arc::new(TempDir::new("win-history-legacy-profile"));
+    let workspace_arg = workspace.path.to_str().expect("workspace path");
+    let args = [
+        "--scripted-provider",
+        "--history-default",
+        "--strict-tools",
+        "--tools-root",
+        workspace_arg,
+    ];
+    let mut child = StdioChild::spawn_in(&profile, &args, &[]);
+    child.handshake();
+    let session = create_session(&mut child, "create-legacy");
+    let _run = submit(&mut child, "submit-legacy", &session, "legacy baseline");
+    finish_scripted_run(&mut child, "legacy");
+    child.close_stdin();
+    assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+
+    let sessions = profile.path.join(r"AppData\Local\nxa\sessions");
+    let checkout: Vec<_> = std::fs::read_dir(&sessions)
+        .expect("managed sessions root")
+        .map(|entry| entry.expect("checkout entry").path())
+        .collect();
+    assert_eq!(checkout.len(), 1, "{checkout:?}");
+    let checkout = &checkout[0];
+    let owner = checkout.join("owner");
+    std::fs::create_dir(&owner).expect("legacy owner directory");
+    std::fs::write(owner.join("legacy.bin"), b"synthetic legacy sentinel")
+        .expect("legacy sentinel");
+    let before = snapshot_tree(checkout);
+
+    let mut refused = StdioChild::spawn_in(&profile, &args, &[]);
+    refused.send_value(&hello(1, 1));
+    let error = refused.wait_for_kind("protocol-error", WAIT);
+    assert_eq!(error["code"], "startup-failed");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("unsupported Windows")),
+        "{error:?}"
+    );
+    assert_eq!(refused.wait_exit(WAIT).code(), Some(1));
+    assert_eq!(snapshot_tree(checkout), before);
+    assert_eq!(
+        std::fs::read(owner.join("legacy.bin")).expect("legacy sentinel remains"),
+        b"synthetic legacy sentinel"
+    );
+
+    let mut missing_root =
+        StdioChild::spawn("win-history-missing-root", &["--history-default"], &[]);
+    missing_root.send_value(&hello(1, 1));
+    let error = missing_root.wait_for_kind("protocol-error", WAIT);
+    assert_eq!(error["code"], "startup-failed");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("verified workspace")),
+        "{error:?}"
+    );
+    assert_eq!(missing_root.wait_exit(WAIT).code(), Some(1));
+
+    let output = startup_output(
+        "win-history-explicit",
+        &["--history", workspace_arg, "--scripted-provider"],
+        &[],
+    );
+    assert_startup_failure(
+        &output,
+        "explicit session history paths are unavailable on Windows",
+    );
 }
 
 fn send_reply(child: &mut StdioChild, id: &str, op: &str, fields: Value) -> Map<String, Value> {
@@ -2467,6 +2785,7 @@ fn too_many_pending_requests_reply_busy_once() {
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn history_import_list_and_delete_over_stdio() {
     use nxa_core::SessionId;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -2983,10 +3302,13 @@ fn onboarding_reloads_a_new_model_in_the_open_workspace_without_exposing_credent
 fn restored_workspace_session_accepts_an_explicit_live_model() {
     let mock = MockChat::spawn();
     let workspace = TempDir::new("restore-model-workspace");
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let history = TempDir::new("restore-model-history");
+    let profile = Arc::new(TempDir::new("restore-model-profile"));
     let config_dir = TempDir::new("restore-model-config");
     let config = write_two_model_config(&config_dir, &mock.endpoint, "NXA_STDIO_TEST_KEY");
-    let args = [
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let args = vec![
         "--config",
         config.to_str().expect("config path"),
         "--tools-root",
@@ -2994,8 +3316,17 @@ fn restored_workspace_session_accepts_an_explicit_live_model() {
         "--history",
         history.path.to_str().expect("history path"),
     ];
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let args = vec![
+        "--config",
+        config.to_str().expect("config path"),
+        "--tools-root",
+        workspace.path.to_str().expect("workspace path"),
+        "--strict-tools",
+        "--history-default",
+    ];
     let env = [("NXA_STDIO_TEST_KEY", "test-key")];
-    let mut child = StdioChild::spawn("restore-model-first", &args, &env);
+    let mut child = StdioChild::spawn_in(&profile, &args, &env);
     child.handshake();
     let (session, _) = create_session_with_model(&mut child, "create-model", "model-a");
     let original = "remember this exact historical message";
@@ -3004,7 +3335,7 @@ fn restored_workspace_session_accepts_an_explicit_live_model() {
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
 
-    let mut child = StdioChild::spawn("restore-model-second", &args, &env);
+    let mut child = StdioChild::spawn_in(&profile, &args, &env);
     child.send_value(&hello(1, 1));
     let ready = child.wait_for_kind("ready", WAIT);
     assert_eq!(ready["protocol"], 1);
@@ -3084,6 +3415,7 @@ fn restored_workspace_session_accepts_an_explicit_live_model() {
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn model_less_restore_limits_the_frame_but_keeps_history_for_large_window_submit() {
     use nxa_core::{
         ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore,
@@ -3173,6 +3505,7 @@ fn model_less_restore_limits_the_frame_but_keeps_history_for_large_window_submit
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn workspace_rules_reach_the_provider_without_history_or_helpers() {
     let mock = MockChat::spawn();
     let workspace = TempDir::new("rules-workspace");
@@ -3232,24 +3565,31 @@ fn workspace_rules_reach_the_provider_without_history_or_helpers() {
 fn wire_project_root_cannot_retarget_a_history_workspace() {
     let workspace = TempDir::new("history-root-workspace");
     let other = TempDir::new("history-root-other");
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let history = TempDir::new("history-root-store");
     let workspace_root = workspace
         .path
         .canonicalize()
         .expect("canonical workspace root");
     let other_root = other.path.canonicalize().expect("canonical other root");
-    let history_arg = history.path.to_str().expect("history path");
-    let mut child = StdioChild::spawn(
-        "history-root",
-        &[
-            "--scripted-provider",
-            "--history",
-            history_arg,
-            "--tools-root",
-            workspace_root.to_str().expect("workspace path"),
-        ],
-        &[],
-    );
+    let workspace_arg = workspace_root.to_str().expect("workspace path");
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let args = vec![
+        "--scripted-provider",
+        "--history",
+        history.path.to_str().expect("history path"),
+        "--tools-root",
+        workspace_arg,
+    ];
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let args = vec![
+        "--scripted-provider",
+        "--history-default",
+        "--strict-tools",
+        "--tools-root",
+        workspace_arg,
+    ];
+    let mut child = StdioChild::spawn("history-root", &args, &[]);
     child.handshake();
     let rejected = send_reply(
         &mut child,

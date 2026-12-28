@@ -573,6 +573,20 @@ impl WindowsManagedStore {
         self.core.preview_delete(id, selected, expected_version)
     }
 
+    /// Presentation-only desktop selection beside this verified checkout's
+    /// v6 store. The caller must validate any returned session ID in this
+    /// store before opening it.
+    pub fn desktop_selection(
+        &self,
+    ) -> Result<crate::windows_snapshots::WindowsDesktopSelection, AgentError> {
+        let directory = self
+            .core
+            .checkout_directory()
+            .ok_or_else(|| store_error("private Windows desktop selection is unavailable"))?;
+        crate::windows_snapshots::WindowsDesktopSelection::open(directory)
+            .map_err(|_| store_error("private Windows desktop selection is unavailable"))
+    }
+
     pub fn delete_records(
         &mut self,
         id: &SessionId,

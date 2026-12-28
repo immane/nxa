@@ -17,13 +17,21 @@ Usage: nxa [tui|server|headless|run] [ARGS...]
 
 fn usage() {
     println!("{USAGE}");
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "linux",
+        all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+    ))]
     println!("  sessions            List, inspect or prune history (sessions --help)");
     #[cfg(unix)]
     println!("  config              Run the paired configuration wizard when installed");
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
 fn confirmed(prompt: &str) -> bool {
     eprintln!("{prompt} Type yes:");
     let mut input = String::new();
@@ -33,16 +41,59 @@ fn confirmed(prompt: &str) -> bool {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+fn sessions_selector_usage() -> &'static str {
+    "[--store DIR] (default: the platform private history directory)"
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn sessions_selector_usage() -> &'static str {
+    "--project DIR"
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn sessions_version_is_valid(value: &str) -> bool {
+    value
+        .split_once(':')
+        .is_some_and(|(a, b)| a.parse::<u64>().is_ok() && b.parse::<u64>().is_ok())
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn sessions_version_is_valid(value: &str) -> bool {
+    let mut parts = value.splitn(3, ':');
+    let (Some(generation), Some(offset), Some(scope)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    parts.next().is_none()
+        && generation.parse::<u64>().is_ok()
+        && offset.parse::<u64>().is_ok()
+        && scope.strip_prefix("w6-").is_some_and(|digest| {
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
 fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let mut store = None;
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let mut project = None;
     let mut dry = false;
     let mut yes = false;
     let print_usage = || {
         eprintln!(
-            "Usage: nxa sessions COMMAND [--store DIR]
+            "Usage: nxa sessions COMMAND {}
   list [--cursor TOKEN] [--limit N] [--json]
   records ID [--after N] [--limit N] [--json]
-  delete-records ID --seq N,... [--dry-run | --yes --if-version GENERATION:OFFSET]"
+  delete-records ID --seq N,... [--dry-run | --yes --if-version VERSION]",
+            sessions_selector_usage()
         );
     };
     let help = || {
@@ -82,8 +133,14 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     }
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Some("--store") if store.is_none() => match args.next() {
                 Some(dir) if !dir.is_empty() => store = Some(std::path::PathBuf::from(dir)),
+                _ => return usage(),
+            },
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            Some("--project") if project.is_none() => match args.next() {
+                Some(dir) if !dir.is_empty() => project = Some(std::path::PathBuf::from(dir)),
                 _ => return usage(),
             },
             Some("--dry-run") if delete && !yes && !dry => dry = true,
@@ -124,10 +181,10 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                 }
             }
             Some("--if-version") if delete && version.is_none() => {
-                version = args.next().and_then(|s| s.into_string().ok()).filter(|v| {
-                    v.split_once(':')
-                        .is_some_and(|(a, b)| a.parse::<u64>().is_ok() && b.parse::<u64>().is_ok())
-                });
+                version = args
+                    .next()
+                    .and_then(|s| s.into_string().ok())
+                    .filter(|value| sessions_version_is_valid(value));
                 if version.is_none() {
                     return usage();
                 }
@@ -139,32 +196,86 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     if delete && (seq.is_none() || yes != version.is_some()) {
         return usage();
     }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let Some(root) = store.or_else(nxa_session::default_data_dir) else {
         return usage();
     };
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let Some(project) = project else {
+        return usage();
+    };
     let run = || {
-        let mode = if command == Some("delete-records") && !dry {
-            nxa_session::UnixStoreMode::Maintenance
-        } else {
-            nxa_session::UnixStoreMode::Inspect
-        };
-        let store = nxa_session::DirectorySessionStore::open_unix(&root, mode)?;
         let limit = limit.unwrap_or(50);
-        let Some(id) = id.as_ref() else {
-            return store.session_metadata_page(cursor.as_ref(), limit);
-        };
-        let Some(seq) = seq.as_deref() else {
-            return store.records(id, after.unwrap_or(0), limit);
-        };
-        if yes || dry {
-            return store.delete_records(id, seq, version.as_deref());
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let mode = if delete && !dry {
+                nxa_session::UnixStoreMode::Maintenance
+            } else {
+                nxa_session::UnixStoreMode::Inspect
+            };
+            let store = nxa_session::DirectorySessionStore::open_unix(&root, mode)?;
+            let Some(id) = id.as_ref() else {
+                return store.session_metadata_page(cursor.as_ref(), limit);
+            };
+            let Some(seq) = seq.as_deref() else {
+                return store.records(id, after.unwrap_or(0), limit);
+            };
+            if yes || dry {
+                return store.delete_records(id, seq, version.as_deref());
+            }
+            let preview = store.delete_records(id, seq, None)?;
+            eprintln!("{preview}");
+            if !confirmed("Delete these source records?") {
+                return Ok(preview);
+            }
+            return store.delete_records(id, seq, preview["version"].as_str());
         }
-        let preview = store.delete_records(id, seq, None)?;
-        eprintln!("{preview}");
-        if !confirmed("Delete these source records?") {
-            return Ok(preview);
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            let open_error = |error: nxa_bootstrap::BootstrapError| match error {
+                nxa_bootstrap::BootstrapError::SessionStoreUnavailable { detail } => {
+                    nxa_core::AgentError::new(
+                        nxa_core::ErrorCategory::StorageFailure,
+                        detail,
+                        nxa_core::RetryGuidance::DoNotRetry,
+                    )
+                    .expect("store diagnostic")
+                }
+                _ => nxa_core::AgentError::new(
+                    nxa_core::ErrorCategory::StorageFailure,
+                    "session store is unavailable",
+                    nxa_core::RetryGuidance::DoNotRetry,
+                )
+                .expect("store diagnostic"),
+            };
+            if delete && !dry {
+                let mut store = nxa_bootstrap::open_windows_managed_history(
+                    &project,
+                    nxa_bootstrap::WindowsHistoryMode::Maintenance,
+                )
+                .map_err(open_error)?;
+                let id = id.as_ref().expect("delete requires a session ID");
+                let seq = seq.as_deref().expect("delete requires sequences");
+                if yes {
+                    return store.delete_records(id, seq, version.as_deref());
+                }
+                let preview = store.delete_records(id, seq, None)?;
+                eprintln!("{preview}");
+                if !confirmed("Delete these source records?") {
+                    return Ok(preview);
+                }
+                return store.delete_records(id, seq, preview["version"].as_str());
+            }
+            let inspection =
+                nxa_bootstrap::open_windows_managed_inspection(&project).map_err(open_error)?;
+            let Some(id) = id.as_ref() else {
+                return inspection.session_metadata_page(cursor.as_ref(), limit);
+            };
+            let Some(seq) = seq.as_deref() else {
+                return inspection.records(id, after.unwrap_or(0), limit);
+            };
+            inspection.preview_delete(id, seq, version.as_deref())
         }
-        store.delete_records(id, seq, preview["version"].as_str())
     };
     match run() {
         Ok(value) => {
@@ -214,7 +325,11 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     match command.as_deref().and_then(|arg| arg.to_str()) {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "linux",
+            all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+        ))]
         Some("sessions") => sessions(args),
         Some("headless") => nxa_headless::cli::run(args),
         Some("run") => nxa_headless::one_shot::run(args),

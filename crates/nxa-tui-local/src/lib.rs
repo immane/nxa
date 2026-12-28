@@ -272,7 +272,7 @@ fn missing_store_error() -> AgentError {
 
 /// Opens the private local session store used by the production TUI.
 pub fn application_session_store() -> io::Result<SessionStoreHandle> {
-    open_application_store(None, false).map(|(store, _)| store)
+    open_application_store(None, false, None).map(|(store, _)| store)
 }
 
 /// Opens an already mapped store without onboarding.
@@ -288,7 +288,8 @@ pub fn application_session_store_with_source(
         projects_path,
         default_project_root,
     );
-    open_application_store(Some(source), false).map(|(store, _)| store)
+    open_application_store(Some(source), false, config.tools_root.as_deref())
+        .map(|(store, _)| store)
 }
 
 /// Opens the production store for an interactive TUI launch and performs
@@ -306,14 +307,15 @@ pub fn application_session_store_with_source_and_onboarding(
         projects_path,
         default_project_root,
     );
-    open_application_store(Some(source), true)
+    open_application_store(Some(source), true, config.tools_root.as_deref())
 }
 
 fn open_application_store(
     source: Option<nxa_session::SharedHistorySource>,
     interactive: bool,
+    workspace: Option<&std::path::Path>,
 ) -> io::Result<(SessionStoreHandle, bool)> {
-    let opened = nxa_bootstrap::open_workspace_history(None, source, interactive)?;
+    let opened = nxa_bootstrap::open_workspace_history(None, source, interactive, workspace)?;
     Ok((opened.handle, opened.added))
 }
 
@@ -1316,6 +1318,7 @@ mod tests {
             Some(std::path::Path::new(".")),
             Some(source),
             true,
+            None,
         )
         .err()
         .expect("missing workspace fails before opening");

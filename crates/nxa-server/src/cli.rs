@@ -75,6 +75,10 @@ fn usage() -> ! {
     eprintln!(
         "  Windows: --tools real --strict-tools enables project-local read/list only. Development, container, and --session-store are unavailable."
     );
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    eprintln!(
+        "  --history-default opts into private revision-6 history for the verified --tools-root checkout; it requires --tools real --strict-tools."
+    );
     #[cfg(all(
         target_os = "windows",
         target_arch = "x86_64",
@@ -124,6 +128,7 @@ enum CliAction {
         auth_token_env: Option<String>,
         benchmark_pilot: bool,
         session_store: Option<String>,
+        history_default: bool,
         base_config: Option<PathBuf>,
         config_overlays: Vec<PathBuf>,
         check_config: bool,
@@ -147,6 +152,7 @@ fn parse_args(argv: &[String]) -> CliAction {
     let mut auth_token_env = None;
     let mut benchmark_pilot = false;
     let mut session_store = None;
+    let mut history_default = false;
     let mut base_config = None;
     let mut config_overlays = Vec::new();
     let mut check_config = false;
@@ -191,6 +197,17 @@ fn parse_args(argv: &[String]) -> CliAction {
                     }
                     _ => return CliAction::Usage,
                 };
+            }
+            "--history-default" => {
+                if !cfg!(all(
+                    target_os = "windows",
+                    target_arch = "x86_64",
+                    target_env = "msvc"
+                )) || history_default
+                {
+                    return CliAction::Usage;
+                }
+                history_default = true;
             }
             "--benchmark-pilot" => {
                 if benchmark_pilot {
@@ -272,6 +289,9 @@ fn parse_args(argv: &[String]) -> CliAction {
             _ => return CliAction::Usage,
         }
     }
+    if history_default && session_store.is_some() {
+        return CliAction::Usage;
+    }
     CliAction::Run {
         network_access,
         windows_beta,
@@ -286,6 +306,7 @@ fn parse_args(argv: &[String]) -> CliAction {
         auth_token_env,
         benchmark_pilot,
         session_store,
+        history_default,
         base_config,
         config_overlays,
         check_config,
@@ -439,6 +460,7 @@ pub fn run(argv: &[String]) {
         auth_token_env,
         benchmark_pilot,
         session_store,
+        history_default,
         base_config,
         config_overlays,
         check_config,
@@ -458,6 +480,7 @@ pub fn run(argv: &[String]) {
             auth_token_env,
             benchmark_pilot,
             session_store,
+            history_default,
             base_config,
             config_overlays,
             check_config,
@@ -476,6 +499,7 @@ pub fn run(argv: &[String]) {
             auth_token_env,
             benchmark_pilot,
             session_store,
+            history_default,
             base_config,
             config_overlays,
             check_config,
@@ -586,6 +610,16 @@ pub fn run(argv: &[String]) {
     } = resolved;
     // These are consumed by platform/feature-specific startup branches below.
     let _ = (&gateway_image, &workload_image, windows_beta);
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let managed_history = {
+        if history_default && (!tools_real || !strict_tools || tools_root.is_none()) {
+            eprintln!(
+                "nxa-server: --history-default requires --tools real --strict-tools --tools-root DIR"
+            );
+            std::process::exit(2);
+        }
+        history_default || (windows_beta && windows_desktop_handoff)
+    };
     #[cfg(unix)]
     let desktop_launcher =
         std::env::var_os("NXA_DESKTOP_LAUNCHER").is_some_and(|value| value == "1");
@@ -848,18 +882,21 @@ pub fn run(argv: &[String]) {
                 eprintln!("nxa-server: Windows Beta command setup failed ({error})");
                 std::process::exit(1);
             }
-            if windows_desktop_handoff {
-                let store = nxa_session::WindowsSessionStore::open_for_project(&root)
-                    .unwrap_or_else(|error| {
-                        eprintln!(
-                            "nxa-server: Windows desktop history could not be opened ({error})"
-                        );
-                        std::process::exit(1);
-                    });
-                if let Err(error) = server.set_windows_session_store(store) {
-                    eprintln!("nxa-server: Windows desktop history could not be bound ({error})");
-                    std::process::exit(1);
-                }
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if managed_history {
+            let store = nxa_bootstrap::open_windows_managed_history(
+                std::path::Path::new(&root),
+                nxa_bootstrap::WindowsHistoryMode::Normal,
+            )
+            .unwrap_or_else(|error| bootstrap_failure(error));
+            let desktop_selection = windows_desktop_handoff && (windows_beta || history_default);
+            if let Err(error) = server.set_windows_managed_session_store(store, desktop_selection) {
+                eprintln!(
+                    "nxa-server: Windows managed history could not be bound ({})",
+                    error.message()
+                );
+                std::process::exit(1);
             }
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

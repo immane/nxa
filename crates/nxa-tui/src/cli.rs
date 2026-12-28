@@ -244,10 +244,24 @@ fn load_session_config(argv: &[String], entry: EntryPoint) -> io::Result<LoadedS
             })?;
     let session_source =
         crate::session_source::resolve_session_source(&tui_preferences, launch, &cwd);
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "linux",
+        all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+    ))]
     if !session_source.scoped {
         return Err(io::Error::other(
             "session.source = local is unsupported; configure shared history and map the workspace explicitly",
+        ));
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if tui_preferences.shared_store.is_some()
+        || tui_preferences.shared_projects.is_some()
+        || tui_preferences.shared_default_project.is_some()
+        || launch.session_store.is_some()
+    {
+        return Err(io::Error::other(
+            "Windows session history is bound to the selected checkout; remove custom shared session store paths",
         ));
     }
     apply_tui_launch_defaults(&mut args, launch);
@@ -2552,6 +2566,8 @@ fn copy_with(
 fn clipboard_command(
     probe: &dyn Fn(&str) -> bool,
 ) -> Option<(&'static str, &'static [&'static str])> {
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = probe;
     #[cfg(target_os = "macos")]
     if probe("pbcopy") {
         return Some(("pbcopy", &[] as &[&str]));

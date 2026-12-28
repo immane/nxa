@@ -23,8 +23,6 @@ use nxa_config::{
     ConfigError, EffectiveSettings, SettingsProfile, UserConfig, load, load_settings, resolve_path,
 };
 use nxa_runtime::SessionStoreHandle;
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-use nxa_session::FileSessionStore;
 
 pub mod delegation;
 pub mod inbox;
@@ -583,7 +581,58 @@ pub fn resolve_local_image(reference: &str) -> Result<String, String> {
     nxa_container::resolve_local_image(reference).map_err(|error| error.to_string())
 }
 
-/// Opens a shared metadata handle on macOS and Linux and a snapshot elsewhere.
+/// Windows managed checkout opening intent.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowsHistoryMode {
+    Normal,
+    Maintenance,
+}
+
+/// The single verified Windows checkout opener. It resolves the Known Folder
+/// and checkout identity from `project`; it never accepts a serialized store
+/// path.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub fn open_windows_managed_history(
+    project: &Path,
+    mode: WindowsHistoryMode,
+) -> Result<nxa_session::WindowsManagedStore, BootstrapError> {
+    let project = absolute_windows_workspace(project)?;
+    let store = match mode {
+        WindowsHistoryMode::Normal => nxa_session::WindowsManagedStore::open(&project),
+        WindowsHistoryMode::Maintenance => {
+            nxa_session::WindowsManagedStore::open_maintenance(&project)
+        }
+    };
+    store.map_err(|error| BootstrapError::SessionStoreUnavailable {
+        detail: error.message().to_owned(),
+    })
+}
+
+/// The read-only Windows opener for inspection and dry-run previews. It never
+/// creates the private root, lock files or metadata.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub fn open_windows_managed_inspection(
+    project: &Path,
+) -> Result<nxa_session::WindowsHistoryInspection, BootstrapError> {
+    let project = absolute_windows_workspace(project)?;
+    nxa_session::WindowsHistoryInspection::open_existing(&project).map_err(|error| {
+        BootstrapError::SessionStoreUnavailable {
+            detail: error.message().to_owned(),
+        }
+    })
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn absolute_windows_workspace(project: &Path) -> Result<PathBuf, BootstrapError> {
+    std::path::absolute(project).map_err(|_| BootstrapError::SessionStoreUnavailable {
+        detail: "session workspace is unavailable".to_owned(),
+    })
+}
+
+/// Opens a shared metadata handle on macOS and Linux. Native Windows uses the
+/// verified checkout opener with a workspace; explicit directory paths fail
+/// closed instead of selecting an arbitrary store location.
 pub fn open_session_store(
     resolved: &ResolvedLaunch,
 ) -> Result<Option<OpenedSessionStore>, BootstrapError> {
@@ -599,19 +648,26 @@ pub fn open_server_history(
         return Ok(None);
     };
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let store = nxa_session::DirectorySessionStore::open_unix(
-        Path::new(directory),
-        nxa_session::UnixStoreMode::Normal,
-    );
+    {
+        let store = nxa_session::DirectorySessionStore::open_unix(
+            Path::new(directory),
+            nxa_session::UnixStoreMode::Normal,
+        );
+        let store = store.map_err(|error| BootstrapError::SessionStoreUnavailable {
+            detail: error.message().to_owned(),
+        })?;
+        Ok(Some(OpenedSessionStore {
+            handle: SessionStoreHandle::new(Box::new(store)),
+            directory: directory.to_owned(),
+        }))
+    }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let store = FileSessionStore::open(directory);
-    let store = store.map_err(|error| BootstrapError::SessionStoreUnavailable {
-        detail: error.message().to_owned(),
-    })?;
-    Ok(Some(OpenedSessionStore {
-        handle: SessionStoreHandle::new(Box::new(store)),
-        directory: directory.to_owned(),
-    }))
+    {
+        let _ = directory;
+        Err(BootstrapError::SessionStoreUnavailable {
+            detail: "explicit session history paths are unavailable on Windows".to_owned(),
+        })
+    }
 }
 
 /// Resolve an explicitly selected catalog entry from a fresh host snapshot.
@@ -694,50 +750,86 @@ pub struct WorkspaceHistory {
     /// Local legacy status is independent of a selected shared source.
     pub local_directory: PathBuf,
     pub added: bool,
+    /// Whether an unsupported legacy snapshot store is present at this
+    /// selected history location.
+    pub legacy_present: bool,
 }
 
-/// A requested default directory must resolve. Ephemeral hosts skip this
-/// operation. Registration is allowed only during interactive startup.
+/// A requested default history location must resolve. Ephemeral hosts skip
+/// this operation. Registration is allowed only during interactive startup.
+/// `workspace` is the verified project selection used by the native Windows
+/// checkout store; Unix keeps resolving its shared source as before.
 pub fn open_workspace_history(
     directory: Option<&Path>,
     source: Option<nxa_session::SharedHistorySource>,
     interactive: bool,
+    workspace: Option<&Path>,
 ) -> std::io::Result<WorkspaceHistory> {
-    let local_directory = directory
-        .map(Path::to_owned)
-        .or_else(nxa_session::default_data_dir)
-        .ok_or_else(|| {
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (source, interactive);
+        if directory.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "explicit session history paths are unavailable on Windows; use --history-default with --tools-root DIR",
+            ));
+        }
+        let project = workspace.ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
-                "private local session storage is unavailable on this platform",
+                "Windows managed session history requires a verified workspace (--tools-root DIR)",
             )
         })?;
+        let store =
+            open_windows_managed_history(project, WindowsHistoryMode::Normal).map_err(|error| {
+                match error {
+                    BootstrapError::SessionStoreUnavailable { detail } => {
+                        std::io::Error::other(detail)
+                    }
+                    _ => std::io::Error::other("history store is unavailable"),
+                }
+            })?;
+        Ok(WorkspaceHistory {
+            handle: SessionStoreHandle::new(Box::new(store)),
+            local_directory: project.to_path_buf(),
+            added: false,
+            legacy_present: false,
+        })
+    }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let added = match source.as_ref() {
-        Some(source) if interactive => onboard_tui_workspace(source).map_err(|error| {
-            std::io::Error::other(format!("workspace onboarding failed: {}", error.message()))
-        })?,
-        _ => false,
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let added = {
-        let _ = interactive;
-        false
-    };
-    let handle =
-        open_directory_session_store_with_source(&local_directory, source).map_err(|error| {
-            match error {
+    {
+        let _ = workspace;
+        let local_directory = directory
+            .map(Path::to_owned)
+            .or_else(nxa_session::default_data_dir)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "private local session storage is unavailable on this platform",
+                )
+            })?;
+        let legacy_present = local_directory.join("session-store.json").is_file();
+        let added = match source.as_ref() {
+            Some(source) if interactive => onboard_tui_workspace(source).map_err(|error| {
+                std::io::Error::other(format!("workspace onboarding failed: {}", error.message()))
+            })?,
+            _ => false,
+        };
+        let handle = open_directory_session_store_with_source(&local_directory, source).map_err(
+            |error| match error {
                 BootstrapError::DirectorySessionStoreUnavailable { detail } => {
                     std::io::Error::other(detail)
                 }
                 _ => std::io::Error::other("history store is unavailable"),
-            }
-        })?;
-    Ok(WorkspaceHistory {
-        handle,
-        local_directory,
-        added,
-    })
+            },
+        )?;
+        Ok(WorkspaceHistory {
+            handle,
+            local_directory,
+            added,
+            legacy_present,
+        })
+    }
 }
 
 /// Both TUI transports use the same store owner for local and shared history.
@@ -746,29 +838,27 @@ pub fn open_directory_session_store_with_source(
     source: Option<nxa_session::SharedHistorySource>,
 ) -> Result<SessionStoreHandle, BootstrapError> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let store = match source {
-        Some(source) => source.open_unified(directory),
-        None => nxa_session::DirectorySessionStore::open_unix(
-            directory,
-            nxa_session::UnixStoreMode::Normal,
-        )
-        .and_then(|store| store.for_project("default")),
-    }
-    .map_err(|e| BootstrapError::DirectorySessionStoreUnavailable {
-        detail: e.message().to_owned(),
-    })?;
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let store = nxa_session::DirectorySessionStore::open(directory).map_err(|error| {
-        BootstrapError::DirectorySessionStoreUnavailable {
-            detail: error.to_string(),
+    {
+        let store = match source {
+            Some(source) => source.open_unified(directory),
+            None => nxa_session::DirectorySessionStore::open_unix(
+                directory,
+                nxa_session::UnixStoreMode::Normal,
+            )
+            .and_then(|store| store.for_project("default")),
         }
-    })?;
+        .map_err(|e| BootstrapError::DirectorySessionStoreUnavailable {
+            detail: e.message().to_owned(),
+        })?;
+        Ok(SessionStoreHandle::new(Box::new(store)))
+    }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let store = match source {
-        Some(source) => store.with_shared_history(source),
-        None => store,
-    };
-    Ok(SessionStoreHandle::new(Box::new(store)))
+    {
+        let _ = (directory, source);
+        Err(BootstrapError::DirectorySessionStoreUnavailable {
+            detail: "explicit directory session stores are unavailable on Windows; open a verified checkout workspace instead".to_owned(),
+        })
+    }
 }
 
 #[cfg(test)]

@@ -33,6 +33,11 @@ impl Installation {
         let result = Self { root, binary };
         fs::create_dir(result.root.join("install")).unwrap();
         fs::create_dir(result.root.join("home")).unwrap();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            fs::create_dir_all(result.root.join(r"profile\AppData\Local")).unwrap();
+            fs::create_dir_all(result.root.join(r"profile\AppData\Roaming")).unwrap();
+        }
         fs::copy(BINARY, &result.binary).unwrap();
         // Check the installed copy before starting any mock-provider or PTY
         // deadlines. macOS may spend minutes validating a newly copied binary.
@@ -57,9 +62,14 @@ impl Installation {
             .env("XDG_CONFIG_HOME", &home)
             .env("XDG_STATE_HOME", &home)
             .env("XDG_DATA_HOME", &home)
-            .env("APPDATA", &home)
-            .env("LOCALAPPDATA", &home)
             .env_remove("NXA_CONFIG");
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        command
+            .env("USERPROFILE", self.root.join("profile"))
+            .env("LOCALAPPDATA", self.root.join(r"profile\AppData\Local"))
+            .env("APPDATA", self.root.join(r"profile\AppData\Roaming"));
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        command.env("APPDATA", &home).env("LOCALAPPDATA", &home);
         command
     }
 }
@@ -237,9 +247,14 @@ fn server_validation_and_authentication_keep_their_contract() {
         .unwrap();
     assert!(valid.status.success(), "{valid:?}");
     assert!(String::from_utf8_lossy(&valid.stdout).contains("Configuration is valid."));
+    #[cfg(target_os = "windows")]
+    let tools_args = ["--tools", "real", "--strict-tools"];
+    #[cfg(not(target_os = "windows"))]
+    let tools_args = ["--tools", "real"];
     let unauthenticated = install
         .command()
-        .args(["server", "--port", "0", "--tools", "real"])
+        .args(["server", "--port", "0"])
+        .args(tools_args)
         .output()
         .unwrap();
     assert_eq!(
@@ -440,6 +455,558 @@ fn multicall_tui_never_accepts_the_in_process_backend() {
         .unwrap();
     assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("Usage: nxa tui"));
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+struct MockProvider {
+    port: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    join: Option<thread::JoinHandle<usize>>,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl MockProvider {
+    fn start() -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_stop = std::sync::Arc::clone(&stop);
+        let join = thread::spawn(move || {
+            let mut served = 0usize;
+            while !worker_stop.load(Ordering::SeqCst) {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && head.len() < 65_536 {
+                    if stream.read_exact(&mut byte).is_err() {
+                        break;
+                    }
+                    head.push(byte[0]);
+                }
+                let length = String::from_utf8_lossy(&head)
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length.min(1_048_576)];
+                let _ = stream.read_exact(&mut body);
+                served += 1;
+                let reply_body = format!(
+                    r#"{{"choices":[{{"message":{{"role":"assistant","content":"mock reply {served}"}},"finish_reason":"stop"}}],"usage":{{"prompt_tokens":2,"completion_tokens":2}}}}"#
+                );
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    reply_body.len(),
+                    reply_body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+            served
+        });
+        Self {
+            port,
+            stop,
+            join: Some(join),
+        }
+    }
+
+    fn config(&self, credential_env: &str) -> String {
+        format!(
+            r#"{{"revision":2,"providers":[{{"id":"mock","display_name":"Mock","adapter":"direct","protocol":"chat_completions","endpoint":"http://127.0.0.1:{}/v1","credential":{{"env":"{credential_env}"}},"default_model":"mock-model"}}],"models":[{{"id":"m","provider":"mock","name":"mock-model"}}],"favourites":[],"recent":[]}}"#,
+            self.port
+        )
+    }
+
+    fn finish(mut self) -> usize {
+        self.stop.store(true, Ordering::SeqCst);
+        self.join.take().unwrap().join().unwrap()
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn http_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: &str,
+) -> std::io::Result<(u16, String)> {
+    use std::io::Read;
+    let mut stream = std::net::TcpStream::connect_timeout(
+        &([127, 0, 0, 1], port).into(),
+        Duration::from_secs(10),
+    )?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n",
+        body.len()
+    )?;
+    if let Some(token) = token {
+        write!(stream, "Authorization: Bearer {token}\r\n")?;
+    }
+    write!(stream, "\r\n{body}")?;
+    let mut text = String::new();
+    stream.read_to_string(&mut text)?;
+    let (headers, body) = text.split_once("\r\n\r\n").expect("HTTP response framing");
+    let status = headers
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    Ok((status, body.to_owned()))
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+const CLI_HTTP_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn spawn_cli_server(
+    install: &Installation,
+    config: &std::path::Path,
+    project: &std::path::Path,
+) -> (std::process::Child, u16) {
+    let mut child = install
+        .command()
+        .args(["server", "--port", "0", "--config"])
+        .arg(config)
+        .args([
+            "--history-default",
+            "--tools",
+            "real",
+            "--strict-tools",
+            "--tools-root",
+        ])
+        .arg(project)
+        .args(["--auth-token-env", "NXA_CLI_HTTP_TOKEN"])
+        .env("NXA_CLI_HTTP_TOKEN", CLI_HTTP_TOKEN)
+        .env("NXA_CLI_KEY", "synthetic")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel::<u16>();
+    thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if let Some(port) = line
+                .strip_prefix("nxa-server: embedded web client at http://127.0.0.1:")
+                .and_then(|suffix| suffix.strip_suffix('/'))
+                .and_then(|port| port.parse::<u16>().ok())
+            {
+                let _ = send.send(port);
+            }
+        }
+    });
+    let port = receive
+        .recv_timeout(Duration::from_secs(15))
+        .expect("server ready line");
+    (child, port)
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn snapshot_tree(root: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
+    fn walk(root: &std::path::Path, path: &std::path::Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        let mut entries: Vec<_> = fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for entry in entries {
+            let relative = entry.strip_prefix(root).unwrap().to_owned();
+            if entry.is_dir() {
+                out.push((relative, Vec::new()));
+                walk(root, &entry, out);
+            } else {
+                out.push((relative, fs::read(&entry).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if root.is_dir() {
+        walk(root, root, &mut out);
+    }
+    out
+}
+
+#[test]
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn windows_sessions_maintenance_is_read_only_for_inspection_and_rejects_stale_tokens() {
+    let install = Installation::new();
+    let project = install.root.join("checkout 空 格");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("note.txt"), b"synthetic project input").unwrap();
+    let provider = MockProvider::start();
+    let config = install.root.join("config.json");
+    fs::write(&config, provider.config("NXA_CLI_MAINT_KEY")).unwrap();
+    let mut seed = install
+        .command()
+        .args(["headless", "--stdio", "--config"])
+        .arg(&config)
+        .args(["--history-default", "--strict-tools", "--tools-root"])
+        .arg(&project)
+        .env("NXA_CLI_MAINT_KEY", "synthetic")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = seed.stdin.take().unwrap();
+    let stdout = seed.stdout.take().unwrap();
+    let (lines_tx, lines_rx) = std::sync::mpsc::channel::<String>();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if lines_tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let send = |stdin: &mut std::process::ChildStdin, line: &str| {
+        stdin.write_all(line.as_bytes()).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+    };
+    let wait = |predicate: &dyn Fn(&str) -> bool| -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let line = lines_rx
+                .recv_timeout(remaining)
+                .unwrap_or_else(|_| panic!("timed out waiting for headless frame"));
+            if predicate(&line) {
+                return line;
+            }
+        }
+    };
+    let field = |line: &str, prefix: &str| -> Option<String> {
+        let start = line.find(prefix)? + prefix.len();
+        let rest = &line[start..];
+        let end = rest.find('"')?;
+        Some(rest[..end].to_owned())
+    };
+    send(
+        &mut stdin,
+        r#"{"v":1,"kind":"hello","protocol":{"min":1,"max":1},"client":"cli-maintenance"}"#,
+    );
+    let ready = wait(&|line| line.contains("\"kind\":\"ready\""));
+    assert!(ready.contains("\"history\""), "{ready}");
+    send(
+        &mut stdin,
+        r#"{"v":1,"kind":"request","id":"c","op":"session.create","request":"rc","model":"m"}"#,
+    );
+    let created = wait(&|line| line.contains("\"id\":\"c\""));
+    assert!(created.contains("\"reply\":\"accepted\""), "{created}");
+    let session = field(&created, "\"session\":\"").expect("session id");
+    for (submit_id, input) in [("s1", "first record"), ("s2", "second record")] {
+        send(
+            &mut stdin,
+            &format!(
+                r#"{{"v":1,"kind":"request","id":"{submit_id}","op":"submit","session":"{session}","request":"r-{submit_id}","input":"{input}","profile":"stdio-test","model":"m"}}"#
+            ),
+        );
+        let reply = wait(&|line| line.contains(&format!("\"id\":\"{submit_id}\"")));
+        assert!(reply.contains("\"reply\":\"accepted\""), "{reply}");
+        let run = field(&reply, "\"run\":\"").expect("run id");
+        wait(&|line| line.contains("\"type\":\"run-finished\"") && line.contains(&run));
+    }
+    drop(stdin);
+    assert!(seed.wait().unwrap().success());
+    reader.join().unwrap();
+    let served = provider.finish();
+    assert_eq!(served, 2, "two submits should reach the mock provider");
+
+    let history_root = install.root.join(r"profile\AppData\Local\nxa");
+    assert!(history_root.is_dir(), "managed history root missing");
+    let before = snapshot_tree(&history_root);
+    let invoke = |args: &[&str], code: i32| {
+        let output = install
+            .command()
+            .arg("sessions")
+            .args(args)
+            .arg("--project")
+            .arg(&project)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let listed = invoke(&["list", "--json", "--limit", "10"], 0);
+    assert!(
+        listed.contains(&format!("\"session\":\"{session}\"")),
+        "{listed}"
+    );
+    assert!(listed.contains("\"project\":\"default\""), "{listed}");
+    let records = invoke(&["records", &session, "--json", "--limit", "10"], 0);
+    assert!(records.contains("\"sequence\":1"), "{records}");
+    assert!(records.contains("\"sequence\":2"), "{records}");
+    let version = field(&records, "\"version\":\"").expect("version");
+    assert!(
+        version.split(':').count() == 3 && version.contains(":w6-"),
+        "{version}"
+    );
+    let dry = invoke(&["delete-records", &session, "--seq", "1", "--dry-run"], 0);
+    assert!(dry.contains("\"sequences\":[1,2]"), "{dry}");
+    assert_eq!(
+        snapshot_tree(&history_root),
+        before,
+        "dry-run mutated history"
+    );
+    let refused = install
+        .command()
+        .args(["sessions", "delete-records", &session, "--seq", "3"])
+        .arg("--project")
+        .arg(&project)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty());
+    let refused_stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        refused_stderr.contains("\"sequences\":[3,4]"),
+        "{refused_stderr}"
+    );
+    assert!(
+        refused_stderr.contains("\"temporary_bytes\""),
+        "{refused_stderr}"
+    );
+    assert_eq!(
+        snapshot_tree(&history_root),
+        before,
+        "non-interactive refusal mutated history"
+    );
+    let preview_version = field(&dry, "\"version\":\"").expect("preview version");
+    assert_eq!(preview_version, version);
+    let applied = invoke(
+        &[
+            "delete-records",
+            &session,
+            "--seq",
+            "1",
+            "--yes",
+            "--if-version",
+            &preview_version,
+        ],
+        0,
+    );
+    assert!(applied.contains("\"applied\":true"), "{applied}");
+    let stale = install
+        .command()
+        .args([
+            "sessions",
+            "delete-records",
+            &session,
+            "--seq",
+            "3",
+            "--yes",
+            "--if-version",
+        ])
+        .arg(preview_version)
+        .arg("--project")
+        .arg(&project)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(stale.status.code(), Some(1), "{stale:?}");
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("stale version"));
+    let records = invoke(&["records", &session, "--json", "--limit", "10"], 0);
+    assert!(!records.contains("first record"), "{records}");
+    assert!(records.contains("second record"), "{records}");
+    assert_ne!(
+        field(&records, "\"version\":\"").expect("rewritten version"),
+        version
+    );
+    for args in [
+        vec!["sessions", "list"],
+        vec!["sessions", "list", "--store", "x"],
+        vec!["sessions", "list", "--project"],
+    ] {
+        let output = install
+            .command()
+            .args(&args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+    }
+    let missing = install
+        .command()
+        .args(["sessions", "list", "--project"])
+        .arg(install.root.join("absent"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("nxa sessions:"));
+}
+
+#[test]
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn windows_server_and_headless_continue_the_same_checkout_history() {
+    let install = Installation::new();
+    let project = install.root.join("checkout 双客户端");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("note.txt"), b"synthetic project input").unwrap();
+    let provider = MockProvider::start();
+    let config = install.root.join("config.json");
+    fs::write(&config, provider.config("NXA_CLI_KEY")).unwrap();
+    let field = |line: &str, prefix: &str| -> Option<String> {
+        let start = line.find(prefix)? + prefix.len();
+        let rest = &line[start..];
+        let end = rest.find('"')?;
+        Some(rest[..end].to_owned())
+    };
+
+    let (mut server, port) = spawn_cli_server(&install, &config, &project);
+    let (status, body) = http_request(
+        port,
+        "POST",
+        "/sessions",
+        Some(CLI_HTTP_TOKEN),
+        r#"{"project":"default","provider":"mock"}"#,
+    )
+    .unwrap();
+    assert_eq!(status, 201, "{body}");
+    let session = field(&body, "\"session\":\"").expect("session id");
+    let (status, body) = http_request(
+        port,
+        "POST",
+        &format!("/sessions/{session}/runs"),
+        Some(CLI_HTTP_TOKEN),
+        r#"{"input":"desktop prompt"}"#,
+    )
+    .unwrap();
+    assert_eq!(status, 201, "{body}");
+    let run = field(&body, "\"run\":\"").expect("run id");
+    let (status, body) = http_request(
+        port,
+        "GET",
+        &format!("/sessions/{session}/runs/{run}/events"),
+        Some(CLI_HTTP_TOKEN),
+        "",
+    )
+    .unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("run-finished"), "{body}");
+    server.kill().unwrap();
+    assert!(server.wait().unwrap().code().is_some());
+
+    let mut headless = install
+        .command()
+        .args(["headless", "--stdio", "--config"])
+        .arg(&config)
+        .args(["--history-default", "--strict-tools", "--tools-root"])
+        .arg(&project)
+        .env("NXA_CLI_KEY", "synthetic")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = headless.stdin.take().unwrap();
+    let stdout = headless.stdout.take().unwrap();
+    let (lines_tx, lines_rx) = std::sync::mpsc::channel::<String>();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if lines_tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let send = |stdin: &mut std::process::ChildStdin, line: &str| {
+        stdin.write_all(line.as_bytes()).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+    };
+    let wait = |predicate: &dyn Fn(&str) -> bool| -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let line = lines_rx
+                .recv_timeout(remaining)
+                .unwrap_or_else(|_| panic!("timed out waiting for headless frame"));
+            if predicate(&line) {
+                return line;
+            }
+        }
+    };
+    send(
+        &mut stdin,
+        r#"{"v":1,"kind":"hello","protocol":{"min":1,"max":1},"client":"cli-continuity"}"#,
+    );
+    let ready = wait(&|line| line.contains("\"kind\":\"ready\""));
+    assert!(ready.contains("\"history\""), "{ready}");
+    send(
+        &mut stdin,
+        r#"{"v":1,"kind":"request","id":"list","op":"history.list","request":"req-list","limit":10}"#,
+    );
+    let listed = wait(&|line| line.contains("\"id\":\"list\""));
+    assert!(listed.contains("\"reply\":\"accepted\""), "{listed}");
+    assert!(listed.contains(&session), "{listed}");
+    send(
+        &mut stdin,
+        &format!(
+            r#"{{"v":1,"kind":"request","id":"restore","op":"history.restore","target":"{session}"}}"#
+        ),
+    );
+    let restored = wait(&|line| line.contains("\"id\":\"restore\""));
+    assert!(restored.contains("\"reply\":\"accepted\""), "{restored}");
+    assert!(restored.contains("desktop prompt"), "{restored}");
+    send(
+        &mut stdin,
+        &format!(
+            r#"{{"v":1,"kind":"request","id":"submit","op":"submit","session":"{session}","request":"req-follow","input":"tui prompt","profile":"stdio-test","model":"m"}}"#
+        ),
+    );
+    let submitted = wait(&|line| line.contains("\"id\":\"submit\""));
+    assert!(submitted.contains("\"reply\":\"accepted\""), "{submitted}");
+    let run = field(&submitted, "\"run\":\"").expect("headless run id");
+    wait(&|line| line.contains("\"type\":\"run-finished\"") && line.contains(&run));
+    drop(stdin);
+    assert!(headless.wait().unwrap().success());
+    reader.join().unwrap();
+
+    let (mut server, port) = spawn_cli_server(&install, &config, &project);
+    let (status, listed) =
+        http_request(port, "GET", "/sessions", Some(CLI_HTTP_TOKEN), "").unwrap();
+    assert_eq!(status, 200, "{listed}");
+    assert!(
+        listed.contains(&format!("\"session\":\"{session}\"")),
+        "{listed}"
+    );
+    assert!(!listed.contains("\"last_session\""), "{listed}");
+    let (status, history) = http_request(
+        port,
+        "GET",
+        &format!("/sessions/{session}/history"),
+        Some(CLI_HTTP_TOKEN),
+        "",
+    )
+    .unwrap();
+    assert_eq!(status, 200, "{history}");
+    assert!(history.contains("tui prompt"), "{history}");
+    server.kill().unwrap();
+    assert!(server.wait().unwrap().code().is_some());
+    assert_eq!(provider.finish(), 2);
 }
 
 #[cfg(unix)]

@@ -56,6 +56,12 @@ impl ManagedV6 {
     pub fn v6_directory(&self) -> &PrivateDirectory {
         &self.v6
     }
+
+    /// The pinned per-checkout directory containing `v6/` and presentation
+    /// state such as `desktop-view/`.
+    pub fn checkout_directory(&self) -> &PrivateDirectory {
+        &self.checkout
+    }
 }
 
 /// Fixed host-owned areas. No project or model string chooses their names.

@@ -533,6 +533,30 @@ No supported build, including Windows default and Beta, may read, write,
 convert or fall back to revision 2–5 snapshots. Verify that existing Unix
 v6 stores still reopen and that rejected layouts remain untouched.
 
+**Client cutover and maintenance CLI status (2026-12-29).** Bootstrap now
+opens the verified Windows checkout store for normal or maintenance use and a
+read-only inspection capability without creating files. Server attaches the
+managed indexed store for the approved `--history-default --tools-root DIR`
+opt-in or the Windows desktop handoff before readiness, binds the private
+desktop selection only after the managed store validates it, and filters
+deleted selections from listings. Headless resolves `--history-default`
+against `--tools-root`, rejects explicit `--history` paths on Windows, reports
+`migration-required` for `history.import`, and refuses wire `project_root`
+values that differ from the verified workspace. TUI rejects `session.source =
+"local"` and custom shared paths on Windows; its stdio child receives
+`--history-default` plus `--tools-root`. `nxa sessions` now supports the
+`--project DIR` Windows selector, read-only list/records/dry-run via a
+no-create inspection open, full `generation:offset:w6-digest` version
+checking, and offline maintenance deletion with stale-token refusal. Native
+Windows 11 x64 tests cover managed Server round trips, desktop selection
+persistence and deletion across restarts, two-process history contention,
+restore/continue/delete, legacy layout refusal without changes, CLI read-only
+inspection snapshots and stale-token retry, and Server↔Headless continuity on
+one checkout. These public selector names remain the proposed choices above
+and await explicit owner confirmation before shipping; full Windows Beta
+desktop handoff remains blocked here because `--windows-beta` attempts an MXC
+release download that returns HTTP 404.
+
 ## 5. Legacy data and downgrade policy: clean cut
 
 The owner decision is that legacy Windows and v5 history needs no

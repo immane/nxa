@@ -202,19 +202,265 @@ fn assert_session_identity(id: &str) {
 }
 
 #[test]
+fn native_server_managed_history_default_round_trips_sessions() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let checkout = fixture.root.join("checkout");
+    let (endpoint, _mock) = crate::support::serve_mock_with_first_turn(1_048_576, |_| false, None);
+    let config = crate::provider_sessions::configured(&endpoint, "NXA_TEST_PROVIDER_KEY").to_json();
+    fs::write(fixture.root.join("config.json"), &config)?;
+    let launched = fixture
+        .command()
+        .env("NXA_TEST_PROVIDER_KEY", "synthetic-only")
+        .args(["--tools", "real", "--strict-tools", "--history-default"])
+        .arg("--tools-root")
+        .arg(&checkout)
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut child = ServerChild(launched);
+    let port = child.port();
+
+    let created = json_request(
+        port,
+        "POST",
+        "/sessions",
+        201,
+        Some(&json!({"project": "default", "provider": "mock"})),
+    )?;
+    let session = created["session"]
+        .as_str()
+        .expect("session identity")
+        .to_owned();
+    let submitted = json_request(
+        port,
+        "POST",
+        &format!("/sessions/{session}/runs"),
+        201,
+        Some(&json!({"input": "managed history prompt"})),
+    )?;
+    let run = submitted["run"].as_str().expect("run identity");
+    let (status, body) = request(
+        port,
+        "GET",
+        &format!("/sessions/{session}/runs/{run}/events"),
+        true,
+        None,
+    )?;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("run-finished"), "{body}");
+    let listed = json_request(port, "GET", "/sessions", 200, None)?;
+    assert_eq!(listed["enabled"], true);
+    let sessions = listed["sessions"].as_array().expect("session rows");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["session"], session.as_str());
+    assert!(listed.get("last_session").is_none());
+    let history = json_request(
+        port,
+        "GET",
+        &format!("/sessions/{session}/history"),
+        200,
+        None,
+    )?;
+    assert!(
+        history["items"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "{history}"
+    );
+    // The verified Known Folder lookup must resolve inside the fixture profile
+    // instead of touching real user history.
+    assert!(
+        fixture
+            .root
+            .join(r"profile\AppData\Local\nxa\sessions")
+            .is_dir(),
+        "managed store was not isolated to the synthetic profile"
+    );
+    assert_eq!(
+        request(port, "DELETE", &format!("/sessions/{session}"), true, None)?.0,
+        200
+    );
+    let listed = json_request(port, "GET", "/sessions", 200, None)?;
+    assert_eq!(listed["sessions"].as_array().expect("rows").len(), 0);
+    Ok(())
+}
+
+fn spawn_desktop_server(fixture: &Fixture, args: &[&str]) -> io::Result<(ServerChild, u16)> {
+    let mut command = fixture.desktop_command();
+    command
+        .args(args)
+        .env("NXA_TEST_PROVIDER_KEY", "synthetic-only")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    child
+        .stdin
+        .take()
+        .expect("desktop credential pipe")
+        .write_all(TOKEN.as_bytes())?;
+    let mut stderr = child.stderr.take().expect("desktop stderr pipe");
+    let errors = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&errors);
+    std::thread::spawn(move || {
+        let mut data = Vec::new();
+        let _ = stderr.read_to_end(&mut data);
+        *sink.lock().expect("stderr lockable") = data;
+    });
+    let stdout = child.stdout.take().expect("desktop status pipe");
+    let (ready, wait) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let result = BufReader::new(stdout)
+            .take(64)
+            .read_line(&mut line)
+            .map(|_| line);
+        let _ = ready.send(result);
+    });
+    let line = wait.recv_timeout(WAIT).expect("desktop acknowledgement")?;
+    let Some(port) = line
+        .strip_prefix("NXA_DESKTOP_READY_V1 ")
+        .and_then(|suffix| suffix.strip_suffix('\n'))
+        .and_then(|number| number.parse::<u16>().ok())
+        .filter(|&port| port != 0)
+    else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!(
+            "desktop ready record missing: {line:?}; stderr: {}",
+            String::from_utf8_lossy(&errors.lock().expect("stderr lockable"))
+        );
+    };
+    Ok((ServerChild(child), port))
+}
+
+#[test]
+fn desktop_handoff_persists_selection_and_managed_history_across_restart() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let checkout = fixture.root.join("checkout");
+    let (endpoint, _mock) = crate::support::serve_mock_with_first_turn(1_048_576, |_| false, None);
+    let config = crate::provider_sessions::configured(&endpoint, "NXA_TEST_PROVIDER_KEY").to_json();
+    fs::write(fixture.root.join("config.json"), &config)?;
+    let checkout_arg = checkout.to_str().expect("checkout path");
+    let args = [
+        "--history-default",
+        "--tools",
+        "real",
+        "--strict-tools",
+        "--tools-root",
+        checkout_arg,
+    ];
+
+    let (_first, port) = spawn_desktop_server(&fixture, &args)?;
+    let created = json_request(
+        port,
+        "POST",
+        "/sessions",
+        201,
+        Some(&json!({"project": "default", "provider": "mock"})),
+    )?;
+    let session = created["session"]
+        .as_str()
+        .expect("session identity")
+        .to_owned();
+    let submitted = json_request(
+        port,
+        "POST",
+        &format!("/sessions/{session}/runs"),
+        201,
+        Some(&json!({"input": "desktop handoff prompt"})),
+    )?;
+    let run = submitted["run"].as_str().expect("run identity");
+    let (status, body) = request(
+        port,
+        "GET",
+        &format!("/sessions/{session}/runs/{run}/events"),
+        true,
+        None,
+    )?;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("run-finished"), "{body}");
+    assert_eq!(
+        request(
+            port,
+            "POST",
+            "/sessions/desktop-selection",
+            true,
+            Some(&json!({"session": session})),
+        )?
+        .0,
+        204
+    );
+    let listed = json_request(port, "GET", "/sessions", 200, None)?;
+    assert_eq!(listed["last_session"], session.as_str());
+    assert_eq!(listed["sessions"].as_array().expect("rows").len(), 1);
+    drop(_first);
+
+    let (_second, port) = spawn_desktop_server(&fixture, &args)?;
+    let listed = json_request(port, "GET", "/sessions", 200, None)?;
+    assert_eq!(listed["last_session"], session.as_str());
+    assert_eq!(listed["sessions"][0]["session"], session.as_str());
+    let history = json_request(
+        port,
+        "GET",
+        &format!("/sessions/{session}/history"),
+        200,
+        None,
+    )?;
+    assert!(
+        history["items"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "{history}"
+    );
+    assert_eq!(
+        request(port, "DELETE", &format!("/sessions/{session}"), true, None)?.0,
+        200
+    );
+    let listed = json_request(port, "GET", "/sessions", 200, None)?;
+    assert_eq!(listed["sessions"].as_array().expect("rows").len(), 0);
+    assert!(listed["last_session"].is_null());
+    drop(_second);
+
+    let (_third, port) = spawn_desktop_server(&fixture, &args)?;
+    let listed = json_request(port, "GET", "/sessions", 200, None)?;
+    assert_eq!(listed["sessions"].as_array().expect("rows").len(), 0);
+    assert!(listed["last_session"].is_null());
+    assert!(
+        fixture
+            .root
+            .join(r"profile\AppData\Local\nxa\sessions")
+            .is_dir()
+    );
+    Ok(())
+}
+
+#[test]
 fn unavailable_modes_fail_before_listening() -> io::Result<()> {
     let fixture = Fixture::new()?;
-    for (flags, expected) in [
+    let cases: &[(&[&str], &str)] = &[
         (
-            ["--tools", "real"],
+            &["--tools", "real"],
             "Windows real tools require --tools real --strict-tools",
         ),
         (
-            ["--session-store", "not-created"],
+            &["--session-store", "not-created"],
             "--session-store is unavailable",
         ),
-    ] {
-        let (code, stderr) = refused(fixture.command().args(flags))?;
+        (
+            &["--history-default"],
+            "--history-default requires --tools real --strict-tools --tools-root DIR",
+        ),
+        (
+            &["--history-default", "--tools", "real", "--strict-tools"],
+            "--history-default requires --tools real --strict-tools --tools-root DIR",
+        ),
+        (
+            &["--history-default", "--session-store", "not-created"],
+            "usage: nxa-server",
+        ),
+    ];
+    for (flags, expected) in cases {
+        let (code, stderr) = refused(fixture.command().args(*flags))?;
         assert_eq!(code, Some(2));
         assert!(stderr.contains(expected));
         assert!(!fixture.root.join("not-created").try_exists()?);

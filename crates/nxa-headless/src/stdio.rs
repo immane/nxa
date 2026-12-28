@@ -117,6 +117,7 @@ struct Options {
     network_access: Option<bool>,
     history: Option<PathBuf>,
     history_default: bool,
+    history_legacy_present: Option<bool>,
     local_reasoning: bool,
     diagnostics_log: Option<PathBuf>,
     diagnostics_default: bool,
@@ -213,9 +214,15 @@ pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let interactive = false;
     let (history, workspace_added) = if history_requested {
-        match open_workspace_history(options.history.as_deref(), source, interactive) {
+        match open_workspace_history(
+            options.history.as_deref(),
+            source,
+            interactive,
+            options.tools_root.as_deref(),
+        ) {
             Ok(opened) => {
                 options.history = Some(opened.local_directory);
+                options.history_legacy_present = Some(opened.legacy_present);
                 (Some(opened.handle), opened.added)
             }
             Err(error) => {
@@ -730,8 +737,8 @@ struct Shared {
     /// True when the requested sink could not be opened; reported by status.
     diagnostics_failed: bool,
     history: Option<SessionStoreHandle>,
-    /// Directory opened by `--history`; also locates the legacy file.
-    history_directory: Option<PathBuf>,
+    /// Whether the selected history location also contains a legacy store.
+    history_legacy_present: bool,
     /// Test-only release marker, active only with `--scripted-provider`.
     test_hold_requests: Option<PathBuf>,
     sessions: Mutex<HashMap<SessionId, Arc<SessionEntry>>>,
@@ -907,7 +914,12 @@ impl Shared {
             diagnostics,
             diagnostics_failed,
             history,
-            history_directory: options.history.clone(),
+            history_legacy_present: options.history_legacy_present.unwrap_or_else(|| {
+                options
+                    .history
+                    .as_ref()
+                    .is_some_and(|directory| directory.join("session-store.json").is_file())
+            }),
             test_hold_requests: test_hold_requests_path(options.scripted_provider),
             sessions: Mutex::new(HashMap::new()),
             pending_creates: Mutex::new(0),
@@ -992,13 +1004,31 @@ fn tui_history_source(
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     };
-    let shared = nxa_session::SharedHistorySource::scoped(
-        path(TUI_SHARED_STORE_ENV),
-        workspace_root,
-        path(TUI_SHARED_PROJECTS_ENV),
-        path(TUI_SHARED_DEFAULT_PROJECT_ENV),
-    );
-    Ok(Some(shared))
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        if path(TUI_SHARED_STORE_ENV).is_some()
+            || path(TUI_SHARED_PROJECTS_ENV).is_some()
+            || path(TUI_SHARED_DEFAULT_PROJECT_ENV).is_some()
+        {
+            return Err("explicit shared session paths are unavailable on Windows");
+        }
+        Ok(Some(nxa_session::SharedHistorySource::scoped(
+            None,
+            workspace_root,
+            None,
+            None,
+        )))
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let shared = nxa_session::SharedHistorySource::scoped(
+            path(TUI_SHARED_STORE_ENV),
+            workspace_root,
+            path(TUI_SHARED_PROJECTS_ENV),
+            path(TUI_SHARED_DEFAULT_PROJECT_ENV),
+        );
+        Ok(Some(shared))
+    }
 }
 
 fn canonical_tools_root_path(root: Option<&Path>) -> Option<PathBuf> {
@@ -2622,7 +2652,14 @@ impl CreatePlan {
             helpers: requested_helpers,
         } = self;
         let project_root = match project_root {
-            Some(requested) if history.is_some() => {
+            Some(requested)
+                if history.is_some()
+                    || (cfg!(all(
+                        target_os = "windows",
+                        target_arch = "x86_64",
+                        target_env = "msvc"
+                    )) && tools_root.is_some()) =>
+            {
                 #[cfg(unix)]
                 let effective = tools_root
                     .clone()
@@ -3485,15 +3522,14 @@ fn history_restore_reply(
 }
 
 fn history_status(shared: &Arc<Shared>, id: &str) -> Value {
-    let Some(directory) = &shared.history_directory else {
+    if shared.history.is_none() {
         return history_unavailable(id);
-    };
-    let legacy_present = directory.join("session-store.json").is_file();
+    }
     reply(
         id,
         CommandReply::Accepted,
         None,
-        Some(json!({ "legacy_present": legacy_present })),
+        Some(json!({ "legacy_present": shared.history_legacy_present })),
     )
 }
 
@@ -3511,7 +3547,6 @@ fn already_open_reply(id: &str) -> Value {
     )
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
     if shared.history.is_none() {
         return history_unavailable(id);
@@ -3527,23 +3562,6 @@ async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
         )),
         None,
     )
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
-    let Some(store) = shared.history.clone() else {
-        return history_unavailable(id);
-    };
-    match tokio::task::spawn_blocking(move || store.import_legacy_sessions()).await {
-        Ok(Ok(imported)) => reply(
-            id,
-            CommandReply::Accepted,
-            None,
-            Some(json!({ "imported": imported })),
-        ),
-        Ok(Err(error)) => history_error_reply(id, Some(&error)),
-        Err(_) => history_failure(id),
-    }
 }
 
 async fn history_delete(shared: &Arc<Shared>, id: &str, target: &SessionId) -> Value {
@@ -4486,14 +4504,14 @@ mod tests {
             )
         };
 
-        let refused = open_workspace_history(Some(&store), Some(source()), false);
+        let refused = open_workspace_history(Some(&store), Some(source()), false, None);
         assert!(refused.is_err());
         assert!(
             !catalog.exists(),
             "a direct Headless start never registers a project"
         );
 
-        let local = open_workspace_history(Some(&local_store), None, true).unwrap();
+        let local = open_workspace_history(Some(&local_store), None, true, None).unwrap();
         assert!(
             !local.added,
             "a launch without a shared source registers nothing"
@@ -4501,14 +4519,14 @@ mod tests {
         assert!(!catalog.exists());
         drop(local);
 
-        let first = open_workspace_history(Some(&store), Some(source()), true).unwrap();
+        let first = open_workspace_history(Some(&store), Some(source()), true, None).unwrap();
         assert!(
             first.added,
             "the TUI launch registers a fresh workspace once"
         );
         assert!(catalog.exists());
         drop(first);
-        let second = open_workspace_history(Some(&store), Some(source()), true).unwrap();
+        let second = open_workspace_history(Some(&store), Some(source()), true, None).unwrap();
         assert!(!second.added, "reopening reuses the existing catalog entry");
         drop(second);
         let _ = std::fs::remove_dir_all(root);

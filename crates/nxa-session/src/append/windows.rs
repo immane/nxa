@@ -110,6 +110,14 @@ impl WindowsHistoryInspection {
         }
     }
 
+    pub(super) fn checkout_directory(&self) -> Option<&PrivateDirectory> {
+        match &self.root {
+            Root::Managed(checkout) => Some(checkout.checkout_directory()),
+            #[cfg(test)]
+            Root::Fixture(_) => None,
+        }
+    }
+
     pub(super) fn cursor_scope(&self) -> Option<&str> {
         Some(&self.scope)
     }

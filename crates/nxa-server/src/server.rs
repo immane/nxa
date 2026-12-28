@@ -1040,21 +1040,22 @@ impl Server {
         }
     }
 
-    /// Attach a private store dedicated to the startup workspace.
-    #[cfg(all(
-        target_os = "windows",
-        target_arch = "x86_64",
-        target_env = "msvc",
-        feature = "windows-beta"
-    ))]
-    pub fn set_windows_session_store(
+    /// Attach the verified managed revision-6 store for the startup checkout.
+    /// The desktop composition also binds the private last-viewed selection.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub fn set_windows_managed_session_store(
         &mut self,
-        store: nxa_session::WindowsSessionStore,
+        store: nxa_session::WindowsManagedStore,
+        desktop_selection: bool,
     ) -> Result<(), nxa_core::AgentError> {
-        let selection = store.desktop_selection()?;
+        let selection = desktop_selection
+            .then(|| store.desktop_selection())
+            .transpose()?;
         self.set_session_store(SessionStoreHandle::new(Box::new(store)));
-        self.startup_project_history = true;
-        self.windows_selection = Some(Mutex::new(selection));
+        if let Some(selection) = selection {
+            self.startup_project_history = true;
+            self.windows_selection = Some(Mutex::new(selection));
+        }
         Ok(())
     }
 
@@ -2935,6 +2936,7 @@ impl Server {
     /// Lists bounded saved sessions. Titles come from the first user source
     /// record; no history or tool payload is loaded into the listing.
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn saved_sessions(&self) -> Response {
         self.saved_sessions_page(None)
     }
@@ -2974,12 +2976,15 @@ impl Server {
                     "title": page.titles.get(&m.session).map(String::as_str).unwrap_or("Saved session")
                 })
             }).collect::<Vec<_>>();
-            return json_response(
-                200,
-                body_json(
-                    serde_json::json!({"enabled":true,"project_bindings":true,"sessions":items,"next_cursor":next}),
-                ),
-            );
+            let mut document = serde_json::json!({
+                "enabled": true,
+                "project_bindings": true,
+                "sessions": items,
+                "next_cursor": next,
+            });
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            self.attach_windows_last_session(&mut document);
+            return json_response(200, body_json(document));
         }
         let sessions = match store.list_sessions(nxa_core::store::MAX_SESSIONS) {
             Ok(sessions) => sessions,
@@ -3033,26 +3038,31 @@ impl Server {
                 .cmp(&left["messages"].as_u64())
                 .then_with(|| left["session"].as_str().cmp(&right["session"].as_str()))
         });
-        let document = serde_json::json!({
+        let mut document = serde_json::json!({
             "enabled": true,
             "project_bindings": project_bindings || self.startup_project_history,
             "sessions": items,
         });
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        let document = {
-            let mut document = document;
-            if let Some(selection) = &self.windows_selection {
-                let last = selection.lock().expect("desktop selection lockable").load();
-                let id = last.ok().flatten().filter(|id| {
-                    items
-                        .iter()
-                        .any(|item| item["session"].as_str() == Some(id.as_str()))
-                });
-                document["last_session"] = serde_json::json!(id.as_ref().map(SessionId::as_str));
-            }
-            document
-        };
+        self.attach_windows_last_session(&mut document);
         json_response(200, body_json(document))
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn attach_windows_last_session(&self, document: &mut Value) {
+        let Some(selection) = &self.windows_selection else {
+            return;
+        };
+        let last = selection.lock().expect("desktop selection lockable").load();
+        let items = document["sessions"].as_array();
+        let id = last.ok().flatten().filter(|id| {
+            items.is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item["session"].as_str() == Some(id.as_str()))
+            })
+        });
+        document["last_session"] = serde_json::json!(id.as_ref().map(SessionId::as_str));
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -3423,7 +3433,7 @@ impl Server {
         if self.auth_token.is_none() {
             return error_response(503, "server authentication is not configured");
         }
-        if !body.as_object().is_some_and(|fields| fields.len() == 1)
+        if body.as_object().is_none_or(|fields| fields.len() != 1)
             || body.get("task_reasoning_effort").is_none()
         {
             return error_response(400, "task reasoning effort is required");

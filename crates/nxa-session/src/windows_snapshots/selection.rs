@@ -21,7 +21,7 @@ struct Slot {
 }
 
 impl WindowsDesktopSelection {
-    pub(super) fn open(project_store: &PrivateDirectory) -> io::Result<Self> {
+    pub(crate) fn open(project_store: &PrivateDirectory) -> io::Result<Self> {
         Ok(Self {
             directory: project_store.open_child(OsStr::new("desktop-view"))?,
         })
