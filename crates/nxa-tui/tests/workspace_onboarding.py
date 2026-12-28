@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import select
 import socket
@@ -22,6 +23,30 @@ HANDOFF_DESKTOP = "desktop handoff fixture one"
 HANDOFF_TUI = "approval fixture handoff"
 HANDOFF_DESKTOP_TWO = "desktop handoff fixture two"
 HANDOFF_STDIO = "stdio handoff fixture"
+
+IMMUTABLE_IMAGE = re.compile(r"sha256:[0-9a-f]{64}\Z")
+
+
+def container_images():
+    """Return pre-cached immutable gateway and workload IDs; never pull."""
+    images = []
+    for name in ("NXA_TEST_GATEWAY_IMAGE", "NXA_TEST_WORKLOAD_IMAGE"):
+        value = os.environ.get(name, "")
+        if not IMMUTABLE_IMAGE.fullmatch(value):
+            raise SystemExit(
+                f"container mode requires {name} to be a locally cached immutable "
+                "sha256:<64 hex> image ID; no image is pulled and local execution is never substituted")
+        images.append(value)
+    return images[0], images[1]
+
+
+def container_environment(env, home):
+    tmp = home / "tmp"
+    tmp.mkdir(mode=0o700, exist_ok=True)
+    env["TMPDIR"] = str(tmp)
+    if "NXA_CONTAINER_BACKEND" in os.environ:
+        env["NXA_CONTAINER_BACKEND"] = os.environ["NXA_CONTAINER_BACKEND"]
+    return env
 
 
 def check_without_config(binary, mode, root):
@@ -68,7 +93,7 @@ def check_without_config(binary, mode, root):
 
 
 @contextmanager
-def desktop(binary, home, config, startup):
+def desktop(binary, home, config, startup, *, container=False):
     token = secrets.token_hex(32)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -78,20 +103,31 @@ def desktop(binary, home, config, startup):
                XDG_CACHE_HOME=str(home / "cache"), NXA_CONFIG=str(config),
                NXA_DESKTOP_SERVER_TOKEN=token, TEST_PROVIDER_KEY="fixture",
                PATH=os.environ["PATH"])
-    server = subprocess.Popen([
+    command = [
         binary, "server", "--port", str(port), "--auth-token-env", "NXA_DESKTOP_SERVER_TOKEN",
         "--session-store", history_index(home).parent, "--tools", "real", "--tools-root", startup,
         "--network", "disabled",
-    ], cwd=startup, env=env, stdin=subprocess.DEVNULL)
+    ]
+    if container:
+        gateway, workload = container_images()
+        container_environment(env, home)
+        command.extend([
+            "--execution", "container",
+            "--gateway-image", gateway,
+            "--container-image", workload,
+        ])
+    server = subprocess.Popen(command, cwd=startup, env=env, stdin=subprocess.DEVNULL)
+    request_timeout = 120 if container else 10
 
     def request(method, path, body=None, expected=200, *, stream=False):
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        allowed = expected if isinstance(expected, tuple) else (expected,)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=request_timeout)
         try:
             conn.request(method, path, None if body is None else json.dumps(body),
                          {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
             response = conn.getresponse()
             if stream:
-                assert response.status == expected, (response.status, response.read())
+                assert response.status in allowed, (response.status, response.read())
                 events = []
                 for line in response:
                     if line.startswith(b"data:"):
@@ -102,13 +138,13 @@ def desktop(binary, home, config, startup):
                 assert events and events[-1].get("terminal") is True, events
                 return events
             data = json.loads(response.read())
-            assert response.status == expected, (response.status, data)
+            assert response.status in allowed, (response.status, data)
             return data
         finally:
             conn.close()
 
     try:
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + (30 if container else 15)
         while True:
             try:
                 request("GET", "/projects")
@@ -119,27 +155,43 @@ def desktop(binary, home, config, startup):
         yield request
     finally:
         server.terminate()
-        server.wait(timeout=10)
+        server.wait(timeout=30 if container else 10)
 
 
 class StdioChild:
-    def __init__(self, binary, home, workspace, config, store, catalog):
+    def __init__(self, binary, home, workspace, config, store=None, catalog=None, *, strict=True, container=False):
+        if container and strict:
+            raise SystemExit("container execution cannot be combined with --strict-tools")
         env = dict(HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
                    XDG_STATE_HOME=str(home / "state"), XDG_DATA_HOME=str(home / "data"),
                    XDG_CACHE_HOME=str(home / "cache"), NXA_CONFIG=str(config),
-                   TEST_PROVIDER_KEY="fixture", PATH=os.environ["PATH"],
-                   NXA_TUI_SESSION_SOURCE="shared",
-                   NXA_TUI_SHARED_STORE=str(store),
-                   NXA_TUI_SHARED_PROJECTS=str(catalog),
-                   NXA_TUI_SHARED_DEFAULT_PROJECT="")
+                   TEST_PROVIDER_KEY="fixture", PATH=os.environ["PATH"])
+        self.timeout = 120 if container else 20
+        self.close_timeout = 30 if container else 10
         self.log_path = home / "stdio-stderr.log"
         self.log = self.log_path.open("wb")
-        self.proc = subprocess.Popen([
+        command = [
             str(binary), "headless", "--stdio", "--config", str(config),
-            "--tools-root", str(workspace), "--strict-tools", "--network", "disabled",
-            "--history-default",
-        ], cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-           stderr=self.log, bufsize=0)
+            "--tools-root", str(workspace), "--network", "disabled",
+        ]
+        if store is not None or catalog is not None:
+            assert store is not None and catalog is not None
+            env.update(NXA_TUI_SESSION_SOURCE="shared", NXA_TUI_SHARED_STORE=str(store),
+                       NXA_TUI_SHARED_PROJECTS=str(catalog), NXA_TUI_SHARED_DEFAULT_PROJECT="")
+            command.append("--history-default")
+        if strict:
+            command.append("--strict-tools")
+        if container:
+            gateway, workload = container_images()
+            container_environment(env, home)
+            command.extend([
+                "--execution", "container",
+                "--gateway-image", gateway,
+                "--workload-image", workload,
+            ])
+        self.proc = subprocess.Popen(
+            command, cwd=workspace, env=env, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=self.log, bufsize=0)
         self.buffer = b""
         self.staged = []
         self.closed = False
@@ -166,7 +218,9 @@ class StdioChild:
         line, self.buffer = self.buffer.split(b"\n", 1)
         return json.loads(line)
 
-    def wait(self, predicate, label, timeout=20):
+    def wait(self, predicate, label, timeout=None):
+        if timeout is None:
+            timeout = self.timeout
         for index, frame in enumerate(self.staged):
             if predicate(frame):
                 return self.staged.pop(index)
@@ -201,11 +255,11 @@ class StdioChild:
             except OSError:
                 pass
         try:
-            self.proc.wait(timeout=10)
+            self.proc.wait(timeout=self.close_timeout)
         except subprocess.TimeoutExpired:
             self.proc.terminate()
             try:
-                self.proc.wait(timeout=5)
+                self.proc.wait(timeout=10 if self.close_timeout > 10 else 5)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=5)

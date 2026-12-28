@@ -64,6 +64,11 @@ jobs:
           python3 -B scripts/check-release-cli.py "$nxa"
           python3 -B crates/nxa-tui/tests/input_pressure.py "$nxa" --multicall
           python3 -B crates/nxa-tui/tests/stage3_parity.py "$nxa" --multicall
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y bubblewrap
+          bwrap --version
+          python3 -B crates/nxa-tui/tests/linux_release_tasks.py "$nxa"
+          python3 -B crates/nxa-tui/tests/core_workflow.py "$nxa" --multicall
           tar -czf dist/nxa-linux-x64.tgz -C "$scratch/install with spaces/libexec/nxa" nxa nxa-config-multicall
           (cd dist && sha256sum nxa-linux-x64.tgz > nxa-linux-x64.tgz.sha256)
       - name: Build and verify integrated macOS DMG
