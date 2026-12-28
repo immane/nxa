@@ -789,22 +789,10 @@ Unknown or unbound sessions are excluded.
 
 **Windows:** Native revision-6 shared history is delivered by Task 22W. Old
 Windows snapshot/legacy history is not opened, copied or migrated; back it up
-and reset the old location. After cutover the TUI opens the shared store
-directly, and local mode uses only a local revision-6 store. Restoring never
+and reset the old location. After cutover Windows clients match the macOS and
+Linux revision-6 behavior: the TUI opens the shared store directly and
+rejects `session.source = "local"` with mapping guidance. Restoring never
 replays tools or old grants.
-
-To use only TUI-local history (the pre-existing behavior, with no shared
-visibility), create `$XDG_CONFIG_HOME/nxa/tui.json` or
-`~/.config/nxa/tui.json` (override with `NXA_TUI_CONFIG`):
-
-```jsonc
-{
-  "revision": 1,
-  "session": {
-    "source": "local"
-  }
-}
-```
 
 **All platforms:** For a custom shared store or explicit default-project mapping:
 
@@ -823,8 +811,8 @@ visibility), create `$XDG_CONFIG_HOME/nxa/tui.json` or
 This TUI-only preference file is separate from operational settings and the
 provider/model document, so older server binaries never read or reject it.
 Missing files default to `source: "shared"`; malformed or unknown fields fail
-startup explicitly. Legacy TUI-local sessions from v5 are unsupported and are
-not shown in either mode; back up and reset the old store.
+startup explicitly. Legacy TUI-local sessions from v5 are unsupported; back up
+and reset the old store.
 
 Use `:model` (or `:model set <id>`) to select a configured model. Startup prefers
 the first recent, then favourite, then configured model. `Tab` in the composer

@@ -42,7 +42,7 @@ history on subsequent launches and across clients sharing the catalog.
   usable without validation. Keep malformed or conflicting entries fatal.
 - Keep `ProjectMapping::resolve` side-effect free and preserve the v6 store
   format. Hand the launch behavior and regression tests to
-  [23C](23-unified-engine-and-platform-boundaries.md#23c-shared-store-resolution).
+  [23C](23-unified-engine-and-platform-boundaries.md#23c-store-resolution).
   Windows integration remains with [22W](22w-windows-session-store.md).
 
 ## Acceptance

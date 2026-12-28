@@ -169,11 +169,11 @@ or creating another session. It is not application-encrypted.
 
 The TUI opens the shared revision-6 store directly. The earlier read-only
 view of the legacy `FileSessionStore`, TUI-local `DirectorySessionStore`
-copies, `tui-session-projects.json` sidecar and legacy local sessions are
-unsupported and will be removed under the clean-cut decision (22W-F). The
-TUI-only `tui.json`
-`session.source = "local"` mode keeps only a local revision-6 store; it never
-falls back to, imports or copies a legacy snapshot.
+copies, `tui-session-projects.json` sidecar, legacy local sessions and the
+`session.source = "local"` mode are unsupported and will be removed under
+the clean-cut decision (22W-F). Unified hosts (macOS, Linux and native
+Windows after 22W) reject `source: "local"` at startup with mapping
+guidance; the TUI never falls back to, imports or copies a legacy snapshot.
 Restore only populates the runtime's
 bounded history cache; unfinished calls are represented as unknown effects and
 are never replayed. A completed run reports saved only after its source records
@@ -226,14 +226,22 @@ Failures retain safe diagnostic details and advise reopening to reconcile any
 partially published work before retrying. A disconnected worker is an uncertain
 failure, never a success acknowledgement.
 
-### Legacy import (removed)
+### Legacy import (unsupported; removed with 22W-F)
 
-The TUI no longer displays `session-store.json` notices or supports
-`:session import`. Under the clean-cut decision, startup fails closed on a
-legacy layout without reading, importing or modifying it; there is no
-compatibility copy path.
+Revision-6 clients do not read, import or copy legacy snapshots.
+`history.import` is rejected with the existing unsupported-capability
+`migration-required` error on macOS/Linux, and Windows must return the same
+rejection rather than add an importer. Startup fails closed on a legacy
+layout without reading, importing or modifying it; the remaining legacy
+notice/import code paths and conversion scripts are removed under 22W-F
+without changing revision-6 behavior.
 
-### Indexed publication and recovery
+### Historical indexed snapshot publication and recovery (v5; unsupported)
+
+The following revision-5 snapshot publication and recovery design is
+historical, not supported behavior. Revision 6 uses append-only logs,
+streamed metadata and recoverable publication; per-record bounds do not
+form an aggregate quota on retained history.
 
 Each checkpoint change is first staged as a complete private snapshot. A synced
 `session-pending.json` metadata journal then names the target session and revision
@@ -251,13 +259,15 @@ Index revisions are updated in memory only after successful index publication.
 Session filenames encode ID bytes as lowercase hexadecimal to avoid collisions
 between case-distinct IDs on case-insensitive filesystems.
 
-The legacy adapter was Unix-only; 22W adds a native Windows backend behind the
-same revision-6 semantics. The caller supplies a
-dedicated directory; the adapter creates it with mode `0700` or rejects an
-existing directory with group/other permissions. It creates snapshot and
-temporary files with mode `0600`, flushes the temporary file, atomically renames
-it, and syncs the directory. An OS file lock rejects a second writer for the
-same directory and is released when the store handle/process closes. A failure
+The legacy adapter was Unix-only and used this snapshot publication model.
+Revision 6 adds native Windows support under 22W through verified NTFS
+private I/O behind the same revision-6 semantics, not this legacy design.
+The legacy adapter accepted a dedicated directory; it created it with mode
+`0700` or rejected an existing directory with group/other permissions. It
+created snapshot and temporary files with mode `0600`, flushed the temporary
+file, atomically renamed it, and synced the directory. An OS file lock
+rejected a second writer for the same directory and was released when the
+store handle/process closed. A failure
 after rename can mean publication occurred but
 durability could not be confirmed; callers must not blindly repeat external
 effects to repair such a storage error.

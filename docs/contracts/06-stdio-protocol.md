@@ -195,7 +195,7 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `history.list` | `limit?`, `cursor?` | session metadata page |
 | `history.restore` | `target` (saved session id) | `session`, `restored` |
 | `history.status` | none | `legacy_present` |
-| `history.import` | none | rejected as unsupported |
+| `history.import` | none | rejected (`migration-required`) |
 | `history.delete` | `target` | none |
 | `config.get` | none | the safe configuration snapshot |
 | `config.reload` | none | re-read the existing local provider document and return its safe snapshot |
@@ -311,9 +311,11 @@ Pass `result.cursor` unchanged to the next `history.list` until omitted.
 The cursor is scoped to the project and index epoch. A terminal
 `run-finished` payload may include `session_size_warning: true` on crossing
 256 MiB; this is independent of the persistence result. Revision 6 is the
-only supported format; old layouts are refused without conversion. Under the
-clean-cut decision, `history.import` is rejected as unsupported and no
-compatibility importer exists.
+only supported format; old layouts are refused without conversion.
+`history.import` returns `rejected` with `error.category`
+`unsupported-capability` and `error.code` `migration-required` on macOS and
+Linux; native Windows must return the same rejection and ships no
+compatibility importer.
 
 `history.restore` creates a new live session whose session id is the saved
 `target` and loads the saved history into it with the runtime's restore
@@ -331,9 +333,10 @@ or out-of-scope target is `stale` with `error.code` `unknown-target`. Capacity
 failures use `session-limit`; other restore, import, and delete failures retain
 their safe category, retry guidance, and static diagnostic with `error.code`
 `history-unavailable`. The live-session limit applies. `history.status`
-reports whether a legacy `session-store.json` beside the history directory
-exists so clients can show clean-cut reset guidance; it is available only
-with the `history` capability.
+reports whether an unsupported legacy store is present so clients can show
+clean-cut reset guidance: Unix checks for `session-store.json` beside the
+history directory, and native Windows managed stores report their legacy
+snapshot layout. It is available only with the `history` capability.
 
 ## Session task views (Task 24D)
 

@@ -47,6 +47,12 @@ snapshot reader. This document is a plan, not evidence of native acceptance.
   decoders rather than preserving compatibility readers. On an existing old
   layout, fail closed without modifying or deleting user files, and document
   a clean reset/backup path. A converter is out of scope.
+- Match current macOS/Linux revision-6 behavior on Windows. Client, CLI,
+  stdio and Server semantics (startup, listing, restore, dispatch durability,
+  project isolation, `session.source = "local"` rejection and legacy-layout
+  refusal) must be the same on Windows. Do not add Windows-only observable
+  behavior, and do not change shipped macOS/Linux behavior while sharing the
+  engine.
 - Keep Chinese translation enabled. Shared-code changes must keep the
   signed macOS DMG **strictly below 1,474,560 B** (warning at 1,450,000 B).
   The Linux cutover probe was 1,473,998 B: only 561 B usable headroom.
@@ -66,20 +72,27 @@ snapshot reader. This document is a plan, not evidence of native acceptance.
 
 ### Proposed Windows choices to confirm before public cutover
 
+These platform storage and selector choices must preserve the current
+macOS/Linux revision-6 user-visible behavior described above.
+
 1. Keep one managed store **per existing NTFS checkout identity**, shared
    by all Windows clients of that checkout. Use a `v6` child and one
    `session-projects.json` there. Do not collapse all Windows projects into
    one global `default`. If a global store is required, stop for a project
    registry design before implementing the binding layer.
 2. Treat a verified Desktop folder selection or explicit `--tools-root` as
-   the Windows project binding. For a TUI started without an explicit root,
-   require a matching configured mapping or explicit selection; do not
-   silently claim the current directory as a historical `default` project.
-   Decide first-run UX with the owner; document a working PowerShell command.
-3. Keep standalone Server and direct Headless persistence opt-in. Proposed
-   standalone Server flag: `--history-default --tools-root DIR`. Proposed
-   maintenance selector: `--project DIR` (required on Windows). Do not enable
-   arbitrary `--session-store`, `--history DIR` or Unix `--store` paths.
+   the Windows project binding, and preserve current macOS/Linux first-run
+   behavior: an interactive TUI in a valid workspace starts and opens its
+   checkout store without preconfiguration, while ambiguous or missing
+   ownership fails with actionable guidance. Never infer ownership from a
+   title, a drive-letter spelling, the last viewed session or a historical
+   `default` from another checkout. Document a working PowerShell command.
+3. Keep standalone Server and direct Headless persistence opt-in with the
+   same user-visible history semantics as macOS/Linux. Proposed standalone
+   Server flag: `--history-default --tools-root DIR`. Proposed maintenance
+   selector: `--project DIR` (required on Windows). Do not enable arbitrary
+   `--session-store`, `--history DIR` or Unix `--store` paths because the
+   Windows private-storage boundary requires the verified Known Folder.
    Confirm naming and CLI flag behavior before shipping.
 
 Begin with platform-independent tests and private I/O work if decisions
@@ -124,10 +137,13 @@ nxa/sessions/<existing-storage-key>/
 ```
 
 Legacy `owner/` and `initial-<hex>.*` entries are not read, migrated or
-updated, and no compatibility lock domain is required. If the target checkout
-directory contains legacy or unknown entries outside the v6 layout, fail
-closed without modifying them and direct the user to back up and remove or
-reset the old store manually.
+updated, and no compatibility lock domain is required. Only `v6/` and the
+presentation-only `desktop-view/` belong at this level. If the target
+checkout directory contains legacy or unknown entries outside those
+permitted entries, fail closed without modifying them and direct the user to
+back up and remove or reset the old store manually. A `desktop-view/`
+selection never authorizes history: load it only after validating the
+referenced ID in this checkout's v6 store.
 
 Preserve the existing storage key (volume/file identity plus creation
 information); never derive it by lowercasing or hashing a path string.
@@ -192,8 +208,8 @@ separate processes. Include error injection on write, flush and publication.
 
 ### 22W-C — Integrate logs, leases, metadata and recovery
 
-- Establish one lock order: checkout compatibility/maintenance guard,
-  session lease, short metadata publication lock. Do not wait for a session
+- Establish one lock order: checkout/maintenance guard, session lease,
+  short metadata publication lock. Do not wait for a session
   while holding the metadata lock. Define recovery's acquire/recheck loop.
   Listings must not hold a writer lease or open every log. Give runtime
   forks independent session owners. Keep leases alive while a storage
@@ -233,7 +249,7 @@ binding, generation, source sequence, operation evidence and visible list.
 
 ## 4. Client cutover
 
-Coordinate 22W-D/E with [Task 23C: shared store resolution](23-unified-engine-and-platform-boundaries.md#23c-shared-store-resolution).
+Coordinate 22W-D/E with [Task 23C: shared store resolution](23-unified-engine-and-platform-boundaries.md#23c-store-resolution).
 Use the [23C integration boundary](23-unified-engine-and-platform-boundaries.md#22w-de-integration-boundary)
 once 22W-A through C supply the native backend.
 The Windows cutover does not depend on Helper or inbox changes. Keep the
@@ -251,7 +267,7 @@ switch; close or reject stale handles rather than retargeting them.
 | --- | --- |
 | Desktop | Keep `nxa.exe` → sibling `nxa-cli.exe server` handoff, selected folder, authentication, ready signal and existing Beta prerequisites. Attach the managed indexed store before readiness. Load `desktop-view` only after validating the referenced ID in this checkout. Missing/deleted selection cannot resurrect history. |
 | Standalone Server | Preserve ephemeral mode when no persistence is requested. With the approved managed opt-in, reuse the same checkout store. Do not enable arbitrary Windows storage paths, relax strict tools, or advertise MXC for storage-only operations. Test pre-Beta and Beta builds. |
-| Headless | Resolve `--history-default` using the selected project rather than `default_data_dir()` on Windows. Reject conflicting selectors before opening. A requested open failure returns a sanitized startup error before `ready`; advertise `history` only for a real handle. No history request remains ephemeral. Route list/restore/delete through project-scoped handles. Reject Unix snapshot import as unsupported instead of implementing compatibility. |
+| Headless | Resolve `--history-default` using the selected project rather than `default_data_dir()` on Windows. Reject conflicting selectors before opening. A requested open failure returns a sanitized startup error before `ready`; advertise `history` only for a real handle. No history request remains ephemeral. Route list/restore/delete through project-scoped handles. Reject legacy snapshot import with the same `migration-required` behavior as current macOS/Linux instead of implementing compatibility. |
 | TUI | Trace `load_session_config`, `resolve_tools_root`, `ResolvedSessionSource` and the child arguments/environment. Preserve `OsString` paths and the packaged self-stdio launch. Do not add a production `nxa-session` dependency to the thin TUI. Cover the supported local backend separately. Avoid a shell or `PATH` lookup. Show actionable mapping, busy and unavailable errors; do not enter a misleading empty session picker. |
 | Web and wire | Reuse generation-aware history reads, stale refresh, pagination and the advisory warning. Verify selecting a session causes no provider call. Re-check access for every root switch and mutation. Do not add partial-deletion endpoints or require a protocol revision for an unchanged schema. |
 
@@ -329,11 +345,11 @@ compatibility. Do not implement a migration or converter, do not preserve
 legacy readers, and do not fall back to or merge old snapshots.
 
 - Normal v6 opens require a clean checkout or a valid v6 store. If the target
-  location contains legacy `initial-<hex>.*`, `owner/` or other unknown
-  entries from the old layout, fail closed with an actionable
-  unsupported-layout error. Do not read, rewrite, delete or hide those files.
-  Give manual backup/reset guidance without leaking private paths to UI
-  clients.
+  location contains legacy `initial-<hex>.*`, `owner/` or other entries
+  outside the permitted `v6/` and `desktop-view/` layout, fail closed with an
+  actionable unsupported-layout error. Do not read, rewrite, delete or hide
+  those files. Give manual backup/reset guidance without leaking private
+  paths to UI clients.
 - A clean checkout with no history may initialize v6 for a normal writer;
   inspect-only and dry-run commands must not initialize it. A valid v6 store
   opens its verified generation, and only the writer recovery path resolves
@@ -344,7 +360,7 @@ legacy readers, and do not fall back to or merge old snapshots.
   against a v6 store is unsupported and can strand or corrupt history.
   Document the risk and require a backup before resetting a legacy store.
   Do not keep legacy lock interoperability solely to fence old binaries.
-- Never run compatibility deletion or tests against real user history.
+- Never run legacy cleanup or tests against real user history.
 
 ## 6. Test plan and release gates
 
@@ -461,8 +477,9 @@ Before marking 22W complete:
       below 1,474,560 B, with Chinese translation still enabled and mounted
       acceptance passing.
 - [ ] Update `README.md`, `QUICKSTART.md`, `packaging/windows/README.md`,
-      `START-HERE.txt`, contracts 04/05/06, `docs/testing.md`,
-      `docs/measurements.md` and Task 22 status to match shipped behavior.
+      `packaging/windows/START-HERE.txt`, contracts 04/05/06,
+      `docs/testing.md`, `docs/measurements.md` and Task 22 status to match
+      shipped behavior.
       Include clean-cut reset/backup guidance, downgrade limitations and
       deletion semantics.
 

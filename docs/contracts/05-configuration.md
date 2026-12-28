@@ -123,13 +123,17 @@ The TUI reads an optional revision-1 JSONC document at `$XDG_CONFIG_HOME/nxa/tui
 
 The TUI continues sessions in the [unified store](04-session-store.md)
 at `$HOME/Library/Application Support/nxa/sessions` on macOS or
-`${XDG_STATE_HOME:-$HOME/.local/state}/nxa/sessions` on Linux. `shared_store` overrides
-`launch.session_store`, which overrides the platform default. The workspace
-must resolve to exactly one project through the catalog or an explicit
-`shared_default_project`. On interactive startup an unmapped, valid tools
-root is added to the selected catalog under its folder name. Matching uses
-the canonical path, never a parent or Git root. `source: "local"` remains
-unsupported. Relative paths resolve from the working directory.
+`${XDG_STATE_HOME:-$HOME/.local/state}/nxa/sessions` on Linux. Native
+Windows revision 6 under [22W](../tasks/22w-windows-session-store.md)
+follows the same behavior through its verified checkout store.
+`shared_store` overrides `launch.session_store`, which overrides the
+platform default. The workspace must resolve to exactly one project through
+the catalog or an explicit `shared_default_project`. On interactive startup
+an unmapped, valid tools root is added to the selected catalog under its
+folder name. Matching uses the canonical path, never a parent or Git root.
+`source: "local"` is unsupported on unified hosts and stops startup with
+mapping guidance; legacy snapshot copying is not supported. Relative paths
+resolve from the working directory.
 
 The catalog retains up to 32 projects within a 32 KiB document. Missing
 directories count toward capacity but cannot be used until validated again.
@@ -139,11 +143,6 @@ After removal of the highest numbered project, revision 1 `projects.json`
 can include an optional `next` counter to prevent ID reuse. It must exceed
 the highest retained sequence unless the ID space is exhausted. Older clients
 that reject unknown fields cannot read catalogs containing this counter.
-
-Other platforms retain the snapshot workflow: shared mode copies selected
-history into TUI-local storage, and `source: "local"` disables the shared
-view. With no shared source, shared mode lists workspace-scoped local history.
-Unavailable mappings may produce a partial listing.
 
 `shared_projects` names the source server's `projects.json` for either custom store setting. Named project IDs are excluded without this mapping. Only the platform default store uses the catalog beside the conventional user configuration. The TUI never substitutes its own configuration override for an unknown server catalog.
 
