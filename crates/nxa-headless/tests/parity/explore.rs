@@ -313,6 +313,8 @@ fn normalize(
     snapshot: &Value,
 ) -> Value {
     let mut event_types: Vec<String> = Vec::new();
+    let mut turn_text = Vec::<String>::new();
+    let mut current_turn = None;
     let mut provisional = Vec::new();
     let (mut effects, mut parent_final, mut await_jobs) = (Vec::new(), Vec::new(), Vec::new());
     let mut call_tools: Vec<(String, String)> = Vec::new();
@@ -330,11 +332,25 @@ fn normalize(
             provisional.push(json!([payload["input"], payload["output"]]));
             continue;
         }
-        if !(kind == "assistant-text"
-            && event_types.last().map(String::as_str) == Some("assistant-text"))
-        {
-            event_types.push(kind.to_owned());
+        // Text can stream provisionally or arrive in the validated final
+        // batch. Compare exact bytes per model turn, not the flush timing.
+        if kind == "model-request-started" {
+            current_turn = Some(payload["turn"].as_str().expect("model turn"));
+            turn_text.push(String::new());
+        } else if kind == "assistant-text" {
+            assert_eq!(
+                payload["turn"].as_str(),
+                Some(current_turn.expect("active turn"))
+            );
+            turn_text
+                .last_mut()
+                .expect("model turn")
+                .push_str(payload["text"].as_str().expect("text"));
+            continue;
+        } else if kind == "usage" && payload["finality"] == "Final" {
+            current_turn = None;
         }
+        event_types.push(kind.to_owned());
         match kind {
             "child-completion" => child_completion_events += 1,
             "tool-started" => call_tools.push((
@@ -426,6 +442,7 @@ fn normalize(
             "child_tools": fixture.child_tools.clone(),
         },
         "event_types": event_types,
+        "turn_text": turn_text,
         "provisional_usage": provisional,
         "effects": effects,
         "child_origin": {
@@ -650,6 +667,10 @@ fn real_loopback_explore_explicit_collection_matches_across_transports() {
     assert_eq!(child, http, "HTTP and stdio Explore runs differ");
     let common = &http;
     assert_eq!(common["submit_reply"], "accepted");
+    assert_eq!(
+        common["turn_text"],
+        json!(["", "", "", "parent collected result"])
+    );
     assert_eq!(
         common["tool_visibility"]["delegate_start_common"],
         json!({

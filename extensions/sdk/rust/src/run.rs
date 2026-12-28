@@ -155,7 +155,7 @@ impl Pending {
                 self.turn = Some(id(&p["turn"])?.to_owned());
             }
             "assistant-text" | "model-request-finished" => {
-                if self.turn.as_deref() != Some(id(&p["turn"])?) || self.validated.is_some() {
+                if self.turn.as_deref() != Some(id(&p["turn"])?) {
                     return Err(Error::Protocol);
                 }
                 if kind == "assistant-text" {
@@ -165,9 +165,11 @@ impl Pending {
                         return Err(Error::Limit);
                     }
                     self.text.push_str(text);
-                } else {
+                } else if self.validated.is_none() {
                     self.validated =
                         Some(p["response_validated"].as_bool().ok_or(Error::Protocol)?);
+                } else {
+                    return Err(Error::Protocol);
                 }
             }
             "usage" => match p["finality"].as_str() {
@@ -229,6 +231,26 @@ mod tests {
 
     fn event(seq: u64, payload: Value) -> Value {
         json!({"kind":"event","run":"r","session":"s","seq":seq,"payload":payload})
+    }
+
+    #[test]
+    fn final_batch_can_deliver_text_after_request_validation() {
+        let mut state = Pending::default();
+        let reply =
+            json!({"kind":"reply","id":"q","reply":"accepted","result":{"model":"m","run":"r"}});
+        state.push(&reply, "s", "m", "q").unwrap();
+        let mut result = None;
+        for (seq, payload) in [
+            json!({"type":"run-started","request":"q"}),
+            json!({"type":"model-request-started","turn":"t","purpose":"task"}),
+            json!({"type":"assistant-text","turn":"t","text":"early "}),
+            json!({"type":"model-request-finished","turn":"t","response_validated":true}),
+            json!({"type":"assistant-text","turn":"t","text":"late"}),
+            json!({"type":"run-finished","outcome":"completed","persistence":"Ephemeral","persistence_error":null,"error":null}),
+        ].into_iter().enumerate() {
+            result = state.push(&event(seq as u64, payload), "s", "m", "q").unwrap();
+        }
+        assert_eq!(result.unwrap().text, "early late");
     }
 
     #[test]
