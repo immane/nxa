@@ -20,11 +20,12 @@ and `sh scripts/package-macos-dmg.sh OUT` with `CARGO_NET_OFFLINE=true`,
 | `v0.6.0-beta` (`22556d0a`), rebuilt | 4,474,784 | 1,457,830 | — |
 | 22W-A Unix I/O and index split (`4294d34f`) | 4,474,784 | 1,457,622 | −208 |
 | 22W-A shared guards, staged I/O and single-pass fold | 4,474,800 | 1,457,450 | −380 |
+| 22W recovery validation before binding replacement or tail repair | 4,474,800 | 1,457,750 | −80 |
 
 All images passed `sh scripts/check-macos-dmg.sh`, including mounted
 session inspection, preview, deletion, stale-version refusal, inert restore
 and Server/Headless coding workflows. All exceed the 1,450,000 B warning
-threshold. The latest leaves 17,109 B below the strict size limit. Repeat
+threshold. The latest leaves 16,809 B below the strict size limit. Repeat
 the comparison for the final Windows-ready revision; this intermediate
 result does not establish Windows acceptance.
 

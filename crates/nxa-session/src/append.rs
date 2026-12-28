@@ -108,7 +108,7 @@ impl AppendOnlySessionStore {
     }
 
     fn lookup(&self, id: &SessionId) -> Result<Option<Entry>, AgentError> {
-        let entry = self.index()?.find(id)?;
+        let entry = self.index()?.find(id, false)?;
         if entry.as_ref().is_some_and(|e| !self.accepts(e)) {
             return Err(session_unavailable_error());
         }

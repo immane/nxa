@@ -101,15 +101,15 @@ impl Index {
 
     pub fn open(root: &host::Directory) -> Result<Self, AgentError> {
         let (input, epoch) = Self::open_header(root)?;
-        Self::with_bindings(root, input, epoch)
+        Self::with_bindings(&root.join(BINDINGS), input, epoch)
     }
 
     fn with_bindings(
-        root: &host::Directory,
+        path: &host::Location,
         input: BufReader<host::DataFile>,
         epoch: u64,
     ) -> Result<Self, AgentError> {
-        let mut bindings = BufReader::new(existing(&root.join(BINDINGS), false)?);
+        let mut bindings = BufReader::new(existing(path, false)?);
         if line(&mut bindings)? != b"{" {
             return Err(invalid());
         }
@@ -160,15 +160,24 @@ impl Index {
         Ok(Some(entry))
     }
 
-    pub fn find(mut self, id: &SessionId) -> Result<Option<Entry>, AgentError> {
+    pub fn find(
+        mut self,
+        id: &SessionId,
+        validate_rest: bool,
+    ) -> Result<Option<Entry>, AgentError> {
+        let mut found = None;
         while let Some(row) = self.next()? {
-            match row.id.as_str().cmp(id.as_str()) {
-                std::cmp::Ordering::Less => continue,
-                std::cmp::Ordering::Equal => return Ok(Some(row)),
-                std::cmp::Ordering::Greater => break,
+            if row.id.as_str() < id.as_str() {
+                continue;
+            }
+            if &row.id == id {
+                found = Some(row);
+            }
+            if !validate_rest {
+                break;
             }
         }
-        Ok(None)
+        Ok(found)
     }
 
     fn stage(
@@ -256,7 +265,7 @@ impl AppendOnlySessionStore {
         let (input, epoch) = Index::open_header(&self.root)?;
         self.prepare_layout()?;
         let Some(bytes) = self.pending()? else {
-            Index::with_bindings(&self.root, input, epoch)?;
+            Index::with_bindings(&self.root.join(BINDINGS), input, epoch)?;
             return Ok(());
         };
         drop(input);
@@ -287,30 +296,31 @@ impl AppendOnlySessionStore {
         let next_epoch = epoch.checked_add(1).ok_or_else(invalid)?;
         let (input, current_epoch) = Index::open_header(&self.root)?;
         let published = current_epoch == next_epoch;
-        if published
-            && (before.is_none() || after.is_none())
-            && host::present(&dir.join(PROJECTS_NEW))?
-        {
-            self.publish_bindings(&dir)?;
-        }
-        let current = Index::with_bindings(&self.root, input, current_epoch)?;
-        if (!published && current.epoch != epoch)
-            || current.find(id)?.as_ref()
-                != if published {
-                    after.as_ref()
-                } else {
-                    before.as_ref()
-                }
-        {
+        if !published && current_epoch != epoch {
             return Err(invalid());
         }
-        let path = dir.join(EVENTS);
-        if !published {
-            // Validate the entire original index before touching any body.
+        let bindings_changed = before.is_none() || after.is_none();
+        let staged = dir.join(PROJECTS_NEW);
+        let staged_bindings = published && bindings_changed && host::present(&staged)?;
+        let bindings = if staged_bindings {
+            staged
+        } else {
+            self.root.join(BINDINGS)
+        };
+        let current = Index::with_bindings(&bindings, input, current_epoch)?;
+        if published {
+            // Check the entire pair, including rows after the affected session,
+            // before replacing the live bindings or clearing the marker.
+            if current.find(id, true)? != after {
+                return Err(invalid());
+            }
+        } else {
+            // Staging validates the entire old pair and the exact before row.
             let staged = dir.join(STAGED);
             remove_if_present(&staged)?;
-            Index::open(&self.root)?.stage(&staged, id, before.as_ref(), after.as_ref())?;
+            current.stage(&staged, id, before.as_ref(), after.as_ref())?;
         }
+        let path = dir.join(EVENTS);
         match (&before, &after) {
             (None, Some(entry)) if entry.generation == next_epoch && offset == 0 => {
                 let stage = dir.join(INITIAL);
@@ -352,10 +362,7 @@ impl AppendOnlySessionStore {
                             && old.title.is_none()
                             && new.title.is_some())) =>
             {
-                if !log::recover_append(&path, old, new, offset)? {
-                    if published {
-                        return Err(invalid());
-                    }
+                if !log::recover_append(&path, old, new, offset, published)? {
                     remove_if_present(&dir.join(STAGED))?;
                     return self.clear_pending();
                 }
@@ -369,8 +376,10 @@ impl AppendOnlySessionStore {
             _ => return Err(invalid()),
         }
         host::sync_parent(&dir)?;
-        if !published {
-            self.publish_index(&dir, before.is_none() || after.is_none())?;
+        if staged_bindings {
+            self.publish_bindings(&dir)?;
+        } else if !published {
+            self.publish_index(&dir, bindings_changed)?;
         }
         self.clear_pending()
     }

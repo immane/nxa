@@ -836,6 +836,78 @@ fn first_prompt_and_index_title_recover_together() {
 }
 
 #[test]
+fn published_checkpoint_with_a_torn_tail_preserves_recovery_evidence() {
+    let root = Root::new();
+    let mut store = root.open();
+    let cp = checkpoint("torn", 0);
+    let id = cp.session();
+    store.save_checkpoint(&cp).unwrap();
+    let before = store.lookup(id).unwrap().unwrap();
+    let path = store.directory(id).join(EVENTS);
+    let offset = fs::metadata(&path).unwrap().len();
+    store.save_checkpoint(&checkpoint("torn", 1)).unwrap();
+    let after = store.lookup(id).unwrap().unwrap();
+    drop(store);
+    let mut torn = fs::read(&path).unwrap();
+    assert_eq!(torn.pop(), Some(b'\n'));
+    fs::write(&path, &torn).unwrap();
+    let marker = root.0.join("session-pending.json");
+    let pending = json!({
+        "epoch": 1, "before": before.value(), "after": after.value(), "offset": offset
+    })
+    .to_string();
+    host::publish_bytes(&marker, pending.as_bytes()).unwrap();
+    for _ in 0..2 {
+        assert!(DirectorySessionStore::open_append_only(&root.0).is_err());
+        assert_eq!(fs::read(&path).unwrap(), torn);
+        assert_eq!(fs::read_to_string(&marker).unwrap(), pending);
+    }
+}
+
+#[test]
+fn published_create_validates_all_staged_bindings_and_body_before_replacement() {
+    for fault in ["later-row", "missing-body", "none"] {
+        let root = Root::new();
+        let mut store = root.open();
+        let live = root.0.join(index::BINDINGS);
+        store.save_checkpoint(&checkpoint("z", 0)).unwrap();
+        let original = fs::read(&live).unwrap();
+        let cp = checkpoint("a", 0);
+        let id = cp.session();
+        store.save_checkpoint(&cp).unwrap();
+        let dir = store.directory(id);
+        let after = store.lookup(id).unwrap().unwrap();
+        drop(store);
+        let staged = dir.join("projects.new");
+        fs::rename(&live, &staged).unwrap();
+        host::publish_bytes(&live, &original).unwrap();
+        if fault == "later-row" {
+            append(&staged, b"unexpected\n");
+        } else if fault == "missing-body" {
+            fs::remove_file(dir.join(EVENTS)).unwrap();
+        }
+        let candidate = fs::read(&staged).unwrap();
+        let marker = root.0.join("session-pending.json");
+        let pending = json!({"epoch":1,"before":null,"after":after.value(),"offset":0}).to_string();
+        host::publish_bytes(&marker, pending.as_bytes()).unwrap();
+        for _ in 0..2 {
+            if fault == "none" {
+                let reopened = root.open();
+                assert_eq!(reopened.load_session(id).unwrap(), cp);
+                assert_eq!(reopened.list_sessions(10).unwrap().len(), 2);
+                assert_eq!(fs::read(&live).unwrap(), candidate);
+                assert!(!staged.exists() && !marker.exists());
+            } else {
+                assert!(DirectorySessionStore::open_append_only(&root.0).is_err());
+                assert_eq!(fs::read(&live).unwrap(), original);
+                assert_eq!(fs::read(&staged).unwrap(), candidate);
+                assert_eq!(fs::read_to_string(&marker).unwrap(), pending);
+            }
+        }
+    }
+}
+
+#[test]
 fn checkpoint_publication_recovers_at_either_side_of_the_log_sync() {
     for complete in [false, true] {
         let root = Root::new();

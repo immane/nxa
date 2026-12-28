@@ -97,6 +97,7 @@ pub(super) fn recover_append(
     old: &Entry,
     new: &Entry,
     offset: u64,
+    published: bool,
 ) -> Result<bool, AgentError> {
     let file = existing(path, true)?;
     if offset == 0 || offset > private(&file)?.len() {
@@ -118,12 +119,17 @@ pub(super) fn recover_append(
     } else {
         false
     };
+    if published && !complete {
+        // The index already acknowledges this record. Preserve a torn tail
+        // as evidence instead of rolling back a committed append.
+        return Err(invalid());
+    }
     let entry = if complete { new } else { old };
     let log = Log::open(file, entry.clone(), false)?;
     if !complete && log.end != offset {
         return Err(invalid());
     }
-    host::reconcile(&log.file, log.end, true)?;
+    host::reconcile(&log.file, log.end, !complete)?;
     Ok(complete)
 }
 

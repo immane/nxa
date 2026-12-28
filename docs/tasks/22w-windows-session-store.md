@@ -262,6 +262,36 @@ closed, so a future Windows adapter must release idle read handles before
 releasing the session lease. It must revalidate a fresh stamp on reopen and
 reconcile uncertain bytes under exclusive ownership before retrying.
 
+**Candidate for fixed-name Windows publication (not enabled).** A
+[rename](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)
+identifies the source by handle but has no expected target ID field.
+The [replacement probes](../../crates/nxa-windows/tests/ntfs/replace.rs)
+exercise the race where a different object now occupies the target.
+Do not use an overwrite rename after a separate target check. Instead,
+consider two same-directory moves, each to an unoccupied name. This
+creates a visible gap; it is **not** an atomic replacement.
+
+The following is a per-file recovery requirement, not a new v6 format.
+It assumes a proven durable intent identifying the checkout, transaction,
+old object O, staged object N and reserved backup name. All cooperating
+readers must check for pending publication under the metadata guard before
+interpreting a missing name. Validate identity, privacy and contents on
+reopen; a stamp captured before closing or moving a file may be stale.
+
+| Live | Stage | Backup | Action with matching intent |
+| --- | --- | --- | --- |
+| O | N | absent | Move verified O by handle to the unused backup name. |
+| absent | N | O | Promote verified N without replacement. A collision leaves both objects for recovery. |
+| N | absent | O | Verify the complete new generation, including bindings and operation evidence. Keep O until the transaction commit is durable. |
+| N | absent | absent | Accept only with independent proof of commit and authorized retirement. |
+| Other combination or unknown occupant | — | — | Stop; never overwrite, unlink or infer ownership from a filename. |
+
+Each transition still needs fault injection and two reopens. A missing
+intent, namespace rollback or unprovable first creation cannot be resolved
+by this table. The existing v6 marker alone does not record those physical
+identities. Do not change its schema or enable this protocol without the
+required design approval and native evidence.
+
 `PrivateWriter::append_existing` compares the complete old byte buffer
 and takes a total size limit. It is useful for the older bounded files,
 not for an unbounded v6 hot path. Do not pass `usize::MAX` and reread

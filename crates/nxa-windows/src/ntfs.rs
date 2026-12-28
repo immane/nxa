@@ -19,8 +19,8 @@ pub(crate) use names::HeldEntry;
 #[cfg(feature = "mxc-internal")]
 pub(crate) use private::EphemeralFile;
 pub use private::{
-    PrivateDirectory, PrivateGuard, PrivateLease, PrivateRetirement, PrivateStream, PrivateUpdate,
-    PrivateWriter,
+    PrivateDirectory, PrivateGuard, PrivateLease, PrivateRetirement, PrivateStage, PrivateStream,
+    PrivateUpdate, PrivateWriter, PublishedError,
 };
 
 use std::fs::{File, OpenOptions};

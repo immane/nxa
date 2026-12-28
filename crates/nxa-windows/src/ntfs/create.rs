@@ -104,11 +104,21 @@ impl std::fmt::Display for StageCleanupError {
 impl std::error::Error for StageCleanupError {}
 
 pub(super) struct Stage {
-    pub(super) file: File,
+    file: File,
     cleanup_pending: bool,
 }
 
 impl Stage {
+    pub(super) fn file(&self) -> &File {
+        &self.file
+    }
+
+    pub(super) fn publish_no_replace(&mut self, name: &[u16]) -> io::Result<()> {
+        rename_new(&self.file, name)?;
+        self.cleanup_pending = false;
+        Ok(())
+    }
+
     pub(super) fn publish(
         mut self,
         name: &[u16],
@@ -120,8 +130,7 @@ impl Stage {
             self.file.sync_all()?;
             let identity = file_stamp(&self.file)?.validate_replaceable()?.identity();
             admit()?;
-            rename_new(&self.file, name)?;
-            self.cleanup_pending = false;
+            self.publish_no_replace(name)?;
             Ok(identity)
         })();
         match result {
@@ -221,7 +230,7 @@ const _: () = {
     assert!(offset_of!(RenameInfo, name) == offset_of!(FILE_RENAME_INFORMATION, FileName));
 };
 
-fn rename_new(file: &File, name: &[u16]) -> io::Result<()> {
+pub(super) fn rename_new(file: &File, name: &[u16]) -> io::Result<()> {
     let mut info = RenameInfo {
         flags: 0, // ReplaceIfExists = FALSE.
         root_directory: null_mut(),

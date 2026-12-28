@@ -48,9 +48,13 @@ mod ephemeral;
 #[cfg(feature = "mxc-internal")]
 pub(crate) use ephemeral::EphemeralFile;
 mod guard;
+mod relocate;
+mod retire;
+mod stage;
 mod stream;
 mod update;
 pub use guard::PrivateGuard;
+pub use stage::{PrivateStage, PublishedError};
 pub use stream::PrivateStream;
 pub use update::PrivateUpdate;
 
@@ -373,7 +377,7 @@ impl PrivateWriter<'_> {
             Some(staging) => Stage::create_named(directory, &staging, Some(&security)),
             None => Stage::create(directory, Some(&security)),
         }?;
-        if let Err(error) = verify_descriptor(&stage.file, &security) {
+        if let Err(error) = verify_descriptor(stage.file(), &security) {
             return Err(stage.discard(error));
         }
         stage.publish(&name, contents, || verify_descriptor(directory, &security))?;
