@@ -43,13 +43,14 @@ extension grants.
 
 | Intent | Server HTTP/SSE | Headless v1 | Boundary |
 | --- | --- | --- | --- |
-| Discover | No versioned capability endpoint (`/health` is health only) | `hello` → `ready` with limits and optional workspace | Supported ≠ currently permitted |
+| Discover | No general versioned operator discovery endpoint; `/health` can advertise `task_views` | `hello` → `ready` with capabilities, limits and optional workspace | Supported ≠ currently permitted |
 | Create | `POST /sessions` | `session.create` | Host fixes project, tools and allowed model. Return opaque identity |
 | Close | Live session reclamation; `DELETE S` is saved-session deletion, **not close** | `session.close` refuses active run; EOF owns child teardown | Never emulate close with delete |
 | List / explicitly restore | `GET /sessions`, `GET S/history`, `POST S/restore` with configured store | `history.list`, `history.restore {target}` with `history` | Never resume, replay or restore grants on read |
 | Submit / select | `POST S/runs` with input, optional selection, `mode:"read_only"` or `"auto"` | `submit` with `request`, `session`, `input`, `profile`, optional `read_only`, `model` with `submit-model` | Selection validated and frozen for one run; model choice never edits providers |
 | Cancel | `POST R/cancel` | `cancel {request,run}` | A request to stop, not a terminal result or rollback |
-| Steer | Submit with `delivery:"steer"`, `submission_id`, active `run` | Not supported | Next safe boundary; cannot change mode/Helper authority; distinguish acceptance from delivery |
+| Steer | Submit with `delivery:"steer"`, `submission_id`, active `run` | `steer` with `steer-v1`, targeting the active session and run | Next safe boundary; cannot change mode/Helper authority; distinguish acceptance from delivery |
+| Inspect or stop background commands | [Live task routes](03-command-events.md#live-session-task-views-task-24d) with `task_views:true` | `task-views-v1` plus an accepted `session.create-tasks`, then `task.inspect` | Eligible live operator sessions only; no scoped extension grant or automatic stdio delivery |
 | Queue | Submit with `delivery:"queue"` and `submission_id`; `GET S/inbox`, `DELETE S/inbox/{id}`, `POST S/inbox/{id}/start` | Not supported | FIFO; `202` waiting is not a started run. Do not synthesize a queue by polling busy |
 | Observe | `GET R/events` (SSE), `GET S/snapshot?run=…` | Multiplexed events, `snapshot {request,run}` | Snapshot is bounded, not transcript or proof of all output |
 | Decide | `POST R/approve` or `R/deny` bound to a pending call | `approve`, `approve-session-directory`, `deny` with `request,run,call,approval` | Trusted interactive client only. No approval method on Goal |
@@ -268,7 +269,7 @@ The two Rust encoders are not one canonical schema today:
 | Errors | `category` kebab-case, `code`, `retry`, optional static `message` | `category` is Rust `Debug` CamelCase in `json.rs`; HTTP statuses map reply states differently (`finalized` vs `already-finalized`; `stale` vs `stale-or-unknown-target`) |
 | Discovery | `hello` → `ready.capabilities`, limits, workspace | Legacy routes have no discovery (`/health` only); scoped adapter adds authenticated `GET /extensions/v1/capabilities` |
 | Session operations | create/close/restore/list via ops; optional fields omitted | create/restore/list/history/delete routes; close is client disconnect/idle reclamation |
-| Run operations | submit/cancel/approve/deny/snapshot/config/skills; no queue/steer | submit with delivery queue/steer/submission_id; inbox routes; side-question; approval decisions; snapshot; one SSE consumer |
+| Run operations | submit/cancel/approve/deny/snapshot/config/skills; negotiated steering, no transport queue | submit with delivery queue/steer/submission_id; inbox routes; side-question; approval decisions; snapshot; one SSE consumer |
 | Optional fields | `ready.workspace` optional for old peers; `skill`, `model`, `helpers` omissions preserve old behavior | history `before`/`view`, selection fields, body omissions; SSE source sequence may be contiguous after data drops |
 
 Conformance fixtures must pin optional/null distinctions, reply aliases and

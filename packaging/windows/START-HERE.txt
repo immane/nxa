@@ -8,7 +8,9 @@ The Windows Beta MXC workflow is provided by App/Server, not the TUI.
 
 MXC ships separately. On first startup, nxa needs network access to obtain
 the pinned MXC component from its GitHub Release if it is not already
-installed. A complete verified installation can be reused offline.
+installed. A complete verified installation can be reused offline. If the
+separate mxc-component-v1.1.0 release is unavailable, a clean desktop
+installation cannot start the MXC service. The ZIP does not include MXC.
 
 Beta command execution uses path-based isolation. NTFS hard links can give
 the same file multiple names: an allowed name may let a command read or
