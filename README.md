@@ -220,8 +220,10 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 The installers below fetch a published release. To try the candidate before
 publication, [build from source](QUICKSTART.md#start-from-source).
 On macOS or Linux, if you're upgrading from v0.5.2-beta.4 or older, read the
-[upgrade guide](docs/releases/v0.5.2-beta.1.md) first. The standalone migration
-script is macOS-only.
+[upgrade guide](docs/releases/v0.5.2-beta.1.md) first. Old session stores are
+not migrated or kept compatible; back up and reset the old
+[store](docs/contracts/04-session-store.md) to start fresh, and ignore the
+unsupported migration scripts described in historical release notes.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 

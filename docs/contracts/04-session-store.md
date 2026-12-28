@@ -1,12 +1,18 @@
 # Session Store Contract
 
-Status: Draft contract, revision `draft-1`. Automatic local saves and manual restoration are accepted in [Decision 01](../design/decisions/01-first-release-defaults.md). `nxa-session` has a bounded JSON snapshot, and the runtime's opt-in store mode persists accepted source items and operation records. The interactive TUI opens the private default local store, lists saved metadata, and exposes explicit restore by session ID. Server persistence is opt-in; [interactive Headless](06-stdio-protocol.md) supports configured history. [Goal state](../../extensions/apps/goal/README.md) is independent of this store. Read the [common contract](00-common.md) first.
+Status: Draft contract, revision `draft-1`. Automatic local saves and manual restoration are accepted in [Decision 01](../design/decisions/01-first-release-defaults.md). `nxa-session` stores revision-6 append-only per-session logs with streamed metadata; the runtime's opt-in store mode persists accepted source items and operation records. The interactive TUI opens the private default local store, lists saved metadata, and exposes explicit restore by session ID. Server persistence is opt-in; [interactive Headless](06-stdio-protocol.md) supports configured history. [Goal state](../../extensions/apps/goal/README.md) is independent of this store. Read the [common contract](00-common.md) first.
 
-## Unified store (revision 6, macOS and Linux)
+## Unified store (revision 6)
 
 The macOS desktop Server and TUI share `~/Library/Application Support/nxa/sessions`
-and its `session-projects.json`. The snapshot limits, private TUI copies
-and legacy import described below apply to the older layout, not revision 6.
+and its `session-projects.json`. Linux uses the XDG path below; native Windows
+revision 6 is delivered by [22W](../tasks/22w-windows-session-store.md).
+**Revision 6 is the only supported format.** Revision-5 snapshot stores,
+legacy import and old Windows snapshot history are not read, converted or
+migrated; startup fails closed on an old or mixed layout without modifying
+it. Under the clean-cut owner decision, compatibility readers and converters
+are removed after the Windows cutover. Revision-5 details below are retained
+only as historical design context, not supported behavior.
 See [Task 22](../tasks/22-append-only-session-store.md) for the rollout.
 
 Linux uses `${XDG_STATE_HOME:-$HOME/.local/state}/nxa/sessions` for the TUI,
@@ -18,8 +24,8 @@ Interactive TUI startup (local or TUI-launched stdio) reuses the unique
 canonical workspace binding. If none exists, it registers the validated tools
 root in the matching Server catalog. Catalog writers lock and reload before
 publishing changes. A generated ID with existing history cannot be claimed
-by a new workspace. Restore, inspection, migration, direct Headless use and
-binding revalidation never register projects.
+by a new workspace. Restore, inspection and direct Headless use never
+register projects.
 
 To associate the reserved startup project's existing sessions with one
 workspace, explicitly map it in `tui.json` before first use:
@@ -32,37 +38,17 @@ workspace, explicitly map it in `tui.json` before first use:
 Different sessions can have concurrent writers. Close the owning session
 before continuing it in another client. Restore never replays a tool.
 
-### Moving from revision 5
+### Compatibility and legacy layouts (clean cut)
 
-Neither macOS nor Linux includes a conversion command. Startup refuses
-legacy stores and interrupted publication rather than replacing history.
-Close all clients before conversion or recovery.
+Revision 6 is the only supported format. No conversion command, script,
+importer or compatibility reader is supported; old compatibility code and
+scripts are removed with the 22W cleanup. Startup refuses old, mixed or
+interrupted layouts without creating, modifying or hiding files. To start
+fresh, close all clients, back up the old store if needed and manually reset
+or remove the old location. Old builds do not understand revision 6;
+downgrading is unsupported and can strand history.
 
-**Linux:** This release provides no converter. Preserve both old roots.
-If you have a compatible build with conversion support, finish conversion
-with that build before upgrading. For an interrupted conversion, use the
-same build and source paths. Do not use the macOS script on Linux.
-
-**macOS:** Use the standalone Python 3 script from the repository.
-With `--store DIR`, `DIR` is the TUI root and destination, the catalog is
-`DIR/../projects.json` and the desktop input is `DIR/../desktop/sessions`.
-Reconcile unfinished legacy writes
-and missing bindings first. Duplicate IDs select the Server history;
-divergent TUI turns remain in the timestamped sibling backup. Conversion
-stops if this would hide unresolved effects. Keep the backup and original
-desktop store: downgrading cannot recover later writes from revision 6.
-After interruption rerun the same migration command. Do not create a new
-target between the backup and publication renames.
-
-The script runs without an NXA binary. `--from legacy-v5` is an optional explicit source
-identifier; when supplied it must be exactly `legacy-v5`:
-
-```sh
-python3 scripts/migrate-macos-sessions.py --from legacy-v5 --dry-run
-python3 scripts/migrate-macos-sessions.py --from legacy-v5 --yes
-```
-
-### Inspecting and removing source records (macOS and Linux CLI)
+### Inspecting and removing source records (CLI)
 
 ```sh
 nxa sessions list --limit 50 --json
@@ -87,11 +73,12 @@ Omit `--dry-run` to confirm interactively. For unattended use, pass
 the preview. A stale token requires a fresh inspection. Exit codes are 0 for
 success, 1 for refusal or failure, and 2 for invalid usage. This CLI-only
 rewrite is not secure erasure: APFS snapshots, SSD storage, operation
-evidence and migration backups may still contain the data.
+evidence, backups and storage media may still contain the data.
 
 ### Storage layout
 
-On Unix, `DirectorySessionStore::open_append_only` explicitly selects v6.
+On Unix, `DirectorySessionStore::open_append_only` selects v6; native Windows
+uses the same revision-6 semantics under 22W.
 Each `sessions/<hex>/events.jsonl` starts with a header and checkpoint.
 Each subsequent LF-terminated document is validated independently. Writers
 sync before acknowledging; only a writer may truncate an incomplete tail.
@@ -102,14 +89,9 @@ otherwise its whitespace-compacted first 80 characters plus `…` if truncated
 publish together; deleting records recomputes the title from retained history.
 Listings read only the index and project bindings.
 
-For a macOS development store created before this field was added, close
-all clients and run the following commands. The script backs up the index
-beside the store and atomically replaces only the index.
-
-```sh
-python3 scripts/migrate-macos-sessions.py --index-titles --dry-run
-python3 scripts/migrate-macos-sessions.py --index-titles --yes
-```
+Stores created by earlier development builds without this field are
+unsupported; back them up and reset. No index-title compatibility script is
+provided.
 
 Use `SessionStore::list_page` until `next` is absent; refresh on epoch
 change. Runtime uses `restore_window` for whole exchanges and keeps the
@@ -118,16 +100,16 @@ diagnostic. No production directory is converted by this entry point.
 
 - The unified store has no application quota on saved session count,
   retained records, per-session bytes or total bytes. This applies to
-  creation, migration and continued use. Index and project-binding formats
-  must not reintroduce a quota through whole-document limits.
+  creation and continued use. Index and project-binding formats must not
+  reintroduce a quota through whole-document limits.
 - Bound individual records, page sizes, restored context and live runtimes
   independently. A full page or lack of a free runtime slot says nothing
   about whether another session can be saved. All in-scope IDs must remain
   reachable through pagination and direct lookup.
 - Crossing 256 MiB in one log triggers a warning. It does not reject a save,
   evict history or authorize cleanup. Actual I/O failures remain explicit.
-  Test concurrent creation beyond 64 IDs, migration of both stores together
-  and access to later pages after restart.
+  Test concurrent creation beyond 64 IDs, access to later pages after restart
+  and clean-cut rejection of old layouts with files untouched.
 
 ## Scope and Operations
 
@@ -142,28 +124,17 @@ when persistence is required. `nxa-context` retains context-selection and
 projection algorithms. Moving session state into this crate must not move
 execution control or make restoration execute stored actions.
 
-The crate rename does not change the caller-supplied data directory. The TUI
-directory store uses `session-index.json` plus independent session files;
-the original `session-store.json` remains readable through explicit import.
-Snapshot revision 5 adds atomic source batches to revision 4's bounded
-operation-journal layout. Revisions 2, 3 and 4 remain readable; the snapshot is
-upgraded before the first new journal append or checkpoint publication, so older
-readers cannot silently omit journaled sources. Revision 3 added an explicit
-interrupted execution status. Runtime
+The revision-6 directory store uses `session-index.json`,
+`session-projects.json` and per-session append-only logs. The former
+`session-store.json`, revision-2–5 snapshot/journal layouts and their
+upgrade/import readers are unsupported and will be removed under the
+clean-cut decision (22W-F). Runtime
 commands invoke bounded metadata listing and selected-session recovery only
 when a store was explicitly injected.
 
-The initial Windows host adapter can publish one immutable snapshot per
-session ID in the private Local AppData sessions area and read a selected
-snapshot explicitly. It uses the shared snapshot codec, returns only the
-checkpoint and ordered source history, and refuses operation records.
-Its separate source-only journal admits bounded, ordered batches and
-explicit recovery reports an incomplete final line without repairing it.
-A separate operation evidence journal can pair historical intents and
-outcomes; restored evidence omits the stored approval scope and
-arguments, and unmatched intents remain unconfirmed. Neither journal is
-a runtime store: automatic saves, dispatch admission, indexing,
-replacement, and crash-durable acknowledgements are not provided.
+The earlier Windows initial-snapshot and journal adapter is legacy code
+superseded by the shared revision-6 store delivered under 22W. It is not a
+compatibility path and is removed after the Windows cutover.
 
 Semantic operations include bounded/paged session metadata listing, loading a selected session, saving a versioned checkpoint, recording tool intent, and recording tool outcome. Actual method signatures and physical layout remain open.
 
@@ -189,63 +160,41 @@ failed, and refuses new submissions until the host reopens/reconciles the store
 and explicitly restores history. Late completion after that bound does not
 automatically clear the protection.
 TUI storage uses the platform default user data directory outside the project.
-Its bounded metadata index is opened at startup; each session's history and
-operation journal live in an independent file and are decoded only when that
-session is selected or updated. At most one selected session body and its
-incremental merge budget are cached; switching sessions or publishing a
-checkpoint consumes that cache. An invalid old session body therefore does not
-prevent listing or creating another session. It is not application-encrypted.
+Its streamed metadata index is opened at startup; each session's history and
+operation records live in one independent append-only log and are decoded only
+when that session is selected or updated. At most one selected session body
+and its bounded cache are kept; switching sessions or publishing a checkpoint
+consumes that cache. An invalid session body therefore does not prevent listing
+or creating another session. It is not application-encrypted.
 
-By default the TUI also offers a read-only view of the App/Server/Web
-`FileSessionStore` under its existing whole-store lock: it reads the published
-snapshot and append-only journal without locking, truncating, repairing, or
-writing source files, retries a bounded read when the snapshot identity changes
-mid-read, and selects only sessions whose `session-projects.json` binding
-matches the canonical current TUI workspace through the source's own project
-catalog or an explicit mapping for the reserved `default` project.
-An explicit restore atomically copies the selected checkpoint and source history
-into the TUI's own `DirectorySessionStore` without operation records or grants;
-continued turns are written only there, and deleting the local copy never
-deletes source history. TUI-local project bindings live in the TUI-owned
-`tui-session-projects.json` sidecar beside its store. The directory store's
-single writer records the canonical workspace in the local pending transaction
-on first save or import. Recovery applies the binding before publishing the
-index, even if the next process opens from a different workspace. Deletion
-removes the local binding in the same recoverable transaction. Existing
-transactions without a workspace remain readable; checkpoint and index formats
-are unchanged. In shared mode, listing, restoring and deleting local sessions
-require a matching binding regardless of snapshot availability. Direct body
-reads, cached reads and updates enforce the same scope. An unknown
-workspace never matches. Failed shared reads leave verified local sessions
-available and mark the listing incomplete. An invalid local binding file
-remains an error. New bound saves, shared imports and deletions (including
-local-mode deletions) validate their binding update before
-writing the pending journal, so invalid sidecar data fails without leaving an
-unrecoverable transaction. A renamed startup label is not evidence of project ownership.
-The TUI-only `tui.json` `session.source = "local"` mode disables the shared view
-and keeps only local history. Legacy local sessions without a project binding
-remain visible in local mode and are excluded in shared mode.
+The TUI opens the shared revision-6 store directly. The earlier read-only
+view of the legacy `FileSessionStore`, TUI-local `DirectorySessionStore`
+copies, `tui-session-projects.json` sidecar and legacy local sessions are
+unsupported and will be removed under the clean-cut decision (22W-F). The
+TUI-only `tui.json`
+`session.source = "local"` mode keeps only a local revision-6 store; it never
+falls back to, imports or copies a legacy snapshot.
 Restore only populates the runtime's
 bounded history cache; unfinished calls are represented as unknown effects and
 are never replayed. A completed run reports saved only after its source records
 and operation records have passed the applicable durable write protocol
-(snapshot sync-and-rename or journal append-and-sync). See the
+(log append-and-sync and recoverable metadata publication). See the
 [context-management design](../design/12-context-management.md) for the current
 gap and the source-history/active-view boundary.
 
-Prefer a small file-backed implementation first. The current implementation uses versioned snapshots plus a bounded append-only operation journal; a database or full event-sourcing system requires a concrete need. Do not persist every token merely because runtime events exist.
+Prefer a small file-backed implementation first. The current implementation uses revision-6 per-session append-only logs and streamed metadata; a database or full event-sourcing system requires a concrete need. Do not persist every token merely because runtime events exist.
 
-The `nxa-session` store uses `serde_json`, existing strict JSON validation,
-and `rustix` for descriptor-based Unix journal access. It caps the encoded file
-at 16 MiB and applies existing per-record
-and record-count limits. Its current format is revision 5 and rejects duplicate
-keys, unknown fields, and unsupported revisions. Tool intents and outcomes may
+**Historical revision-5 snapshot/journal design (removed; not supported):** The old `nxa-session` store used `serde_json`, existing strict JSON validation,
+and `rustix` for descriptor-based Unix journal access. It capped the encoded file
+at 16 MiB and applied existing per-record
+and record-count limits. Its final format was revision 5 and rejected duplicate
+keys, unknown fields, and unsupported revisions. Tool intents and outcomes could
 also be appended to a private, revisioned JSONL journal beside the snapshot.
-Original source batches use one complete JSONL line per batch in the same
-journal. A partial trailing batch exposes no prefix of that batch. Sequence gaps
-and conflicting source duplicates are rejected; equal duplicates in overlapping
-snapshot/journal history are idempotent. Source appends in the directory store
-do not stage or rewrite the session snapshot or metadata index.
+Original source batches used one complete JSONL line per batch in the same
+journal. A partial trailing batch exposed no prefix of that batch. Sequence gaps
+and conflicting source duplicates were rejected; equal duplicates in overlapping
+snapshot/journal history were idempotent. Source appends in the directory store
+did not stage or rewrite the session snapshot or metadata index.
 Each append is synced before the operation is reported as recorded; a complete
 snapshot is written at checkpoint commits, and the journal is then
 removed only after directory publication. Older snapshots are upgraded before
@@ -258,17 +207,16 @@ only a trailing incomplete journal record. This format is an initial
 implementation detail, not yet the complete session format promised by this
 contract.
 
-The current v5 TUI directory store caps the metadata index at `MAX_SESSIONS` (64) entries.
-Tool intents, outcomes, and source records are bounded per session rather than
-globally. No automatic age-based or silent deletion is performed. When the
-session limit is reached, the user can remove an explicitly selected saved
-session with `:session delete <id>`; sessions currently open in the TUI cannot
-be deleted from underneath a live runtime. Deletion is permanent and frees the
-index slot and per-session record capacity. Per-session record-limit errors are
-explicit; the user can restart in a fresh session, then delete the old saved
-session if it is no longer needed.
+The removed v5 TUI directory store capped the metadata index at `MAX_SESSIONS` (64) entries.
+Tool intents, outcomes, and source records were bounded per session rather than
+globally. Revision 6 removes these aggregate quotas; no automatic age-based or
+silent deletion is performed. When live-session slots are full, old sessions
+remain reachable through pagination and can be explicitly deleted with
+`:session delete <id>` only when not open in a live runtime. Deletion is
+permanent. Per-record limit errors are explicit; the user can restart in a
+fresh session and delete an unneeded saved session separately.
 
-Import and deletion run in one background maintenance worker per TUI. The UI
+Deletion runs in one background maintenance worker per TUI. The UI
 keeps handling input and rendering, and reports completion to the originating
 conversation even after a switch. While maintenance is outstanding, additional
 storage commands are refused and new submissions preserve their drafts rather
@@ -278,17 +226,12 @@ Failures retain safe diagnostic details and advise reopening to reconcile any
 partially published work before retrying. A disconnected worker is an uncertain
 failure, never a success acknowledgement.
 
-### Legacy import
+### Legacy import (removed)
 
-When `session-store.json` exists, the TUI displays an existence-only notice.
-`:session import` explicitly reads and validates that legacy snapshot and copies
-its sessions to the indexed layout. It does not restore a conversation or execute
-tools. The original file remains an unchanged backup; deleting an imported
-session does not delete this backup, so another explicit import can restore it.
-Run ownership for tool records must be unambiguous in the legacy source records;
-unknown ownership, conflicting existing data, and insufficient capacity reject
-import before copying any sessions. Interrupted imports may have copied complete
-sessions; retry skips identical sessions and never overwrites conflicting data.
+The TUI no longer displays `session-store.json` notices or supports
+`:session import`. Under the clean-cut decision, startup fails closed on a
+legacy layout without reading, importing or modifying it; there is no
+compatibility copy path.
 
 ### Indexed publication and recovery
 
@@ -308,8 +251,8 @@ Index revisions are updated in memory only after successful index publication.
 Session filenames encode ID bytes as lowercase hexadecimal to avoid collisions
 between case-distinct IDs on case-insensitive filesystems.
 
-The adapter is Unix-only until a private-directory and file-ACL implementation
-is available for other platforms. The caller supplies a
+The legacy adapter was Unix-only; 22W adds a native Windows backend behind the
+same revision-6 semantics. The caller supplies a
 dedicated directory; the adapter creates it with mode `0700` or rejects an
 existing directory with group/other permissions. It creates snapshot and
 temporary files with mode `0600`, flushes the temporary file, atomically renames
@@ -327,7 +270,7 @@ conflicting records and inconsistent denied outcomes are rejected before writing
 
 Before publication, encoded snapshots are checked against the same complete
 validation and parser limits used on reopen, including the JSON node budget.
-Before accepting an intent (including an identical legacy intent), the store
+Before accepting an intent (including an identical intent), the store
 also checks the eventual merged snapshot's bytes and JSON nodes, reserving one
 bounded outcome for every pending intent. Source appends, unrelated outcomes and
 checkpoint changes cannot consume those reservations. The current checkpoint
@@ -414,7 +357,9 @@ Changing provider or adapter revision requires compatibility validation. Invalid
 
 Cover automatic saves outside the project, default new-session startup, bounded explicit listing/restoration, no silent ephemeral fallback, interrupted writes, stale revisions, invalid formats, limits, intent durability failure, crash between intent and result, result-write failure after effects, recovery without replay, expired approvals, and incompatible continuation data.
 
-Filesystem durability and recovery behavior require tests on both Linux and macOS. Tests of an in-memory double alone are not evidence of crash-safe file persistence.
+Filesystem durability and recovery behavior require tests on Linux, macOS and,
+after 22W, native Windows. Tests of an in-memory double alone are not evidence
+of crash-safe file persistence.
 
 ## Related Documents
 

@@ -768,8 +768,8 @@ set the following in `${XDG_CONFIG_HOME:-$HOME/.config}/nxa/tui.json`
 Use the exact workspace directory. This assigns **all** `default` sessions
 to that directory. Ambiguous mappings and `source: "local"`
 stop startup. Close the session in one client before continuing in another.
-For old history, [check upgrade options](docs/contracts/04-session-store.md#moving-from-revision-5)
-before starting either client.
+For old history, back up and reset the old store; legacy stores are not
+migrated or opened ([clean-cut policy](docs/contracts/04-session-store.md#compatibility-and-legacy-layouts-clean-cut)).
 
 The macOS App uses `~/Library/Application Support/nxa/sessions`. On Linux,
 to share the TUI's default store with the browser, run from the mapped workspace:
@@ -787,21 +787,11 @@ set `shared_default_project`. This maps **all** `default` sessions in the
 source store to one workspace; use it only if they belong to that workspace.
 Unknown or unbound sessions are excluded.
 
-**Other platforms (snapshot storage only):** The TUI never locks, repairs, or
-modifies the App/Server/Web snapshot, journal, bindings, or history. Selecting a
-shared session atomically copies that history into the TUI's own local store,
-then continues there. New turns are saved only in TUI-local history and are not
-synchronized back to Web/App; deleting the local copy never deletes the source.
-In shared mode, only this workspace's local sessions can be listed, restored
-or deleted, even when the shared store is missing or unreadable. A failed
-shared read shows a notice alongside verified results. If the notice appears,
-check `session-projects.json` in the selected store and `session.shared_projects`
-for custom stores. Without a selected store, only local matches are shown
-and no warning is issued.
-If publication is interrupted, reopening the local store completes
-the transaction using its original workspace.
-`:session list` / the session picker show matching shared sessions alongside
-local ones, and restoring never replays tools or old grants.
+**Windows:** Native revision-6 shared history is delivered by Task 22W. Old
+Windows snapshot/legacy history is not opened, copied or migrated; back it up
+and reset the old location. After cutover the TUI opens the shared store
+directly, and local mode uses only a local revision-6 store. Restoring never
+replays tools or old grants.
 
 To use only TUI-local history (the pre-existing behavior, with no shared
 visibility), create `$XDG_CONFIG_HOME/nxa/tui.json` or
@@ -833,8 +823,8 @@ visibility), create `$XDG_CONFIG_HOME/nxa/tui.json` or
 This TUI-only preference file is separate from operational settings and the
 provider/model document, so older server binaries never read or reject it.
 Missing files default to `source: "shared"`; malformed or unknown fields fail
-startup explicitly. On snapshot platforms, legacy TUI-local sessions that predate project-binding
-metadata remain visible in `local` mode and are hidden in `shared` mode.
+startup explicitly. Legacy TUI-local sessions from v5 are unsupported and are
+not shown in either mode; back up and reset the old store.
 
 Use `:model` (or `:model set <id>`) to select a configured model. Startup prefers
 the first recent, then favourite, then configured model. `Tab` in the composer

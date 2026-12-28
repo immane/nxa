@@ -2150,6 +2150,13 @@ existing-file replacement.
 
 ### C. Bring up persistence and native frontend composition
 
+> **Superseded (clean cut):** The `WindowsSessionSnapshots` /
+> `WindowsSessionStore` bounded snapshot implementation described in this
+> section is removed after the [22W v6 Windows
+> cutover](22w-windows-session-store.md). Old Windows history is not read,
+> migrated or kept compatible; startup fails closed on an old layout without
+> modifying files.
+
 After the MXC network mapping is verified, prefer the existing
 Server → Web path for real frontend acceptance if Server can start
 natively on Windows. Record that baseline before the Server Bootstrap

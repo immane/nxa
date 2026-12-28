@@ -1,6 +1,7 @@
 # 22W — Unified Windows session history: implementation handoff
 
-**Status: proposed implementation, not shipped.** Prepared 2026-12-24 for
+**Status: proposed implementation, not shipped.** Owner decision: no legacy
+Windows/v5 compatibility (clean cut). Prepared 2026-12-24 for
 DeepSeek V4.1 Flash 1214. Reference checkout: `0543721` (Linux), following
 `3a2be14` (maintenance), `99f8793` (client cutover) and `6a656c2` (logs).
 Check the current branch and diff before starting; do not reset to these commits.
@@ -40,9 +41,12 @@ snapshot reader. This document is a plan, not evidence of native acceptance.
 - Partial deletion is CLI-only. Keep existing whole-session controls and
   their authorization checks. No automatic pruning, compression, cloud sync,
   replacement of the Windows sandbox, or expansion of tool permissions.
-- Task 22's owner decision **does not require Windows migration**. Do not
-  automatically convert, discard, relabel or hide existing Windows history.
-  Use the compatibility gate in §5. A converter is a separate owner decision.
+- **Owner decision: no legacy compatibility is required.** Do not read,
+  convert, relabel or migrate existing v5 or Windows snapshot history.
+  After the v6 cutover, remove the superseded snapshot implementations and
+  decoders rather than preserving compatibility readers. On an existing old
+  layout, fail closed without modifying or deleting user files, and document
+  a clean reset/backup path. A converter is out of scope.
 - Keep Chinese translation enabled. Shared-code changes must keep the
   signed macOS DMG **strictly below 1,474,560 B** (warning at 1,450,000 B).
   The Linux cutover probe was 1,473,998 B: only 561 B usable headroom.
@@ -76,7 +80,7 @@ snapshot reader. This document is a plan, not evidence of native acceptance.
    standalone Server flag: `--history-default --tools-root DIR`. Proposed
    maintenance selector: `--project DIR` (required on Windows). Do not enable
    arbitrary `--session-store`, `--history DIR` or Unix `--store` paths.
-   Confirm naming and compatibility before shipping.
+   Confirm naming and CLI flag behavior before shipping.
 
 Begin with platform-independent tests and private I/O work if decisions
 are pending. Record the chosen policy in the contracts before wiring user
@@ -86,9 +90,9 @@ defaults. Do not describe a proposed command as already available.
 
 | Area | Baseline and required change |
 | --- | --- |
-| `crates/nxa-windows/src/app_data.rs`, `ntfs.rs`, `ntfs/private.rs` | `AppData::open_project_sessions` binds the Known Folder and `BoundRoot::storage_key()` and acquires `owner` exclusively. Keep the identity check; split binding from lifetime ownership. `open_child` can create directories. A read-only inspection needs a genuine open-existing path. |
-| `crates/nxa-session/src/windows_snapshots.rs` and `windows_snapshots/{store,journal,operations,selection}.rs` | Distinguish `WindowsSessionSnapshots` from the runtime `WindowsSessionStore`. The latter scans bounded entries, takes a project-wide lease and folds bounded history. Preserve its reader and tests. `WindowsDesktopSelection` maintains two presentation slots. |
-| `crates/nxa-session/src/lib.rs`, `shared.rs`, `append.rs`, `append/{index,log,unified,tests}.rs`, `append/log/rewrite.rs` | `append` is Unix-gated. Keep one v6 record codec, fold, pagination, dependency planner and evidence validator. Isolate Unix filesystem calls and startup guards. Non-Unix helper stubs are not a Windows backend. |
+| `crates/nxa-windows/src/app_data.rs`, `ntfs.rs`, `ntfs/private.rs` | `AppData::open_project_sessions` binds the Known Folder and `BoundRoot::storage_key()` and acquires the legacy `owner` lock exclusively. Keep the identity check; replace `owner` with the v6 checkout/maintenance guard, split binding from lifetime ownership. `open_child` can create directories. A read-only inspection needs a genuine open-existing path. |
+| `crates/nxa-session/src/windows_snapshots.rs` and `windows_snapshots/{store,journal,operations,selection}.rs` | Distinguish `WindowsSessionSnapshots` from the runtime `WindowsSessionStore`. The latter scans bounded entries, takes a project-wide lease and folds bounded history. This is legacy code: remove it after the Windows v6 cutover instead of preserving a compatibility reader or tests. `WindowsDesktopSelection` maintains two presentation slots that move to the v6 path. |
+| `crates/nxa-session/src/lib.rs`, `shared.rs`, `append.rs`, `append/{index,log,unified,tests}.rs`, `append/log/rewrite.rs` | `append` is Unix-gated. Keep one v6 record codec, fold, pagination, dependency planner and evidence validator. Isolate Unix filesystem calls and startup guards. Non-Unix helper stubs are not a Windows backend. Delete superseded v5 snapshot stores, legacy decoders and legacy shared-source readers once no supported path uses them; keep only codecs v6 requires. |
 | `crates/nxa-core/src/store.rs`, `crates/nxa-runtime/src/` | Trace `SessionStore`, `SessionStoreHandle`, `StoreWrite`, indexed handles, runtime forks, restore windows, worker timeouts and size notices. Preserve durability and lease ownership through delayed worker completion. |
 | `crates/nxa-bootstrap/src/lib.rs`, `session.rs` | Trace `resolve`, `open_session_store` and `open_directory_session_store_with_source`. Add one managed Windows opening route reused by the clients. Never convert a failed managed open to `None`. |
 | `crates/nxa-server/src/{cli,server}.rs` | Currently `windows_beta && windows_desktop_handoff` opens `WindowsSessionStore::open_for_project`; `set_windows_session_store` attaches selection and `startup_project_history`. Audit every use of `windows_selection`, `session_project`, `indexed()` and project routing, not just startup. |
@@ -110,9 +114,7 @@ Names in angle brackets are derived internally, never concatenated user paths.
 
 ```text
 nxa/sessions/<existing-storage-key>/
-  owner/                        legacy compatibility lock domain
   desktop-view/                 last-view-a, last-view-b (presentation only)
-  initial-<hex>.*               legacy data if present; see §5
   v6/
     session-index.json          sorted metadata, revision and epoch
     session-projects.json       same key order, one binding per live session
@@ -120,6 +122,12 @@ nxa/sessions/<existing-storage-key>/
       events.jsonl              authoritative per-session history
       ...                       lease and transaction artifacts as required
 ```
+
+Legacy `owner/` and `initial-<hex>.*` entries are not read, migrated or
+updated, and no compatibility lock domain is required. If the target checkout
+directory contains legacy or unknown entries outside the v6 layout, fail
+closed without modifying them and direct the user to back up and remove or
+reset the old store manually.
 
 Preserve the existing storage key (volume/file identity plus creation
 information); never derive it by lowercasing or hashing a path string.
@@ -190,10 +198,11 @@ separate processes. Include error injection on write, flush and publication.
   Listings must not hold a writer lease or open every log. Give runtime
   forks independent session owners. Keep leases alive while a storage
   worker can still finish a write after cancellation.
-- Coordinate with the **same** legacy `owner` exclusion mechanism. Prove
-  two v6 clients can coexist and a legacy exclusive owner cannot coexist
-  with them. A new unrelated lock file cannot fence old binaries. If shared
-  ownership cannot interoperate, resolve this before enabling both clients.
+- Use a new private checkout/maintenance guard owned by the managed store;
+  no legacy `owner` lock interop is required. Prove two v6 clients can share
+  the checkout and that a second maintenance or incompatible store cannot
+  coexist. Old binaries are unsupported and must not be run against a v6
+  store; document that downgrade risk rather than fencing them.
 - Match the common append order and logical revisions. An identical
   retry is idempotent; conflicting payload, owner or sequence fails.
   Accept only the established pre-dispatch exception (`Denied`/`Failed`,
@@ -242,7 +251,7 @@ switch; close or reject stale handles rather than retargeting them.
 | --- | --- |
 | Desktop | Keep `nxa.exe` → sibling `nxa-cli.exe server` handoff, selected folder, authentication, ready signal and existing Beta prerequisites. Attach the managed indexed store before readiness. Load `desktop-view` only after validating the referenced ID in this checkout. Missing/deleted selection cannot resurrect history. |
 | Standalone Server | Preserve ephemeral mode when no persistence is requested. With the approved managed opt-in, reuse the same checkout store. Do not enable arbitrary Windows storage paths, relax strict tools, or advertise MXC for storage-only operations. Test pre-Beta and Beta builds. |
-| Headless | Resolve `--history-default` using the selected project rather than `default_data_dir()` on Windows. Reject conflicting selectors before opening. A requested open failure returns a sanitized startup error before `ready`; advertise `history` only for a real handle. No history request remains ephemeral. Route list/restore/delete through project-scoped handles. Reject Unix snapshot import with truthful Windows guidance. |
+| Headless | Resolve `--history-default` using the selected project rather than `default_data_dir()` on Windows. Reject conflicting selectors before opening. A requested open failure returns a sanitized startup error before `ready`; advertise `history` only for a real handle. No history request remains ephemeral. Route list/restore/delete through project-scoped handles. Reject Unix snapshot import as unsupported instead of implementing compatibility. |
 | TUI | Trace `load_session_config`, `resolve_tools_root`, `ResolvedSessionSource` and the child arguments/environment. Preserve `OsString` paths and the packaged self-stdio launch. Do not add a production `nxa-session` dependency to the thin TUI. Cover the supported local backend separately. Avoid a shell or `PATH` lookup. Show actionable mapping, busy and unavailable errors; do not enter a misleading empty session picker. |
 | Web and wire | Reuse generation-aware history reads, stale refresh, pagination and the advisory warning. Verify selecting a session causes no provider call. Re-check access for every root switch and mutation. Do not add partial-deletion endpoints or require a protocol revision for an unchanged schema. |
 
@@ -291,44 +300,51 @@ diagnostics on stderr, and tool arguments, scopes and secrets out of previews.
    deletion is not secure erasure: operation evidence, snapshots, backups
    and storage media may retain content.
 
-## 5. Existing Windows installations: mandatory compatibility gate
+### 22W-F — Remove superseded implementations
 
-The current desktop runtime uses a **project-keyed** directory, not the
-Unix `session-store.json` layout. The older `WindowsSessionSnapshots`
-adapter can also open the unscoped sessions area. Inspect both cases without
-claiming unscoped records for the current project. Account for:
+After Windows clients are fully on v6 and the native evidence passes, remove
+the old storage implementations instead of keeping compatibility readers:
 
-- `initial-<hex>.json`, `.sources.jsonl`, `.operations.jsonl`, `.deleted`
-  (suffixes applied to the same stem), `owner/`, `desktop-view/` and
-  private-writer artifacts. Distinguish known housekeeping from history.
-- A deletion marker is not a live checkpoint. Never revive a tombstoned
-  session. Report interrupted writes or unknown artifacts without modifying
-  them. Do not use `WindowsSessionStore::open` for a read-only probe:
-  it completes pending deletions.
+- Delete `crates/nxa-session/src/windows_snapshots.rs` and its submodules
+  (snapshot, journal, operation and desktop-selection adapters) and their
+  compatibility tests.
+- Delete the v5 `FileSessionStore`, `LazyFileSessionStore`, bounded
+  `DirectorySessionStore` snapshot store and revision 2–5 decoders once no
+  supported path references them. Keep only shared codecs that v6 uses.
+- Delete legacy `ReadOnlyFileSessionStore`/shared-source fallbacks,
+  `tui-session-projects.json` binding support, legacy `owner` lock interop
+  and `initial-<hex>`/deletion-marker handling.
+- Delete legacy conversion scripts, docs and tests, non-Unix fallbacks and
+  old-layout guidance that no longer has a supported path.
+- Update contracts, documentation and tests to expect one v6 format on every
+  supported platform. Leave no dead cfg branch or stub success path.
 
-| Observed state | Required response |
-| --- | --- |
-| Clean, verified checkout with no history | Normal writer may initialize v6. Inspect-only commands must not initialize it. |
-| Valid v6 and no legacy conflict | Open the verified generation. Resolve a known pending transaction only through the writer recovery path. |
-| Old history only, mixed layouts, unowned records or unknown state | Stop automatic cutover. Preserve all files, identify the class of conflict without leaking private paths and give approved recovery guidance. Do not suggest the Unix migration command. |
-| Legacy binary active, another maintenance operation, inaccessible ACL or uncertain identity | Refuse the unsafe operation. Do not silently start ephemeral, steal a lease or create a second store. |
+Do not delete these implementations before 22W-D/E completes; Windows still
+uses them until the v6 path is verified.
 
-The legacy executable cannot be assumed to understand a v6 marker when
-run later. Document downgrade risks and test detection of legacy writes
-after v6 close. Resolve compatibility with the owner before a release that
-would strand existing users. Keep a known-good binary and untouched backup;
-old code cannot recover turns written only in v6.
+## 5. Legacy data and downgrade policy: clean cut
 
-**Only if separately approved:** design an explicit Windows-specific
-converter with dry-run, terminal/`--yes` confirmation, exclusive legacy
-and maintenance ownership, source identity checks, private verified staging,
-retained backup and restartable publication. Do not alias it to `legacy-v5`.
-Decode the full original intent/outcome streams: `WindowsRecordedCall`
-omits arguments and approval scope. Do not synthesize missing evidence,
-interleave separate journals by timestamp or infer unscoped owners. Prove
-the mapping preserves every source, batch, logical revision, tombstone
-and uncertainty; refuse ambiguous ordering. Verify repeat execution and
-crashes on both sides of publication. Never run on real user data as a test.
+The owner decision is that legacy Windows and v5 history needs no
+compatibility. Do not implement a migration or converter, do not preserve
+legacy readers, and do not fall back to or merge old snapshots.
+
+- Normal v6 opens require a clean checkout or a valid v6 store. If the target
+  location contains legacy `initial-<hex>.*`, `owner/` or other unknown
+  entries from the old layout, fail closed with an actionable
+  unsupported-layout error. Do not read, rewrite, delete or hide those files.
+  Give manual backup/reset guidance without leaking private paths to UI
+  clients.
+- A clean checkout with no history may initialize v6 for a normal writer;
+  inspect-only and dry-run commands must not initialize it. A valid v6 store
+  opens its verified generation, and only the writer recovery path resolves
+  pending transactions.
+- `WindowsSessionStore::open` and the old snapshot adapters must not be used
+  for inspection or as a compatibility probe; they are removed after cutover.
+- Old binaries do not understand v6. Downgrading or running an old build
+  against a v6 store is unsupported and can strand or corrupt history.
+  Document the risk and require a backup before resetting a legacy store.
+  Do not keep legacy lock interoperability solely to fence old binaries.
+- Never run compatibility deletion or tests against real user history.
 
 ## 6. Test plan and release gates
 
@@ -355,7 +371,7 @@ contains each new group; a filtered run of zero tests is not acceptance.
 | Limits and paging | More than 64 sessions, old binding/entry caps, metadata larger than one document, a log beyond 16 MiB and 200,000 cumulative nodes, each old record cap exceeded separately, oversized individual record rejected. Every ID exactly once at stable epoch; stale/cross-project cursors rejected. |
 | Log correctness | Valid retries, conflicts, bad complete line, partial tail, missing outcome, pre-dispatch refusal, stale revision, operation owner mismatch, cancellation during flush. A fake dispatch counter stays zero before durable intent and during restore. |
 | Transactions | Inject before/after each stage, flush, pending marker, replacement, binding/index publication and cleanup. Cover create, append, whole deletion and partial rewrite. Reopen twice; never lose uncertainty or resurrect deleted content. |
-| Clients | Two writers on distinct sessions, contention on one ID, independent checkouts with equal IDs, list while writing, project change, stale selection, no fallback on unavailable storage, stale version refusal, new approval after restore. |
+| Clients | Two writers on distinct sessions, contention on one ID, independent checkouts with equal IDs, list while writing, project change, stale selection, no fallback on unavailable storage, stale version refusal, new approval after restore. Legacy/unknown layouts fail closed with files untouched; no compatibility command or reader remains. |
 | Size and performance | Injectable warning threshold plus a real crossing probe; warm reopen, rearm after rewrite. Measure cold selection, warm 64-item tail, reverse 100-item pages and peak working set at increasing sizes. Match the [Unix fixture](../measurements.md) where possible. Count data-log reads: zero for normal listing, one cold fold and no full warm prefix rescan. Record CPU, OS, profile, cache state and fixture size. |
 | Packaging | Extract ZIP to a path with spaces and non-ASCII characters. Test `nxa-cli.exe` without a sibling Headless, then the actual `nxa.exe` desktop handoff with approved prerequisites. Verify no real provider traffic, tool replay or environment-secret output. |
 
@@ -421,7 +437,7 @@ headroom. A cross-compile is not a native runtime test.
 
 ## 7. Completion and handoff
 
-Work in reviewable slices A–E, with native evidence at each boundary.
+Work in reviewable slices A–F, with native evidence at each boundary.
 After each slice report changed files, invariants tested, commands and
 counts, unresolved decisions, blockers and the next step. Keep the tree
 reviewable; commit or push only on explicit request. If context is short,
@@ -430,13 +446,16 @@ results rather than reimplementing earlier slices.
 
 Before marking 22W complete:
 
-- [ ] Confirm the Windows binding, selector and legacy-user policies.
+- [ ] Confirm the Windows binding and selector policies; confirm no legacy
+      compatibility path remains in the shipped build.
 - [ ] Demonstrate native private I/O, durability, recovery, bounded reads
       and same-session exclusion without a project-wide writer bottleneck.
 - [ ] Demonstrate Desktop ↔ TUI ↔ Headless continuity and project isolation.
 - [ ] Pass installed CLI preview/deletion and stale-token tests without MXC.
 - [ ] Pass native default/Beta tests, ZIP acceptance and Unix regressions;
       distinguish any unrun native GUI, sandbox and power-loss checks.
+- [ ] Remove superseded v5/Windows snapshot implementations and compatibility
+      code (22W-F) and verify no dead legacy branches remain.
 - [ ] Rebuild the signed macOS package from the Windows-ready commit and
       show that its DMG is no larger than the pre-Windows baseline, strictly
       below 1,474,560 B, with Chinese translation still enabled and mounted
@@ -444,7 +463,8 @@ Before marking 22W complete:
 - [ ] Update `README.md`, `QUICKSTART.md`, `packaging/windows/README.md`,
       `START-HERE.txt`, contracts 04/05/06, `docs/testing.md`,
       `docs/measurements.md` and Task 22 status to match shipped behavior.
-      Include old-store guidance, rollback limitations and deletion semantics.
+      Include clean-cut reset/backup guidance, downgrade limitations and
+      deletion semantics.
 
 ### Copyable kickoff prompt
 
@@ -454,10 +474,11 @@ Before marking 22W complete:
 > decisions. Start 22W-A with shared fixtures and an I/O boundary, then
 > implement and validate each slice in order. Keep the Unix engine shared,
 > preserve Windows private storage, and never touch production history.
-> Do not implement Windows migration without separate approval. Do not
-> weaken tests or ship an unverified durability path. Keep Windows support
-> behind target-specific gates and do not increase the signed macOS DMG;
-> verify its size and mounted behavior against a fresh baseline. Report
-> native evidence separately from cross-builds and stop at unresolved release
-> gates. Respond in Chinese; keep source, tests and documentation in English.
-> Do not commit or push unless asked.
+> Compatibility with old Windows/v5 history is not required: do not implement
+> migration or compatibility readers, and remove superseded snapshot code
+> after the v6 cutover. Do not weaken tests or ship an unverified durability
+> path. Keep Windows support behind target-specific gates and do not increase
+> the signed macOS DMG; verify its size and mounted behavior against a fresh
+> baseline. Report native evidence separately from cross-builds and stop at
+> unresolved release gates. Respond in Chinese; keep source, tests and
+> documentation in English. Do not commit or push unless asked.

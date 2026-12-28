@@ -195,7 +195,7 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `history.list` | `limit?`, `cursor?` | session metadata page |
 | `history.restore` | `target` (saved session id) | `session`, `restored` |
 | `history.status` | none | `legacy_present` |
-| `history.import` | none | imported count |
+| `history.import` | none | rejected as unsupported |
 | `history.delete` | `target` | none |
 | `config.get` | none | the safe configuration snapshot |
 | `config.reload` | none | re-read the existing local provider document and return its safe snapshot |
@@ -301,7 +301,7 @@ when a selected shared source or required mapping is unavailable. The
 `default` sessions if only the catalog failed. The field is omitted for
 complete listings, including when no shared source was selected.
 
-**Unified history (macOS and Linux).** Under [Task 22](../tasks/22-append-only-session-store.md),
+**Unified history (macOS, Linux and native Windows after 22W).** Under [Task 22](../tasks/22-append-only-session-store.md),
 `history.list` limits apply to one metadata page. The client must be able to
 reach all saved sessions in scope, following the continuation cursor even
 when filtering leaves a page empty. A stale cursor requires a refreshed
@@ -310,10 +310,10 @@ be used to impose a saved-session quota.
 Pass `result.cursor` unchanged to the next `history.list` until omitted.
 The cursor is scoped to the project and index epoch. A terminal
 `run-finished` payload may include `session_size_warning: true` on crossing
-256 MiB; this is independent of the persistence result. See the
-[revision 5 upgrade instructions](04-session-store.md#moving-from-revision-5).
-With unified history enabled,
-`history.import` returns `rejected` with code `migration-required`.
+256 MiB; this is independent of the persistence result. Revision 6 is the
+only supported format; old layouts are refused without conversion. Under the
+clean-cut decision, `history.import` is rejected as unsupported and no
+compatibility importer exists.
 
 `history.restore` creates a new live session whose session id is the saved
 `target` and loads the saved history into it with the runtime's restore
@@ -331,8 +331,9 @@ or out-of-scope target is `stale` with `error.code` `unknown-target`. Capacity
 failures use `session-limit`; other restore, import, and delete failures retain
 their safe category, retry guidance, and static diagnostic with `error.code`
 `history-unavailable`. The live-session limit applies. `history.status`
-reports whether the legacy `session-store.json` beside the history directory
-exists; it is available only with the `history` capability.
+reports whether a legacy `session-store.json` beside the history directory
+exists so clients can show clean-cut reset guidance; it is available only
+with the `history` capability.
 
 ## Session task views (Task 24D)
 
