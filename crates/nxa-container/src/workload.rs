@@ -837,7 +837,7 @@ pub(crate) struct ContainerWorkloadSession {
 }
 
 #[derive(Clone, Copy)]
-enum OwnedPortKind {
+pub(crate) enum OwnedPortKind {
     Read,
     List,
     Search,
@@ -846,22 +846,79 @@ enum OwnedPortKind {
     Exec,
 }
 
-struct OwnedContainerPort {
-    owner: Arc<std::sync::RwLock<ContainerOwner>>,
+pub(crate) trait Environment: Sized + Send + Sync + 'static {
+    fn open(
+        workspace: &Path,
+        gateway: &str,
+        workload: &str,
+        settings: &nxa_config::ToolsSettings,
+        read_only: bool,
+        projects: &[crate::allocation::ProjectMount],
+    ) -> Result<Self, crate::ContainerError>;
+    fn read_only(&self) -> bool;
+    fn scope(&self) -> &ApprovedScope;
+    fn close(&mut self) -> Result<(), ()>;
+    fn state(&self, kind: OwnedPortKind) -> BackendState;
+    fn invoke(&self, kind: OwnedPortKind, call: &ToolCall, context: &ToolContext) -> ToolOutcome;
+}
+
+impl ContainerWorkloadSession {
+    fn port(&self, kind: OwnedPortKind) -> &dyn ToolPort {
+        match kind {
+            OwnedPortKind::Read => &self.files.read,
+            OwnedPortKind::List => &self.files.list,
+            OwnedPortKind::Search => &self.files.search,
+            OwnedPortKind::Write => &self.files.write,
+            OwnedPortKind::Patch => &self.files.patch,
+            OwnedPortKind::Exec => &self.exec,
+        }
+    }
+}
+
+impl Environment for ContainerWorkloadSession {
+    fn open(
+        workspace: &Path,
+        gateway: &str,
+        workload: &str,
+        settings: &nxa_config::ToolsSettings,
+        read_only: bool,
+        projects: &[crate::allocation::ProjectMount],
+    ) -> Result<Self, crate::ContainerError> {
+        prepare_session(workspace, gateway, workload, settings, read_only, projects)
+    }
+    fn read_only(&self) -> bool {
+        self.read_only
+    }
+    fn scope(&self) -> &ApprovedScope {
+        &self.dispatch_scope
+    }
+    fn close(&mut self) -> Result<(), ()> {
+        self.close()
+    }
+    fn state(&self, kind: OwnedPortKind) -> BackendState {
+        self.port(kind).backend_state()
+    }
+    fn invoke(&self, kind: OwnedPortKind, call: &ToolCall, context: &ToolContext) -> ToolOutcome {
+        self.port(kind).execute(call, context)
+    }
+}
+
+struct OwnedContainerPort<E> {
+    owner: Arc<std::sync::RwLock<ContainerOwner<E>>>,
     kind: OwnedPortKind,
     spec: ToolSpec,
 }
 
-struct ContainerOwner {
+struct ContainerOwner<E> {
     workspace: PathBuf,
     projects: Vec<crate::allocation::ProjectMount>,
     gateway_image: String,
     workload_image: String,
     settings: nxa_config::ToolsSettings,
-    current: Option<ContainerWorkloadSession>,
+    current: Option<E>,
 }
 
-impl ToolPort for OwnedContainerPort {
+impl<E: Environment> ToolPort for OwnedContainerPort<E> {
     fn describe(&self) -> ToolSpec {
         self.spec.clone()
     }
@@ -873,7 +930,7 @@ impl ToolPort for OwnedContainerPort {
             .map_err(|_| "container session lock failed")?
             .current
             .as_ref()
-            .is_some_and(|current| current.read_only == read_only)
+            .is_some_and(|current| current.read_only() == read_only)
         {
             return Ok(());
         }
@@ -885,7 +942,7 @@ impl ToolPort for OwnedContainerPort {
             .current
             .as_ref()
             .ok_or("container session is unavailable; reopen it")?;
-        if current.read_only == read_only {
+        if current.read_only() == read_only {
             return Ok(());
         }
         let mut previous = owner
@@ -897,7 +954,7 @@ impl ToolPort for OwnedContainerPort {
         )?;
         drop(previous);
         owner.current = Some(
-            prepare_session(
+            E::open(
                 &owner.workspace,
                 &owner.gateway_image,
                 &owner.workload_image,
@@ -917,15 +974,7 @@ impl ToolPort for OwnedContainerPort {
         if scope.as_str() != "/workspace" {
             return None;
         }
-        Some(
-            self.owner
-                .read()
-                .ok()?
-                .current
-                .as_ref()?
-                .dispatch_scope
-                .clone(),
-        )
+        Some(self.owner.read().ok()?.current.as_ref()?.scope().clone())
     }
 
     fn backend_state(&self) -> BackendState {
@@ -937,22 +986,16 @@ impl ToolPort for OwnedContainerPort {
         let Some(owner) = owner.current.as_ref() else {
             return BackendState::Unavailable;
         };
-        match self.kind {
-            OwnedPortKind::Read => owner.files.read.backend_state(),
-            OwnedPortKind::List => owner.files.list.backend_state(),
-            OwnedPortKind::Search => owner.files.search.backend_state(),
-            OwnedPortKind::Write => owner.files.write.backend_state(),
-            OwnedPortKind::Patch => owner.files.patch.backend_state(),
-            OwnedPortKind::Exec => owner.exec.backend_state(),
-        }
+        owner.state(self.kind)
     }
 
     fn execute(&self, call: &ToolCall, context: &ToolContext) -> ToolOutcome {
         let guard = self.owner.read().ok();
         let session = guard.as_ref().and_then(|owner| owner.current.as_ref());
         let Some(owner) = session.filter(|owner| {
-            context.scope() == &owner.dispatch_scope
-                && (!owner.read_only
+            call.tool() == self.spec.id()
+                && context.scope() == owner.scope()
+                && (!owner.read_only()
                     || matches!(
                         self.kind,
                         OwnedPortKind::Read | OwnedPortKind::List | OwnedPortKind::Search
@@ -970,14 +1013,7 @@ impl ToolPort for OwnedContainerPort {
         let context = &context
             .clone()
             .with_scope(ApprovedScope::new("/workspace").expect("fixed scope"));
-        match self.kind {
-            OwnedPortKind::Read => owner.files.read.execute(call, context),
-            OwnedPortKind::List => owner.files.list.execute(call, context),
-            OwnedPortKind::Search => owner.files.search.execute(call, context),
-            OwnedPortKind::Write => owner.files.write.execute(call, context),
-            OwnedPortKind::Patch => owner.files.patch.execute(call, context),
-            OwnedPortKind::Exec => owner.exec.execute(call, context),
-        }
+        owner.invoke(self.kind, call, context)
     }
 }
 
@@ -1023,6 +1059,63 @@ pub(crate) fn registrations(
     read_only: bool,
     projects: &[crate::allocation::ProjectMount],
 ) -> Result<Vec<ToolRegistration>, crate::gateway::ContainerError> {
+    #[cfg(feature = "companion-client")]
+    type Selected = crate::companion::remote::Remote;
+    #[cfg(not(feature = "companion-client"))]
+    type Selected = ContainerWorkloadSession;
+    build::<Selected>(
+        workspace,
+        gateway_image,
+        workload_image,
+        settings,
+        read_only,
+        projects,
+    )
+    .map(|(tools, _)| tools)
+}
+
+#[cfg(any(feature = "companion-client", feature = "companion-server"))]
+pub(crate) struct Cleanup(Arc<std::sync::RwLock<ContainerOwner<ContainerWorkloadSession>>>);
+
+#[cfg(any(feature = "companion-client", feature = "companion-server"))]
+impl Cleanup {
+    pub(crate) fn close(self) -> Result<(), ()> {
+        self.0
+            .write()
+            .map_err(|_| ())?
+            .current
+            .take()
+            .ok_or(())?
+            .close()
+    }
+}
+
+#[cfg(any(feature = "companion-client", feature = "companion-server"))]
+pub(crate) fn integrated_registrations(
+    workspace: &Path,
+    gateway: &str,
+    workload: &str,
+    settings: &nxa_config::ToolsSettings,
+    read_only: bool,
+    projects: &[crate::allocation::ProjectMount],
+) -> Result<(Vec<ToolRegistration>, Cleanup), crate::ContainerError> {
+    build::<ContainerWorkloadSession>(workspace, gateway, workload, settings, read_only, projects)
+        .map(|(tools, owner)| (tools, Cleanup(owner)))
+}
+
+type OwnedTools<E> = (
+    Vec<ToolRegistration>,
+    Arc<std::sync::RwLock<ContainerOwner<E>>>,
+);
+
+fn build<E: Environment>(
+    workspace: &Path,
+    gateway_image: &str,
+    workload_image: &str,
+    settings: &nxa_config::ToolsSettings,
+    read_only: bool,
+    projects: &[crate::allocation::ProjectMount],
+) -> Result<OwnedTools<E>, crate::ContainerError> {
     settings
         .validate()
         .map_err(|_| crate::gateway::ContainerError::WorkloadPreparation("tool settings"))?;
@@ -1033,7 +1126,7 @@ pub(crate) fn registrations(
     }
     let workspace = std::fs::canonicalize(workspace)
         .map_err(|_| crate::gateway::ContainerError::InvalidWorkspace)?;
-    let session = prepare_session(
+    let session = E::open(
         &workspace,
         gateway_image,
         workload_image,
@@ -1041,36 +1134,17 @@ pub(crate) fn registrations(
         read_only,
         projects,
     )?;
+    let [read, list, search, write, patch] = crate::file_tools::specs().map(|(_, spec)| spec);
     let specs = [
-        (
-            OwnedPortKind::Read,
-            ToolAccess::Read,
-            session.files.read.describe(),
-        ),
-        (
-            OwnedPortKind::List,
-            ToolAccess::Read,
-            session.files.list.describe(),
-        ),
-        (
-            OwnedPortKind::Search,
-            ToolAccess::Read,
-            session.files.search.describe(),
-        ),
-        (
-            OwnedPortKind::Write,
-            ToolAccess::Mutation,
-            session.files.write.describe(),
-        ),
-        (
-            OwnedPortKind::Patch,
-            ToolAccess::Mutation,
-            session.files.patch.describe(),
-        ),
+        (OwnedPortKind::Read, ToolAccess::Read, read),
+        (OwnedPortKind::List, ToolAccess::Read, list),
+        (OwnedPortKind::Search, ToolAccess::Read, search),
+        (OwnedPortKind::Write, ToolAccess::Mutation, write),
+        (OwnedPortKind::Patch, ToolAccess::Mutation, patch),
         (
             OwnedPortKind::Exec,
             ToolAccess::Process,
-            session.exec.describe(),
+            crate::exec::spec(settings.network_access),
         ),
     ];
     let owner = Arc::new(std::sync::RwLock::new(ContainerOwner {
@@ -1081,7 +1155,7 @@ pub(crate) fn registrations(
         settings: settings.clone(),
         current: Some(session),
     }));
-    Ok(specs
+    let tools = specs
         .into_iter()
         .map(|(kind, access, spec)| {
             let port: Arc<dyn ToolPort + Send + Sync> = Arc::new(OwnedContainerPort {
@@ -1096,7 +1170,8 @@ pub(crate) fn registrations(
                 ToolAccess::Unknown => unreachable!("container built-ins are classified"),
             }
         })
-        .collect())
+        .collect();
+    Ok((tools, owner))
 }
 
 fn prepare_session(
@@ -1820,6 +1895,43 @@ mod tests {
         list.prepare_run_mode(false).unwrap();
         assert_ne!(scope(), plan);
         assert_ne!(scope(), build);
+
+        // Cancel only after the remote command has made an observable change.
+        // Neither transport may infer rollback or reuse this workload.
+        let exec = registrations
+            .iter()
+            .map(ToolRegistration::port)
+            .find(|port| port.describe().id().name() == "host_exec")
+            .unwrap();
+        let marker = format!("cancel-started-{}", std::process::id());
+        let path = Path::new(&workspace).join(&marker);
+        assert!(!path.exists());
+        let args =
+            serde_json::json!({"shell_command": format!("echo started > {marker}; sleep 30")});
+        let call = ToolCall::new(
+            request.run().clone(),
+            request.turn().clone(),
+            nxa_core::CallId::new("cancel-test").unwrap(),
+            exec.describe().id().clone(),
+            nxa_core::NormalizedArgs::new(args.to_string()).unwrap(),
+        );
+        let token = nxa_core::CancellationToken::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let context = ToolContext::new(1024, Duration::from_secs(20), false, scope())
+            .unwrap()
+            .with_control(token.clone(), deadline);
+        std::thread::scope(|threads| {
+            let result = threads.spawn(|| exec.execute(&call, &context));
+            while !path.exists() && !result.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            token.cancel();
+            let outcome = result.join().unwrap();
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "started\n");
+            assert_eq!(outcome.effect(), EffectState::Unknown);
+            assert_eq!(outcome.evidence(), Evidence::Uncertain);
+            assert_eq!(list.backend_state(), BackendState::Unavailable);
+        });
     }
 
     #[test]

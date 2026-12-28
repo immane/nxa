@@ -8,6 +8,13 @@ autotests = false
 default = []
 container-worker = []
 container-keeper = []
+companion-client = []
+companion-server = []
+
+[[bin]]
+name = "nxa-container-backend"
+path = "src/bin/backend.rs"
+required-features = ["companion-server"]
 
 [[bin]]
 name = "container-worker"

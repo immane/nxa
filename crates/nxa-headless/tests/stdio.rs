@@ -726,6 +726,25 @@ fn fake_docker(label: &str, image_id: &str) -> TempDir {
     .expect("fake docker script");
     std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o700))
         .expect("fake docker executable");
+    // Workspace-wide feature unification selects the companion transport.
+    // Exercise the same resolution and preparation failures in that build.
+    let peer = directory.path.join("backend");
+    std::fs::write(
+        &peer,
+        r#"#!/bin/sh
+while IFS= read -r frame; do
+    case "$frame" in
+        *'"hello"'*) reply='{"ready":{"version":1,"capability":"container.lifecycle-v1"}}' ;;
+        *'"resolve"'*) reply='{"resolved":{"image":"IMAGE_ID"}}' ;;
+        *) reply='"refused"' ;;
+    esac
+    printf '%s,%s]\n' "${frame%%,*}" "$reply"
+done
+"#
+        .replace("IMAGE_ID", image_id),
+    )
+    .unwrap();
+    std::fs::set_permissions(peer, std::fs::Permissions::from_mode(0o700)).unwrap();
     directory
 }
 
@@ -801,6 +820,7 @@ fn container_startup_requires_the_feature() {
 fn container_startup_rejects_a_non_digest_local_image() {
     let root = TempDir::new("container-digest");
     let docker = fake_docker("container-digest-docker", "sha256:not-a-digest");
+    let peer = docker.path.join("backend").canonicalize().unwrap();
     let path = docker.path.to_str().expect("utf-8 docker path");
     let root = root.path.to_str().expect("utf-8 root");
     let output = startup_output(
@@ -815,7 +835,10 @@ fn container_startup_rejects_a_non_digest_local_image() {
             "--workload-image",
             "workload:dev",
         ],
-        &[("PATH", path)],
+        &[
+            ("PATH", path),
+            ("NXA_CONTAINER_BACKEND", peer.to_str().unwrap()),
+        ],
     );
     assert_startup_failure(&output, "container image resolution failed");
 }
@@ -828,6 +851,7 @@ fn container_preparation_failure_rejects_session_create_as_unavailable() {
         "container-prep-failure-docker",
         &format!("sha256:{}", "b".repeat(64)),
     );
+    let peer = docker.path.join("backend").canonicalize().unwrap();
     let path = docker.path.to_str().expect("utf-8 docker path");
     let root = root.path.to_str().expect("utf-8 root");
     let mut child = StdioChild::spawn(
@@ -842,7 +866,10 @@ fn container_preparation_failure_rejects_session_create_as_unavailable() {
             "--workload-image",
             "workload:dev",
         ],
-        &[("PATH", path)],
+        &[
+            ("PATH", path),
+            ("NXA_CONTAINER_BACKEND", peer.to_str().unwrap()),
+        ],
     );
     child.handshake();
     child.send_value(&request(
@@ -871,6 +898,7 @@ fn ready_reports_container_execution() {
         "container-ready-docker",
         &format!("sha256:{}", "a".repeat(64)),
     );
+    let peer = docker.path.join("backend").canonicalize().unwrap();
     let path = docker.path.to_str().expect("utf-8 docker path");
     let root = root.path.to_str().expect("utf-8 root");
     let mut child = StdioChild::spawn(
@@ -885,7 +913,10 @@ fn ready_reports_container_execution() {
             "--workload-image",
             "workload:dev",
         ],
-        &[("PATH", path)],
+        &[
+            ("PATH", path),
+            ("NXA_CONTAINER_BACKEND", peer.to_str().unwrap()),
+        ],
     );
     child.send_value(&hello(1, 1));
     let ready = child.wait_for_kind("ready", WAIT);

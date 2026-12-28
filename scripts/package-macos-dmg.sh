@@ -2,21 +2,41 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-# Retain the former opt-in spelling for local build callers.
-[ "${1-}" != "--five-surface" ] || shift
-if [ "$#" -gt 1 ] || [ "${1-}" = "--help" ]; then
+FEATURES=container,session-tasks-internal
+BUILD="$ROOT/target/package-macos13"
+OUT_SUFFIX=
+case "${1-}" in
+  # Retain the former opt-in spelling for local build callers.
+  --five-surface) shift ;;
+  --measurement-no-container|--measurement-companion)
+    variant=${1#--}
+    shift
+    if [ "$#" -ne 1 ] || [ -z "$1" ] || [ "${1#-}" != "$1" ]; then
+      echo "Usage: $0 --$variant OUT" >&2
+      exit 2
+    fi
+    FEATURES=session-tasks-internal
+    if [ "$variant" = measurement-companion ]; then
+      FEATURES=container-companion,session-tasks-internal
+    fi
+    BUILD="$BUILD-$variant"
+    OUT_SUFFIX=/$variant
+    ;;
+esac
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "${1#-}" != "$1" ]; }; then
   printf '%s\n' 'Usage: scripts/package-macos-dmg.sh [OUT]' \
-    '  Builds the integrated arm64 DMG; requires Python 3, esbuild 0.28.2 and xz with ARM64 BCJ.'
-  [ "$#" -le 1 ] && exit 0
+    '       scripts/package-macos-dmg.sh --measurement-no-container OUT' \
+    '       scripts/package-macos-dmg.sh --measurement-companion OUT' \
+    '  Builds the integrated arm64 DMG; requires Python 3, esbuild 0.28.2 and xz with ARM64 BCJ.' \
+    '  Measurement builds require OUT and write under OUT/measurement-<variant>.'
+  [ "$#" -eq 1 ] && [ "$1" = "--help" ] && exit 0
   exit 2
 fi
-OUT=${1:-"$ROOT/dist"}
+OUT=${1:-"$ROOT/dist"}$OUT_SUFFIX
 DMG="$OUT/nxa-macos-arm64.dmg"
 APP="$OUT/nxa.app"
 TARGET=aarch64-apple-darwin
 PROFILE=release-package
-# Keep older deployment-target artifacts out of the package cache.
-BUILD="$ROOT/target/package-macos13"
 APP_ICON="$ROOT/docs/icons/nxa-icon-1024.png"
 VERSION=$(awk -F '"' '/^version = / { print $2; exit }' "$ROOT/crates/nxa-tui/Cargo.toml" | sed 's/-.*//')
 SWIFTC=${SWIFTC:-$(xcrun --sdk macosx --find swiftc)}
@@ -48,9 +68,10 @@ fi
 # smaller executable produced by outlining. Scope this to the final LTO link.
 # Match the launcher and Info.plist. Targeting macOS 13 also reduces the
 # compressed size of the bundled multicall executable.
+# The measurement variant changes only FEATURES; keep every other input matched.
 MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z \
   cargo rustc --profile "$PROFILE" --locked \
-  --target "$TARGET" --target-dir "$BUILD" -p nxa-cli --features container,session-tasks-internal --bin nxa \
+  --target "$TARGET" --target-dir "$BUILD" -p nxa-cli --features "$FEATURES" --bin nxa \
   -- -C llvm-args=--enable-machine-outliner=never
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

@@ -298,6 +298,225 @@ container sharing the gateway namespace. npm lifecycle scripts are disabled;
 the test uses no project or host credentials and requires the Node image to be
 cached locally.
 
+## Local container backend companion
+
+The optional first-party companion distribution packages the standalone
+`nxa-container-backend` executable separately from the main `nxa` release.
+It is built only on explicit request from the `nxa-container` crate with the
+`companion-server` feature; it is not uploaded by the release workflows, and
+the default build and default execution mode are unchanged. Build the matching
+host from the same revision with the `nxa-cli` features
+`container-companion,session-tasks-internal`.
+
+### Build the local archive
+
+Pass one explicit output directory. The script builds natively for the current
+macOS or Linux host (never cross-compiles), uses the existing
+`release-package` profile on macOS or `release-linux-package` on Linux, and
+runs Cargo with `--locked --offline`, `--no-default-features`,
+`-p nxa-container`, `--features companion-server`, and
+`--bin nxa-container-backend`. On macOS it ad hoc signs the built executable
+and verifies it with `codesign`.
+
+```sh
+containers/package-backend.sh ./dist-backend
+```
+
+The script refuses to overwrite an existing
+`nxa-container-backend-<version>-<target>.tar.gz` or its
+`nxa-container-backend-<version>-<target>.tar.gz.sha256` sidecar. The archive
+contains `bin/nxa-container-backend`, `LICENSE`, and `manifest.json`. The
+manifest records schema `nxa.container-backend/1`, identity
+`nxa-container-backend`, the crate version, Rust target, `system`/`machine`
+architecture, build options, and the size, SHA-256, and mode of each packaged
+file. Fixed gzip and tar metadata makes packaging identical for identical
+inputs; it does not make compiler output or macOS ad hoc signatures
+bit-reproducible across environments.
+
+### Verify and install locally
+
+The archive is a local build artifact, not a published, developer-signed, or
+notarized download. The sidecar detects corruption; it does not establish
+authenticity. Only install an archive obtained from a trusted build. Verify
+the archive, inspect its identity, version, and architecture, and check every
+file against the manifest before installing:
+
+```sh
+cd /trusted/build/output
+name="nxa-container-backend-<version>-<target>"
+shasum -a 256 -c "$name.tar.gz.sha256"
+# On Linux, use:
+#   sha256sum -c "$name.tar.gz.sha256"
+scratch=$(mktemp -d)
+tar -xzf "$name.tar.gz" -C "$scratch"
+package="$scratch/$name"
+python3 - "$package" <<'PY'
+import hashlib, json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+if not __debug__:
+    raise SystemExit("verification requires Python without -O")
+manifest = json.loads((root / "manifest.json").read_text())
+assert set(manifest["files"]) == {"LICENSE", "bin/nxa-container-backend"}
+assert manifest["schema"] == "nxa.container-backend/1"
+assert manifest["identity"] == "nxa-container-backend"
+print(manifest["version"], manifest["target"], manifest["system"], manifest["machine"])
+for name, metadata in manifest["files"].items():
+    path = root / name
+    assert path.is_file() and not path.is_symlink()
+    data = path.read_bytes()
+    assert len(data) == metadata["bytes"]
+    assert hashlib.sha256(data).hexdigest() == metadata["sha256"]
+    assert path.stat().st_mode & 0o777 == int(metadata["mode"], 8)
+print("verified")
+PY
+```
+
+Confirm the printed version matches the intended host build and that `target`,
+`system`, and `machine` match the native host (`rustc -vV` and `uname -m`).
+On macOS also run `codesign --verify --strict
+"$package/bin/nxa-container-backend"` and `codesign -dv
+"$package/bin/nxa-container-backend"`; the expected signature is ad hoc,
+which checks integrity only and provides no developer identity.
+
+Install the executable into a versioned, trusted directory outside every
+workspace, owned by root or the invoking user, with no group or world write
+permission on the executable or its parent directories. Use a canonical path:
+do not install through or keep symlinks in the trusted path, and do not place
+it in a project, mount, download, or shared writable directory.
+
+```sh
+# Root-owned example:
+versioned="/usr/local/libexec/nxa/container-backend/$name"
+sudo install -d -o root -g root -m 0755 "$versioned"
+sudo install -o root -g root -m 0755 "$package/bin/nxa-container-backend" \
+  "$versioned/nxa-container-backend"
+
+# Or user-owned example:
+versioned="$HOME/.local/libexec/nxa/container-backend/$name"
+install -d -m 0755 "$versioned"
+install -m 0755 "$package/bin/nxa-container-backend" \
+  "$versioned/nxa-container-backend"
+```
+
+Check the executable and every ancestor directory with `ls -ld` or
+`namei -l`, confirm `realpath` returns the exact expected path, and remove
+group/world write bits from any directory you own before using it. With the
+matching host binary, set the variable explicitly in the host process
+environment only, to the absolute canonical executable path:
+
+```sh
+export NXA_CONTAINER_BACKEND="$versioned/nxa-container-backend"
+nxa server --tools real --tools-root "$workspace" --execution container \
+  --gateway-image "$gateway" --container-image "$workload" --network disabled
+```
+
+Do not set `NXA_CONTAINER_BACKEND` inside a container or workload, in a
+workspace file, or as a model/tool setting. The host does not search `PATH`,
+download a backend, or treat it as an arbitrary plugin: the variable names
+only the fixed first-party companion executable. Existing container startup
+options and configuration, including image selection, allocation, project
+grants, tool network policy, resource limits, and cleanup behavior, keep
+their existing behavior and are supplied only through the host.
+
+### Protocol and failure behavior
+
+The host launches the companion on demand as a host-owned child process and
+communicates over an inherited socket pair on stdin/stdout. Both sides negotiate protocol
+revision 1 and the capability `container.lifecycle-v1`; the companion itself
+is not a service, opens no listening public or Unix socket, and runs no
+always-on daemon. The workload worker protocol remains version 2 with its
+existing file budgets only, so existing gateway and workload images need no
+change for this split. Negotiation checks the protocol revision and
+capability, not the package version or architecture, so keep the manifest
+version/platform matched to the host as described above.
+
+There is no automatic fallback. A missing, non-canonical, group/world
+writable, wrong-platform, stale, incompatible, crashed, or disconnected
+backend makes container execution fail instead of running commands locally
+or switching to another container implementation. An incompatible protocol
+revision or missing capability is rejected at negotiation; install a matching
+host/backend pair instead of expecting a downgrade path.
+
+The private protocol uses newline-delimited JSON `[id, operation]` pairs
+(maximum 2,162,688 bytes including LF). The first request is
+`[1,{"hello":{"version":1,"capability":"container.lifecycle-v1"}}]`.
+Both peers require an exact match. Later requests have strictly increasing
+IDs, with up to 16 outstanding. The host owns the tool descriptors, image
+selection, catalog grants, run leases, approvals and Build/Plan selection.
+`resolve` inspects a local image. `open` binds the canonical root, project
+mounts, mode, image pair, network and file budgets to a slot identified by
+the opening request ID. The gateway limits live environments to two.
+`call` carries only a slot, fixed operation name, normalized arguments,
+output budget and remaining milliseconds. It returns status, effects,
+evidence, bounded content, truncation and backend availability. No provider
+settings or conversation history are included.
+
+`[0,{"cancel":{"target":N}}]` interrupts a pending request without a separate
+receipt. The original reply is authoritative. Missing or malformed replies
+after dispatch mean uncertain effects; never replay the call. `close` waits
+for confirmed cleanup. Host EOF cancels pending calls and releases workloads.
+A crash can leave Docker resources behind; use the recovery procedure below.
+The revision is private and experimental. Incompatible changes require a
+new negotiated revision; there is no legacy companion transport.
+
+### Offline acceptance
+
+With the extracted binary in `NXA_CONTAINER_BACKEND`, an isolated writable
+state directory and cached image IDs in `NXA_TEST_GATEWAY_IMAGE` and
+`NXA_TEST_WORKLOAD_IMAGE`, run from the repository root:
+
+```sh
+python3 -B containers/check-backend.py "$NXA_CONTAINER_BACKEND"
+python3 -B crates/nxa-tui/tests/core_workflow.py "$host" --multicall --container
+cargo test -p nxa-container --locked --offline --features companion-client \
+  --lib -- --ignored --test-threads=1 docker_managed_sessions_reuse_and_release \
+  container_mode_switch_recreates_environment_and_revokes_old_scopes
+```
+
+Set `host` to the companion-enabled multicall. The Rust tests additionally
+require `NXA_TEST_CONTAINER_WORKSPACE` to name a fresh canonical disposable
+directory outside protected trees (on macOS use `/private/tmp`, not
+`/private/var`). Run the same workflow and Rust tests without the companion
+feature and variable for the integrated control. The standalone check covers
+older/newer protocol rejection, EOF during execution, ownership cleanup and
+restart with the original file effect visible exactly once.
+
+### Upgrade, cold rollback, and removal
+
+Keep each installed version in its own versioned directory; installing a new
+version alongside the old one is the compatible upgrade path when the new
+pair still negotiates revision 1 and `container.lifecycle-v1`. Before
+replacing, switching, or removing a backend, gracefully drain active work:
+stop dispatching new container tasks, finish or cancel existing tasks through
+the host, let the host close and clean up workloads, and stop the host
+processes. Do not swap the executable while a host process or container task
+still uses it.
+
+Ownership records and locks live in
+`${XDG_STATE_HOME:-$HOME/.local/state}/nxa/container`. Keep the same
+`XDG_STATE_HOME` across upgrade and rollback so the active host/backend pair
+can reconcile outstanding ownership before and after the change. Cleanup,
+adoption, and reconciliation must preserve existing records and user data
+until ownership is confirmed resolved. If shutdown or cleanup is uncertain,
+keep the records and follow [Recovering after an interrupted
+session](#recovering-after-an-interrupted-session) before changing binaries.
+
+After draining and stopping the host, switch `NXA_CONTAINER_BACKEND` for the
+next host process to the new versioned canonical path; keep the old version
+until the upgrade has been verified. For a cold rollback, drain and stop the
+new host first, confirm ownership records are reconciled, set the variable
+back to the retained old canonical path, and start the matching old
+host/backend pair. Do not run old and new pairs against the same state
+concurrently, and do not delete unresolved ownership records or user data as
+part of rollback.
+
+Before removal, drain and stop the host, confirm no workload or unresolved
+ownership record belongs to the version being removed, and delete only that
+versioned directory after it is no longer referenced. Preserve the state
+directory, session stores, and other user data unless the operator
+deliberately retires them after verified cleanup; follow the recovery
+procedure first if ownership is uncertain.
+
 ## Recovering after an interrupted session
 
 NXA leaves its ownership records in `${XDG_STATE_HOME:-$HOME/.local/state}/nxa/container`

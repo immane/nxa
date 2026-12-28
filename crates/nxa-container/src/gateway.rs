@@ -961,7 +961,7 @@ impl Drop for ContainerEnvironment {
     }
 }
 
-fn new_identity() -> Result<GatewayIdentity, ContainerError> {
+pub(crate) fn new_identity() -> Result<GatewayIdentity, ContainerError> {
     let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))

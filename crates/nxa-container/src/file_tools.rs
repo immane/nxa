@@ -59,44 +59,61 @@ pub(crate) fn container_file_tools_with_handler<T: WorkerTransport>(
         transport,
         poison_handler,
     ));
-    let port = |operation, description, schema| ContainerFileTool {
+    let port = |(operation, spec)| ContainerFileTool {
         session: Arc::clone(&session),
         settings: settings.clone(),
         operation,
-        spec: ToolSpec::new(
-            ToolId::new(operation, M0_REVISION).expect("static tool identity builds"),
-            description,
-            schema,
-        )
-        .expect("static container tool description builds"),
+        spec,
     };
+    let [read, list, search, write, patch] = specs().map(port);
     ContainerFileTools {
-        read: port(
+        read,
+        list,
+        search,
+        write,
+        patch,
+    }
+}
+
+pub(crate) fn specs() -> [(&'static str, ToolSpec); 5] {
+    let port = |operation, description, schema| {
+        (
+            operation,
+            ToolSpec::new(
+                ToolId::new(operation, M0_REVISION).expect("static tool identity builds"),
+                description,
+                schema,
+            )
+            .expect("static container tool description builds"),
+        )
+    };
+    [
+        port(
             HOST_READ_TOOL,
             "Read a bounded UTF-8 byte page inside the container workspace. Defaults: offset=0, limit=8192; both must be integers, limit is 4..16384. Follow next_offset on truncation. Offsets are zero-based bytes, not lines; no total size is inferred.",
             READ_SCHEMA,
         ),
-        list: port(
+        port(
             HOST_LIST_TOOL,
             "List direct children inside the container workspace",
             LIST_SCHEMA,
         ),
-        search: port(
+        port(
             HOST_SEARCH_TOOL,
             "Search text in a file or directory inside the container workspace",
             SEARCH_SCHEMA,
         ),
-        write: port(
+        port(
             HOST_WRITE_TOOL,
             "Write a file inside the container workspace, creating it when missing",
             WRITE_SCHEMA,
         ),
-        patch: port(
+        port(
             HOST_PATCH_TOOL,
             "Replace one unique exact text occurrence in a file inside the container workspace",
             PATCH_SCHEMA,
         ),
-    }
+    ]
 }
 
 impl<T> ContainerFileTools<T> {
