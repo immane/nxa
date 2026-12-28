@@ -38,7 +38,7 @@ optional Unix `nxa config` wizard (Python 3).
 ## Status snapshot
 
 - See `git status` and `git log` for the current worktree and revision.
-- Implementation stage: **0.5.4-beta.1**, built on the M0 runtime:
+- Implementation stage: **0.6.0-beta**, built on the M0 runtime:
   Chat Completions, OpenAI Responses, and Anthropic Messages adapters
   (`nxa-openai`, HTTP or
   HTTPS through verified TLS) and development-mode file
@@ -231,7 +231,7 @@ keeps the server token in memory without using the macOS Keychain. Restarting
 the service keeps the same token; quitting and relaunching generates a new
 one. If an older browser tab loses access, use **Open in Default Browser**
 again. **Open nxa** focuses the built-in window.
-The 0.5.4-beta macOS App package enables `container` and
+The integrated macOS App package enables `container` and
 `session-tasks-internal` by default; see [local App build and update
 rules](docs/testing.md#local-macos-app-build-and-update-rules) before rebuilding
 it locally.
@@ -263,6 +263,12 @@ bundle. This script currently produces an **unsigned, unnotarized** DMG for
 local testing; it is not ready for direct public distribution.
 
 ### Experimental container mode
+
+Release builds with Container support include the host implementation.
+Only the experimental `container-companion` build requires a separately
+installed [backend and explicit operator path](containers/README.md#local-container-backend-companion).
+If that backend is unavailable, Container requests fail. Local mode works
+without installing it.
 
 An explicit prototype path is available with container-enabled builds, including
 the TUI and server installed by `scripts/install.sh`. This
@@ -1118,7 +1124,7 @@ existing development permissions; strict and container setups keep their own
 default labels and rules. Changing the badge affects new submissions only,
 not active or already queued runs.
 
-The macOS and Linux 0.5.4-beta packages enable
+The macOS and Linux release scripts enable
 `nxa-cli/session-tasks-internal` by default: new local development sessions
 on macOS/Linux can expose background-command views. Web provides `/tasks`
 and a task count button to open **Background commands** for explicit output

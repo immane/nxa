@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="라이선스: MIT" /></a>
-  <a href="../releases/v0.5.4-beta.1.md"><img src="https://img.shields.io/badge/Stage-0.5.4--beta.1-orange.svg" alt="단계: 베타" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="단계: 베타" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -187,7 +187,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## 시작하기
 
-**macOS 또는 Linux에서 업그레이드하시나요?** [먼저 세션 저장소를 확인하세요](../releases/v0.5.4-beta.1.md). 새 인덱스에는 제목 필드가 필요하며, v0.5.2-beta.0에서 오는 사용자도 마찬가지입니다. 별도 마이그레이션 스크립트는 macOS 전용입니다.
+**macOS 또는 Linux에서 업그레이드하시나요?** [먼저 0.6.0-beta 후보 릴리스 노트를 확인하세요](../releases/v0.6.0-beta.md). v0.5.4-beta.1에서 기본 구성, 세션 기록 또는 플러그인 권한을 마이그레이션할 필요가 없습니다. 더 오래된 저장소는 여기에서 연결된 v0.5.2-beta.1 업그레이드 안내를 먼저 따르세요. 별도 마이그레이션 스크립트는 macOS 전용입니다.
 
 **터미널 · macOS Apple Silicon / Linux x86_64**
 
@@ -369,7 +369,7 @@ sequenceDiagram
 
 ## 프로젝트 상태
 
-**0.5.4-beta.1.** nxa는 베타 단계입니다. 애플리케이션 수준 확장 제어는 실험적이며 옵트인입니다. [릴리스 노트](../releases/v0.5.4-beta.1.md), [개발 마일스톤](../tasks/08-architecture-migration.md), [기여 가이드](../../CONTRIBUTING.md)를 참조하세요.
+**0.6.0-beta.** nxa는 베타 단계입니다. 애플리케이션 수준 확장 제어는 실험적이며 옵트인입니다. [릴리스 노트](../releases/v0.6.0-beta.md), [개발 마일스톤](../tasks/08-architecture-migration.md), [기여 가이드](../../CONTRIBUTING.md)를 참조하세요.
 
 ### 테스트와 증거
 

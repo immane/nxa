@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Licencia: MIT" /></a>
-  <a href="../releases/v0.5.4-beta.1.md"><img src="https://img.shields.io/badge/Stage-0.5.4--beta.1-orange.svg" alt="Etapa: Beta" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="Etapa: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -214,9 +214,8 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## Primeros pasos
 
-**¿Actualizas en macOS o Linux?** [Revisa primero tu almacén de sesiones](../releases/v0.5.4-beta.1.md).
-El nuevo índice requiere un campo de título, incluso para usuarios que vienen de
-v0.5.2-beta.0. El script de migración independiente es solo para macOS.
+**¿Actualizas en macOS o Linux?** [Revisa primero las notas candidatas de 0.6.0-beta](../releases/v0.6.0-beta.md).
+Desde v0.5.4-beta.1 no se requiere migrar la configuración predeterminada, el historial de sesiones ni los permisos de plugins. Para almacenes más antiguos, sigue primero la guía de actualización de v0.5.2-beta.1 enlazada allí; el script de migración independiente es solo para macOS.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -432,8 +431,8 @@ deshace los cambios. La ejecución en contenedores es experimental.
 
 ## Estado del proyecto
 
-**0.5.4-beta.1.** nxa está en beta. El control de extensiones a nivel de
-aplicación es experimental y opcional. Consulta las [notas de la versión](../releases/v0.5.4-beta.1.md),
+**0.6.0-beta.** nxa está en beta. El control de extensiones a nivel de
+aplicación es experimental y opcional. Consulta las [notas de la versión](../releases/v0.6.0-beta.md),
 los [hitos de desarrollo](../tasks/08-architecture-migration.md) y la
 [guía de contribución](../../CONTRIBUTING.md).
 

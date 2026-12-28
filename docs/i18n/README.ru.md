@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Лицензия: MIT" /></a>
-  <a href="../releases/v0.5.4-beta.1.md"><img src="https://img.shields.io/badge/Stage-0.5.4--beta.1-orange.svg" alt="Стадия: Beta" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="Стадия: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -225,9 +225,11 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## Начало работы
 
-**Обновляетесь на macOS или Linux?** [Сначала проверьте хранилище
-сессий](../releases/v0.5.4-beta.1.md). Новый индекс требует поля `title`, в том
-числе для пользователей, переходящих с v0.5.2-beta.0. Отдельный скрипт миграции
+**Обновляетесь на macOS или Linux?** [Сначала ознакомьтесь с примечаниями к
+кандидату 0.6.0-beta](../releases/v0.6.0-beta.md). При обновлении с
+v0.5.4-beta.1 миграция конфигурации по умолчанию, истории сессий и разрешений
+плагинов не требуется. Для более старых хранилищ сначала следуйте указанному
+там руководству по обновлению до v0.5.2-beta.1; отдельный скрипт миграции
 доступен только для macOS.
 
 **Терминал · macOS Apple Silicon / Linux x86_64**
@@ -449,9 +451,9 @@ sequenceDiagram
 
 ## Статус проекта
 
-**0.5.4-beta.1.** nxa находится на стадии беты. Управление расширениями на уровне
+**0.6.0-beta.** nxa находится на стадии беты. Управление расширениями на уровне
 приложений экспериментально и включается по желанию. См. [примечания к
-выпуску](../releases/v0.5.4-beta.1.md), [этапы
+выпуску](../releases/v0.6.0-beta.md), [этапы
 разработки](../tasks/08-architecture-migration.md) и [руководство по участию в
 проекте](../../CONTRIBUTING.md).
 
