@@ -9,7 +9,6 @@
 #include <objbase.h>
 #include <dwmapi.h>
 #include <shellapi.h>
-#include <shlobj.h>
 #include <shobjidl.h>
 #include <windowsx.h>
 #include <wrl/client.h>
@@ -46,18 +45,6 @@ bool ProjectDirectory(const std::wstring& path) {
     const DWORD attributes = GetFileAttributesW(path.c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
            !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
-}
-
-bool DefaultWorkspace(std::wstring& path) {
-    PWSTR profile = nullptr;
-    const HRESULT hr = SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile);
-    if (SUCCEEDED(hr) && profile && *profile) path = std::wstring(profile) + L"\\nxa-workspace";
-    CoTaskMemFree(profile);
-    if (FAILED(hr) || path.empty()) return false;
-    if (!CreateDirectoryW(path.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
-        return false;
-    }
-    return ProjectDirectory(path);
 }
 
 LSTATUS ReadWorkspace(std::wstring& path) {
@@ -174,8 +161,7 @@ private:
         case WM_COMMAND:
             if (action_ && reinterpret_cast<HWND>(lparam) == action_ &&
                 HIWORD(wparam) == BN_CLICKED && phase_ == Phase::Idle) {
-                if (failed_ && project_.empty()) StartWorkspace();
-                else OnAction(failed_ ? TrayAction::Restart : TrayAction::OpenProject);
+                OnAction(failed_ ? TrayAction::Restart : TrayAction::OpenProject);
                 return 0;
             }
             break;
@@ -268,7 +254,7 @@ private:
         const bool active = phase_ != Phase::Idle && phase_ != Phase::Stop;
         tray_.Update({phase_ == Phase::Running ? TrayService::Running :
                       active ? TrayService::Starting : TrayService::Stopped,
-                      intent_ == Intent::None && !dialog_, !project_.empty() && intent_ == Intent::None && !dialog_,
+                      intent_ == Intent::None && !dialog_, selected_ && intent_ == Intent::None && !dialog_,
                       false});
     }
 
@@ -283,7 +269,7 @@ private:
             Choose();
             break;
         case TrayAction::Restart:
-            if (!project_.empty() && intent_ == Intent::None && ConfirmRestart()) {
+            if (selected_ && intent_ == Intent::None && ConfirmRestart()) {
                 RequestStop(Intent::Restart);
             }
             break;
@@ -319,7 +305,7 @@ private:
             if (result != ERROR_FILE_NOT_FOUND && result != ERROR_PATH_NOT_FOUND) {
                 dialog_ = true;
                 const int answer = MessageBoxW(window_,
-                    L"The saved workspace is unavailable. Open the default nxa-workspace instead?\n"
+                    L"The saved workspace is unavailable. Use the configured or default workspace instead?\n"
                     L"Choose No to select a different folder.", L"nxa", MB_YESNO | MB_ICONWARNING);
                 dialog_ = false;
                 if (intent_ != Intent::None) return;
@@ -331,17 +317,8 @@ private:
                 remember_ = true;
             }
             path.clear();
-            if (!DefaultWorkspace(path)) {
-                Status(L"Cannot open nxa-workspace. Choose another project folder.", true);
-                dialog_ = true;
-                const int answer = MessageBoxW(window_,
-                    L"Cannot create or open nxa-workspace in your profile. Choose another folder?",
-                    L"nxa", MB_YESNO | MB_ICONWARNING);
-                dialog_ = false;
-                if (answer == IDYES && intent_ == Intent::None) Choose();
-                return;
-            }
         }
+        selected_ = true;
         project_ = std::move(path);
         Start();
     }
@@ -362,6 +339,7 @@ private:
             return;
         }
         if (ConfirmRestart()) {
+            selected_ = true;
             project_ = std::move(selected);
             remember_ = true;
             RequestStop(Intent::Restart);
@@ -392,7 +370,11 @@ private:
         // A Beta-capable Server must recognize this mode explicitly. Older
         // Servers fail on the flag instead of falling back to read/list.
         auto arguments = std::vector<std::wstring>{
-            L"--windows-beta", L"--tools", L"real", L"--strict-tools", L"--tools-root", project_};
+            L"--windows-beta", L"--tools", L"real", L"--strict-tools"};
+        if (!project_.empty()) {
+            arguments.emplace_back(L"--tools-root");
+            arguments.push_back(project_);
+        }
         worker_ = std::async(std::launch::async, [this, arguments = std::move(arguments)] {
             return TaskResult{server_.Start(arguments), {}};
         });
@@ -484,7 +466,7 @@ private:
         const HRESULT status = server_.Poll(ready);
         if (FAILED(status)) {
             Fail(phase_ == Phase::Readiness ?
-                L"Server not ready. Check that nxa.exe and nxa-cli.exe match and MXC is available."
+                L"Check the workspace and MXC. Retry or choose Open Project from the tray."
                 : L"The bundled Server stopped. Choose Restart Service to try again.");
             return;
         }
@@ -520,10 +502,13 @@ private:
             KillTimer(window_, kAnimationTimer);
             SetTimer(window_, kTickTimer, 1000, nullptr);
             UpdateTray();
-            if (std::exchange(remember_, false) &&
-                RegSetKeyValueW(HKEY_CURRENT_USER, kSettings, kStartupWorkspace, REG_SZ,
+            if (!std::exchange(remember_, false)) return;
+            const auto saved = project_.empty()
+                ? RegDeleteKeyValueW(HKEY_CURRENT_USER, kSettings, kStartupWorkspace)
+                : RegSetKeyValueW(HKEY_CURRENT_USER, kSettings, kStartupWorkspace, REG_SZ,
                                 project_.c_str(), static_cast<DWORD>((project_.size() + 1) *
-                                                                     sizeof(wchar_t))) != ERROR_SUCCESS) {
+                                                                     sizeof(wchar_t)));
+            if (saved != ERROR_SUCCESS) {
                 MessageBoxW(window_, L"Workspace opened, but could not be saved for next launch.",
                             L"nxa", MB_OK | MB_ICONWARNING);
             }
@@ -534,6 +519,7 @@ private:
     HWND action_ = nullptr;
     const wchar_t* status_ = L"Preparing workspace…";
     bool remember_ = false;
+    bool selected_ = false; // An empty selection delegates to the Server's launch settings.
     bool failed_ = false;
     WorkspaceView view_;
     Tray tray_;

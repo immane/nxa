@@ -497,6 +497,38 @@ fn beta_refuses_fake_tools_and_a_missing_startup_project_without_fetching() -> i
 
 #[cfg(feature = "windows-beta")]
 #[test]
+fn desktop_default_requires_private_handoff_before_workspace_creation() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let workspace = fixture.root.join(r"profile\nxa-workspace");
+    let mut command = fixture.desktop_command();
+    command.env("NXA_WINDOWS_DESKTOP_HANDOFF", "2").args([
+        "--windows-beta",
+        "--tools",
+        "real",
+        "--strict-tools",
+    ]);
+    let (status, stderr) = refused(&mut command)?;
+    assert_eq!(status, Some(1));
+    assert!(stderr.contains("handoff credential is missing or invalid"));
+    assert!(!workspace.try_exists()?);
+
+    // The fixture deliberately names a missing provider document. Stop
+    // there, before MXC acquisition, after binding the synthetic profile.
+    let credential = fixture.root.join("handoff");
+    fs::write(&credential, TOKEN)?;
+    command.stdin(fs::File::open(credential)?);
+    let (status, stderr) = refused(&mut command)?;
+    assert_eq!(status, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("explicit Windows provider document was not found"),
+        "{stderr}"
+    );
+    assert!(workspace.is_dir());
+    Ok(())
+}
+
+#[cfg(feature = "windows-beta")]
+#[test]
 fn missing_explicit_beta_provider_document_does_not_fall_back_to_demo() -> io::Result<()> {
     let fixture = Fixture::new()?;
     let (code, stderr) = refused(

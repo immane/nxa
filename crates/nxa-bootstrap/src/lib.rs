@@ -211,6 +211,22 @@ pub enum BootstrapError {
 /// Beta this also binds the deferred managed configuration once the launch
 /// selection has been validated.
 pub fn load_configuration(request: &LaunchRequest) -> Result<LoadedConfiguration, BootstrapError> {
+    let loaded = load_unbound_configuration(request)?;
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    if request.windows_beta {
+        return bind_windows_configuration(request, loaded);
+    }
+    Ok(loaded)
+}
+
+fn load_unbound_configuration(
+    request: &LaunchRequest,
+) -> Result<LoadedConfiguration, BootstrapError> {
     let (config, config_path, notices) = load_initial_configuration(request)?;
     let profile = request
         .settings_profile
@@ -230,40 +246,6 @@ pub fn load_configuration(request: &LaunchRequest) -> Result<LoadedConfiguration
         }
     };
     settings.override_tool_network(request.network_access);
-    #[cfg(all(
-        target_os = "windows",
-        target_arch = "x86_64",
-        target_env = "msvc",
-        feature = "windows-beta"
-    ))]
-    let (config, config_path, managed_config) = if request.windows_beta {
-        let options = resolve_launch_options(request, settings.launch());
-        ensure_windows_beta_selection(request, &options)?;
-        if let Some(path) = resolve_path(request.config.as_deref()) {
-            (load_windows_provider_document(&path)?, Some(path), None)
-        } else {
-            let store = windows_config_store(
-                options
-                    .tools_root
-                    .as_deref()
-                    .expect("validated startup project"),
-            )?;
-            let config = store
-                .load()
-                .map_err(|error| BootstrapError::WindowsConfigurationStore { error })?
-                .unwrap_or_else(UserConfig::default_config);
-            (config, None, Some(store))
-        }
-    } else {
-        (config, config_path, None)
-    };
-    #[cfg(not(all(
-        target_os = "windows",
-        target_arch = "x86_64",
-        target_env = "msvc",
-        feature = "windows-beta"
-    )))]
-    let (config, config_path) = (config, config_path);
     Ok(LoadedConfiguration {
         config,
         config_path,
@@ -274,9 +256,71 @@ pub fn load_configuration(request: &LaunchRequest) -> Result<LoadedConfiguration
             target_env = "msvc",
             feature = "windows-beta"
         ))]
-        managed_config,
+        managed_config: None,
         notices,
     })
+}
+
+/// Only for the authenticated V2 desktop owner. Bind the same root for
+/// provider storage, managed history and tools, using one settings snapshot.
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-beta"
+))]
+pub fn load_windows_desktop_configuration(
+    request: &mut LaunchRequest,
+) -> Result<LoadedConfiguration, BootstrapError> {
+    let loaded = load_unbound_configuration(request)?;
+    let options = resolve_launch_options(request, loaded.settings.launch());
+    if !request.windows_beta || options.port != 0 || options.auth_token_env.is_some() {
+        return Err(BootstrapError::WindowsBetaRequiresStrictStartupProject);
+    }
+    if options.tools_root.is_none() {
+        if !valid_windows_beta_mode(request, &options) {
+            return Err(BootstrapError::WindowsBetaRequiresStrictStartupProject);
+        }
+        let root = nxa_config::projects::default_workspace()
+            .ok_or(BootstrapError::WindowsStartupProjectCannotBeBound)?;
+        request.tools_root = Some(
+            root.into_os_string()
+                .into_string()
+                .map_err(|_| BootstrapError::WindowsStartupProjectCannotBeBound)?,
+        );
+    }
+    bind_windows_configuration(request, loaded)
+}
+
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-beta"
+))]
+fn bind_windows_configuration(
+    request: &LaunchRequest,
+    mut loaded: LoadedConfiguration,
+) -> Result<LoadedConfiguration, BootstrapError> {
+    let options = resolve_launch_options(request, loaded.settings.launch());
+    ensure_windows_beta_selection(request, &options)?;
+    if let Some(path) = resolve_path(request.config.as_deref()) {
+        loaded.config = load_windows_provider_document(&path)?;
+        loaded.config_path = Some(path);
+    } else {
+        let store = windows_config_store(
+            options
+                .tools_root
+                .as_deref()
+                .expect("validated startup project"),
+        )?;
+        loaded.config = store
+            .load()
+            .map_err(|error| BootstrapError::WindowsConfigurationStore { error })?
+            .unwrap_or_else(UserConfig::default_config);
+        loaded.managed_config = Some(store);
+    }
+    Ok(loaded)
 }
 
 fn load_initial_configuration(
@@ -436,17 +480,20 @@ fn valid_startup_selection(
     !(execution == ExecutionMode::Local && (gateway_image.is_some() || workload_image.is_some()))
 }
 
+fn valid_windows_beta_mode(request: &LaunchRequest, options: &LaunchOptions) -> bool {
+    options.tools_real
+        && options.strict_tools
+        && options.execution == ExecutionMode::Local
+        && options.session_store.is_none()
+        && !request.benchmark_pilot
+}
+
 fn ensure_windows_beta_selection(
     request: &LaunchRequest,
     options: &LaunchOptions,
 ) -> Result<(), BootstrapError> {
     if request.windows_beta
-        && (!options.tools_real
-            || !options.strict_tools
-            || options.tools_root.is_none()
-            || options.execution != ExecutionMode::Local
-            || options.session_store.is_some()
-            || request.benchmark_pilot)
+        && (options.tools_root.is_none() || !valid_windows_beta_mode(request, options))
     {
         return Err(BootstrapError::WindowsBetaRequiresStrictStartupProject);
     }

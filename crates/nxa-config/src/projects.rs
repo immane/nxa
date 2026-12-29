@@ -680,6 +680,56 @@ pub fn path_near_config(config_path: &Path) -> PathBuf {
     config_path.with_file_name(PROJECTS_FILE_NAME)
 }
 
+/// Create or reuse the default after real-tool selection and authentication.
+/// Never create a parent or follow a redirect at the workspace leaf.
+#[cfg(any(
+    unix,
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
+pub fn default_workspace() -> Option<PathBuf> {
+    let builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let mut builder = builder;
+    #[cfg(unix)]
+    let home = {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        if !home.is_absolute() {
+            return None;
+        }
+        home.canonicalize().ok()?
+    };
+    #[cfg(not(unix))]
+    let home = nxa_windows::app_data::user_profile().ok()?;
+    #[cfg(not(unix))]
+    let profile = nxa_windows::ntfs::BoundRoot::open(&home).ok()?;
+    // The Windows file tools also bind USERPROFILE. Both sources must
+    // identify the same directory before creating anything.
+    #[cfg(not(unix))]
+    if nxa_windows::ntfs::BoundRoot::open(Path::new(&std::env::var_os("USERPROFILE")?))
+        .ok()?
+        .identity()
+        != profile.identity()
+    {
+        return None;
+    }
+    home.parent()?;
+    let path = home.join("nxa-workspace");
+    if let Err(error) = builder.create(&path)
+        && error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return None;
+    }
+    #[cfg(unix)]
+    if validate_project_root(&path).ok()? != path {
+        return None;
+    }
+    #[cfg(not(unix))]
+    nxa_windows::ntfs::BoundRoot::open(&path).ok()?;
+    Some(path)
+}
+
 /// Canonicalizes and validates an existing project root. The home directory,
 /// any ancestor of it, the filesystem root, broad system roots, and known
 /// credential directories are refused. This is a bounded access decision, not

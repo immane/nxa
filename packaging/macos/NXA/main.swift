@@ -416,24 +416,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private var pendingExecution: [String]?
-    private var pendingProject: URL?
-    private var defaultProject: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("nxa-workspace")
-    }
-
-    private func startupRoot() throws -> String {
-        let root = pendingProject?.path ?? UserDefaults.standard.string(forKey: "projectRoot")
-            ?? defaultProject.path
-        let files = FileManager.default
-        if root == defaultProject.path && !files.fileExists(atPath: root) {
-            try files.createDirectory(atPath: root, withIntermediateDirectories: false,
-                                      attributes: [.posixPermissions: 0o700])
-        }
-        guard root.hasPrefix("/"), try files.attributesOfItem(atPath: root)[.type] as? FileAttributeType == .typeDirectory else {
-            throw CocoaError(.fileReadInvalidFileName)
-        }
-        return root
-    }
+    // nil keeps the saved project; an empty selection returns to launch defaults.
+    private var pendingProject: String?
 
     private func isImageDigest(_ value: String) -> Bool {
         value.utf8.count <= 512 &&
@@ -466,7 +450,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         serviceReady = false
         showStartup("Preparing workspace…")
         do {
-            let root = try startupRoot()
             try FileManager.default.createDirectory(at: supportURL, withIntermediateDirectories: true)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: supportURL.path)
             try FileManager.default.createDirectory(
@@ -491,7 +474,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 "--session-store", supportURL.deletingLastPathComponent().appendingPathComponent("sessions").path,
             ]
             var environment = ProcessInfo.processInfo.environment
-            arguments += ["--tools", "real", "--tools-root", root]
+            arguments += ["--tools", "real"]
+            if pendingProject != "",
+               let root = pendingProject ?? UserDefaults.standard.string(forKey: "projectRoot") {
+                arguments += ["--tools-root", root]
+            }
             if let execution = pendingExecution ?? UserDefaults.standard.stringArray(forKey: "executionOptions") {
                 guard validExecution(execution) else {
                     showStartup("Invalid execution settings", detail: "Check the saved backend and image digests.")
@@ -558,7 +545,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     #endif
                     serviceReady = true
                     if let project = pendingProject {
-                        UserDefaults.standard.set(project.path, forKey: "projectRoot")
+                        UserDefaults.standard.set(project.isEmpty ? nil : project, forKey: "projectRoot")
                         pendingProject = nil
                     }
                     if let execution = pendingExecution {
@@ -1036,7 +1023,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         restartService(project: nil)
     }
 
-    private func restartService(project: URL?) {
+    private func restartService(project: String?) {
         guard !restarting else { return }
         restarting = true
         serviceReady = false
@@ -1066,7 +1053,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 pendingProject = project
                 pendingExecution = nil
                 // A different startup project must not inherit cross-project grants.
-                if project.path != UserDefaults.standard.string(forKey: "projectRoot"),
+                if project != UserDefaults.standard.string(forKey: "projectRoot"),
                    var options = UserDefaults.standard.stringArray(forKey: "executionOptions"),
                    options.count == 11, validExecution(options) {
                     options[8] = "NXA_CONTAINER_ALLOCATION=dedicated"
@@ -1079,7 +1066,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     @objc private func useDefaultWorkspace() {
-        restartService(project: defaultProject)
+        restartService(project: "")
     }
 
     @objc private func chooseProject() {
@@ -1106,7 +1093,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 showError("Could Not Open Project", detail: "Choose an accessible project folder, not your home or a protected directory.")
                 return
             }
-            restartService(project: folder)
+            restartService(project: folder.path)
         } catch {
             showError("Could Not Validate Project", detail: error.localizedDescription)
         }

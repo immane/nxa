@@ -640,13 +640,24 @@ than ignoring configured budgets (see [container build instructions](extensions/
 cargo run -p nxa-tui --locked --offline -- --tools-root /path/to/project
 ```
 
-`--tools-root` names the project root (default: the working directory) and
-real tools are live by default in development mode: reads, listings,
-searches, writes, patches, and sandboxed `host_exec` inside the project or
-temp directories need no approval, while file access to other paths parks on
-an approval card (`a` allows once, `s` grants that directory for the
-session, `d` denies). `host_exec` takes an `argv` array with no shell, reads
-broadly except protected credential paths, writes only the project/temp
+`--tools-root` names the project root. TUI and Headless keep their existing
+root rules. On Linux and macOS, a standalone `nxa server` started with
+`--tools real` and its required authentication token creates or reuses
+`~/nxa-workspace` when no CLI or configured root is selected, instead of the
+current directory. Callers that intend to use the current directory must pass
+`--tools-root "$PWD"`. Command-line `--tools-root` overrides
+`defaults.launch.tools_root`, and a missing or unusable explicitly selected
+root fails startup without falling back to the default workspace. WebVM keeps
+`/workspace`, container mode keeps its explicit selection, image, real-tool,
+and authorization requirements, and standalone Windows Beta keeps its explicit
+`--tools-root` and history requirements. The desktop app continues to reuse
+its selected startup directory. This default-workspace behavior is not yet in
+a published release. Real tools are live by default in development mode:
+reads, listings, searches, writes, patches, and sandboxed `host_exec` inside
+the project or temp directories need no approval, while file access to other
+paths parks on an approval card (`a` allows once, `s` grants that directory
+for the session, `d` denies). `host_exec` takes an `argv` array with no shell,
+reads broadly except protected credential paths, writes only the project/temp
 roots or a declared approved directory, and enables networking by default.
 `--strict-tools` restores the strict policy: project-jailed reads with
 per-call confirmation for writes and exec. File tools now bind access to
@@ -1252,8 +1263,10 @@ exact ids (`POST .../approve {"approval":"...","call":"..."}`) and the
 run continues. External-path approvals additionally accept
 `"scope":"session-directory"`, which grants the runtime-published directory
 for that session only. Real file tools additionally need
-`--tools real --tools-root <dir>` (development mode by default,
-`--strict-tools` for the strict policy): project/temp operations are
+`--tools real` and its required auth token (`--tools-root` selects a workspace
+explicitly; a standalone Linux/macOS server otherwise uses
+`~/nxa-workspace`, as described above). In development mode by default
+(`--strict-tools` for the strict policy), project/temp operations are
 automatic, other paths need approval, and paths to protected credential
 files are refused.
 

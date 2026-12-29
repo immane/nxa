@@ -13,6 +13,8 @@ mod server_config;
 #[cfg(unix)]
 mod session_store;
 mod startup_exits;
+#[cfg(unix)]
+mod startup_workspace;
 mod support;
 #[cfg(unix)]
 mod tools_real;

@@ -65,7 +65,7 @@ fn usage() -> ! {
     );
     #[cfg(unix)]
     eprintln!(
-        "  --tools real executes filesystem tools and sandboxed host_exec with --tools-root as the project (default: working directory);"
+        "  --tools real executes filesystem tools and sandboxed host_exec with --tools-root as the project (local default: ~/nxa-workspace);"
     );
     #[cfg(unix)]
     eprintln!(
@@ -104,6 +104,28 @@ fn usage() -> ! {
     #[cfg(not(feature = "container"))]
     eprintln!("  container mode requires a build with --features container.");
     std::process::exit(2);
+}
+
+#[cfg(unix)]
+fn desktop_project(path: &std::path::Path) -> Option<PathBuf> {
+    if !path.is_absolute() || !path.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    crate::projects::validate_project_root(path).ok()
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn desktop_credential() -> String {
+    use std::io::Read;
+
+    let mut credential = [0; 64];
+    if std::io::stdin().lock().read_exact(&mut credential).is_err()
+        || !credential.iter().all(u8::is_ascii_hexdigit)
+    {
+        eprintln!("nxa-server: Windows desktop handoff credential is missing or invalid");
+        std::process::exit(1);
+    }
+    String::from_utf8(credential.to_vec()).expect("verified ASCII")
 }
 
 /// CLI outcome: run with a port, or print usage and exit. Splitting the
@@ -435,7 +457,7 @@ pub fn run(argv: &[String]) {
     {
         let path = std::path::Path::new(path);
         #[cfg(unix)]
-        let valid = crate::projects::validate_project_root(path).is_ok();
+        let valid = desktop_project(path).is_some();
         #[cfg(not(unix))]
         let valid =
             nxa_tools::windows_workspace_read_tools(path, &nxa_config::ToolsSettings::default())
@@ -527,7 +549,57 @@ pub fn run(argv: &[String]) {
         session_store,
         settings_profile: None,
     };
-    let mut loaded = load_configuration(&request).unwrap_or_else(|error| bootstrap_failure(error));
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let (windows_desktop_handoff, wants_webview_profile) =
+        match std::env::var("NXA_WINDOWS_DESKTOP_HANDOFF").as_deref() {
+            Ok("1") => (true, false),
+            Ok("2") => (true, true),
+            _ => (false, false),
+        };
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    let (request, loaded, desktop_token) = if windows_beta
+        && wants_webview_profile
+        && request.tools_root.is_none()
+        && !check_config
+        && !print_effective_config
+    {
+        if request.port != Some(0) || request.auth_token_env.is_some() {
+            eprintln!(
+                "nxa-server: Windows desktop handoff requires an ephemeral port and private stdin credential"
+            );
+            std::process::exit(2);
+        }
+        if request.tools != Some(nxa_config::ServerToolsMode::Real)
+            || !request.strict_tools
+            || request.session_store.is_some()
+            || request.execution == Some(ExecutionMode::Container)
+            || request.gateway_image.is_some()
+            || request.workload_image.is_some()
+            || request.benchmark_pilot
+        {
+            bootstrap_failure(BootstrapError::WindowsBetaRequiresStrictStartupProject);
+        }
+        let token = desktop_credential();
+        let mut request = request;
+        let loaded = nxa_bootstrap::load_windows_desktop_configuration(&mut request);
+        (request, loaded, Some(token))
+    } else {
+        let loaded = load_configuration(&request);
+        (request, loaded, None)
+    };
+    #[cfg(not(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    )))]
+    let loaded = load_configuration(&request);
+    let mut loaded = loaded.unwrap_or_else(|error| bootstrap_failure(error));
     for notice in loaded.take_notices() {
         eprintln!("nxa-server: {notice}");
     }
@@ -542,13 +614,6 @@ pub fn run(argv: &[String]) {
     let resolved =
         resolve_launch(&loaded, &request).unwrap_or_else(|error| bootstrap_failure(error));
     let needs_auth = resolved.tools_real || !resolved.config.providers().is_empty();
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    let (windows_desktop_handoff, wants_webview_profile) =
-        match std::env::var("NXA_WINDOWS_DESKTOP_HANDOFF").as_deref() {
-            Ok("1") => (true, false),
-            Ok("2") => (true, true),
-            _ => (false, false),
-        };
     let env_token = || match resolved.auth_token_env.as_deref() {
         Some(name) => match std::env::var(name) {
             Ok(value) => match crate::server::validate_auth_token(&value) {
@@ -571,22 +636,15 @@ pub fn run(argv: &[String]) {
     };
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let token = if windows_desktop_handoff {
-        use std::io::Read;
-
         if resolved.port != 0 || resolved.auth_token_env.is_some() {
             eprintln!(
                 "nxa-server: Windows desktop handoff requires an ephemeral port and private stdin credential"
             );
             std::process::exit(2);
         }
-        let mut credential = [0; 64];
-        if std::io::stdin().lock().read_exact(&mut credential).is_err()
-            || !credential.iter().all(u8::is_ascii_hexdigit)
-        {
-            eprintln!("nxa-server: Windows desktop handoff credential is missing or invalid");
-            std::process::exit(1);
-        }
-        Some(String::from_utf8(credential.to_vec()).expect("verified ASCII"))
+        #[cfg(not(feature = "windows-beta"))]
+        let desktop_token = None;
+        Some(desktop_token.unwrap_or_else(desktop_credential))
     } else {
         env_token()
     };
@@ -627,20 +685,22 @@ pub fn run(argv: &[String]) {
         std::env::var_os("NXA_DESKTOP_LAUNCHER").is_some_and(|value| value == "1");
     #[cfg(unix)]
     let tools_root = tools_real.then(|| {
-        let root = tools_root.as_deref().unwrap_or(".");
-        if desktop_launcher {
-            crate::projects::validate_project_root(std::path::Path::new(root)).unwrap_or_else(
-                |_| {
-                    eprintln!("nxa-server: desktop project directory is not an allowed root");
-                    std::process::exit(2);
-                },
-            )
-        } else {
-            std::fs::canonicalize(root).unwrap_or_else(|error| {
-                eprintln!("nxa-server: real tool root is unusable ({error}): {root}");
-                std::process::exit(1);
-            })
+        if desktop_launcher || (tools_root.is_none() && execution == ExecutionMode::Local) {
+            let root = match tools_root.as_deref() {
+                Some(path) => desktop_project(std::path::Path::new(path)),
+                None => crate::projects::default_workspace(),
+            };
+            return root.unwrap_or_else(|| {
+                eprintln!("nxa-server: startup workspace unavailable; specify --tools-root DIR");
+                std::process::exit(2);
+            });
         }
+        // Standalone container launches retain their existing working directory.
+        let root = tools_root.as_deref().unwrap_or(".");
+        std::fs::canonicalize(root).unwrap_or_else(|error| {
+            eprintln!("nxa-server: real tool root is unusable ({error}): {root}");
+            std::process::exit(1);
+        })
     });
     let history = open_server_history(session_store.as_deref())
         .unwrap_or_else(|error| bootstrap_failure(error));
@@ -762,17 +822,18 @@ pub fn run(argv: &[String]) {
                 "disabled"
             }
         );
-        // Fail fast on an unreadable jail: a missing default working
-        // directory and an explicit bad root are both startup errors.
+        // Fail fast on an unreadable jail before accepting sessions.
         #[cfg(unix)]
         let root = tools_root.expect("real tools resolved before opening history");
         #[cfg(not(unix))]
-        let root = tools_root.unwrap_or_else(|| ".".to_owned());
-        #[cfg(not(unix))]
-        let root = std::path::absolute(&root).unwrap_or_else(|_| {
-            eprintln!("nxa-server: Windows project directory must be an absolute NTFS path");
-            std::process::exit(2);
-        });
+        let root = tools_root
+            .map_or_else(crate::projects::default_workspace, |path| {
+                std::path::absolute(path).ok()
+            })
+            .unwrap_or_else(|| {
+                eprintln!("nxa-server: Windows project directory must be an absolute NTFS path");
+                std::process::exit(2);
+            });
         let mode = match execution {
             ExecutionMode::Local if strict_tools => ToolsMode::RealFiles { root: root.clone() },
             ExecutionMode::Local => ToolsMode::Development { root: root.clone() },

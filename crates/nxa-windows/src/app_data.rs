@@ -330,6 +330,11 @@ pub(crate) fn known_local_app_data() -> io::Result<PathBuf> {
     known_folder(&FOLDERID_LocalAppData)
 }
 
+/// Current user's verified profile, independent of inherited environment variables.
+pub fn user_profile() -> io::Result<PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Profile)
+}
+
 pub(crate) fn known_folder(folder: &GUID) -> io::Result<PathBuf> {
     let mut result = KnownFolderPath(null_mut());
     // SAFETY: the GUID and output slot are valid. Flags zero request

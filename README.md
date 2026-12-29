@@ -270,7 +270,16 @@ not yet published. The terminal runs without MXC.
 
 Run `nxa server` (`.\nxa-cli.exe server` in the Windows ZIP) and open
 [http://127.0.0.1:8471/](http://127.0.0.1:8471/) to explore the interface.
-The server includes the Web client. By default, workspace tools are off.
+The server includes the Web client. By default, workspace tools are off. On
+Linux and macOS, a standalone `nxa server` started with `--tools real` and its
+required authentication token creates or reuses `~/nxa-workspace` as its
+default workspace when no tools root is selected, instead of the current
+directory. An explicit `--tools-root` overrides `defaults.launch.tools_root`,
+and an unavailable explicit root fails startup without fallback; callers that
+need the current directory must pass `--tools-root "$PWD"`. TUI/Headless,
+WebVM, container explicit authorization, and standalone Windows Beta keep
+their existing constraints; the desktop app reuses its selected startup
+directory. This default-workspace behavior is not yet in a published release.
 
 To chat, including with **Free (Auto)**, set `NXA_SERVER_TOKEN` to a random
 64-character hexadecimal token. Start `nxa server --auth-token-env NXA_SERVER_TOKEN`
