@@ -31,7 +31,7 @@ impl Fixture {
 
     fn valid_config(&self) -> PathBuf {
         let path = self.path("config.json");
-        nxa_config::save(&nxa_config::UserConfig::default_config(), &path).unwrap();
+        std::fs::write(&path, nxa_config::UserConfig::default_config().to_json()).unwrap();
         path
     }
 

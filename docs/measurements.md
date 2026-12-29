@@ -1327,3 +1327,81 @@ barrier (directory flush API acceptance only), and Linux-native regression
 runs on this Windows host. Six unrelated `nxa-tui --lib` tests fail on this
 Windows host around local config/tool-policy environment assumptions; the
 required TUI behavior suite and targeted store/stdio tests pass.
+
+### Windows 0.6.1-beta local real-machine acceptance (2026-12-30)
+
+On Windows 11 Pro x64 (standard non-elevated `Kana\Duck`, local NTFS), commit
+`80b1d4fb` (version `0.6.1-beta`) was built with the documented
+`python -B packaging/windows/build.py --fetch-build-sdk --output-dir <fresh-output>`
+command. The matched baseline at `d71b2e77` was built with the same command
+and environment: **2,897,444 B** (SHA-256
+`6f74e1d998c28a9747438be2100d5f58c00f7f78ceadd36be486c6ffa68d290f`)
+versus candidate **2,901,319 B** (SHA-256
+`e7ec3cf1f85dccf52e1f695d37e47b4b1efe81953291ecc1e9e6e61dabf38e12`,
+**+3,875 B**). The candidate manifest records `build_revision`
+`80b1d4fb72e7711b6b6c921d3fa299605e0626e2`, `windows-beta` features,
+`release-package` profile, static CRT and pinned WebView2 SDK; `nxa.exe` is
+371,200 B and `nxa-cli.exe` 7,131,648 B. Extracted into a path with spaces
+and non-ASCII characters, all release checks passed:
+
+- `scripts/check-windows-package.py`
+- `scripts/check-release-cli.py` (version, `--tools none`, legacy `fake`
+  rejection, scripted-runner rejection and simulation-marker scan)
+- `scripts/check-windows-sessions.py`
+- `crates/nxa-cli/tests/windows_tui_continuity.py` over ConPTY
+
+Both packaged `nxa-cli.exe` and `nxa.exe` were separately scanned for the
+release simulation markers (`demo script`, `scripted tools`, `scripted
+provider unavailable`, `--tools fake`, `--scripted-provider`,
+`NXA_STDIO_TEST_HOLD_REQUESTS`, `FAKE TEST-ONLY wiring`, `Demo script`,
+`Fake Tools`); none were present.
+
+Native tests: `nxa-config --lib` passed 44; `nxa-bootstrap --lib` passed 31;
+`nxa-session --lib --test-threads=1` passed 51 with 3 ignored;
+`nxa-server --test behavior windows_native::` passed 8 default and 11 Beta;
+`nxa-server ... startup_exits::` passed 7; `nxa-cli --test behavior` passed
+11 default and 11 Beta; `nxa-headless --test stdio -- history_` passed 4.
+Two Windows test-harness writes were fixed to use
+`UserConfig::to_json()` directly instead of Unix-only `nxa_config::save`
+(`nxa-bootstrap` and `nxa-server startup_exits`). The full
+`nxa-headless --test stdio` suite still reports 13 Windows fixture failures
+from Unix development-tool or path-based configuration-write assumptions;
+the required `history_` subset passes.
+
+The packaged `nxa.exe` was exercised with UI Automation on a synthetic
+injected profile/checkout and the loopback-only `acceptance_provider.py`
+fixture:
+
+- Synthetic profile: cold-start MXC download/verification (owner-only
+  `Kana\Duck:(F)` ACL), 14 distinct activity-bar positions, WebView hidden
+  until navigation, tray **Open Project…** round trip through two checkouts
+  with restart confirmation and `StartupWorkspace` persistence, complete
+  provider checklist (hello, Read only denials with no approval card/file,
+  native write, no-clobber overwrite, automatic MXC `host_exec`, cancellation
+  with late marker absent after 32 s, `.env` protection, exact search, `@`
+  palette excluding `.env`, green SVG image, sidebar deletion), startup
+  failure with **Try again**, quit/reopen automatic checkout and saved-thread
+  restore with no extra provider request, missing-folder prompt → No →
+  cancelled picker retaining the saved value → **Choose folder** to another
+  checkout with old thread absent, and fresh-checkout deletion.
+- Real profile minimal check (no messages): default
+  `C:\Users\Duck\nxa-workspace` opened without a picker; a missing saved path
+  produced the native prompt and **Yes** cleared the saved value and reopened
+  the default workspace. The test-created default workspace, empty checkout
+  store and `HKCU\Software\nxa` were removed; existing production session
+  stores were metadata-inspected only and left unchanged.
+- Clean no-config profile: the WebView showed `Free (Auto)` and no
+  `Demo script`, `Fake Tools` or simulated conversation. The desktop probe
+  did not automatically open Settings → Providers, although the Web DOM test
+  `web_provider_setup.mjs` (4/4 passed) expects the first authenticated
+  connection without a selectable configured model to open it. This remains
+  an observed desktop discrepancy.
+- One first-run MXC download attempt exceeded the startup timeout and showed
+  **Try again**; a fresh attempt succeeded. This was treated as a transient
+  network/startup timeout.
+
+Not established by this run: native macOS WebKit desktop acceptance (macOS
+checks used signed mounted packages and Chromium), full Windows
+`nxa-headless --test stdio` suite, and hardware power-loss ordering. The
+temporary acceptance harnesses and screenshots remain outside the repository
+under `C:\Users\Duck\AppData\Local\Temp\opencode`.

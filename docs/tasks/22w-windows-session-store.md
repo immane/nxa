@@ -595,7 +595,7 @@ below.
 
 ### 22W-G — Complete legacy v5 cleanup
 
-**Implemented; native Windows verification pending.** The owner advanced this cleanup independently of the
+**Implemented; native Windows verification recorded below.** The owner advanced this cleanup independently of the
 remaining H/I desktop acceptance checks.
 22W-F removed the v5 implementations; this follow-up covers residual references
 and coordination code.
@@ -615,7 +615,7 @@ and coordination code.
 - [x] Verify v6 reopen, restore and maintenance on macOS.
 - [x] Verify v6 reopen, restore and maintenance on Linux.
 - [x] Repeat the signed macOS DMG zero-growth comparison and mounted checks.
-- [ ] Verify v6 reopen, restore and maintenance on native Windows x64 MSVC.
+- [x] Verify v6 reopen, restore and maintenance on native Windows x64 MSVC.
 
 Unix clients ignore any leftover sibling `.migration.lock`. They retain the
 shared `session-store.lock`, the index lock and per-session leases. A sibling
@@ -633,6 +633,21 @@ maintenance and cross-client onboarding passed. Listing, reading and
 previewing deletion against a baseline v6 store preserved all file hashes.
 Eight concurrent Headless clients opened each of 12 fresh stores; CLI
 inspection confirmed empty history and no sibling migration lock was created.
+
+**2026-12-30 Windows native retest (`80b1d4fb`).**
+`nxa-session --lib --test-threads=1` passed 51 tests (3 ignored), including
+shared v6 inspection, lease, interruption and rewrite coverage.
+`nxa-headless --test stdio -- history_` passed all 4 Windows history/restore
+tests, including legacy-layout refusal without changes, and the packaged
+`check-windows-sessions.py` / `check-release-cli.py` / `windows_tui_continuity.py`
+checks passed. The packaged GUI also reopened, restored and deleted synthetic
+history on the captured checkout and isolated another checkout. Two test
+fixtures that wrote configuration with the Unix-only `nxa_config::save` were
+updated to write serialized JSON directly so `nxa-bootstrap --lib` (31 passed)
+and `nxa-server startup_exits::` (7 passed) run on native Windows. Full
+`nxa-headless --test stdio` still has 13 Windows-only fixture failures from
+assuming Unix development-tool mode or path-based config writes; the required
+`history_` subset passes.
 
 Offline Linux amd64 Docker passed 37 session tests (one manual measurement
 ignored), 11 Headless history/restore tests and the CLI maintenance regression.
@@ -676,6 +691,23 @@ change only. The 1,474,560 B hard limit remains in force. The prior Windows
 desktop pass predates automatic folder selection; verify it on fresh and
 returning profiles, including a missing saved folder.
 
+**2026-12-30 Windows post-22W-I acceptance (`80b1d4fb`).** The packaged
+0.6.1-beta app passed fresh-profile synthetic startup and first-run MXC
+download (moving bar, MXC hint, WebView hidden until navigation), Open
+Project tray switches with restart confirmation and StartupWorkspace
+registry persistence, every loopback-provider/MXC checklist item, startup
+failure and **Try again** recovery, quit/reopen automatic checkout and
+saved-thread restoration with no extra provider request, the missing-saved-
+folder prompt with cancel/choose/default recovery paths, another-checkout
+thread isolation and sidebar deletion. The real standard-user profile also
+opened the default `C:\Users\Duck\nxa-workspace` without a picker and recovered
+to it after a missing saved workspace; temporary workspace, registry and
+empty checkout-store artifacts were removed and existing production session
+stores were left unchanged. A clean no-config profile showed Free (Auto) and
+no simulated tools/conversations, although the desktop WebView did not
+automatically open Settings → Providers (the Web DOM test expects it to).
+Hardware power-loss ordering remains unverified.
+
 ### 22W-I — Remove simulated tools and models from production builds
 
 **Implemented; native acceptance pending.** Applies to macOS, Windows and
@@ -697,7 +729,7 @@ TUI user behavior. Free (Auto) remains a real, consent-gated choice.
       Playground demonstrations from native production builds.
 - [x] Check release dependencies on all three platforms and scan the packaged
       macOS and Linux executables for residual simulation paths.
-- [ ] Scan the packaged Windows executable and run the release CLI checks.
+- [x] Scan the packaged Windows executable and run the release CLI checks.
 - [x] With a configured model, open the real workspace directly. Otherwise
       guide the user to Provider setup without a simulated conversation.
       Removing fake mode must not implicitly grant standalone Server access
@@ -705,7 +737,7 @@ TUI user behavior. Free (Auto) remains a real, consent-gated choice.
 - [ ] Verify clean and returning profiles on both desktops, including real
       model/tool use, permissions and session continuity.
 - [x] Record matched before/after Linux archive sizes.
-- [ ] Record matched before/after Windows package sizes.
+- [x] Record matched before/after Windows package sizes.
 - [x] Repeat the signed macOS DMG zero-growth and mounted checks with Chinese
       assets enabled.
 
@@ -747,6 +779,36 @@ esbuild 0.28.2) gave **2,450,076 → 2,449,583 B (−493 B)** for the `.tar.gz`
 archives. The unpacked executable grew by 16 B. Both archives passed
 checksum and manifest checks. The candidate passed `check-release-cli.py`
 and the baseline failed the new simulation marker check as expected.
+
+**2026-12-30 Windows native retest (`80b1d4fb`).** The documented
+clean-checkout build produced
+`nxa-0.6.1-beta-x86_64-pc-windows-msvc.zip` at **2,901,319 B** (SHA-256
+`e7ec3cf1f85dccf52e1f695d37e47b4b1efe81953291ecc1e9e6e61dabf38e12`);
+the matched baseline build at `d71b2e77` was **2,897,444 B** (SHA-256
+`6f74e1d998c28a9747438be2100d5f58c00f7f78ceadd36be486c6ffa68d290f`,
+**+3,875 B**). Extracted to a path with spaces/non-ASCII characters,
+`check-windows-package.py`, `check-release-cli.py` (including legacy
+`--tools fake` / `server_tools: fake` rejection and simulation-marker
+checks), `check-windows-sessions.py` and `windows_tui_continuity.py`
+passed. The same simulation-marker scan found none in either packaged
+`nxa-cli.exe` or `nxa.exe`. Native tests passed: `nxa-config --lib` 44,
+`nxa-bootstrap --lib` 31, `nxa-session --lib` 51 (3 ignored),
+`nxa-server windows_native` 8 default / 11 Beta, `startup_exits` 7,
+`nxa-cli behavior` 11 default / 11 Beta, and `nxa-headless stdio history_`
+4. The synthetic-profile GUI run verified a configured model, real tools and
+MXC permissions, Read only/denials, cancellation, protected path, search,
+palette/image, failure/Try again, returning-profile thread restore and
+checkout isolation. The real-profile minimal run verified default
+`%USERPROFILE%\nxa-workspace` creation/recovery with test artifacts cleaned.
+A clean no-config WebView showed `Free (Auto)` and no Fake Tools/Demo script;
+it did not automatically open Settings → Providers in this desktop probe
+despite the Web DOM test expecting that first-connection behavior. Two Windows test-harness
+writes were fixed to use `UserConfig::to_json()` directly instead of
+Unix-only `nxa_config::save` (`nxa-bootstrap` and `nxa-server
+startup_exits`). The full
+`nxa-headless --test stdio` still has 13 Windows fixture failures from Unix
+development-tool/config-write assumptions; the required `history_` subset
+passes.
 
 ### 22W-J — Make Free (Auto) a configured built-in provider
 

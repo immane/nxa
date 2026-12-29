@@ -1198,7 +1198,11 @@ mod tests {
         let fixture = Fixture::new("tools-none");
         let base = fixture.path("base.jsonc");
         let config_path = fixture.path("config.json");
-        nxa_config::save(&nxa_config::UserConfig::default_config(), &config_path).unwrap();
+        std::fs::write(
+            &config_path,
+            nxa_config::UserConfig::default_config().to_json(),
+        )
+        .unwrap();
         std::fs::write(fixture.path("projects.json"), b"not-json").unwrap();
         let mut request = request();
         request.config = Some(config_path.display().to_string());
