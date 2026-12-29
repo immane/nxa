@@ -7,7 +7,10 @@ independently. No task requires rebuilding NXA or adding bundled UI controls.
 
 ## Task 27 — Production Extension Host
 
-Turn the Task 26 reference scenarios into a separately installed host.
+Turn the Task 26 reference scenarios into an independently versioned host.
+Support both separate installation and a read-only copy bundled with
+[NXA Standard](29-external-feature-parity.md#macos-distribution). Use the
+Task 26 launch contract and start components only when needed.
 Implement manifests, discovery, capability negotiation, explicit activation,
 on-demand process startup, shutdown, revocation and crash isolation. Own
 configuration, per-extension limits, handler ordering, bounded event fan-out,
@@ -25,6 +28,12 @@ Publish host SDKs and examples for Rust, Python and TypeScript. Provide
 namespaced command descriptors and invocation, service discovery and scoped
 RPC, private global/project/session state, quotas, deletion and migrations.
 Support installation, upgrade, rollback and removal with version checks.
+Resolve preinstalled packages from a versioned bundle manifest. Keep user
+updates, enablement, grants and mutable data outside the signed application.
+Define the shared [distribution profile](#distribution-profiles) format and
+validate it with host-free and host-enabled fixtures before Task 29.
+Test selection, rollback to the bundled version and revocation using the
+[Standard update rules](29-external-feature-parity.md#macos-distribution).
 
 Prioritize the [Rust SDK](../../extensions/sdk/rust/README.md) for first-party
 migrations. Map the Task 26 inventory to typed public operations, callbacks,
@@ -41,8 +50,8 @@ must pass the migration contract cases without linking private NXA crates.
 ## Task 29 — Restore externalized features
 
 Complete [Rust-first feature parity](29-external-feature-parity.md) immediately after
-Task 28. Ship all extracted workflows on the production host before starting
-new features. Later tasks extend these packages rather than deferring repairs.
+Task 28. Ship all extracted workflows on the production host in the Standard
+DMG before starting new features. Keep Core available separately.
 
 ## Tasks 30–32 — New extensions
 
@@ -111,9 +120,33 @@ usage and audit views. Keep human approvals on a trusted operator surface. Provi
 external distribution and compatibility checks; add a catalog or marketplace
 only when distribution needs it.
 
+Extend the Core/Standard packaging model to Linux and Windows with separate
+platform manifests, prerequisites and size reports. Consider a Full edition
+only if a distinct use case justifies another distribution channel.
+
+### Distribution profiles
+
+Task 28 defines the format, Task 29 ships the first two macOS profiles and
+Task 36 applies it to other targets, including [i686 WebVM](../design/19-browser-linux-demo.md#planned-i686-distribution-profiles).
+Profiles are build inputs for packagers, not runtime configuration parsed
+by the core. Changing the package list must not require recompiling NXA.
+
+| Profile input | Resolution rule |
+| --- | --- |
+| Name, revision, target and runtime requirements | Select a published core by version, OS, architecture, ABI and execution variant. Reuse its exact digest across compatible profiles. |
+| Optional host, extensions, plugins and system tools | Select explicit package IDs and versions plus required dependencies. Check platform, protocol and runtime support. Reject unresolved requirements, including extensions without a compatible host. |
+| Defaults and resource budgets | Set initial configuration and measure download, installed size, startup and memory. Inclusion does not grant access or change the execution policy. |
+
+Resolve each profile to a pinned manifest listing all artifacts, versions,
+byte lengths and digests. Package only that selection. Preserve the distinction
+between an application extension, a trusted backend and a guest OS dependency.
+Allow downstream packagers to supply their own profiles without maintaining
+a core fork. Document prerequisites and licenses with each distribution.
+
 **Acceptance:** complete an end-to-end workflow without bundled UI or private
 Rust APIs. Verify clean installation, upgrade, rollback and uninstall outside
-the source tree.
+the source tree. Build two profiles for one target, verify identical core
+digests and different package lists, and reject a mismatched architecture.
 
 ## Shared completion rule
 

@@ -181,6 +181,42 @@ Warm boot restores the matching machine first. Rebind channels, refresh
 time and entropy, reconnect clients and check health. Never reinstall over a
 resumed process. An incompatible update follows section 8.
 
+### Planned i686 distribution profiles
+
+[Task 36](../tasks/27-external-extension-host-and-ecosystem.md#distribution-profiles)
+will compose WebVM images from the same pinned `i686-unknown-linux-musl`
+NXA binary for a given release and execution variant. Select compatible
+system packages, plugins and extensions at image build time. The browser
+provider bridge, guest channel helper, boot prerequisites and isolation
+requirements stay part of the platform baseline. Section 5's execution
+profiles are independent of these package selections.
+
+| Proposed image | Selected components |
+| --- | --- |
+| `webvm-minimal` | Standalone NXA, Web and TUI with the required guest tools. No Extension Host. |
+| `webvm-playground` | Minimal plus the host, Helpers, `/btw` and code checkpoints. Git is optional. |
+| `webvm-developer` | Playground plus Git and Memory. Include LSP only with a compatible language server and sufficient resources. |
+
+These are candidate selections, not currently published images. Omit Docker
+from all three. Check each native helper and its dependencies for the guest
+ABI. Reject an unsupported selection before publishing rather than shipping
+a broken command. Include the resolved profile digest in the boot manifest
+and checkpoint identity. Changing the extension set requires repackaging,
+not rebuilding the core.
+
+Boot Minimal and at least one host-enabled image in v86. Verify the same
+core digest, shell and agent startup, expected tool availability, extension
+activation, denied access and checkpoint recovery. Reject incompatible
+resumes without losing the workspace. Report base Linux bytes under the
+section 4 budget, all additional mandatory downloads per profile, total
+cold download, ready time, guest memory and checkpoint size.
+
+**Optional later work:** browser-assisted installation after boot is separate
+from image composition. Use an explicit user action, a verified compatible
+package and an unprivileged host-managed store. Do not reopen the privileged
+boot installer or widen the provider bridge. Require bounded downloads,
+rollback and checkpoint compatibility tests before enabling this path.
+
 ## 5. Command isolation and the 32-bit build
 
 32-bit compatibility and sandbox policy are independent. The current

@@ -10,7 +10,11 @@ approval, prototype completion or a partial pass.
 Ship a complete standalone agent with a small, stable extension protocol.
 Keep CLI, TUI, Web, desktop, Server, Headless and basic local coding workflows
 usable without an Extension Host, extra runtime or new resident process.
-Keep the final signed integrated macOS arm64 DMG **below 1,474,560 bytes**.
+Ship this integrated macOS arm64 DMG as **NXA Core** at `0.7.0`. Keep the
+final signed Core image **below 1,474,560 bytes**. Publish the digest of the
+signed `Contents/Resources/nxa` payload separately from the DMG digest so
+[NXA Standard](29-external-feature-parity.md#macos-distribution) can reuse
+the exact binary at Task 29.
 An independent client must also be able to use the engine without the bundled UI.
 
 The core owns execution, admission, permissions, human approval, credentials,
@@ -221,6 +225,7 @@ and fixtures in the contracts before freezing them.
 | Dynamic tool and existing Plugin v2 | Invoke through policy; revoke and unload without stale access |
 | Custom provider and remote execution | Stream, cancel, fail and clean up under separate backend authority |
 | Independent client | Start, inspect, approve as operator, steer and cancel without integrated UI |
+| Optional bundled host | Prove the launcher can discover and start a reference peer from an explicit trusted bundle location on demand, without searching the workspace or `PATH`. With no peer installed, Core starts and runs independently. |
 
 - [ ] **26L — Regression and size.** Follow [testing](../testing.md).
   Verify absent, stalled, crashing, malformed and revoked peers, interrupted

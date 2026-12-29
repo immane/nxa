@@ -7,6 +7,49 @@ starting Task 30 or any later feature. Ship optional first-party packages
 against the unchanged `0.7.0` binary, using the production host and the
 [Rust SDK](../../extensions/sdk/rust/README.md) by default.
 
+## macOS distribution
+
+Offer two DMGs. Build the core once per version and architecture. Package
+selection changes what ships alongside it, never its compiled features.
+Use the shared [distribution profiles](27-external-extension-host-and-ecosystem.md#distribution-profiles)
+for Core and Standard. Publish both resolved manifests with the release so
+the bundled package selection can be audited independently of the core.
+
+| Edition | First release | Contents | Size gate |
+| --- | --- | --- | --- |
+| NXA Core | Task 26 (`0.7.0`) | Standalone CLI, TUI, Web, desktop, Server and Headless; no required Extension Host | Signed macOS arm64 DMG below 1,474,560 bytes |
+| NXA Standard | Task 29, recommended for users who want the restored workflows | Same signed core executable plus the production host and all applicable first-party packages from 29B | Measure and publish separately; no floppy limit |
+
+Standard users drag the app to Applications and launch it. No separate host
+setup, package installation or first-run download is required for the bundled
+components. Check external prerequisites such as Docker and request authority
+when the user selects a feature. Bundling never grants execution privileges.
+
+Proposed layout inside the Standard app, extending the
+[current macOS packager](../../scripts/package-macos-dmg.sh):
+
+```text
+Contents/
+  MacOS/nxa                   desktop launcher
+  Resources/nxa               unchanged signed Core executable
+  Resources/extensions/       versioned package manifest and read-only data
+  Helpers/                    Extension Host, extension executables and backends
+```
+
+- Pin package identities, versions, compatible protocol revisions, entry
+  points and digests in the signed distribution. Sign nested code before
+  sealing the outer app. Verify the core digest again after packaging.
+- Treat bundled packages as a read-only baseline. Prefer a user-installed
+  update only after checking publisher, identity, signature, compatibility
+  and grants. Keep settings and state in user storage. Removing an update
+  restores the compatible bundled version; disabling or revoking a package
+  must not reactivate it through fallback. Never silently replace a trusted
+  backend or switch execution to a less isolated environment.
+- Measure separate Rust helpers against a shared multicall executable for
+  ordinary first-party extensions. Share code only if it saves space while
+  preserving per-extension process isolation and grants. Package trusted
+  backends separately.
+
 ## Rust-first migration
 
 Prefer moving tested Rust code over reimplementing it. Task 26 identifies
@@ -53,6 +96,13 @@ replacement command or client surface now rather than waiting for Task 36.
 
 ## 29C — Compatibility and completion gate
 
+- [ ] Mount both DMGs and verify signatures and matching signed core digests
+  against the Task 26 release. Report each image's download and installed
+  sizes, startup and memory separately. Confirm the Core limit independently.
+- [ ] On a clean Mac, install Standard from the DMG and exercise bundled
+  features without a registry or checkout. Verify on-demand startup, missing
+  prerequisites and host failure. Test a user update, rollback and disable;
+  verify the signed bundle is unchanged and grants remain scoped.
 - [ ] Match every extracted or split baseline case to a released package,
   version, installation path and passing result on each supported surface.
   Record retained cases and any differences in activation or presentation.
