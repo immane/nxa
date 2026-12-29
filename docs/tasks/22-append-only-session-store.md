@@ -4,7 +4,7 @@
 revision-6 cutover and 22W-F legacy removal implemented 2026-12-29.**
 **Owner decision: clean cut — no revision-5 or old Windows compatibility.**
 
-Windows follow-up: [22W implementation handoff](22w-windows-session-store.md).
+Windows follow-up completed 2026-12-30: [22W acceptance record](22w-windows-session-store.md).
 The shared revision-6 engine and clients are now used on macOS, Linux and
 native Windows x64 MSVC; superseded v5 snapshot stores, Windows snapshot
 adapters and legacy import/conversion paths were removed under 22W-F.

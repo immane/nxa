@@ -177,7 +177,7 @@ work items, verification, independent review and restart instructions.
 records the macOS and Linux implementation, including shared history,
 paged listing and CLI-only partial deletion. See the
 [session store contract](contracts/04-session-store.md) for current behavior
-and the [22W handoff](tasks/22w-windows-session-store.md) for proposed Windows work.
+and the [22W completion record](tasks/22w-windows-session-store.md) for Windows implementation and acceptance.
 
 [Task 23: Unified engine and platform boundaries](tasks/23-unified-engine-and-platform-boundaries.md)
 plans shared session assembly and store resolution, followed by Helper and

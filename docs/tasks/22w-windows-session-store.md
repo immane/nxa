@@ -1,20 +1,15 @@
-# 22W — Unified Windows session history: implementation handoff
+# 22W — Unified Windows session history: completion record
 
-**Status (2026-12-29): 22W-A through 22W-F implemented and natively tested on
-Windows 11 x64 MSVC; not yet shipped.** Native storage, backend, client,
-maintenance CLI, legacy-removal, installed portable-package smoke and
-history read/working-set measurement evidence is recorded below and in
-[measurements](../measurements.md). Remaining release gates are explicit
-public-flag confirmation and hardware power-loss durability evidence.
-Packaged Beta desktop/MXC, branded startup and disposable-profile
-GUI/WebView2 acceptance passed at `86a381c6` (recorded below). The signed
-macOS DMG comparison passed at `69078f30`. Start from the published
-[v0.6.0-beta](../releases/v0.6.0-beta.md) code (`22556d0a`, 2026-12-28).
-Tasks 23–25 are delivered work. Preserve their store resolution, task
-behavior and core boundaries. The [Task 25 release record](25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)
-documents the shipped Windows CLI checks; native v6 storage and the
-packaged desktop/MXC acceptance are recorded below. Check the current
-branch and diff before starting; do not reset to the tag.
+**Status: Complete (2026-12-30).** The owner confirmed Windows 11 x64 MSVC
+acceptance of v0.6.1-beta (`80b1d4fb`). 22W-A through 22W-I are complete;
+22W-J was withdrawn. See G–I and [measurements](../measurements.md) for
+the platform results since [v0.6.0-beta](../releases/v0.6.0-beta.md).
+
+**Follow-up after closure:** address the 13 Windows Headless stdio fixture
+failures, investigate first-run Provider setup in WebView2 and finish the
+macOS hands-on checks in H/I. Unchecked items below track follow-up or
+release verification. Public flag confirmation and hardware power-loss
+evidence remain release gates.
 
 **Owner decision:** Windows has no installed history to support. Ship only
 revision 6. No Windows/v5 reader, converter, migration, downgrade support
@@ -658,8 +653,8 @@ created `.cache/rosetta`, also reproduced independently of the CLI.
 
 ### 22W-H — Default desktop workspace and consistent startup screens
 
-**Implemented at `dfc26ac5`; hands-on acceptance pending.** Repeat desktop
-acceptance on Windows and macOS after 22W-I.
+**Implemented at `dfc26ac5`; Windows accepted.** macOS hands-on acceptance
+remains after 22W-I.
 
 - [x] Honor an explicitly configured startup workspace first. Otherwise
       create or reuse `%USERPROFILE%\nxa-workspace` on Windows and
@@ -679,7 +674,7 @@ acceptance on Windows and macOS after 22W-I.
       actions only on failure. Reuse native UI and existing assets.
 - [ ] Show the startup surface even on fast launches, with no artificial
       delay. Check cold start, restart and the transition to the loaded
-      workspace for blank frames on both platforms.
+      workspace for blank frames on macOS.
 
 The [Windows build](https://github.com/immane/nxa/actions/runs/52459968101)
 passed all four jobs. The 2,893,864 B portable ZIP matched its checksum and
@@ -710,7 +705,7 @@ Hardware power-loss ordering remains unverified.
 
 ### 22W-I — Remove simulated tools and models from production builds
 
-**Implemented; native acceptance pending.** Applies to macOS, Windows and
+**Implemented; Windows accepted, macOS hands-on acceptance pending.** Applies to macOS, Windows and
 Linux release packages.
 
 Use `none` for the standalone Server default, `--tools none`,
@@ -734,7 +729,7 @@ TUI user behavior. Free (Auto) remains a real, consent-gated choice.
       guide the user to Provider setup without a simulated conversation.
       Removing fake mode must not implicitly grant standalone Server access
       to files or commands without a selected workspace.
-- [ ] Verify clean and returning profiles on both desktops, including real
+- [ ] Verify clean and returning profiles on macOS, including real
       model/tool use, permissions and session continuity.
 - [x] Record matched before/after Linux archive sizes.
 - [x] Record matched before/after Windows package sizes.
@@ -950,7 +945,7 @@ reviewable; commit or push only on explicit request. If context is short,
 resume from `git status`, the diff, this document and the latest test
 results rather than reimplementing earlier slices.
 
-Before marking 22W complete:
+Acceptance record and remaining release checks:
 
 - [ ] Confirm the Windows binding and selector policies; confirm no legacy
       compatibility path remains in the shipped build.
