@@ -6,9 +6,8 @@ maintenance CLI, legacy-removal, installed portable-package smoke and
 history read/working-set measurement evidence is recorded below and in
 [measurements](../measurements.md). Remaining release gates are explicit
 public-flag confirmation, packaged Beta desktop/MXC and disposable-profile
-acceptance, hardware power-loss durability evidence, and a fresh signed
-macOS DMG zero-growth comparison; these were not available on this Windows
-host. Start from the published
+acceptance, and hardware power-loss durability evidence. The signed macOS
+DMG comparison passed at `69078f30`. Start from the published
 [v0.6.0-beta](../releases/v0.6.0-beta.md) code (`22556d0a`, 2026-12-28).
 Tasks 23–25 are delivered work. Preserve their store resolution, task
 behavior and core boundaries. The [Task 25 release record](25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)
@@ -743,7 +742,7 @@ Before marking 22W complete:
       distinguish any unrun native GUI, sandbox and power-loss checks.
 - [x] Remove superseded v5/Windows snapshot implementations and compatibility
       code (22W-F) and verify no dead legacy branches remain.
-- [ ] Rebuild the signed macOS package from the Windows-ready commit and
+- [x] Rebuild the signed macOS package from the Windows-ready commit and
       show that its DMG is no larger than the pre-Windows baseline, strictly
       below 1,474,560 B, with Chinese translation still enabled and mounted
       acceptance passing.
@@ -778,13 +777,26 @@ six unrelated `nxa-tui --lib` local config/tool-policy tests fail on this
 host; neither path is used by revision-6 publication. Full logs/counts are in
 [measurements](../measurements.md#windows-11-x64-native-revision-6-acceptance-2026-12-29).
 
+**Cross-platform follow-up (2026-12-29).** The
+[Windows run at `74d3683b`](https://github.com/immane/nxa/actions/runs/52446732665)
+passed native synthetic tests, probe compilation, portable ZIP checks and
+published MXC archive verification, partial installation and offline reuse.
+The three Task 16 `ReplaceFileW` DACL probes remain failing diagnostics
+(`probe_replace_metadata=true`); this run did not exercise them or launch MXC.
+
+Fresh signed arm64 DMGs from `22556d0a` and `69078f30` measured 1,456,642 B
+and 1,453,830 B respectively (−2,812 B, still above the warning threshold).
+Both used the default `container,session-tasks-internal` package, Chinese
+assets enabled, esbuild 0.28.2 and the same invocation-only Swift overlay
+from [testing](../testing.md). Both passed `scripts/check-macos-dmg.sh`,
+including mounted signature verification and installed CLI workflows.
+
 Open before release: explicit owner confirmation of the proposed Windows
 binding/flag names (`--history-default --tools-root DIR`, maintenance
 `--project DIR`, no arbitrary storage paths); packaged `nxa.exe` desktop
-handoff/MXC acceptance (MXC fetch unavailable here); disposable installed
-profile GUI/WebView2 checks; hardware power-loss validation at each barrier;
-fresh signed macOS DMG zero-growth measurement with Chinese translation
-enabled. The installed multicall Server/TUI/direct-stdio ConPTY fixture covers
+handoff/MXC acceptance; disposable installed profile GUI/WebView2 checks;
+hardware power-loss validation at each barrier. The installed multicall
+Server/TUI/direct-stdio ConPTY fixture covers
 continuity through the real TUI executable; it does not substitute for the
 packaged `nxa.exe` launcher/WebView2/MXC handoff, which still requires the
 published MXC Release asset.
