@@ -416,6 +416,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private var pendingExecution: [String]?
+    private var pendingProject: URL?
+    private var defaultProject: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("nxa-workspace")
+    }
+
+    private func startupRoot() throws -> String {
+        let root = pendingProject?.path ?? UserDefaults.standard.string(forKey: "projectRoot")
+            ?? defaultProject.path
+        let files = FileManager.default
+        if root == defaultProject.path && !files.fileExists(atPath: root) {
+            try files.createDirectory(atPath: root, withIntermediateDirectories: false,
+                                      attributes: [.posixPermissions: 0o700])
+        }
+        guard root.hasPrefix("/"), try files.attributesOfItem(atPath: root)[.type] as? FileAttributeType == .typeDirectory else {
+            throw CocoaError(.fileReadInvalidFileName)
+        }
+        return root
+    }
 
     private func isImageDigest(_ value: String) -> Bool {
         value.utf8.count <= 512 &&
@@ -446,8 +464,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func startServer() {
         guard server == nil else { return }
         serviceReady = false
-        showStartup("Starting nxa…", detail: "If macOS asks for access to your project or external drive, allow it to continue.")
+        showStartup("Preparing workspace…")
         do {
+            let root = try startupRoot()
             try FileManager.default.createDirectory(at: supportURL, withIntermediateDirectories: true)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: supportURL.path)
             try FileManager.default.createDirectory(
@@ -472,30 +491,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 "--session-store", supportURL.deletingLastPathComponent().appendingPathComponent("sessions").path,
             ]
             var environment = ProcessInfo.processInfo.environment
-            if let root = UserDefaults.standard.string(forKey: "projectRoot") {
-                // Once a project is open, honor the operator's configured
-                // execution mode. A container that cannot start fails the
-                // service instead of falling back to local execution.
-                arguments += ["--tools", "real", "--tools-root", root]
-                if let execution = pendingExecution ?? UserDefaults.standard.stringArray(forKey: "executionOptions") {
-                    guard validExecution(execution) else {
-                        showStartup("Invalid execution settings", detail: "Check the saved backend and image digests.")
-                        return
-                    }
-                    arguments += execution.prefix(8)
-                    if execution.count > 8 {
-                        environment.removeValue(forKey: "NXA_CONTAINER_PROJECTS")
-                        environment.removeValue(forKey: "NXA_CONTAINER_MOUNTS")
-                        for assignment in execution.dropFirst(8) {
-                            let pair = assignment.components(separatedBy: "=")
-                            environment[pair[0]] = pair[1]
-                        }
+            arguments += ["--tools", "real", "--tools-root", root]
+            if let execution = pendingExecution ?? UserDefaults.standard.stringArray(forKey: "executionOptions") {
+                guard validExecution(execution) else {
+                    showStartup("Invalid execution settings", detail: "Check the saved backend and image digests.")
+                    return
+                }
+                arguments += execution.prefix(8)
+                if execution.count > 8 {
+                    environment.removeValue(forKey: "NXA_CONTAINER_PROJECTS")
+                    environment.removeValue(forKey: "NXA_CONTAINER_MOUNTS")
+                    for assignment in execution.dropFirst(8) {
+                        let pair = assignment.components(separatedBy: "=")
+                        environment[pair[0]] = pair[1]
                     }
                 }
-            } else {
-                // The folder picker needs a running service before any project
-                // exists, so the pre-project service stays local and fake-only.
-                arguments += ["--execution", "local", "--tools", "fake"]
             }
             process.arguments = arguments
             environment["NXA_DESKTOP_SERVER_TOKEN"] = token
@@ -510,7 +520,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     self.serviceReady = false
                     self.rebuildMenu()
                     if !self.restarting {
-                        self.pendingExecution = nil
+                        if self.pendingProject == nil { self.pendingExecution = nil }
                         self.showStartup(
                             "nxa service stopped",
                             detail: "Try again, check the configured execution mode, or view the service log from the menu bar."
@@ -547,6 +557,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     guard await ownsServerListener() else { return }
                     #endif
                     serviceReady = true
+                    if let project = pendingProject {
+                        UserDefaults.standard.set(project.path, forKey: "projectRoot")
+                        pendingProject = nil
+                    }
                     if let execution = pendingExecution {
                         UserDefaults.standard.set(execution, forKey: "executionOptions")
                         pendingExecution = nil
@@ -658,7 +672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             view.navigationDelegate = self
             view.uiDelegate = self
             webView = view
-            showWindowContent(view)
+            view.frame = workspaceWindow().contentView?.bounds ?? .zero
             view.load(URLRequest(url: loginURL(code, embedded: true)))
         } catch {
             if server === process, !restarting {
@@ -764,23 +778,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         workspaceWindow().contentView = container
     }
 
-    private func showStartup(_ title: String, detail: String) {
+    private func showStartup(_ title: String, detail: String? = nil) {
         webView?.stopLoading()
         webView = nil
         let view = NSView()
+        view.appearance = NSAppearance(named: .darkAqua)
+        view.wantsLayer = true
+        view.layer?.backgroundColor = NSColor(srgbRed: 20/255, green: 23/255, blue: 25/255, alpha: 1).cgColor
+        let icon = NSImageView(image: NSApp.applicationIconImage)
+        icon.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 72).isActive = true
+        let name = NSTextField(labelWithString: "nxa")
+        name.font = .systemFont(ofSize: 32, weight: .semibold)
         let heading = NSTextField(labelWithString: title)
-        heading.font = .systemFont(ofSize: 22, weight: .semibold)
-        let message = NSTextField(wrappingLabelWithString: detail)
-        message.textColor = .secondaryLabelColor
-        let actions = NSStackView(views: [
-            NSButton(title: "Try Again", target: self, action: #selector(openInterface)),
-            NSButton(title: "Choose Project…", target: self, action: #selector(chooseProject)),
-            NSButton(title: "View Service Log", target: self, action: #selector(showLog)),
-        ])
-        let stack = NSStackView(views: [heading, message, actions])
+        heading.font = .systemFont(ofSize: 16)
+        let stack = NSStackView(views: [icon, name, heading])
         stack.orientation = .vertical
-        stack.alignment = .leading
+        stack.alignment = .centerX
         stack.spacing = 14
+        if let detail {
+            let message = NSTextField(wrappingLabelWithString: detail)
+            message.textColor = .secondaryLabelColor
+            message.alignment = .center
+            stack.addArrangedSubview(message)
+            stack.addArrangedSubview(NSStackView(views: [
+                NSButton(title: "Try Again", target: self, action: #selector(openInterface)),
+                NSButton(title: "Choose Project…", target: self, action: #selector(chooseProject)),
+                NSButton(title: "View Service Log", target: self, action: #selector(showLog)),
+            ]))
+            if pendingProject != nil || UserDefaults.standard.string(forKey: "projectRoot") != nil {
+                stack.addArrangedSubview(NSButton(title: "Use Default Workspace", target: self,
+                                                 action: #selector(useDefaultWorkspace)))
+            }
+        } else {
+            let rail = NSView()
+            rail.wantsLayer = true
+            rail.widthAnchor.constraint(equalToConstant: 200).isActive = true
+            rail.heightAnchor.constraint(equalToConstant: 3).isActive = true
+            rail.layer?.backgroundColor = NSColor.darkGray.cgColor
+            let bar = CALayer()
+            bar.frame = CGRect(x: 75, y: 0, width: 50, height: 3)
+            bar.backgroundColor = NSColor(srgbRed: 102/255, green: 225/255, blue: 164/255, alpha: 1).cgColor
+            rail.layer?.addSublayer(bar)
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                let slide = CABasicAnimation(keyPath: "position.x")
+                slide.fromValue = 25
+                slide.toValue = 175
+                slide.duration = 1
+                slide.autoreverses = true
+                slide.repeatCount = .infinity
+                slide.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                bar.add(slide, forKey: "activity")
+            }
+            stack.addArrangedSubview(rail)
+        }
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -835,7 +886,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         switch url.absoluteString {
         case "nxa://open-project": chooseProject()
         case "nxa://sign-in":
-            showStartup("Signing in…", detail: "nxa is opening your workspace.")
+            showStartup("Signing in…")
             openInterface()
         default:
             if url.scheme == "http" || url.scheme == "https" { NSWorkspace.shared.open(url) }
@@ -899,7 +950,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
-        if view === webView { updateWebTitlebar() }
+        guard view === webView else { return }
+        if view.superview == nil { showWindowContent(view) }
+        updateWebTitlebar()
     }
 
     func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -988,7 +1041,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         restarting = true
         serviceReady = false
         rebuildMenu()
-        showStartup("Restarting nxa…", detail: "The workspace will reopen when the service is ready.")
+        showStartup("Restarting workspace…")
         let process = server
         if process?.isRunning == true { process?.terminate() }
         let port = self.port
@@ -1010,18 +1063,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 return
             }
             if let project {
+                pendingProject = project
+                pendingExecution = nil
                 // A different startup project must not inherit cross-project grants.
                 if project.path != UserDefaults.standard.string(forKey: "projectRoot"),
                    var options = UserDefaults.standard.stringArray(forKey: "executionOptions"),
                    options.count == 11, validExecution(options) {
                     options[8] = "NXA_CONTAINER_ALLOCATION=dedicated"
                     options.removeLast()
-                    UserDefaults.standard.set(options, forKey: "executionOptions")
+                    pendingExecution = options
                 }
-                UserDefaults.standard.set(project.path, forKey: "projectRoot")
             }
             startServer()
         }
+    }
+
+    @objc private func useDefaultWorkspace() {
+        restartService(project: defaultProject)
     }
 
     @objc private func chooseProject() {

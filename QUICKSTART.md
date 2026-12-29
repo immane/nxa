@@ -98,6 +98,10 @@ and may incur provider charges.
 | Linux x86_64 | `python3 scripts/package-release.py --offline` | One `.tar.gz`: minified embedded Web through Server, TUI, live one-shot and both Headless modes; no desktop App |
 | Windows 11 x64 | `python -B packaging/windows/build.py --fetch-build-sdk --output-dir dist` | One portable ZIP: `nxa.exe` desktop App and the shared `nxa-cli.exe` console/backend ([prerequisites](packaging/windows/README.md)) |
 
+On Windows, `nxa.exe` opens `%USERPROFILE%\nxa-workspace` on first launch.
+Use **Open Project…** in the tray to change the remembered startup folder.
+The console still uses the working directory you launch it from.
+
 For a CI build without publication, run **Release** on the desired source ref
 and leave `tag` blank. Download the three platform artifacts and their SHA-256
 sidecars. Run the platform acceptance checks before tagging a release. Published
@@ -244,9 +248,12 @@ the installed app version. The
 menu can also restart the server, show logs, or quit (which stops the server).
 Restart can stop a stale `nxa-server` owned by the
 current user and listening on `127.0.0.1:8471`; other listeners are left alone.
-Local tools are off until you choose **Open Project…** in the menu bar or in
-Web Settings → Projects. Confirming a folder restarts the service, interrupts
-active tasks, and remembers the folder as the startup workspace. Add or switch
+Without a saved startup folder, the macOS App creates or reuses
+`~/nxa-workspace` and starts real tools scoped to that folder. Choose
+**Open Project…** in the menu bar or in Web Settings → Projects to switch.
+Confirming a folder restarts the service and interrupts active tasks. The
+App remembers the folder once the service is ready. If the saved folder is
+missing, choose another project or **Use Default Workspace**. Add or switch
 additional project folders in the Web client without restarting.
 
 New session project assignments are stored in `session-projects.json` beside

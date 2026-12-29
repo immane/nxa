@@ -81,7 +81,14 @@ Copy-Item target/x86_64-pc-windows-msvc/release/nxa.exe target/windows-desktop/R
 
 Use `build.py` for the portable release instead of these development commands.
 
-The launcher prompts for a project folder and asks the sibling Server for
+On first launch, the desktop creates or reuses `%USERPROFILE%\nxa-workspace`
+without opening the folder picker. Use **Open Project…** in the tray to
+switch. After the workspace loads, the launcher remembers the selected path
+in `HKCU\Software\nxa\StartupWorkspace`. If the saved folder is missing,
+choose the default workspace or select another folder. The launcher never
+recreates a missing custom project.
+
+The launcher asks the sibling Server for
 `--windows-beta` explicitly. An unavailable or invalid MXC component blocks
 startup; a pre-Beta read/list Server is not a substitute. Missing
 Evergreen Runtime prompts for the official download page only. The
@@ -146,7 +153,10 @@ created environment reports the expected private profile. No build step
 installs WebView2 on the user's machine.
 
 On a fresh profile, check the native startup screen before the workspace
-appears. Cancel the initial picker and use **Choose folder** to reopen it.
+appears. Confirm the default folder opens without a picker. Switch to a
+disposable project, quit and reopen, then quit and rename the project to
+check the missing-folder prompt. Check that cancelling the picker leaves
+the saved choice intact.
 The MXC hint describes a possible first download; the moving bar shows
 activity, not a measured download percentage. Check **Try again** after a
 startup failure and verify that the WebView appears only after navigation.
@@ -170,7 +180,8 @@ With MXC ready, on the Windows test machine run:
 python -B packaging/windows/acceptance_provider.py 'C:\path\to\extracted\package'
 ```
 
-Choose the disposable folder printed by the script and select
+Use **Open Project…** in the tray to choose the disposable folder printed
+by the script before sending any fixture commands. Select
 `nxa-windows-fixture` instead of **Demo script**. It accepts only synthetic
 requests on loopback, needs no account, leaves your real provider config
 alone, and never executes the proposed commands itself.
@@ -293,7 +304,7 @@ Deleting history is not secure erasure of NTFS backups or media.
 
 For package acceptance, run the loopback provider helper with `--relaunch`
 and leave a synthetic conversation open. Refresh and confirm its history
-is visible. Quit from the tray, choose the same checkout on relaunch, and
+is visible. Quit from the tray, confirm the same checkout reopens, and
 check that the conversation opens without picking it from the sidebar.
 Finally open a different disposable checkout and confirm the thread is
 neither opened nor listed there.

@@ -9,11 +9,13 @@
 #include <objbase.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 #include <windowsx.h>
 #include <wrl/client.h>
 
 #include <chrono>
+#include <cwchar>
 #include <future>
 #include <utility>
 #include <vector>
@@ -24,7 +26,9 @@ namespace {
 constexpr wchar_t kWindowClass[] = L"NXA.Workspace";
 constexpr UINT_PTR kTickTimer = 1;
 constexpr UINT_PTR kAnimationTimer = 2;
-constexpr UINT kChooseProject = WM_APP + 2;
+constexpr UINT kStartWorkspace = WM_APP + 2;
+constexpr wchar_t kSettings[] = L"Software\\nxa";
+constexpr wchar_t kStartupWorkspace[] = L"StartupWorkspace";
 constexpr wchar_t kRuntimePage[] = L"https://developer.microsoft.com/microsoft-edge/webview2/";
 
 enum class Phase { Idle, Spawn, Readiness, WebView, Login, Navigation, Running, Stop };
@@ -34,6 +38,40 @@ struct TaskResult {
     HRESULT status;
     std::wstring login_url;
 };
+
+bool ProjectDirectory(const std::wstring& path) {
+    // Accept only local absolute paths here. The Server binds every component
+    // and checks the volume and checkout identity before it enables tools.
+    if (path.size() < 4 || path[1] != L':' || path[2] != L'\\') return false;
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+           !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+bool DefaultWorkspace(std::wstring& path) {
+    PWSTR profile = nullptr;
+    const HRESULT hr = SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile);
+    if (SUCCEEDED(hr) && profile && *profile) path = std::wstring(profile) + L"\\nxa-workspace";
+    CoTaskMemFree(profile);
+    if (FAILED(hr) || path.empty()) return false;
+    if (!CreateDirectoryW(path.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        return false;
+    }
+    return ProjectDirectory(path);
+}
+
+LSTATUS ReadWorkspace(std::wstring& path) {
+    std::vector<wchar_t> text(32768);
+    DWORD bytes = static_cast<DWORD>(text.size() * sizeof(wchar_t));
+    const auto result = RegGetValueW(HKEY_CURRENT_USER, kSettings, kStartupWorkspace,
+                                     RRF_RT_REG_SZ, nullptr, text.data(), &bytes);
+    if (result != ERROR_SUCCESS) return result;
+    if (bytes < sizeof(wchar_t) || bytes % sizeof(wchar_t) ||
+        text[bytes / sizeof(wchar_t) - 1] != L'\0' ||
+        (std::wcslen(text.data()) + 1) * sizeof(wchar_t) != bytes) return ERROR_INVALID_DATA;
+    path = text.data();
+    return ProjectDirectory(path) ? ERROR_SUCCESS : ERROR_INVALID_DATA;
+}
 
 HRESULT PickProject(HWND owner, std::wstring& path) {
     Microsoft::WRL::ComPtr<IFileOpenDialog> picker;
@@ -83,7 +121,7 @@ public:
         SetWindowPos(created, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         action_ = CreateWindowExW(0, L"BUTTON", L"Choose folder",
-                                  WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0,
+                                  WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0,
                                   window_, nullptr, instance, nullptr);
         if (!action_ || !SetTimer(window_, kTickTimer, 100, nullptr)) {
             DestroyWindow(window_);
@@ -93,7 +131,7 @@ public:
         Layout();
         ShowWindow(window_, show == SW_HIDE ? SW_SHOWNORMAL : show);
         UpdateTray();
-        PostMessageW(window_, kChooseProject, 0, 0);
+        PostMessageW(window_, kStartWorkspace, 0, 0);
 
         MSG message{};
         while (GetMessageW(&message, nullptr, 0, 0) > 0) {
@@ -136,7 +174,8 @@ private:
         case WM_COMMAND:
             if (action_ && reinterpret_cast<HWND>(lparam) == action_ &&
                 HIWORD(wparam) == BN_CLICKED && phase_ == Phase::Idle) {
-                OnAction(failed_ ? TrayAction::Restart : TrayAction::OpenProject);
+                if (failed_ && project_.empty()) StartWorkspace();
+                else OnAction(failed_ ? TrayAction::Restart : TrayAction::OpenProject);
                 return 0;
             }
             break;
@@ -173,8 +212,8 @@ private:
             if (wparam == kTickTimer) Tick();
             else if (wparam == kAnimationTimer && Busy()) AnimateStartup(hwnd);
             return 0;
-        case kChooseProject:
-            OnAction(TrayAction::OpenProject);
+        case kStartWorkspace:
+            StartWorkspace();
             return 0;
         case WM_CLOSE:
             if (tray_.Available()) ShowWindow(window_, SW_HIDE);
@@ -272,6 +311,41 @@ private:
         return answer == IDYES && intent_ == Intent::None;
     }
 
+    void StartWorkspace() {
+        if (dialog_ || intent_ != Intent::None || phase_ != Phase::Idle) return;
+        std::wstring path;
+        const LSTATUS result = ReadWorkspace(path);
+        if (result != ERROR_SUCCESS) {
+            if (result != ERROR_FILE_NOT_FOUND && result != ERROR_PATH_NOT_FOUND) {
+                dialog_ = true;
+                const int answer = MessageBoxW(window_,
+                    L"The saved workspace is unavailable. Open the default nxa-workspace instead?\n"
+                    L"Choose No to select a different folder.", L"nxa", MB_YESNO | MB_ICONWARNING);
+                dialog_ = false;
+                if (intent_ != Intent::None) return;
+                if (answer != IDYES) {
+                    Status(L"Choose a project to get started.");
+                    Choose();
+                    return;
+                }
+                remember_ = true;
+            }
+            path.clear();
+            if (!DefaultWorkspace(path)) {
+                Status(L"Cannot open nxa-workspace. Choose another project folder.", true);
+                dialog_ = true;
+                const int answer = MessageBoxW(window_,
+                    L"Cannot create or open nxa-workspace in your profile. Choose another folder?",
+                    L"nxa", MB_YESNO | MB_ICONWARNING);
+                dialog_ = false;
+                if (answer == IDYES && intent_ == Intent::None) Choose();
+                return;
+            }
+        }
+        project_ = std::move(path);
+        Start();
+    }
+
     void Choose() {
         if (dialog_ || intent_ != Intent::None || phase_ == Phase::Stop) return;
         OnAction(TrayAction::Open);
@@ -289,6 +363,7 @@ private:
         }
         if (ConfirmRestart()) {
             project_ = std::move(selected);
+            remember_ = true;
             RequestStop(Intent::Restart);
         }
     }
@@ -445,12 +520,20 @@ private:
             KillTimer(window_, kAnimationTimer);
             SetTimer(window_, kTickTimer, 1000, nullptr);
             UpdateTray();
+            if (std::exchange(remember_, false) &&
+                RegSetKeyValueW(HKEY_CURRENT_USER, kSettings, kStartupWorkspace, REG_SZ,
+                                project_.c_str(), static_cast<DWORD>((project_.size() + 1) *
+                                                                     sizeof(wchar_t))) != ERROR_SUCCESS) {
+                MessageBoxW(window_, L"Workspace opened, but could not be saved for next launch.",
+                            L"nxa", MB_OK | MB_ICONWARNING);
+            }
         }
     }
 
     HWND window_ = nullptr;
     HWND action_ = nullptr;
-    const wchar_t* status_ = L"Choose a project to get started.";
+    const wchar_t* status_ = L"Preparing workspace…";
+    bool remember_ = false;
     bool failed_ = false;
     WorkspaceView view_;
     Tray tray_;

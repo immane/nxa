@@ -6,6 +6,10 @@ Keep nxa-cli.exe next to it. Run as a standard user, not as administrator.
 In a terminal in that directory, use .\nxa-cli.exe tui, server, or headless.
 The Windows Beta MXC workflow is provided by App/Server, not the TUI.
 
+First launch opens %USERPROFILE%\nxa-workspace automatically. Use Open
+Project... in the tray to choose a different startup folder. The desktop
+remembers it after the workspace opens successfully.
+
 MXC ships separately. On first startup, nxa needs network access to obtain
 the pinned MXC component from its GitHub Release if it is not already
 installed. A complete verified installation can be reused offline. If the

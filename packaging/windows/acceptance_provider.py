@@ -206,7 +206,7 @@ def main():
         threading.Thread(target=listener.serve_forever, daemon=True).start()
         try:
             env = {**os.environ, "NXA_CONFIG": str(config), TOKEN_ENV: TOKEN}
-            print(f"Choose this disposable folder in nxa: {project}", flush=True)
+            print(f"Use tray > Open Project to switch to this disposable folder before testing: {project}", flush=True)
             print(f"Select {MODEL}; send hello to check the connection.", flush=True)
             print("Send fixture write in Read only (denied, no file), then in Auto in project (no approval, marker created).", flush=True)
             print("In Auto in project, try fixture protected and fixture cancel; see the Windows README.", flush=True)
@@ -216,7 +216,7 @@ def main():
             command = [str(app / "nxa.exe")]
             status = subprocess.run(command, cwd=app, env=env).returncode
             if status == 0 and args.relaunch:
-                print(f"Reopen {project}; check the last saved thread opens automatically.", flush=True)
+                print(f"Check {project} and its last saved thread reopen automatically.", flush=True)
                 status = subprocess.run(command, cwd=app, env=env).returncode
             return status
         finally:
