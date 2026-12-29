@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Licencia: MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="Etapa: Beta" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="Etapa: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -460,7 +460,7 @@ deshace los cambios. La ejecución en contenedores es experimental.
 
 ## Estado del proyecto
 
-**v0.6.0-beta está publicada.** La serie `0.6.x` se centra en
+**v0.6.1-beta.** La serie `0.6.x` se centra en
 correcciones y compatibilidad. El control de extensiones a nivel de aplicación
 sigue siendo experimental y opcional. Consulta las
 [notas de la versión](../releases/v0.6.0-beta.md), las

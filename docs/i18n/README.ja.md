@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="ライセンス: MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="ステージ: ベータ" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="ステージ: ベータ" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -354,7 +354,7 @@ sequenceDiagram
 
 ## プロジェクトの状態
 
-**v0.6.0-beta はリリースされました。** `0.6.x` 系列は修正と互換性に重点を置いています。アプリケーションレベルの拡張制御は引き続き実験的でオプトインです。[リリースノート](../releases/v0.6.0-beta.md)、[プラットフォームチェックとリリース記録](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)、[コントリビュートガイド](../../CONTRIBUTING.md)を参照してください。
+**v0.6.1-beta.** `0.6.x` 系列は修正と互換性に重点を置いています。アプリケーションレベルの拡張制御は引き続き実験的でオプトインです。[リリースノート](../releases/v0.6.0-beta.md)、[プラットフォームチェックとリリース記録](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)、[コントリビュートガイド](../../CONTRIBUTING.md)を参照してください。
 
 ### テストとエビデンス
 

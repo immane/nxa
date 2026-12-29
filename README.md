@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="docs/releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="Stage: Beta" /></a>
+  <a href="docs/releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="Stage: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -463,7 +463,7 @@ changes. Container execution is experimental. [Security](SECURITY.md) ·
 
 ## Project Status
 
-**v0.6.0-beta is released.** The `0.6.x` series focuses on fixes
+**v0.6.1-beta.** The `0.6.x` series focuses on fixes
 and compatibility. Application-level extension control remains experimental
 and opt-in. See the [release notes](docs/releases/v0.6.0-beta.md),
 [platform checks and release record](docs/tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria),

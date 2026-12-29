@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="许可证：MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="阶段：Beta" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="阶段：Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -348,7 +348,7 @@ sequenceDiagram
 
 ## 项目状态
 
-**v0.6.0-beta 已发布。** `0.6.x` 系列专注于修复和兼容性。应用级扩展控制仍属实验性功能，需显式启用。请参阅[发布说明](../releases/v0.6.0-beta.md)、[平台检查和发布记录](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)以及[参与贡献指南](../../CONTRIBUTING.md)。
+**v0.6.1-beta.** `0.6.x` 系列专注于修复和兼容性。应用级扩展控制仍属实验性功能，需显式启用。请参阅[发布说明](../releases/v0.6.0-beta.md)、[平台检查和发布记录](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)以及[参与贡献指南](../../CONTRIBUTING.md)。
 
 ### 测试与证据
 

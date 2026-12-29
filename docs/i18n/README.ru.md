@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Лицензия: MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="Стадия: Beta" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="Стадия: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -472,7 +472,7 @@ sequenceDiagram
 
 ## Статус проекта
 
-**v0.6.0-beta выпущена.** Серия `0.6.x` сосредоточена на
+**v0.6.1-beta.** Серия `0.6.x` сосредоточена на
 исправлениях и совместимости. Управление расширениями на уровне приложений
 остаётся экспериментальным и включается по желанию. См. [примечания к
 выпуску](../releases/v0.6.0-beta.md), [проверки платформ и отчёт о

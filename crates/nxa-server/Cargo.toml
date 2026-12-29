@@ -1,6 +1,6 @@
 [package]
 name = "nxa-server"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 edition = "2024"
 autotests = false
 autobins = false
