@@ -31,7 +31,7 @@
       "execution": "local",
       "strict_tools": false,
       "server_port": 8471,
-      "server_tools": "fake"
+      "server_tools": "none"
     }
   },
   "tui": {

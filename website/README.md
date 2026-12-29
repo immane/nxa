@@ -182,8 +182,11 @@ flowchart TB
 - **WebVM Worker**: runs v86 off the main thread and validates every guest-port
   request (method, path, headers, port allowlist and size) before using the
   authenticated hvc3 channel.
-- **Guest agent**: spawns the nxa TUI, shell and server, injects per-boot
-  authority, and exposes the provider relay on hvc0.
+- **Guest agent**: spawns the independent Playground's nxa TUI, shell and
+  server (started with `--tools real --tools-root /workspace`), injects
+  per-boot authority, and exposes the provider relay on hvc0. The WebVM guest
+  is built and distributed separately from native macOS, Windows and Linux
+  production packages.
 - **Provider bridge**: browser direct HTTPS/SSE requests are limited to origins
   admitted by the manifest; no server-side inference proxy exists. The bridge
   allows 60 seconds for response headers and 60 seconds between nonempty

@@ -163,6 +163,9 @@ jobs:
       - name: Build CLI for extension tests
         run: cargo build -p nxa-cli --locked --offline
 
+      - name: Check CLI with local TUI test fixtures enabled separately
+        run: cargo check -p nxa-cli -p nxa-tui-local --all-targets --locked --offline
+
       - name: Rust extension SDK and private Headless session
         env:
           NXA_TEST_BINARY: ${{ github.workspace }}/target/debug/nxa
@@ -223,11 +226,8 @@ jobs:
       - name: Test nxa Web confirmation build patch
         run: node --test website/scripts/nxa-web-confirm-patch.test.mjs
 
-      - name: Test nxa Web themes, palette contrast and session tasks
-        run: |
-          node --test crates/nxa-server/tests/web_themes.mjs \
-            crates/nxa-server/tests/web_palettes.mjs \
-            crates/nxa-server/tests/web_tasks.mjs
+      - name: Test nxa Web client
+        run: node --test crates/nxa-server/tests/web_*.mjs
 
       - name: Build Next.js website
         env:

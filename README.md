@@ -270,9 +270,11 @@ not yet published. The terminal runs without MXC.
 
 Run `nxa server` (`.\nxa-cli.exe server` in the Windows ZIP) and open
 [http://127.0.0.1:8471/](http://127.0.0.1:8471/) to explore the interface.
-The server includes the Web client. By default, workspace tools are off. On
-Linux and macOS, a standalone `nxa server` started with `--tools real` and its
-required authentication token creates or reuses `~/nxa-workspace` as its
+The server includes the Web client. By default, workspace tools and the
+project catalog are off (`--tools none`); the removed `--tools fake` is
+rejected with guidance to use `--tools none`. On Linux and macOS, a standalone
+`nxa server` started with `--tools real` and its required authentication token
+creates or reuses `~/nxa-workspace` as its
 default workspace when no tools root is selected, instead of the current
 directory. An explicit `--tools-root` overrides `defaults.launch.tools_root`,
 and an unavailable explicit root fails startup without fallback; callers that
@@ -285,6 +287,9 @@ To chat, including with **Free (Auto)**, set `NXA_SERVER_TOKEN` to a random
 64-character hexadecimal token. Start `nxa server --auth-token-env NXA_SERVER_TOKEN`
 and enter the same token in **Settings**.
 This authenticates your browser to the local server, not to the model provider.
+With a configured model, the client opens the real workspace directly; with no
+configured model it opens Provider setup while consent-gated Free (Auto) remains
+available, and it never starts a simulated conversation.
 See [Web setup](docs/design/14-web-client.md) for project tools and permissions.
 
 ## Architecture

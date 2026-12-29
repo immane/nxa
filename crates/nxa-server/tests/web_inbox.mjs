@@ -384,6 +384,17 @@ test('Windows Beta can switch task modes', () => {
   assert.match(dom.toolsModeAuto.title, /PowerShell commands require approval/);
 });
 
+test('disabled workspace mode reports no workspace access without project tools', () => {
+  const { state, dom, update } = toolsModeFixture();
+  state.projects = { mode: 'none', enabled: false };
+  update();
+  assert.equal(dom.toolsMode.hidden, false);
+  assert.equal(dom.toolsMode.disabled, true);
+  assert.equal(dom.toolsMode.textContent, 'Tools disabled');
+  assert.equal(dom.toolsMode.title, 'No workspace access.');
+  assert.match(source, /none: \['Tools disabled', 'No workspace access\.'\]/);
+});
+
 test('child completion renders as a helper card through the safe Markdown path', () => {
   const functions = source.slice(source.indexOf('function renderChildCompletion('), source.indexOf('function renderHistory('))
     + source.slice(source.indexOf('const DELEGATE_ROLES'), source.indexOf('function finishDelegateTool('));

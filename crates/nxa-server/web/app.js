@@ -236,6 +236,7 @@ const dom = {
 
 const state = {
   connected: false,
+  hasAuthenticated: false,
   connecting: false,
   credential: '',
   freeConsent: false,
@@ -1543,7 +1544,7 @@ function configModeLabel(mode) {
       return 'Windows Beta (MXC)';
     case 'container':
       return 'Container tools';
-    case 'fakes':
+    case 'none':
       return 'Tools disabled';
     default:
       return 'Unknown tool mode';
@@ -2512,6 +2513,7 @@ async function connect(candidate) {
 
   const generation = ++state.connectGeneration;
   const previous = { connected: state.connected, credential: state.credential };
+  let offerProviderSetup = false;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
   state.connecting = true;
@@ -2567,6 +2569,10 @@ async function connect(candidate) {
         }
       }, 0);
     }
+    if (candidate && generation === state.connectGeneration) {
+      offerProviderSetup = !state.hasAuthenticated && !last;
+      state.hasAuthenticated = true;
+    }
     return true;
   } catch (error) {
     if (generation !== state.connectGeneration) return false;
@@ -2614,6 +2620,12 @@ async function connect(candidate) {
       updateControls();
       if (state.connected && state.savedView && !currentSavedView(state.savedView)) {
         void openSavedSession(state.savedView.id);
+      }
+      if (offerProviderSetup && !state.session && !state.savedView
+          && !state.choices.some((choice) => choice.provider !== '@free')) {
+        selectSettingsSection('providers-block');
+        if (!state.config?.providers?.length) resetProviderForm({ open: true });
+        if (!dom.settings.open) dom.openSettings.click();
       }
     }
   }
@@ -8265,7 +8277,7 @@ function updateToolsModeChip() {
     'windows-beta': state.projects?.automatic_creation === true
       ? ['Auto in project · Windows Beta', `Project reads and new files run automatically. ${state.projects?.automatic_commands === true ? 'PowerShell commands run automatically through MXC.' : 'PowerShell commands require approval.'} Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.`]
       : ['Ask first · Windows Beta', 'New files and PowerShell commands require approval. Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.'],
-    fakes: ['Tools disabled', 'No workspace access.'],
+    none: ['Tools disabled', 'No workspace access.'],
     container: ['Build', 'Container Build: project edits and commands run in the managed container. Plan uses a separate read-only workload, so it does not stop Build.'],
   };
   const entry = labels[mode];

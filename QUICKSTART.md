@@ -22,11 +22,12 @@ add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile if needed,
 or run `~/.local/bin/nxa` immediately. Windows installs under
 `%LOCALAPPDATA%\Programs\nxa\bin` and updates your user PATH.
 
-Run `nxa` in a project. With no model, the TUI opens **Connect a provider**.
-Choose **Free (Auto)** for keyless online access, or pick a service and
-press Enter, then paste a key and press Enter. A detected
-environment variable can be used by pressing Enter without pasting; only its
-name is saved. Local Ollama needs no key. Connecting requests the model
+Run `nxa` in a project. With a configured model, the TUI opens the real
+workspace directly. With no model, it opens **Connect a provider** and never
+starts a simulated conversation. Choose **Free (Auto)** for keyless online
+access, or pick a service and press Enter, then paste a key and press Enter. A
+detected environment variable can be used by pressing Enter without pasting;
+only its name is saved. Local Ollama needs no key. Connecting requests the model
 directory, not a chat completion. A recommended available model is selected
 automatically; otherwise choose one with the arrow keys. If discovery fails,
 retry or press Tab to enter an unverified model ID. Esc skips setup; submitting
@@ -406,9 +407,11 @@ stderr after terminal restoration, even if its earlier notice was scrolled out
 of view.
 
 The TUI uses real development tools rooted at the working directory and private
-local history. Without a model, the integrated terminal opens setup: choose
-Free after reviewing the consent prompt, or use `:connect` to add a provider.
-Startup never submits a prompt. Provider credentials are resolved at submission.
+local history. With a configured model, it opens the real workspace directly.
+Without a model, the integrated terminal opens provider setup: choose Free
+after reviewing the consent prompt, or use `:connect` to add a provider. It
+does not start a simulated conversation, and startup never submits a prompt.
+Provider credentials are resolved at submission.
 
 ## Use a configured model in the TUI
 
@@ -612,16 +615,22 @@ checked periodically, so an eligible idle session may remain until the next pass
 
 Existing startup options can also have defaults under `defaults.launch` or the
 selected profile's `launch`: `execution` (`local` or `container`),
-`strict_tools`, `tools_root`, `server_port`, `server_tools` (`fake` or `real`),
-`session_store`, and `auth_token_env` (an environment-variable **name**, never
-the token). Container image references remain in the provider/model config or
-CLI because that is where they are already stored. An explicit CLI option wins;
-otherwise launch settings apply, then the existing built-in behavior. For
-example, setting `execution` to `container` and the two image references allows
-TUI startup without repeating `--execution container`; `--execution local`
-still forces local execution. These are startup-only defaults, not hot reload or
-permission-policy overrides. `strict_tools: true` can tighten execution; config
-cannot disable strict mode selected by `--strict-tools`.
+`strict_tools`, `tools_root`, `server_port`, `server_tools` (`none` or `real`;
+default `none`), `session_store`, and `auth_token_env` (an environment-variable
+**name**, never the token). The server CLI accepts `--tools none` or
+`--tools real` and defaults to `none`; with `none`, workspace tools and the
+project catalog are disabled and no workspace path is exposed. The removed
+`fake`/`fakes` values are rejected with guidance to use `none`/`--tools none`;
+they are never reinterpreted as real tools. Container and benchmark selection
+require `--tools real`. Container image references remain in the provider/model
+config or CLI because that is where they are already stored. An explicit CLI
+option wins; otherwise launch settings apply, then the existing built-in
+behavior. For example, setting `execution` to `container` and the two image
+references allows TUI startup without repeating `--execution container`;
+`--execution local` still forces local execution. These are startup-only
+defaults, not hot reload or permission-policy overrides. `strict_tools: true`
+can tighten execution; config cannot disable strict mode selected by
+`--strict-tools`.
 
 Tool budgets belong in `defaults.tools` or `profiles.tui.tools` /
 `profiles.server.tools`: `list_entry_limit` defaults to 10,000 entries (range
@@ -641,7 +650,9 @@ cargo run -p nxa-tui --locked --offline -- --tools-root /path/to/project
 ```
 
 `--tools-root` names the project root. TUI and Headless keep their existing
-root rules. On Linux and macOS, a standalone `nxa server` started with
+root rules. With the server default `--tools none`, workspace tools and the
+project catalog are disabled; no workspace is created or exposed. On Linux and
+macOS, a standalone `nxa server` started with
 `--tools real` and its required authentication token creates or reuses
 `~/nxa-workspace` when no CLI or configured root is selected, instead of the
 current directory. Callers that intend to use the current directory must pass
@@ -1089,7 +1100,9 @@ frontend install or build). It connects to `/health`, `/config`, and `/projects`
 on load, lets you choose a configured model and project, creates a session on
 the first message, and then uses the loopback HTTP and SSE APIs for the live
 transcript, tool activity, approvals, cancellation, usage, and terminal outcome.
-If no model is selectable, the model menu offers [Free (Auto)](#free-auto).
+On an initial authenticated connection with no selectable configured model,
+Provider setup opens while [Free (Auto)](#free-auto) remains available in the
+model menu after consent; no simulated conversation starts.
 
 On narrow screens, choose the project in the top bar before starting a
 conversation. Tap **+** for **Attach files**, **Commands** (with an empty
@@ -1241,7 +1254,8 @@ read -s NXA_SERVER_TOKEN
 export NXA_SERVER_TOKEN
 ```
 
-Workspace tools stay disabled unless `--tools real` is also passed. This
+Workspace tools default to `--tools none` and stay disabled unless
+`--tools real` is also passed. This
 creates a private, temporary curl config so the expanded credential is not
 present in curl's command-line arguments. The trap removes the file on exit:
 

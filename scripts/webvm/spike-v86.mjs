@@ -559,7 +559,7 @@ try {
   const token = 'ab'.repeat(32);
   await command(`export NXA_TOKEN=${token}; echo P0_TOKEN_SET`, 'P0_TOKEN_SET');
   const serverLog = await command(
-    '(cd /workspace && nxa server --port 0 --tools fake >/tmp/server.log 2>&1) & sleep 2; cat /tmp/server.log; echo P0_SERVER_LOG',
+    '(cd /workspace && nxa server --port 0 --tools none >/tmp/server.log 2>&1) & sleep 2; cat /tmp/server.log; echo P0_SERVER_LOG',
     'P0_SERVER_LOG',
   );
   const portMatch = serverLog.match(/127\.0\.0\.1:(\d+)/);

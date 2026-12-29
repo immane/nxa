@@ -45,7 +45,7 @@ const MAX_CONNECTIONS: usize = 64;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: nxa-server [--port N] [--config PATH] [--base-config PATH] [--config-overlay PATH ...] [--check-config|--print-effective-config] [--session-store DIRECTORY] [--tools fake|real] [--tools-root PATH] [--strict-tools] [--network enabled|disabled] [--execution local|container] [--gateway-image IMAGE@sha256:DIGEST] [--container-image IMAGE@sha256:DIGEST] [--benchmark-pilot] [--auth-token-env NAME] [--help]"
+        "usage: nxa-server [--port N] [--config PATH] [--base-config PATH] [--config-overlay PATH ...] [--check-config|--print-effective-config] [--session-store DIRECTORY] [--tools none|real] [--tools-root PATH] [--strict-tools] [--network enabled|disabled] [--execution local|container] [--gateway-image IMAGE@sha256:DIGEST] [--container-image IMAGE@sha256:DIGEST] [--benchmark-pilot] [--auth-token-env NAME] [--help]"
     );
     eprintln!("  Serves the loopback API on 127.0.0.1:N (default {DEFAULT_PORT}).");
     eprintln!("  --config overrides NXA_CONFIG and the platform config path.");
@@ -69,7 +69,7 @@ fn usage() -> ! {
     );
     #[cfg(unix)]
     eprintln!(
-        "  real tools default to development mode; --strict-tools requires approval for writes/exec. The default --tools fake disables workspace tools."
+        "  real tools default to development mode; --strict-tools requires approval for writes/exec. The default --tools none disables workspace tools."
     );
     #[cfg(not(unix))]
     eprintln!(
@@ -156,6 +156,8 @@ enum CliAction {
         check_config: bool,
         print_effective_config: bool,
     },
+    /// Print the obsolete tool-mode migration diagnostic and exit 2.
+    ObsoleteToolsMode,
     /// Print usage and exit 2.
     Usage,
 }
@@ -301,7 +303,8 @@ fn parse_args(argv: &[String]) -> CliAction {
             "--print-effective-config" => print_effective_config = true,
             "--tools" => match args.next().map(String::as_str) {
                 Some("real") => tools = Some(nxa_config::ServerToolsMode::Real),
-                Some("fake") => tools = Some(nxa_config::ServerToolsMode::Fake),
+                Some("none") => tools = Some(nxa_config::ServerToolsMode::Disabled),
+                Some("fake" | "fakes") => return CliAction::ObsoleteToolsMode,
                 _ => return CliAction::Usage,
             },
             "--tools-root" => match args.next() {
@@ -527,6 +530,10 @@ pub fn run(argv: &[String]) {
             check_config,
             print_effective_config,
         ),
+        CliAction::ObsoleteToolsMode => {
+            eprintln!("nxa-server: obsolete tool mode; use --tools none");
+            std::process::exit(2);
+        }
         CliAction::Usage => usage(),
     };
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
@@ -1282,7 +1289,9 @@ mod cov_main_args {
                 tools_root,
                 ..
             } => (port, config, tools, tools_root),
-            CliAction::Usage => panic!("expected a run action for {args:?}"),
+            CliAction::ObsoleteToolsMode | CliAction::Usage => {
+                panic!("expected a run action for {args:?}")
+            }
         }
     }
 
@@ -1575,13 +1584,30 @@ mod cov_main_args {
         );
     }
 
-    /// `--tools` selects the executor with no root by default; `fake` is
+    /// `--tools` selects the executor with no root by default; `none` is
     /// explicit and equivalent to omitting the flag.
     #[test]
-    fn tools_flag_selects_fake_by_default_and_real_on_request() {
+    fn tools_flag_selects_none_by_default_and_real_on_request() {
         assert_eq!(tools(&[]), (false, None));
-        assert_eq!(tools(&["--tools", "fake"]), (false, None));
+        assert_eq!(tools(&["--tools", "none"]), (false, None));
         assert_eq!(tools(&["--tools", "real"]), (true, None));
+        assert!(matches!(
+            parse_args(&argv(&["--tools", "none"])),
+            CliAction::Run {
+                tools: Some(nxa_config::ServerToolsMode::Disabled),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn legacy_fake_tools_are_rejected_with_migration_message() {
+        for legacy in ["fake", "fakes"] {
+            assert!(matches!(
+                parse_args(&argv(&["--tools", legacy])),
+                CliAction::ObsoleteToolsMode
+            ));
+        }
     }
 
     /// `--tools-root` names the jail explicitly and combines with `--tools

@@ -946,7 +946,7 @@ impl Server {
             session_projects: Mutex::new(None),
             run_models: Mutex::new(HashMap::new()),
             completion_watchers: Arc::new(AtomicUsize::new(0)),
-            tools_mode: ToolsMode::Fakes,
+            tools_mode: ToolsMode::Disabled,
             #[cfg(all(unix, feature = "container"))]
             container_manager: None,
             #[cfg(all(unix, feature = "container"))]
@@ -1172,7 +1172,7 @@ impl Server {
         }
         #[cfg(not(unix))]
         match &mode {
-            ToolsMode::Fakes => {}
+            ToolsMode::Disabled => {}
             ToolsMode::RealFiles { root } => {
                 nxa_tools::windows_workspace_read_tools(root, &self.tools_settings)?;
             }
@@ -1993,7 +1993,7 @@ impl Server {
         #[cfg(any(unix, test, feature = "testing"))]
         let mut assembly = assembly;
         #[cfg(any(test, feature = "testing"))]
-        if self.scripted && matches!(self.tools_mode, ToolsMode::Fakes) {
+        if self.scripted && matches!(self.tools_mode, ToolsMode::Disabled) {
             assembly.tools = nxa_fakes::session_tools();
         }
         #[cfg(unix)]
@@ -2285,7 +2285,7 @@ impl Server {
                         && crate::web::asset(request.route_path()).is_some());
                 let required = !public
                     && (self.auth_token.is_some()
-                        || !matches!(self.tools_mode, ToolsMode::Fakes)
+                        || !matches!(self.tools_mode, ToolsMode::Disabled)
                         || !self
                             .config
                             .lock()
@@ -3477,7 +3477,7 @@ impl Server {
                 };
                 (mode, true, Some(root))
             }
-            ToolsMode::Fakes => ("fakes", false, None),
+            ToolsMode::Disabled => ("none", false, None),
             #[cfg(all(unix, feature = "container"))]
             ToolsMode::Container { root, .. } if self.catalog_root().is_some() => {
                 ("container", true, Some(root))
@@ -3492,10 +3492,10 @@ impl Server {
             "enabled": enabled,
             "mode": mode,
             "writable_helpers": mode == "development" && self.auth_token.is_some(),
-            "network_access": if matches!(mode, "fakes" | "windows-read-only") { Value::Null } else { Value::Bool(self.tools_settings.network_access) },
+            "network_access": if matches!(mode, "none" | "windows-read-only") { Value::Null } else { Value::Bool(self.tools_settings.network_access) },
             "projects": [],
         });
-        if self.desktop_launcher && mode == "fakes" {
+        if self.desktop_launcher && mode == "none" {
             document["desktop_project_picker"] = Value::Bool(true);
         }
         #[cfg(unix)]
@@ -6531,6 +6531,58 @@ mod tests {
     use nxa_config::{AdapterKind, CredentialRef, ModelEntry, ProviderProfile};
     use nxa_core::{ErrorCategory, FinishReason, ToolRegistration, TurnId};
     use nxa_runtime::RuntimeConfig;
+
+    #[test]
+    fn default_tools_are_disabled_and_serialized_as_none() {
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let server = Server::new(executor.handle().clone());
+        assert_eq!(server.tools_mode, ToolsMode::Disabled);
+        let body: Value = serde_json::from_slice(&server.projects_body()).unwrap();
+        assert_eq!(body["mode"], "none");
+        assert_eq!(body["enabled"], false);
+        assert!(body["network_access"].is_null());
+        assert!(body.get("default").is_none());
+        assert!(body["projects"].as_array().unwrap().is_empty());
+        let assembly = server
+            .session_assembly(None)
+            .ok()
+            .expect("disabled tools assemble cleanly");
+        assert!(assembly.tools.is_empty());
+        assert!(assembly.workspace.is_none());
+        assert_eq!(
+            server
+                .create_session_in_project(None, None, "default")
+                .unwrap_err()
+                .status(),
+            400
+        );
+    }
+
+    #[test]
+    fn scripted_test_fixtures_keep_test_tools_without_enabling_projects() {
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let server = Server::scripted_for_tests(executor.handle().clone());
+        assert_eq!(server.tools_mode, ToolsMode::Disabled);
+        let assembly = server
+            .session_assembly(None)
+            .ok()
+            .expect("scripted test tools assemble cleanly");
+        assert!(!assembly.tools.is_empty());
+        assert!(assembly.workspace.is_none());
+        assert_eq!(
+            server
+                .create_session_in_project(None, None, "default")
+                .unwrap_err()
+                .status(),
+            400
+        );
+    }
 
     #[test]
     fn diagnostic_endpoints_do_not_include_request_values() {

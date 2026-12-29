@@ -125,13 +125,13 @@
 //!   original adapters and tool roots.
 //! - `GET /projects` reports whether local real tools are enabled, the tool
 //!   mode, the reserved startup workspace, and admitted project roots. It
-//!   exposes no project paths in fake or container mode. Each entry reports
+//!   exposes no project paths in disabled or container mode. Each entry reports
 //!   `available`; a persisted entry whose directory disappeared keeps its ID
 //!   and name but cannot bind a session or browse files until it validates
 //!   again. Live reads and session creation reload the persisted catalog so
 //!   additions from other clients are visible without restarting.
 //!   `network_access` reports the startup tool-network setting (`null` for
-//!   fake tools and Windows read/list-only mode); it does not describe
+//!   disabled tools and Windows read/list-only mode); it does not describe
 //!   provider networking or a live toggle.
 //! - `POST /projects` with `{"name":"...","path":"/absolute/dir"}` admits one
 //!   existing canonical directory. The filesystem root, home/ancestor paths,

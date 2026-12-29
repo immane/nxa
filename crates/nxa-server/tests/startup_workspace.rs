@@ -176,7 +176,7 @@ fn non_serving_startups_do_not_create_default_workspace() {
     invalid.env(AUTH_ENV, "invalid");
     assert!(!run(invalid).status.success());
     assert!(!f.workspace.exists());
-    let server = start(command(&f, false, &["--tools", "fake"]));
+    let server = start(command(&f, false, &["--tools", "none"]));
     assert!(!f.workspace.exists());
     drop(server);
     let output = run(command(&f, true, &["--check-config"]));

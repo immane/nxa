@@ -17,10 +17,10 @@ test('project settings display reported tool networking without guessing old-ser
   };
   dom.projectForm = { setAttribute() {} };
   const context = vm.createContext({
-    state, dom, configModeLabel: () => 'Development tools',
+    state, dom,
     node: (tag, _class, text) => ({ tag, text }),
   });
-  vm.runInContext(source.slice(source.indexOf('function renderProjectsList('), source.indexOf('function renderProviderList(')), context);
+  vm.runInContext(source.slice(source.indexOf('function configModeLabel('), source.indexOf('function renderProviderList(')), context);
   for (const [value, label] of [[undefined, 'not reported'], [true, 'enabled (host reachability)'], [false, 'disabled']]) {
     state.projects.network_access = value;
     vm.runInContext('renderProjectsList()', context);
@@ -59,8 +59,11 @@ test('project settings display reported tool networking without guessing old-ser
   vm.runInContext('renderProjectsList()', context);
   assert.match(dom.projectsNote.textContent, /Managed Shared allocation.*tool network enabled/);
   assert.match(dom.projectsNote.textContent, /api \(rw\), docs \(ro\)/);
-  state.projects = { enabled: false, mode: 'fakes' };
+  state.projects = { enabled: false, mode: 'none' };
   vm.runInContext('renderProjectsList()', context);
+  assert.match(dom.projectsNote.textContent, /Real tools are not enabled/);
+  assert.equal(context.configModeLabel('none'), 'Tools disabled');
+  assert.equal(context.configModeLabel('fakes'), 'Unknown tool mode');
   assert.deepEqual(dom.projectList.children, []);
   state.projects.desktop_project_picker = true;
   vm.runInContext('renderProjectsList()', context);
@@ -68,6 +71,7 @@ test('project settings display reported tool networking without guessing old-ser
   assert.deepEqual(dom.projectList.children, [
     { tag: 'a', text: 'Open Project…', href: 'nxa://open-project' },
   ]);
+  assert.doesNotMatch(source, /fakes/);
 });
 
 test('container settings list the server startup configuration', () => {

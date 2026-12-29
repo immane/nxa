@@ -2,8 +2,8 @@
 //!
 //! This crate owns every concrete execution dependency: runtime, providers,
 //! tools, session store, delegation, bootstrap assembly, container image
-//! resolution and the scripted demo fakes. The `nxa-tui` client links it only
-//! through the default `in-process` feature.
+//! resolution and test-only scripted fixture fakes. The `nxa-tui` client links
+//! it only through the default `in-process` feature.
 
 #![forbid(unsafe_code)]
 
@@ -314,10 +314,9 @@ pub fn tui_mutation_ownership() -> &'static nxa_tools::MutationOwnership {
     OWNERSHIP.get_or_init(nxa_tools::MutationOwnership::default)
 }
 
-/// Per-run resolution outcome. `Demo` (nothing selected) keeps the
-/// historic scripted script; `Failed` carries a static diagnostic for a
-/// selection that exists but is unusable, so a missing credential is an
-/// explicit terminal error instead of a silent fake run.
+/// Per-run resolution outcome. `Failed` carries a static diagnostic for an
+/// unusable selection, so a missing credential is an explicit terminal error
+/// instead of a silent fallback.
 pub enum LiveResolve {
     #[cfg(any(test, feature = "testing"))]
     Demo,
@@ -466,20 +465,18 @@ pub fn live_failure(category: ErrorCategory, message: &'static str) -> ProviderE
     )
 }
 
-/// Demo-or-live provider: serves a fresh scripted demo script for every
-/// run while nothing is selected, and the configured OpenAI-compatible
-/// adapter once the slot's selection resolves. The shared `FakeProvider`
-/// consumes its script queue across calls, so without a reset the second
-/// task in one process would observe an exhausted script and fail
-/// instantly. Resetting per run-id keeps each demo task replayable; real
-/// adapters never replay.
+/// Per-run provider: resolves the configured OpenAI-compatible adapter from
+/// the slot's shared selection, while test fixtures may serve a fresh
+/// scripted response for each run. The shared `FakeProvider` consumes its
+/// script queue across calls, so test runs reset per run-id; real adapters
+/// never replay.
 ///
 /// Resolution happens per run (not per process) from the slot's shared
 /// selection, so model switches apply to the next run. Environment
 /// credentials are inherited at process startup; exporting in another
 /// shell cannot update this process. An unusable selection (missing
 /// credential, invalid endpoint) fails the run with an explicit terminal
-/// error: it never falls back to a silent fake.
+/// error: it never falls back to a simulated provider.
 pub struct PerRunProvider {
     capabilities: ProviderCapabilities,
     binding: LiveHandle,
@@ -502,9 +499,8 @@ pub struct PerRunState {
 }
 
 impl PerRunProvider {
-    /// Demo-only wiring: the shared selection carries no models, so every
-    /// run serves the scripted demo. Unit tests use this; production uses
-    /// [`PerRunProvider::live`].
+    /// Test-only wiring: the shared selection carries no models, so every run
+    /// serves the scripted fixture. Production uses `live_with_bindings`.
     #[cfg(any(test, feature = "testing"))]
     pub fn new() -> Self {
         Self::live(Arc::new(Mutex::new(LiveSelection {
@@ -662,8 +658,8 @@ impl ProviderPort for PerRunProvider {
     }
 
     fn supports_incremental_streaming(&self) -> bool {
-        // The live path forwards wire deltas; demo providers may replay
-        // their completed prefix, without changing authoritative validation.
+        // The live path forwards wire deltas; test fixtures may replay their
+        // completed prefix, without changing authoritative validation.
         true
     }
 
@@ -737,11 +733,14 @@ impl PerRunProvider {
         summary: bool,
     ) -> Vec<ProviderEvent> {
         let provider = {
-            let mut current = self.current.lock().expect("demo provider lockable");
+            let mut current = self.current.lock().expect("per-run provider lockable");
             if current.run.as_ref() != Some(request.run()) {
                 current.run = Some(request.run().clone());
                 let selection = take_selection_for_run(&self.binding, request.run());
-                if !selection.demo && selection.active_model.is_some() {
+                let live = selection.active_model.is_some();
+                #[cfg(any(test, feature = "testing"))]
+                let live = live && !selection.demo;
+                if live {
                     let mut bindings = self.run_bindings.lock().expect("run bindings lockable");
                     bindings.clear();
                     bindings.insert(request.run().clone(), selection.clone());
@@ -860,7 +859,7 @@ pub fn build_live_runtime_with_store(
         }
         ExecutionMode::Local => match &session_config.tools_root {
             #[cfg(any(test, feature = "testing"))]
-            None => (nxa_bootstrap::session::ToolsMode::Fakes, None),
+            None => (nxa_bootstrap::session::ToolsMode::Disabled, None),
             #[cfg(not(any(test, feature = "testing")))]
             None => return Err(io::Error::other("workspace root is unavailable")),
             Some(root) => {
@@ -900,7 +899,7 @@ pub fn build_live_runtime_with_store(
             None => io::Error::other(error.message()),
         })?;
     #[cfg(any(test, feature = "testing"))]
-    let tools = if matches!(mode, nxa_bootstrap::session::ToolsMode::Fakes) {
+    let tools = if matches!(mode, nxa_bootstrap::session::ToolsMode::Disabled) {
         nxa_fakes::session_tools()
     } else {
         tools
@@ -926,30 +925,17 @@ fn runtime_with_tools(
     session_store: Option<SessionStoreHandle>,
     delegation_root: Option<&std::path::Path>,
 ) -> io::Result<(Runtime, EventStreams, LiveHandle)> {
-    let (user_config, config_path) = {
-        let document = session_config
-            .user_config
-            .lock()
-            .expect("user configuration lockable");
-        (document.config.clone(), document.path.clone())
-    };
-    let binding = Arc::new(Mutex::new(LiveSelection {
-        config: user_config,
-        config_path,
-        provider_settings: session_config.settings.provider().clone(),
-        active_model: session_config.active_model.clone(),
-        demo: session_config.demo,
-        pending_run: None,
-        pending_run_id: None,
-    }));
+    let binding = Arc::new(Mutex::new(LiveSelection::from_session(session_config)));
     let run_bindings = RunBindings::default();
     let mut config = config;
     let mut tools = tools;
     let mut instructions = ModelInstructions::default();
+    let allow_controls =
+        session_config.execution == ExecutionMode::Local && session_config.active_model.is_some();
+    #[cfg(any(test, feature = "testing"))]
+    let allow_controls = allow_controls && !session_config.demo;
     let controls = if let Some(root) = delegation_root
-        && !session_config.demo
-        && session_config.execution == ExecutionMode::Local
-        && session_config.active_model.is_some()
+        && allow_controls
         && let Ok(handle) = tokio::runtime::Handle::try_current()
     {
         let reads = nxa_tools::project_read_tools(root, session_config.settings.tools())

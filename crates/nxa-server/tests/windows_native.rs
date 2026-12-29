@@ -481,13 +481,13 @@ fn unavailable_modes_fail_before_listening() -> io::Result<()> {
 
 #[cfg(feature = "windows-beta")]
 #[test]
-fn beta_refuses_fake_tools_and_a_missing_startup_project_without_fetching() -> io::Result<()> {
+fn beta_refuses_disabled_tools_and_a_missing_startup_project_without_fetching() -> io::Result<()> {
     let fixture = Fixture::new()?;
-    let mut fake = fixture.command();
-    fake.args(["--windows-beta", "--tools", "fake"]);
+    let mut disabled = fixture.command();
+    disabled.args(["--windows-beta", "--tools", "none"]);
     let mut no_root = fixture.command();
     no_root.args(["--windows-beta", "--tools", "real", "--strict-tools"]);
-    for command in [&mut fake, &mut no_root] {
+    for command in [&mut disabled, &mut no_root] {
         let (code, stderr) = refused(command)?;
         assert_eq!(code, Some(2));
         assert!(stderr.contains("Windows Beta requires --tools real --strict-tools"));
@@ -559,7 +559,7 @@ fn desktop_handoff_reports_owned_ephemeral_port_and_one_use_auth() -> io::Result
     let fixture = Fixture::new()?;
     let launched = fixture
         .desktop_command()
-        .args(["--tools", "fake"])
+        .args(["--tools", "none"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

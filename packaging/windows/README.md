@@ -25,8 +25,11 @@ publish anything.
 
 Open `nxa.exe` from Explorer, or run `.\nxa-cli.exe tui`, `server`, or
 `headless` from PowerShell in the extracted directory. The desktop launcher
-uses `nxa-cli.exe server` as its owned backend. TUI uses its own executable
-over private stdio; it does not offer the App/Server's Windows Beta MXC mode.
+uses `nxa-cli.exe server` as its owned backend. Standalone `server` defaults
+to `--tools none` (no workspace tools or project roots); on Windows, enabling
+workspace tools requires `--tools real --strict-tools --tools-root DIR` with
+its authentication token. TUI uses its own executable over private stdio; it
+does not offer the App/Server's Windows Beta MXC mode.
 Use `/connect` in the packaged terminal or configure providers in the desktop
 App. History uses the checkout's private revision-6 store; `nxa-cli.exe
 sessions --project DIR` inspects or prunes records without MXC. An explicit
@@ -181,10 +184,10 @@ python -B packaging/windows/acceptance_provider.py 'C:\path\to\extracted\package
 ```
 
 Use **Open Project…** in the tray to choose the disposable folder printed
-by the script before sending any fixture commands. Select
-`nxa-windows-fixture` instead of **Demo script**. It accepts only synthetic
-requests on loopback, needs no account, leaves your real provider config
-alone, and never executes the proposed commands itself.
+by the script before sending any fixture commands. Select the
+`nxa-windows-fixture` model. It accepts only synthetic requests on loopback,
+needs no account, leaves your real provider config alone, and never executes
+the proposed commands itself.
 
 1. Send `hello` and look for the synthetic provider's reply.
 2. Select **Read only** and send `fixture create`. Verify `host_write`
@@ -231,11 +234,11 @@ and are separate from the MXC tool-network setting.
    checkout.
 2. Open **Settings → Providers**. Pick a provider preset or enter a custom
    endpoint. Choose **Save API key locally**, enter your key, and save the provider.
-3. Under **Models**, add the vendor model ID and select that model instead
-   of **Demo script**. Leave the optional display name blank and verify
-   the picker shows the ID. Send a plain message and verify a streamed
-   reply. Use a separate disposable model entry to check ID editing and
-   deletion without modifying the working model.
+3. Under **Models**, add the vendor model ID and select that model. Leave
+   the optional display name blank and verify the picker shows the ID. Send
+   a plain message and verify a streamed reply. Use a separate disposable
+   model entry to check ID editing and deletion without modifying the working
+   model.
 4. Choose **Quit nxa** from the tray, reopen the app, and verify the model
    still replies without re-entering the key. The key field stays blank
    when editing: leave it blank to keep the key or enter a new key to
@@ -269,7 +272,8 @@ History is scoped to the verified NTFS checkout identity, not a project
 label, and kept outside the project in the current user's private Local
 AppData. The desktop handoff, TUI, direct `nxa-cli.exe headless --stdio
 --history-default --tools-root DIR`, and standalone Server `--history-default
---tools-root DIR` opt-in share the same checkout store. The TUI requires no
+--tools-root DIR` (with `--tools real --strict-tools`) opt-in share the same
+checkout store. The TUI requires no
 configuration for a valid workspace and rejects `session.source = "local"`
 or custom shared paths. There is no arbitrary `--session-store`, `--history
 DIR`, or Unix `--store` path on Windows. Different sessions can be written

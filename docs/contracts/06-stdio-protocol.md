@@ -59,14 +59,16 @@ fails startup. On macOS and Linux the writer lease is per session. With
 history enabled, `session.create.project_root` must resolve to the launch
 workspace; it cannot select a different tools root for the same history.
 Ephemeral sessions retain their existing per-session override behavior.
-`--scripted-provider` is test-only: it allows
-`session.create` without a model to use the scripted offline provider. Without
+`--scripted-provider` is test-only and accepted only by standalone
+`nxa-headless` builds compiled with fixture/testing support; release binaries
+reject it as a usage error. In testing builds it allows `session.create`
+without a model to use the scripted offline provider. Without
 the flag, `session.create` without a model still succeeds. A workspace session
 can later receive an explicit `submit.model` after onboarding. Without a
 resolved selection, `submit` is rejected with a static error whose message is
 `no model configured: add a model`; no run starts. A live selection never
-falls back to a scripted run. Usage errors exit `2` before any frame is
-written.
+falls back to a scripted run, and there is no simulated conversation fallback.
+Usage errors exit `2` before any frame is written.
 
 `--execution container` runs each session's tools in the child-owned container
 environment instead of the local workspace. It requires `--tools-root`, the
@@ -224,7 +226,7 @@ failure replies `rejected` with an invalid-input error and a static message from
 `error.category` `authentication` and retry guidance. In every failure case no
 run starts and no per-run binding is retained. An accepted submit result is
 `{"run":"<id>","model":"<model id or null>"}`; `model` is null only for a
-scripted run without a selected model. A later picker or `submit.model`
+test-only scripted run without a selected model. A later picker or `submit.model`
 change affects only later runs, never an accepted one.
 
 `steer` requires `steer-v1`. Its `session` must own the currently active
@@ -273,7 +275,7 @@ added.
 **Optional late binding (23F).** `helpers-late-model-v1` describes support
 for requesting those same tools before selecting a model. Clients require
 all three of `helpers`, `submit-model` and `helpers-late-model-v1` for
-that request, plus a local, non-demo project. Older clients can ignore
+that request, plus a local, non-scripted project. Older clients can ignore
 the extra name. With an older child, request Helpers only at create with
 a selected model and `helpers`. An absent or false registration result
 means unavailable. Changing model cannot install tools. Restore takes no
@@ -350,10 +352,10 @@ local, writable development workspace session by sending the independent
 `helpers?` fields as `session.create`. The child rejects the operation with
 `error.category` `unsupported-capability` and `error.code`
 `task-views-unavailable` when the feature/platform, execution mode, tools
-mode, workspace or lifecycle is ineligible. Scripted providers, `--strict-tools`,
-`--execution container`, workspace-less sessions, restored sessions and
-shutdown all make task views unavailable; there is no silent fallback session
-or foreground-only downgrade.
+mode, workspace or lifecycle is ineligible. Test-only scripted providers,
+`--strict-tools`, `--execution container`, workspace-less sessions, restored
+sessions and shutdown all make task views unavailable; there is no silent
+fallback session or foreground-only downgrade.
 
 On success the reply result is the ordinary `session.create` result
 (`session`, `model`, `writable`, `helpers`) plus `"task_views": true`. An
@@ -423,7 +425,7 @@ the child uses to resolve a submit model, so a configuration write and a model
 resolution never observe a torn document. With a configuration path they use
 the D4 cross-process lock from `nxa-config`: re-read the latest file, apply the
 change, save atomically, and refresh the snapshot. A concurrent external edit
-therefore survives. On Windows, non-scripted workspaces without an explicit
+therefore survives. On Windows, normal workspaces without an explicit
 path use their managed configuration store. Otherwise, without a path, the
 change stays in memory and the reply is still `accepted`.
 
@@ -566,7 +568,7 @@ Handshake success, unsupported version, startup failure and handshake
 timeout; frame too large, invalid UTF-8/JSON and truncated final frame in
 each direction; duplicate and stale request ids; too many pending requests;
 create → submit → stream → approve, deny, cancel → snapshot → shutdown with
-the scripted provider; a session created without a model accepts
+the test-only scripted provider; a session created without a model accepts
 `session.create` but rejects `submit` without a model; EOF during a
 tool; child crash mid-run; stalled client
 (blocked stdout) under an output flood with cancel staying responsive;
@@ -590,7 +592,7 @@ HTTP-vs-stdio comparison of replies, effects and terminal outcome.
 
 Task-view regressions additionally require: `task-views-v1` omitted by default
 and advertised only by `session-tasks-internal` macOS/Linux builds; `session.create-tasks`
-success with explicit `task_views: true` and rejection for scripted, strict,
+success with explicit `task_views: true` and rejection for test-only scripted, strict,
 container, workspace-less, restored and older-peer paths without fallback;
 ordinary `session.create` and restore result shapes unchanged; `task.inspect`
 returning direct list array, stop snapshot and output page with repeatable

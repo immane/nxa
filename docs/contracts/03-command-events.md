@@ -34,7 +34,7 @@ Only builds with `nxa-server/session-tasks-internal` on macOS/Linux advertise
 for builds without the feature and other platforms; clients MUST NOT poll
 task views without the advertised capability. Unavailable sessions are refused without
 fallback: `404` for a missing session, `403` for an ineligible session
-(strict, fake, restored or extension-owned) and `409` for revoked or closed
+(strict, no-tools, restored or extension-owned) and `409` for revoked or closed
 command authority.
 
 Authenticated local development sessions expose read-only observation and an

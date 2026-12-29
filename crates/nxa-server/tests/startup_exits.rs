@@ -107,6 +107,47 @@ fn invalid_operational_settings_exit_two() {
     );
 }
 
+#[test]
+fn legacy_fake_tools_flag_exits_two_with_migration_message() {
+    let fixture = Fixture::new("legacy-fake-flag");
+    let config = fixture.valid_config();
+    let base = fixture.base_config(r#"{"revision":1}"#);
+    let output = run(&config, &base, &["--tools", "fake"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "nxa-server: obsolete tool mode; use --tools none\n"
+    );
+}
+
+#[test]
+fn legacy_fake_server_tools_settings_exit_two_with_migration_message() {
+    let fixture = Fixture::new("legacy-fake-settings");
+    let config = fixture.valid_config();
+    let base =
+        fixture.base_config(r#"{"revision":1,"defaults":{"launch":{"server_tools":"fake"}}}"#);
+    let output = run(&config, &base, &[]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "nxa-server: invalid operational settings ([config] server_tools fake was removed; use none)\n"
+    );
+}
+
+#[test]
+fn explicit_none_tools_check_config_succeeds_without_workspace() {
+    let fixture = Fixture::new("tools-none-check");
+    let config = fixture.valid_config();
+    let base =
+        fixture.base_config(r#"{"revision":1,"defaults":{"launch":{"server_tools":"none"}}}"#);
+    let output = run(&config, &base, &["--tools", "none", "--check-config"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"Configuration is valid.\n");
+    assert!(output.stderr.is_empty());
+}
+
 #[cfg(feature = "container")]
 #[test]
 fn container_image_without_a_sha256_digest_exits_two() {

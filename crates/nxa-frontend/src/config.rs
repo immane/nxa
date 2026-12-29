@@ -70,5 +70,31 @@ pub struct SessionConfig {
     /// Resolved container workload image.
     pub workload_image: Option<String>,
     /// Scripted selection for offline test fixtures.
+    #[cfg(any(test, feature = "testing"))]
     pub demo: bool,
+}
+
+impl SessionConfig {
+    /// Initial local session before workspace and execution options are applied.
+    #[must_use]
+    #[inline]
+    pub fn local(
+        user_config: SharedUserConfig,
+        settings: EffectiveSettings,
+        active_model: Option<String>,
+    ) -> Self {
+        Self {
+            diagnostics: None,
+            user_config,
+            settings,
+            active_model,
+            tools_root: None,
+            strict_tools: false,
+            execution: ExecutionMode::Local,
+            gateway_image: None,
+            workload_image: None,
+            #[cfg(any(test, feature = "testing"))]
+            demo: false,
+        }
+    }
 }

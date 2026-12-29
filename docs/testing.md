@@ -102,7 +102,10 @@ instruction bound are covered by
 and raw-fallback wiring are covered by
 `node --test website/scripts/webvm-assets.test.mjs`. The macOS workflow
 verifies and mounts the actual DMG, checks
-the App signature and exercises the copied bundle's CLI and TUI. Repeat these
+the App signature and exercises the copied bundle's CLI and TUI. On all three
+platforms, `check-release-cli.py` checks the installed multicall binary for
+known simulation markers and tests rejection of obsolete tool modes and
+test-only Headless options. Repeat these
 checks with:
 
 ```sh
@@ -215,7 +218,7 @@ With real tools in development mode, switch the Web tool-mode chip from
 confirm the write is denied while normal reads continue. Switch back to Auto
 for the next task. Check that an active run and its queued prompt keep the mode
 recorded at submission, and that steering rejects a mode change. Strict,
-fake, and container configurations keep their existing static labels.
+no-tools, and container configurations use static labels.
 
 Cancellation/storage regressions in `nxa-runtime` cover completed writes after
 cancellation or deadline expiry, saved tool outcomes followed by another run in
@@ -289,11 +292,15 @@ cargo clippy -p nxa-tools -p nxa-container -p nxa-tui -p nxa-server --all-target
 
 Use only the relevant `-p` arguments. To test one integration module, use its
 name (for example `cargo nextest run -p nxa-tools fs_patch --locked --offline`).
+For changes to frontend fixture fields, also run `cargo check -p nxa-cli
+-p nxa-tui-local --all-targets --locked --offline`. This builds the stdio
+client alongside local backend tests, a feature combination the full
+workspace suite can mask.
 TUI, server, tools, and container integration tests share one `behavior` target
 per package instead of linking an executable for every source file. New
 integration modules in these packages must be added to `tests/behavior.rs`;
 automatic test target discovery is disabled in their manifests.
-The embedded Web client's regressions run separately with Node.js:
+The `website` CI job runs the embedded Web client's regressions with Node.js:
 `node --test crates/nxa-server/tests/web_*.mjs`. They exercise settings
 navigation, tool argument presentation, literal code content, bounded
 replacement diffs, streaming/final output, disclosure states, and the install
@@ -302,6 +309,8 @@ disclosure and bounded streaming previews, and busy-state wiring with a small DO
 double. Provider settings coverage includes stored-token create/update, no
 secret echo, deletion through the authenticated route, a conflict when a model
 still references the provider, and enabled/disabled selection enforcement.
+First-connection coverage checks Provider setup, saved-session restoration,
+reconnection and the Free consent reset.
 Editor regressions cover separate list/create/edit states, unsaved draft protection,
 duplicate-ID refusal, cross-editor save locking, failure preservation, and deletion
 dependency hints. Palette tests cover the radio-card inventory, restored selection,

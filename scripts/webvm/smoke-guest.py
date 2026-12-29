@@ -584,7 +584,7 @@ def main() -> int:
         token = "ab" * 32
         guest.line(f"export NXA_TOKEN={token}; echo P0_TOKEN_SET", "P0_TOKEN_SET")
         out = guest.line(
-            "(cd /workspace && nxa server --port 0 --tools fake "
+            "(cd /workspace && nxa server --port 0 --tools none "
             ">/tmp/server.log 2>&1) & sleep 3; cat /tmp/server.log; echo P0_SERVER_LOG",
             "P0_SERVER_LOG",
             20,

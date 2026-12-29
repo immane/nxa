@@ -26,8 +26,8 @@ use nxa_runtime::{EventStreams, Policy, Runtime, RuntimeConfig, SessionStoreHand
 /// registers project-local `host_read` and `host_list`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolsMode {
-    /// No workspace access. The legacy name is retained for configuration compatibility.
-    Fakes,
+    /// No workspace tools or project roots. The default.
+    Disabled,
     /// Real jailed reads and approval-gated writes rooted here.
     RealFiles {
         /// Canonical jail root.
@@ -206,7 +206,7 @@ impl SessionAssembly {
         )>,
     ) -> Result<Self, SessionBuildError> {
         match request.mode {
-            ToolsMode::Fakes => {
+            ToolsMode::Disabled => {
                 if request.project_root.is_some() {
                     return Err(invalid("projects are not enabled"));
                 }
@@ -1147,10 +1147,10 @@ mod tests {
     }
 
     #[test]
-    fn fakes_mode_rejects_a_project_root() {
-        let root = fixture_root("fakes");
+    fn disabled_mode_rejects_a_project_root() {
+        let root = fixture_root("disabled");
         let error = failure(session_tools(SessionToolsRequest {
-            mode: &ToolsMode::Fakes,
+            mode: &ToolsMode::Disabled,
             project_root: Some(&root),
             settings: &ToolsSettings::default(),
             #[cfg(unix)]
@@ -1167,6 +1167,18 @@ mod tests {
         assert_eq!(error.kind(), SessionBuildErrorKind::InvalidRequest);
         assert_eq!(error.message(), "projects are not enabled");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disabled_mode_registers_no_tools_or_workspace() {
+        let settings = ToolsSettings::default();
+        let assembly = SessionAssembly::prepare(requests(&ToolsMode::Disabled, &settings))
+            .ok()
+            .unwrap();
+        assert!(assembly.tools.is_empty());
+        assert!(assembly.workspace.is_none());
+        assert_eq!(assembly.policy.revision(), Policy::m0_test().revision());
     }
 
     #[cfg(unix)]

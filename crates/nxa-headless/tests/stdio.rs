@@ -2748,6 +2748,8 @@ fn history_import_list_and_delete_over_stdio() {
     store
         .save_checkpoint(&checkpoint)
         .expect("legacy checkpoint saves");
+    // Release the fixture's writer lease before the child takes ownership.
+    drop(store);
     let history_arg = history.path.to_str().expect("history path");
     let mut child = StdioChild::spawn(
         "history-import-stdio",

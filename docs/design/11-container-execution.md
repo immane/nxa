@@ -84,7 +84,7 @@ The prototype is kept behind additive Cargo features and is explicitly exposed t
 | `crates/nxa-tools/src/exec.rs` | Mandatory local OS sandbox | Leave local behavior unchanged; container commands use a separate adapter |
 | `crates/nxa-tui/src/cli.rs` | Startup parsing, session composition, and selection of access mode for the next task | Keep the next-task selection separate from the effective mode of an active task |
 | `crates/nxa-server/src/cli.rs`, `server.rs` | CLI, `ToolsMode`, per-session composition/cleanup under authenticated real-tools admission | Keep container setup off the sessions-map lock and cleanup outside it |
-| `crates/nxa-headless/src/cli.rs` | Scripted fake runner | Preserve fake-only behavior; reject container selection rather than implying real execution |
+| `crates/nxa-headless/src/cli.rs` | Test-only scripted fake runner | Preserve test-only fixture behavior; reject container selection rather than implying real execution |
 | `crates/nxa-config` | User/provider/mode configuration | No persistent container configuration required in the first release |
 
 The dependency direction remains frontend composition → concrete tools and runtime; runtime → domain types/shared validation. Runtime must not import Docker adapters. Do not introduce a universal execution framework, plugin registry, or permission DSL.
@@ -170,9 +170,9 @@ nxa-server --tools real --execution container \
   --tools-root /absolute/project --auth-token-env NXA_SERVER_TOKEN
 ```
 
-`--execution local|container` defaults to `local`; `--run` is an exact alias with the same values. Omission preserves existing local, fake/demo, and strict-tools behavior. Container selection uses `--tools-root` when supplied and otherwise defaults to the current working directory, matching local mode. Gateway/workload references are stored in the shared user config under `container_images.gateway` and `container_images.workload`; `--gateway-image` and `--container-image` override each field independently. Mutable tags are resolved by local `docker image inspect` to immutable IDs before strict container validation. No image is pulled or built. The server additionally requires `--tools real`; `--tools fake --execution container` is a usage error. `--strict-tools --execution container` is rejected rather than silently ignored. Unknown values, missing values, and contradictory/repeated execution selections are rejected before side effects.
+`--execution local|container` defaults to `local`; `--run` is an exact alias with the same values. Omission preserves existing local, no-tools, and strict-tools behavior. Container selection uses `--tools-root` when supplied and otherwise defaults to the current working directory, matching local mode. Gateway/workload references are stored in the shared user config under `container_images.gateway` and `container_images.workload`; `--gateway-image` and `--container-image` override each field independently. Mutable tags are resolved by local `docker image inspect` to immutable IDs before strict container validation. No image is pulled or built. The server additionally requires `--tools real`; `--tools none --execution container` is a usage error. Legacy `--tools fake` is rejected with guidance to use `--tools none` and is never reinterpreted. `--strict-tools --execution container` is rejected rather than silently ignored. Unknown values, missing values, and contradictory/repeated execution selections are rejected before side effects.
 
-A local-only binary recognizes a container request and returns a clear unsupported-build error with the feature/build remedy. It never substitutes local execution or fake tools. Container-only options with local execution are rejected.
+A local-only binary recognizes a container request and returns a clear unsupported-build error with the feature/build remedy. It never substitutes local execution, simulated tools, or a disabled-tools fallback. Container-only options with local execution are rejected.
 
 Use the shared config's optional `container_images` object (or the two CLI overrides) to name locally installed gateway/workload images. For example: `{ "container_images": { "gateway": "nxa-gateway:dev", "workload": "nxa-workload:dev" } }`. Missing local images fail with an instruction to install the image; there is no pull/build fallback. There is no approved default. Before admitting tools, NXA probes Bash, resolver/workspace access, and the v2 worker. It supplies the controlled worker/keeper entrypoint rather than executing a custom image default. Custom images remain trusted operator choices.
 
@@ -308,7 +308,7 @@ Live container tests must be explicit opt-in, use preloaded pinned fixture image
 | Area | Required evidence |
 | --- | --- |
 | Build variants | Local-only default and feature-gated `nxa-container`, TUI, and server builds compile |
-| Local compatibility | Existing fake, strict, development, provider, plan, approval, server authentication, and sandbox tests remain unchanged in meaning |
+| Local compatibility | Existing test-fixture, strict, development, provider, plan, approval, server authentication, and sandbox tests remain unchanged in meaning |
 | CLI and UI | `--execution local|container` exists; local is default. Container uses `--tools-root` or defaults to cwd, plus immutable gateway/workload digest references. No implicit pull flow is implemented; startup emits an isolation warning |
 | Files | All five file tools operate in the container; traversal/symlink swaps and host absolute paths fail; special files, nested mounts, socket exposure, Unicode and patch conflicts covered |
 | Scope | No container policy path reaches host file adapters; unknown tool/revision, stale environment, external `write_dir`, mount expansion, and plan exec are denied |

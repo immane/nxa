@@ -969,10 +969,11 @@ const HELPERS_UNAVAILABLE_NOTICE: &str = "Helpers are unavailable in stdio mode"
 /// Request explicit collection only for a live local project. Before model
 /// selection the child must also advertise late registration and submit-model.
 pub(crate) fn helpers_requested(ready: &ReadyInfo, session_config: &SessionConfig) -> bool {
-    if session_config.demo
-        || session_config.execution != ExecutionMode::Local
-        || session_config.tools_root.is_none()
-    {
+    #[cfg(test)]
+    if session_config.demo {
+        return false;
+    }
+    if session_config.execution != ExecutionMode::Local || session_config.tools_root.is_none() {
         return false;
     }
     if session_config.active_model.is_some() {
@@ -1007,8 +1008,11 @@ const TASK_VIEWS_CAPABILITY: &str = "task-views-v1";
 /// acquire task-view authority.
 #[cfg(feature = "session-tasks-internal")]
 pub(crate) fn task_views_requested(ready: &ReadyInfo, session_config: &SessionConfig) -> bool {
+    #[cfg(test)]
+    if session_config.demo {
+        return false;
+    }
     ready.supports(TASK_VIEWS_CAPABILITY)
-        && !session_config.demo
         && session_config.execution == ExecutionMode::Local
         && session_config.tools_root.is_some()
         && !session_config.strict_tools
@@ -1807,22 +1811,9 @@ pub(crate) fn frozen_submit_model(selection: &RunSelection, supported: bool) -> 
 }
 
 fn selection_from_config(session_config: &SessionConfig) -> RunSelection {
-    let (user_config, config_path) = {
-        let document = session_config
-            .user_config
-            .lock()
-            .expect("user configuration lockable");
-        (document.config.clone(), document.path.clone())
-    };
-    RunSelection::from_handle(Arc::new(Mutex::new(LiveSelection {
-        config: user_config,
-        config_path,
-        provider_settings: session_config.settings.provider().clone(),
-        active_model: session_config.active_model.clone(),
-        demo: session_config.demo,
-        pending_run: None,
-        pending_run_id: None,
-    })))
+    RunSelection::from_handle(Arc::new(Mutex::new(LiveSelection::from_session(
+        session_config,
+    ))))
 }
 
 /// Runs a client future on a private runtime. Used only where the existing

@@ -1103,7 +1103,7 @@ mod tests {
             .unwrap();
             assert!(binding.is_none());
             SessionAssembly::prepare(SessionToolsRequest {
-                mode: &ToolsMode::Fakes,
+                mode: &ToolsMode::Disabled,
                 project_root: None,
                 settings: &nxa_config::ToolsSettings::default(),
                 mutation_ownership: None,
@@ -1179,6 +1179,64 @@ mod tests {
             Err(BootstrapError::Configuration { path, .. }) => assert_eq!(path, invalid),
             Ok(_) => panic!("invalid configuration must fail"),
             Err(other) => panic!("expected invalid configuration, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn default_launch_disables_tools_and_projects() {
+        let resolved = resolve(&request()).unwrap();
+        assert!(!resolved.tools_real);
+        assert!(!resolved.strict_tools);
+        assert!(resolved.tools_root.is_none());
+        assert!(resolved.projects_path.is_none());
+        assert!(resolved.project_catalog.projects().is_empty());
+        assert_eq!(resolved.execution, ExecutionMode::Local);
+    }
+
+    #[test]
+    fn disabled_tools_ignore_workspace_configuration_and_reject_legacy_fake() {
+        let fixture = Fixture::new("tools-none");
+        let base = fixture.path("base.jsonc");
+        let config_path = fixture.path("config.json");
+        nxa_config::save(&nxa_config::UserConfig::default_config(), &config_path).unwrap();
+        std::fs::write(fixture.path("projects.json"), b"not-json").unwrap();
+        let mut request = request();
+        request.config = Some(config_path.display().to_string());
+        request.base_config = Some(base.clone());
+
+        std::fs::write(
+            &base,
+            r#"{"revision":1,"defaults":{"launch":{"server_tools":"none","tools_root":"configured-root","strict_tools":true}}}"#,
+        )
+        .unwrap();
+        let resolved = resolve(&request).unwrap();
+        assert!(!resolved.tools_real);
+        assert_eq!(resolved.tools_root.as_deref(), Some("configured-root"));
+        assert!(resolved.strict_tools);
+        assert!(resolved.projects_path.is_none());
+        assert!(resolved.project_catalog.projects().is_empty());
+
+        std::fs::write(
+            &base,
+            r#"{"revision":1,"defaults":{"launch":{"server_tools":"real","tools_root":"configured-root"}}}"#,
+        )
+        .unwrap();
+        request.tools = Some(ServerToolsMode::Disabled);
+        let resolved = resolve(&request).unwrap();
+        assert!(!resolved.tools_real);
+        assert!(resolved.projects_path.is_none());
+        assert!(resolved.project_catalog.projects().is_empty());
+
+        std::fs::write(
+            &base,
+            r#"{"revision":1,"defaults":{"launch":{"server_tools":"fake"}}}"#,
+        )
+        .unwrap();
+        match failure(resolve(&request)) {
+            BootstrapError::InvalidOperationalSettings { error, .. } => {
+                assert_eq!(error.message(), "server_tools fake was removed; use none")
+            }
+            other => panic!("expected legacy fake settings failure, got {other:?}"),
         }
     }
 
@@ -1281,7 +1339,7 @@ mod tests {
         let mut explicit = request();
         explicit.base_config = Some(base);
         explicit.port = Some(9400);
-        explicit.tools = Some(ServerToolsMode::Fake);
+        explicit.tools = Some(ServerToolsMode::Disabled);
         explicit.tools_root = Some("cli-root".to_owned());
         explicit.auth_token_env = Some("CLI_TOKEN".to_owned());
         explicit.execution = Some(ExecutionMode::Local);
@@ -1297,6 +1355,10 @@ mod tests {
             "CLI/config strict mode must not be weakened"
         );
         assert_eq!(resolved.tools_root.as_deref(), Some("cli-root"));
+        assert!(
+            resolved.projects_path.is_none(),
+            "disabled tools must not load the operator project catalog"
+        );
         assert_eq!(resolved.auth_token_env.as_deref(), Some("CLI_TOKEN"));
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         assert_eq!(resolved.session_store.as_deref(), Some("cli-store"));
@@ -1333,6 +1395,24 @@ mod tests {
         match failure(resolve(&container)) {
             BootstrapError::InvalidLaunchSelection => {}
             other => panic!("expected invalid selection, got {other:?}"),
+        }
+
+        let mut disabled_container = request();
+        disabled_container.execution = Some(ExecutionMode::Container);
+        disabled_container.tools = Some(ServerToolsMode::Disabled);
+        disabled_container.gateway_image = Some(format!("gateway@sha256:{}", "a".repeat(64)));
+        disabled_container.workload_image = Some(format!("worker@sha256:{}", "b".repeat(64)));
+        match failure(resolve(&disabled_container)) {
+            BootstrapError::InvalidLaunchSelection => {}
+            other => panic!("expected disabled container refusal, got {other:?}"),
+        }
+
+        let mut disabled_benchmark = request();
+        disabled_benchmark.benchmark_pilot = true;
+        disabled_benchmark.tools = Some(ServerToolsMode::Disabled);
+        match failure(resolve(&disabled_benchmark)) {
+            BootstrapError::InvalidLaunchSelection => {}
+            other => panic!("expected disabled benchmark refusal, got {other:?}"),
         }
     }
 

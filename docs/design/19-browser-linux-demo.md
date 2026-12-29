@@ -29,6 +29,12 @@ in Chromium. Evidence is in
 and [webvm-progress.md](../tasks/webvm-progress.md). Keyed live provider
 compatibility, Firefox/Safari/mobile measurements and production deployment
 are still unverified. No sandbox exception is established by this document.
+The WebVM Playground is an independent browser demonstration: it is not part of
+native macOS, Windows or Linux production packages, and removing simulated
+tools and providers from those packages does not remove the Playground's guest
+server, fixtures or provider bridge. Its guest server remains a real-workspace
+server scoped to `/workspace`; standalone WebVM smoke launches that only check
+health and the embedded Web shell use `--tools none`.
 
 ## 1. User experience and release criteria
 

@@ -191,7 +191,7 @@ pub(super) fn observe_tools(
 
 #[test]
 fn read_only_submission_denies_writes_and_is_part_of_submission_identity() {
-    let port = spawn_tools(nxa_server::ToolsMode::Fakes);
+    let port = spawn_tools(nxa_server::ToolsMode::Disabled);
     let (status, result) = post(port, "/sessions", "{}");
     assert_eq!(status, 201);
     let session = result["session"].as_str().unwrap();

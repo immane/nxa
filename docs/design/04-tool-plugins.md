@@ -51,9 +51,9 @@ programs that do not interpret model arguments as code. Fixed arguments must not
 contain credentials. Full commands that cannot be shown in bounded approval
 previews are refused. Every invocation requires exact-call confirmation and
 uses the existing strict project command sandbox, network policy, and output
-limits. Read-only runs cannot invoke these tools. Fake and container modes,
-standalone TUI, UI extensions, and bundled executable uploads are not supported
-by this first version.
+limits. Read-only runs cannot invoke these tools. No-tools and container
+modes, standalone TUI, UI extensions, and bundled executable uploads are not
+supported by this first version.
 
 Each invocation gets a private writable `TMPDIR`, independent of project
 writes. On macOS the host removes this directory when execution and normal

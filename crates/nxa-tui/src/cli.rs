@@ -567,21 +567,14 @@ fn load_tui_configuration(
 fn session_config_from_loaded(loaded: &LoadedConfiguration) -> SessionConfig {
     let config = loaded.config().clone();
     let active_model = boot_model(&config);
-    SessionConfig {
-        diagnostics: None,
-        user_config: shared_user_config(
+    SessionConfig::local(
+        shared_user_config(
             config,
             loaded.config_path().map(std::path::Path::to_path_buf),
         ),
-        settings: loaded.settings().clone(),
+        loaded.settings().clone(),
         active_model,
-        tools_root: None,
-        strict_tools: false,
-        execution: ExecutionMode::Local,
-        gateway_image: None,
-        workload_image: None,
-        demo: false,
-    }
+    )
 }
 
 /// Same contract as [`load_session_config`] with the resolved path supplied
@@ -695,8 +688,8 @@ struct StartupArgs {
     network_access: Option<bool>,
     strict_tools: bool,
     /// Jail for real file reads and writes. Explicit `--tools-root`, else
-    /// the working directory by default; `None` (tests only) keeps every
-    /// tool scripted. Development writes in this root are automatic.
+    /// the working directory by default; `None` (tests only) uses the test
+    /// fixture tool set. Development writes in this root are automatic.
     tools_root: Option<std::path::PathBuf>,
     execution: ExecutionMode,
     execution_set: bool,
@@ -1444,8 +1437,6 @@ struct Frontend {
     /// The single process-owned user document. Reads take short snapshots;
     /// terminal usage updates and persistence are serialized through this owner.
     user_config: SharedUserConfig,
-    /// Scripted selection for unit-test fixtures.
-    demo: bool,
     /// Currently selected model id, or `None` when none is configured.
     active_model: Option<String>,
     /// Actual model identity captured for each accepted run. Terminal usage
@@ -1522,7 +1513,6 @@ impl Frontend {
             user_config: shared_user_config(UserConfig::default_config(), None),
             active_model: None,
             run_models: HashMap::new(),
-            demo: false,
             selection: None,
             execution: ExecutionMode::Local,
             backend_is_stdio: false,
@@ -1555,7 +1545,6 @@ impl Frontend {
             user_config: config.user_config,
             active_model: config.active_model,
             run_models: HashMap::new(),
-            demo: config.demo,
             tool_network_access: config.settings.tools().network_access,
             ..Self::new(session)
         };
@@ -1624,7 +1613,7 @@ impl Frontend {
     fn sync_live_binding(&mut self) {
         let config = self.config_snapshot();
         if let Some(selection) = &self.selection {
-            selection.sync(config, self.active_model.clone(), self.demo);
+            selection.sync(config, self.active_model.clone());
         }
     }
 
@@ -1687,7 +1676,7 @@ impl Frontend {
         let message = {
             let selection = self.selection.as_ref().expect("selection attached");
             let mut notice = selection.wiring_notice(tools_root, execution);
-            if tools_root.is_some() && !selection.is_demo() {
+            if tools_root.is_some() {
                 notice.push_str(if !self.tool_network_access {
                     "; tool network disabled (providers unaffected)"
                 } else if execution == ExecutionMode::Container {
@@ -7180,11 +7169,11 @@ mod container_startup_tests {
 #[cfg(all(test, feature = "in-process"))]
 mod cov_main_topup {
     use super::*;
+    use crate::state::ApprovalGeometry;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
     use nxa_core::{
         ApprovalId, AssistantText, CallId, PersistenceState, RunFinished, RunOutcome, TurnId,
     };
-    use nxa_tui::state::ApprovalGeometry;
     use ratatui::layout::Rect;
     use ratatui::{TerminalOptions, Viewport};
 

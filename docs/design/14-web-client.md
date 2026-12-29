@@ -248,7 +248,10 @@ the run.
 
 The empty conversation shows what the next task will use (project and model)
 and a short list of input tips; while disconnected it offers a Connect button
-that opens Settings → Connection. The top bar shows the session's project chip
+that opens Settings → Connection. On an initial authenticated connection with
+no selectable configured model, Provider setup opens while consent-gated Free
+(Auto) remains the default model choice; the page never fabricates a simulated
+conversation. The top bar shows the session's project chip
 (only when projects are enabled), a plain-text title, and a connection status
 dot; the selected model is shown only in the composer. Session titles drop
 Markdown markers such as `**`, backticks, headings, and link syntax, but keep
@@ -317,14 +320,16 @@ load when visible (up to four per message); unavailable files keep their alt tex
 History previews show the current file, not a saved snapshot of its bytes.
 
 The operator must start the server with local real tools
-(`--tools real --tools-root PATH`, plus `--auth-token-env`). The web client cannot
-enable tools at runtime. `GET /projects` reports the mode:
+(`--tools real --tools-root PATH`, plus `--auth-token-env`). The default
+`--tools none` registers no workspace tools or project catalog; legacy `fake`
+tool configuration is rejected with guidance to use `none`. The web client
+cannot enable tools at runtime. `GET /projects` reports the mode:
 
 - `development`: project/temp file operations and sandboxed commands are
   automatic; external file paths still require approval;
 - `strict`: project reads are jailed and mutations/commands require approval;
-- `fakes` and `container`: project selection is unavailable and no project paths
-  are reported.
+- `none` and `container`: project selection is unavailable and no project paths
+  are reported; `none` is the server default and reports `network_access: null`.
 
 Project selection is part of the left sidebar, with the active project
 highlighted. Selecting a different project while a session exists starts a new
@@ -566,7 +571,7 @@ always moves backward. Read only sends `mode: "read_only"` with the new
 submission; the server's existing runtime check denies mutations, commands, and
 approval-gated tools for that run. Switching the chip affects new submissions only: active
 runs and queued prompts keep the mode recorded when they were submitted, and
-steering rejects mode changes. Strict, fake, and container wiring keeps its
+steering rejects mode changes. Strict, no-tools, and container wiring keeps its
 static `Ask first`, `Tools disabled`, or `Container` label.
 
 In **Auto in project**, eligible teamwork-enabled local tasks can use Edit

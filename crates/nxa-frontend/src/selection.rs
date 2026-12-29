@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use nxa_config::UserConfig;
 use nxa_core::RunId;
 
-use crate::config::ExecutionMode;
+use crate::config::{ExecutionMode, SessionConfig};
 
 /// Provider selection for one slot, shared by its frontend and its runtime.
 /// Cloned into the provider at slot creation and refreshed on every model
@@ -26,9 +26,8 @@ pub struct LiveSelection {
     pub config_path: Option<std::path::PathBuf>,
     pub provider_settings: nxa_config::settings::ProviderSettings,
     pub active_model: Option<String>,
-    /// Scripted demo explicitly requested. The resolver serves fakes only
-    /// through this flag; an unconfigured selection without it fails instead
-    /// of silently demoing.
+    /// Scripted demo explicitly requested by an offline test fixture.
+    #[cfg(any(test, feature = "testing"))]
     pub demo: bool,
     /// Selection captured immediately before submit and consumed by the
     /// provider when this accepted run first invokes it.
@@ -38,6 +37,31 @@ pub struct LiveSelection {
 
 /// Shared handle between a slot's [`RunSelection`] and its provider.
 pub type LiveHandle = Arc<Mutex<LiveSelection>>;
+
+impl LiveSelection {
+    /// Snapshot the same startup selection for both local and stdio backends.
+    #[must_use]
+    #[inline]
+    pub fn from_session(session: &SessionConfig) -> Self {
+        let (config, config_path) = {
+            let document = session
+                .user_config
+                .lock()
+                .expect("user configuration lockable");
+            (document.config.clone(), document.path.clone())
+        };
+        Self {
+            config,
+            config_path,
+            provider_settings: session.settings.provider().clone(),
+            active_model: session.active_model.clone(),
+            #[cfg(any(test, feature = "testing"))]
+            demo: session.demo,
+            pending_run: None,
+            pending_run_id: None,
+        }
+    }
+}
 
 /// Frontend-facing wrapper over the shared provider selection. It exposes
 /// only the operations the presentation layer performs; the mutex and the
@@ -55,6 +79,7 @@ impl RunSelection {
 
     /// Demo-only selection over an empty configuration.
     #[must_use]
+    #[cfg(any(test, feature = "testing"))]
     pub fn demo() -> Self {
         Self::from_handle(Arc::new(Mutex::new(LiveSelection {
             config: UserConfig::default_config(),
@@ -69,21 +94,10 @@ impl RunSelection {
 
     /// Mirrors the current document and selection into the runtime's shared
     /// selection, so the next run resolves what the header shows.
-    pub fn sync(&self, config: UserConfig, active_model: Option<String>, demo: bool) {
+    pub fn sync(&self, config: UserConfig, active_model: Option<String>) {
         let mut binding = self.binding.lock().expect("live selection lockable");
-        let pending_run = binding.pending_run.take();
-        let pending_run_id = binding.pending_run_id.take();
-        let provider_settings = binding.provider_settings.clone();
-        let config_path = binding.config_path.clone();
-        *binding = LiveSelection {
-            config,
-            config_path,
-            provider_settings,
-            active_model,
-            demo,
-            pending_run,
-            pending_run_id,
-        };
+        binding.config = config;
+        binding.active_model = active_model;
     }
 
     /// Freezes the current provider/model choice before dispatch. The
@@ -151,11 +165,6 @@ impl RunSelection {
     }
 
     #[must_use]
-    pub fn is_demo(&self) -> bool {
-        self.binding.lock().expect("live selection lockable").demo
-    }
-
-    #[must_use]
     pub fn wiring_notice(
         &self,
         tools_root: Option<&std::path::Path>,
@@ -196,6 +205,7 @@ pub fn wiring_notice(
 ) -> String {
     let provider = match selection.active_model.as_deref() {
         Some(model) => format!("selected model ({model}); provider validated on submission"),
+        #[cfg(any(test, feature = "testing"))]
         None if selection.demo => "demo script".to_owned(),
         None => "no model selected".to_owned(),
     };
@@ -207,7 +217,7 @@ pub fn wiring_notice(
         (ExecutionMode::Container, None) => {
             "UNVALIDATED container tools (workspace unavailable)".to_owned()
         }
-        (ExecutionMode::Local, None) => "scripted tools".to_owned(),
+        (ExecutionMode::Local, None) => "tools unavailable (workspace unavailable)".to_owned(),
         (ExecutionMode::Local, Some(root)) => format!(
             "real file tools + sandboxed exec at {} (writes/exec require approval)",
             root.display()

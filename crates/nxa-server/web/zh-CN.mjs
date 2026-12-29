@@ -452,6 +452,8 @@ export default {
   "NEW MODEL": "新建模型",
   "NEW PROVIDER": "新建提供商",
   "Next task uses {selection}.": "下一个任务将使用 {selection}。",
+  "Tools disabled": "工具已禁用",
+  "No workspace access.": "无法访问工作区。",
   "No models returned. Choose Custom to enter an API model ID.": "未获取到模型。请在「自定义」中输入 API 模型 ID。",
   "No models returned. Enter an API model ID manually if you know it.": "未获取到模型。如已知 API 模型 ID，可手动输入。",
   "No providers configured. Free uses Kilo or Vireonix without an API key.": "尚未配置提供商。Free 使用 Kilo 或 Vireonix，无需 API 密钥。",

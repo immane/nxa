@@ -654,22 +654,75 @@ returning profiles, including a missing saved folder.
 
 ### 22W-I — Remove simulated tools and models from production builds
 
-**Planned.** Apply to native macOS, Windows and Linux release packages.
+**Implemented; native acceptance pending.** Applies to macOS, Windows and
+Linux release packages.
 
-- [ ] Remove Fake Tools, Demo Script, simulated providers, canned responses
+Use `none` for the standalone Server default, `--tools none`,
+`launch.server_tools: "none"` and the projects API mode. This means no
+workspace, local tool registrations or implicit access to the current
+directory. Reject legacy `fake` inputs with migration guidance; never
+reinterpret them as `real`. Desktop launchers explicitly request `real`
+and retain the authenticated default-workspace path. WebVM smoke launches
+use `none`; scripted fixtures belong only in tests. Preserve Headless and
+TUI user behavior. Free (Auto) remains a real, consent-gated choice.
+
+- [x] Remove Fake Tools, Demo Script, simulated providers, canned responses
       and their production registrations, CLI options, configuration and UI.
       Update help, installation guides and affected compatibility notes.
-- [ ] Keep test doubles behind test-only build boundaries and isolate WebVM
-      Playground demonstrations from native production builds. Check release
-      dependencies and packaged binaries for residual simulation paths.
-- [ ] With a configured model, open the real workspace directly. Otherwise
+- [x] Keep test doubles behind test-only build boundaries and isolate WebVM
+      Playground demonstrations from native production builds.
+- [x] Check release dependencies on all three platforms and scan the packaged
+      macOS and Linux executables for residual simulation paths.
+- [ ] Scan the packaged Windows executable and run the release CLI checks.
+- [x] With a configured model, open the real workspace directly. Otherwise
       guide the user to Provider setup without a simulated conversation.
       Removing fake mode must not implicitly grant standalone Server access
       to files or commands without a selected workspace.
 - [ ] Verify clean and returning profiles on both desktops, including real
-      model/tool use, permissions and session continuity. Record matched
-      before/after package sizes on all three platforms. Repeat the signed
-      macOS DMG zero-growth and mounted checks with Chinese assets enabled.
+      model/tool use, permissions and session continuity.
+- [x] Record matched before/after Linux archive sizes.
+- [ ] Record matched before/after Windows package sizes.
+- [x] Repeat the signed macOS DMG zero-growth and mounted checks with Chinese
+      assets enabled.
+
+On the first authenticated Web connection, open Settings → Providers when
+no configured model is selectable, unless restoring a session. Closing the
+dialog leaves Free (Auto) available with its existing consent prompt.
+Reconnects do not reopen the dialog. The website CI job runs the full
+`web_*.mjs` suite, including first-connection and restore coverage. The
+release CLI smoke check scans for known simulation markers in addition
+to checking legacy input rejection and the test-only Headless flag.
+
+**2026-12-29 retest.** Checking `nxa-tui-local` alone and alongside
+`nxa-cli` exposed inconsistent fixture fields when only the frontend's
+testing feature was enabled. Both backends now construct their selections
+in `nxa-frontend`; the mixed all-target check runs in CI.
+`cargo tree -e normal` for `nxa-cli` with the respective release features
+excluded `nxa-fakes` on macOS arm64, Linux x86_64 and Windows x64 MSVC.
+After releasing the Headless history fixture's writer lease before the
+child process starts, the seven affected packages passed 1,313 default
+tests (12 skipped), formatting and Clippy. All 279 Web tests passed.
+
+The original signed macOS comparison was 1,455,494 → 1,454,758 B. After
+the fixture fix, rebuilding `d71b2e77` and the candidate in the same
+directory with Chinese assets, esbuild 0.28.2 and the documented Swift
+overlay gave **1,456,766 → 1,456,250 B (−516 B)**. Both passed mounted
+acceptance. The marker check rejected the old binary and passed on the
+candidate. Packaged `workspace_onboarding.py --multicall` passed the
+Desktop → TUI → Desktop → stdio → Desktop handoff with an approved write
+and no replay, using a loopback provider.
+
+Chromium against the packaged macOS Server verified `none` without a
+workspace, authenticated desktop startup and reuse of `~/nxa-workspace`,
+Provider setup on an empty profile, dismissal of Free consent, direct
+entry with a configured model and delivery of the Chinese asset. This
+does not cover native WebKit/WebView2 or a live model.
+
+The offline Linux x86_64 comparison in Docker (`linux/amd64`, Rust 1.99.0,
+esbuild 0.28.2) gave **2,450,076 → 2,449,583 B (−493 B)** for the `.tar.gz`
+archives. The unpacked executable grew by 16 B. Both archives passed
+checksum and manifest checks. The candidate passed `check-release-cli.py`
+and the baseline failed the new simulation marker check as expected.
 
 ### 22W-J — Make Free (Auto) a configured built-in provider
 
