@@ -619,21 +619,21 @@ and coordination code.
 
 ### 22W-H — Default desktop workspace and consistent startup screens
 
-**Planned.** Complete 22W-H and 22W-I before the next hands-on Windows and
-macOS desktop acceptance pass. Keep 22W-G deferred until after acceptance.
+**Implemented at `dfc26ac5`; hands-on acceptance pending.** Repeat desktop
+acceptance on Windows and macOS after 22W-I, before starting 22W-G.
 
-- [ ] Honor an explicitly configured startup workspace first. Otherwise
+- [x] Honor an explicitly configured startup workspace first. Otherwise
       create or reuse `%USERPROFILE%\nxa-workspace` on Windows and
       `~/nxa-workspace` on macOS without opening a folder picker. Keep
       credentials, configuration and session storage outside the workspace.
-- [ ] Validate the workspace before enabling real tools. Preserve sandbox,
+- [x] Validate the workspace before enabling real tools. Preserve sandbox,
       approval and execution settings. Never silently grant access to a
       broader directory. Keep CLI and TUI working-directory behavior intact.
-- [ ] Remember a successful **Open Project** selection across launches.
+- [x] Remember a successful **Open Project** selection across launches.
       If the saved workspace is unavailable, offer another folder or an
       explicit return to the default. If default creation fails, offer retry
       and manual selection.
-- [ ] Match the Windows startup screen in `packaging/windows/startup.cpp`
+- [x] Match the Windows startup screen in `packaging/windows/startup.cpp`
       on macOS: `#141719` background, centered existing 72-point app icon,
       `nxa` wordmark, concise stage text and a `#66E1A4` indeterminate bar.
       Keep native window controls and respect reduced motion. Show recovery
@@ -641,6 +641,16 @@ macOS desktop acceptance pass. Keep 22W-G deferred until after acceptance.
 - [ ] Show the startup surface even on fast launches, with no artificial
       delay. Check cold start, restart and the transition to the loaded
       workspace for blank frames on both platforms.
+
+The [Windows build](https://github.com/immane/nxa/actions/runs/52459968101)
+passed all four jobs. The 2,893,864 B portable ZIP matched its checksum and
+manifest revision. An isolated macOS startup-root probe covered creation,
+reuse, a saved project, missing-folder recovery and file/symlink refusal.
+Both signed DMGs passed the mounted checks. The owner approved the 22W-H
+increase from 1,453,898 B (`d3988884`) to 1,456,226 B (+2,328 B) for this
+change only. The 1,474,560 B hard limit remains in force. The prior Windows
+desktop pass predates automatic folder selection; verify it on fresh and
+returning profiles, including a missing saved folder.
 
 ### 22W-I — Remove simulated tools and models from production builds
 
