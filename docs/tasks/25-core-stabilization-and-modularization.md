@@ -32,9 +32,9 @@ The architecture direction is:
 Preserve the shipped [Task 24](24-session-task-scheduling.md) eligibility
 rules. Verify the Linux release archive with the native task check;
 macOS measurements cannot satisfy it. Freeze new product
-features during Task 25. Use [Task 26](26-conversation-rewind.md),
-[Task 27](27-foreground-to-background.md) and
-[Task 28](28-code-checkpoints.md) only to check that the boundary can support
+features during Task 25. Use [Task 30](30-conversation-rewind.md),
+[Task 31](31-foreground-to-background.md) and
+[Task 32](32-code-checkpoints.md) only to check that the boundary can support
 their future work; do not implement them as part of Task 25.
 
 ### Relationship to DeepSeek Harness
@@ -75,8 +75,13 @@ or a plugin-replaceable agent loop to cover most real extensions.
 
 ## Version and freeze policy
 
+[Task 26](26-final-core-boundary-and-freeze.md) owns the remaining baseline
+review and the `0.7.0` release gate. Its boundary work targets `0.7.0`, outside
+the `0.6.x` repair line. [Tasks 27+](27-external-extension-host-and-ecosystem.md)
+deliver product features externally.
+
 The Task 25 milestone and the following maintenance line have distinct rules.
-Task 26–28 are separate proposals and are not automatically included in
+Tasks 30–32 are separate proposals and are not automatically included in
 `0.6.0-beta`. Check their needs while designing the boundary, then schedule
 them without weakening the freeze rules below.
 
@@ -282,7 +287,7 @@ that follows describes possible additions, not advertised capabilities.
 | Boundary | Usable today | What would justify a new contract |
 | --- | --- | --- |
 | Events | Goal owns a private stdio child. The [scoped projection](../contracts/07-extension-control.md#8-scoped-observation-engine-e15e17-prototype) is experimental, single-reader and not durable replay. | A second observer must not compete with the operator; require bounded independent delivery and explicit gaps before sharing. |
-| Hooks | The host checks effects; observing a completed tool cannot intercept it. | Task 28 needs acknowledged pre-write capture, not a blanket callback for every tool. |
+| Hooks | The host checks effects; observing a completed tool cannot intercept it. | Task 32 needs acknowledged pre-write capture, not a blanket callback for every tool. |
 | Commands | The [Goal host](../../extensions/apps/goal/README.md) owns `/goal` and validates its static registry. | Shared discovery needs a real client, name collision rules and an explicit grant for each requested operation. |
 | Context | Skills supply selected instructions. Runtime controls inclusion and history. | A memory provider must demonstrate attribution, expiration, budget enforcement and measurable retrieval quality before activation. |
 | Tools | The [LSP sample](../../plugins/README.md#multi-language-code-navigation-with-lsp) uses a separately installed command and a session worker. | Exercise revocation, deadline and worker teardown through the existing plugin profile before adding another transport. |
@@ -468,7 +473,7 @@ experiment does not imply general third-party activation, event subscriptions
 or UI injection.
 
 Implement only the primitives required by a documented consumer such as
-Goal, the sample LSP plugin, the Container backend or the Task 26–28 boundary
+Goal, the sample LSP plugin, the Container backend or the Task 30–32 boundary
 review. Define unused capabilities in 25C without shipping their code. In
 particular, prove the service split with Container before generalizing more
 backends; prove declarative UI with one real extension view before widening
@@ -492,21 +497,21 @@ For each implemented contract:
    disconnecting peers. Confirm the core remains usable and report the reason
    without leaking sensitive data or opening a fallback.
 
-### Check the boundary against the next three tasks
+### Check the boundary against three extensions
 
 | Follow-up | Must remain possible after the freeze |
 | --- | --- |
-| [26 — Conversation rewind](26-conversation-rewind.md) | Core reconstructs context, persists the selected history and retires discarded work. Basic rewind needs no extension. |
-| [27 — Foreground to background](27-foreground-to-background.md) | Core transfers supervision of the same process with explicit authority and one cleanup owner. External automation cannot grant permission. |
-| [28 — Code checkpoints](28-code-checkpoints.md) | Host can coordinate pre-write capture and authorized restoration. An optional first-party extension owns snapshots, diffs, retention and restore proposals. |
+| [30 — Conversation rewind](30-conversation-rewind.md) | Core reconstructs context, persists the selected history and retires discarded work. The extension owns the rewind workflow. |
+| [31 — Foreground to background](31-foreground-to-background.md) | Core transfers supervision of the same process with explicit authority and one cleanup owner. External automation cannot grant permission. |
+| [32 — Code checkpoints](32-code-checkpoints.md) | Host can coordinate pre-write capture and authorized restoration. An optional first-party extension owns snapshots, diffs, retention and restore proposals. |
 
 The following is a design review, not a list of implemented operations.
 
 | Task | Successful transition | Interrupted transition | Missing contract |
 | --- | --- | --- | --- |
-| 26 | Client selects a message; Runtime validates the live revision, retires discarded work and rebuilds from retained source. Store commits the active boundary before the client receives an editable draft. | If inbox delivery wins withdrawal, report delivery and revalidate the run. If persistence fails after cancellation, keep the previous committed history recoverable and report stopped work; never replay tools. | A revision-checked active boundary in append-only history and invalidation of stale events, summaries and provider continuations. No extension grant needed. |
-| 27 | Host rechecks background permission and capacity for the exact live call. One supervisor keeps the process, pipe cursors and deadline, publishes the task and returns one receipt. | If exit wins, report the foreground result and free the reservation. After a lost acknowledgment, reconcile by call identity; cancellation still targets the same owner. | Negotiated transfer with an atomic outcome and a shared foreground/background supervisor. A new `host_exec` call cannot implement transfer. |
-| 28 | Host checks workspace and grant before a tracked write. Extension confirms bounded preimage storage and later proposes a diff. Host confirms restore, checks expected file identity and state, and applies authorized changes. | A capture timeout cannot count as coverage. Stop a restore on conflict or lost acknowledgment, reconcile actual file states and report partial file and conversation outcomes separately. | Pre-mutation acknowledgment, scoped snapshot lifetime and a conflict-checked restore plan. A post-write event cannot recover the preimage. |
+| 30 | Client selects a message; Runtime validates the live revision, retires discarded work and rebuilds from retained source. Store commits the active boundary before the client receives an editable draft. | If inbox delivery wins withdrawal, report delivery and revalidate the run. If persistence fails after cancellation, keep the previous committed history recoverable and report stopped work; never replay tools. | A revision-checked active boundary in append-only history and invalidation of stale events, summaries and provider continuations. |
+| 31 | Host rechecks background permission and capacity for the exact live call. One supervisor keeps the process, pipe cursors and deadline, publishes the task and returns one receipt. | If exit wins, report the foreground result and free the reservation. After a lost acknowledgment, reconcile by call identity; cancellation still targets the same owner. | Negotiated transfer with an atomic outcome and a shared foreground/background supervisor. A new `host_exec` call cannot implement transfer. |
+| 32 | Host checks workspace and grant before a tracked write. Extension confirms bounded preimage storage and later proposes a diff. Host confirms restore, checks expected file identity and state, and applies authorized changes. | A capture timeout cannot count as coverage. Stop a restore on conflict or lost acknowledgment, reconcile actual file states and report partial file and conversation outcomes separately. | Pre-mutation acknowledgment, scoped snapshot lifetime and a conflict-checked restore plan. A post-write event cannot recover the preimage. |
 
 Defer unused hooks, shortcuts, checkpoint storage and new UI surfaces to
 their respective tasks.
@@ -637,14 +642,14 @@ their implementation separate from the core and release package:
 | LSP sample plugin | Tool registration, cancellation, bounded output, lifecycle. |
 | Container | Execution service, policy checks, backend failure and cleanup. |
 | Memory | Context contributions, state, budgets, source provenance. |
-| Checkpoints ([Task 28](28-code-checkpoints.md)) | Mutation hooks, restore authority, state, declarative preview. |
+| Checkpoints ([Task 32](32-code-checkpoints.md)) | Mutation hooks, restore authority, state, declarative preview. |
 | Supervisor | Event observation, command actions, recommended hooks and notifications. |
 | `/btw` | Commands, scoped context access, ephemeral output and UI. |
 
 Not every case belongs in `0.6.0-beta`. Check the design against those that
 have a concrete consumer and leave the others as compatibility targets.
 Goal, LSP and Container are the first existing checks. Code Checkpoints is
-the planned first-party extension check for the Task 26–28 sequence.
+the planned first-party extension check for the Task 30–32 sequence.
 
 **Offline preflight, macOS arm64, 2026-12-28.** On the fixed local build
 without Container, the TypeScript suite passed 44 tests, including Goal's
@@ -772,7 +777,7 @@ These checks preceded the tag and evaluate a local `0.6.0-beta` working tree
 based on `baae8ca2`; the published artifacts were rebuilt from `22556d0a`.
 The [release notes](../releases/v0.6.0-beta.md) map the contracts and
 migration instructions to the [core inventory](#release-inventory) and
-[review of future consumers](#check-the-boundary-against-the-next-three-tasks).
+[review of future consumers](#check-the-boundary-against-three-extensions).
 The release workflow repeated applicable build and installed checks at the
 published commit as listed above; the gate notes in this table record the
 state at local candidate acceptance.
@@ -884,7 +889,7 @@ and platform-specific gaps. Check off only demonstrated outcomes.
       published release's limitations; hardware power-loss ordering remains
       unproven.
 - [x] Publish the core inventory, supported contract versions, migration
-      instructions and the Task 26–28 boundary review before later feature
+      instructions and the Task 30–32 boundary review before later feature
       work is scheduled. These are in the published `v0.6.0-beta` revision.
 - [x] Record the `0.6.0-beta` release, tag, source commit, workflow runs,
       artifacts and checksums, and confirm the `0.6.x` repair-only rule.

@@ -178,7 +178,7 @@ and sandbox evidence.
 While a foreground command is running, the user could press `Ctrl+B` to
 let the agent continue working while the same command finishes in the
 background. The user could then check its output or stop it in `/tasks`.
-See [Task 27](27-foreground-to-background.md) for the proposal. The shortcut
+See [Task 31](31-foreground-to-background.md) for the proposal. The shortcut
 is tentative and no release is assigned.
 
 ## Acceptance and size gates

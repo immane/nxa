@@ -189,12 +189,17 @@ implements bounded background commands behind the opt-in
 Linux 0.5.4-beta packages and `scripts/install.sh`), with explicit collection
 and opt-in completion delivery through `nxa-schedule`.
 
-Current milestone and proposed follow-ups, in development order:
+Release order: **Task 25 → Task 26 (`0.7.0`) → Tasks 27+**.
 
-1. [Task 25: Core stabilization and modularization](tasks/25-core-stabilization-and-modularization.md) — [0.6.0-beta release](releases/v0.6.0-beta.md), [core inventory](tasks/25-core-stabilization-and-modularization.md#release-inventory), [distribution and migration](tasks/25-core-stabilization-and-modularization.md#25f--independent-distribution-and-migration) and [Task 26–28 boundary review](tasks/25-core-stabilization-and-modularization.md#check-the-boundary-against-the-next-three-tasks). `0.6.x` is the final core repair window before the `0.7` baseline.
-2. [Task 26: Conversation rewind](tasks/26-conversation-rewind.md) — return to a user message and edit it before resubmitting.
-3. [Task 27: Foreground to background](tasks/27-foreground-to-background.md) — move a running command into `/tasks` without restarting it.
-4. [Task 28: Code checkpoints](tasks/28-code-checkpoints.md) — restore tracked file edits through an optional extension, independently or alongside rewind.
+1. [Task 25: Core stabilization and modularization](tasks/25-core-stabilization-and-modularization.md) — [0.6.0-beta release](releases/v0.6.0-beta.md), [core inventory](tasks/25-core-stabilization-and-modularization.md#release-inventory), [distribution and migration](tasks/25-core-stabilization-and-modularization.md#25f--independent-distribution-and-migration) and [extension boundary review](tasks/25-core-stabilization-and-modularization.md#check-the-boundary-against-three-extensions). `0.6.x` is the final core repair window.
+2. [Task 26: Final core boundary and freeze](tasks/26-final-core-boundary-and-freeze.md) — verify reusable primitives with minimal external probes, then release **`0.7.0`** with the full integrated agent under the floppy limit.
+3. [Task 27: Production Extension Host](tasks/27-external-extension-host-and-ecosystem.md#task-27--production-extension-host) — install and manage extensions externally.
+4. [Task 28: Developer APIs and shared services](tasks/27-external-extension-host-and-ecosystem.md#task-28--developer-apis-and-shared-services) — publish SDKs, commands, state and services.
+5. **[Task 29: Restore externalized features](tasks/29-external-feature-parity.md)** — reuse existing Rust logic through the Rust SDK and verify every extracted workflow before starting new features.
+6. [Task 30: Conversation rewind extension](tasks/30-conversation-rewind.md).
+7. [Task 31: Foreground to background extension](tasks/31-foreground-to-background.md).
+8. [Task 32: Code checkpoints extension](tasks/32-code-checkpoints.md).
+9. [Tasks 33–36](tasks/27-external-extension-host-and-ecosystem.md#task-33--memory-and-retrieval) — memory, automation, adapters and independent clients.
 
 ## Reading Order
 

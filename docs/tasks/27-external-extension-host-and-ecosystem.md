@@ -1,0 +1,104 @@
+# Tasks 27+: External Extension Host and ecosystem
+
+**Status: Planned after [Task 26](26-final-core-boundary-and-freeze.md)
+releases `0.7.0`.** Use the published agent and public contracts. Develop,
+package, update and remove the host, extensions, plugins, adapters and clients
+independently. No task requires rebuilding NXA or adding bundled UI controls.
+
+## Task 27 — Production Extension Host
+
+Turn the Task 26 reference scenarios into a separately installed host.
+Implement manifests, discovery, capability negotiation, explicit activation,
+on-demand process startup, shutdown, revocation and crash isolation. Own
+configuration, per-extension limits, handler ordering, bounded event fan-out,
+gap reporting and optional local replay. Keep operator credentials and
+approval decisions outside extension processes.
+
+**Acceptance:** activate two extensions alongside an independent client.
+Stop, stall and revoke one without interrupting the others. Removing the host
+leaves the original standalone agent usable.
+
+## Task 28 — Developer APIs and shared services
+
+Publish host SDKs and examples for Rust, Python and TypeScript. Provide
+namespaced command descriptors and invocation, service discovery and scoped
+RPC, private global/project/session state, quotas, deletion and migrations.
+Support installation, upgrade, rollback and removal with version checks.
+
+Prioritize the [Rust SDK](../../extensions/sdk/rust/README.md) for first-party
+migrations. Map the Task 26 inventory to typed public operations, callbacks,
+events, cancellation and errors. Verify every interaction needed for Task 29
+against the released binary, including denial and disconnect. Exercise trusted
+backend contracts separately from ordinary extension grants.
+
+**Acceptance:** independently packaged extensions in different languages
+exchange authorized data, reject collisions and incompatible versions, and
+cannot read another installation's private state. A standalone Rust consumer
+must pass the migration contract cases without linking private NXA crates.
+
+## Task 29 — Restore externalized features
+
+Complete [Rust-first feature parity](29-external-feature-parity.md) immediately after
+Task 28. Ship all extracted workflows on the production host before starting
+new features. Later tasks extend these packages rather than deferring repairs.
+
+## Tasks 30–32 — New extensions
+
+After Task 29, deliver three optional external packages. Run each
+specification's full acceptance suite against the unchanged `0.7.0` binary.
+Task 26 probes demonstrate feasibility only.
+
+| Extension | Product acceptance |
+| --- | --- |
+| [Task 30: Conversation rewind](30-conversation-rewind.md#acceptance) | History selection, branch management, draft recovery and safe resubmission |
+| [Task 31: Foreground to background](31-foreground-to-background.md#acceptance) | Transfer, monitoring, notifications and cleanup |
+| [Task 32: Code checkpoints](32-code-checkpoints.md#acceptance) | Snapshots, diffs, retention, conflict checks and recovery of code alone or alongside conversation history |
+
+Expose commands through the host before adding Task 36 client controls.
+Checkpoint support is optional for rewind; neither depends on the transfer extension.
+
+## Task 33 — Memory and retrieval
+
+Build Memory, RAG, indexing, project rules and compaction assistance.
+
+**Acceptance:** retrieve attributed context within budget, reject expired
+entries and isolate project data.
+
+## Task 34 — Automation and agent orchestration
+
+Deliver Goal, Auto Review, Supervisor, scheduled work, notifications,
+validation, workflow definitions, agent teams, delegation and retry policies.
+Integrate automated suggestions with [Task 31](31-foreground-to-background.md)
+without granting background authority.
+
+**Acceptance:** coordinate parallel work, review results and stop the tree
+within budget. Reconcile interruption without duplicating uncertain effects.
+
+## Task 35 — Tool and backend ecosystem
+
+Support dynamic tools, MCP and LSP management, provider adapters, model
+routing and fallback, plus SSH and remote workspace adapters. Keep backend
+installation and trust distinct from tool registration.
+
+**Acceptance:** add and remove a tool, provider and execution backend without
+changing NXA. Verify cancellation, cleanup, isolation and failure reporting.
+
+## Task 36 — Independent clients and distribution
+
+Build independent Web, TUI, IDE or automation clients. Render commands,
+progress, input requests, reviews, history, restore previews, task controls,
+usage and audit views. Keep approval on a trusted operator surface. Provide
+external distribution and compatibility checks; add a catalog or marketplace
+only when distribution needs it.
+
+**Acceptance:** complete an end-to-end workflow without bundled UI or private
+Rust APIs. Verify clean installation, upgrade, rollback and uninstall outside
+the source tree.
+
+## Shared completion rule
+
+Record the tested NXA artifact digest, protocol capabilities, external
+package versions, download and installed sizes, dependencies and runtime
+costs. Test unsupported capabilities and revoked grants. If the released
+contract cannot express a required operation, document the failing case and
+follow the [freeze exception process](26-final-core-boundary-and-freeze.md#after-the-freeze).

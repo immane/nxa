@@ -1,11 +1,13 @@
-# Task 27: Foreground to background
+# Task 31: Foreground to background extension
 
-**Status: Proposed after [Task 26](26-conversation-rewind.md).** Not part of
-`0.6.0-beta`; later scheduling must follow the
-[Task 25 freeze policy](25-core-stabilization-and-modularization.md#version-and-freeze-policy).
+**Status: Planned after [Task 29](29-external-feature-parity.md).**
+[Task 26](26-final-core-boundary-and-freeze.md) tests supervised transfer
+with a minimal peer. After `0.7.0`, the extension owns target selection,
+transfer requests, task management and notifications. Task 36 owns independent
+client controls.
 Extends [Task 24](24-session-task-scheduling.md) under the
 [Task 25 core boundary](25-core-stabilization-and-modularization.md).
-Keep supervision and manual transfer in the core. Automation may suggest a
+The runtime retains process ownership. Automation may suggest a
 transfer but cannot grant background authority.
 `Ctrl+B` is a candidate TUI shortcut, not a current binding.
 
@@ -15,7 +17,7 @@ Let the user move an eligible running `host_exec` command into `/tasks` so the
 agent can continue. The same process keeps running. The original call receives
 one start receipt; the user or agent can inspect, wait for or stop the task.
 
-## Delivery sequence
+## Runtime guarantees verified in Task 26
 
 1. Share process supervision between foreground and background execution.
    Keep one owner for draining both pipes, enforcing deadlines, terminating
@@ -27,9 +29,15 @@ one start receipt; the user or agent can inspect, wait for or stop the task.
 3. Serialize transfer with exit, cancellation and teardown. Publish the task
    before acknowledging transfer. Reconcile retries by call identity. Preserve
    the original deadline, sandbox, bounded output and truncation information.
-4. Specify capability negotiation and outcomes for Web and stdio TUI.
-   Identify the target when multiple commands are active. Apply the same
-   originating-run cleanup rules during [rewind](26-conversation-rewind.md).
+
+## Extension delivery after the freeze
+
+1. Discover transfer support and identify the exact call when multiple commands
+   are active. Submit the user's choice through the published protocol.
+2. Reconcile the receipt before showing the task in `/tasks`. Expose inspect,
+   wait and stop actions without taking over the process or its pipes.
+3. Report outcomes to independent clients, including originating-run cleanup
+   during [rewind](30-conversation-rewind.md).
 
 ## Acceptance
 
