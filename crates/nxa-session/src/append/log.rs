@@ -682,6 +682,15 @@ impl Log {
 
 #[cfg(unix)]
 impl Log {
+    pub(super) fn new_title(&self, bytes: &[u8]) -> Result<Option<String>, AgentError> {
+        if self.entry.title.is_none()
+            && let Change::Sources(_, _, title) = self.validate(&document(bytes)?)?
+        {
+            return Ok(title);
+        }
+        Ok(None)
+    }
+
     pub fn append(&mut self, bytes: &[u8]) -> Result<(), AgentError> {
         let change = self.validate(&document(bytes)?)?;
         if matches!(change, Change::Duplicate) {

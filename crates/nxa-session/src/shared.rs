@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use nxa_core::AgentError;
+use nxa_core::{AgentError, SessionStore};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use super::store_error;

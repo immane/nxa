@@ -2976,14 +2976,14 @@ impl Server {
                     "title": page.titles.get(&m.session).map(String::as_str).unwrap_or("Saved session")
                 })
             }).collect::<Vec<_>>();
-            let mut document = serde_json::json!({
+            let document = serde_json::json!({
                 "enabled": true,
                 "project_bindings": true,
                 "sessions": items,
                 "next_cursor": next,
             });
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            self.attach_windows_last_session(&mut document);
+            let document = self.attach_windows_last_session(document);
             return json_response(200, body_json(document));
         }
         let sessions = match store.list_sessions(nxa_core::store::MAX_SESSIONS) {
@@ -3038,20 +3038,20 @@ impl Server {
                 .cmp(&left["messages"].as_u64())
                 .then_with(|| left["session"].as_str().cmp(&right["session"].as_str()))
         });
-        let mut document = serde_json::json!({
+        let document = serde_json::json!({
             "enabled": true,
             "project_bindings": project_bindings || self.startup_project_history,
             "sessions": items,
         });
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        self.attach_windows_last_session(&mut document);
+        let document = self.attach_windows_last_session(document);
         json_response(200, body_json(document))
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    fn attach_windows_last_session(&self, document: &mut Value) {
+    fn attach_windows_last_session(&self, mut document: Value) -> Value {
         let Some(selection) = &self.windows_selection else {
-            return;
+            return document;
         };
         let last = selection.lock().expect("desktop selection lockable").load();
         let items = document["sessions"].as_array();
@@ -3063,6 +3063,7 @@ impl Server {
             })
         });
         document["last_session"] = serde_json::json!(id.as_ref().map(SessionId::as_str));
+        document
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

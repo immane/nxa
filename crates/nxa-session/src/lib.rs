@@ -10,12 +10,10 @@
 
 use std::collections::HashSet;
 #[cfg(unix)]
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 #[cfg(any(unix, test))]
 use std::io::Write;
-#[cfg(unix)]
-use std::io::{BufRead, BufReader};
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

@@ -226,14 +226,17 @@ impl<'a> Plan<'a> {
         self.log.verify_evidence(staged)
     }
 
+    #[cfg(windows)]
     pub(in crate::append) fn removed(&self) -> &[u64] {
         &self.removed
     }
 
+    #[cfg(windows)]
     pub(in crate::append) fn revision(&self) -> u64 {
         self.checkpoint.logical_revision()
     }
 
+    #[cfg(windows)]
     pub(in crate::append) fn title(&mut self) -> Option<String> {
         self.title.take()
     }

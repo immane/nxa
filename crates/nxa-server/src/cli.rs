@@ -507,6 +507,8 @@ pub fn run(argv: &[String]) {
         ),
         CliAction::Usage => usage(),
     };
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    debug_assert!(!history_default);
     let request = LaunchRequest {
         config: explicit_config,
         base_config,
