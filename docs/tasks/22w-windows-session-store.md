@@ -595,6 +595,72 @@ pinned MXC Release asset was later verified from the packaged Windows Beta
 desktop on the `86a381c6` build; see the packaged desktop acceptance record
 below.
 
+### 22W-G — Complete legacy v5 cleanup
+
+**Deferred until the post-H/I acceptance pass.** The `86a381c6` Windows
+desktop and MXC passed before the planned startup changes.
+22W-F removed the v5 implementations; this follow-up covers residual references
+and coordination code.
+
+- [ ] Audit `.migration.lock`, `session-store.lock` and migration markers.
+      Remove only obsolete machinery. Verify that concurrent v6 clients,
+      read-only inspection and maintenance still coordinate safely.
+- [ ] Remove unused v5 helpers and rename misleading snapshot terminology
+      where it now describes v6 behavior.
+- [ ] Review `requires_migration()` and `legacy_server_present()`. Keep
+      legacy-layout detection and tell users to back up and reset unsupported
+      stores instead of directing them to a removed converter.
+- [ ] Review `history.import` against the wire contract. Preserve the
+      `migration-required` rejection unless a protocol change is approved.
+- [ ] Retain regression tests proving that rejected legacy stores are not
+      converted, overwritten or deleted.
+- [ ] Verify v6 reopen, restore and maintenance on Windows, macOS and Linux.
+      Repeat the signed macOS DMG zero-growth comparison and mounted checks.
+
+### 22W-H — Default desktop workspace and consistent startup screens
+
+**Planned.** Complete 22W-H and 22W-I before the next hands-on Windows and
+macOS desktop acceptance pass. Keep 22W-G deferred until after acceptance.
+
+- [ ] Honor an explicitly configured startup workspace first. Otherwise
+      create or reuse `%USERPROFILE%\nxa-workspace` on Windows and
+      `~/nxa-workspace` on macOS without opening a folder picker. Keep
+      credentials, configuration and session storage outside the workspace.
+- [ ] Validate the workspace before enabling real tools. Preserve sandbox,
+      approval and execution settings. Never silently grant access to a
+      broader directory. Keep CLI and TUI working-directory behavior intact.
+- [ ] Remember a successful **Open Project** selection across launches.
+      If the saved workspace is unavailable, offer another folder or an
+      explicit return to the default. If default creation fails, offer retry
+      and manual selection.
+- [ ] Match the Windows startup screen in `packaging/windows/startup.cpp`
+      on macOS: `#141719` background, centered existing 72-point app icon,
+      `nxa` wordmark, concise stage text and a `#66E1A4` indeterminate bar.
+      Keep native window controls and respect reduced motion. Show recovery
+      actions only on failure. Reuse native UI and existing assets.
+- [ ] Show the startup surface even on fast launches, with no artificial
+      delay. Check cold start, restart and the transition to the loaded
+      workspace for blank frames on both platforms.
+
+### 22W-I — Remove simulated tools and models from production builds
+
+**Planned.** Apply to native macOS, Windows and Linux release packages.
+
+- [ ] Remove Fake Tools, Demo Script, simulated providers, canned responses
+      and their production registrations, CLI options, configuration and UI.
+      Update help, installation guides and affected compatibility notes.
+- [ ] Keep test doubles behind test-only build boundaries and isolate WebVM
+      Playground demonstrations from native production builds. Check release
+      dependencies and packaged binaries for residual simulation paths.
+- [ ] With a configured model, open the real workspace directly. Otherwise
+      guide the user to Provider setup without a simulated conversation.
+      Removing fake mode must not implicitly grant standalone Server access
+      to files or commands without a selected workspace.
+- [ ] Verify clean and returning profiles on both desktops, including real
+      model/tool use, permissions and session continuity. Record matched
+      before/after package sizes on all three platforms. Repeat the signed
+      macOS DMG zero-growth and mounted checks with Chinese assets enabled.
+
 ## 5. Legacy data and downgrade policy: clean cut
 
 The owner decision is that legacy Windows and v5 history needs no
