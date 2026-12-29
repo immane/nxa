@@ -145,6 +145,12 @@ layer refuses inherited environment overrides and checks that the
 created environment reports the expected private profile. No build step
 installs WebView2 on the user's machine.
 
+On a fresh profile, check the native startup screen before the workspace
+appears. Cancel the initial picker and use **Choose folder** to reopen it.
+The MXC hint describes a possible first download; the moving bar shows
+activity, not a measured download percentage. Check **Try again** after a
+startup failure and verify that the WebView appears only after navigation.
+
 The pinned MXC GitHub Release asset is published as
 [`mxc-component-v1.1.0`](https://github.com/immane/nxa/releases/tag/mxc-component-v1.1.0).
 Keep MXC separate and run the

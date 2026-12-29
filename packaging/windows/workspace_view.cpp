@@ -239,7 +239,9 @@ struct WorkspaceView::State {
 
     HRESULT Attach(ICoreWebView2Controller* created) {
         controller = created;
-        HRESULT hr = controller->get_CoreWebView2(&view);
+        HRESULT hr = controller->put_IsVisible(FALSE);
+        if (FAILED(hr)) return hr;
+        hr = controller->get_CoreWebView2(&view);
         if (FAILED(hr) || FAILED(hr = RestrictWorkspace(view.Get(), origin, parent))) {
             return hr;
         }
@@ -247,8 +249,7 @@ struct WorkspaceView::State {
         if (!GetClientRect(parent, &bounds)) {
             return E_FAIL;
         }
-        hr = controller->put_Bounds(bounds);
-        return FAILED(hr) ? hr : controller->put_IsVisible(TRUE);
+        return controller->put_Bounds(bounds);
     }
 };
 
@@ -327,11 +328,29 @@ HRESULT WorkspaceView::Open(HWND parent, const wchar_t* profile, std::uint16_t p
     return hr;
 }
 
-HRESULT WorkspaceView::Navigate(const wchar_t* url) const {
+HRESULT WorkspaceView::Navigate(const wchar_t* url, std::function<void(HRESULT)> loaded) const {
     if (!state_ || !state_->view || !url || !IsWorkspaceNavigation(url, state_->origin)) {
         return E_ACCESSDENIED;
     }
-    return state_->view->Navigate(url);
+    // Keep the native startup surface visible through the first document load.
+    std::weak_ptr<State> weak = state_;
+    EventRegistrationToken token{};
+    const HRESULT hr = state_->view->add_NavigationCompleted(
+        Callback<ICoreWebView2NavigationCompletedEventHandler>(
+            [weak, loaded = std::move(loaded)](ICoreWebView2*,
+                ICoreWebView2NavigationCompletedEventArgs* args) mutable -> HRESULT {
+                auto state = weak.lock();
+                if (!state || !state->controller || !loaded) return S_OK;
+                auto notify = std::exchange(loaded, nullptr);
+                BOOL success = FALSE;
+                HRESULT result = args->get_IsSuccess(&success);
+                if (SUCCEEDED(result)) {
+                    result = success ? state->controller->put_IsVisible(TRUE) : E_FAIL;
+                }
+                notify(result);
+                return S_OK;
+            }).Get(), &token);
+    return FAILED(hr) ? hr : state_->view->Navigate(url);
 }
 
 void WorkspaceView::Resize() const {
