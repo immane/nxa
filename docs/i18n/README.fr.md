@@ -236,7 +236,10 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 **Vous effectuez une mise à niveau sous macOS ou Linux ?** [Lisez d'abord les notes de version](../releases/v0.6.0-beta.md).
 Les installateurs ci-dessous récupèrent `v0.6.0-beta` et conservent votre
 configuration, vos sessions enregistrées et vos autorisations de plugins depuis
-v0.5.4-beta.1. Pour la révision 5 ou une version antérieure,
+v0.5.4-beta.1. Si vous effectuez une mise à niveau depuis la v0.5.2-beta.4 ou une
+version antérieure, lisez d'abord le [guide de mise à niveau](../releases/v0.5.2-beta.1.md).
+Le script de migration autonome était réservé à macOS et a depuis été supprimé.
+Pour la révision 5 ou une version antérieure,
 [sauvegardez les sessions et repartez de zéro](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
 Les anciens instantanés ne sont ni importés ni convertis.
 

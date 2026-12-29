@@ -163,7 +163,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## 开始使用
 
-**在 macOS 或 Linux 上升级？**请先阅读[发布说明](../releases/v0.6.0-beta.md)。下方的安装程序会获取 `v0.6.0-beta`，并保留你在 v0.5.4-beta.1 中的配置、已保存的 v6 会话和插件授权。如果会话存储格式为 v5 或更早版本，请[备份旧存储后重新开始](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)。当前存储不导入或转换旧快照。
+**在 macOS 或 Linux 上升级？**请先阅读[发布说明](../releases/v0.6.0-beta.md)。下方的安装程序会获取 `v0.6.0-beta`，并保留你在 v0.5.4-beta.1 中的配置、已保存的 v6 会话和插件授权。如果你从 v0.5.2-beta.4 或更早版本升级，请先阅读[升级指南](../releases/v0.5.2-beta.1.md)。独立的迁移脚本仅适用于 macOS，现已移除。如果会话存储格式为 v5 或更早版本，请[备份旧存储后重新开始](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)。当前存储不导入或转换旧快照。
 
 **终端 · macOS Apple Silicon / Linux x86_64**
 

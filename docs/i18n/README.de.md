@@ -230,6 +230,9 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 **Du aktualisierst unter macOS oder Linux?** [Lies zuerst die Versionshinweise](../releases/v0.6.0-beta.md).
 Die Installer unten laden `v0.6.0-beta` herunter und behalten deine Konfiguration,
 deine gespeicherten Sitzungen und deine Plugin-Berechtigungen aus v0.5.4-beta.1 bei.
+Wenn du von v0.5.2-beta.4 oder älter aktualisierst, lies zuerst die
+[Upgrade-Anleitung](../releases/v0.5.2-beta.1.md). Das eigenständige
+Migrationsskript war nur für macOS verfügbar und wurde inzwischen entfernt.
 Bei Revision 5 oder älter [sichere den Sitzungsspeicher und beginne neu](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
 Alte Snapshots werden nicht importiert oder konvertiert.
 

@@ -219,8 +219,11 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 **Upgrading on macOS or Linux?** [Read the release notes first](docs/releases/v0.6.0-beta.md).
 The installers below fetch `v0.6.0-beta` and keep your configuration, saved
-revision-6 sessions, and plugin grants from v0.5.4-beta.1. For old, mixed or
-`.migration.json`-marked session stores, [back up the old store and start fresh](docs/contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
+revision-6 sessions, and plugin grants from v0.5.4-beta.1. If you're upgrading
+from v0.5.2-beta.4 or older, read the [upgrade guide](docs/releases/v0.5.2-beta.1.md)
+first; its standalone migration script was macOS-only and has since been removed.
+For old, mixed or `.migration.json`-marked session stores,
+[back up the old store and start fresh](docs/contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
 The current store does not import or convert old snapshots, and refusal leaves
 the old files untouched.
 

@@ -1,6 +1,6 @@
 # Task 25: Core stabilization and modularization
 
-**Status: `v0.6.0-beta` published 2026-12-28. Windows desktop/MXC acceptance and the pre-`0.7` stable baseline remain open.** The [Task 24 release evidence](24-session-task-scheduling.md#release-evidence)
+**Status: `v0.6.0-beta` published 2026-12-28. The `v0.6.1-beta` candidate records completed Windows desktop/MXC acceptance; the pre-`0.7` stable baseline remains open.** The [Task 24 release evidence](24-session-task-scheduling.md#release-evidence)
 establishes the feature set. Use the [fixed macOS comparison](../measurements.md#task-25a--macos-container-comparison)
 for development. The [published Linux baseline](24-session-task-scheduling.md#remaining-release-checks)
 passed in a full-system Debian guest.
@@ -752,7 +752,9 @@ manifest names the same commit with `source_dirty: false`.
 | `nxa-windows-x64.exe` | 6,996,992 | `272d6820e60096256578ac11bcfa7f37a9b5ddc79f5842dd57383214f94af169` |
 | `nxa-i686-linux-musl` | 4,827,964 | `e46f9e3d3d02079b96e9cd650e99b27dc9c147c55e71a7bd3319e4ca3a82edf7` |
 
-Windows desktop/MXC acceptance remains open as described below.
+Windows desktop/MXC acceptance remains open at the published `v0.6.0-beta`
+revision; it was completed on Windows 11 x64 for `v0.6.1-beta` and recorded
+in the [Task 22W acceptance record](22w-windows-session-store.md).
 
 ### Release notes
 

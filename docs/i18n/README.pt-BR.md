@@ -226,7 +226,10 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 **Está atualizando no macOS ou Linux?** [Leia primeiro as notas de lançamento](../releases/v0.6.0-beta.md).
 Os instaladores abaixo baixam a `v0.6.0-beta` e mantêm sua configuração, suas
-sessões salvas e suas permissões de plugins da v0.5.4-beta.1.
+sessões salvas e suas permissões de plugins da v0.5.4-beta.1. Se estiver
+atualizando da v0.5.2-beta.4 ou de uma versão mais antiga, leia primeiro o
+[guia de atualização](../releases/v0.5.2-beta.1.md). O script de migração
+autônomo era exclusivo para macOS e foi removido.
 Para a revisão 5 ou anterior, [faça um backup das sessões e comece do zero](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
 Os snapshots antigos não são importados nem convertidos.
 

@@ -191,7 +191,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## 시작하기
 
-**macOS 또는 Linux에서 업그레이드하시나요?** 먼저 [릴리스 노트](../releases/v0.6.0-beta.md)를 읽으세요. 아래 설치 프로그램은 `v0.6.0-beta`를 가져오며 v0.5.4-beta.1의 구성, 저장된 세션, 플러그인 권한을 유지합니다. 세션 저장 형식이 리비전 5 이하라면 [기존 데이터를 백업하고 새로 시작하세요](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion). 이전 스냅샷 가져오기나 변환은 지원하지 않습니다.
+**macOS 또는 Linux에서 업그레이드하시나요?** 먼저 [릴리스 노트](../releases/v0.6.0-beta.md)를 읽으세요. 아래 설치 프로그램은 `v0.6.0-beta`를 가져오며 v0.5.4-beta.1의 구성, 저장된 세션, 플러그인 권한을 유지합니다. v0.5.2-beta.4 또는 그 이전 버전에서 업그레이드하는 경우 먼저 [업그레이드 안내](../releases/v0.5.2-beta.1.md)를 읽으세요. 별도 마이그레이션 스크립트는 macOS 전용이었으며 이후 제거되었습니다. 세션 저장 형식이 리비전 5 이하라면 [기존 데이터를 백업하고 새로 시작하세요](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion). 이전 스냅샷 가져오기나 변환은 지원하지 않습니다.
 
 **터미널 · macOS Apple Silicon / Linux x86_64**
 
