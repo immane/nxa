@@ -39,12 +39,18 @@ artifact, not a public Release. Download the ZIP and checksum from that
 artifact for the combined Windows acceptance. `package.py` is the lower
 level packer for already-staged matching binaries and Loader notices.
 
-The **Windows native tests (x64)** CI job runs against disposable local
+The **Windows native synthetic tests (x64)** CI job runs against disposable local
 fixtures without the real MXC archive. Use `verify_mxc_release=true` in the
 same workflow to verify the published pinned MXC Release asset, its private
 installation and offline reuse. The opt-in job does not launch MXC or
 replace the packaged desktop acceptance. macOS/Linux CI still runs the
 synthetic archive verifier tests, not the real-asset check.
+
+The regular NTFS suite covers revision-6 publication. Select
+`probe_replace_metadata=true` to also run the three strict `ReplaceFileW`
+metadata controls. These have known DACL failures and still block the
+experimental existing-file replacement path. A regular CI pass does not
+qualify that path for use.
 
 ## Desktop shell development
 

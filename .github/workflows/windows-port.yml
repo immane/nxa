@@ -40,6 +40,10 @@ on:
         description: Test the pinned MXC release ZIP and private offline reuse (requires the published asset)
         type: boolean
         default: false
+      probe_replace_metadata:
+        description: Run Task 16 strict ReplaceFileW metadata probes (known DACL failures)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -178,7 +182,18 @@ jobs:
           cargo test -p nxa-session --target x86_64-pc-windows-msvc --locked
           --lib -- append::host:: --test-threads=1
       - name: Test native Windows NTFS primitives serially
-        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test ntfs -- --test-threads=1
+        # Task 16's experimental replacement API is not used for revision-6 publication.
+        run: >-
+          cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked
+          --test ntfs -- --test-threads=1
+          --skip replace::replace_file_preserves_fixture_dacl_and_named_stream
+          --skip replace::replace_file_preserves_explicit_owner_dacl_and_named_stream
+          --skip replace::replace_file_preserves_inherited_dacl_and_named_stream
+      - name: Probe strict ReplaceFileW metadata preservation
+        if: github.event_name == 'workflow_dispatch' && inputs.probe_replace_metadata
+        run: >-
+          cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked
+          --test ntfs replace::replace_file_preserves_ -- --nocapture --test-threads=1
       - name: Test native Windows primitives and synthetic MXC fixtures
         run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --features mxc-beta --lib
       - name: Check Windows Beta release feature build

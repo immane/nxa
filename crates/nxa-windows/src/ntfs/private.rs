@@ -600,8 +600,8 @@ fn single_unnamed_data_stream(buffer: &[u8]) -> bool {
     let raw = &buffer[HEADER..name_end];
     let mut matched = 0usize;
     let mut nul = false;
-    for pair in raw.chunks_exact(2) {
-        let unit = u16::from_le_bytes([pair[0], pair[1]]);
+    for &pair in raw.as_chunks::<2>().0 {
+        let unit = u16::from_le_bytes(pair);
         if matched < UNNAMED_DATA.len() {
             if unit != UNNAMED_DATA[matched] {
                 return false;
