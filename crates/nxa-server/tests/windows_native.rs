@@ -512,18 +512,23 @@ fn desktop_default_requires_private_handoff_before_workspace_creation() -> io::R
     assert!(stderr.contains("handoff credential is missing or invalid"));
     assert!(!workspace.try_exists()?);
 
-    // The fixture deliberately names a missing provider document. Stop
-    // there, before MXC acquisition, after binding the synthetic profile.
+    // The fixture deliberately names a missing provider document. With an
+    // explicit synthetic checkout the authenticated handoff reaches provider
+    // loading and fails there, without touching the real profile's default
+    // workspace or fetching MXC.
     let credential = fixture.root.join("handoff");
     fs::write(&credential, TOKEN)?;
     command.stdin(fs::File::open(credential)?);
+    command
+        .arg("--tools-root")
+        .arg(fixture.root.join("checkout"));
     let (status, stderr) = refused(&mut command)?;
     assert_eq!(status, Some(1), "{stderr}");
     assert!(
         stderr.contains("explicit Windows provider document was not found"),
         "{stderr}"
     );
-    assert!(workspace.is_dir());
+    assert!(!workspace.try_exists()?);
     Ok(())
 }
 
