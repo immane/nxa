@@ -59,14 +59,16 @@ fails startup. On macOS and Linux the writer lease is per session. With
 history enabled, `session.create.project_root` must resolve to the launch
 workspace; it cannot select a different tools root for the same history.
 Ephemeral sessions retain their existing per-session override behavior.
-`--scripted-provider` is test-only: it allows
-`session.create` without a model to use the scripted offline provider. Without
+`--scripted-provider` is test-only and accepted only by standalone
+`nxa-headless` builds compiled with fixture/testing support; release binaries
+reject it as a usage error. In testing builds it allows `session.create`
+without a model to use the scripted offline provider. Without
 the flag, `session.create` without a model still succeeds. A workspace session
 can later receive an explicit `submit.model` after onboarding. Without a
 resolved selection, `submit` is rejected with a static error whose message is
 `no model configured: add a model`; no run starts. A live selection never
-falls back to a scripted run. Usage errors exit `2` before any frame is
-written.
+falls back to a scripted run, and there is no simulated conversation fallback.
+Usage errors exit `2` before any frame is written.
 
 `--execution container` runs each session's tools in the child-owned container
 environment instead of the local workspace. It requires `--tools-root`, the
@@ -195,7 +197,7 @@ Child reply: `{"v":1,"kind":"reply","id":"<id>","reply":"<name>",...}`.
 | `history.list` | `limit?`, `cursor?` | session metadata page |
 | `history.restore` | `target` (saved session id) | `session`, `restored` |
 | `history.status` | none | `legacy_present` |
-| `history.import` | none | imported count |
+| `history.import` | none | rejected (`migration-required`) |
 | `history.delete` | `target` | none |
 | `config.get` | none | the safe configuration snapshot |
 | `config.reload` | none | re-read the existing local provider document and return its safe snapshot |
@@ -224,7 +226,7 @@ failure replies `rejected` with an invalid-input error and a static message from
 `error.category` `authentication` and retry guidance. In every failure case no
 run starts and no per-run binding is retained. An accepted submit result is
 `{"run":"<id>","model":"<model id or null>"}`; `model` is null only for a
-scripted run without a selected model. A later picker or `submit.model`
+test-only scripted run without a selected model. A later picker or `submit.model`
 change affects only later runs, never an accepted one.
 
 `steer` requires `steer-v1`. Its `session` must own the currently active
@@ -273,7 +275,7 @@ added.
 **Optional late binding (23F).** `helpers-late-model-v1` describes support
 for requesting those same tools before selecting a model. Clients require
 all three of `helpers`, `submit-model` and `helpers-late-model-v1` for
-that request, plus a local, non-demo project. Older clients can ignore
+that request, plus a local, non-scripted project. Older clients can ignore
 the extra name. With an older child, request Helpers only at create with
 a selected model and `helpers`. An absent or false registration result
 means unavailable. Changing model cannot install tools. Restore takes no
@@ -301,7 +303,7 @@ when a selected shared source or required mapping is unavailable. The
 `default` sessions if only the catalog failed. The field is omitted for
 complete listings, including when no shared source was selected.
 
-**Unified history (macOS and Linux).** Under [Task 22](../tasks/22-append-only-session-store.md),
+**Unified history (macOS, Linux and native Windows x64 MSVC).** Under [Task 22](../tasks/22-append-only-session-store.md),
 `history.list` limits apply to one metadata page. The client must be able to
 reach all saved sessions in scope, following the continuation cursor even
 when filtering leaves a page empty. A stale cursor requires a refreshed
@@ -310,10 +312,12 @@ be used to impose a saved-session quota.
 Pass `result.cursor` unchanged to the next `history.list` until omitted.
 The cursor is scoped to the project and index epoch. A terminal
 `run-finished` payload may include `session_size_warning: true` on crossing
-256 MiB; this is independent of the persistence result. See the
-[revision 5 upgrade instructions](04-session-store.md#moving-from-revision-5).
-With unified history enabled,
-`history.import` returns `rejected` with code `migration-required`.
+256 MiB; this is independent of the persistence result. Revision 6 is the
+only supported format. On Unix a sibling `<store>.migration.json` blocks
+opening the store; a leftover `<store>.migration.lock` is ignored.
+`history.import` returns `rejected` with `error.category`
+`unsupported-capability` and `error.code` `migration-required` on every
+supported platform; no compatibility importer exists.
 
 `history.restore` creates a new live session whose session id is the saved
 `target` and loads the saved history into it with the runtime's restore
@@ -331,8 +335,14 @@ or out-of-scope target is `stale` with `error.code` `unknown-target`. Capacity
 failures use `session-limit`; other restore, import, and delete failures retain
 their safe category, retry guidance, and static diagnostic with `error.code`
 `history-unavailable`. The live-session limit applies. `history.status`
-reports whether the legacy `session-store.json` beside the history directory
-exists; it is available only with the `history` capability.
+reports whether `session-store.json` exists in the local Unix history
+directory, which can differ from the selected shared store. The selected
+store must pass [layout validation](04-session-store.md#clean-cut-reset-downgrade-and-deletion)
+before `ready`. Old or mixed stores are refused without modification;
+back them up before resetting. The status operation is available only
+with the `history` capability. On native
+Windows, `--history-default` requires `--tools-root DIR` and binds the
+verified checkout; explicit `--history DIR` is rejected before opening.
 
 ## Session task views (Task 24D)
 
@@ -344,10 +354,10 @@ local, writable development workspace session by sending the independent
 `helpers?` fields as `session.create`. The child rejects the operation with
 `error.category` `unsupported-capability` and `error.code`
 `task-views-unavailable` when the feature/platform, execution mode, tools
-mode, workspace or lifecycle is ineligible. Scripted providers, `--strict-tools`,
-`--execution container`, workspace-less sessions, restored sessions and
-shutdown all make task views unavailable; there is no silent fallback session
-or foreground-only downgrade.
+mode, workspace or lifecycle is ineligible. Test-only scripted providers,
+`--strict-tools`, `--execution container`, workspace-less sessions, restored
+sessions and shutdown all make task views unavailable; there is no silent
+fallback session or foreground-only downgrade.
 
 On success the reply result is the ordinary `session.create` result
 (`session`, `model`, `writable`, `helpers`) plus `"task_views": true`. An
@@ -417,7 +427,7 @@ the child uses to resolve a submit model, so a configuration write and a model
 resolution never observe a torn document. With a configuration path they use
 the D4 cross-process lock from `nxa-config`: re-read the latest file, apply the
 change, save atomically, and refresh the snapshot. A concurrent external edit
-therefore survives. On Windows, non-scripted workspaces without an explicit
+therefore survives. On Windows, normal workspaces without an explicit
 path use their managed configuration store. Otherwise, without a path, the
 change stays in memory and the reply is still `accepted`.
 
@@ -560,7 +570,7 @@ Handshake success, unsupported version, startup failure and handshake
 timeout; frame too large, invalid UTF-8/JSON and truncated final frame in
 each direction; duplicate and stale request ids; too many pending requests;
 create → submit → stream → approve, deny, cancel → snapshot → shutdown with
-the scripted provider; a session created without a model accepts
+the test-only scripted provider; a session created without a model accepts
 `session.create` but rejects `submit` without a model; EOF during a
 tool; child crash mid-run; stalled client
 (blocked stdout) under an output flood with cancel staying responsive;
@@ -573,8 +583,8 @@ events only with `--local-reasoning`; a diagnostics log written with private
 permissions and an unwritable log reported through `diagnostics.status`
 without failing the run; restore into a
 new child that keeps the saved session id, rejects a second restore as
-already open and an unknown target as stale, and reports the legacy file
-state; config
+already open and an unknown target as stale, and reports honest clean-cut
+legacy-layout status; config
 snapshot secrecy plus record-use/set-show-reasoning persistence under a
 concurrent external edit and an unwritable path; Skills catalog and preview
 equal to the in-process reader with invalid/unknown identities refused;
@@ -584,7 +594,7 @@ HTTP-vs-stdio comparison of replies, effects and terminal outcome.
 
 Task-view regressions additionally require: `task-views-v1` omitted by default
 and advertised only by `session-tasks-internal` macOS/Linux builds; `session.create-tasks`
-success with explicit `task_views: true` and rejection for scripted, strict,
+success with explicit `task_views: true` and rejection for test-only scripted, strict,
 container, workspace-less, restored and older-peer paths without fallback;
 ordinary `session.create` and restore result shapes unchanged; `task.inspect`
 returning direct list array, stop snapshot and output page with repeatable

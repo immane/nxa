@@ -25,11 +25,16 @@ publish anything.
 
 Open `nxa.exe` from Explorer, or run `.\nxa-cli.exe tui`, `server`, or
 `headless` from PowerShell in the extracted directory. The desktop launcher
-uses `nxa-cli.exe server` as its owned backend. TUI uses its own executable
-over private stdio; it does not offer the App/Server's Windows Beta MXC mode.
+uses `nxa-cli.exe server` as its owned backend. Standalone `server` defaults
+to `--tools none` (no workspace tools or project roots); on Windows, enabling
+workspace tools requires `--tools real --strict-tools --tools-root DIR` with
+its authentication token. TUI uses its own executable over private stdio; it
+does not offer the App/Server's Windows Beta MXC mode.
 Use `/connect` in the packaged terminal or configure providers in the desktop
-App. Both use the managed Windows store by default. An explicit `NXA_CONFIG`
-file is read-only. The Unix configuration wizard is not shipped on Windows.
+App. History uses the checkout's private revision-6 store; `nxa-cli.exe
+sessions --project DIR` inspects or prunes records without MXC. An explicit
+`NXA_CONFIG` file is read-only. The Unix configuration wizard is not shipped
+on Windows.
 
 The **Windows port** workflow can also be run manually with
 `package_desktop=true` to build and upload `nxa-windows-beta-x64` as a CI
@@ -37,12 +42,18 @@ artifact, not a public Release. Download the ZIP and checksum from that
 artifact for the combined Windows acceptance. `package.py` is the lower
 level packer for already-staged matching binaries and Loader notices.
 
-The **Windows native tests (x64)** CI job runs against disposable local
-fixtures without the real MXC archive. Once the pinned MXC Release asset is
-published, use `verify_mxc_release=true` in the same workflow to verify the
-archive and its private installation and offline reuse. The opt-in job does
-not launch MXC or replace the packaged desktop acceptance. macOS/Linux CI
-still runs the synthetic archive verifier tests, not the real-asset check.
+The **Windows native synthetic tests (x64)** CI job runs against disposable local
+fixtures without the real MXC archive. Use `verify_mxc_release=true` in the
+same workflow to verify the published pinned MXC Release asset, its private
+installation and offline reuse. The opt-in job does not launch MXC or
+replace the packaged desktop acceptance. macOS/Linux CI still runs the
+synthetic archive verifier tests, not the real-asset check.
+
+The regular NTFS suite covers revision-6 publication. Select
+`probe_replace_metadata=true` to also run the three strict `ReplaceFileW`
+metadata controls. These have known DACL failures and still block the
+experimental existing-file replacement path. A regular CI pass does not
+qualify that path for use.
 
 ## Desktop shell development
 
@@ -73,7 +84,14 @@ Copy-Item target/x86_64-pc-windows-msvc/release/nxa.exe target/windows-desktop/R
 
 Use `build.py` for the portable release instead of these development commands.
 
-The launcher prompts for a project folder and asks the sibling Server for
+On first launch, the desktop creates or reuses `%USERPROFILE%\nxa-workspace`
+without opening the folder picker. Use **Open Project…** in the tray to
+switch. After the workspace loads, the launcher remembers the selected path
+in `HKCU\Software\nxa\StartupWorkspace`. If the saved folder is missing,
+choose the default workspace or select another folder. The launcher never
+recreates a missing custom project.
+
+The launcher asks the sibling Server for
 `--windows-beta` explicitly. An unavailable or invalid MXC component blocks
 startup; a pre-Beta read/list Server is not a substitute. Missing
 Evergreen Runtime prompts for the official download page only. The
@@ -137,8 +155,19 @@ layer refuses inherited environment overrides and checks that the
 created environment reports the expected private profile. No build step
 installs WebView2 on the user's machine.
 
-The pinned MXC GitHub Release asset is not published yet. Keep MXC separate and run
-the [combined native acceptance](../../docs/tasks/16-windows-native-port.md#separate-mxc-component-for-windows-beta)
+On a fresh profile, check the native startup screen before the workspace
+appears. Confirm the default folder opens without a picker. Switch to a
+disposable project, quit and reopen, then quit and rename the project to
+check the missing-folder prompt. Check that cancelling the picker leaves
+the saved choice intact.
+The MXC hint describes a possible first download; the moving bar shows
+activity, not a measured download percentage. Check **Try again** after a
+startup failure and verify that the WebView appears only after navigation.
+
+The pinned MXC GitHub Release asset is published as
+[`mxc-component-v1.1.0`](https://github.com/immane/nxa/releases/tag/mxc-component-v1.1.0).
+Keep MXC separate and run the
+[combined native acceptance](../../docs/tasks/16-windows-native-port.md#separate-mxc-component-for-windows-beta)
 from the packaged `nxa.exe` once both binaries are ready. Installer
 format, upgrades, uninstall, and signing are separate release work.
 
@@ -154,10 +183,11 @@ With MXC ready, on the Windows test machine run:
 python -B packaging/windows/acceptance_provider.py 'C:\path\to\extracted\package'
 ```
 
-Choose the disposable folder printed by the script and select
-`nxa-windows-fixture` instead of **Demo script**. It accepts only synthetic
-requests on loopback, needs no account, leaves your real provider config
-alone, and never executes the proposed commands itself.
+Use **Open Project…** in the tray to choose the disposable folder printed
+by the script before sending any fixture commands. Select the
+`nxa-windows-fixture` model. It accepts only synthetic requests on loopback,
+needs no account, leaves your real provider config alone, and never executes
+the proposed commands itself.
 
 1. Send `hello` and look for the synthetic provider's reply.
 2. Select **Read only** and send `fixture create`. Verify `host_write`
@@ -188,7 +218,10 @@ alone, and never executes the proposed commands itself.
 These checks cover provider selection, automatic dispatch, Read only,
 cancellation, native no-clobber file creation, and an MXC command write.
 They do not validate standalone Server approval, cloud HTTPS, upstream
-credentials, session persistence, or network policy for command descendants.
+credentials, or network policy for command descendants. Revision-6 session
+persistence and maintenance CLI acceptance are covered separately by the
+native tests; hardware power-loss durability is not proven by process-kill
+tests, and packaged desktop acceptance requires the separate MXC component.
 
 ### Try a real HTTPS model
 
@@ -201,11 +234,11 @@ and are separate from the MXC tool-network setting.
    checkout.
 2. Open **Settings → Providers**. Pick a provider preset or enter a custom
    endpoint. Choose **Save API key locally**, enter your key, and save the provider.
-3. Under **Models**, add the vendor model ID and select that model instead
-   of **Demo script**. Leave the optional display name blank and verify
-   the picker shows the ID. Send a plain message and verify a streamed
-   reply. Use a separate disposable model entry to check ID editing and
-   deletion without modifying the working model.
+3. Under **Models**, add the vendor model ID and select that model. Leave
+   the optional display name blank and verify the picker shows the ID. Send
+   a plain message and verify a streamed reply. Use a separate disposable
+   model entry to check ID editing and deletion without modifying the working
+   model.
 4. Choose **Quit nxa** from the tray, reopen the app, and verify the model
    still replies without re-entering the key. The key field stays blank
    when editing: leave it blank to keep the key or enter a new key to
@@ -228,24 +261,55 @@ remain unavailable in this Beta slice.
 
 ### Conversation history
 
-The packaged Windows Beta enables private history by default. Refreshing
-the page or relaunching into the same checkout automatically opens the last
-viewed saved session, including when the new Server uses a different port.
-Selecting **New session** clears the last-view selection. If the previous
-model is unavailable or not remembered by the new WebView origin, select a
-model before sending another message.
+The packaged Windows Beta enables private revision-6 history by default.
+Refreshing the page or relaunching into the same checkout automatically
+opens the last viewed saved session, including when the new Server uses a
+different port. Selecting **New session** clears the last-view selection. If
+the previous model is unavailable or not remembered by the new WebView
+origin, select a model before sending another message.
 
-History is scoped to the NTFS checkout, not a project label, and kept
-outside the project. The standalone Windows Server does not accept an
-arbitrary `--session-store` path. Recovery shows recorded history; it
-does not replay commands, resume a killed run, or restore approvals.
-An unsubmitted composer draft is not saved. Data from earlier builds
-that ran with history disabled cannot be recovered. Each checkout can
-keep up to 64 saved sessions; delete an old session to free a slot.
+History is scoped to the verified NTFS checkout identity, not a project
+label, and kept outside the project in the current user's private Local
+AppData. The desktop handoff, TUI, direct `nxa-cli.exe headless --stdio
+--history-default --tools-root DIR`, and standalone Server `--history-default
+--tools-root DIR` (with `--tools real --strict-tools`) opt-in share the same
+checkout store. The TUI requires no
+configuration for a valid workspace and rejects `session.source = "local"`
+or custom shared paths. There is no arbitrary `--session-store`, `--history
+DIR`, or Unix `--store` path on Windows. Different sessions can be written
+by different processes; at most one open writer owns a session.
+
+Inspection and maintenance use the verified project:
+
+```powershell
+$cli = '.\nxa-cli.exe'
+$project = 'C:\path\to\checkout'
+& $cli sessions list --project $project --limit 50 --json
+& $cli sessions records SESSION_ID --project $project --after 0 --limit 50 --json
+& $cli sessions delete-records SESSION_ID --project $project --seq 12,15 --dry-run
+```
+
+List/records/dry-run are read-only and never create or repair storage. Apply
+requires a terminal confirmation or `--yes --if-version` with the exact
+returned version (`GENERATION:OFFSET:w6-...`). Exit codes are 0 success,
+1 refusal/storage failure, 2 invalid usage. Deletion is logical removal; it
+is not secure erasure. Whole-session deletion remains available from the
+authorized Web/TUI controls, not as partial deletion.
+
+There is no product quota on saved sessions or history size; crossing 256
+MiB in one log only emits an advisory warning. Restore shows recorded history
+without replaying commands, resuming a killed run, or restoring approvals;
+an unsubmitted composer draft is not saved. Old, mixed or unsupported Windows
+snapshot/legacy layouts are refused without modification. Close all clients,
+back up the old store if needed, and reset/remove it manually; there is no
+converter or importer, and `history.import` returns `migration-required`. Old
+builds do not understand revision 6; downgrading can strand or corrupt
+history.
+Deleting history is not secure erasure of NTFS backups or media.
 
 For package acceptance, run the loopback provider helper with `--relaunch`
 and leave a synthetic conversation open. Refresh and confirm its history
-is visible. Quit from the tray, choose the same checkout on relaunch, and
+is visible. Quit from the tray, confirm the same checkout reopens, and
 check that the conversation opens without picking it from the sidebar.
 Finally open a different disposable checkout and confirm the thread is
 neither opened nor listed there.

@@ -18,7 +18,7 @@ Borrow layout and interaction concepts, not source code, branding, the full depe
 | Compact footer | Selected model, execution state, and relevant keyboard hints. |
 | On-demand view | Approval details, file content, diffs, and explicitly selected session history. |
 
-Start with a single primary conversation view rather than permanent side panels. Show accurate unknown/not-ready states instead of waiting for network discovery to populate the interface.
+Start with a single primary conversation view rather than permanent side panels. Show accurate unknown/not-ready states instead of waiting for network discovery to populate the interface. With a configured model, startup opens the real workspace directly; without one it guides the user to provider setup and never starts a simulated conversation.
 
 The composer scrolls vertically and horizontally to keep the editing caret
 visible when the draft exceeds its available rows or columns. Mouse selection
@@ -35,7 +35,7 @@ Enter or Tab inserts the selected completion, and a subsequent Enter executes
 the command. Esc first closes the popup without moving focus. `@` path
 completion is display/insertion only and does not read or attach file content.
 
-The TUI, ordinary server, and scripted headless runner default to 500 model
+The TUI, ordinary server, and test-only scripted headless runner default to 500 model
 turns, 4096 tool calls per run, and 64 tool calls per turn, with a 24-hour run
 deadline, one-hour per-tool timeout, and 8192 retained context items. TUI and
 server configuration can override these defaults. Run snapshots retain up to
@@ -51,7 +51,7 @@ Cancellation must remain available while output streams or an approval is pendin
 
 ## History and Rendering
 
-Start a new conversation by default. Automatic saves use the configured local store outside the project. Listing or selecting previous sessions is explicit and bounded; restoration never reruns old tools or restores their grants. By default the TUI also lists saved App/Server/Web sessions bound to the current project, reading that source store read-only and copying a selected history into TUI-local storage before continuation; shared history is never modified or synchronized back. The TUI-only `tui.json` can select local-only history instead.
+Start a new conversation by default. Automatic saves use the configured local store outside the project. Listing or selecting previous sessions is explicit and bounded; restoration never reruns old tools or restores their grants. The TUI opens the revision-6 shared store directly (the private checkout store on Windows), reuses a unique canonical workspace binding and registers the validated workspace at interactive startup when none exists. `session.source = "local"`, custom shared paths on Windows and old, `.migration.json`-marked or mixed layouts stop startup; legacy TUI-local stores are backed up and reset manually. The TUI-only `tui.json` selects the shared source, or a custom shared store on Unix.
 
 `Ctrl+S`, `:s`, and bare `:session` open a searchable session dialog combining
 live slots and saved sessions. Arrow keys select, Enter switches or restores, and
@@ -103,8 +103,8 @@ The TUI has no session inbox, so delegation is explicit-collection only:
 No automatic Steer or Queue follow-up runs. A child result is displayed as a
 normal tool outcome with its own usage, and `propose` results are validated
 against a fresh project read before being returned. The child never writes;
-the parent applies any change through its ordinary tools. The scripted demo
-and container modes do not register delegation.
+the parent applies any change through its ordinary tools. Container modes and
+test-only scripted fixtures do not register delegation.
 
 ## Headless Entry Point
 

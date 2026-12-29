@@ -1,6 +1,6 @@
 [package]
 name = "nxa-runtime"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 edition = "2024"
 
 [features]
@@ -31,3 +31,9 @@ serde_json = "1"
 # notification), `macros` (`select!` for responsive waits only). No
 # net/io/fs/full features, no second runtime.
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+
+[dev-dependencies]
+nxa-session = { path = "../nxa-session", features = ["test-hooks"] }
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dev-dependencies]
+nxa-windows = { path = "../nxa-windows", features = ["test-hooks"] }

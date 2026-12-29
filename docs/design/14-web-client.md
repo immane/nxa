@@ -248,7 +248,10 @@ the run.
 
 The empty conversation shows what the next task will use (project and model)
 and a short list of input tips; while disconnected it offers a Connect button
-that opens Settings → Connection. The top bar shows the session's project chip
+that opens Settings → Connection. On an initial authenticated connection with
+no selectable configured model, Provider setup opens while consent-gated Free
+(Auto) remains the default model choice; the page never fabricates a simulated
+conversation. The top bar shows the session's project chip
 (only when projects are enabled), a plain-text title, and a connection status
 dot; the selected model is shown only in the composer. Session titles drop
 Markdown markers such as `**`, backticks, headings, and link syntax, but keep
@@ -317,14 +320,16 @@ load when visible (up to four per message); unavailable files keep their alt tex
 History previews show the current file, not a saved snapshot of its bytes.
 
 The operator must start the server with local real tools
-(`--tools real --tools-root PATH`, plus `--auth-token-env`). The web client cannot
-enable tools at runtime. `GET /projects` reports the mode:
+(`--tools real --tools-root PATH`, plus `--auth-token-env`). The default
+`--tools none` registers no workspace tools or project catalog; legacy `fake`
+tool configuration is rejected with guidance to use `none`. The web client
+cannot enable tools at runtime. `GET /projects` reports the mode:
 
 - `development`: project/temp file operations and sandboxed commands are
   automatic; external file paths still require approval;
 - `strict`: project reads are jailed and mutations/commands require approval;
-- `fakes` and `container`: project selection is unavailable and no project paths
-  are reported.
+- `none` and `container`: project selection is unavailable and no project paths
+  are reported; `none` is the server default and reports `network_access: null`.
 
 Project selection is part of the left sidebar, with the active project
 highlighted. Selecting a different project while a session exists starts a new
@@ -445,6 +450,12 @@ client posts `{"preset":"@free"}` to `/config/model-catalog`. It binds a
 returned `free/<source>/<model>` ID with provider `@free`. The server checks
 the source/model pair against a fixed list and sends no credential. The
 server rejects unbound sessions with `400` rather than selecting a fallback.
+The browser injects this synthetic choice only when no configured model is
+selectable; with an enabled configured model present, Free is not offered
+alongside it. Consent lives in page state and is not persisted. This is a known
+limitation against the configuration model, not a reason to add a fake
+credential or user-editable keyless endpoints; see the
+[configuration contract](../contracts/05-configuration.md#free-auto-built-in-boundary).
 
 Updates retain optional context limits when the form leaves them untouched.
 Model defaults and provider ownership are validated by `nxa-config`; an
@@ -559,7 +570,7 @@ always moves backward. Read only sends `mode: "read_only"` with the new
 submission; the server's existing runtime check denies mutations, commands, and
 approval-gated tools for that run. Switching the chip affects new submissions only: active
 runs and queued prompts keep the mode recorded when they were submitted, and
-steering rejects mode changes. Strict, fake, and container wiring keeps its
+steering rejects mode changes. Strict, no-tools, and container wiring keeps its
 static `Ask first`, `Tools disabled`, or `Container` label.
 
 In **Auto in project**, eligible teamwork-enabled local tasks can use Edit
@@ -711,6 +722,9 @@ Older builds cannot read a store containing newer multi-image records.
 - Web bindings are stored in the browser, not the server checkpoint. A different
   browser must select valid provider/model/project bindings before restoring.
 - One SSE subscriber per session means multi-tab use can conflict.
+- Free (Auto) is a runtime binding, not a configured Provider. It appears only
+  when no configured model is selectable, consent is not persisted, and the
+  selection is absent from `recent` and ordinary model lists.
 - Retained event queues are bounded; saturated or evicted content is reported
   as incomplete, never reconstructed.
 - Projects require local real tools. Container-mode per-project roots are not

@@ -2150,6 +2150,13 @@ existing-file replacement.
 
 ### C. Bring up persistence and native frontend composition
 
+> **Superseded (clean cut):** The `WindowsSessionSnapshots` /
+> `WindowsSessionStore` bounded snapshot implementation described in this
+> section is removed after the [22W v6 Windows
+> cutover](22w-windows-session-store.md). Old Windows history is not read,
+> migrated or kept compatible; startup fails closed on an old layout without
+> modifying files.
+
 After the MXC network mapping is verified, prefer the existing
 Server → Web path for real frontend acceptance if Server can start
 natively on Windows. Record that baseline before the Server Bootstrap
@@ -2616,8 +2623,9 @@ arbitrary code already running as the same Windows user.
 `InstalledComponent::open_release` supplies the WinHTTP fetch callback
 for the exact
 [`mxc-component-v1.1.0` asset](https://github.com/immane/nxa/releases/download/mxc-component-v1.1.0/nxa-mxc-1.1.0-x86_64-pc-windows-msvc.zip).
-The release is not published yet. The host download uses Windows proxy
-settings and standard TLS certificate validation, without origin
+The release publishes that exact ZIP and its `.sha256` sidecar. The host
+download uses Windows proxy settings and standard TLS certificate validation,
+without origin
 credentials or cookies. It allows at most one explicit HTTPS redirect to
 `release-assets.githubusercontent.com`, with I/O timeouts and an 8 MiB
 body limit. The ZIP still has to match the embedded digest before any

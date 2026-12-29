@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Licencia: MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="Etapa: Beta" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="Etapa: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -230,7 +230,9 @@ Los instaladores de abajo descargan `v0.6.0-beta` y conservan tu configuración,
 tus sesiones guardadas y tus permisos de plugins desde la v0.5.4-beta.1. Si
 actualizas desde la v0.5.2-beta.4 o una versión anterior, lee primero la
 [guía de actualización](../releases/v0.5.2-beta.1.md). El script de migración
-independiente es solo para macOS.
+independiente era solo para macOS y ya se ha eliminado.
+Para la revisión 5 o anterior, [haz una copia de seguridad de las sesiones y empieza de cero](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
+Las instantáneas antiguas no se importan ni se convierten.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -461,7 +463,7 @@ deshace los cambios. La ejecución en contenedores es experimental.
 
 ## Estado del proyecto
 
-**v0.6.0-beta está publicada.** La serie `0.6.x` se centra en
+**v0.6.1-beta.** La serie `0.6.x` se centra en
 correcciones y compatibilidad. El control de extensiones a nivel de aplicación
 sigue siendo experimental y opcional. Consulta las
 [notas de la versión](../releases/v0.6.0-beta.md), las

@@ -28,8 +28,8 @@ automatic credential inheritance, or automatic approval of every command.
 
 The change applies to real local `host_exec` and the optional container backend
 used by TUI and server sessions. Local execution remains the default backend;
-container execution remains explicitly selected and feature-gated. Scripted
-headless execution remains fake-only. Provider requests and discovery are a
+container execution remains explicitly selected and feature-gated. Test-only
+scripted headless execution remains fake-only. Provider requests and discovery are a
 separate host capability and are not disabled by the tool-network switch.
 
 `nxa-server` continues listening only on `127.0.0.1`, with existing bearer,

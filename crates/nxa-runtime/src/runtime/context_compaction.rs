@@ -3359,6 +3359,7 @@ mod tests {
     use crate::runtime::cov_runtime_private::{
         context_exchange, context_run, shared_with_control, shared_with_data,
     };
+    use crate::runtime::tests::open_test_session_store;
     use nxa_context::{MAX_MEMORY_BYTES, MEMORY_LABEL, output_reserve_tokens as reserve};
     use nxa_core::{ContextManagementPolicy, ContextWindow, ContextWindowSource, TurnFinished};
 
@@ -3401,11 +3402,10 @@ mod tests {
             std::process::id(),
             shared.incarnation,
         ));
-        let store =
-            nxa_session::FileSessionStore::open(&directory).expect("persistent session store");
+        let store = open_test_session_store(&directory);
         Arc::get_mut(shared)
             .expect("fixture has unique shared owner")
-            .session_store = Some(Arc::new(StdMutex::new(Box::new(store))));
+            .session_store = Some(Arc::new(StdMutex::new(store)));
         directory
     }
 
@@ -4242,16 +4242,14 @@ mod tests {
                 .expect("answer");
         active.source_cursor = active.conversation.len();
         let incarnation = shared.incarnation;
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-runtime-context-compaction-{}-{}",
+            std::process::id(),
+            incarnation,
+        ));
         Arc::get_mut(&mut shared)
             .expect("fixture has unique shared owner")
-            .session_store = Some(Arc::new(StdMutex::new(Box::new(
-            nxa_session::FileSessionStore::open(std::env::temp_dir().join(format!(
-                "nxa-runtime-context-compaction-{}-{}",
-                std::process::id(),
-                incarnation,
-            )))
-            .expect("persistent session store"),
-        ))));
+            .session_store = Some(Arc::new(StdMutex::new(open_test_session_store(&directory))));
         assert!(shared.session_store.is_some(), "archived requires a store");
         assert_eq!(active.source_cursor, active.conversation.len());
         assert!(active.persistence_error.is_none());
@@ -4630,8 +4628,7 @@ mod tests {
             requests: StdMutex::new(Vec::new()),
             script: StdMutex::new((0..128).map(|_| stop("partial summary")).collect()),
         });
-        let store =
-            nxa_session::FileSessionStore::open(&directory).expect("persistent session store");
+        let store = open_test_session_store(&directory);
         let (runtime, _streams) = Runtime::try_new_with_session_store(
             RuntimeConfig {
                 limits,
@@ -4641,7 +4638,7 @@ mod tests {
             provider.clone(),
             Vec::new(),
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .expect("runtime with archive");
         let mut active = context_run();
@@ -7535,8 +7532,7 @@ mod tests {
                 .as_nanos(),
         ));
         let provider = Arc::new(ImmediateHeldSummaryProvider::default());
-        let store =
-            nxa_session::FileSessionStore::open(&directory).expect("persistent session store");
+        let store = open_test_session_store(&directory);
         let (runtime, _streams) = Runtime::try_new_with_session_store(
             RuntimeConfig {
                 limits: Limits::m0_test(),
@@ -7546,7 +7542,7 @@ mod tests {
             provider.clone(),
             Vec::new(),
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .expect("runtime with store");
         let active = background_test_active();
@@ -7607,8 +7603,7 @@ mod tests {
                 .as_nanos(),
         ));
         let provider = Arc::new(ImmediateHeldSummaryProvider::default());
-        let store =
-            nxa_session::FileSessionStore::open(&directory).expect("persistent session store");
+        let store = open_test_session_store(&directory);
         let (runtime, _streams) = Runtime::try_new_with_session_store(
             RuntimeConfig {
                 limits: Limits::m0_test(),
@@ -7618,7 +7613,7 @@ mod tests {
             provider.clone(),
             Vec::new(),
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .expect("runtime with store");
         let active = background_test_active();
@@ -8181,8 +8176,7 @@ mod tests {
                 .as_nanos(),
         ));
         let provider = Arc::new(ImmediateHeldSummaryProvider::default());
-        let store =
-            nxa_session::FileSessionStore::open(&directory).expect("persistent session store");
+        let store = open_test_session_store(&directory);
         let (runtime, mut streams) = Runtime::try_new_with_session_store(
             RuntimeConfig {
                 limits: Limits::m0_test(),
@@ -8192,7 +8186,7 @@ mod tests {
             provider.clone(),
             Vec::new(),
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .expect("runtime with store");
         let active = background_test_active();

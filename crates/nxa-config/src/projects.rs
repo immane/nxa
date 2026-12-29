@@ -680,6 +680,69 @@ pub fn path_near_config(config_path: &Path) -> PathBuf {
     config_path.with_file_name(PROJECTS_FILE_NAME)
 }
 
+/// Create or reuse the default after real-tool selection and authentication.
+/// Never create a parent or follow a redirect at the workspace leaf.
+#[cfg(any(
+    unix,
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
+pub fn default_workspace() -> Option<PathBuf> {
+    #[cfg(unix)]
+    let home = {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        if !home.is_absolute() {
+            return None;
+        }
+        home.canonicalize().ok()?
+    };
+    #[cfg(not(unix))]
+    let home = {
+        let home = nxa_windows::app_data::user_profile().ok()?;
+        let profile = nxa_windows::ntfs::BoundRoot::open(&home).ok()?;
+        // The Windows file tools also bind USERPROFILE. Both sources must
+        // identify the same directory before creating anything.
+        if nxa_windows::ntfs::BoundRoot::open(Path::new(&std::env::var_os("USERPROFILE")?))
+            .ok()?
+            .identity()
+            != profile.identity()
+        {
+            return None;
+        }
+        home
+    };
+    create_default_workspace_at(&home)
+}
+
+#[cfg(any(
+    unix,
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
+fn create_default_workspace_at(home: &Path) -> Option<PathBuf> {
+    #[cfg(unix)]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    #[cfg(not(unix))]
+    let builder = std::fs::DirBuilder::new();
+    home.parent()?;
+    let path = home.join("nxa-workspace");
+    if let Err(error) = builder.create(&path)
+        && error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return None;
+    }
+    #[cfg(unix)]
+    if validate_project_root(&path).ok()? != path {
+        return None;
+    }
+    #[cfg(not(unix))]
+    nxa_windows::ntfs::BoundRoot::open(&path).ok()?;
+    Some(path)
+}
+
 /// Canonicalizes and validates an existing project root. The home directory,
 /// any ancestor of it, the filesystem root, broad system roots, and known
 /// credential directories are refused. This is a bounded access decision, not
@@ -1393,5 +1456,50 @@ mod tests {
             catalog
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(all(test, not(unix)))]
+mod windows_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_directory(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "nxa-projects-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::canonicalize(path).unwrap()
+    }
+
+    #[test]
+    fn default_workspace_creates_and_reuses_synthetic_home() {
+        let home = temp_directory("default-reuse");
+        let workspace = home.join("nxa-workspace");
+        assert_eq!(create_default_workspace_at(&home), Some(workspace.clone()));
+        assert!(workspace.is_dir());
+        let marker = workspace.join("keep.txt");
+        std::fs::write(&marker, b"keep").unwrap();
+        assert_eq!(create_default_workspace_at(&home), Some(workspace.clone()));
+        assert_eq!(std::fs::read(&marker).unwrap(), b"keep");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn default_workspace_refuses_file_and_missing_parent() {
+        let home = temp_directory("default-refuse");
+        let workspace = home.join("nxa-workspace");
+        std::fs::write(&workspace, b"not a directory").unwrap();
+        assert_eq!(create_default_workspace_at(&home), None);
+        assert_eq!(std::fs::read(&workspace).unwrap(), b"not a directory");
+        assert_eq!(
+            create_default_workspace_at(&home.join("missing").join("profile")),
+            None
+        );
+        let _ = std::fs::remove_dir_all(home);
     }
 }

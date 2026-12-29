@@ -37,6 +37,56 @@ fn append(path: &Path, bytes: &[u8]) {
     file.sync_all().unwrap();
 }
 
+const UNSUPPORTED_LAYOUT: &str = "unsupported session store layout; back up and reset the store";
+
+fn tree_snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    fn visit(base: &Path, current: &Path, out: &mut Vec<(PathBuf, Option<Vec<u8>>)>) {
+        let mut entries: Vec<_> = fs::read_dir(current)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let relative = path.strip_prefix(base).unwrap().to_owned();
+            if fs::symlink_metadata(&path).unwrap().is_dir() {
+                out.push((relative, None));
+                visit(base, &path, out);
+            } else {
+                out.push((relative, Some(fs::read(&path).unwrap())));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit(root, root, &mut out);
+    out
+}
+
+fn assert_all_openers_reject(root: &Path, watched: &Path) {
+    let before = tree_snapshot(watched);
+    let check = |name: &str, result: Result<AppendOnlySessionStore, AgentError>| {
+        let error = match result {
+            Ok(_) => panic!("{name} accepted an unsupported store layout"),
+            Err(error) => error,
+        };
+        assert_eq!(error.message(), UNSUPPORTED_LAYOUT, "{name}");
+        assert_eq!(tree_snapshot(watched), before, "{name} modified files");
+    };
+    check("normal", DirectorySessionStore::open_unified(root));
+    check("append_only", DirectorySessionStore::open_append_only(root));
+    check(
+        "inspect",
+        DirectorySessionStore::open_unix(root, UnixStoreMode::Inspect),
+    );
+    check(
+        "maintenance",
+        DirectorySessionStore::open_unix(root, UnixStoreMode::Maintenance),
+    );
+    check(
+        "inspect_unified",
+        DirectorySessionStore::inspect_unified(root),
+    );
+}
+
 #[test]
 fn writers_are_session_scoped_and_paging_survives_more_than_64_sessions() {
     let root = Root::new();
@@ -80,7 +130,6 @@ fn writers_are_session_scoped_and_paging_survives_more_than_64_sessions() {
         }
     }
     assert_eq!(seen.len(), 72);
-    assert!(DirectorySessionStore::open(&root.0).is_err());
 }
 
 #[test]
@@ -131,34 +180,16 @@ fn interrupted_create_and_delete_finish_from_the_pending_delta() {
         &encode_event("checkpoint", checkpoint_value(&cp)).unwrap(),
     )
     .unwrap();
-    atomic_write(
-        &dir.join("events.new"),
-        &initial,
-        &mut false,
-        sync_directory,
-    )
-    .unwrap();
+    host::publish_bytes(&dir.join("events.new"), &initial).unwrap();
     let pending = root.0.join("session-pending.json");
     let row = entry.value();
     let create = json!({"epoch":0,"before":null,"after":row,"offset":0});
-    atomic_write(
-        &pending,
-        create.to_string().as_bytes(),
-        &mut false,
-        sync_directory,
-    )
-    .unwrap();
+    host::publish_bytes(&pending, create.to_string().as_bytes()).unwrap();
     assert!(store.list_sessions(1).is_err());
     drop(store);
     assert_eq!(root.open().load_session(id).unwrap(), cp);
     let delete = json!({"epoch":1,"before":row,"after":null,"offset":0});
-    atomic_write(
-        &pending,
-        delete.to_string().as_bytes(),
-        &mut false,
-        sync_directory,
-    )
-    .unwrap();
+    host::publish_bytes(&pending, delete.to_string().as_bytes()).unwrap();
     fs::remove_file(dir.join(EVENTS)).unwrap();
     for _ in 0..2 {
         assert!(root.open().metadata(id).unwrap().is_none());
@@ -167,38 +198,143 @@ fn interrupted_create_and_delete_finish_from_the_pending_delta() {
 }
 
 #[test]
-fn legacy_directory_is_not_converted() {
-    let base = Root::new();
-    let root = base.0.join("sessions");
-    let cp = checkpoint("legacy", 0);
-    let mut legacy = DirectorySessionStore::open(&root).unwrap();
-    assert!(legacy.initialize_session(&cp).unwrap());
-    drop(legacy);
-    let index = root.join(index::INDEX);
-    let before = fs::read(&index).unwrap();
-    assert!(DirectorySessionStore::open_append_only(&root).is_err());
-    assert!(DirectorySessionStore::open_unified(&root).is_err());
-    assert!(DirectorySessionStore::inspect_unified(&root).is_err());
-    assert_eq!(fs::read(index).unwrap(), before);
-    assert_eq!(
-        DirectorySessionStore::open(&root)
-            .unwrap()
-            .load_session(cp.session())
-            .unwrap(),
-        cp
-    );
-}
-
-#[test]
-fn interrupted_publication_blocks_recreating_the_missing_store() {
+fn unsupported_legacy_layout_is_rejected_without_modification() {
     let base = Root::new();
     prepare_directory(&base.0).unwrap();
     let root = base.0.join("sessions");
-    let marker = base.0.join("sessions.migration.json");
-    fs::write(&marker, b"pending").unwrap();
-    assert!(DirectorySessionStore::open_unified(&root).is_err());
-    assert!(!root.exists());
-    assert_eq!(fs::read(marker).unwrap(), b"pending");
+    prepare_directory(&root).unwrap();
+    let index = root.join(index::INDEX);
+    let before = br#"{"revision":1,"sessions":[{"session":"legacy","logical_revision":0}]}"#;
+    host::publish_bytes(&index, before).unwrap();
+    assert_all_openers_reject(&root, &base.0);
+    let body = root.join("session-store.json");
+    let snapshot = br#"{"revision":5,"sessions":[]}"#;
+    host::publish_bytes(&body, snapshot).unwrap();
+    assert_all_openers_reject(&root, &base.0);
+    assert_eq!(fs::read(index).unwrap(), before);
+    assert_eq!(fs::read(body).unwrap(), snapshot);
+    assert!(!root.join(index::BINDINGS).exists());
+    assert!(!root.join("session-store.lock").exists());
+}
+
+#[test]
+fn missing_index_allows_only_empty_initial_bindings() {
+    let base = Root::new();
+    let root = base.0.join("sessions");
+    prepare_directory(&root).unwrap();
+    let bindings = root.join(index::BINDINGS);
+    host::publish_bytes(&bindings, b"{\n\"saved\":\"default\"\n}\n").unwrap();
+    assert_all_openers_reject(&root, &base.0);
+
+    host::publish_bytes(&bindings, b"{\n}\n").unwrap();
+    let store = DirectorySessionStore::open_unified(&root).unwrap();
+    assert!(store.list_sessions(1).unwrap().is_empty());
+}
+
+#[test]
+fn mixed_legacy_snapshot_beside_v6_store_is_rejected_without_modification() {
+    let base = Root::new();
+    prepare_directory(&base.0).unwrap();
+    let root = base.0.join("sessions");
+    {
+        let store = DirectorySessionStore::open_unified(&root).unwrap();
+        let mut writer = store.for_project("default").unwrap();
+        writer.save_checkpoint(&checkpoint("mixed", 0)).unwrap();
+    }
+    for name in [
+        "session-store.json",
+        "session-store.operations.jsonl",
+        "tui-session-projects.json",
+    ] {
+        let legacy = root.join(name);
+        host::publish_bytes(&legacy, b"legacy sentinel").unwrap();
+        assert_all_openers_reject(&root, &base.0);
+        fs::remove_file(legacy).unwrap();
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn old_desktop_history_blocks_initializing_a_new_store() {
+    let base = Root::new();
+    let desktop = base.0.join("desktop/sessions");
+    prepare_directory(&desktop).unwrap();
+    for name in ["session-store.json", "session-store.operations.jsonl"] {
+        let legacy = desktop.join(name);
+        host::publish_bytes(&legacy, b"legacy sentinel").unwrap();
+        let root = base.0.join("sessions");
+        let error = DirectorySessionStore::open_unified(&root).err().unwrap();
+        assert_eq!(error.message(), UNSUPPORTED_LAYOUT);
+        assert!(!root.exists());
+        assert_eq!(fs::read(&legacy).unwrap(), b"legacy sentinel");
+        fs::remove_file(legacy).unwrap();
+    }
+}
+
+#[test]
+fn interrupted_migration_marker_blocks_creating_or_opening_the_store() {
+    for existing_store in [false, true] {
+        let base = Root::new();
+        prepare_directory(&base.0).unwrap();
+        let root = base.0.join("sessions");
+        if existing_store {
+            let store = DirectorySessionStore::open_unified(&root).unwrap();
+            let mut writer = store.for_project("default").unwrap();
+            writer
+                .save_checkpoint(&checkpoint("interrupted", 0))
+                .unwrap();
+        }
+        let marker = base.0.join("sessions.migration.json");
+        host::publish_bytes(&marker, b"pending").unwrap();
+        assert_all_openers_reject(&root, &base.0);
+        assert_eq!(fs::read(&marker).unwrap(), b"pending");
+        if !existing_store {
+            assert!(!root.exists());
+        }
+    }
+}
+
+#[test]
+fn project_fork_holds_the_store_guard_until_the_last_drop() {
+    let root = Root::new();
+    let path = root.0.join("store");
+    let server = DirectorySessionStore::open_unified(&path).unwrap();
+    let project = server.for_project("project-1").unwrap();
+    assert!(!root.0.join("store.migration.lock").exists());
+    drop(server);
+    let store = existing(&path.join("session-store.lock"), false).unwrap();
+    assert!(matches!(
+        store.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(project);
+    store.try_lock().unwrap();
+    assert!(!root.0.join("store.migration.lock").exists());
+}
+
+#[test]
+fn obsolete_sibling_migration_lock_is_ignored_and_preserved() {
+    let root = Root::new();
+    prepare_directory(&root.0).unwrap();
+    let path = root.0.join("store");
+    let sibling = root.0.join("store.migration.lock");
+    let sentinel = b"obsolete migration lock\n";
+    host::publish_bytes(&sibling, sentinel).unwrap();
+    let guard = existing(&sibling, false).unwrap();
+    guard.try_lock().unwrap();
+    let mut store = DirectorySessionStore::open_unified(&path)
+        .unwrap()
+        .for_project("default")
+        .unwrap();
+    store.save_checkpoint(&checkpoint("kept", 0)).unwrap();
+    let inspect = DirectorySessionStore::open_unix(&path, UnixStoreMode::Inspect).unwrap();
+    assert_eq!(inspect.list_sessions(10).unwrap().len(), 1);
+    drop(inspect);
+    let maintenance = DirectorySessionStore::open_unix(&path, UnixStoreMode::Maintenance).unwrap();
+    assert_eq!(maintenance.list_sessions(10).unwrap().len(), 1);
+    drop(maintenance);
+    drop(store);
+    assert_eq!(fs::read(&sibling).unwrap(), sentinel);
 }
 
 #[test]
@@ -321,13 +457,11 @@ fn rewrite_recovery_finishes_before_or_after_the_body_rename() {
         )
         .unwrap();
         let stage = dir.join("events.new");
-        atomic_write(&stage, &body, &mut false, sync_directory).unwrap();
+        host::publish_bytes(&stage, &body).unwrap();
         let pending = json!({"epoch":2,"before":before.value(),"after":after.value(),"offset":0});
-        atomic_write(
+        host::publish_bytes(
             &root.0.join("session-pending.json"),
             pending.to_string().as_bytes(),
-            &mut false,
-            sync_directory,
         )
         .unwrap();
         if renamed {
@@ -354,8 +488,8 @@ fn inspection_is_strictly_read_only_and_missing_locks_fail_without_creation() {
         .join("locks")
         .join(format!("{}.lock", session_hex(&id)));
     let index_lock = store_path.join("index.lock");
-    let legacy_lock = store_path.join("session-store.lock");
-    let migration_lock = root.0.join("store.migration.lock");
+    let store_lock = store_path.join("session-store.lock");
+    let obsolete_lock = root.0.join("store.migration.lock");
     let private_empty = |path: &Path| {
         let file = OpenOptions::new()
             .write(true)
@@ -376,15 +510,15 @@ fn inspection_is_strictly_read_only_and_missing_locks_fail_without_creation() {
             .unwrap();
         assert!(lock.is_file());
         assert!(index_lock.is_file());
-        assert!(legacy_lock.is_file());
-        assert!(migration_lock.is_file());
+        assert!(store_lock.is_file());
+        assert!(!obsolete_lock.exists());
         let reader = DirectorySessionStore::open_unix(&store_path, UnixStoreMode::Inspect).unwrap();
         assert!(reader.list_sessions(10).is_ok());
         assert!(reader.load_source_records(&id, 0, 10).is_err());
         assert!(reader.delete_records(&id, &[1], None).is_err());
     }
     let before_index = fs::read(&index_lock).unwrap();
-    let before_legacy = fs::read(&legacy_lock).unwrap();
+    let before_store = fs::read(&store_lock).unwrap();
     let mut inspection =
         DirectorySessionStore::open_unix(&store_path, UnixStoreMode::Inspect).unwrap();
     let preview = inspection.delete_records(&id, &[1], None).unwrap();
@@ -394,7 +528,7 @@ fn inspection_is_strictly_read_only_and_missing_locks_fail_without_creation() {
     assert!(inspection.save_checkpoint(&checkpoint("other", 0)).is_err());
     assert!(inspection.delete_session(&id).is_err());
     assert_eq!(fs::read(&index_lock).unwrap(), before_index);
-    assert_eq!(fs::read(&legacy_lock).unwrap(), before_legacy);
+    assert_eq!(fs::read(&store_lock).unwrap(), before_store);
     assert_eq!(inspection.load_source_records(&id, 0, 10).unwrap().len(), 1);
 
     let maintenance =
@@ -402,7 +536,7 @@ fn inspection_is_strictly_read_only_and_missing_locks_fail_without_creation() {
     let maintenance_preview = maintenance.delete_records(&id, &[1], None).unwrap();
     assert_eq!(maintenance_preview["version"], preview["version"]);
     assert_eq!(fs::read(&index_lock).unwrap(), before_index);
-    assert_eq!(fs::read(&legacy_lock).unwrap(), before_legacy);
+    assert_eq!(fs::read(&store_lock).unwrap(), before_store);
 
     fs::remove_file(&lock).unwrap();
     let missing = DirectorySessionStore::open_unix(&store_path, UnixStoreMode::Inspect).unwrap();
@@ -429,13 +563,14 @@ fn inspection_is_strictly_read_only_and_missing_locks_fail_without_creation() {
     assert!(missing_dir.delete_records(&id, &[1], None).is_err());
     assert!(!store_path.join("locks").exists());
 
-    for path in [&index_lock, &legacy_lock, &migration_lock] {
+    for path in [&index_lock, &store_lock] {
         fs::remove_file(path).unwrap();
         assert!(DirectorySessionStore::open_unix(&store_path, UnixStoreMode::Inspect).is_err());
         assert!(DirectorySessionStore::open_unix(&store_path, UnixStoreMode::Maintenance).is_err());
         assert!(!path.exists());
         private_empty(path);
     }
+    assert!(!obsolete_lock.exists());
 }
 
 #[test]
@@ -785,11 +920,9 @@ fn first_prompt_and_index_title_recover_together() {
             ..before.clone()
         };
         let pending = json!({"epoch":1,"before":before.value(),"after":after.value(),"offset":fs::metadata(&path).unwrap().len()});
-        atomic_write(
+        host::publish_bytes(
             &root.0.join("session-pending.json"),
             pending.to_string().as_bytes(),
-            &mut false,
-            sync_directory,
         )
         .unwrap();
         let mut bytes = store
@@ -820,6 +953,78 @@ fn first_prompt_and_index_title_recover_together() {
 }
 
 #[test]
+fn published_checkpoint_with_a_torn_tail_preserves_recovery_evidence() {
+    let root = Root::new();
+    let mut store = root.open();
+    let cp = checkpoint("torn", 0);
+    let id = cp.session();
+    store.save_checkpoint(&cp).unwrap();
+    let before = store.lookup(id).unwrap().unwrap();
+    let path = store.directory(id).join(EVENTS);
+    let offset = fs::metadata(&path).unwrap().len();
+    store.save_checkpoint(&checkpoint("torn", 1)).unwrap();
+    let after = store.lookup(id).unwrap().unwrap();
+    drop(store);
+    let mut torn = fs::read(&path).unwrap();
+    assert_eq!(torn.pop(), Some(b'\n'));
+    fs::write(&path, &torn).unwrap();
+    let marker = root.0.join("session-pending.json");
+    let pending = json!({
+        "epoch": 1, "before": before.value(), "after": after.value(), "offset": offset
+    })
+    .to_string();
+    host::publish_bytes(&marker, pending.as_bytes()).unwrap();
+    for _ in 0..2 {
+        assert!(DirectorySessionStore::open_append_only(&root.0).is_err());
+        assert_eq!(fs::read(&path).unwrap(), torn);
+        assert_eq!(fs::read_to_string(&marker).unwrap(), pending);
+    }
+}
+
+#[test]
+fn published_create_validates_all_staged_bindings_and_body_before_replacement() {
+    for fault in ["later-row", "missing-body", "none"] {
+        let root = Root::new();
+        let mut store = root.open();
+        let live = root.0.join(index::BINDINGS);
+        store.save_checkpoint(&checkpoint("z", 0)).unwrap();
+        let original = fs::read(&live).unwrap();
+        let cp = checkpoint("a", 0);
+        let id = cp.session();
+        store.save_checkpoint(&cp).unwrap();
+        let dir = store.directory(id);
+        let after = store.lookup(id).unwrap().unwrap();
+        drop(store);
+        let staged = dir.join("projects.new");
+        fs::rename(&live, &staged).unwrap();
+        host::publish_bytes(&live, &original).unwrap();
+        if fault == "later-row" {
+            append(&staged, b"unexpected\n");
+        } else if fault == "missing-body" {
+            fs::remove_file(dir.join(EVENTS)).unwrap();
+        }
+        let candidate = fs::read(&staged).unwrap();
+        let marker = root.0.join("session-pending.json");
+        let pending = json!({"epoch":1,"before":null,"after":after.value(),"offset":0}).to_string();
+        host::publish_bytes(&marker, pending.as_bytes()).unwrap();
+        for _ in 0..2 {
+            if fault == "none" {
+                let reopened = root.open();
+                assert_eq!(reopened.load_session(id).unwrap(), cp);
+                assert_eq!(reopened.list_sessions(10).unwrap().len(), 2);
+                assert_eq!(fs::read(&live).unwrap(), candidate);
+                assert!(!staged.exists() && !marker.exists());
+            } else {
+                assert!(DirectorySessionStore::open_append_only(&root.0).is_err());
+                assert_eq!(fs::read(&live).unwrap(), original);
+                assert_eq!(fs::read(&staged).unwrap(), candidate);
+                assert_eq!(fs::read_to_string(&marker).unwrap(), pending);
+            }
+        }
+    }
+}
+
+#[test]
 fn checkpoint_publication_recovers_at_either_side_of_the_log_sync() {
     for complete in [false, true] {
         let root = Root::new();
@@ -836,11 +1041,9 @@ fn checkpoint_publication_recovers_at_either_side_of_the_log_sync() {
             ..before.clone()
         };
         let pending = json!({"epoch":1,"before":before.value(),"after":after.value(),"offset":original.len()});
-        atomic_write(
+        host::publish_bytes(
             &root.0.join("session-pending.json"),
             pending.to_string().as_bytes(),
-            &mut false,
-            sync_directory,
         )
         .unwrap();
         let mut bytes = encode_event("checkpoint", checkpoint_value(&next)).unwrap();

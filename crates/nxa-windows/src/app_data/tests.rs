@@ -50,28 +50,6 @@ fn windows_known_folder_opens_without_provisioning_app_data() -> io::Result<()> 
 }
 
 #[test]
-fn project_history_is_exclusive_and_does_not_follow_the_default_project_label() -> io::Result<()> {
-    let fixture = Fixture::new()?;
-    let base = fixture.0.join("local");
-    let one = fixture.0.join("project-one");
-    let two = fixture.0.join("project-two");
-    for path in [&base, &one, &two] {
-        fs::create_dir(path)?;
-    }
-    let (first, lease) = AppData::open_project_sessions_at(&base, &one)?;
-    assert!(AppData::open_project_sessions_at(&base, &one).is_err());
-    let (second, _other_lease) = AppData::open_project_sessions_at(&base, &two)?;
-    let first_identity = first.identity()?;
-    assert_ne!(first_identity, second.identity()?);
-    drop((first, lease));
-    let target = fixture.0.join("renamed-project");
-    fs::rename(one, &target)?;
-    let (reopened, _lease) = AppData::open_project_sessions_at(&base, &target)?;
-    assert_eq!(reopened.identity()?, first_identity);
-    Ok(())
-}
-
-#[test]
 fn app_areas_are_lazy_distinct_and_keep_their_ancestry_bound() -> io::Result<()> {
     let fixture = Fixture::new()?;
     let base = fixture.0.join("Local App Data");
@@ -190,3 +168,350 @@ fn assert_denied<T>(refused: io::Result<T>) {
     let error = refused.err().expect("expected app-data junction refusal");
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
 }
+
+fn checkout_fixture() -> io::Result<(Fixture, PathBuf, PathBuf)> {
+    let fixture = Fixture::new()?;
+    let base = fixture.0.join("Local App Data");
+    let project = fixture.0.join("checkout");
+    fs::create_dir(&base)?;
+    fs::create_dir(&project)?;
+    Ok((fixture, base, project))
+}
+
+fn names(path: &Path) -> io::Result<Vec<OsString>> {
+    let mut names = fs::read_dir(path)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<io::Result<Vec<_>>>()?;
+    names.sort_unstable();
+    Ok(names)
+}
+
+fn storage_error<T>(result: io::Result<T>) -> io::Error {
+    result.err().expect("expected private storage refusal")
+}
+
+fn empty_checkout(base: &Path, project: &Path) -> io::Result<(CheckoutBinding, PathBuf)> {
+    let binding = AppData::bind_checkout_at(base, project)?;
+    let app = PrivateDirectory::open_or_create(base, OsStr::new(APP_ROOT))?;
+    let sessions = app.open_child(OsStr::new("sessions"))?;
+    let checkout = sessions.open_child(OsStr::new(&binding.storage_key))?;
+    let path = base
+        .join(APP_ROOT)
+        .join("sessions")
+        .join(&binding.storage_key);
+    drop(checkout);
+    drop(sessions);
+    drop(app);
+    Ok((binding, path))
+}
+
+#[test]
+fn checkout_binding_splits_identity_from_legacy_owner_and_inspects_without_creating()
+-> io::Result<()> {
+    let (_fixture, base, project) = checkout_fixture()?;
+    let binding = AppData::bind_checkout_at(&base, &project)?;
+    assert!(!base.join(APP_ROOT).try_exists()?);
+    assert_eq!(
+        storage_error(binding.inspect_existing()).kind(),
+        io::ErrorKind::NotFound
+    );
+    assert!(!base.join(APP_ROOT).try_exists()?);
+
+    let checkout_path = base
+        .join(APP_ROOT)
+        .join("sessions")
+        .join(&binding.storage_key);
+    let created = binding.open_managed_v6()?;
+    let checkout_id = created.checkout_identity()?;
+    let v6_id = created.v6_directory().identity()?;
+    assert_eq!(names(&checkout_path)?, vec![OsString::from(V6_STORE)]);
+    assert!(!checkout_path.join("owner").try_exists()?);
+    assert!(!checkout_path.join(V6_STORE).join("NXA.LCK").try_exists()?);
+    assert_eq!(names(&base)?, vec![OsString::from(APP_ROOT)]);
+    drop(created);
+
+    let reopened = AppData::bind_checkout_at(&base, &project)?;
+    let inspected = reopened.inspect_existing()?;
+    assert_eq!(inspected.checkout_identity()?, checkout_id);
+    assert_eq!(inspected.v6_directory().identity()?, v6_id);
+    assert_eq!(names(&checkout_path)?, vec![OsString::from(V6_STORE)]);
+    assert!(!checkout_path.join(V6_STORE).join("NXA.LCK").try_exists()?);
+    Ok(())
+}
+
+#[test]
+fn inspect_existing_never_creates_partial_private_hierarchy_or_v6() -> io::Result<()> {
+    let (_fixture, base, project) = checkout_fixture()?;
+    let binding = AppData::bind_checkout_at(&base, &project)?;
+    assert_eq!(
+        storage_error(binding.inspect_existing()).kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(names(&base)?, Vec::<OsString>::new());
+
+    let app_path = base.join(APP_ROOT);
+    let app = PrivateDirectory::open_or_create(&base, OsStr::new(APP_ROOT))?;
+    assert_eq!(
+        storage_error(binding.inspect_existing()).kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(names(&app_path)?, Vec::<OsString>::new());
+
+    let sessions_path = app_path.join("sessions");
+    let sessions = app.open_child(OsStr::new("sessions"))?;
+    assert_eq!(
+        storage_error(binding.inspect_existing()).kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(names(&sessions_path)?, Vec::<OsString>::new());
+
+    let checkout_path = sessions_path.join(&binding.storage_key);
+    let checkout = sessions.open_child(OsStr::new(&binding.storage_key))?;
+    assert_eq!(
+        storage_error(binding.inspect_existing()).kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(names(&checkout_path)?, Vec::<OsString>::new());
+
+    let desktop = checkout.open_child(OsStr::new(DESKTOP_VIEW))?;
+    drop(desktop);
+    assert_eq!(
+        storage_error(binding.inspect_existing()).kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(names(&checkout_path)?, vec![OsString::from(DESKTOP_VIEW)]);
+    assert!(!checkout_path.join(V6_STORE).try_exists()?);
+    drop(checkout);
+    drop(sessions);
+    drop(app);
+    Ok(())
+}
+
+#[test]
+fn legacy_and_unknown_checkout_entries_fail_closed_without_creating_v6() -> io::Result<()> {
+    for entry in ["owner", "initial-6161.json", "unknown.txt"] {
+        let (_fixture, base, project) = checkout_fixture()?;
+        let (binding, checkout_path) = empty_checkout(&base, &project)?;
+        let (sentinel, expected) = if entry == "owner" {
+            let owner = PrivateDirectory::open_or_create(&checkout_path, OsStr::new("owner"))?;
+            owner
+                .try_writer()?
+                .create_new(OsStr::new("sentinel"), b"legacy owner")?;
+            drop(owner);
+            (
+                checkout_path.join("owner").join("sentinel"),
+                b"legacy owner".as_slice(),
+            )
+        } else {
+            let path = checkout_path.join(entry);
+            fs::write(&path, b"legacy history")?;
+            (path, b"legacy history".as_slice())
+        };
+        let before = names(&checkout_path)?;
+        for result in [
+            binding.inspect_existing().map(|_| ()),
+            binding.open_managed_v6().map(|_| ()),
+        ] {
+            let error = result.expect_err("old checkout layout must fail closed");
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported, "{error}");
+            assert!(error.to_string().contains("back up"), "{error}");
+        }
+        assert_eq!(names(&checkout_path)?, before);
+        assert!(!checkout_path.join(V6_STORE).try_exists()?);
+        assert_eq!(fs::read(&sentinel)?.as_slice(), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn filtered_checkout_entries_fail_closed_without_creating_v6() -> io::Result<()> {
+    let (_fixture, base, project) = checkout_fixture()?;
+    let (binding, checkout_path) = empty_checkout(&base, &project)?;
+    let staging = checkout_path.join("N0123456.NXA");
+    fs::write(&staging, b"abandoned stage")?;
+    assert_eq!(
+        storage_error(binding.inspect_existing()).kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        storage_error(binding.open_managed_v6()).kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(fs::read(&staging)?, b"abandoned stage");
+    assert!(!checkout_path.join(V6_STORE).try_exists()?);
+
+    let (_fixture, base, project) = checkout_fixture()?;
+    let (binding, checkout_path) = empty_checkout(&base, &project)?;
+    let other = base.join("other");
+    fs::create_dir(&other)?;
+    fs::write(other.join("sentinel"), b"redirect target")?;
+    make_junction(&checkout_path, "junction", r"..\..\..\other")?;
+    assert_eq!(
+        storage_error(binding.inspect_existing()).kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        storage_error(binding.open_managed_v6()).kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert!(!checkout_path.join(V6_STORE).try_exists()?);
+    assert!(!other.join(V6_STORE).try_exists()?);
+    assert_eq!(fs::read(other.join("sentinel"))?, b"redirect target");
+    fs::remove_dir(checkout_path.join("junction"))?;
+    Ok(())
+}
+
+#[test]
+fn non_directory_or_overfull_checkout_layout_fails_closed() -> io::Result<()> {
+    let (_fixture, base, project) = checkout_fixture()?;
+    let (binding, checkout_path) = empty_checkout(&base, &project)?;
+    fs::write(checkout_path.join(V6_STORE), b"not a directory")?;
+    assert_eq!(
+        storage_error(binding.inspect_existing()).kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        storage_error(binding.open_managed_v6()).kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(fs::read(checkout_path.join(V6_STORE))?, b"not a directory");
+
+    let (_fixture, base, project) = checkout_fixture()?;
+    let (binding, checkout_path) = empty_checkout(&base, &project)?;
+    for name in [V6_STORE, DESKTOP_VIEW, "extra"] {
+        let directory = PrivateDirectory::open_or_create(&checkout_path, OsStr::new(name))?;
+        drop(directory);
+    }
+    assert_eq!(
+        storage_error(binding.inspect_existing()).kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        storage_error(binding.open_managed_v6()).kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        names(&checkout_path)?,
+        vec![
+            OsString::from(DESKTOP_VIEW),
+            OsString::from("extra"),
+            OsString::from(V6_STORE),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn clean_existing_layout_is_reused_and_desktop_only_initializes_v6() -> io::Result<()> {
+    let (_fixture, base, project) = checkout_fixture()?;
+    let (binding, checkout_path) = empty_checkout(&base, &project)?;
+    let v6 = PrivateDirectory::open_or_create(&checkout_path, OsStr::new(V6_STORE))?;
+    let desktop = PrivateDirectory::open_or_create(&checkout_path, OsStr::new(DESKTOP_VIEW))?;
+    v6.try_writer()?
+        .create_new(OsStr::new("index"), b"synthetic index")?;
+    desktop
+        .try_writer()?
+        .create_new(OsStr::new("last-view-a"), b"synthetic view")?;
+    drop(v6);
+    drop(desktop);
+    let expected_checkout = BoundRoot::open(&checkout_path)?.identity();
+    let expected_v6 = BoundRoot::open(&checkout_path.join(V6_STORE))?.identity();
+
+    let inspected = binding.inspect_existing()?;
+    assert_eq!(inspected.checkout_identity()?, expected_checkout);
+    assert_eq!(inspected.v6_directory().identity()?, expected_v6);
+    drop(inspected);
+    let managed = binding.open_managed_v6()?;
+    assert_eq!(managed.checkout_identity()?, expected_checkout);
+    assert_eq!(managed.v6_directory().identity()?, expected_v6);
+    assert_eq!(
+        names(&checkout_path)?,
+        vec![OsString::from(DESKTOP_VIEW), OsString::from(V6_STORE)]
+    );
+    assert_eq!(
+        managed
+            .v6_directory()
+            .read(OsStr::new("index"), 64)?
+            .as_deref(),
+        Some(b"synthetic index".as_slice())
+    );
+    assert_eq!(
+        fs::read(checkout_path.join(DESKTOP_VIEW).join("last-view-a"))?,
+        b"synthetic view"
+    );
+    drop(managed);
+
+    let (_fixture, base, project) = checkout_fixture()?;
+    let (binding, checkout_path) = empty_checkout(&base, &project)?;
+    let desktop = PrivateDirectory::open_or_create(&checkout_path, OsStr::new(DESKTOP_VIEW))?;
+    desktop
+        .try_writer()?
+        .create_new(OsStr::new("last-view-a"), b"view")?;
+    drop(desktop);
+    assert!(!checkout_path.join(V6_STORE).try_exists()?);
+    assert_eq!(
+        storage_error(binding.inspect_existing()).kind(),
+        io::ErrorKind::NotFound
+    );
+    assert!(!checkout_path.join(V6_STORE).try_exists()?);
+
+    let managed = binding.open_managed_v6()?;
+    assert_eq!(
+        names(&checkout_path)?,
+        vec![OsString::from(DESKTOP_VIEW), OsString::from(V6_STORE)]
+    );
+    assert_eq!(
+        fs::read(checkout_path.join(DESKTOP_VIEW).join("last-view-a"))?,
+        b"view"
+    );
+    assert_eq!(
+        names(&checkout_path.join(V6_STORE))?,
+        Vec::<OsString>::new()
+    );
+    drop(managed);
+    Ok(())
+}
+
+#[test]
+fn managed_v6_pins_project_and_checkout_after_binding_drops() -> io::Result<()> {
+    let (fixture, base, project) = checkout_fixture()?;
+    let binding = AppData::bind_checkout_at(&base, &project)?;
+    let checkout_path = base
+        .join(APP_ROOT)
+        .join("sessions")
+        .join(&binding.storage_key);
+    let managed = binding.open_managed_v6()?;
+    drop(binding);
+    assert!(fs::rename(&project, fixture.0.join("moved-project")).is_err());
+    assert!(fs::rename(&checkout_path, checkout_path.with_file_name("moved")).is_err());
+    drop(managed);
+    fs::rename(&project, fixture.0.join("moved-project"))?;
+    fs::rename(&checkout_path, checkout_path.with_file_name("moved"))?;
+    Ok(())
+}
+
+#[test]
+fn inspection_refuses_redirected_private_hierarchy_without_creating() -> io::Result<()> {
+    let (_fixture, base, project) = checkout_fixture()?;
+    let binding = AppData::bind_checkout_at(&base, &project)?;
+    let app_path = base.join(APP_ROOT);
+    let app = PrivateDirectory::open_or_create(&base, OsStr::new(APP_ROOT))?;
+    drop(app);
+    let other = base.join("other");
+    fs::create_dir(&other)?;
+    make_junction(&app_path, "sessions", r"..\other")?;
+    assert_eq!(
+        storage_error(binding.inspect_existing()).kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        storage_error(binding.open_managed_v6()).kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(names(&other)?, Vec::<OsString>::new());
+    assert!(!app_path.join(V6_STORE).try_exists()?);
+    fs::remove_dir(app_path.join("sessions"))?;
+    Ok(())
+}
+
+mod coordination;

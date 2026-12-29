@@ -14,6 +14,7 @@ fn an_unopenable_session_store_aborts_startup_without_disclosing_its_path() {
     nxa_config::save(&nxa_config::UserConfig::default_config(), &config).unwrap();
     let blocked = directory.join("private-store-path");
     std::fs::write(&blocked, "not a directory").unwrap();
+    let unmodified = std::fs::read(&blocked).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_nxa-server"))
         .arg("--config")
         .arg(&config)
@@ -41,5 +42,6 @@ fn an_unopenable_session_store_aborts_startup_without_disclosing_its_path() {
         String::from_utf8(output.stderr).unwrap(),
         "nxa-server: cannot open session store (session store directory is not private)\n"
     );
+    assert_eq!(std::fs::read(&blocked).unwrap(), unmodified);
     std::fs::remove_dir_all(directory).unwrap();
 }

@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="授權：MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="階段：Beta" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="階段：Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -163,7 +163,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## 開始使用
 
-**在 macOS 或 Linux 上升級？**請先閱讀[發行說明](../releases/v0.6.0-beta.md)。下方的安裝程式會取得 `v0.6.0-beta`，並保留你在 v0.5.4-beta.1 的設定、已儲存的工作階段與外掛授權。如果你是從 v0.5.2-beta.4 或較舊版本升級，請先閱讀[升級指南](../releases/v0.5.2-beta.1.md)。獨立遷移指令碼僅適用於 macOS。
+**在 macOS 或 Linux 上升級？**請先閱讀[發行說明](../releases/v0.6.0-beta.md)。下方的安裝程式會取得 `v0.6.0-beta`，並保留你在 v0.5.4-beta.1 的設定、已儲存的 v6 工作階段與外掛授權。如果你是從 v0.5.2-beta.4 或較舊版本升級，請先閱讀[升級指南](../releases/v0.5.2-beta.1.md)。獨立遷移指令碼僅適用於 macOS，現已移除。如果工作階段儲存格式為 v5 或更早版本，請[先備份舊資料再重新開始](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)。目前的儲存系統不會匯入或轉換舊快照。
 
 **終端機 · macOS Apple Silicon / Linux x86_64**
 
@@ -348,7 +348,7 @@ sequenceDiagram
 
 ## 專案狀態
 
-**v0.6.0-beta 已發佈。** `0.6.x` 系列專注於修正與相容性。應用程式層級的擴充功能控制仍屬實驗性且需選擇性啟用。請參閱[發行說明](../releases/v0.6.0-beta.md)、[平台檢查與發行記錄](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)與[參與貢獻指南](../../CONTRIBUTING.md)。
+**v0.6.1-beta.** `0.6.x` 系列專注於修正與相容性。應用程式層級的擴充功能控制仍屬實驗性且需選擇性啟用。請參閱[發行說明](../releases/v0.6.0-beta.md)、[平台檢查與發行記錄](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)與[參與貢獻指南](../../CONTRIBUTING.md)。
 
 ### 測試與證據
 

@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Licença: MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="Estágio: Beta" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="Estágio: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -229,7 +229,9 @@ Os instaladores abaixo baixam a `v0.6.0-beta` e mantêm sua configuração, suas
 sessões salvas e suas permissões de plugins da v0.5.4-beta.1. Se estiver
 atualizando da v0.5.2-beta.4 ou de uma versão mais antiga, leia primeiro o
 [guia de atualização](../releases/v0.5.2-beta.1.md). O script de migração
-autônomo é exclusivo para macOS.
+autônomo era exclusivo para macOS e foi removido.
+Para a revisão 5 ou anterior, [faça um backup das sessões e comece do zero](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
+Os snapshots antigos não são importados nem convertidos.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -462,7 +464,7 @@ experimental. [Segurança](../../SECURITY.md) ·
 
 ## Status do projeto
 
-**v0.6.0-beta foi lançada.** A série `0.6.x` concentra-se em
+**v0.6.1-beta.** A série `0.6.x` concentra-se em
 correções e compatibilidade. O controle de extensões no nível da aplicação
 continua experimental e opcional. Veja as
 [notas de lançamento](../releases/v0.6.0-beta.md), as

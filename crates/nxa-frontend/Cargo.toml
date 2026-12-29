@@ -1,7 +1,12 @@
 [package]
 name = "nxa-frontend"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 edition = "2024"
+
+[features]
+default = []
+# Test-only launch selection and display strings used by TUI test fixtures.
+testing = []
 
 [dependencies]
 # Domain ids, commands and events shared across every transport.

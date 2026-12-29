@@ -1,6 +1,6 @@
 [package]
 name = "nxa-cli"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 edition = "2024"
 publish = false
 autotests = false
@@ -29,3 +29,6 @@ nxa-session = { path = "../nxa-session" }
 nxa-headless = { path = "../nxa-headless" }
 nxa-server = { path = "../nxa-server" }
 nxa-tui = { path = "../nxa-tui", default-features = false }
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+nxa-bootstrap = { path = "../nxa-bootstrap" }

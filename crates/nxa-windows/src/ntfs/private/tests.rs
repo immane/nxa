@@ -445,3 +445,97 @@ fn append_refuses_shared_open_and_hard_link_without_modification() -> io::Result
     assert_eq!(fs::read(alias)?, b"original");
     Ok(())
 }
+
+#[test]
+fn open_existing_traverses_only_present_private_children_without_creating() -> io::Result<()> {
+    let temp = Fixture::new()?;
+    let base = BoundRoot::open(&temp.0)?;
+    for open in [
+        PrivateDirectory::open_under_existing(&base, OsStr::new("missing")),
+        PrivateDirectory::open_existing(&temp.0, OsStr::new("missing")),
+    ] {
+        assert_eq!(
+            open.err().expect("missing private child").kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!temp.0.join("missing").try_exists()?);
+    }
+
+    let private = PrivateDirectory::open_or_create(&temp.0, OsStr::new("private"))?;
+    let missing = private
+        .open_existing_child(OsStr::new("nested"))
+        .err()
+        .expect("missing private child");
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    assert!(!temp.0.join("private").join("nested").try_exists()?);
+    let listing = private.list(8)?;
+    assert_eq!(listing.scanned, 0);
+    assert!(listing.entries.is_empty());
+    assert!(!temp.0.join("private").join(WRITER_LOCK).try_exists()?);
+    drop(private);
+
+    let path = temp.0.join("private");
+    let expected = BoundRoot::open(&path)?.identity();
+    let reopened = PrivateDirectory::open_existing(&temp.0, OsStr::new("private"))?;
+    assert_eq!(reopened.identity()?, expected);
+    assert_eq!(
+        PrivateDirectory::open_existing(&temp.0, OsStr::new("Private"))?.identity()?,
+        expected
+    );
+    let child = reopened.open_child(OsStr::new("nested"))?;
+    let existing = reopened.open_existing_child(OsStr::new("nested"))?;
+    assert_eq!(existing.identity()?, child.identity()?);
+    let nested_path = path.join("nested");
+    let deep = existing.open_child(OsStr::new("leaf"))?;
+    let deep_existing = reopened
+        .open_existing_child(OsStr::new("nested"))?
+        .open_existing_child(OsStr::new("leaf"))?;
+    assert_eq!(deep_existing.identity()?, deep.identity()?);
+    drop((deep, deep_existing, existing, child));
+    assert!(nested_path.join("leaf").is_dir());
+    Ok(())
+}
+
+#[test]
+fn open_existing_refuses_broad_junction_and_file_entries_without_repair() -> io::Result<()> {
+    let temp = Fixture::new()?;
+    let base = BoundRoot::open(&temp.0)?;
+    let broad_name = OsStr::new("broad");
+    let broad = open_at_with_security(
+        base.parent(&[]),
+        &component(broad_name)?,
+        FILE_TRAVERSE | READ_CONTROL,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        FILE_CREATE,
+        FILE_DIRECTORY_FILE,
+        Some(&permissive()?),
+    )?;
+    drop(broad);
+    assert_denied(PrivateDirectory::open_existing(&temp.0, broad_name));
+    assert_denied(PrivateDirectory::open_under_existing(&base, broad_name));
+    let private = PrivateDirectory::open_or_create(&temp.0, OsStr::new("private"))?;
+    drop(private);
+
+    let system = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| io::Error::other("SystemRoot unavailable"))?;
+    let result = Command::new(system.join(r"System32\cmd.exe"))
+        .args(["/d", "/c", "mklink", "/j", "junction", "private"])
+        .current_dir(&temp.0)
+        .output()?;
+    assert!(result.status.success(), "junction fixture creation failed");
+    assert_denied(PrivateDirectory::open_existing(
+        &temp.0,
+        OsStr::new("junction"),
+    ));
+    assert!(
+        PrivateDirectory::open_existing(&temp.0.join("junction"), OsStr::new("nested")).is_err()
+    );
+    fs::remove_dir(temp.0.join("junction"))?;
+
+    fs::write(temp.0.join("file"), b"sentinel")?;
+    assert!(PrivateDirectory::open_existing(&temp.0, OsStr::new("file")).is_err());
+    assert_eq!(fs::read(temp.0.join("file"))?, b"sentinel");
+    Ok(())
+}

@@ -2,16 +2,19 @@
 
 #[path = "ntfs/listing.rs"]
 mod listing;
+#[path = "ntfs/publication.rs"]
+mod publication;
 #[path = "ntfs/replace.rs"]
 mod replace;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use nxa_windows::ntfs::BoundRoot;
+use nxa_windows::ntfs::{BoundRoot, PrivateDirectory};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -290,5 +293,32 @@ fn staged_create_denial_cleans_up_without_publishing() -> io::Result<()> {
         assert!(result.is_err(), "{name}");
     }
     assert_eq!(fs::read_dir(&fixture.0)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn private_directory_open_existing_traverses_without_creating_or_locking() -> io::Result<()> {
+    let fixture = Fixture::create()?;
+    let missing = PrivateDirectory::open_existing(&fixture.0, OsStr::new("missing"))
+        .err()
+        .expect("missing private directory");
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    assert!(!fixture.0.join("missing").try_exists()?);
+
+    let root = PrivateDirectory::open_or_create(&fixture.0, OsStr::new("private"))?;
+    let listing = root.list(4)?;
+    assert_eq!(listing.scanned, 0);
+    assert!(listing.entries.is_empty());
+    assert!(!fixture.0.join("private").join("NXA.LCK").try_exists()?);
+
+    let child = root.open_child(OsStr::new("nested"))?;
+    let existing = root.open_existing_child(OsStr::new("nested"))?;
+    assert!(existing.list(4)?.entries.is_empty());
+    drop((child, existing, root));
+
+    let reopened = PrivateDirectory::open_existing(&fixture.0, OsStr::new("private"))?;
+    assert!(reopened.open_existing_child(OsStr::new("absent")).is_err());
+    assert!(!fixture.0.join("private").join("absent").try_exists()?);
+    assert!(!fixture.0.join("private").join("NXA.LCK").try_exists()?);
     Ok(())
 }

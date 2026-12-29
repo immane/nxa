@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="라이선스: MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="단계: 베타" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="단계: 베타" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -191,7 +191,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## 시작하기
 
-**macOS 또는 Linux에서 업그레이드하시나요?** 먼저 [릴리스 노트](../releases/v0.6.0-beta.md)를 읽으세요. 아래 설치 프로그램은 `v0.6.0-beta`를 가져오며 v0.5.4-beta.1의 구성, 저장된 세션, 플러그인 권한을 유지합니다. v0.5.2-beta.4 또는 그 이전 버전에서 업그레이드하는 경우 먼저 [업그레이드 안내](../releases/v0.5.2-beta.1.md)를 읽으세요. 별도 마이그레이션 스크립트는 macOS 전용입니다.
+**macOS 또는 Linux에서 업그레이드하시나요?** 먼저 [릴리스 노트](../releases/v0.6.0-beta.md)를 읽으세요. 아래 설치 프로그램은 `v0.6.0-beta`를 가져오며 v0.5.4-beta.1의 구성, 저장된 세션, 플러그인 권한을 유지합니다. v0.5.2-beta.4 또는 그 이전 버전에서 업그레이드하는 경우 먼저 [업그레이드 안내](../releases/v0.5.2-beta.1.md)를 읽으세요. 별도 마이그레이션 스크립트는 macOS 전용이었으며 이후 제거되었습니다. 세션 저장 형식이 리비전 5 이하라면 [기존 데이터를 백업하고 새로 시작하세요](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion). 이전 스냅샷 가져오기나 변환은 지원하지 않습니다.
 
 **터미널 · macOS Apple Silicon / Linux x86_64**
 
@@ -376,7 +376,7 @@ sequenceDiagram
 
 ## 프로젝트 상태
 
-**v0.6.0-beta가 릴리스되었습니다.** `0.6.x` 시리즈는 수정과 호환성에 중점을 둡니다. 애플리케이션 수준 확장 제어는 여전히 실험적이며 옵트인입니다. [릴리스 노트](../releases/v0.6.0-beta.md), [플랫폼 검사 및 릴리스 기록](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria), [기여 가이드](../../CONTRIBUTING.md)를 참조하세요.
+**v0.6.1-beta.** `0.6.x` 시리즈는 수정과 호환성에 중점을 둡니다. 애플리케이션 수준 확장 제어는 여전히 실험적이며 옵트인입니다. [릴리스 노트](../releases/v0.6.0-beta.md), [플랫폼 검사 및 릴리스 기록](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria), [기여 가이드](../../CONTRIBUTING.md)를 참조하세요.
 
 ### 테스트와 증거
 

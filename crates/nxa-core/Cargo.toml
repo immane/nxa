@@ -1,4 +1,4 @@
 [package]
 name = "nxa-core"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 edition = "2024"

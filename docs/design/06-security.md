@@ -20,7 +20,7 @@ Classify file mutation, command execution, network access, and other high-impact
 
 Real tools default to **development mode**. Reads, listings, searches, writes, patches, and sandboxed argv execution within the configured project and `/tmp` (including the canonical platform process-temp directory) are automatic. File tools require approval for other paths. Exec reads broadly from non-protected locations; its internal reads do not prompt. Writes remain OS-restricted to the project/temp roots plus a declared, approved external `write_dir`. Merely starting a command in the project never grants arbitrary writes. Tool networking defaults to enabled; `--network disabled` or operational `tools.network_access: false` preserves offline tool execution independently of provider networking. See [network access](16-tool-network-access.md) for the changed default and backend-specific limits.
 
-**Strict mode** (`--strict-tools`) preserves project-jailed automatic reads/listings/searches plus the bounded, session-local `host_archive` reader, with per-call confirmation for mutations and exec and narrower exec reads. `host_archive` is available only with a durable session store and automatic-read policy; it accepts an opaque call reference, never a host path, and never re-executes the original tool. Scripted demo/test wiring retains its strict policy. Server real tools (`--tools real`) default to development; the server's default fake-tools wiring is unchanged.
+**Strict mode** (`--strict-tools`) preserves project-jailed automatic reads/listings/searches plus the bounded, session-local `host_archive` reader, with per-call confirmation for mutations and exec and narrower exec reads. `host_archive` is available only with a durable session store and automatic-read policy; it accepts an opaque call reference, never a host path, and never re-executes the original tool. Test-only scripted wiring retains its strict policy. Server real tools (`--tools real`) default to development. The default `--tools none` disables workspace tools and the project catalog, exposes no workspace path, and never substitutes simulated tools or grants access to the current directory. Legacy `fake` settings and `--tools fake` are rejected with guidance to use `none`. Production builds omit simulated tools, providers, and canned responses; test doubles remain behind test-only build boundaries.
 
 External development approvals offer allow once, allow the displayed directory for this session, or deny. Directory grants include read/write access to descendants and can be reused by exec only when its `write_dir` explicitly names an authorized directory. They are runtime-owned, bound to the live notice, limited to 64 directories per session / 128 sessions per runtime, and never persisted or restored. A grant cannot override protected paths or read-only agent mode. Root-wide session grants are not offered. A read-only run never executes writes, patches, or exec, even where development policy would otherwise auto-approve them.
 
@@ -28,15 +28,86 @@ External development approvals offer allow once, allow the displayed directory f
 
 The loopback server includes `session_directory` in approval JSON (`null` when unavailable). `POST /sessions/{session}/runs/{run}/approve` accepts the existing `approval` and `call` identities plus optional `scope`: `once` (default) or `session-directory`. It accepts no client-selected directory; the runtime resolves the offered directory from the pending call. Stale, consumed, cancelled, or changed targets cannot create a directory grant.
 
+## Planned local tool permission modes
+
+[Task 26](../tasks/26-final-core-boundary-and-freeze.md) targets `0.7.0`.
+The following interface is planned, not available in `0.6.x`. CLI, TUI, Web,
+desktop, Server and Headless share one runtime policy for enabled local tools.
+
+| `--permission-mode` / `tools.permission_mode` | File access and approvals | Command execution |
+| --- | --- | --- |
+| `strict` | Project-scoped reads; approve each mutation and command | Required OS sandbox with narrow reads and project-only writes |
+| `development` | Automatic project/temp access; approve additional file scopes | Required OS sandbox with broader reads and scoped writes |
+| `unrestricted` | Any path the OS user can access, including sensitive paths; no tool approvals | Native execution in any accessible directory, full inherited environment and OS-permitted networking |
+
+Keep Development as the default where real tools already default to it.
+Preserve `--strict-tools` as a Strict alias and reject conflicting explicit
+mode selections. Selecting a mode does not enable disabled tools.
+
+Only the operator may explicitly select Unrestricted through trusted startup
+arguments or configuration. Never infer it from VM detection, missing sandbox
+components, restored history, workspace content, model output or peer requests.
+Strict and Development retain their existing sandbox and network policies.
+
+In Unrestricted, the operator supplies isolation outside NXA, for example
+with a dedicated Linux guest under v86 or VMware, or an SBX environment.
+NXA skips sandbox probes and imposes no project jail, protected-path filter,
+environment filtering or tool network restriction. Commands run as the
+launching OS user and can access that user's files and environment secrets.
+Treat the entire guest, including mounted shares, as accessible to commands.
+
+This mode changes local tool execution only. Server authentication, scoped
+peer grants, delegation limits, budgets, cancellation, process reaping,
+execution records and durable session consistency still apply. A scoped
+protocol cannot isolate secrets from a native command running as the same user.
+
+## Planned approval and profile rules
+
+For [Task 26](../tasks/26-final-core-boundary-and-freeze.md#standalone-defaults-and-extension-responsibilities),
+apply the operator's execution policy, the caller's grants, the parent
+delegation limits and the selected profile together. Each can narrow access;
+none can widen another. Enforce the result at dispatch, not just in the
+model's tool list. A Skill supplies instructions, never authority.
+
+Normal adds no role restriction. ReadOnly denies non-read operations and
+calls requiring approval without prompting, even under Unrestricted.
+Preserve the [stdio `read_only` guarantee](../contracts/06-stdio-protocol.md):
+a profile name, prompt or tool's self-description cannot establish it.
+Resolve profile instructions, permitted model and constraints at admission.
+Switching roles affects future submissions only. A child cannot recover
+permissions its parent lacks.
+
+Evaluate hard denials first. Automatically permitted calls proceed directly.
+Only calls still requiring approval enter one of these paths:
+
+| Policy | Handling of pending calls |
+| --- | --- |
+| Manual (built in) | Ask the operator through the trusted channel. Deny if no handler is available. |
+| Deny (built in) | Reject without prompting. |
+| External decision provider (used by Auto) | Ask the operator-designated provider only for explicitly delegated calls. Deny all other pending calls without prompting. |
+
+Strict with Auto reviews each eligible mutation and command. Development
+with Auto reviews only calls that would otherwise prompt. Unrestricted
+local execution produces no tool approval requests. Auto cannot satisfy
+a human-only gate or turn a hard denial into an approval.
+
+Grant decision authority separately from ordinary extension hooks and
+human approvals. Send only authorized, bounded context. Bind each reply to
+the designated principal, session instance, run, call, tool implementation,
+normalized arguments, scope and deadline. Recheck authority and cancellation
+before consuming an allow once. Reject stale, malformed or missing replies,
+timeouts, disconnections and revocation without fallback to a human or
+automatic execution. Record the source, outcome and redacted reason.
+
 ## Loopback HTTP server trust boundary
 
 `nxa-server` binds only to `127.0.0.1`; loopback binding is not caller authentication. Enabling real tools or configuring a live provider requires `--auth-token-env NAME` and a token read from that environment variable before the listener binds. The token is exactly 64 hexadecimal characters (32 bytes represented as hex); generate it from an OS cryptographic random source, keep it out of command arguments, URLs, configuration files, logs, and responses, and restart the server to rotate it. The credential is server-wide: its holder can submit, inspect, approve/deny, cancel, and edit server configuration. Session and run IDs are correlation identities, not credentials. HTTP remains unencrypted and this mechanism does not isolate mutually untrusted processes running as the same user.
 
-The health endpoint and embedded static web shell (`GET /`, `GET /assets/app.css`, `GET /assets/app.js`) are unauthenticated. The shell contains no credentials or runtime data. Other routes require `Authorization: Bearer …` whenever a credential is configured or real tools/providers are enabled. The no-token API exception is limited to the test-only fake demo. Requests, including static assets, must carry `Host: 127.0.0.1:<bound-port>` or `localhost:<bound-port>`; optional Origin must be same-origin HTTP. Missing/invalid Host, `Origin: null`, cross-origin Origin, and duplicate Host/Origin/Authorization/Content-Length headers are rejected. No CORS preflight or credential-in-URL form is supported. Browser clients must send the bearer header explicitly, including when consuming SSE; native `EventSource` cannot do this directly, so the web client reads the stream with `fetch` and an `AbortController`.
+The health endpoint and embedded static web shell (`GET /`, `GET /assets/app.css`, `GET /assets/app.js`) are unauthenticated. The shell contains no credentials or runtime data. Other routes require `Authorization: Bearer …` whenever a credential is configured or real tools/providers are enabled. The no-token API exception is limited to a no-tools server with no configured provider or bearer token; it cannot start a model run, and configuration and project writes still require a configured bearer credential. Requests, including static assets, must carry `Host: 127.0.0.1:<bound-port>` or `localhost:<bound-port>`; optional Origin must be same-origin HTTP. Missing/invalid Host, `Origin: null`, cross-origin Origin, and duplicate Host/Origin/Authorization/Content-Length headers are rejected. No CORS preflight or credential-in-URL form is supported. Browser clients must send the bearer header explicitly, including when consuming SSE; native `EventSource` cannot do this directly, so the web client reads the stream with `fetch` and an `AbortController`.
 
 The shell uses a same-origin content security policy without inline scripts/styles and denies framing. It renders model, tool, approval, and error text through text nodes rather than HTML. Its Markdown renderer builds element nodes itself and treats raw HTML as text; links are limited to `http`, `https`, and `mailto`, with `noopener noreferrer` on external targets. The Web client can remember the server bearer in same-origin browser storage. Do not load third-party code in that origin or pass this operator credential to an extension; see the [extension trust model](17-extensibility.md#5-threat-model-and-verification-obligations). A run already executing on the server is not cancelled by page navigation, disconnection, or stream loss. The client surfaces unknown outcomes rather than retrying submissions, approvals, or cancellations blindly.
 
-The web API can add provider/model configuration and project roots, so the bearer token is also an operator-configuration credential for these routes: a holder can expand future model destinations and local tool roots. These writes are refused when no server bearer credential is configured, including the otherwise unauthenticated fake demo. API keys may be supplied for provider creation, key replacement, or a preset catalog lookup. They are not returned by the API, written to the provider document, or forwarded to redirects. Catalog lookup uses a preset or saved direct endpoint and does not persist draft keys or run inference. Project addition is available only when local real tools are running; paths are canonicalized and existing absolute directories are required. The filesystem root, the user's home or any ancestor, common system roots, and known credential directories are refused. The startup `--tools-root` is selected by the operator and is not revalidated under the stricter web-addition rule. Project metadata is saved next to the user configuration in an owner-only `projects.json`; project removal refuses the reserved startup root and any root still referenced by a retained session. Each run resolves its provider adapter at admission. An endpoint edit can therefore send an existing conversation to the new destination on its next run. Accepted runs and session tool registrations are unchanged.
+The web API can add provider/model configuration and project roots, so the bearer token is also an operator-configuration credential for these routes: a holder can expand future model destinations and local tool roots. These writes are refused when no server bearer credential is configured, including on a no-tools server. API keys may be supplied for provider creation, key replacement, or a preset catalog lookup. They are not returned by the API, written to the provider document, or forwarded to redirects. Catalog lookup uses a preset or saved direct endpoint and does not persist draft keys or run inference. Project addition is available only when local real tools are running; paths are canonicalized and existing absolute directories are required. The filesystem root, the user's home or any ancestor, common system roots, and known credential directories are refused. The startup `--tools-root` is selected by the operator and is not revalidated under the stricter web-addition rule. Project metadata is saved next to the user configuration in an owner-only `projects.json`; project removal refuses the reserved startup root and any root still referenced by a retained session. Each run resolves its provider adapter at admission. An endpoint edit can therefore send an existing conversation to the new destination on its next run. Accepted runs and session tool registrations are unchanged.
 
 Headless mode without an explicitly configured approval handler denies confirmation-required calls rather than waiting indefinitely or switching to automatic approval. Project/temp calls remain automatic in development mode. Restored history never reinstates old grants.
 

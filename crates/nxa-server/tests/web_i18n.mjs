@@ -130,6 +130,7 @@ test('dynamic queue, shortcut, task, and side-question labels have Chinese trans
     'Copy answer', 'Copied', 'Copy failed',
     'Background commands', 'Tasks · {count}', 'Tasks unavailable in this session.',
     'Stop not confirmed. Check the command status.', 'No background commands.',
+    'Tools disabled', 'No workspace access.',
   ]) assert.equal(typeof catalog[key], 'string', key);
 });
 

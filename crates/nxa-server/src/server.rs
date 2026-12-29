@@ -47,7 +47,7 @@ use nxa_bootstrap::inbox::{
     Decision as InboxDecision, InboxInput, PendingPrompt, PromptInbox, PromptReceipt,
     PromptReceiptState,
 };
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use nxa_bootstrap::inbox::{MAX_WAITING_PROMPT_BYTES, MAX_WAITING_PROMPTS};
 use nxa_config::ToolsSettings;
 use nxa_config::settings::{ProviderSettings, ServerSettings};
@@ -65,8 +65,10 @@ use nxa_core::{ModelRequest, ProviderCapabilities, ProviderContext, ProviderEven
 use nxa_fakes::FakeProvider;
 #[cfg(all(test, unix))]
 use nxa_fakes::FakeTool;
+#[cfg(unix)]
+use nxa_runtime::Policy;
 use nxa_runtime::transport::{OrderedEventConsumer, is_control_payload};
-use nxa_runtime::{Policy, Runtime, SessionStoreHandle};
+use nxa_runtime::{Runtime, SessionStoreHandle};
 
 #[cfg(any(
     unix,
@@ -944,7 +946,7 @@ impl Server {
             session_projects: Mutex::new(None),
             run_models: Mutex::new(HashMap::new()),
             completion_watchers: Arc::new(AtomicUsize::new(0)),
-            tools_mode: ToolsMode::Fakes,
+            tools_mode: ToolsMode::Disabled,
             #[cfg(all(unix, feature = "container"))]
             container_manager: None,
             #[cfg(all(unix, feature = "container"))]
@@ -1023,6 +1025,13 @@ impl Server {
     /// Startup-only; existing runtimes are unchanged. Without this opt-in,
     /// source history and tool operations remain ephemeral.
     pub fn set_session_store(&mut self, store: SessionStoreHandle) {
+        // An indexed store owns its bindings even if a sidecar was loaded first.
+        if store.indexed() {
+            *self
+                .session_projects
+                .get_mut()
+                .expect("session projects lockable") = None;
+        }
         self.session_store = Some(store);
         self.startup_project_history = false;
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -1031,21 +1040,22 @@ impl Server {
         }
     }
 
-    /// Attach a private store dedicated to the startup workspace.
-    #[cfg(all(
-        target_os = "windows",
-        target_arch = "x86_64",
-        target_env = "msvc",
-        feature = "windows-beta"
-    ))]
-    pub fn set_windows_session_store(
+    /// Attach the verified managed revision-6 store for the startup checkout.
+    /// The desktop composition also binds the private last-viewed selection.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub fn set_windows_managed_session_store(
         &mut self,
-        store: nxa_session::WindowsSessionStore,
+        store: nxa_session::WindowsManagedStore,
+        desktop_selection: bool,
     ) -> Result<(), nxa_core::AgentError> {
-        let selection = store.desktop_selection()?;
+        let selection = desktop_selection
+            .then(|| store.desktop_selection())
+            .transpose()?;
         self.set_session_store(SessionStoreHandle::new(Box::new(store)));
-        self.startup_project_history = true;
-        self.windows_selection = Some(Mutex::new(selection));
+        if let Some(selection) = selection {
+            self.startup_project_history = true;
+            self.windows_selection = Some(Mutex::new(selection));
+        }
         Ok(())
     }
 
@@ -1162,7 +1172,7 @@ impl Server {
         }
         #[cfg(not(unix))]
         match &mode {
-            ToolsMode::Fakes => {}
+            ToolsMode::Disabled => {}
             ToolsMode::RealFiles { root } => {
                 nxa_tools::windows_workspace_read_tools(root, &self.tools_settings)?;
             }
@@ -1983,7 +1993,7 @@ impl Server {
         #[cfg(any(unix, test, feature = "testing"))]
         let mut assembly = assembly;
         #[cfg(any(test, feature = "testing"))]
-        if self.scripted && matches!(self.tools_mode, ToolsMode::Fakes) {
+        if self.scripted && matches!(self.tools_mode, ToolsMode::Disabled) {
             assembly.tools = nxa_fakes::session_tools();
         }
         #[cfg(unix)]
@@ -2275,7 +2285,7 @@ impl Server {
                         && crate::web::asset(request.route_path()).is_some());
                 let required = !public
                     && (self.auth_token.is_some()
-                        || !matches!(self.tools_mode, ToolsMode::Fakes)
+                        || !matches!(self.tools_mode, ToolsMode::Disabled)
                         || !self
                             .config
                             .lock()
@@ -2926,6 +2936,7 @@ impl Server {
     /// Lists bounded saved sessions. Titles come from the first user source
     /// record; no history or tool payload is loaded into the listing.
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn saved_sessions(&self) -> Response {
         self.saved_sessions_page(None)
     }
@@ -2965,12 +2976,15 @@ impl Server {
                     "title": page.titles.get(&m.session).map(String::as_str).unwrap_or("Saved session")
                 })
             }).collect::<Vec<_>>();
-            return json_response(
-                200,
-                body_json(
-                    serde_json::json!({"enabled":true,"project_bindings":true,"sessions":items,"next_cursor":next}),
-                ),
-            );
+            let document = serde_json::json!({
+                "enabled": true,
+                "project_bindings": true,
+                "sessions": items,
+                "next_cursor": next,
+            });
+            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+            let document = self.attach_windows_last_session(document);
+            return json_response(200, body_json(document));
         }
         let sessions = match store.list_sessions(nxa_core::store::MAX_SESSIONS) {
             Ok(sessions) => sessions,
@@ -3030,20 +3044,26 @@ impl Server {
             "sessions": items,
         });
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        let document = {
-            let mut document = document;
-            if let Some(selection) = &self.windows_selection {
-                let last = selection.lock().expect("desktop selection lockable").load();
-                let id = last.ok().flatten().filter(|id| {
-                    items
-                        .iter()
-                        .any(|item| item["session"].as_str() == Some(id.as_str()))
-                });
-                document["last_session"] = serde_json::json!(id.as_ref().map(SessionId::as_str));
-            }
-            document
-        };
+        let document = self.attach_windows_last_session(document);
         json_response(200, body_json(document))
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn attach_windows_last_session(&self, mut document: Value) -> Value {
+        let Some(selection) = &self.windows_selection else {
+            return document;
+        };
+        let last = selection.lock().expect("desktop selection lockable").load();
+        let items = document["sessions"].as_array();
+        let id = last.ok().flatten().filter(|id| {
+            items.is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item["session"].as_str() == Some(id.as_str()))
+            })
+        });
+        document["last_session"] = serde_json::json!(id.as_ref().map(SessionId::as_str));
+        document
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -3414,7 +3434,7 @@ impl Server {
         if self.auth_token.is_none() {
             return error_response(503, "server authentication is not configured");
         }
-        if !body.as_object().is_some_and(|fields| fields.len() == 1)
+        if body.as_object().is_none_or(|fields| fields.len() != 1)
             || body.get("task_reasoning_effort").is_none()
         {
             return error_response(400, "task reasoning effort is required");
@@ -3457,7 +3477,7 @@ impl Server {
                 };
                 (mode, true, Some(root))
             }
-            ToolsMode::Fakes => ("fakes", false, None),
+            ToolsMode::Disabled => ("none", false, None),
             #[cfg(all(unix, feature = "container"))]
             ToolsMode::Container { root, .. } if self.catalog_root().is_some() => {
                 ("container", true, Some(root))
@@ -3472,10 +3492,10 @@ impl Server {
             "enabled": enabled,
             "mode": mode,
             "writable_helpers": mode == "development" && self.auth_token.is_some(),
-            "network_access": if matches!(mode, "fakes" | "windows-read-only") { Value::Null } else { Value::Bool(self.tools_settings.network_access) },
+            "network_access": if matches!(mode, "none" | "windows-read-only") { Value::Null } else { Value::Bool(self.tools_settings.network_access) },
             "projects": [],
         });
-        if self.desktop_launcher && mode == "fakes" {
+        if self.desktop_launcher && mode == "none" {
             document["desktop_project_picker"] = Value::Bool(true);
         }
         #[cfg(unix)]
@@ -6478,12 +6498,91 @@ fn desktop_login_code_matches(expected: &str, candidate: &str) -> bool {
             == 0
 }
 
+/// Serves one request on a loopback socket and returns the raw response.
+#[cfg(test)]
+pub(crate) fn loopback_exchange(server: &Arc<Server>, request: &str) -> String {
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker_server = Arc::clone(server);
+    let worker = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        worker_server.handle_connection(stream);
+    });
+    let mut client = TcpStream::connect(address).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    client
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(client, "{request} HTTP/1.1\r\nhost: {address}\r\n\r\n").unwrap();
+    let mut wire = String::new();
+    client.read_to_string(&mut wire).unwrap();
+    worker.join().unwrap();
+    wire
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use nxa_config::{AdapterKind, CredentialRef, ModelEntry, ProviderProfile};
     use nxa_core::{ErrorCategory, FinishReason, ToolRegistration, TurnId};
     use nxa_runtime::RuntimeConfig;
+
+    #[test]
+    fn default_tools_are_disabled_and_serialized_as_none() {
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let server = Server::new(executor.handle().clone());
+        assert_eq!(server.tools_mode, ToolsMode::Disabled);
+        let body: Value = serde_json::from_slice(&server.projects_body()).unwrap();
+        assert_eq!(body["mode"], "none");
+        assert_eq!(body["enabled"], false);
+        assert!(body["network_access"].is_null());
+        assert!(body.get("default").is_none());
+        assert!(body["projects"].as_array().unwrap().is_empty());
+        let assembly = server
+            .session_assembly(None)
+            .ok()
+            .expect("disabled tools assemble cleanly");
+        assert!(assembly.tools.is_empty());
+        assert!(assembly.workspace.is_none());
+        assert_eq!(
+            server
+                .create_session_in_project(None, None, "default")
+                .unwrap_err()
+                .status(),
+            400
+        );
+    }
+
+    #[test]
+    fn scripted_test_fixtures_keep_test_tools_without_enabling_projects() {
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let server = Server::scripted_for_tests(executor.handle().clone());
+        assert_eq!(server.tools_mode, ToolsMode::Disabled);
+        let assembly = server
+            .session_assembly(None)
+            .ok()
+            .expect("scripted test tools assemble cleanly");
+        assert!(!assembly.tools.is_empty());
+        assert!(assembly.workspace.is_none());
+        assert_eq!(
+            server
+                .create_session_in_project(None, None, "default")
+                .unwrap_err()
+                .status(),
+            400
+        );
+    }
 
     #[test]
     fn diagnostic_endpoints_do_not_include_request_values() {
@@ -6787,97 +6886,6 @@ mod tests {
         assert_eq!(server.provider_settings, settings);
     }
 
-    #[test]
-    fn imported_session_projects_survive_reload_and_reject_invalid_batches() {
-        use nxa_core::{STORE_FORMAT_REVISION, SessionCheckpoint, SessionStore};
-        let directory = std::env::temp_dir().join(format!(
-            "nxa-session-projects-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let mut store = nxa_session::FileSessionStore::open(&directory).unwrap();
-        for name in ["sess-legacy-a", "sess-legacy-b"] {
-            store
-                .initialize_session(
-                    &SessionCheckpoint::new(
-                        SessionId::new(name).unwrap(),
-                        STORE_FORMAT_REVISION,
-                        1,
-                        Vec::new(),
-                        WEB_PROFILE,
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
-        }
-        let (mut server, _runtime) = server_with_gated_config();
-        server.set_session_store(SessionStoreHandle::new(Box::new(store)));
-        server.set_auth_token(&"a".repeat(64)).unwrap();
-        server
-            .set_tools_mode(ToolsMode::Development {
-                root: directory.clone(),
-            })
-            .unwrap();
-        server.load_session_projects(&directory).unwrap();
-        let batch = |value| server.import_session_projects(&value).status;
-        assert_eq!(
-            batch(
-                serde_json::json!({"projects":{"sess-legacy-a":"default","sess-legacy-b":"missing"}})
-            ),
-            400
-        );
-        assert!(!directory.join("session-projects.json").exists());
-        assert_eq!(
-            batch(serde_json::json!({"projects":{"sess-legacy-a":"default"}})),
-            200
-        );
-        server.load_session_projects(&directory).unwrap();
-        let listed: Value = serde_json::from_slice(&server.saved_sessions().body).unwrap();
-        let rows = listed["sessions"].as_array().unwrap();
-        assert_eq!(
-            rows.iter()
-                .find(|row| row["session"] == "sess-legacy-a")
-                .unwrap()["project"],
-            "default"
-        );
-        assert!(
-            rows.iter()
-                .find(|row| row["session"] == "sess-legacy-b")
-                .unwrap()
-                .get("project")
-                .is_none()
-        );
-        let project = directory.join("project");
-        std::fs::create_dir(&project).unwrap();
-        let mut catalog = ProjectCatalog::default();
-        let project = catalog.add("Project", &project).unwrap();
-        server.set_projects(catalog, None);
-        assert_eq!(
-            server
-                .import_session_projects(&serde_json::json!({
-                    "projects": {"sess-legacy-b": project.id}
-                }))
-                .status,
-            200
-        );
-        let reply = server.remove_project_inner(&project.id, true);
-        assert_eq!(reply.status, 200);
-        let body: Value = serde_json::from_slice(&reply.body).unwrap();
-        assert_eq!(
-            body["deleted_sessions"],
-            serde_json::json!(["sess-legacy-b"])
-        );
-        let listed: Value = serde_json::from_slice(&server.saved_sessions().body).unwrap();
-        assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
-        assert_eq!(listed["sessions"][0]["session"], "sess-legacy-a");
-        assert!(project.path.is_dir());
-        drop(server);
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
     #[cfg(all(unix, feature = "container"))]
     #[test]
     fn shared_mounts_require_catalog_ids_and_keep_project_selection() {
@@ -6942,9 +6950,8 @@ mod tests {
             let (mut server, runtime) = server_with_gated_config();
             server.set_auth_token(&"a".repeat(64)).unwrap();
             server.set_session_store(SessionStoreHandle::new(Box::new(
-                nxa_session::FileSessionStore::open(&directory).unwrap(),
+                nxa_session::DirectorySessionStore::open_unified(&directory).unwrap(),
             )));
-            server.load_session_projects(&directory).unwrap();
             server.set_projects(catalog.clone(), None);
             let mode = if step == 1 {
                 server.set_container_allocation(nxa_container::ContainerAllocation::Dedicated);
@@ -7076,8 +7083,10 @@ mod tests {
         ));
         let session = SessionId::new("sess-web-persisted-1").unwrap();
         let run = RunId::new("run-persisted-1").unwrap();
-        let mut store = nxa_session::FileSessionStore::open(&directory).unwrap();
-        store
+        let store_root = directory.join("sessions");
+        let store = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
+        let mut writer = store.for_project("default").unwrap();
+        writer
             .initialize_session(
                 &SessionCheckpoint::new(
                     session.clone(),
@@ -7089,7 +7098,7 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        store
+        writer
             .append_source_items(
                 &session,
                 &run,
@@ -7099,6 +7108,7 @@ mod tests {
                 ],
             )
             .unwrap();
+        drop(writer);
         drop(store);
 
         let executor = tokio::runtime::Builder::new_multi_thread()
@@ -7108,7 +7118,7 @@ mod tests {
             .unwrap();
         let mut server = Server::scripted_for_tests(executor.handle().clone());
         server.set_session_store(SessionStoreHandle::new(Box::new(
-            nxa_session::FileSessionStore::open(&directory).unwrap(),
+            nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap(),
         )));
         let listed: Value =
             serde_json::from_slice(&server.saved_sessions().body).expect("listing JSON");
@@ -7191,9 +7201,11 @@ mod tests {
             "nxa-server-restore-long-{}-{nonce}",
             std::process::id()
         ));
-        let mut store = nxa_session::FileSessionStore::open(directory.join("store")).unwrap();
+        let store_root = directory.join("store");
+        let store = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
+        let mut writer = store.for_project("default").unwrap();
         let session = SessionId::new("sess-web-long-history").unwrap();
-        store
+        writer
             .initialize_session(
                 &SessionCheckpoint::new(
                     session.clone(),
@@ -7245,7 +7257,8 @@ mod tests {
                 .unwrap(),
             );
         }
-        store.append_source_items(&session, &run, &items).unwrap();
+        writer.append_source_items(&session, &run, &items).unwrap();
+        drop(writer);
 
         let (mut server, _executor) = server_with_gated_config();
         let mut config = UserConfig::default_config();
@@ -7302,8 +7315,10 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         let session = SessionId::new("sess-web-rebind-1").unwrap();
         let run = RunId::new("run-rebind-1").unwrap();
-        let mut store = nxa_session::FileSessionStore::open(directory.join("store")).unwrap();
-        store
+        let store_root = directory.join("store");
+        let store = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
+        let mut writer = store.for_project("default").unwrap();
+        writer
             .initialize_session(
                 &SessionCheckpoint::new(
                     session.clone(),
@@ -7315,13 +7330,14 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        store
+        writer
             .append_source_items(
                 &session,
                 &run,
                 &[ModelContextItem::user_text("saved task").unwrap()],
             )
             .unwrap();
+        drop(writer);
         drop(store);
 
         let executor = tokio::runtime::Builder::new_multi_thread()
@@ -7331,7 +7347,7 @@ mod tests {
             .unwrap();
         let mut server = Server::scripted_for_tests(executor.handle().clone());
         server.set_session_store(SessionStoreHandle::new(Box::new(
-            nxa_session::FileSessionStore::open(directory.join("store")).unwrap(),
+            nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap(),
         )));
         server
             .set_tools_mode(ToolsMode::Development {
@@ -7432,7 +7448,8 @@ mod tests {
             "nxa-server-storage-refusal-{}-{nonce}",
             std::process::id()
         ));
-        let store = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let store_root = directory.join("store");
+        let store = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
         let executor = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_time()
@@ -7497,6 +7514,7 @@ mod tests {
             "nxa-server-original-sources-{}",
             std::process::id()
         ));
+        let store_root = directory.join("store");
         let mut expected = Vec::new();
         for inputs in [
             [
@@ -7506,7 +7524,7 @@ mod tests {
             ["first input after restart", "second input after restart"],
         ] {
             // Reopen the same store in a fresh server/executor, as on restart.
-            let store = nxa_session::FileSessionStore::open(&directory).unwrap();
+            let store = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
             let executor = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_time()
@@ -7569,7 +7587,7 @@ mod tests {
         }
         let identities: std::collections::HashSet<_> = expected.iter().map(|(id, _)| id).collect();
         assert_eq!(identities.len(), expected.len());
-        let reopened = nxa_session::FileSessionStore::open(&directory).unwrap();
+        let reopened = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
         for (session, input) in expected {
             let records = reopened.load_source_records(&session, 0, 100).unwrap();
             assert_eq!(
@@ -8325,7 +8343,10 @@ mod tests {
                 root: startup.clone(),
             })
             .unwrap();
+        server.load_session_projects(&base).unwrap();
         server.set_session_store(SessionStoreHandle::new(Box::new(store)));
+        server.load_session_projects(&base).unwrap();
+        assert!(server.session_projects.get_mut().unwrap().is_none());
         server.set_projects(catalog, Some(catalog_path.clone()));
 
         // An external TUI/App onboarding write adds another project to the
@@ -9290,32 +9311,6 @@ mod tests {
             assert_eq!(snapshot["content_truncated"], expected_truncated);
             assert_eq!(snapshot["outcome"], "completed");
         }
-    }
-
-    /// Serves one request on a loopback socket and returns the raw response.
-    pub(super) fn loopback_exchange(server: &Arc<Server>, request: &str) -> String {
-        use std::io::Read;
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let worker_server = Arc::clone(server);
-        let worker = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            worker_server.handle_connection(stream);
-        });
-        let mut client = TcpStream::connect(address).unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        client
-            .set_write_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        write!(client, "{request} HTTP/1.1\r\nhost: {address}\r\n\r\n").unwrap();
-        let mut wire = String::new();
-        client.read_to_string(&mut wire).unwrap();
-        worker.join().unwrap();
-        wire
     }
 
     /// Real tool outcomes exhaust the runtime control outbox while no client is

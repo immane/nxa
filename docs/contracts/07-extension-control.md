@@ -18,7 +18,7 @@ Rust structs and SDK types are not the protocol. See
   introduce another `Run` implementation to normalize transports.
 - The pilot uses a trusted absolute multicall executable, `headless --stdio`,
   private pipes, `--config FILE --tools-root EMPTY --strict-tools --network
-  disabled`, no history, Helpers, local reasoning or scripted provider.
+  disabled`, no history, Helpers, local reasoning or scripted-provider fixture.
   `EMPTY` is an isolated empty directory for the live session's required
   tools root. Tool networking and provider access are independent.
 - Exchange the v1 `hello` and `ready` before commands. Require protocol 1,

@@ -1,6 +1,6 @@
 # Task 25: Core stabilization and modularization
 
-**Status: `v0.6.0-beta` published 2026-12-28. Windows desktop/MXC acceptance and the pre-`0.7` stable baseline remain open.** The [Task 24 release evidence](24-session-task-scheduling.md#release-evidence)
+**Status: `v0.6.0-beta` published 2026-12-28. The `v0.6.1-beta` candidate records completed Windows desktop/MXC acceptance; the pre-`0.7` stable baseline remains open.** The [Task 24 release evidence](24-session-task-scheduling.md#release-evidence)
 establishes the feature set. Use the [fixed macOS comparison](../measurements.md#task-25a--macos-container-comparison)
 for development. The [published Linux baseline](24-session-task-scheduling.md#remaining-release-checks)
 passed in a full-system Debian guest.
@@ -32,9 +32,9 @@ The architecture direction is:
 Preserve the shipped [Task 24](24-session-task-scheduling.md) eligibility
 rules. Verify the Linux release archive with the native task check;
 macOS measurements cannot satisfy it. Freeze new product
-features during Task 25. Use [Task 26](26-conversation-rewind.md),
-[Task 27](27-foreground-to-background.md) and
-[Task 28](28-code-checkpoints.md) only to check that the boundary can support
+features during Task 25. Use [Task 30](30-conversation-rewind.md),
+[Task 31](31-foreground-to-background.md) and
+[Task 32](32-code-checkpoints.md) only to check that the boundary can support
 their future work; do not implement them as part of Task 25.
 
 ### Relationship to DeepSeek Harness
@@ -75,8 +75,13 @@ or a plugin-replaceable agent loop to cover most real extensions.
 
 ## Version and freeze policy
 
+[Task 26](26-final-core-boundary-and-freeze.md) owns the remaining baseline
+review and the `0.7.0` release gate. Its boundary work targets `0.7.0`, outside
+the `0.6.x` repair line. [Tasks 27+](27-external-extension-host-and-ecosystem.md)
+deliver product features externally.
+
 The Task 25 milestone and the following maintenance line have distinct rules.
-Task 26–28 are separate proposals and are not automatically included in
+Tasks 30–32 are separate proposals and are not automatically included in
 `0.6.0-beta`. Check their needs while designing the boundary, then schedule
 them without weakening the freeze rules below.
 
@@ -282,7 +287,7 @@ that follows describes possible additions, not advertised capabilities.
 | Boundary | Usable today | What would justify a new contract |
 | --- | --- | --- |
 | Events | Goal owns a private stdio child. The [scoped projection](../contracts/07-extension-control.md#8-scoped-observation-engine-e15e17-prototype) is experimental, single-reader and not durable replay. | A second observer must not compete with the operator; require bounded independent delivery and explicit gaps before sharing. |
-| Hooks | The host checks effects; observing a completed tool cannot intercept it. | Task 28 needs acknowledged pre-write capture, not a blanket callback for every tool. |
+| Hooks | The host checks effects; observing a completed tool cannot intercept it. | Task 32 needs acknowledged pre-write capture, not a blanket callback for every tool. |
 | Commands | The [Goal host](../../extensions/apps/goal/README.md) owns `/goal` and validates its static registry. | Shared discovery needs a real client, name collision rules and an explicit grant for each requested operation. |
 | Context | Skills supply selected instructions. Runtime controls inclusion and history. | A memory provider must demonstrate attribution, expiration, budget enforcement and measurable retrieval quality before activation. |
 | Tools | The [LSP sample](../../plugins/README.md#multi-language-code-navigation-with-lsp) uses a separately installed command and a session worker. | Exercise revocation, deadline and worker teardown through the existing plugin profile before adding another transport. |
@@ -468,7 +473,7 @@ experiment does not imply general third-party activation, event subscriptions
 or UI injection.
 
 Implement only the primitives required by a documented consumer such as
-Goal, the sample LSP plugin, the Container backend or the Task 26–28 boundary
+Goal, the sample LSP plugin, the Container backend or the Task 30–32 boundary
 review. Define unused capabilities in 25C without shipping their code. In
 particular, prove the service split with Container before generalizing more
 backends; prove declarative UI with one real extension view before widening
@@ -492,21 +497,21 @@ For each implemented contract:
    disconnecting peers. Confirm the core remains usable and report the reason
    without leaking sensitive data or opening a fallback.
 
-### Check the boundary against the next three tasks
+### Check the boundary against three extensions
 
 | Follow-up | Must remain possible after the freeze |
 | --- | --- |
-| [26 — Conversation rewind](26-conversation-rewind.md) | Core reconstructs context, persists the selected history and retires discarded work. Basic rewind needs no extension. |
-| [27 — Foreground to background](27-foreground-to-background.md) | Core transfers supervision of the same process with explicit authority and one cleanup owner. External automation cannot grant permission. |
-| [28 — Code checkpoints](28-code-checkpoints.md) | Host can coordinate pre-write capture and authorized restoration. An optional first-party extension owns snapshots, diffs, retention and restore proposals. |
+| [30 — Conversation rewind](30-conversation-rewind.md) | Core reconstructs context, persists the selected history and retires discarded work. The extension owns the rewind workflow. |
+| [31 — Foreground to background](31-foreground-to-background.md) | Core transfers supervision of the same process with explicit authority and one cleanup owner. External automation cannot grant permission. |
+| [32 — Code checkpoints](32-code-checkpoints.md) | Host can coordinate pre-write capture and authorized restoration. An optional first-party extension owns snapshots, diffs, retention and restore proposals. |
 
 The following is a design review, not a list of implemented operations.
 
 | Task | Successful transition | Interrupted transition | Missing contract |
 | --- | --- | --- | --- |
-| 26 | Client selects a message; Runtime validates the live revision, retires discarded work and rebuilds from retained source. Store commits the active boundary before the client receives an editable draft. | If inbox delivery wins withdrawal, report delivery and revalidate the run. If persistence fails after cancellation, keep the previous committed history recoverable and report stopped work; never replay tools. | A revision-checked active boundary in append-only history and invalidation of stale events, summaries and provider continuations. No extension grant needed. |
-| 27 | Host rechecks background permission and capacity for the exact live call. One supervisor keeps the process, pipe cursors and deadline, publishes the task and returns one receipt. | If exit wins, report the foreground result and free the reservation. After a lost acknowledgment, reconcile by call identity; cancellation still targets the same owner. | Negotiated transfer with an atomic outcome and a shared foreground/background supervisor. A new `host_exec` call cannot implement transfer. |
-| 28 | Host checks workspace and grant before a tracked write. Extension confirms bounded preimage storage and later proposes a diff. Host confirms restore, checks expected file identity and state, and applies authorized changes. | A capture timeout cannot count as coverage. Stop a restore on conflict or lost acknowledgment, reconcile actual file states and report partial file and conversation outcomes separately. | Pre-mutation acknowledgment, scoped snapshot lifetime and a conflict-checked restore plan. A post-write event cannot recover the preimage. |
+| 30 | Client selects a message; Runtime validates the live revision, retires discarded work and rebuilds from retained source. Store commits the active boundary before the client receives an editable draft. | If inbox delivery wins withdrawal, report delivery and revalidate the run. If persistence fails after cancellation, keep the previous committed history recoverable and report stopped work; never replay tools. | A revision-checked active boundary in append-only history and invalidation of stale events, summaries and provider continuations. |
+| 31 | Host rechecks background permission and capacity for the exact live call. One supervisor keeps the process, pipe cursors and deadline, publishes the task and returns one receipt. | If exit wins, report the foreground result and free the reservation. After a lost acknowledgment, reconcile by call identity; cancellation still targets the same owner. | Negotiated transfer with an atomic outcome and a shared foreground/background supervisor. A new `host_exec` call cannot implement transfer. |
+| 32 | Host checks workspace and grant before a tracked write. Extension confirms bounded preimage storage and later proposes a diff. Host confirms restore, checks expected file identity and state, and applies authorized changes. | A capture timeout cannot count as coverage. Stop a restore on conflict or lost acknowledgment, reconcile actual file states and report partial file and conversation outcomes separately. | Pre-mutation acknowledgment, scoped snapshot lifetime and a conflict-checked restore plan. A post-write event cannot recover the preimage. |
 
 Defer unused hooks, shortcuts, checkpoint storage and new UI surfaces to
 their respective tasks.
@@ -637,14 +642,14 @@ their implementation separate from the core and release package:
 | LSP sample plugin | Tool registration, cancellation, bounded output, lifecycle. |
 | Container | Execution service, policy checks, backend failure and cleanup. |
 | Memory | Context contributions, state, budgets, source provenance. |
-| Checkpoints ([Task 28](28-code-checkpoints.md)) | Mutation hooks, restore authority, state, declarative preview. |
+| Checkpoints ([Task 32](32-code-checkpoints.md)) | Mutation hooks, restore authority, state, declarative preview. |
 | Supervisor | Event observation, command actions, recommended hooks and notifications. |
 | `/btw` | Commands, scoped context access, ephemeral output and UI. |
 
 Not every case belongs in `0.6.0-beta`. Check the design against those that
 have a concrete consumer and leave the others as compatibility targets.
 Goal, LSP and Container are the first existing checks. Code Checkpoints is
-the planned first-party extension check for the Task 26–28 sequence.
+the planned first-party extension check for the Task 30–32 sequence.
 
 **Offline preflight, macOS arm64, 2026-12-28.** On the fixed local build
 without Container, the TypeScript suite passed 44 tests, including Goal's
@@ -747,7 +752,9 @@ manifest names the same commit with `source_dirty: false`.
 | `nxa-windows-x64.exe` | 6,996,992 | `272d6820e60096256578ac11bcfa7f37a9b5ddc79f5842dd57383214f94af169` |
 | `nxa-i686-linux-musl` | 4,827,964 | `e46f9e3d3d02079b96e9cd650e99b27dc9c147c55e71a7bd3319e4ca3a82edf7` |
 
-Windows desktop/MXC acceptance remains open as described below.
+Windows desktop/MXC acceptance remains open at the published `v0.6.0-beta`
+revision; it was completed on Windows 11 x64 for `v0.6.1-beta` and recorded
+in the [Task 22W acceptance record](22w-windows-session-store.md).
 
 ### Release notes
 
@@ -772,7 +779,7 @@ These checks preceded the tag and evaluate a local `0.6.0-beta` working tree
 based on `baae8ca2`; the published artifacts were rebuilt from `22556d0a`.
 The [release notes](../releases/v0.6.0-beta.md) map the contracts and
 migration instructions to the [core inventory](#release-inventory) and
-[review of future consumers](#check-the-boundary-against-the-next-three-tasks).
+[review of future consumers](#check-the-boundary-against-three-extensions).
 The release workflow repeated applicable build and installed checks at the
 published commit as listed above; the gate notes in this table record the
 state at local candidate acceptance.
@@ -828,24 +835,25 @@ bd7e7d6f8bcab78ef486ff758fc9343cba9f752f78ba232962e29a4d899c035f  nxa-0.6.0-beta
 7d8e66bb68b8e8d481b450aad69dfd1b060dd71d4ee655826cad22e7418f469e  nxa-linux-x64.tgz
 ```
 
-**Windows prerequisite.** The repository's GitHub release lookup for
-`mxc-component-v1.1.0` returned HTTP 404. The separate local
-`nxa-mxc-1.1.0-x86_64-pc-windows-msvc.zip` (4,483,093 B) matched the pinned
+**Windows prerequisite.** The separate `mxc-component-v1.1.0` release now
+publishes `nxa-mxc-1.1.0-x86_64-pc-windows-msvc.zip` (4,483,093 B), its
+`.sha256` sidecar, and the pinned
 SHA-256 `d68b7f612d9c73da85a42f91a20321d4c3c3499c72cdc74162be44d5bfcfc228`.
 The ZIP includes Microsoft's MIT notice and the pinned npm executor; do
 not substitute the different GitHub binary. The main release does not
-upload this component. Keep the following gates separate:
+upload this component. Publication is not a native validation result;
+keep the following gates separate:
 
 1. Run [Windows port](../../.github/workflows/windows-port.yml) with
    `package_desktop` on the reviewed ref. Before promoting MXC, use the
-   exact local ZIP on clean Windows x64 for the [native component checks](16-windows-native-port.md#separate-mxc-component-for-windows-beta),
+   exact published ZIP on clean Windows x64 for the [native component checks](16-windows-native-port.md#separate-mxc-component-for-windows-beta),
    including probe, launch and loaded-module review. The workflow's two
    archive tests do not launch the executor.
-2. After separate component publication, run `verify_mxc_release` on the
-   same ref to verify download, partial installation and offline reuse.
-   Then perform [desktop acceptance](../../packaging/windows/README.md)
-   with a fresh profile. A synthetic ZIP or a preinstalled cache cannot
-   verify first launch.
+2. Run `verify_mxc_release` on the reviewed ref to verify download,
+   partial installation and offline reuse. Then perform
+   [desktop acceptance](../../packaging/windows/README.md) with a fresh
+   profile. A synthetic ZIP or a preinstalled cache cannot verify first
+   launch.
 
 **Freeze record.** The published `v0.6.0-beta` establishes the
 [repair-only policy](#version-and-freeze-policy) for `0.6.x`. Preserve the
@@ -875,12 +883,15 @@ and platform-specific gaps. Check off only demonstrated outcomes.
       idle RSS and peak memory against 25A, including any accepted regressions.
 - [x] Verify Linux x64 separately with the original sandbox and the installed archive.
 - [x] Verify the Windows package and extracted CLI on native x64 CI.
-- [ ] Finish Windows desktop and MXC acceptance on a clean Windows 11 x64
-      host. No live MXC launch or interactive desktop acceptance was performed;
-      preserve unsupported-platform denials and the published release's
-      limitations. Hosted CI and a local ZIP fixture do not establish this gate.
+- [x] Finish Windows desktop and MXC acceptance on a clean Windows 11 x64
+      host. The packaged `86a381c6` app passed first-run MXC download, branded
+      startup/retry, WebView2 workspace and the loopback provider checklist on
+      a disposable synthetic profile; see the Task 22W and Windows
+      measurements records. Preserve unsupported-platform denials and the
+      published release's limitations; hardware power-loss ordering remains
+      unproven.
 - [x] Publish the core inventory, supported contract versions, migration
-      instructions and the Task 26–28 boundary review before later feature
+      instructions and the Task 30–32 boundary review before later feature
       work is scheduled. These are in the published `v0.6.0-beta` revision.
 - [x] Record the `0.6.0-beta` release, tag, source commit, workflow runs,
       artifacts and checksums, and confirm the `0.6.x` repair-only rule.

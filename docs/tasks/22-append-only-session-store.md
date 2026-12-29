@@ -1,9 +1,13 @@
 # Task 22: Unified append-only session store
 
-**Status: 22A–22C implemented for macOS and Linux, 2026-12-24.**
+**Status: 22A–22C implemented for macOS and Linux, 2026-12-24; Windows
+revision-6 cutover and 22W-F legacy removal implemented 2026-12-29.**
+**Owner decision: clean cut — no revision-5 or old Windows compatibility.**
 
-Windows follow-up: [22W implementation handoff](22w-windows-session-store.md)
-(proposal, not shipped behavior).
+Windows follow-up completed 2026-12-30: [22W acceptance record](22w-windows-session-store.md).
+The shared revision-6 engine and clients are now used on macOS, Linux and
+native Windows x64 MSVC; superseded v5 snapshot stores, Windows snapshot
+adapters and legacy import/conversion paths were removed under 22W-F.
 `DirectorySessionStore::open_append_only` selects revision 6 in an isolated
 directory. The [storage implementation](../../crates/nxa-session/src/append.rs)
 and Runtime support streamed validation, sparse reads, bounded restore,
@@ -12,15 +16,18 @@ map keeps up to 65,536 keys; misses after saturation scan the validated prefix.
 This bounds memory but can make very large operation histories slow.
 
 22B switched macOS clients to shared project bindings, session leases,
-UI warnings and explicit conversion. 22C adds CLI-only inspection and
+UI warnings and legacy-store refusal. 22C adds CLI-only inspection and
 version-checked partial deletion. See the [operator instructions](../contracts/04-session-store.md)
 and [measurements](../measurements.md). Linux now uses the same clients
 with XDG state paths instead of desktop discovery.
 
-**Superseding decision:** To reduce package size, macOS and Linux no longer
-ship the conversion code or CLI. Only the standalone macOS script supports
-conversion. The original built-in migration requirements below are historical;
-startup still refuses legacy and interrupted stores.
+**Superseding owner decision (clean cut):** No compatibility with revision 5
+or old Windows snapshot history is required. Shipping code must not read,
+convert, import or migrate legacy stores; startup refuses old or interrupted
+layouts without modifying them. The original built-in migration and conversion
+requirements below are historical. The v5 snapshot stores/decoders, Windows
+snapshot adapters, legacy shared-source readers, `tui-session-projects.json`
+binding support and conversion scripts/tests were removed with 22W-F.
 
 ## Original problem
 
@@ -56,10 +63,10 @@ size limits, and add manual partial-record deletion only through the CLI.
    separate `desktop/sessions` production store.
 2. Both clients share one `session-projects.json` beside the store. Do not use
    a separate TUI binding file.
-3. Migration is exposed through the `nxa` CLI
-   (`nxa sessions migrate --from legacy-v5`), not a standalone script. It only
-   needs macOS path support because there are few users and no Windows
-   migration is required.
+3. Legacy migration is not required on any platform. Do not ship or keep a
+   converter or import command; old stores are refused and left untouched
+   for manual backup/reset. This supersedes the earlier `nxa sessions migrate`
+   proposal.
 4. Add a sparse offset index and/or rebuildable cache so loading, restoring,
    and paging do not scan the entire session log for every request.
 5. Compression is reserved as an optional later phase, not part of the first
@@ -102,15 +109,15 @@ for the next comparison: 1,440,970 bytes, leaving 33,589 usable bytes.
   bytes, DMG bytes, delta and remaining headroom. Target no net DMG growth.
   If a slice consumes the remaining budget, recover space before proceeding.
 - Extend the existing directory publication and journal codecs. Keep one
-  strict record reader for validation, migration, paging and rewrite; retain
-  v5 **reading** for migration but remove superseded Unix snapshot writers,
-  merge reservations and shared-copy paths from the shipping call graph at
-  cutover. Check Windows consumers before removing shared codecs.
+  strict revision-6 record reader for validation, paging and rewrite. Do not
+  retain v5 reading or conversion: remove superseded snapshot stores, legacy
+  shared-copy paths and compatibility readers after the Windows cutover, and
+  keep only shared codecs that v6 actually uses.
 - Use the multicall argument dispatcher and existing JSON, locking and
   diagnostic helpers. No second executable, database, compression library,
   general CLI framework or duplicate frontend migration logic. Start with
   sparse offsets in memory; justify a disk cache with cold-open measurements.
-  Keep migration and safety checks in the actual release build.
+  Keep safety checks in the actual release build.
 
 ## Target layout
 
@@ -139,8 +146,7 @@ opens the same unified format for an explicitly selected directory.
 ### Append-only log
 
 - `events.jsonl` starts with a versioned header line carrying the log format
-  revision (new revision after the current snapshot revision 5), session id,
-  and creation metadata.
+  revision 6, session id, and creation metadata.
 - Each subsequent line is one typed record, reusing the existing record
   encoders/schemas:
   - `checkpoint`
@@ -149,8 +155,8 @@ opens the same unified format for an explicitly selected directory.
   - `source_batch`
 - A source batch occupies one complete line so a crash cannot expose a prefix
   of a batch. A trailing incomplete line may be truncated during recovery, as
-  the current operation journal already does. Complete but invalid,
-  conflicting, or out-of-sequence records fail closed.
+  the superseded v5 operation journal did. Complete but invalid, conflicting,
+  or out-of-sequence records fail closed.
 - Duplicate records with equal identity/content remain idempotent; conflicting
   duplicates and invalid ownership are rejected without modifying the log.
 - Checkpoints are appended as records and the latest valid checkpoint wins.
@@ -246,15 +252,11 @@ Server and TUI read and write this one file. TUI resolves workspace matching
 through the same project catalog (`~/.config/nxa/projects.json` on macOS) and
 the configured default project root.
 
-The TUI-only `tui-session-projects.json` stays only in the backup. Existing
-TUI workspace-path bindings are translated to catalog project ids by matching
-canonical paths against the project catalog; unresolved or conflicting
-bindings make migration fail with a report instead of being dropped silently.
-With current local data, the four TUI bindings map to `project-7`.
-
-The TUI no longer copies a session out of a separate desktop store: it opens
-the unified store directly. Listing, restore, and continue use the same
-persisted session; the per-session lock still prevents two writers.
+The TUI-only `tui-session-projects.json` sidecar and its legacy
+workspace-path bindings are removed under the clean-cut decision; no
+compatibility translation is kept. The TUI opens the unified store directly:
+listing, restore and continue use the same persisted session, and the
+per-session lock prevents two writers.
 
 Replace the Server's startup-only binding map as a source of truth. Resolve
 paths in the host, pass validated IDs to the store, and recheck scope on
@@ -266,11 +268,11 @@ reassign history.
 
 ### Unlimited saved sessions and paged listing
 
-- Remove `MAX_SESSIONS` from v6 creation, import, recovery and listing.
+- Remove `MAX_SESSIONS` from v6 creation, recovery and listing.
   Remove derived binding caps (`MAX_BINDING_ENTRIES`, `MAX_SERVER_BINDINGS`)
-  from the unified path too. Legacy decoder bounds apply only to individual
-  legacy inputs. Page sizes and concurrent runtime slots are not quotas on
-  saved sessions. Never evict history to admit another session.
+  from the unified path too. Retained per-record decoder bounds apply only to
+  individual v6 records. Page sizes and concurrent runtime slots are not
+  quotas on saved sessions. Never evict history to admit another session.
 - Keep the two JSON files but stream entries in the same strictly increasing
   session-ID byte order. Validate each entry independently and reject
   duplicate or out-of-order keys. Do not apply the 16 MiB or node budget to
@@ -354,8 +356,8 @@ deleted, corrupted, or absent without losing data.
 - After sync, warn when `old_bytes < 268435456 <= new_bytes` for the log,
   excluding caches. Send a non-fatal diagnostic and TUI/Web notice from
   the writer. Reopen and cache loss cannot retrigger it; rewriting below
-  threshold rearms it. Report already-large imports in the migration summary.
-  Notification delivery is best effort across crashes, never a commit condition.
+  threshold rearms it. Notification delivery is best effort across crashes,
+  never a commit condition.
 - If the disk or filesystem fails, report explicit `StorageFailure` /
   `SaveFailed`; do not silently fall back to ephemeral mode or clean history.
 - No automatic age-based deletion or silent compaction. Explicit session
@@ -367,62 +369,14 @@ deleted, corrupted, or absent without losing data.
 Add a `sessions` subcommand group to the multicall `nxa` binary. Existing
 commands remain unchanged.
 
-### Migration
+### Legacy migration (removed; do not implement)
 
-```text
-nxa sessions migrate --from legacy-v5 [--dry-run] [--yes] [--store DIR]
-```
-
-- `legacy-v5` identifies the current old layouts:
-  - desktop `FileSessionStore` snapshot revision 5 + operation journal
-  - TUI `DirectorySessionStore` per-session snapshots + journals
-- Reuse the existing strict decoders and validation code in `nxa-session`;
-  report unsupported revisions clearly.
-- `--dry-run` prints the migration plan (session counts, duplicates, TUI-only
-  sessions, binding mapping, estimated bytes) without writing.
-- Proposed `--store DIR` convention: `DIR` is the destination and old TUI
-  root; look for desktop data only at `DIR/../desktop/sessions`. Reject
-  aliasing roots. Never mix a custom store with the user's default history.
-- Use read-only decoders rather than normal store open for inspection:
-  no directory creation, pending recovery, truncation or cache writes.
-  Report unfinished v5 transactions and require reconciliation before
-  conversion. Validate journals as well as snapshots. Discover run ownership
-  from legacy sources; reject ambiguous or missing owners. Verify that the
-  staged ID set equals the full union, even when it exceeds 64 sessions.
-- On confirmation:
-  1. Require old clients to stay closed. Take a stable sibling migration
-     lock also checked by new startup before it creates or opens the root.
-     Hold both existing legacy `session-store.lock` leases in fixed path
-     order through publication. Revalidate the plan under lock.
-  2. Build in a private sibling staging directory **before** moving the TUI
-     root. Keep TUI-only sessions and prefer desktop for duplicate IDs.
-     Distinguish identical copies, prefixes and divergent histories. Report
-     TUI-only turns and evidence left in backup for each losing copy; never
-     splice branches by sequence. Reject conflicting project mappings or
-     a choice that would hide unresolved effects from the active history.
-  3. Reopen staging with the v6 reader; compare each selected checkpoint,
-     ordered sources, operations, unresolved identities and binding. Sync
-     files and directories. Persist and sync a sibling migration marker
-     naming the staging, target and unique timestamped backup plus expected
-     store identity. Leave `desktop/sessions` untouched.
-  4. Rename the old TUI root if present to its backup, then rename staging
-     into the vacant target without replacement. Sync the parent after
-     each rename. These are **two** publications, not one atomic swap.
-     Reopen and verify the target before clearing and syncing the marker.
-  5. On retry inspect marker and identities under lock. Before the first
-     rename validate inputs again; in the gap verify staging and backup
-     before finishing publication; after the second rename recognize the
-     matching target as published. Never overwrite a different target,
-     guess from timestamps or auto-initialize in the gap. Report exact
-     backup paths and any ambiguous state requiring manual recovery.
-- After the new app is installed, startup with legacy files present and no
-  unified index must fail with instructions to run the migration command, not
-  create an empty store.
-- Disk impact is small: observed old desktop data is about 16.8 MB (27
-  sessions) and old TUI data about 2.2 MB. The new unified logs are expected
-  to be comparable after deduplication; a staging copy adds roughly that much
-  peak space, and backups can be deleted manually later.
-- Only macOS paths are required for this migration command.
+Legacy v5 and old Windows snapshot migration is not required. Do not add
+`nxa sessions migrate`, a converter or an importer. Startup must fail closed
+on old, mixed or interrupted layouts without creating or modifying a store,
+and tell the operator to back up and manually reset the old location. The
+historical migration design below is intentionally removed in favor of the
+clean-cut decision in [22W §5](22w-windows-session-store.md#5-legacy-data-and-downgrade-policy-clean-cut).
 
 ### Listing and selecting records
 
@@ -471,8 +425,8 @@ nxa sessions delete-records <session-id> --seq 12,15 [--dry-run] [--yes --if-ver
   `--yes`; `--dry-run` performs validation with a counting sink and reports
   estimated net log-byte change and temporary space required without writing.
   Exit codes: 0 success, 1 operation/lock failure, 2 usage error.
-- Document that physical rewrite cannot guarantee secure erase on APFS/SSD or
-  in migration backups.
+- Document that physical rewrite cannot guarantee secure erase on APFS/SSD,
+  backups or storage media.
 
 ## Implementation slices
 
@@ -486,9 +440,9 @@ nxa sessions delete-records <session-id> --seq 12,15 [--dry-run] [--yes --if-ver
    launcher path change; TUI opens same store directly and removes
    `tui-session-projects.json`; update server existence checks to metadata;
    keep Windows/non-macOS behavior explicitly scoped.
-4. **CLI**: `nxa sessions list`, `records`, `delete-records`, and `migrate`
-   in the multicall executable, including `--dry-run`, confirmation, help, and
-   exit codes.
+4. **CLI**: `nxa sessions list`, `records` and `delete-records` in the
+   multicall executable, including `--dry-run`, confirmation, help, and
+   exit codes. Do not add a migration subcommand.
 5. **Documentation**: update [session store contract](../contracts/04-session-store.md),
    [web client design](../design/14-web-client.md), related task notes,
    storage/upgrade instructions, and CLI help.
@@ -497,17 +451,19 @@ Compression is intentionally deferred. If added later, it should preserve the
 same record semantics and sparse-offset behavior without changing the public
 CLI or requiring a second store migration.
 
-## Compatibility and rollback
+## Compatibility and rollback (clean cut)
 
-- Old snapshot revisions remain readable only through migration; production
-  writes use the new append-only format.
-- Old versions of the app expect the legacy snapshot path and must not write
-  after upgrading without an explicit downgrade procedure. Keep backups and
-  document that downgrading loses changes made after migration.
-- The existing TUI legacy-import command may remain for old backups, but normal
-  unified operation does not require import/restore copies.
-- Migration preserves the selected copies; divergent TUI branches survive
-  only in the backup. No tools are replayed and no approvals are restored.
+- Revision 6 is the only supported format. No v5 or old Windows snapshot
+  reader, importer, converter or migration command remains in the shipped
+  code after the Windows cutover. Delete superseded implementations instead
+  of keeping compatibility paths.
+- Startup rejects old, mixed or interrupted layouts without modifying them.
+  Back up and manually reset or remove a legacy store to start fresh.
+- Old versions expect the legacy layout and do not understand revision 6.
+  Downgrading or running an old build against a v6 store is unsupported and
+  may strand history; keep a backup before upgrading.
+- No migration backups, divergent branches or legacy import copies are
+  created. Restore never replays tools or restores approvals.
 
 ## Validation
 
@@ -528,9 +484,8 @@ Add deterministic tests for:
   paging correctness after seek;
 - unified store access from two clients on different sessions, same-session
   writer exclusion, and shared `session-projects.json` updates;
-- migration fixtures for desktop + TUI overlap, TUI-only sessions, project
-  path-to-id mapping, dry-run, idempotent retry, interrupted staging, and
-  legacy-startup refusal;
+- clean-cut rejection of legacy v5 and old Windows layouts with files left
+  untouched, plus absence of removed compatibility commands and readers;
 - manual delete: selection, paired tool call/result validation, preservation of
   uncertainty evidence, sequence renumbering, atomic rewrite failure, cache
   rebuild, and CLI exit codes/confirmation;
@@ -540,9 +495,9 @@ Add deterministic tests for:
 Inject failures before and after each pending sync, log sync, rename and
 directory sync. Reopen twice and assert one consistent generation, binding
 and evidence set. Include simultaneous processes, cancelled workers, stale
-deletion tokens, checkpoint content removal, backup-only divergent turns,
-and a migration exceeding 64 distinct IDs. Test on macOS and Linux for the
-Unix store; keep macOS migration fixtures separate.
+deletion tokens, checkpoint content removal and sessions beyond 64 distinct
+IDs. Test on macOS and Linux for the Unix engine; Windows native coverage
+follows 22W.
 
 Measure cold selection, warm tail restore, reverse paging and peak memory on
 the same history at increasing sizes. Count log reads: zero for ordinary

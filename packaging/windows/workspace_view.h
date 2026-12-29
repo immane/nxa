@@ -24,7 +24,7 @@ public:
     // On successful completion, the launcher can start its one-use login.
     HRESULT Open(HWND parent, const wchar_t* profile, std::uint16_t port,
                  std::function<void(HRESULT)> ready);
-    HRESULT Navigate(const wchar_t* url) const;
+    HRESULT Navigate(const wchar_t* url, std::function<void(HRESULT)> loaded) const;
     void Resize() const;
     void Close();
 

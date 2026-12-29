@@ -31,7 +31,7 @@ impl Fixture {
 
     fn valid_config(&self) -> PathBuf {
         let path = self.path("config.json");
-        nxa_config::save(&nxa_config::UserConfig::default_config(), &path).unwrap();
+        std::fs::write(&path, nxa_config::UserConfig::default_config().to_json()).unwrap();
         path
     }
 
@@ -107,6 +107,47 @@ fn invalid_operational_settings_exit_two() {
     );
 }
 
+#[test]
+fn legacy_fake_tools_flag_exits_two_with_migration_message() {
+    let fixture = Fixture::new("legacy-fake-flag");
+    let config = fixture.valid_config();
+    let base = fixture.base_config(r#"{"revision":1}"#);
+    let output = run(&config, &base, &["--tools", "fake"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "nxa-server: obsolete tool mode; use --tools none\n"
+    );
+}
+
+#[test]
+fn legacy_fake_server_tools_settings_exit_two_with_migration_message() {
+    let fixture = Fixture::new("legacy-fake-settings");
+    let config = fixture.valid_config();
+    let base =
+        fixture.base_config(r#"{"revision":1,"defaults":{"launch":{"server_tools":"fake"}}}"#);
+    let output = run(&config, &base, &[]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "nxa-server: invalid operational settings ([config] server_tools fake was removed; use none)\n"
+    );
+}
+
+#[test]
+fn explicit_none_tools_check_config_succeeds_without_workspace() {
+    let fixture = Fixture::new("tools-none-check");
+    let config = fixture.valid_config();
+    let base =
+        fixture.base_config(r#"{"revision":1,"defaults":{"launch":{"server_tools":"none"}}}"#);
+    let output = run(&config, &base, &["--tools", "none", "--check-config"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"Configuration is valid.\n");
+    assert!(output.stderr.is_empty());
+}
+
 #[cfg(feature = "container")]
 #[test]
 fn container_image_without_a_sha256_digest_exits_two() {
@@ -138,11 +179,29 @@ fn container_image_without_a_sha256_digest_exits_two() {
 #[cfg(unix)]
 #[test]
 fn a_locked_session_store_exits_one() {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
     let fixture = Fixture::new("locked-store");
     let config = fixture.valid_config();
     let base = fixture.base_config(r#"{"revision":1}"#);
     let store = fixture.path("store");
-    let _owner = nxa_session::FileSessionStore::open(&store).unwrap();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&store)
+        .unwrap();
+    let lock_path = store.join("session-store.lock");
+    let synthetic = b"synthetic writer lock\n";
+    let mut owner = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&lock_path)
+        .unwrap();
+    owner.write_all(synthetic).unwrap();
+    owner.sync_all().unwrap();
+    owner.lock().unwrap();
     let output = run(
         &config,
         &base,
@@ -154,6 +213,42 @@ fn a_locked_session_store_exits_one() {
         String::from_utf8(output.stderr).unwrap(),
         "nxa-server: cannot open session store (session store already has a writer)\n"
     );
+    assert_eq!(std::fs::read(&lock_path).unwrap(), synthetic);
+    assert_eq!(std::fs::read_dir(&store).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_legacy_session_store_exits_one_without_disclosing_its_path() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let fixture = Fixture::new("legacy-store");
+    let config = fixture.valid_config();
+    let base = fixture.base_config(r#"{"revision":1}"#);
+    let store = fixture.path("store");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&store)
+        .unwrap();
+    let marker = store.join("session-store.json");
+    let sentinel = b"legacy store marker\n";
+    std::fs::write(&marker, sentinel).unwrap();
+    // If validation regresses, fail at bind instead of starting a live server.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let output = run(
+        &config,
+        &base,
+        &["--session-store", store.to_str().unwrap(), "--port", &port],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        stderr,
+        "nxa-server: cannot open session store (unsupported session store layout; back up and reset the store)\n"
+    );
+    assert_eq!(std::fs::read(&marker).unwrap(), sentinel);
 }
 
 #[test]

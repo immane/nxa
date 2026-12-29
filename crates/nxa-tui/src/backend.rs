@@ -887,33 +887,6 @@ impl InProcessBackend {
         }
     }
 
-    /// Whether the legacy session file is present beside the history
-    /// directory. In-process uses its local data directory; a stdio child
-    /// answers `history.status` when it advertises `history`.
-    pub(crate) async fn legacy_history_present_async(&self) -> Result<bool, AgentError> {
-        match self {
-            #[cfg(feature = "in-process")]
-            Self::InProcess(process) => process.legacy_history_present_async().await,
-            Self::Stdio(process) if process.ready.supports("history") => {
-                let reply = process
-                    .client
-                    .request(Op::HistoryStatus, STDIO_REQUEST_TIMEOUT)
-                    .await
-                    .map_err(|error| client_agent_error(&error))?;
-                if reply.reply != nxa_core::CommandReply::Accepted {
-                    return Err(history_reply_error(&reply));
-                }
-                reply
-                    .result
-                    .as_ref()
-                    .and_then(|result| result.get("legacy_present"))
-                    .and_then(serde_json::Value::as_bool)
-                    .ok_or_else(history_backend_error)
-            }
-            Self::Stdio(_) | Self::Empty(_) => Err(history_backend_error()),
-        }
-    }
-
     pub(crate) fn create_session(
         &self,
         session_config: &SessionConfig,
@@ -934,23 +907,6 @@ impl InProcessBackend {
         }
     }
 
-    pub(crate) fn import_legacy_sessions(&self) -> Result<usize, AgentError> {
-        match self {
-            #[cfg(feature = "in-process")]
-            Self::InProcess(process) => process.import_legacy_sessions(),
-            Self::Stdio(process) => {
-                let reply = block_on_client(
-                    process
-                        .client
-                        .request(Op::HistoryImport, STDIO_REQUEST_TIMEOUT),
-                )
-                .map_err(|error| client_agent_error(&error))?;
-                history_import_count(&reply)
-            }
-            Self::Empty(_) => Err(history_backend_error()),
-        }
-    }
-
     pub(crate) fn delete_session(&self, session: &SessionId) -> Result<(), AgentError> {
         match self {
             #[cfg(feature = "in-process")]
@@ -964,22 +920,6 @@ impl InProcessBackend {
                 ))
                 .map_err(|error| client_agent_error(&error))?;
                 accepted_or_history_error(&reply)
-            }
-            Self::Empty(_) => Err(history_backend_error()),
-        }
-    }
-
-    pub(crate) async fn import_legacy_sessions_async(&self) -> Result<usize, AgentError> {
-        match self {
-            #[cfg(feature = "in-process")]
-            Self::InProcess(process) => process.import_legacy_sessions(),
-            Self::Stdio(process) => {
-                let reply = process
-                    .client
-                    .request(Op::HistoryImport, STDIO_REQUEST_TIMEOUT)
-                    .await
-                    .map_err(|error| client_agent_error(&error))?;
-                history_import_count(&reply)
             }
             Self::Empty(_) => Err(history_backend_error()),
         }
@@ -1029,10 +969,11 @@ const HELPERS_UNAVAILABLE_NOTICE: &str = "Helpers are unavailable in stdio mode"
 /// Request explicit collection only for a live local project. Before model
 /// selection the child must also advertise late registration and submit-model.
 pub(crate) fn helpers_requested(ready: &ReadyInfo, session_config: &SessionConfig) -> bool {
-    if session_config.demo
-        || session_config.execution != ExecutionMode::Local
-        || session_config.tools_root.is_none()
-    {
+    #[cfg(test)]
+    if session_config.demo {
+        return false;
+    }
+    if session_config.execution != ExecutionMode::Local || session_config.tools_root.is_none() {
         return false;
     }
     if session_config.active_model.is_some() {
@@ -1067,8 +1008,11 @@ const TASK_VIEWS_CAPABILITY: &str = "task-views-v1";
 /// acquire task-view authority.
 #[cfg(feature = "session-tasks-internal")]
 pub(crate) fn task_views_requested(ready: &ReadyInfo, session_config: &SessionConfig) -> bool {
+    #[cfg(test)]
+    if session_config.demo {
+        return false;
+    }
     ready.supports(TASK_VIEWS_CAPABILITY)
-        && !session_config.demo
         && session_config.execution == ExecutionMode::Local
         && session_config.tools_root.is_some()
         && !session_config.strict_tools
@@ -1855,19 +1799,6 @@ fn accepted_or_history_error(reply: &Reply) -> Result<(), AgentError> {
     }
 }
 
-fn history_import_count(reply: &Reply) -> Result<usize, AgentError> {
-    if reply.reply != nxa_core::CommandReply::Accepted {
-        return Err(history_reply_error(reply));
-    }
-    reply
-        .result
-        .as_ref()
-        .and_then(|result| result.get("imported"))
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|count| usize::try_from(count).ok())
-        .ok_or_else(history_backend_error)
-}
-
 /// The model a stdio submit carries: the selection frozen before dispatch,
 /// but only when the child advertises `submit-model`. Older children keep
 /// their bind-at-create behavior and receive no per-run field.
@@ -1880,22 +1811,9 @@ pub(crate) fn frozen_submit_model(selection: &RunSelection, supported: bool) -> 
 }
 
 fn selection_from_config(session_config: &SessionConfig) -> RunSelection {
-    let (user_config, config_path) = {
-        let document = session_config
-            .user_config
-            .lock()
-            .expect("user configuration lockable");
-        (document.config.clone(), document.path.clone())
-    };
-    RunSelection::from_handle(Arc::new(Mutex::new(LiveSelection {
-        config: user_config,
-        config_path,
-        provider_settings: session_config.settings.provider().clone(),
-        active_model: session_config.active_model.clone(),
-        demo: session_config.demo,
-        pending_run: None,
-        pending_run_id: None,
-    })))
+    RunSelection::from_handle(Arc::new(Mutex::new(LiveSelection::from_session(
+        session_config,
+    ))))
 }
 
 /// Runs a client future on a private runtime. Used only where the existing
@@ -1955,12 +1873,14 @@ async fn forward_events(
         Some("backend exited; outcome unknown".to_owned());
 }
 
+#[cfg(all(test, feature = "in-process", unix))]
+pub(crate) use nxa_tui_local::tui_mutation_ownership;
 #[cfg(all(test, feature = "in-process"))]
 pub(crate) use nxa_tui_local::{
     ActiveProvider, LiveResolve, PerRunProvider, adapter_satisfies_tui_requirements, admit_adapter,
     build_demo_runtime, build_live_runtime, build_live_runtime_with_store, live_failure,
     live_resolve_for_session_error, resolve_live_adapter, resolve_live_adapter_with_config,
-    tui_mutation_ownership, tui_provider_capabilities,
+    tui_provider_capabilities,
 };
 
 #[cfg(all(test, feature = "session-tasks-internal"))]

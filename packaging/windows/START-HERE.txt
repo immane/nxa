@@ -6,11 +6,16 @@ Keep nxa-cli.exe next to it. Run as a standard user, not as administrator.
 In a terminal in that directory, use .\nxa-cli.exe tui, server, or headless.
 The Windows Beta MXC workflow is provided by App/Server, not the TUI.
 
+First launch opens %USERPROFILE%\nxa-workspace automatically. Use Open
+Project... in the tray to choose a different startup folder. The desktop
+remembers it after the workspace opens successfully.
+
 MXC ships separately. On first startup, nxa needs network access to obtain
 the pinned MXC component from its GitHub Release if it is not already
 installed. A complete verified installation can be reused offline. If the
-separate mxc-component-v1.1.0 release is unavailable, a clean desktop
-installation cannot start the MXC service. The ZIP does not include MXC.
+pinned mxc-component-v1.1.0 release asset cannot be obtained or verified,
+a clean desktop installation cannot start the MXC service. The ZIP does
+not include MXC.
 
 Beta command execution uses path-based isolation. NTFS hard links can give
 the same file multiple names: an allowed name may let a command read or
@@ -19,3 +24,12 @@ checkouts without sensitive hard links.
 
 Auto in project runs PowerShell through MXC without per-command prompts.
 Choose Read only to block commands and file writes for the next task.
+
+Conversation history uses a private revision-6 store per verified checkout
+under Local AppData. The TUI and desktop share it; standalone Server requires
+--history-default --tools-root DIR with real strict tools. Inspect or prune
+records with: .\nxa-cli.exe sessions --project C:\path\to\checkout --help
+Old snapshot/legacy, mixed or unsupported layouts are refused without
+modification; back them up and reset manually. Old builds cannot read
+revision-6 history; downgrading is unsupported. Deletion is logical, not
+secure erasure.

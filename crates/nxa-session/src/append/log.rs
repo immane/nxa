@@ -1,26 +1,6 @@
 use super::*;
-use std::io::{Seek, SeekFrom};
-use std::os::unix::fs::FileExt;
 
 pub(super) mod rewrite;
-
-// A retry lookup must not disturb an in-progress sequential fold.
-struct Cursor<'a> {
-    file: &'a File,
-    pos: u64,
-}
-
-impl Read for Cursor<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.file.read_at(buf, self.pos)?;
-        self.pos += n as u64;
-        Ok(n)
-    }
-}
-
-fn reader(file: &File, pos: u64) -> BufReader<Cursor<'_>> {
-    BufReader::new(Cursor { file, pos })
-}
 
 fn next(input: &mut impl BufRead, buf: &mut Vec<u8>) -> Result<Option<Value>, AgentError> {
     buf.clear();
@@ -47,10 +27,16 @@ fn event(value: &Value) -> Result<(&str, &Value), AgentError> {
     ))
 }
 
-pub(super) fn encode_event(kind: &str, record: Value) -> Result<Vec<u8>, AgentError> {
-    let mut bytes =
-        serde_json::to_vec(&json!({"kind":kind, "record":record})).map_err(|_| invalid())?;
+fn encode_line(value: &Value) -> Result<Vec<u8>, AgentError> {
+    let mut bytes = serde_json::to_vec(value).map_err(|_| invalid())?;
     bytes.push(b'\n');
+    Ok(bytes)
+}
+
+pub(super) fn encode_event(kind: &str, record: Value) -> Result<Vec<u8>, AgentError> {
+    let mut event = json!({"kind":kind});
+    event["record"] = record;
+    let bytes = encode_line(&event)?;
     document(&bytes)?;
     Ok(bytes)
 }
@@ -60,12 +46,10 @@ pub(super) fn initial(entry: &Entry, checkpoint: &[u8]) -> Result<Vec<u8>, Agent
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| invalid())?
         .as_secs();
-    let mut bytes = serde_json::to_vec(&json!({
+    let mut bytes = encode_line(&json!({
         "format":"nxa-session", "revision":REVISION, "session":entry.id.as_str(),
         "generation":entry.generation, "created_at":created
-    }))
-    .map_err(|_| invalid())?;
-    bytes.push(b'\n');
+    }))?;
     bytes.extend_from_slice(checkpoint);
     Ok(bytes)
 }
@@ -95,8 +79,8 @@ enum Change {
 // after saturation use the authoritative prefix, never guessed absence.
 const CACHE_ENTRIES: usize = 65_536;
 
-pub(super) struct Log {
-    file: File,
+pub(super) struct Log<F = host::DataFile> {
+    file: F,
     pub entry: Entry,
     pub end: u64,
     pub last: u64,
@@ -105,17 +89,156 @@ pub(super) struct Log {
     stride: u64,
     operations: HashMap<Key, Operation>,
     latest_run: Option<RunId>,
-    stamp: fs::Metadata,
+    stamp: host::Stamp,
+    #[cfg(any(unix, windows))]
     pub uncertain: bool,
+    #[cfg(any(unix, windows))]
     pub warning: bool,
+    #[cfg(any(unix, windows))]
     pub threshold: u64,
 }
 
-pub(super) fn recover_append(
-    path: &Path,
+// Detached logs retain bounded fold state but cannot perform I/O. An NTFS
+// reader must never survive its session lease, even in the idle cache.
+#[cfg(windows)]
+impl<F> Log<F> {
+    pub(super) fn with_file<T>(self, file: T) -> Log<T> {
+        Log {
+            file,
+            entry: self.entry,
+            end: self.end,
+            last: self.last,
+            checkpoint: self.checkpoint,
+            spans: self.spans,
+            stride: self.stride,
+            operations: self.operations,
+            latest_run: self.latest_run,
+            stamp: self.stamp,
+            uncertain: self.uncertain,
+            warning: self.warning,
+            threshold: self.threshold,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Log<()> {
+    pub(super) fn reusable(&self, entry: &Entry, stamp: &host::Stamp) -> bool {
+        self.entry == *entry && same_file(&self.stamp, stamp)
+    }
+}
+
+#[cfg(windows)]
+#[derive(Debug)]
+pub(super) enum EventKind {
+    Duplicate,
+    Body,
+    Title(String),
+    Checkpoint,
+}
+
+#[cfg(windows)]
+pub(super) struct ValidatedEvent {
+    change: Change,
+    len: u64,
+    kind: EventKind,
+}
+
+#[cfg(windows)]
+impl ValidatedEvent {
+    pub(super) fn is_duplicate(&self) -> bool {
+        matches!(self.kind, EventKind::Duplicate)
+    }
+
+    pub(super) fn after_entry(&self, old: &Entry) -> Option<Entry> {
+        match &self.kind {
+            EventKind::Title(title) => {
+                let mut entry = old.clone();
+                entry.title = Some(title.clone());
+                Some(entry)
+            }
+            EventKind::Checkpoint => {
+                let Change::Checkpoint(checkpoint) = &self.change else {
+                    return None;
+                };
+                let mut entry = old.clone();
+                entry.revision = checkpoint.logical_revision();
+                Some(entry)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn inspect_append(
+    file: host::DataFile,
     old: &Entry,
     new: &Entry,
     offset: u64,
+) -> Result<(bool, Log<()>), AgentError> {
+    let stamp = private(&file)?;
+    let len = stamp.len();
+    if offset == 0 || offset > len {
+        return Err(invalid());
+    }
+    let mut input = reader(&file, offset);
+    let mut buf = Vec::new();
+    let complete = if let Some(value) = next(&mut input, &mut buf)? {
+        let expected = if old.revision == new.revision {
+            "source_batch"
+        } else {
+            "checkpoint"
+        };
+        if event(&value)?.0 != expected || offset + buf.len() as u64 != len {
+            return Err(invalid());
+        }
+        true
+    } else {
+        false
+    };
+    let entry = if complete { new } else { old };
+    let log = Log::fold(file, entry.clone())?;
+    if !complete && log.end != offset {
+        return Err(invalid());
+    }
+    Ok((complete, log.with_file(())))
+}
+
+#[cfg(windows)]
+impl Log {
+    pub(super) fn validate_event(&self, bytes: &[u8]) -> Result<ValidatedEvent, AgentError> {
+        let line = bytes.strip_suffix(b"\n").ok_or_else(invalid)?;
+        if bytes.len() > MAX_STORE_BYTES {
+            return Err(capacity_error(
+                "session log record exceeds the document limit",
+            ));
+        }
+        if line.contains(&b'\n') {
+            return Err(invalid());
+        }
+        let change = self.validate(&document(bytes)?)?;
+        let kind = match &change {
+            Change::Duplicate => EventKind::Duplicate,
+            Change::Checkpoint(_) => EventKind::Checkpoint,
+            Change::Sources(_, _, Some(title)) => EventKind::Title(title.clone()),
+            Change::Sources(_, _, None) | Change::Operation(..) => EventKind::Body,
+        };
+        Ok(ValidatedEvent {
+            change,
+            len: bytes.len() as u64,
+            kind,
+        })
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn recover_append(
+    path: &host::Location,
+    old: &Entry,
+    new: &Entry,
+    offset: u64,
+    published: bool,
 ) -> Result<bool, AgentError> {
     let file = existing(path, true)?;
     if offset == 0 || offset > private(&file)?.len() {
@@ -129,7 +252,7 @@ pub(super) fn recover_append(
         } else {
             "checkpoint"
         };
-        // Log::open checks the resulting revision and title against the new row.
+        // The fold checks the resulting revision and title against the new row.
         if event(&value)?.0 != expected || offset + buf.len() as u64 != private(&file)?.len() {
             return Err(invalid());
         }
@@ -137,38 +260,132 @@ pub(super) fn recover_append(
     } else {
         false
     };
+    if published && !complete {
+        // The index already acknowledges this record. Preserve a torn tail
+        // as evidence instead of rolling back a committed append.
+        return Err(invalid());
+    }
     let entry = if complete { new } else { old };
-    let log = Log::open(file, entry.clone(), false)?;
+    let log = Log::fold(file, entry.clone())?;
     if !complete && log.end != offset {
         return Err(invalid());
     }
-    log.file
-        .set_len(log.end)
-        .and_then(|_| log.file.sync_all())
-        .map_err(io_error)?;
+    host::reconcile(&log.file, log.end, !complete)?;
     Ok(complete)
 }
 
-pub(super) fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    a.dev() == b.dev()
-        && a.ino() == b.ino()
-        && a.len() == b.len()
-        && a.mtime() == b.mtime()
-        && a.mtime_nsec() == b.mtime_nsec()
-        && a.ctime() == b.ctime()
-        && a.ctime_nsec() == b.ctime_nsec()
+#[cfg(windows)]
+impl<F> Log<F> {
+    pub(super) fn body_version(&self) -> [u8; 48] {
+        self.stamp.version_material()
+    }
+
+    pub(super) fn commit_event(&mut self, event: ValidatedEvent) {
+        if !matches!(event.kind, EventKind::Duplicate) {
+            self.apply(event.change, event.len);
+        }
+    }
+
+    pub(super) fn set_stamp(&mut self, stamp: host::Stamp) {
+        self.stamp = stamp;
+    }
+}
+
+impl<F> Log<F> {
+    fn apply(&mut self, change: Change, len: u64) {
+        match change {
+            Change::Duplicate => {}
+            Change::Checkpoint(cp) => self.checkpoint = cp,
+            Change::Operation(key, op) => {
+                if self.operations.len() < CACHE_ENTRIES || self.operations.contains_key(&key) {
+                    self.operations.insert(key, op);
+                }
+            }
+            Change::Sources(last, run, title) => {
+                if title.is_some() {
+                    self.entry.title = title;
+                }
+                self.latest_run = Some(run);
+                let first = self.last + 1;
+                if self.spans.last().is_none_or(|s| {
+                    first - s.first >= 256 * self.stride
+                        || self.end - s.offset >= 1_048_576 * self.stride
+                }) {
+                    if self.spans.len() == CACHE_ENTRIES {
+                        // Double the stride in place, retaining capacity for later appends.
+                        for i in 0..CACHE_ENTRIES / 2 {
+                            self.spans[i] = self.spans[2 * i];
+                        }
+                        self.spans.truncate(CACHE_ENTRIES / 2);
+                        self.stride *= 2;
+                    }
+                    self.spans.push(Span {
+                        first,
+                        offset: self.end,
+                    });
+                }
+                self.last = last;
+            }
+        }
+        self.end += len;
+    }
+
+    pub fn encode_items(
+        &self,
+        run: &RunId,
+        items: &[ModelContextItem],
+    ) -> Result<Vec<u8>, AgentError> {
+        let mut bytes = br#"{"kind":"source_batch","record":["#.to_vec();
+        let mut seq = self.last;
+        for item in items {
+            seq = seq.checked_add(1).ok_or_else(invalid)?;
+            if seq != self.last + 1 {
+                bytes.push(b',');
+            }
+            let record = SourceRecord::new(self.entry.id.clone(), seq, run.clone(), item.clone())?;
+            serde_json::to_writer(&mut bytes, &source_record_value(&record))
+                .map_err(|_| invalid())?;
+            if bytes.len() + 3 > MAX_STORE_BYTES {
+                return Err(capacity_error("session batch exceeds the document limit"));
+            }
+        }
+        bytes.extend_from_slice(b"]}\n");
+        Ok(bytes)
+    }
 }
 
 impl Log {
     #[cfg(test)]
+    pub(super) fn validate_unindexed_append(&self, bytes: &[u8]) -> Result<bool, AgentError> {
+        let line = bytes.strip_suffix(b"\n").ok_or_else(invalid)?;
+        if bytes.len() > MAX_STORE_BYTES || line.contains(&b'\n') {
+            return Err(invalid());
+        }
+        match self.validate(&document(bytes)?)? {
+            Change::Duplicate => Ok(false),
+            Change::Sources(_, _, None) | Change::Operation(..) => Ok(true),
+            // Checkpoints and first titles require a metadata transaction.
+            Change::Checkpoint(_) | Change::Sources(_, _, Some(_)) => Err(invalid()),
+        }
+    }
+
+    #[cfg(all(test, unix))]
     pub fn spans_count(&self) -> usize {
         self.spans.len()
     }
-    pub fn matches(&self, meta: &fs::Metadata) -> bool {
+    pub fn matches(&self, meta: &host::Stamp) -> bool {
         same_file(&self.stamp, meta)
     }
 
-    pub fn open(file: File, entry: Entry, repair: bool) -> Result<Self, AgentError> {
+    #[cfg(unix)]
+    pub fn open_writer(file: host::DataFile, entry: Entry) -> Result<Self, AgentError> {
+        let mut log = Self::fold(file, entry)?;
+        host::reconcile(&log.file, log.end, log.end != log.stamp.len())?;
+        log.stamp = private(&log.file)?;
+        Ok(log)
+    }
+
+    pub(super) fn fold(file: host::DataFile, entry: Entry) -> Result<Self, AgentError> {
         let meta = private(&file)?;
         let len = meta.len();
         let mut input = reader(&file, 0);
@@ -196,9 +413,10 @@ impl Log {
             return Err(invalid());
         }
         let end = header_len + buf.len() as u64;
-        drop(input);
+        // Keep the header reader's buffered bytes for the rest of the fold.
+        // Retry lookups use a separate positioned cursor on the same object.
         let mut log = Self {
-            file,
+            file: file.try_clone().map_err(io_error)?,
             entry,
             end,
             checkpoint,
@@ -208,13 +426,14 @@ impl Log {
             operations: HashMap::new(),
             latest_run: None,
             stamp: meta,
+            #[cfg(any(unix, windows))]
             uncertain: false,
+            #[cfg(any(unix, windows))]
             warning: false,
+            #[cfg(any(unix, windows))]
             threshold: WARNING_BYTES,
         };
         let indexed_title = log.entry.title.take();
-        let scan = log.file.try_clone().map_err(io_error)?;
-        let mut input = reader(&scan, end);
         while let Some(value) = next(&mut input, &mut buf)? {
             let change = log.validate(&value)?;
             log.apply(change, buf.len() as u64);
@@ -225,15 +444,6 @@ impl Log {
             || !log.matches(&private(&log.file)?)
         {
             return Err(invalid());
-        }
-        if repair {
-            if log.end != len {
-                log.file.set_len(log.end).map_err(io_error)?;
-            }
-            // A complete line may have survived an uncertain sync. Establish
-            // durability before accepting an idempotent retry from this view.
-            log.file.sync_all().map_err(io_error)?;
-            log.stamp = private(&log.file)?;
         }
         Ok(log)
     }
@@ -378,40 +588,6 @@ impl Log {
         }
     }
 
-    fn apply(&mut self, change: Change, len: u64) {
-        match change {
-            Change::Duplicate => {}
-            Change::Checkpoint(cp) => self.checkpoint = cp,
-            Change::Operation(key, op) => {
-                if self.operations.len() < CACHE_ENTRIES || self.operations.contains_key(&key) {
-                    self.operations.insert(key, op);
-                }
-            }
-            Change::Sources(last, run, title) => {
-                if title.is_some() {
-                    self.entry.title = title;
-                }
-                self.latest_run = Some(run);
-                let first = self.last + 1;
-                if self.spans.last().is_none_or(|s| {
-                    first - s.first >= 256 * self.stride
-                        || self.end - s.offset >= 1_048_576 * self.stride
-                }) {
-                    if self.spans.len() == CACHE_ENTRIES {
-                        self.spans = self.spans.iter().step_by(2).copied().collect();
-                        self.stride *= 2;
-                    }
-                    self.spans.push(Span {
-                        first,
-                        offset: self.end,
-                    });
-                }
-                self.last = last;
-            }
-        }
-        self.end += len;
-    }
-
     pub fn page(&self, after: u64, limit: usize) -> Result<Vec<SourceRecord>, AgentError> {
         if limit == 0 || after >= self.last {
             return Ok(Vec::new());
@@ -502,6 +678,18 @@ impl Log {
         suffix.reverse();
         Ok((suffix, omitted))
     }
+}
+
+#[cfg(unix)]
+impl Log {
+    pub(super) fn new_title(&self, bytes: &[u8]) -> Result<Option<String>, AgentError> {
+        if self.entry.title.is_none()
+            && let Change::Sources(_, _, title) = self.validate(&document(bytes)?)?
+        {
+            return Ok(title);
+        }
+        Ok(None)
+    }
 
     pub fn append(&mut self, bytes: &[u8]) -> Result<(), AgentError> {
         let change = self.validate(&document(bytes)?)?;
@@ -509,13 +697,7 @@ impl Log {
             return Ok(());
         }
         self.uncertain = true;
-        if self.file.seek(SeekFrom::End(0)).map_err(io_error)? != self.end {
-            return Err(invalid());
-        }
-        self.file
-            .write_all(bytes)
-            .and_then(|_| self.file.sync_all())
-            .map_err(io_error)?;
+        host::append(&mut self.file, self.end, bytes)?;
         let old = self.end;
         self.apply(change, bytes.len() as u64);
         self.stamp = private(&self.file)?;
@@ -525,38 +707,5 @@ impl Log {
         self.warning |= old < self.threshold && self.end >= self.threshold;
         self.uncertain = false;
         Ok(())
-    }
-
-    pub fn new_title(&self, bytes: &[u8]) -> Result<Option<String>, AgentError> {
-        if self.entry.title.is_none()
-            && let Change::Sources(_, _, title) = self.validate(&document(bytes)?)?
-        {
-            return Ok(title);
-        }
-        Ok(None)
-    }
-
-    pub fn encode_items(
-        &self,
-        run: &RunId,
-        items: &[ModelContextItem],
-    ) -> Result<Vec<u8>, AgentError> {
-        let mut bytes = br#"{"kind":"source_batch","record":["#.to_vec();
-        let mut seq = self.last;
-        for item in items {
-            seq = seq.checked_add(1).ok_or_else(invalid)?;
-            if seq != self.last + 1 {
-                bytes.push(b',');
-            }
-            let record = SourceRecord::new(self.entry.id.clone(), seq, run.clone(), item.clone())?;
-            let encoded =
-                serde_json::to_vec(&source_record_value(&record)).map_err(|_| invalid())?;
-            if bytes.len() + encoded.len() + 3 > MAX_STORE_BYTES {
-                return Err(capacity_error("session batch exceeds the document limit"));
-            }
-            bytes.extend_from_slice(&encoded);
-        }
-        bytes.extend_from_slice(b"]}\n");
-        Ok(bytes)
     }
 }

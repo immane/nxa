@@ -103,13 +103,7 @@ fn resolve_session_source_with(
         .shared_projects
         .as_deref()
         .map(|path| resolve_relative(cwd, path));
-    let desktop_store = desktop_store.filter(|desktop| {
-        if cfg!(any(target_os = "macos", target_os = "linux")) {
-            launch_store.is_none()
-        } else {
-            desktop.join("session-store.json").is_file()
-        }
-    });
+    let desktop_store = desktop_store.filter(|_| launch_store.is_none());
     let (shared_store, projects_path) = match (explicit, desktop_store) {
         (Some(store), _) => (Some(store), custom_projects),
         (None, Some(desktop)) => (
@@ -212,35 +206,20 @@ mod tests {
     }
 
     #[test]
-    fn explicit_launch_store_takes_precedence_over_legacy_files_on_unified_hosts() {
+    fn explicit_launch_store_takes_precedence_over_the_platform_default() {
         let cwd = temp_dir("fallback");
-        let desktop = cwd.join("desktop-sessions");
+        let platform = cwd.join("platform-sessions");
         let launch_store = cwd.join("launch-sessions");
-        std::fs::create_dir_all(&desktop).unwrap();
+        std::fs::create_dir_all(&platform).unwrap();
         std::fs::create_dir_all(&launch_store).unwrap();
-        std::fs::write(desktop.join("session-store.json"), "{}").unwrap();
-        std::fs::write(launch_store.join("session-store.json"), "{}").unwrap();
         let launch = LaunchSettings {
             session_store: Some(launch_store.to_string_lossy().into_owned()),
             tools_root: Some("/launch-project".into()),
             ..LaunchSettings::default()
         };
         let prefs = TuiSessionConfig::default();
-        let resolved = resolve_session_source_with(&prefs, &launch, &cwd, Some(desktop.clone()));
-        assert_eq!(
-            resolved.shared_store,
-            Some(if cfg!(any(target_os = "macos", target_os = "linux")) {
-                launch_store.clone()
-            } else {
-                desktop.clone()
-            })
-        );
-        assert_eq!(resolved.default_project_root, None);
-
-        std::fs::remove_file(desktop.join("session-store.json")).unwrap();
-        let resolved = resolve_session_source_with(&prefs, &launch, &cwd, Some(desktop));
+        let resolved = resolve_session_source_with(&prefs, &launch, &cwd, Some(platform));
         assert_eq!(resolved.shared_store, Some(launch_store));
-        assert_eq!(resolved.projects_path, None);
         assert_eq!(resolved.default_project_root, None);
         let _ = std::fs::remove_dir_all(cwd);
     }

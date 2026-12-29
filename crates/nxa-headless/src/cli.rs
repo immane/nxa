@@ -56,7 +56,11 @@ fn resolve_mode(id: &str) -> Result<HeadlessMode, HeadlessError> {
 
 /// Runs the Headless CLI with arguments after the executable or subcommand.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
-    dispatch(args, false)
+    dispatch(
+        args,
+        #[cfg(any(test, feature = "testing"))]
+        false,
+    )
 }
 
 /// Standalone test binary only. Feature unification must not enable fixtures
@@ -66,14 +70,17 @@ pub fn run_fixture(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     dispatch(args, true)
 }
 
-fn dispatch(args: impl IntoIterator<Item = OsString>, fixtures: bool) -> ExitCode {
+fn dispatch(
+    args: impl IntoIterator<Item = OsString>,
+    #[cfg(any(test, feature = "testing"))] fixtures: bool,
+) -> ExitCode {
     let mut raw_args = args.into_iter().peekable();
     let stdio = raw_args
         .peek()
         .is_some_and(|arg| arg == std::ffi::OsStr::new("--stdio"));
     if stdio {
         // Interactive mode keeps stdout for protocol frames only and stderr
-        // for diagnostics; the one-shot FAKE banner is not written.
+        // for diagnostics; the one-shot fixture banner is not written.
         let mut parts = Vec::new();
         for arg in raw_args.skip(1) {
             match arg.into_string() {
@@ -85,9 +92,11 @@ fn dispatch(args: impl IntoIterator<Item = OsString>, fixtures: bool) -> ExitCod
                 }
             }
         }
-        return ExitCode::from(exit_code_u8(nxa_headless::stdio::run_with_options(
-            &parts, fixtures,
-        )));
+        #[cfg(any(test, feature = "testing"))]
+        let code = nxa_headless::stdio::run_with_options(&parts, fixtures);
+        #[cfg(not(any(test, feature = "testing")))]
+        let code = nxa_headless::stdio::run(&parts);
+        return ExitCode::from(exit_code_u8(code));
     }
     #[cfg(feature = "testing")]
     if fixtures {

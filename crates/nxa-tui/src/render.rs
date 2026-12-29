@@ -726,10 +726,6 @@ fn help_lines(state: &AppState) -> Vec<Line<'static>> {
         "Create and switch to a new session",
     ));
     lines.push(help_row(":session list", "List local sessions"));
-    lines.push(help_row(
-        ":session import",
-        "Explicitly read and import the legacy session file",
-    ));
     lines.push(help_row(":session delete <id>", "Delete a saved session"));
     lines.push(help_row(
         ":session restore <id>",

@@ -1,10 +1,12 @@
 [package]
 name = "nxa-windows"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 edition = "2024"
 publish = false
 
 [features]
+# Deterministic test-only checkout paths; never enabled by normal builds.
+test-hooks = []
 # Native transport for the opt-in internal host_exec fixture; no frontend uses it.
 mxc-internal = []
 # Portable verification of the Windows Beta release component; no I/O or launch.
@@ -30,6 +32,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_IO",
     "Win32_System_Memory",
     "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",

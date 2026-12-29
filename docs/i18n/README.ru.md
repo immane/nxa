@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Лицензия: MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="Стадия: Beta" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="Стадия: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -242,7 +242,9 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 сохранённые сессии и разрешения плагинов из v0.5.4-beta.1. Если вы
 обновляетесь с v0.5.2-beta.4 или более ранней версии, сначала прочитайте
 [руководство по обновлению](../releases/v0.5.2-beta.1.md). Отдельный скрипт
-миграции доступен только для macOS.
+миграции был доступен только для macOS и с тех пор удалён.
+Для формата версии 5 и ниже [сделайте резервную копию сессий и начните заново](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
+Старые снимки не импортируются и не преобразуются.
 
 **Терминал · macOS Apple Silicon / Linux x86_64**
 
@@ -473,7 +475,7 @@ sequenceDiagram
 
 ## Статус проекта
 
-**v0.6.0-beta выпущена.** Серия `0.6.x` сосредоточена на
+**v0.6.1-beta.** Серия `0.6.x` сосредоточена на
 исправлениях и совместимости. Управление расширениями на уровне приложений
 остаётся экспериментальным и включается по желанию. См. [примечания к
 выпуску](../releases/v0.6.0-beta.md), [проверки платформ и отчёт о

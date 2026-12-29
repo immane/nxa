@@ -1,20 +1,39 @@
-//! Opt-in Unix directory format. No implicit conversion of snapshot stores.
+//! Revision-6 logs and metadata. Old snapshot layouts are refused without conversion.
 
 use super::*;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::MetadataExt;
 
+#[cfg(all(test, unix))]
+mod fixtures;
+#[cfg(unix)]
+#[path = "append/unix.rs"]
+mod host;
+#[cfg(windows)]
+#[path = "append/windows.rs"]
+mod host;
 mod index;
 mod log;
+#[cfg(unix)]
 mod unified;
+#[cfg(windows)]
+use WindowsHistoryInspection as AppendOnlySessionStore;
+#[cfg(windows)]
+pub use host::{WindowsDesktopSelection, WindowsHistoryInspection, WindowsManagedStore};
+#[cfg(unix)]
+use host::{check_directory, existing};
+use host::{private, reader, same_file};
 use index::Entry;
-use log::{Log, encode_event};
+use log::Log;
+#[cfg(unix)]
+use log::encode_event;
 use nxa_core::store::{SessionCursor, SessionPage};
+#[cfg(unix)]
 pub use unified::ProjectMapping;
 
 const REVISION: u64 = 6;
 const EVENTS: &str = "events.jsonl";
+#[cfg(any(unix, windows))]
 const WARNING_BYTES: u64 = 256 * 1024 * 1024;
 
 fn pre_dispatch(outcome: &ToolOutcomeRecord) -> bool {
@@ -39,43 +58,17 @@ fn document(bytes: &[u8]) -> Result<Value, AgentError> {
     nxa_validation::parse_document_object(text, MAX_STORE_BYTES).map_err(|_| invalid())
 }
 
-fn private(file: &File) -> Result<fs::Metadata, AgentError> {
-    let meta = file.metadata().map_err(io_error)?;
-    if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
-        return Err(invalid());
-    }
-    Ok(meta)
-}
-
-fn check_directory(path: &Path) -> Result<(), AgentError> {
-    let meta = fs::symlink_metadata(path).map_err(io_error)?;
-    if !meta.is_dir() || meta.mode() & 0o077 != 0 {
-        return Err(invalid());
-    }
-    Ok(())
-}
-
-fn existing(path: &Path, write: bool) -> Result<File, AgentError> {
-    let file = open_operations(path, write, false)?.ok_or_else(invalid)?;
-    private(&file)?;
-    Ok(file)
-}
-
-fn lock_file(path: &Path) -> Result<File, AgentError> {
-    let file = open_operations(path, true, true)?.ok_or_else(invalid)?;
-    private(&file)?;
-    Ok(file)
-}
-
+#[cfg(unix)]
 struct Writer {
     log: Log,
-    bindings: Mutex<fs::Metadata>,
-    _lease: File,
+    bindings: Mutex<host::Stamp>,
+    _lease: host::Lease,
 }
 
-/// Access intent for opening a Unix append-only session store.
+/// Access intent for opening an append-only session store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UnixStoreMode {
+#[cfg(unix)]
+pub enum StoreMode {
     /// Normal session use may create the store, index and lock files.
     Normal,
     /// Read-only inspection and previews never create or modify storage.
@@ -96,138 +89,68 @@ fn busy_lease_error() -> AgentError {
 
 /// A shared directory with independent writer lifetimes per open session.
 /// Drop the handle or explicitly close an idle session to release its lease.
+#[cfg(unix)]
 pub struct AppendOnlySessionStore {
-    root: PathBuf,
+    root: host::Root,
     project: Option<String>,
-    mode: UnixStoreMode,
-    workspace: Option<(ProjectMapping, PathBuf)>,
-    migration_guard: Option<File>,
-    _legacy_guard: File,
+    mode: StoreMode,
+    binding: host::Binding,
     writers: HashMap<SessionId, Writer>,
     provisional: HashSet<SessionId>,
     read_cache: Mutex<Option<Log>>,
 }
 
-impl DirectorySessionStore {
-    /// Opens a new or existing revision-6 store, never a v5 snapshot root.
-    pub fn open_append_only(
-        directory: impl Into<PathBuf>,
-    ) -> Result<AppendOnlySessionStore, AgentError> {
-        let root = directory.into();
-        prepare_directory(&root)?;
-        let guard = lock_file(&root.join("session-store.lock"))?;
-        guard
-            .try_lock_shared()
-            .map_err(|_| store_error("session store already has a writer"))?;
-        let store = AppendOnlySessionStore {
+impl AppendOnlySessionStore {
+    #[cfg(unix)]
+    fn from_binding(
+        root: host::Root,
+        mode: StoreMode,
+        project: Option<String>,
+        binding: host::Binding,
+    ) -> Self {
+        Self {
             root,
-            project: Some("default".into()),
-            mode: UnixStoreMode::Normal,
-            workspace: None,
-            migration_guard: None,
-            _legacy_guard: guard,
+            project,
+            mode,
+            binding,
             writers: HashMap::new(),
             provisional: HashSet::new(),
             read_cache: Mutex::new(None),
-        };
-        store.initialize()?;
-        Ok(store)
-    }
-}
-
-impl AppendOnlySessionStore {
-    pub(super) fn bind_workspace(mut self, mapping: ProjectMapping, workspace: PathBuf) -> Self {
-        self.workspace = Some((mapping, workspace));
-        self
-    }
-
-    fn check_scope(&self) -> Result<(), AgentError> {
-        if let Some((mapping, workspace)) = &self.workspace
-            && self.project.as_ref() != Some(&mapping.resolve(workspace)?)
-        {
-            return Err(session_unavailable_error());
         }
-        Ok(())
     }
+
+    #[cfg(unix)]
+    fn cursor_scope(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
+    #[cfg(unix)]
     fn accepts(&self, entry: &Entry) -> bool {
         self.project.as_ref().is_none_or(|id| id == &entry.project)
     }
 
     fn lookup(&self, id: &SessionId) -> Result<Option<Entry>, AgentError> {
-        let entry = self.index()?.find(id)?;
+        let entry = self.index()?.find(id, false)?;
         if entry.as_ref().is_some_and(|e| !self.accepts(e)) {
             return Err(session_unavailable_error());
         }
         Ok(entry)
     }
+}
 
+#[cfg(unix)]
+impl AppendOnlySessionStore {
     pub fn for_project(&self, project: &str) -> Result<Self, AgentError> {
         let project = index::project_id(project.into())?;
         if self.project.as_ref().is_some_and(|p| p != &project) {
             return Err(session_unavailable_error());
         }
-        Ok(Self {
-            root: self.root.clone(),
-            project: Some(project),
-            mode: self.mode,
-            workspace: self.workspace.clone(),
-            migration_guard: self
-                .migration_guard
-                .as_ref()
-                .map(File::try_clone)
-                .transpose()
-                .map_err(io_error)?,
-            _legacy_guard: self._legacy_guard.try_clone().map_err(io_error)?,
-            writers: HashMap::new(),
-            provisional: HashSet::new(),
-            read_cache: Mutex::new(None),
-        })
-    }
-
-    fn directory(&self, id: &SessionId) -> PathBuf {
-        self.root.join("sessions").join(session_hex(id))
-    }
-
-    fn index_lock(&self) -> Result<File, AgentError> {
-        let path = self.root.join("index.lock");
-        let file = if self.mode == UnixStoreMode::Normal {
-            lock_file(&path)?
-        } else {
-            existing(&path, false)?
-        };
-        file.lock().map_err(io_error)?;
-        Ok(file)
-    }
-
-    /// Normal sessions keep the original create-if-missing lease path.
-    /// Inspection and maintenance open only an existing, private session lock;
-    /// a missing lock fails closed without creating any file or directory.
-    fn lease(&self, id: &SessionId, write: bool) -> Result<File, AgentError> {
-        let path = self.root.join("locks");
-        check_directory(&path)?;
-        let lock = path.join(format!("{}.lock", session_hex(id)));
-        let file = if self.mode == UnixStoreMode::Normal {
-            lock_file(&lock)?
-        } else {
-            existing(&lock, false)?
-        };
-        let result = if write {
-            file.try_lock()
-        } else {
-            file.try_lock_shared()
-        };
-        result.map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => busy_lease_error(),
-            std::fs::TryLockError::Error(error) => io_error(error),
-        })?;
-        Ok(file)
-    }
-
-    fn body(&self, id: &SessionId, write: bool) -> Result<File, AgentError> {
-        check_directory(&self.root.join("sessions"))?;
-        let dir = self.directory(id);
-        check_directory(&dir)?;
-        existing(&dir.join(EVENTS), write)
+        Ok(Self::from_binding(
+            self.root.clone(),
+            self.mode,
+            Some(project),
+            self.binding.clone(),
+        ))
     }
 
     fn check_writer(&self, writer: &Writer) -> Result<(), AgentError> {
@@ -236,8 +159,8 @@ impl AppendOnlySessionStore {
         // Publication replaces the project map. Do not scan it on each
         // append, but invalidate the owner's scope on any change.
         let mut stamp = writer.bindings.lock().map_err(|_| invalid())?;
-        let current = fs::symlink_metadata(self.root.join(index::BINDINGS)).map_err(io_error)?;
-        if !log::same_file(&stamp, &current) {
+        let current = self.binding_stamp()?;
+        if !same_file(&stamp, &current) {
             if self.lookup(&log.entry.id)?.as_ref() != Some(&log.entry) {
                 return Err(session_unavailable_error());
             }
@@ -246,9 +169,7 @@ impl AppendOnlySessionStore {
         if log.uncertain {
             return Err(store_error("session requires recovery; reopen the store"));
         }
-        let meta =
-            fs::symlink_metadata(self.directory(&log.entry.id).join(EVENTS)).map_err(io_error)?;
-        if !log.matches(&meta) || meta.nlink() != 1 || !meta.is_file() {
+        if !log.matches(&self.event_stamp(&log.entry.id)?) {
             return Err(invalid());
         }
         Ok(())
@@ -264,6 +185,15 @@ impl AppendOnlySessionStore {
             return f(&writer.log);
         }
         let _lease = self.lease(id, false)?;
+        let cache = self.cached_log(id)?;
+        f(cache.as_ref().ok_or_else(invalid)?)
+    }
+
+    // The caller holds the shared session lease through the last read.
+    fn cached_log(
+        &self,
+        id: &SessionId,
+    ) -> Result<std::sync::MutexGuard<'_, Option<Log>>, AgentError> {
         let entry = self.lookup(id)?.ok_or_else(session_unavailable_error)?;
         let file = self.body(id, false)?;
         let meta = private(&file)?;
@@ -272,10 +202,10 @@ impl AppendOnlySessionStore {
             && log.entry == entry
             && log.matches(&meta)
         {
-            return f(log);
+            return Ok(cache);
         }
-        *cache = Some(Log::open(file, entry, false)?);
-        f(cache.as_ref().ok_or_else(invalid)?)
+        *cache = Some(Log::fold(file, entry)?);
+        Ok(cache)
     }
 
     fn acquire(
@@ -283,7 +213,7 @@ impl AppendOnlySessionStore {
         id: &SessionId,
         create: Option<&SessionCheckpoint>,
     ) -> Result<bool, AgentError> {
-        if self.mode != UnixStoreMode::Normal {
+        if self.mode != StoreMode::Normal {
             return Err(store_error("session store is not writable for session use"));
         }
         if let Some(writer) = self.writers.get(id) {
@@ -297,15 +227,12 @@ impl AppendOnlySessionStore {
             entry
         } else {
             let cp = create.ok_or_else(session_unavailable_error)?;
-            check_directory(&self.root.join("sessions"))?;
-            prepare_directory(&self.directory(id))?;
-            sync_directory(&self.root.join("sessions"))?;
+            self.prepare_session(id)?;
             self.publish(id, None, Some(cp), None)?
                 .ok_or_else(invalid)?
         };
-        let log = Log::open(self.body(id, true)?, entry, true)?;
-        let bindings =
-            Mutex::new(fs::symlink_metadata(self.root.join(index::BINDINGS)).map_err(io_error)?);
+        let log = Log::open_writer(self.body(id, true)?, entry)?;
+        let bindings = Mutex::new(self.binding_stamp()?);
         self.writers.insert(
             id.clone(),
             Writer {
@@ -366,6 +293,7 @@ impl AppendOnlySessionStore {
     }
 }
 
+#[cfg(unix)]
 impl SessionStore for AppendOnlySessionStore {
     fn indexed(&self) -> bool {
         true
@@ -476,7 +404,7 @@ impl SessionStore for AppendOnlySessionStore {
     }
 
     fn delete_session(&mut self, id: &SessionId) -> Result<(), AgentError> {
-        if self.mode == UnixStoreMode::Inspect {
+        if self.mode == StoreMode::Inspect {
             return Err(store_error("session store is read-only"));
         }
         let _lease = if let Some(writer) = self.writers.get(id) {
@@ -486,7 +414,7 @@ impl SessionStore for AppendOnlySessionStore {
             Some(self.lease(id, true)?)
         };
         let entry = self.lookup(id)?.ok_or_else(session_unavailable_error)?;
-        Log::open(self.body(id, false)?, entry.clone(), false)?;
+        Log::fold(self.body(id, false)?, entry.clone())?;
         self.publish(id, Some(&entry), None, None)?;
         self.close_session(id);
         Ok(())
@@ -567,5 +495,5 @@ impl SessionStore for AppendOnlySessionStore {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

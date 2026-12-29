@@ -56,10 +56,28 @@ FILE_REQUESTS = {
 }
 
 
+def host_exec_program(payload):
+    """Return the exact host-bound PowerShell path advertised by the Server."""
+    for tool in payload.get("tools", []):
+        if not isinstance(tool, dict) or not isinstance(tool.get("function"), dict):
+            continue
+        if tool["function"].get("name") != "host_exec":
+            continue
+        description = tool["function"].get("description")
+        if not isinstance(description, str):
+            continue
+        prefix = "Pass argv beginning with "
+        suffix = " followed in order by"
+        if prefix in description and suffix in description:
+            return description.split(prefix, 1)[1].split(suffix, 1)[0]
+    return None
+
+
 def reply(payload, program):
     messages = payload.get("messages")
     if payload.get("model") != MODEL or not isinstance(messages, list):
         raise ValueError("expected the synthetic Chat Completions model")
+    offered_program = host_exec_program(payload)
     latest = next((
         message for message in reversed(messages)
         if isinstance(message, dict) and message.get("role") in ("user", "tool")
@@ -76,7 +94,10 @@ def reply(payload, program):
         return {"content": f"![Synthetic project image]({IMAGE_FILE})"}, "stop"
     elif prompt in SCRIPTS:
         name = "host_exec"
-        arguments = {"argv": [program, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SCRIPTS[prompt]]}
+        arguments = {"argv": [
+            offered_program or program,
+            "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SCRIPTS[prompt],
+        ]}
     else:
         message = ("Synthetic tool result received; inspect the tool card for the outcome."
                    if latest.get("role") == "tool" else "Connected to the synthetic Windows provider.")
@@ -185,7 +206,7 @@ def main():
         threading.Thread(target=listener.serve_forever, daemon=True).start()
         try:
             env = {**os.environ, "NXA_CONFIG": str(config), TOKEN_ENV: TOKEN}
-            print(f"Choose this disposable folder in nxa: {project}", flush=True)
+            print(f"Use tray > Open Project to switch to this disposable folder before testing: {project}", flush=True)
             print(f"Select {MODEL}; send hello to check the connection.", flush=True)
             print("Send fixture write in Read only (denied, no file), then in Auto in project (no approval, marker created).", flush=True)
             print("In Auto in project, try fixture protected and fixture cancel; see the Windows README.", flush=True)
@@ -195,7 +216,7 @@ def main():
             command = [str(app / "nxa.exe")]
             status = subprocess.run(command, cwd=app, env=env).returncode
             if status == 0 and args.relaunch:
-                print(f"Reopen {project}; check the last saved thread opens automatically.", flush=True)
+                print(f"Check {project} and its last saved thread reopen automatically.", flush=True)
                 status = subprocess.run(command, cwd=app, env=env).returncode
             return status
         finally:

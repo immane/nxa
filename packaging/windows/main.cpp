@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include "branding.h"
 #include "owned_server.h"
+#include "startup.h"
 #include "tray.h"
 #include "workspace_view.h"
 
@@ -13,6 +14,7 @@
 #include <wrl/client.h>
 
 #include <chrono>
+#include <cwchar>
 #include <future>
 #include <utility>
 #include <vector>
@@ -22,16 +24,41 @@ namespace {
 
 constexpr wchar_t kWindowClass[] = L"NXA.Workspace";
 constexpr UINT_PTR kTickTimer = 1;
-constexpr UINT kChooseProject = WM_APP + 2;
+constexpr UINT_PTR kAnimationTimer = 2;
+constexpr UINT kStartWorkspace = WM_APP + 2;
+constexpr wchar_t kSettings[] = L"Software\\nxa";
+constexpr wchar_t kStartupWorkspace[] = L"StartupWorkspace";
 constexpr wchar_t kRuntimePage[] = L"https://developer.microsoft.com/microsoft-edge/webview2/";
 
-enum class Phase { Idle, Spawn, Readiness, WebView, Login, Running, Stop };
+enum class Phase { Idle, Spawn, Readiness, WebView, Login, Navigation, Running, Stop };
 enum class Intent { None, Restart, Quit };
 
 struct TaskResult {
     HRESULT status;
     std::wstring login_url;
 };
+
+bool ProjectDirectory(const std::wstring& path) {
+    // Accept only local absolute paths here. The Server binds every component
+    // and checks the volume and checkout identity before it enables tools.
+    if (path.size() < 4 || path[1] != L':' || path[2] != L'\\') return false;
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+           !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+LSTATUS ReadWorkspace(std::wstring& path) {
+    std::vector<wchar_t> text(32768);
+    DWORD bytes = static_cast<DWORD>(text.size() * sizeof(wchar_t));
+    const auto result = RegGetValueW(HKEY_CURRENT_USER, kSettings, kStartupWorkspace,
+                                     RRF_RT_REG_SZ, nullptr, text.data(), &bytes);
+    if (result != ERROR_SUCCESS) return result;
+    if (bytes < sizeof(wchar_t) || bytes % sizeof(wchar_t) ||
+        text[bytes / sizeof(wchar_t) - 1] != L'\0' ||
+        (std::wcslen(text.data()) + 1) * sizeof(wchar_t) != bytes) return ERROR_INVALID_DATA;
+    path = text.data();
+    return ProjectDirectory(path) ? ERROR_SUCCESS : ERROR_INVALID_DATA;
+}
 
 HRESULT PickProject(HWND owner, std::wstring& path) {
     Microsoft::WRL::ComPtr<IFileOpenDialog> picker;
@@ -67,11 +94,10 @@ public:
         type.lpfnWndProc = WindowProc;
         type.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_NXA));
         type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        type.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
         if (!RegisterClassW(&type)) {
             return 1;
         }
-        HWND created = CreateWindowExW(0, kWindowClass, L"nxa", WS_OVERLAPPEDWINDOW,
+        HWND created = CreateWindowExW(0, kWindowClass, L"nxa", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                                         CW_USEDEFAULT, CW_USEDEFAULT, 1100, 780, nullptr,
                                         nullptr, instance, this);
         if (!created) {
@@ -81,20 +107,18 @@ public:
         DwmSetWindowAttribute(created, DWMWA_BORDER_COLOR, &border, sizeof(border));
         SetWindowPos(created, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        status_ = CreateWindowExW(0, L"STATIC", L"Choose a project to start nxa.",
-                                  WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 0, 0,
+        action_ = CreateWindowExW(0, L"BUTTON", L"Choose folder",
+                                  WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0,
                                   window_, nullptr, instance, nullptr);
-        if (!status_ || !SetTimer(window_, kTickTimer, 100, nullptr)) {
+        if (!action_ || !SetTimer(window_, kTickTimer, 100, nullptr)) {
             DestroyWindow(window_);
             return 1;
         }
-        SendMessageW(status_, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),
-                     TRUE);
         tray_.Open(window_);
         Layout();
         ShowWindow(window_, show == SW_HIDE ? SW_SHOWNORMAL : show);
         UpdateTray();
-        PostMessageW(window_, kChooseProject, 0, 0);
+        PostMessageW(window_, kStartWorkspace, 0, 0);
 
         MSG message{};
         while (GetMessageW(&message, nullptr, 0, 0) > 0) {
@@ -123,6 +147,30 @@ private:
             return 0;
         }
         switch (message) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT:
+            PaintStartup(hwnd, status_, Busy(), failed_, phase_ == Phase::Readiness);
+            return 0;
+        case WM_DRAWITEM:
+            if (action_ && reinterpret_cast<DRAWITEMSTRUCT*>(lparam)->hwndItem == action_) {
+                DrawStartupButton(*reinterpret_cast<DRAWITEMSTRUCT*>(lparam));
+                return TRUE;
+            }
+            break;
+        case WM_COMMAND:
+            if (action_ && reinterpret_cast<HWND>(lparam) == action_ &&
+                HIWORD(wparam) == BN_CLICKED && phase_ == Phase::Idle) {
+                OnAction(failed_ ? TrayAction::Restart : TrayAction::OpenProject);
+                return 0;
+            }
+            break;
+        case WM_GETMINMAXINFO: {
+            const auto dpi = GetDpiForWindow(hwnd);
+            reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize =
+                {MulDiv(360, dpi, 96), MulDiv(340, dpi, 96)};
+            return 0;
+        }
         case WM_NCCALCSIZE: {
             auto* bounds = wparam ? &reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
                                   : reinterpret_cast<RECT*>(lparam);
@@ -134,16 +182,24 @@ private:
             }
             return 0;
         }
-        case WM_NCHITTEST:
-            return HitTest(hwnd, lparam);
+        case WM_NCHITTEST: {
+            const auto hit = HitTest(hwnd, lparam);
+            if (hit == HTCLIENT && phase_ != Phase::Running) {
+                POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                ScreenToClient(hwnd, &point);
+                if (point.y < MulDiv(48, GetDpiForWindow(hwnd), 96)) return HTCAPTION;
+            }
+            return hit;
+        }
         case WM_SIZE:
             Layout();
             return 0;
         case WM_TIMER:
             if (wparam == kTickTimer) Tick();
+            else if (wparam == kAnimationTimer && Busy()) AnimateStartup(hwnd);
             return 0;
-        case kChooseProject:
-            OnAction(TrayAction::OpenProject);
+        case kStartWorkspace:
+            StartWorkspace();
             return 0;
         case WM_CLOSE:
             if (tray_.Available()) ShowWindow(window_, SW_HIDE);
@@ -153,6 +209,7 @@ private:
             view_.Close();
             tray_.Close();
             KillTimer(hwnd, kTickTimer);
+            KillTimer(hwnd, kAnimationTimer);
             PostQuitMessage(0);
             return 0;
         }
@@ -174,23 +231,30 @@ private:
     }
 
     void Layout() const {
-        RECT bounds{};
-        if (status_ && GetClientRect(window_, &bounds)) {
-            MoveWindow(status_, 20, 20, bounds.right > 40 ? bounds.right - 40 : 0, 150, TRUE);
-        }
+        if (action_) PositionStartupButton(window_, action_);
+        InvalidateRect(window_, nullptr, FALSE);
         view_.Resize();
     }
 
-    void Status(const wchar_t* text) {
-        SetWindowTextW(status_, text);
-        ShowWindow(status_, SW_SHOW);
+    bool Busy() const {
+        return !failed_ && phase_ != Phase::Idle && phase_ != Phase::Running;
+    }
+
+    void Status(const wchar_t* text, bool failed = false) {
+        status_ = text;
+        failed_ = failed;
+        if (Busy()) SetTimer(window_, kAnimationTimer, 32, nullptr);
+        else KillTimer(window_, kAnimationTimer);
+        SetWindowTextW(action_, failed ? L"Try again" : L"Choose folder");
+        ShowWindow(action_, phase_ == Phase::Idle ? SW_SHOWNA : SW_HIDE);
+        InvalidateRect(window_, nullptr, FALSE);
     }
 
     void UpdateTray() {
         const bool active = phase_ != Phase::Idle && phase_ != Phase::Stop;
         tray_.Update({phase_ == Phase::Running ? TrayService::Running :
                       active ? TrayService::Starting : TrayService::Stopped,
-                      intent_ == Intent::None && !dialog_, !project_.empty() && intent_ == Intent::None && !dialog_,
+                      intent_ == Intent::None && !dialog_, selected_ && intent_ == Intent::None && !dialog_,
                       false});
     }
 
@@ -205,7 +269,7 @@ private:
             Choose();
             break;
         case TrayAction::Restart:
-            if (!project_.empty() && intent_ == Intent::None && ConfirmRestart()) {
+            if (selected_ && intent_ == Intent::None && ConfirmRestart()) {
                 RequestStop(Intent::Restart);
             }
             break;
@@ -233,6 +297,32 @@ private:
         return answer == IDYES && intent_ == Intent::None;
     }
 
+    void StartWorkspace() {
+        if (dialog_ || intent_ != Intent::None || phase_ != Phase::Idle) return;
+        std::wstring path;
+        const LSTATUS result = ReadWorkspace(path);
+        if (result != ERROR_SUCCESS) {
+            if (result != ERROR_FILE_NOT_FOUND && result != ERROR_PATH_NOT_FOUND) {
+                dialog_ = true;
+                const int answer = MessageBoxW(window_,
+                    L"The saved workspace is unavailable. Use the configured or default workspace instead?\n"
+                    L"Choose No to select a different folder.", L"nxa", MB_YESNO | MB_ICONWARNING);
+                dialog_ = false;
+                if (intent_ != Intent::None) return;
+                if (answer != IDYES) {
+                    Status(L"Choose a project to get started.");
+                    Choose();
+                    return;
+                }
+                remember_ = true;
+            }
+            path.clear();
+        }
+        selected_ = true;
+        project_ = std::move(path);
+        Start();
+    }
+
     void Choose() {
         if (dialog_ || intent_ != Intent::None || phase_ == Phase::Stop) return;
         OnAction(TrayAction::Open);
@@ -249,7 +339,9 @@ private:
             return;
         }
         if (ConfirmRestart()) {
+            selected_ = true;
             project_ = std::move(selected);
+            remember_ = true;
             RequestStop(Intent::Restart);
         }
     }
@@ -258,8 +350,8 @@ private:
         const HRESULT runtime = WorkspaceView::CheckRuntime();
         if (FAILED(runtime)) {
             const bool missing = runtime == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
-            Status(missing ? L"Microsoft Edge WebView2 Evergreen Runtime is required. Install it, then choose Restart Service."
-                           : L"WebView2 could not start with the required Evergreen settings.");
+            Status(missing ? L"Install Microsoft Edge WebView2 Evergreen Runtime, then try again."
+                           : L"WebView2 could not start with the required Evergreen settings.", true);
             if (missing) {
                 dialog_ = true;
                 const int answer =
@@ -272,12 +364,17 @@ private:
             }
             return;
         }
-        Status(L"Starting the Windows Beta Server…");
         phase_ = Phase::Spawn;
+        SetTimer(window_, kTickTimer, 100, nullptr);
+        Status(L"Starting local server…");
         // A Beta-capable Server must recognize this mode explicitly. Older
         // Servers fail on the flag instead of falling back to read/list.
         auto arguments = std::vector<std::wstring>{
-            L"--windows-beta", L"--tools", L"real", L"--strict-tools", L"--tools-root", project_};
+            L"--windows-beta", L"--tools", L"real", L"--strict-tools"};
+        if (!project_.empty()) {
+            arguments.emplace_back(L"--tools-root");
+            arguments.push_back(project_);
+        }
         worker_ = std::async(std::launch::async, [this, arguments = std::move(arguments)] {
             return TaskResult{server_.Start(arguments), {}};
         });
@@ -286,12 +383,14 @@ private:
 
     void RequestStop(Intent intent) {
         if (intent_ != Intent::Quit) intent_ = intent;
+        Status(intent_ == Intent::Quit ? L"Closing workspace…" : L"Restarting workspace…");
         view_.Close();
         if (!worker_.valid() && !dialog_) BeginStop();
     }
 
     void BeginStop() {
         phase_ = Phase::Stop;
+        ShowWindow(action_, SW_HIDE);
         SetTimer(window_, kTickTimer, 100, nullptr);
         UpdateTray();
         worker_ = std::async(std::launch::async, [this] {
@@ -301,7 +400,7 @@ private:
 
     void Fail(const wchar_t* text) {
         view_.Close();
-        Status(text);
+        Status(text, true);
         BeginStop();
     }
 
@@ -320,7 +419,9 @@ private:
                 SetTimer(window_, kTickTimer, 1000, nullptr);
                 const Intent intent = std::exchange(intent_, Intent::None);
                 if (FAILED(result.status)) {
-                    Status(L"The Server exit could not be confirmed. Restart was not attempted.");
+                    Status(L"The Server exit could not be confirmed. Restart was not attempted.", true);
+                } else if (failed_) {
+                    ShowWindow(action_, SW_SHOWNA);
                 }
                 if (intent == Intent::Quit) {
                     DestroyWindow(window_);
@@ -331,18 +432,25 @@ private:
                 BeginStop();
             } else if (phase_ == Phase::Spawn) {
                 if (FAILED(result.status)) Fail(L"Could not start the bundled Windows Beta Server.");
-                else phase_ = Phase::Readiness;
+                else {
+                    phase_ = Phase::Readiness;
+                    Status(L"Preparing workspace…");
+                }
             } else if (phase_ == Phase::Login) {
-                const HRESULT status = SUCCEEDED(result.status) ? view_.Navigate(result.login_url.c_str())
-                                                                : result.status;
+                view_result_ = E_PENDING;
+                HRESULT status = result.status;
+                if (SUCCEEDED(status)) {
+                    status = view_.Navigate(result.login_url.c_str(),
+                                            [this](HRESULT hr) { view_result_ = hr; });
+                }
                 if (!result.login_url.empty()) {
                     SecureZeroMemory(result.login_url.data(), result.login_url.size() * sizeof(wchar_t));
                 }
                 if (FAILED(status)) Fail(L"Could not sign in to the bundled Server.");
                 else {
-                    phase_ = Phase::Running;
-                    SetTimer(window_, kTickTimer, 1000, nullptr);
-                    ShowWindow(status_, SW_HIDE);
+                    phase_ = Phase::Navigation;
+                    view_deadline_ = GetTickCount64() + 30'000;
+                    Status(L"Opening workspace…");
                 }
             }
             UpdateTray();
@@ -358,7 +466,7 @@ private:
         const HRESULT status = server_.Poll(ready);
         if (FAILED(status)) {
             Fail(phase_ == Phase::Readiness ?
-                L"The bundled Server did not report Windows Beta readiness. Check that both executables match and that MXC is available."
+                L"Check the workspace and MXC. Retry or choose Open Project from the tray."
                 : L"The bundled Server stopped. Choose Restart Service to try again.");
             return;
         }
@@ -367,7 +475,7 @@ private:
             phase_ = Phase::WebView;
             view_result_ = E_PENDING;
             view_deadline_ = GetTickCount64() + 30'000;
-            Status(L"Opening the workspace…");
+            Status(L"Loading workspace…");
             const HRESULT open = view_.Open(window_, ready.profile.c_str(), ready.port,
                                             [this](HRESULT result) { view_result_ = result; });
             if (FAILED(open)) view_result_ = open;
@@ -378,16 +486,41 @@ private:
                 return;
             }
             phase_ = Phase::Login;
+            Status(L"Signing in locally…");
             worker_ = std::async(std::launch::async, [this] {
                 TaskResult result{};
                 result.status = server_.IssueLoginUrl(result.login_url);
                 return result;
             });
+        } else if (phase_ == Phase::Navigation) {
+            if (view_result_ == E_PENDING && GetTickCount64() < view_deadline_) return;
+            if (FAILED(view_result_)) {
+                Fail(L"Could not load the workspace.");
+                return;
+            }
+            phase_ = Phase::Running;
+            KillTimer(window_, kAnimationTimer);
+            SetTimer(window_, kTickTimer, 1000, nullptr);
+            UpdateTray();
+            if (!std::exchange(remember_, false)) return;
+            const auto saved = project_.empty()
+                ? RegDeleteKeyValueW(HKEY_CURRENT_USER, kSettings, kStartupWorkspace)
+                : RegSetKeyValueW(HKEY_CURRENT_USER, kSettings, kStartupWorkspace, REG_SZ,
+                                project_.c_str(), static_cast<DWORD>((project_.size() + 1) *
+                                                                     sizeof(wchar_t)));
+            if (saved != ERROR_SUCCESS) {
+                MessageBoxW(window_, L"Workspace opened, but could not be saved for next launch.",
+                            L"nxa", MB_OK | MB_ICONWARNING);
+            }
         }
     }
 
     HWND window_ = nullptr;
-    HWND status_ = nullptr;
+    HWND action_ = nullptr;
+    const wchar_t* status_ = L"Preparing workspace…";
+    bool remember_ = false;
+    bool selected_ = false; // An empty selection delegates to the Server's launch settings.
+    bool failed_ = false;
     WorkspaceView view_;
     Tray tray_;
     OwnedServer server_;

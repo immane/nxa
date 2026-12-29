@@ -29,7 +29,9 @@ pub enum ExecutionMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerToolsMode {
-    Fake,
+    /// No workspace tools or operator project catalog.
+    #[serde(rename = "none")]
+    Disabled,
     Real,
 }
 
@@ -61,7 +63,7 @@ impl Default for LaunchSettings {
             strict_tools: Some(false),
             tools_root: None,
             server_port: Some(8471),
-            server_tools: Some(ServerToolsMode::Fake),
+            server_tools: Some(ServerToolsMode::Disabled),
             session_store: None,
             auth_token_env: None,
         }
@@ -699,6 +701,14 @@ fn apply_profile(
     }
     if let Some(launch) = object.get("launch") {
         section(launch)?;
+        if launch
+            .as_object()
+            .and_then(|launch| launch.get("server_tools"))
+            .and_then(Value::as_str)
+            .is_some_and(|mode| matches!(mode, "fake" | "fakes"))
+        {
+            return Err(invalid("server_tools fake was removed; use none"));
+        }
         let overlay: LaunchSettings = serde_json::from_value(launch.clone())
             .map_err(|_| invalid("startup settings are invalid"))?;
         let mut merged = settings.launch.clone();
@@ -1356,6 +1366,47 @@ mod tests {
                 .is_err(),
                 "accepted {invalid}"
             );
+        }
+    }
+
+    #[test]
+    fn server_tools_defaults_to_none_and_rejects_legacy_fake() {
+        let settings = SettingsProfile::Server.defaults();
+        assert_eq!(
+            settings.launch().server_tools,
+            Some(ServerToolsMode::Disabled)
+        );
+        let printed: Value = serde_json::from_str(&settings_json(&settings)).unwrap();
+        assert_eq!(printed["launch"]["server_tools"], "none");
+
+        let mut settings = SettingsProfile::Server.defaults();
+        apply_layer(
+            &mut settings,
+            r#"{"revision":1,"defaults":{"launch":{"server_tools":"none"}}}"#,
+            SettingsProfile::Server,
+        )
+        .unwrap();
+        apply_layer(
+            &mut settings,
+            r#"{"revision":1,"profiles":{"server":{"launch":{"server_tools":"real"}}}}"#,
+            SettingsProfile::Server,
+        )
+        .unwrap();
+        assert_eq!(settings.launch().server_tools, Some(ServerToolsMode::Real));
+
+        for (profile, document) in [
+            (
+                SettingsProfile::Server,
+                r#"{"revision":1,"defaults":{"launch":{"server_tools":"fake"}}}"#,
+            ),
+            (
+                SettingsProfile::Tui,
+                r#"{"revision":1,"profiles":{"server":{"launch":{"server_tools":"fake"}}}}"#,
+            ),
+        ] {
+            let mut settings = profile.defaults();
+            let error = apply_layer(&mut settings, document, profile).unwrap_err();
+            assert_eq!(error.message(), "server_tools fake was removed; use none");
         }
     }
 

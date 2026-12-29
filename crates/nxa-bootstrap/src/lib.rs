@@ -23,8 +23,6 @@ use nxa_config::{
     ConfigError, EffectiveSettings, SettingsProfile, UserConfig, load, load_settings, resolve_path,
 };
 use nxa_runtime::SessionStoreHandle;
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-use nxa_session::FileSessionStore;
 
 pub mod delegation;
 pub mod inbox;
@@ -192,8 +190,9 @@ pub enum BootstrapError {
     InvalidLaunchSelection,
     /// Native Windows only accepts real strict read/list tools.
     WindowsRealToolsRequireStrict,
-    /// Native Windows has no session store.
-    WindowsSessionStoreUnavailable,
+    /// Native Windows binds session history through the verified checkout
+    /// store, never an arbitrary storage path.
+    WindowsSessionStorePathUnsupported,
     /// The project catalog cannot be loaded.
     ProjectCatalog { error: ProjectError, path: PathBuf },
     /// Container execution was selected in a local-only build.
@@ -212,6 +211,22 @@ pub enum BootstrapError {
 /// Beta this also binds the deferred managed configuration once the launch
 /// selection has been validated.
 pub fn load_configuration(request: &LaunchRequest) -> Result<LoadedConfiguration, BootstrapError> {
+    let loaded = load_unbound_configuration(request)?;
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    if request.windows_beta {
+        return bind_windows_configuration(request, loaded);
+    }
+    Ok(loaded)
+}
+
+fn load_unbound_configuration(
+    request: &LaunchRequest,
+) -> Result<LoadedConfiguration, BootstrapError> {
     let (config, config_path, notices) = load_initial_configuration(request)?;
     let profile = request
         .settings_profile
@@ -231,40 +246,6 @@ pub fn load_configuration(request: &LaunchRequest) -> Result<LoadedConfiguration
         }
     };
     settings.override_tool_network(request.network_access);
-    #[cfg(all(
-        target_os = "windows",
-        target_arch = "x86_64",
-        target_env = "msvc",
-        feature = "windows-beta"
-    ))]
-    let (config, config_path, managed_config) = if request.windows_beta {
-        let options = resolve_launch_options(request, settings.launch());
-        ensure_windows_beta_selection(request, &options)?;
-        if let Some(path) = resolve_path(request.config.as_deref()) {
-            (load_windows_provider_document(&path)?, Some(path), None)
-        } else {
-            let store = windows_config_store(
-                options
-                    .tools_root
-                    .as_deref()
-                    .expect("validated startup project"),
-            )?;
-            let config = store
-                .load()
-                .map_err(|error| BootstrapError::WindowsConfigurationStore { error })?
-                .unwrap_or_else(UserConfig::default_config);
-            (config, None, Some(store))
-        }
-    } else {
-        (config, config_path, None)
-    };
-    #[cfg(not(all(
-        target_os = "windows",
-        target_arch = "x86_64",
-        target_env = "msvc",
-        feature = "windows-beta"
-    )))]
-    let (config, config_path) = (config, config_path);
     Ok(LoadedConfiguration {
         config,
         config_path,
@@ -275,9 +256,71 @@ pub fn load_configuration(request: &LaunchRequest) -> Result<LoadedConfiguration
             target_env = "msvc",
             feature = "windows-beta"
         ))]
-        managed_config,
+        managed_config: None,
         notices,
     })
+}
+
+/// Only for the authenticated V2 desktop owner. Bind the same root for
+/// provider storage, managed history and tools, using one settings snapshot.
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-beta"
+))]
+pub fn load_windows_desktop_configuration(
+    request: &mut LaunchRequest,
+) -> Result<LoadedConfiguration, BootstrapError> {
+    let loaded = load_unbound_configuration(request)?;
+    let options = resolve_launch_options(request, loaded.settings.launch());
+    if !request.windows_beta || options.port != 0 || options.auth_token_env.is_some() {
+        return Err(BootstrapError::WindowsBetaRequiresStrictStartupProject);
+    }
+    if options.tools_root.is_none() {
+        if !valid_windows_beta_mode(request, &options) {
+            return Err(BootstrapError::WindowsBetaRequiresStrictStartupProject);
+        }
+        let root = nxa_config::projects::default_workspace()
+            .ok_or(BootstrapError::WindowsStartupProjectCannotBeBound)?;
+        request.tools_root = Some(
+            root.into_os_string()
+                .into_string()
+                .map_err(|_| BootstrapError::WindowsStartupProjectCannotBeBound)?,
+        );
+    }
+    bind_windows_configuration(request, loaded)
+}
+
+#[cfg(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc",
+    feature = "windows-beta"
+))]
+fn bind_windows_configuration(
+    request: &LaunchRequest,
+    mut loaded: LoadedConfiguration,
+) -> Result<LoadedConfiguration, BootstrapError> {
+    let options = resolve_launch_options(request, loaded.settings.launch());
+    ensure_windows_beta_selection(request, &options)?;
+    if let Some(path) = resolve_path(request.config.as_deref()) {
+        loaded.config = load_windows_provider_document(&path)?;
+        loaded.config_path = Some(path);
+    } else {
+        let store = windows_config_store(
+            options
+                .tools_root
+                .as_deref()
+                .expect("validated startup project"),
+        )?;
+        loaded.config = store
+            .load()
+            .map_err(|error| BootstrapError::WindowsConfigurationStore { error })?
+            .unwrap_or_else(UserConfig::default_config);
+        loaded.managed_config = Some(store);
+    }
+    Ok(loaded)
 }
 
 fn load_initial_configuration(
@@ -437,17 +480,20 @@ fn valid_startup_selection(
     !(execution == ExecutionMode::Local && (gateway_image.is_some() || workload_image.is_some()))
 }
 
+fn valid_windows_beta_mode(request: &LaunchRequest, options: &LaunchOptions) -> bool {
+    options.tools_real
+        && options.strict_tools
+        && options.execution == ExecutionMode::Local
+        && options.session_store.is_none()
+        && !request.benchmark_pilot
+}
+
 fn ensure_windows_beta_selection(
     request: &LaunchRequest,
     options: &LaunchOptions,
 ) -> Result<(), BootstrapError> {
     if request.windows_beta
-        && (!options.tools_real
-            || !options.strict_tools
-            || options.tools_root.is_none()
-            || options.execution != ExecutionMode::Local
-            || options.session_store.is_some()
-            || request.benchmark_pilot)
+        && (options.tools_root.is_none() || !valid_windows_beta_mode(request, options))
     {
         return Err(BootstrapError::WindowsBetaRequiresStrictStartupProject);
     }
@@ -496,7 +542,7 @@ pub fn resolve_launch(
             return Err(BootstrapError::WindowsRealToolsRequireStrict);
         }
         if options.session_store.is_some() {
-            return Err(BootstrapError::WindowsSessionStoreUnavailable);
+            return Err(BootstrapError::WindowsSessionStorePathUnsupported);
         }
     }
     #[cfg(unix)]
@@ -583,7 +629,58 @@ pub fn resolve_local_image(reference: &str) -> Result<String, String> {
     nxa_container::resolve_local_image(reference).map_err(|error| error.to_string())
 }
 
-/// Opens a shared metadata handle on macOS and Linux and a snapshot elsewhere.
+/// Windows managed checkout opening intent.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowsHistoryMode {
+    Normal,
+    Maintenance,
+}
+
+/// The single verified Windows checkout opener. It resolves the Known Folder
+/// and checkout identity from `project`; it never accepts a serialized store
+/// path.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub fn open_windows_managed_history(
+    project: &Path,
+    mode: WindowsHistoryMode,
+) -> Result<nxa_session::WindowsManagedStore, BootstrapError> {
+    let project = absolute_windows_workspace(project)?;
+    let store = match mode {
+        WindowsHistoryMode::Normal => nxa_session::WindowsManagedStore::open(&project),
+        WindowsHistoryMode::Maintenance => {
+            nxa_session::WindowsManagedStore::open_maintenance(&project)
+        }
+    };
+    store.map_err(|error| BootstrapError::SessionStoreUnavailable {
+        detail: error.message().to_owned(),
+    })
+}
+
+/// The read-only Windows opener for inspection and dry-run previews. It never
+/// creates the private root, lock files or metadata.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub fn open_windows_managed_inspection(
+    project: &Path,
+) -> Result<nxa_session::WindowsHistoryInspection, BootstrapError> {
+    let project = absolute_windows_workspace(project)?;
+    nxa_session::WindowsHistoryInspection::open_existing(&project).map_err(|error| {
+        BootstrapError::SessionStoreUnavailable {
+            detail: error.message().to_owned(),
+        }
+    })
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn absolute_windows_workspace(project: &Path) -> Result<PathBuf, BootstrapError> {
+    std::path::absolute(project).map_err(|_| BootstrapError::SessionStoreUnavailable {
+        detail: "session workspace is unavailable".to_owned(),
+    })
+}
+
+/// Opens a shared metadata handle on macOS and Linux. Native Windows uses the
+/// verified checkout opener with a workspace; explicit directory paths fail
+/// closed instead of selecting an arbitrary store location.
 pub fn open_session_store(
     resolved: &ResolvedLaunch,
 ) -> Result<Option<OpenedSessionStore>, BootstrapError> {
@@ -599,19 +696,26 @@ pub fn open_server_history(
         return Ok(None);
     };
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let store = nxa_session::DirectorySessionStore::open_unix(
-        Path::new(directory),
-        nxa_session::UnixStoreMode::Normal,
-    );
+    {
+        let store = nxa_session::DirectorySessionStore::open_unix(
+            Path::new(directory),
+            nxa_session::UnixStoreMode::Normal,
+        );
+        let store = store.map_err(|error| BootstrapError::SessionStoreUnavailable {
+            detail: error.message().to_owned(),
+        })?;
+        Ok(Some(OpenedSessionStore {
+            handle: SessionStoreHandle::new(Box::new(store)),
+            directory: directory.to_owned(),
+        }))
+    }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let store = FileSessionStore::open(directory);
-    let store = store.map_err(|error| BootstrapError::SessionStoreUnavailable {
-        detail: error.message().to_owned(),
-    })?;
-    Ok(Some(OpenedSessionStore {
-        handle: SessionStoreHandle::new(Box::new(store)),
-        directory: directory.to_owned(),
-    }))
+    {
+        let _ = directory;
+        Err(BootstrapError::SessionStoreUnavailable {
+            detail: "explicit session history paths are unavailable on Windows".to_owned(),
+        })
+    }
 }
 
 /// Resolve an explicitly selected catalog entry from a fresh host snapshot.
@@ -694,50 +798,86 @@ pub struct WorkspaceHistory {
     /// Local legacy status is independent of a selected shared source.
     pub local_directory: PathBuf,
     pub added: bool,
+    /// Whether an unsupported legacy session-store file (`session-store.json`)
+    /// is present in the local history directory.
+    pub legacy_present: bool,
 }
 
-/// A requested default directory must resolve. Ephemeral hosts skip this
-/// operation. Registration is allowed only during interactive startup.
+/// A requested default history location must resolve. Ephemeral hosts skip
+/// this operation. Registration is allowed only during interactive startup.
+/// `workspace` is the verified project selection used by the native Windows
+/// checkout store; Unix keeps resolving its shared source as before.
 pub fn open_workspace_history(
     directory: Option<&Path>,
     source: Option<nxa_session::SharedHistorySource>,
     interactive: bool,
+    workspace: Option<&Path>,
 ) -> std::io::Result<WorkspaceHistory> {
-    let local_directory = directory
-        .map(Path::to_owned)
-        .or_else(nxa_session::default_data_dir)
-        .ok_or_else(|| {
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (source, interactive);
+        if directory.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "explicit session history paths are unavailable on Windows; use --history-default with --tools-root DIR",
+            ));
+        }
+        let project = workspace.ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
-                "private local session storage is unavailable on this platform",
+                "Windows managed session history requires a verified workspace (--tools-root DIR)",
             )
         })?;
+        let store =
+            open_windows_managed_history(project, WindowsHistoryMode::Normal).map_err(|error| {
+                match error {
+                    BootstrapError::SessionStoreUnavailable { detail } => {
+                        std::io::Error::other(detail)
+                    }
+                    _ => std::io::Error::other("history store is unavailable"),
+                }
+            })?;
+        Ok(WorkspaceHistory {
+            handle: SessionStoreHandle::new(Box::new(store)),
+            local_directory: project.to_path_buf(),
+            added: false,
+            legacy_present: false,
+        })
+    }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let added = match source.as_ref() {
-        Some(source) if interactive => onboard_tui_workspace(source).map_err(|error| {
-            std::io::Error::other(format!("workspace onboarding failed: {}", error.message()))
-        })?,
-        _ => false,
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let added = {
-        let _ = interactive;
-        false
-    };
-    let handle =
-        open_directory_session_store_with_source(&local_directory, source).map_err(|error| {
-            match error {
+    {
+        let _ = workspace;
+        let local_directory = directory
+            .map(Path::to_owned)
+            .or_else(nxa_session::default_data_dir)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "private local session storage is unavailable on this platform",
+                )
+            })?;
+        let legacy_present = local_directory.join("session-store.json").is_file();
+        let added = match source.as_ref() {
+            Some(source) if interactive => onboard_tui_workspace(source).map_err(|error| {
+                std::io::Error::other(format!("workspace onboarding failed: {}", error.message()))
+            })?,
+            _ => false,
+        };
+        let handle = open_directory_session_store_with_source(&local_directory, source).map_err(
+            |error| match error {
                 BootstrapError::DirectorySessionStoreUnavailable { detail } => {
                     std::io::Error::other(detail)
                 }
                 _ => std::io::Error::other("history store is unavailable"),
-            }
-        })?;
-    Ok(WorkspaceHistory {
-        handle,
-        local_directory,
-        added,
-    })
+            },
+        )?;
+        Ok(WorkspaceHistory {
+            handle,
+            local_directory,
+            added,
+            legacy_present,
+        })
+    }
 }
 
 /// Both TUI transports use the same store owner for local and shared history.
@@ -746,29 +886,27 @@ pub fn open_directory_session_store_with_source(
     source: Option<nxa_session::SharedHistorySource>,
 ) -> Result<SessionStoreHandle, BootstrapError> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let store = match source {
-        Some(source) => source.open_unified(directory),
-        None => nxa_session::DirectorySessionStore::open_unix(
-            directory,
-            nxa_session::UnixStoreMode::Normal,
-        )
-        .and_then(|store| store.for_project("default")),
-    }
-    .map_err(|e| BootstrapError::DirectorySessionStoreUnavailable {
-        detail: e.message().to_owned(),
-    })?;
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let store = nxa_session::DirectorySessionStore::open(directory).map_err(|error| {
-        BootstrapError::DirectorySessionStoreUnavailable {
-            detail: error.to_string(),
+    {
+        let store = match source {
+            Some(source) => source.open_unified(directory),
+            None => nxa_session::DirectorySessionStore::open_unix(
+                directory,
+                nxa_session::UnixStoreMode::Normal,
+            )
+            .and_then(|store| store.for_project("default")),
         }
-    })?;
+        .map_err(|e| BootstrapError::DirectorySessionStoreUnavailable {
+            detail: e.message().to_owned(),
+        })?;
+        Ok(SessionStoreHandle::new(Box::new(store)))
+    }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let store = match source {
-        Some(source) => store.with_shared_history(source),
-        None => store,
-    };
-    Ok(SessionStoreHandle::new(Box::new(store)))
+    {
+        let _ = (directory, source);
+        Err(BootstrapError::DirectorySessionStoreUnavailable {
+            detail: "explicit directory session stores are unavailable on Windows; open a verified checkout workspace instead".to_owned(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -965,7 +1103,7 @@ mod tests {
             .unwrap();
             assert!(binding.is_none());
             SessionAssembly::prepare(SessionToolsRequest {
-                mode: &ToolsMode::Fakes,
+                mode: &ToolsMode::Disabled,
                 project_root: None,
                 settings: &nxa_config::ToolsSettings::default(),
                 mutation_ownership: None,
@@ -1045,6 +1183,68 @@ mod tests {
     }
 
     #[test]
+    fn default_launch_disables_tools_and_projects() {
+        let resolved = resolve(&request()).unwrap();
+        assert!(!resolved.tools_real);
+        assert!(!resolved.strict_tools);
+        assert!(resolved.tools_root.is_none());
+        assert!(resolved.projects_path.is_none());
+        assert!(resolved.project_catalog.projects().is_empty());
+        assert_eq!(resolved.execution, ExecutionMode::Local);
+    }
+
+    #[test]
+    fn disabled_tools_ignore_workspace_configuration_and_reject_legacy_fake() {
+        let fixture = Fixture::new("tools-none");
+        let base = fixture.path("base.jsonc");
+        let config_path = fixture.path("config.json");
+        std::fs::write(
+            &config_path,
+            nxa_config::UserConfig::default_config().to_json(),
+        )
+        .unwrap();
+        std::fs::write(fixture.path("projects.json"), b"not-json").unwrap();
+        let mut request = request();
+        request.config = Some(config_path.display().to_string());
+        request.base_config = Some(base.clone());
+
+        std::fs::write(
+            &base,
+            r#"{"revision":1,"defaults":{"launch":{"server_tools":"none","tools_root":"configured-root","strict_tools":true}}}"#,
+        )
+        .unwrap();
+        let resolved = resolve(&request).unwrap();
+        assert!(!resolved.tools_real);
+        assert_eq!(resolved.tools_root.as_deref(), Some("configured-root"));
+        assert!(resolved.strict_tools);
+        assert!(resolved.projects_path.is_none());
+        assert!(resolved.project_catalog.projects().is_empty());
+
+        std::fs::write(
+            &base,
+            r#"{"revision":1,"defaults":{"launch":{"server_tools":"real","tools_root":"configured-root"}}}"#,
+        )
+        .unwrap();
+        request.tools = Some(ServerToolsMode::Disabled);
+        let resolved = resolve(&request).unwrap();
+        assert!(!resolved.tools_real);
+        assert!(resolved.projects_path.is_none());
+        assert!(resolved.project_catalog.projects().is_empty());
+
+        std::fs::write(
+            &base,
+            r#"{"revision":1,"defaults":{"launch":{"server_tools":"fake"}}}"#,
+        )
+        .unwrap();
+        match failure(resolve(&request)) {
+            BootstrapError::InvalidOperationalSettings { error, .. } => {
+                assert_eq!(error.message(), "server_tools fake was removed; use none")
+            }
+            other => panic!("expected legacy fake settings failure, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn settings_profile_override_selects_the_requested_profile() {
         let fixture = Fixture::new("profile");
         let base = fixture.path("base.jsonc");
@@ -1075,15 +1275,28 @@ mod tests {
     fn opening_the_directory_session_store_keeps_the_underlying_failure() {
         let fixture = Fixture::new("directory-store");
         let directory = fixture.path("store");
-        let first = nxa_session::DirectorySessionStore::open(&directory).unwrap();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let holder = {
+            let first = open_directory_session_store(&directory).unwrap();
+            let second = open_directory_session_store(&directory).unwrap();
+            drop((first, second));
+            let lock = std::fs::File::open(directory.join("session-store.lock")).unwrap();
+            lock.try_lock().unwrap();
+            lock
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let holder = open_directory_session_store(&directory).unwrap();
         match open_directory_session_store(&directory) {
             Err(BootstrapError::DirectorySessionStoreUnavailable { detail }) => {
                 assert!(!detail.is_empty());
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                assert_eq!(detail, "session store already has a writer");
             }
-            Ok(_) => panic!("the same directory store must not open twice"),
+            Ok(_) => panic!("an exclusive lock must reject another open"),
             Err(other) => panic!("expected a locked directory store, got {other:?}"),
         }
-        drop(first);
+        drop(holder);
+        drop(open_directory_session_store(&directory).unwrap());
     }
 
     #[test]
@@ -1108,11 +1321,11 @@ mod tests {
     fn cli_launch_options_override_settings() {
         let fixture = Fixture::new("launch");
         let base = fixture.path("base.jsonc");
-        std::fs::write(
-            &base,
-            r#"{"revision":1,"defaults":{"launch":{"server_port":9300,"server_tools":"real","strict_tools":true,"tools_root":"configured-root","session_store":"configured-store","auth_token_env":"CONFIG_TOKEN","execution":"local"}}}"#,
-        )
-        .unwrap();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        let launch = r#"{"revision":1,"defaults":{"launch":{"server_port":9300,"server_tools":"real","strict_tools":true,"tools_root":"configured-root","auth_token_env":"CONFIG_TOKEN","execution":"local"}}}"#;
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        let launch = r#"{"revision":1,"defaults":{"launch":{"server_port":9300,"server_tools":"real","strict_tools":true,"tools_root":"configured-root","session_store":"configured-store","auth_token_env":"CONFIG_TOKEN","execution":"local"}}}"#;
+        std::fs::write(&base, launch).unwrap();
         let mut configured = request();
         configured.base_config = Some(base.clone());
         let resolved = resolve(&configured).unwrap();
@@ -1121,17 +1334,23 @@ mod tests {
         assert!(resolved.strict_tools);
         assert_eq!(resolved.tools_root.as_deref(), Some("configured-root"));
         assert_eq!(resolved.auth_token_env.as_deref(), Some("CONFIG_TOKEN"));
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         assert_eq!(resolved.session_store.as_deref(), Some("configured-store"));
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        assert_eq!(resolved.session_store, None);
         assert_eq!(resolved.execution, ExecutionMode::Local);
 
         let mut explicit = request();
         explicit.base_config = Some(base);
         explicit.port = Some(9400);
-        explicit.tools = Some(ServerToolsMode::Fake);
+        explicit.tools = Some(ServerToolsMode::Disabled);
         explicit.tools_root = Some("cli-root".to_owned());
         explicit.auth_token_env = Some("CLI_TOKEN".to_owned());
-        explicit.session_store = Some("cli-store".to_owned());
         explicit.execution = Some(ExecutionMode::Local);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            explicit.session_store = Some("cli-store".to_owned());
+        }
         let resolved = resolve(&explicit).unwrap();
         assert_eq!(resolved.port, 9400);
         assert!(!resolved.tools_real);
@@ -1140,9 +1359,25 @@ mod tests {
             "CLI/config strict mode must not be weakened"
         );
         assert_eq!(resolved.tools_root.as_deref(), Some("cli-root"));
+        assert!(
+            resolved.projects_path.is_none(),
+            "disabled tools must not load the operator project catalog"
+        );
         assert_eq!(resolved.auth_token_env.as_deref(), Some("CLI_TOKEN"));
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         assert_eq!(resolved.session_store.as_deref(), Some("cli-store"));
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        assert_eq!(resolved.session_store, None);
         assert_eq!(resolved.execution, ExecutionMode::Local);
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        {
+            let mut refused = explicit;
+            refused.session_store = Some("cli-store".to_owned());
+            assert!(matches!(
+                resolve(&refused),
+                Err(BootstrapError::WindowsSessionStorePathUnsupported)
+            ));
+        }
     }
 
     #[test]
@@ -1165,6 +1400,24 @@ mod tests {
             BootstrapError::InvalidLaunchSelection => {}
             other => panic!("expected invalid selection, got {other:?}"),
         }
+
+        let mut disabled_container = request();
+        disabled_container.execution = Some(ExecutionMode::Container);
+        disabled_container.tools = Some(ServerToolsMode::Disabled);
+        disabled_container.gateway_image = Some(format!("gateway@sha256:{}", "a".repeat(64)));
+        disabled_container.workload_image = Some(format!("worker@sha256:{}", "b".repeat(64)));
+        match failure(resolve(&disabled_container)) {
+            BootstrapError::InvalidLaunchSelection => {}
+            other => panic!("expected disabled container refusal, got {other:?}"),
+        }
+
+        let mut disabled_benchmark = request();
+        disabled_benchmark.benchmark_pilot = true;
+        disabled_benchmark.tools = Some(ServerToolsMode::Disabled);
+        match failure(resolve(&disabled_benchmark)) {
+            BootstrapError::InvalidLaunchSelection => {}
+            other => panic!("expected disabled benchmark refusal, got {other:?}"),
+        }
     }
 
     #[cfg(not(feature = "container"))]
@@ -1175,7 +1428,14 @@ mod tests {
         config.tools = Some(ServerToolsMode::Real);
         config.gateway_image = Some(format!("gateway@sha256:{}", "a".repeat(64)));
         config.workload_image = Some(format!("worker@sha256:{}", "b".repeat(64)));
-        match failure(resolve(&config)) {
+        let result = failure(resolve(&config));
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        match result {
+            BootstrapError::WindowsRealToolsRequireStrict => {}
+            other => panic!("Windows rejects container execution early, got {other:?}"),
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+        match result {
             BootstrapError::ContainerFeatureDisabled => {}
             other => panic!("expected disabled container feature, got {other:?}"),
         }

@@ -80,6 +80,7 @@ pub const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Test-only bound for the `NXA_STDIO_TEST_HOLD_REQUESTS` release wait.
+#[cfg(any(test, feature = "testing"))]
 const TEST_HOLD_TIMEOUT: Duration = Duration::from_secs(10);
 /// Test-only bound for the `eof-block` scripted tool's cancellation wait.
 #[cfg(any(test, feature = "testing"))]
@@ -117,20 +118,35 @@ struct Options {
     network_access: Option<bool>,
     history: Option<PathBuf>,
     history_default: bool,
+    history_legacy_present: Option<bool>,
     local_reasoning: bool,
     diagnostics_log: Option<PathBuf>,
     diagnostics_default: bool,
+    #[cfg(any(test, feature = "testing"))]
     scripted_provider: bool,
 }
 
 /// Runs interactive mode and returns the process exit code.
 #[must_use]
 pub fn run(args: &[String]) -> i32 {
-    run_with_options(args, false)
+    run_impl(
+        args,
+        #[cfg(any(test, feature = "testing"))]
+        false,
+    )
 }
 
+#[cfg(any(test, feature = "testing"))]
 pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
-    let mut options = match parse_args(args, fixtures) {
+    run_impl(args, fixtures)
+}
+
+fn run_impl(args: &[String], #[cfg(any(test, feature = "testing"))] fixtures: bool) -> i32 {
+    let mut options = match parse_args(
+        args,
+        #[cfg(any(test, feature = "testing"))]
+        fixtures,
+    ) {
         Ok(options) => options,
         Err(()) => {
             write_stderr_line(USAGE);
@@ -213,9 +229,15 @@ pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let interactive = false;
     let (history, workspace_added) = if history_requested {
-        match open_workspace_history(options.history.as_deref(), source, interactive) {
+        match open_workspace_history(
+            options.history.as_deref(),
+            source,
+            interactive,
+            options.tools_root.as_deref(),
+        ) {
             Ok(opened) => {
                 options.history = Some(opened.local_directory);
+                options.history_legacy_present = Some(opened.legacy_present);
                 (Some(opened.handle), opened.added)
             }
             Err(error) => {
@@ -261,10 +283,16 @@ pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
         diagnostics_failed,
     ));
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    if shared.config_path.is_none()
-        && !shared.scripted_provider
-        && let Some(root) = &shared.tools_root
-    {
+    let load_project_config = shared.config_path.is_none();
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        any(test, feature = "testing")
+    ))]
+    let load_project_config = load_project_config && !shared.scripted_provider;
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if load_project_config && let Some(root) = &shared.tools_root {
         match nxa_config::WindowsConfigStore::open_for_project(root).and_then(|store| store.load())
         {
             Ok(Some(config)) => {
@@ -315,7 +343,10 @@ pub(crate) fn run_with_options(args: &[String], fixtures: bool) -> i32 {
     code
 }
 
-fn parse_args(args: &[String], fixtures: bool) -> Result<Options, ()> {
+fn parse_args(
+    args: &[String],
+    #[cfg(any(test, feature = "testing"))] fixtures: bool,
+) -> Result<Options, ()> {
     let mut options = Options::default();
     let mut index = 0;
     while index < args.len() {
@@ -412,6 +443,7 @@ fn parse_args(args: &[String], fixtures: bool) -> Result<Options, ()> {
                 options.diagnostics_default = true;
                 index += 1;
             }
+            #[cfg(any(test, feature = "testing"))]
             "--scripted-provider" if fixtures => {
                 if options.scripted_provider {
                     return Err(());
@@ -722,6 +754,7 @@ struct Shared {
     gateway_image: Option<String>,
     /// Resolved immutable workload image when execution is container.
     workload_image: Option<String>,
+    #[cfg(any(test, feature = "testing"))]
     scripted_provider: bool,
     /// Trusted local presentation: publish reasoning deltas on session streams.
     local_reasoning: bool,
@@ -730,9 +763,10 @@ struct Shared {
     /// True when the requested sink could not be opened; reported by status.
     diagnostics_failed: bool,
     history: Option<SessionStoreHandle>,
-    /// Directory opened by `--history`; also locates the legacy file.
-    history_directory: Option<PathBuf>,
+    /// Local legacy marker status, independent of a selected shared source.
+    history_legacy_present: bool,
     /// Test-only release marker, active only with `--scripted-provider`.
+    #[cfg(any(test, feature = "testing"))]
     test_hold_requests: Option<PathBuf>,
     sessions: Mutex<HashMap<SessionId, Arc<SessionEntry>>>,
     pending_creates: Mutex<usize>,
@@ -757,7 +791,7 @@ struct SessionEntry {
     last_run: Mutex<Option<RunId>>,
     model: Option<String>,
     /// Per-run live provider for a session created with a model. `None` for
-    /// scripted or no-model sessions, which keep their existing provider.
+    /// test-fixture or no-model sessions, which keep their existing provider.
     live_provider: Option<Arc<LiveRunProvider>>,
     /// Serializes model preparation, submission and close so one accepted run
     /// owns exactly one prepared binding and no closed entry can admit work.
@@ -902,12 +936,19 @@ impl Shared {
             execution: options.execution.unwrap_or(ExecutionMode::Local),
             gateway_image: options.gateway_image.clone(),
             workload_image: options.workload_image.clone(),
+            #[cfg(any(test, feature = "testing"))]
             scripted_provider: options.scripted_provider,
             local_reasoning: options.local_reasoning,
             diagnostics,
             diagnostics_failed,
             history,
-            history_directory: options.history.clone(),
+            history_legacy_present: options.history_legacy_present.unwrap_or_else(|| {
+                options
+                    .history
+                    .as_ref()
+                    .is_some_and(|directory| directory.join("session-store.json").is_file())
+            }),
+            #[cfg(any(test, feature = "testing"))]
             test_hold_requests: test_hold_requests_path(options.scripted_provider),
             sessions: Mutex::new(HashMap::new()),
             pending_creates: Mutex::new(0),
@@ -941,6 +982,7 @@ impl Shared {
             execution: self.execution,
             gateway_image: self.gateway_image.clone(),
             workload_image: self.workload_image.clone(),
+            #[cfg(any(test, feature = "testing"))]
             scripted_provider: self.scripted_provider,
             live_provider,
             project_root,
@@ -992,13 +1034,31 @@ fn tui_history_source(
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     };
-    let shared = nxa_session::SharedHistorySource::scoped(
-        path(TUI_SHARED_STORE_ENV),
-        workspace_root,
-        path(TUI_SHARED_PROJECTS_ENV),
-        path(TUI_SHARED_DEFAULT_PROJECT_ENV),
-    );
-    Ok(Some(shared))
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        if path(TUI_SHARED_STORE_ENV).is_some()
+            || path(TUI_SHARED_PROJECTS_ENV).is_some()
+            || path(TUI_SHARED_DEFAULT_PROJECT_ENV).is_some()
+        {
+            return Err("explicit shared session paths are unavailable on Windows");
+        }
+        Ok(Some(nxa_session::SharedHistorySource::scoped(
+            None,
+            workspace_root,
+            None,
+            None,
+        )))
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let shared = nxa_session::SharedHistorySource::scoped(
+            path(TUI_SHARED_STORE_ENV),
+            workspace_root,
+            path(TUI_SHARED_PROJECTS_ENV),
+            path(TUI_SHARED_DEFAULT_PROJECT_ENV),
+        );
+        Ok(Some(shared))
+    }
 }
 
 fn canonical_tools_root_path(root: Option<&Path>) -> Option<PathBuf> {
@@ -1018,6 +1078,7 @@ fn canonical_tools_root(root: Option<&Path>) -> Option<String> {
 
 /// Test-only: resolves the hold hook's release marker, only with
 /// `--scripted-provider`.
+#[cfg(any(test, feature = "testing"))]
 fn test_hold_requests_path(scripted_provider: bool) -> Option<PathBuf> {
     if !scripted_provider {
         return None;
@@ -1467,6 +1528,7 @@ async fn dispatch_request(context: &Context, id: String, op: Option<Op>) {
         // Test-only hook: with `--scripted-provider`, hold the handler until
         // the marker named by `NXA_STDIO_TEST_HOLD_REQUESTS` exists so a test
         // can fill the pending-request bound deterministically.
+        #[cfg(any(test, feature = "testing"))]
         if let Some(marker) = shared.test_hold_requests.clone() {
             wait_for_test_release(&marker).await;
         }
@@ -1490,6 +1552,7 @@ async fn dispatch_request(context: &Context, id: String, op: Option<Op>) {
 }
 
 /// Test-only bounded release wait for `NXA_STDIO_TEST_HOLD_REQUESTS`.
+#[cfg(any(test, feature = "testing"))]
 async fn wait_for_test_release(marker: &Path) {
     let deadline = Instant::now() + TEST_HOLD_TIMEOUT;
     while !marker.exists() && Instant::now() < deadline {
@@ -1776,8 +1839,11 @@ async fn create_session(
     any(target_os = "macos", target_os = "linux")
 ))]
 fn task_views_eligible(shared: &Shared) -> bool {
-    !shared.scripted_provider
-        && !shared.strict_tools
+    #[cfg(any(test, feature = "testing"))]
+    if shared.scripted_provider {
+        return false;
+    }
+    !shared.strict_tools
         && shared.execution == ExecutionMode::Local
         && shared
             .tools_root
@@ -1840,7 +1906,10 @@ async fn create_session_with(
         None => return session_limit_reply(id),
     };
     // A project opened before onboarding can receive a model on a later submit.
-    let live = model.is_some() || (!shared.scripted_provider && shared.tools_root.is_some());
+    let tools_available = shared.tools_root.is_some();
+    #[cfg(any(test, feature = "testing"))]
+    let tools_available = tools_available && !shared.scripted_provider;
+    let live = model.is_some() || tools_available;
     let assembled = match assemble_session(
         shared,
         session.clone(),
@@ -2073,6 +2142,7 @@ struct CreatePlan {
     /// Only read when the `container` feature is enabled.
     #[allow(dead_code)]
     workload_image: Option<String>,
+    #[cfg(any(test, feature = "testing"))]
     scripted_provider: bool,
     /// A live provider can be wired without a default model for a restored session.
     live_provider: bool,
@@ -2616,13 +2686,21 @@ impl CreatePlan {
             execution,
             gateway_image: _gateway_image,
             workload_image: _workload_image,
+            #[cfg(any(test, feature = "testing"))]
             scripted_provider,
             live_provider,
             project_root,
             helpers: requested_helpers,
         } = self;
         let project_root = match project_root {
-            Some(requested) if history.is_some() => {
+            Some(requested)
+                if history.is_some()
+                    || (cfg!(all(
+                        target_os = "windows",
+                        target_arch = "x86_64",
+                        target_env = "msvc"
+                    )) && tools_root.is_some()) =>
+            {
                 #[cfg(unix)]
                 let effective = tools_root
                     .clone()
@@ -2650,22 +2728,15 @@ impl CreatePlan {
         let (provider, live): (
             Arc<dyn ProviderPort + Send + Sync>,
             Option<Arc<LiveRunProvider>>,
-        ) = if live_provider {
-            // The model is resolved before each accepted submit so a picker
-            // change applies to later runs. Assembly only wires the provider.
-            let live = Arc::new(LiveRunProvider::new(exploration_models.clone()));
-            (live.clone(), Some(live))
-        } else if scripted_provider {
+        ) = match live_provider {
+            true => {
+                // Resolve the model at submit so picker changes apply to later runs.
+                let live = Arc::new(LiveRunProvider::new(exploration_models.clone()));
+                (live.clone(), Some(live))
+            }
             #[cfg(any(test, feature = "testing"))]
-            {
-                (Arc::new(PerRunProvider::new()), None)
-            }
-            #[cfg(not(any(test, feature = "testing")))]
-            {
-                return Err(CreateFailure::invalid("scripted provider unavailable"));
-            }
-        } else {
-            (Arc::new(NoModelProvider::new()), None)
+            false if scripted_provider => (Arc::new(PerRunProvider::new()), None),
+            false => (Arc::new(NoModelProvider::new()), None),
         };
         let mode = match execution {
             ExecutionMode::Container => {
@@ -2691,20 +2762,25 @@ impl CreatePlan {
                     return Err(CreateFailure::unavailable(CONTAINER_FEATURE_DISABLED));
                 }
             }
-            ExecutionMode::Local => match tools_root.as_deref() {
-                Some(root) if strict_tools => ToolsMode::RealFiles {
-                    root: root.to_owned(),
-                },
-                Some(root) => ToolsMode::Development {
-                    root: root.to_owned(),
-                },
-                None if scripted_provider || !live_provider => ToolsMode::Fakes,
-                None => {
-                    return Err(CreateFailure::invalid("session tools require --tools-root"));
+            ExecutionMode::Local => {
+                let disabled = !live_provider;
+                #[cfg(any(test, feature = "testing"))]
+                let disabled = scripted_provider || disabled;
+                match tools_root.as_deref() {
+                    Some(root) if strict_tools => ToolsMode::RealFiles {
+                        root: root.to_owned(),
+                    },
+                    Some(root) => ToolsMode::Development {
+                        root: root.to_owned(),
+                    },
+                    None if disabled => ToolsMode::Disabled,
+                    None => {
+                        return Err(CreateFailure::invalid("session tools require --tools-root"));
+                    }
                 }
-            },
+            }
         };
-        let writable = !matches!(mode, ToolsMode::Fakes);
+        let writable = !matches!(mode, ToolsMode::Disabled);
         #[allow(unused_mut)]
         let mut assembly = SessionAssembly::prepare(SessionToolsRequest {
             mode: &mode,
@@ -2752,7 +2828,7 @@ impl CreatePlan {
         // while a tool is still executing. Production configurations never
         // register it.
         #[cfg(any(test, feature = "testing"))]
-        if scripted_provider && !live_provider && matches!(mode, ToolsMode::Fakes) {
+        if scripted_provider && !live_provider && matches!(mode, ToolsMode::Disabled) {
             assembly.tools.extend(nxa_fakes::session_tools());
             assembly
                 .tools
@@ -2765,8 +2841,9 @@ impl CreatePlan {
             .map(|tool| ToolRegistration::classified(Arc::clone(tool.port()), tool.access()))
             .collect::<Vec<_>>();
         let workspace = assembly.workspace.as_deref();
-        let helpers =
-            requested_helpers && !scripted_provider && live_provider && workspace.is_some();
+        let helpers = requested_helpers && live_provider && workspace.is_some();
+        #[cfg(any(test, feature = "testing"))]
+        let helpers = helpers && !scripted_provider;
         let (controls, helper_registration) = if helpers {
             let root = workspace
                 .ok_or_else(|| CreateFailure::internal("helper project root is unavailable"))?;
@@ -3156,6 +3233,7 @@ async fn submit(
         (Some(live), Some(requested)) => Some((live, requested)),
         // A scripted session without a live binding keeps its existing
         // provider even when the client sends an explicit model field.
+        #[cfg(any(test, feature = "testing"))]
         (None, _) if shared.scripted_provider => None,
         _ => {
             return reply(
@@ -3413,7 +3491,9 @@ async fn history_restore(shared: &Arc<Shared>, id: &str, target: &SessionId) -> 
     };
     // A restore has no default model. Wire the workspace's live provider so
     // a later explicit submit can choose one without resolving it on restore.
-    let live_provider = !shared.scripted_provider && shared.tools_root.is_some();
+    let live_provider = shared.tools_root.is_some();
+    #[cfg(any(test, feature = "testing"))]
+    let live_provider = live_provider && !shared.scripted_provider;
     let assembled =
         match assemble_session(shared, target.clone(), live_provider, None, false, false).await {
             Ok(assembled) => assembled,
@@ -3485,15 +3565,14 @@ fn history_restore_reply(
 }
 
 fn history_status(shared: &Arc<Shared>, id: &str) -> Value {
-    let Some(directory) = &shared.history_directory else {
+    if shared.history.is_none() {
         return history_unavailable(id);
-    };
-    let legacy_present = directory.join("session-store.json").is_file();
+    }
     reply(
         id,
         CommandReply::Accepted,
         None,
-        Some(json!({ "legacy_present": legacy_present })),
+        Some(json!({ "legacy_present": shared.history_legacy_present })),
     )
 }
 
@@ -3511,7 +3590,6 @@ fn already_open_reply(id: &str) -> Value {
     )
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
     if shared.history.is_none() {
         return history_unavailable(id);
@@ -3527,23 +3605,6 @@ async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
         )),
         None,
     )
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
-    let Some(store) = shared.history.clone() else {
-        return history_unavailable(id);
-    };
-    match tokio::task::spawn_blocking(move || store.import_legacy_sessions()).await {
-        Ok(Ok(imported)) => reply(
-            id,
-            CommandReply::Accepted,
-            None,
-            Some(json!({ "imported": imported })),
-        ),
-        Ok(Err(error)) => history_error_reply(id, Some(&error)),
-        Err(_) => history_failure(id),
-    }
 }
 
 async fn history_delete(shared: &Arc<Shared>, id: &str, target: &SessionId) -> Value {
@@ -3726,10 +3787,16 @@ fn edit_config(
 ) -> Value {
     let mut state = shared.config.lock().expect("configuration lockable");
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    if shared.config_path.is_none()
-        && !shared.scripted_provider
-        && let Some(root) = &shared.tools_root
-    {
+    let save_project_config = shared.config_path.is_none();
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        any(test, feature = "testing")
+    ))]
+    let save_project_config = save_project_config && !shared.scripted_provider;
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if save_project_config && let Some(root) = &shared.tools_root {
         let mut next = state.config.clone();
         let outcome = edit(&mut next)
             .map_err(|_| ConfigApplyError::UnknownModel)
@@ -3972,7 +4039,7 @@ async fn shutdown(context: &Context, budget: Duration, wait_for_delivery: bool) 
     0
 }
 
-/// Provider for a session without live or scripted wiring. It never runs:
+/// Provider for a session without a live provider binding. It never runs:
 /// `submit` rejects before admission, but non-run commands still work.
 struct NoModelProvider {
     capabilities: ProviderCapabilities,
@@ -4486,14 +4553,14 @@ mod tests {
             )
         };
 
-        let refused = open_workspace_history(Some(&store), Some(source()), false);
+        let refused = open_workspace_history(Some(&store), Some(source()), false, None);
         assert!(refused.is_err());
         assert!(
             !catalog.exists(),
             "a direct Headless start never registers a project"
         );
 
-        let local = open_workspace_history(Some(&local_store), None, true).unwrap();
+        let local = open_workspace_history(Some(&local_store), None, true, None).unwrap();
         assert!(
             !local.added,
             "a launch without a shared source registers nothing"
@@ -4501,14 +4568,14 @@ mod tests {
         assert!(!catalog.exists());
         drop(local);
 
-        let first = open_workspace_history(Some(&store), Some(source()), true).unwrap();
+        let first = open_workspace_history(Some(&store), Some(source()), true, None).unwrap();
         assert!(
             first.added,
             "the TUI launch registers a fresh workspace once"
         );
         assert!(catalog.exists());
         drop(first);
-        let second = open_workspace_history(Some(&store), Some(source()), true).unwrap();
+        let second = open_workspace_history(Some(&store), Some(source()), true, None).unwrap();
         assert!(!second.added, "reopening reuses the existing catalog entry");
         drop(second);
         let _ = std::fs::remove_dir_all(root);

@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-bootstrap"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-config",
  "nxa-container",
@@ -433,8 +433,9 @@ dependencies = [
 
 [[package]]
 name = "nxa-cli"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
+ "nxa-bootstrap",
  "nxa-core",
  "nxa-headless",
  "nxa-server",
@@ -444,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-config"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-core",
  "nxa-validation",
@@ -455,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-container"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-config",
  "nxa-core",
@@ -468,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-context"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-core",
  "serde_json",
@@ -476,11 +477,11 @@ dependencies = [
 
 [[package]]
 name = "nxa-core"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 
 [[package]]
 name = "nxa-extensions"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-core",
  "nxa-validation",
@@ -490,14 +491,14 @@ dependencies = [
 
 [[package]]
 name = "nxa-fakes"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-core",
 ]
 
 [[package]]
 name = "nxa-frontend"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-config",
  "nxa-core",
@@ -506,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-headless"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "getrandom",
  "nxa-bootstrap",
@@ -526,7 +527,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-integration"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-config",
  "nxa-core",
@@ -541,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-openai"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "native-tls",
  "nxa-config",
@@ -554,11 +555,11 @@ dependencies = [
 
 [[package]]
 name = "nxa-permissions"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 
 [[package]]
 name = "nxa-runtime"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-context",
  "nxa-core",
@@ -567,20 +568,21 @@ dependencies = [
  "nxa-schedule",
  "nxa-session",
  "nxa-validation",
+ "nxa-windows",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
 name = "nxa-schedule"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-core",
 ]
 
 [[package]]
 name = "nxa-server"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-bootstrap",
  "nxa-config",
@@ -602,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-session"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-config",
  "nxa-core",
@@ -610,11 +612,12 @@ dependencies = [
  "nxa-windows",
  "rustix",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
 name = "nxa-tools"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-config",
  "nxa-core",
@@ -632,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-tui"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "crossterm",
  "nxa-bootstrap",
@@ -646,6 +649,7 @@ dependencies = [
  "nxa-session",
  "nxa-tools",
  "nxa-tui-local",
+ "nxa-windows",
  "nxa-wire",
  "pulldown-cmark",
  "ratatui",
@@ -657,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-tui-local"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-bootstrap",
  "nxa-config",
@@ -674,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-validation"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-core",
  "serde",
@@ -683,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-windows"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "serde",
  "serde_json",
@@ -694,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "nxa-wire"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 dependencies = [
  "nxa-core",
  "serde_json",

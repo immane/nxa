@@ -373,6 +373,7 @@ fn archive_error(category: ErrorCategory) -> AgentError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::tests::open_test_session_store;
     use nxa_core::{
         ApprovedScope, Limits, RunId, SessionCheckpoint, SessionId, SourceRecord, ToolCall,
         ToolIntentRecord, ToolOutcomeRecord,
@@ -531,7 +532,7 @@ mod tests {
         )
         .unwrap();
         {
-            let mut store = nxa_session::FileSessionStore::open(&directory).unwrap();
+            let mut store = open_test_session_store(&directory);
             store
                 .initialize_session(
                     &SessionCheckpoint::new(
@@ -548,11 +549,8 @@ mod tests {
                 .append_source_items(&session(), &run(), &[item])
                 .unwrap();
         }
-        let reopened = nxa_session::FileSessionStore::open(&directory).unwrap();
-        let port = ArchivePort::new(Arc::new(StdMutex::new(
-            Box::new(reopened) as Box<dyn SessionStore + Send>
-        )))
-        .unwrap();
+        let reopened = open_test_session_store(&directory);
+        let port = ArchivePort::new(Arc::new(StdMutex::new(reopened))).unwrap();
         let found = port.execute(
             &ToolCall::new(
                 run(),
@@ -567,6 +565,7 @@ mod tests {
         assert_eq!(found.status(), ExecutionStatus::Succeeded);
         assert!(found.content().contains("middle-marker"));
         assert!(!found.content().contains("durable head"));
+        drop(port);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

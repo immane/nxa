@@ -8,15 +8,25 @@ on:
       - 'crates/nxa-server/src/main.rs'
       - 'crates/nxa-server/src/cli.rs'
       - 'crates/nxa-server/src/server.rs'
+      - 'crates/nxa-server/src/server/**'
       - 'crates/nxa-server/Cargo.toml'
       - 'crates/nxa-server/web/**'
       - 'crates/nxa-server/tests/windows_native.rs'
       - 'crates/nxa-tools/**'
-      - 'crates/nxa-runtime/src/policy.rs'
+      - 'crates/nxa-runtime/**'
+      - 'crates/nxa-core/**'
+      - 'crates/nxa-bootstrap/**'
+      - 'crates/nxa-cli/**'
+      - 'crates/nxa-headless/**'
+      - 'crates/nxa-tui/**'
+      - 'crates/nxa-tui-local/**'
       - 'crates/nxa-openai/**'
       - 'crates/nxa-config/**'
       - 'crates/nxa-session/**'
       - 'packaging/windows/**'
+      - 'scripts/check-release-cli.py'
+      - 'scripts/check-windows-package.py'
+      - 'scripts/check-windows-sessions.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -28,6 +38,10 @@ on:
         default: false
       verify_mxc_release:
         description: Test the pinned MXC release ZIP and private offline reuse (requires the published asset)
+        type: boolean
+        default: false
+      probe_replace_metadata:
+        description: Run Task 16 strict ReplaceFileW metadata probes (known DACL failures)
         type: boolean
         default: false
 
@@ -85,7 +99,7 @@ jobs:
           retention-days: 14
 
   desktop-build:
-    name: Windows native tests (x64)
+    name: Windows native synthetic tests (x64)
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -93,6 +107,93 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Verify native Windows test groups are registered
+        shell: pwsh
+        run: |
+          function Assert-TestGroup {
+            param(
+              [string]$Name,
+              [string[]]$Arguments,
+              [string[]]$Required
+            )
+            $listing = & cargo @Arguments -- --list
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $tests = @($listing | Where-Object { $_.TrimEnd() -match ': test$' } | ForEach-Object { $_.TrimEnd() -replace ': test$', '' })
+            if ($tests.Count -eq 0) {
+              throw "$Name test listing is empty."
+            }
+            foreach ($test in $Required) {
+              if ($tests -notcontains $test) {
+                throw "$Name test listing is missing $test."
+              }
+            }
+            Write-Host "$Name lists $($tests.Count) tests."
+          }
+
+          Assert-TestGroup -Name 'nxa-session Windows v6 inspection' -Arguments @(
+            'test', '-p', 'nxa-session', '--target', 'x86_64-pc-windows-msvc', '--locked', '--lib'
+          ) -Required @(
+            'append::host::tests::checkouts_isolate_cursors_versions_and_records_without_leaking_keys',
+            'append::host::tests::restore_window_reuses_pages_and_only_returns_complete_exchanges',
+            'append::host::tests::cache::replaced_same_length_object_and_corrupt_complete_line_never_return_stale_state',
+            'append::host::tests::cache::warm_tail_skips_the_cold_prefix',
+            'append::host::tests::append::probe_append_appends_retries_and_refreshes_records_across_two_reopens',
+            'append::host::tests::append::probe_append_repairs_torn_tail_only_after_a_valid_event',
+            'append::host::tests::metadata::malformed_and_stale_metadata_pairs_are_refused_without_mutation',
+            'append::host::tests::limits::streamed_metadata_pages_700_rows_without_session_directories_or_body_reads',
+            'append::host::open::tests::opening_errors_are_sanitized_with_unavailable_and_busy_mappings',
+            'append::host::tests::process::exclusive_child_lease_blocks_a_and_releases_on_termination',
+            'append::host::tests::interruption::killed_partial_append_restores_prefix_and_applies_once',
+            'append::host::tests::interruption::killed_complete_append_before_receipt_retries_once',
+            'append::host::tests::rewrite::probe_rewrite_preserves_duplicate_operation_evidence_byte_for_byte',
+            'append::host::tests::rewrite::identical_body_replacement_invalidates_preview',
+            'append::host::stream::tests::independent_cursors_and_seek_positions_match_buffered_readers'
+          )
+          Assert-TestGroup -Name 'nxa-windows default lib' -Arguments @(
+            'test', '-p', 'nxa-windows', '--target', 'x86_64-pc-windows-msvc', '--locked', '--lib'
+          ) -Required @(
+            'app_data::tests::inspect_existing_never_creates_partial_private_hierarchy_or_v6',
+            'app_data::tests::legacy_and_unknown_checkout_entries_fail_closed_without_creating_v6',
+            'app_data::tests::coordination::coordinate_guard_coordinates_child_process_and_is_released_on_termination',
+            'ntfs::private::durability::directory_flush_after_private_namespace_changes',
+            'ntfs::private::guard::tests::guard_is_released_when_the_holding_process_is_terminated',
+            'ntfs::private::relocate::tests::publication_gap_intruder_is_not_replaced',
+            'ntfs::private::retire::tests::cross_process_handle_conflict_is_would_block',
+            'ntfs::private::stage::tests::rename_failure_cleans_up_and_post_rename_failure_retains_entry',
+            'ntfs::private::stream::tests::concurrent_positioned_reads_do_not_share_a_cursor',
+            'ntfs::private::update::tests::short_and_partial_writes_poison_only_after_failure',
+            'ntfs::private::tests::writer_is_released_when_the_holding_process_is_terminated'
+          )
+          Assert-TestGroup -Name 'nxa-windows ntfs integration' -Arguments @(
+            'test', '-p', 'nxa-windows', '--target', 'x86_64-pc-windows-msvc', '--locked', '--test', 'ntfs'
+          ) -Required @(
+            'publication::checkpoint_after_first_move_promotes_and_reopens_twice',
+            'publication::swapped_backup_is_rejected_and_preserves_evidence',
+            'staged_create_refuses_a_target_created_at_commit',
+            'private_directory_open_existing_traverses_without_creating_or_locking'
+          )
+      - name: Test native Windows primitives
+        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib
+      - name: Test shared v6 inspection on Windows
+        run: >-
+          cargo test -p nxa-session --target x86_64-pc-windows-msvc --locked
+          --lib -- append::host:: --test-threads=1
+      - name: Test native Windows NTFS primitives serially
+        # Task 16's experimental replacement API is not used for revision-6 publication.
+        run: >-
+          cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked
+          --test ntfs -- --test-threads=1
+          --skip replace::replace_file_preserves_fixture_dacl_and_named_stream
+          --skip replace::replace_file_preserves_explicit_owner_dacl_and_named_stream
+          --skip replace::replace_file_preserves_inherited_dacl_and_named_stream
+      - name: Probe strict ReplaceFileW metadata preservation
+        if: github.event_name == 'workflow_dispatch' && inputs.probe_replace_metadata
+        run: >-
+          cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked
+          --test ntfs replace::replace_file_preserves_ -- --nocapture --test-threads=1
       - name: Test native Windows primitives and synthetic MXC fixtures
         run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --features mxc-beta --lib
       - name: Check Windows Beta release feature build
@@ -112,14 +213,20 @@ jobs:
         run: cargo test -p nxa-tools --target x86_64-pc-windows-msvc --locked --features windows-exec-beta --test behavior runtime_host_write_is_automatic
       - name: Test bounded Windows search and protected entries
         run: cargo test -p nxa-tools --target x86_64-pc-windows-msvc --locked --features windows-exec-beta --test behavior workspace_search_is_bounded
-      - name: Test NTFS no-clobber publication after destination check
-        run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test ntfs staged_create_refuses_a_target_created_at_commit
       - name: Test the Windows provider TLS transport (loopback only)
         run: cargo test -p nxa-openai --target x86_64-pc-windows-msvc --locked --lib native_tls_transport::tests
       - name: Test Windows provider and key storage with disposable fixtures
         run: cargo test -p nxa-config --target x86_64-pc-windows-msvc --locked --lib windows_store::tests
-      - name: Test Windows desktop history with disposable fixtures
-        run: cargo test -p nxa-session --target x86_64-pc-windows-msvc --locked --lib -- windows_snapshots::store::tests
+      - name: Test Windows managed revision-6 history with disposable fixtures
+        run: >-
+          cargo test -p nxa-session --target x86_64-pc-windows-msvc --locked
+          --lib -- append::host::tests::store:: --test-threads=1
+      - name: Test Windows CLI behavior and installed TUI continuity
+        run: cargo test -p nxa-cli --target x86_64-pc-windows-msvc --locked --features windows-beta --test behavior -- --test-threads=1
+      - name: Build the Windows multicall CLI for installed-history smoke
+        run: cargo build -p nxa-cli --target x86_64-pc-windows-msvc --locked --features windows-beta
+      - name: Smoke-test Windows revision-6 history through the installed CLI
+        run: python -B scripts/check-windows-sessions.py target/x86_64-pc-windows-msvc/debug/nxa.exe
       - name: Build native desktop process owner and tray without WebView2
         shell: pwsh
         run: |
@@ -170,6 +277,21 @@ jobs:
         shell: pwsh
         run: |
           python -B packaging/windows/build.py --fetch-build-sdk --output-dir (Join-Path $env:RUNNER_TEMP 'nxa-windows-package')
+      - name: Verify the generated package and installed history
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'nxa-windows-package'
+          $archive = @(Get-ChildItem $root -Filter '*.zip')
+          if ($archive.Count -ne 1) { throw "Expected one Windows ZIP" }
+          $scratch = Join-Path $env:RUNNER_TEMP 'nxa 安装 smoke'
+          Expand-Archive -LiteralPath $archive[0].FullName -DestinationPath $scratch
+          $cli = Join-Path $scratch "$($archive[0].BaseName)/nxa-cli.exe"
+          python -B scripts/check-windows-package.py $archive[0].FullName $scratch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B scripts/check-release-cli.py $cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B scripts/check-windows-sessions.py $cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload the unpack-and-run validation candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -1,4 +1,4 @@
-//! Offline maintenance. A plan borrows the validated log under its exclusive lease.
+//! A plan borrows a leased log. Applying it requires an exclusive lease.
 use super::*;
 
 type EventVisitor<'a> = dyn FnMut(&str, &Value, &[u8]) -> Result<(), AgentError> + 'a;
@@ -11,10 +11,6 @@ pub(in crate::append) struct Plan<'a> {
 }
 
 impl Log {
-    fn version(&self) -> String {
-        format!("{}:{}", self.entry.generation, self.end)
-    }
-
     fn scan(&self, visit: &mut EventVisitor<'_>) -> Result<(), AgentError> {
         let mut input = reader(&self.file, 0);
         let mut buf = Vec::new();
@@ -31,7 +27,7 @@ impl Log {
 }
 
 impl<'a> Plan<'a> {
-    fn build(log: &'a Log, selected: &[u64]) -> Result<Self, AgentError> {
+    pub(in crate::append) fn build(log: &'a Log, selected: &[u64]) -> Result<Self, AgentError> {
         let mut removed = Vec::new();
         if selected.is_empty() || selected.iter().any(|n| *n == 0 || *n > log.last) {
             return Err(store_error("unknown source sequence"));
@@ -166,7 +162,7 @@ impl<'a> Plan<'a> {
         })
     }
 
-    fn emit(
+    pub(in crate::append) fn emit(
         &self,
         entry: &Entry,
         write: &mut dyn FnMut(&[u8]) -> Result<(), AgentError>,
@@ -206,23 +202,50 @@ impl<'a> Plan<'a> {
         })
     }
 
-    pub(in crate::append) fn stage(&self, path: &Path, entry: &Entry) -> Result<(), AgentError> {
-        let mut file = std::io::BufWriter::new(create_private(path).map_err(io_error)?);
+    #[cfg(unix)]
+    pub(in crate::append) fn stage(
+        &self,
+        path: &host::Location,
+        entry: &Entry,
+    ) -> Result<(), AgentError> {
+        let mut file = host::stage(path)?;
         self.emit(entry, &mut |bytes| file.write_all(bytes).map_err(io_error))?;
-        file.flush()
-            .and_then(|_| file.get_ref().sync_all())
-            .map_err(io_error)?;
-        drop(file);
-        let staged = Log::open(existing(path, false)?, entry.clone(), false)?;
+        host::finish_stage(file)?;
+        let staged = Log::fold(existing(path, false)?, entry.clone())?;
+        self.verify_stage(&staged)
+    }
+
+    #[cfg(any(unix, windows, test))]
+    pub(in crate::append) fn verify_stage(&self, staged: &Log) -> Result<(), AgentError> {
         if staged.last != self.log.last - self.removed.len() as u64
             || staged.checkpoint != self.checkpoint
+            || staged.end != staged.stamp.len()
         {
             return Err(invalid());
         }
-        self.log.verify_evidence(&staged)
+        self.log.verify_evidence(staged)
     }
 
-    pub(in crate::append) fn check_original(&self, path: &Path) -> Result<(), AgentError> {
+    #[cfg(windows)]
+    pub(in crate::append) fn removed(&self) -> &[u64] {
+        &self.removed
+    }
+
+    #[cfg(windows)]
+    pub(in crate::append) fn revision(&self) -> u64 {
+        self.checkpoint.logical_revision()
+    }
+
+    #[cfg(windows)]
+    pub(in crate::append) fn title(&mut self) -> Option<String> {
+        self.title.take()
+    }
+
+    #[cfg(unix)]
+    pub(in crate::append) fn check_original(
+        &self,
+        path: &host::Location,
+    ) -> Result<(), AgentError> {
         if !self.log.matches(&private(&existing(path, false)?)?) {
             return Err(store_error("session changed during rewrite"));
         }
@@ -230,6 +253,7 @@ impl<'a> Plan<'a> {
     }
 }
 
+#[cfg(any(unix, windows, test))]
 impl Log {
     // Compare every retained operation byte for byte, including duplicates.
     pub(in crate::append) fn verify_evidence(&self, staged: &Log) -> Result<(), AgentError> {
@@ -264,23 +288,36 @@ impl Log {
 }
 
 impl AppendOnlySessionStore {
+    #[cfg(unix)]
+    fn version(&self, log: &Log) -> String {
+        format!("{}:{}", log.entry.generation, log.end)
+    }
+
     pub fn session_metadata_page(
         &self,
         cursor: Option<&SessionCursor>,
         limit: usize,
     ) -> Result<Value, AgentError> {
         let page = self.list_page(cursor, limit)?;
-        let sessions:Vec<_>=page.sessions.iter().zip(page.projects).map(|(m,p)|{
-            json!({"session":m.session.as_str(),"project":p,"logical_revision":m.logical_revision})
-        }).collect();
-        Ok(json!({"sessions":sessions,"next_cursor":page.next.map(|c|c.encode())}))
+        let mut result = json!({"next_cursor":page.next.map(|c|c.encode())});
+        let mut sessions = Vec::with_capacity(page.sessions.len());
+        for (meta, project) in page.sessions.iter().zip(page.projects) {
+            sessions.push(json!({
+                "session": meta.session.as_str(),
+                "project": project,
+                "logical_revision": meta.logical_revision,
+            }));
+        }
+        result["sessions"] = Value::Array(sessions);
+        Ok(result)
     }
 
     pub fn records(&self, id: &SessionId, after: u64, limit: usize) -> Result<Value, AgentError> {
+        #[cfg(unix)]
         self.lookup(id)?.ok_or_else(session_unavailable_error)?;
         self.read(id, |log| {
             let page = log.page(after, limit)?;
-            let mut rows = Vec::new();
+            let mut rows = Vec::with_capacity(page.len());
             for source in &page {
                 let item = context_item_value(source.item());
                 let preview: String = item["text"]
@@ -299,45 +336,118 @@ impl AppendOnlySessionStore {
                 .last()
                 .map(SourceRecord::sequence)
                 .filter(|n| *n < log.last);
-            Ok(json!({"version":log.version(),"records":rows,"next_after":next}))
+            let mut result = json!({"version":self.version(log),"next_after":next});
+            result["records"] = Value::Array(rows);
+            Ok(result)
         })
     }
 
     /// No version means preview only. Apply always recomputes the plan under lock.
+    #[cfg(unix)]
     pub fn delete_records(
         &self,
         id: &SessionId,
         selected: &[u64],
         version: Option<&str>,
     ) -> Result<Value, AgentError> {
-        if version.is_some() && self.mode == UnixStoreMode::Inspect {
+        if version.is_some() && self.mode == StoreMode::Inspect {
             return Err(store_error("session store is read-only"));
         }
         let entry = self.lookup(id)?.ok_or_else(session_unavailable_error)?;
-        let exclusive = version.is_some() || self.mode == UnixStoreMode::Normal;
+        let exclusive = version.is_some() || self.mode == StoreMode::Normal;
         let _lease = self.lease(id, exclusive)?;
         if self.lookup(id)?.as_ref() != Some(&entry) {
             return Err(invalid());
         }
-        let log = Log::open(self.body(id, false)?, entry.clone(), false)?;
-        if version.is_some_and(|v| v != log.version()) {
+        let log = Log::fold(self.body(id, false)?, entry)?;
+        self.plan_records(&log, selected, version)
+    }
+
+    /// Recompute a deletion preview under a shared lease. Even a matching
+    /// version is only a precondition for inspection, never write authority.
+    #[cfg(windows)]
+    pub fn preview_delete(
+        &self,
+        id: &SessionId,
+        selected: &[u64],
+        expected_version: Option<&str>,
+    ) -> Result<Value, AgentError> {
+        self.read(id, |log| self.plan_records(log, selected, expected_version))
+    }
+
+    fn prepare_rewrite<'a>(
+        &self,
+        log: &'a Log,
+        selected: &[u64],
+        version: Option<&str>,
+    ) -> Result<(String, Plan<'a>, Entry), AgentError> {
+        let current = self.version(log);
+        if version.is_some_and(|v| v != current) {
             return Err(store_error("stale version; preview again"));
         }
-        let plan = Plan::build(&log, selected)?;
+        let mut plan = Plan::build(log, selected)?;
+        let target = Entry {
+            id: log.entry.id.clone(),
+            project: log.entry.project.clone(),
+            title: plan.title.take(),
+            revision: plan.checkpoint.logical_revision(),
+            generation: self.index()?.epoch.checked_add(1).ok_or_else(invalid)?,
+        };
+        Ok((current, plan, target))
+    }
+
+    #[cfg(all(windows, test))]
+    pub(in crate::append) fn stage_fixture_rewrite(
+        &self,
+        log: &Log,
+        selected: &[u64],
+        version: &str,
+        directory: &nxa_windows::ntfs::PrivateDirectory,
+    ) -> Result<(), AgentError> {
+        let (_, plan, target) = self.prepare_rewrite(log, selected, Some(version))?;
+        let mut stage = directory.stage_new().map_err(io_error)?;
+        plan.emit(&target, &mut |bytes| {
+            stage.write_all(bytes).map_err(io_error)
+        })?;
+        let name = std::ffi::OsStr::new("events.new");
+        let published = stage.publish_new(name).map_err(io_error)?;
+        let stream = directory.open_stream(name).map_err(io_error)?;
+        if stream.stamp().map_err(io_error)?.identity() != published.identity() {
+            return Err(invalid());
+        }
+        let staged = Log::fold(host::DataFile::new(stream), target)?;
+        plan.verify_stage(&staged)
+    }
+
+    fn plan_records(
+        &self,
+        log: &Log,
+        selected: &[u64],
+        version: Option<&str>,
+    ) -> Result<Value, AgentError> {
+        let (current, plan, target) = self.prepare_rewrite(log, selected, version)?;
         let mut bytes = 0u64;
-        let mut target = entry.clone();
-        target.title = plan.title.clone();
-        target.revision = plan.checkpoint.logical_revision();
-        target.generation = self.index()?.epoch.checked_add(1).ok_or_else(invalid)?;
         plan.emit(&target, &mut |data| {
             bytes = bytes.checked_add(data.len() as u64).ok_or_else(invalid)?;
             Ok(())
         })?;
-        if version.is_some() {
-            self.publish_change(id, Some(&entry), Some(target), None, None, Some(&plan))?;
+        #[cfg(unix)]
+        let applied = version.is_some();
+        #[cfg(windows)]
+        let applied = false;
+        #[cfg(unix)]
+        if applied {
+            self.publish_change(
+                &log.entry.id,
+                Some(&log.entry),
+                Some(target),
+                None,
+                None,
+                Some(&plan),
+            )?;
         }
         Ok(
-            json!({"version":log.version(),"sequences":plan.removed,"temporary_bytes":bytes,"original_bytes":log.end,"change_bytes":bytes as i64-log.end as i64,"applied":version.is_some()}),
+            json!({"version":current,"sequences":plan.removed,"temporary_bytes":bytes,"original_bytes":log.end,"change_bytes":bytes as i64-log.end as i64,"applied":applied}),
         )
     }
 }

@@ -101,7 +101,9 @@ Tool settings use `defaults.tools` or `profiles.tui.tools` / `profiles.server.to
 
 `tools.network_access` is a boolean, default `true` (changed from the previous implicit offline local default). Explicit `--network enabled|disabled` in TUI/server overrides the operational layers before session construction and effective-config output; duplicate flags and non-boolean JSON values, including `null`, fail. False disables external IP networking for tool subprocesses, not provider networking or discovery. Local online exec shares host reachability; container online exec retains the experimental public-egress policy. Disabled containers use a gateway with `--network none` and local-only readiness. Network policy belongs to the session owner and is deliberately omitted from v2 file-worker budget messages; this addition requires no worker protocol/image rebuild. User provider/model configuration and Web mutations cannot change it. See [network boundaries](../design/16-tool-network-access.md).
 
-Launch defaults use `defaults.launch` or the selected profile’s `launch`: `execution` (`local`/`container`), `strict_tools`, `tools_root`, `server_port`, `server_tools` (`fake`/`real`), `session_store`, and `auth_token_env` (environment-variable name only). Explicit CLI options take precedence. A missing field or JSON `null` is treated as omitted and inherits the preceding layer; `null` does not clear an inherited value. `server_port` is a `u16` (0–65535); `server_tools`, `server_port`, `session_store`, and `auth_token_env` affect only the server, while `execution`, `strict_tools`, and `tools_root` are consumed by the frontends that support them. Relative `tools_root` and `session_store` paths are interpreted from the process working directory. Path strings must be nonempty, at most 4096 bytes, and contain no NUL; environment-variable names must be 1–128 ASCII letters, digits, or underscores. Container image references remain in the existing user configuration or CLI and retain their existing startup validation. Launch values are startup defaults; strict mode can only be tightened by configuration, and authorization/workspace validation remains in the existing execution paths. Configuration stores no bearer-token value.
+Launch defaults use `defaults.launch` or the selected profile’s `launch`: `execution` (`local`/`container`), `strict_tools`, `tools_root`, `server_port`, `server_tools` (`none`/`real`; default `none`), `session_store`, and `auth_token_env` (environment-variable name only). Explicit CLI options take precedence. A missing field or JSON `null` is treated as omitted and inherits the preceding layer; `null` does not clear an inherited value. `server_port` is a `u16` (0–65535); `server_tools`, `server_port`, `session_store`, and `auth_token_env` affect only the server, while `execution`, `strict_tools`, and `tools_root` are consumed by the frontends that support them. The server CLI `--tools` accepts `none` or `real`, defaults to `none`, and rejects legacy `fake`/`fakes` values with guidance to use `none`/`--tools none`; configuration rejects legacy `server_tools` values `fake`/`fakes` with guidance to use `none` instead of reinterpreting them. With `none`, the server registers no workspace tools, loads no project catalog, and exposes no workspace paths; container and benchmark selection require `real`. Relative `tools_root` and `session_store` paths are interpreted from the process working directory. Path strings must be nonempty, at most 4096 bytes, and contain no NUL; environment-variable names must be 1–128 ASCII letters, digits, or underscores. Container image references remain in the existing user configuration or CLI and retain their existing startup validation. Launch values are startup defaults; strict mode can only be tightened by configuration, and authorization/workspace validation remains in the existing execution paths. Configuration stores no bearer-token value.
+
+Native Windows uses the verified Local AppData checkout store instead of arbitrary `session_store` paths; `--session-store` at launch and custom `session_store` values are rejected. Standalone Windows Server history is opt-in with `--history-default --tools-root DIR` (plus `--tools real --strict-tools`), and maintenance uses `nxa sessions ... --project DIR`.
 
 Both frontends accept `--check-config` and `--print-effective-config`. Effective output is plain JSON with `runtime`, `provider`, `server`, `tools`, `launch`, and `tui` objects, without comments. This diagnostic output is the resolved operational-configuration snapshot, including the explicit tool-network CLI override, not other final startup arguments or user-config image selection. Unknown keys, duplicate keys, unsupported revisions, malformed files, and invalid values (including inactive profiles) fail explicitly. Files are limited to 65,536 bytes, enforced during bounded reads before parsing. An absent conventional system base is allowed; an explicitly configured base or overlay that cannot be read is an error.
 
@@ -113,23 +115,31 @@ The TUI reads an optional revision-1 JSONC document at `$XDG_CONFIG_HOME/nxa/tui
 {
   "revision": 1,
   "session": {
-    "source": "shared", // required on macOS and Linux; default on all platforms
-    "shared_store": "/optional/App-or-server/session-store",
-    "shared_projects": "/optional/server/projects.json",
-    "shared_default_project": "/optional/startup-workspace"
+    "source": "shared", // required; "local" is unsupported on every supported host
+    "shared_store": "/optional/App-or-server/session-store", // Unix only
+    "shared_projects": "/optional/server/projects.json",      // Unix only
+    "shared_default_project": "/optional/startup-workspace"   // Unix only
   }
 }
 ```
 
 The TUI continues sessions in the [unified store](04-session-store.md)
 at `$HOME/Library/Application Support/nxa/sessions` on macOS or
-`${XDG_STATE_HOME:-$HOME/.local/state}/nxa/sessions` on Linux. `shared_store` overrides
-`launch.session_store`, which overrides the platform default. The workspace
-must resolve to exactly one project through the catalog or an explicit
-`shared_default_project`. On interactive startup an unmapped, valid tools
-root is added to the selected catalog under its folder name. Matching uses
-the canonical path, never a parent or Git root. `source: "local"` remains
-unsupported. Relative paths resolve from the working directory.
+`${XDG_STATE_HOME:-$HOME/.local/state}/nxa/sessions` on Linux. Native
+Windows revision 6 uses the verified checkout store selected by the
+workspace (`--tools-root` or the current directory); a valid workspace opens
+it without preconfiguration, and workspaces are isolated by NTFS checkout
+identity. On Windows, `shared_store`, `shared_projects`,
+`shared_default_project` and custom `launch.session_store` values are
+rejected instead of selecting another location. On Unix `shared_store`
+overrides `launch.session_store`, which overrides the platform default. The
+workspace must resolve to exactly one project through the catalog or an
+explicit `shared_default_project`. On interactive Unix startup an unmapped,
+valid tools root is added to the selected catalog under its folder name.
+Matching uses the canonical path, never a parent or Git root. `source:
+"local"` is unsupported on all unified hosts and stops startup with mapping
+guidance; legacy snapshot copying and `:session import` are removed. Relative
+paths resolve from the working directory.
 
 The catalog retains up to 32 projects within a 32 KiB document. Missing
 directories count toward capacity but cannot be used until validated again.
@@ -139,11 +149,6 @@ After removal of the highest numbered project, revision 1 `projects.json`
 can include an optional `next` counter to prevent ID reuse. It must exceed
 the highest retained sequence unless the ID space is exhausted. Older clients
 that reject unknown fields cannot read catalogs containing this counter.
-
-Other platforms retain the snapshot workflow: shared mode copies selected
-history into TUI-local storage, and `source: "local"` disables the shared
-view. With no shared source, shared mode lists workspace-scoped local history.
-Unavailable mappings may produce a partial listing.
 
 `shared_projects` names the source server's `projects.json` for either custom store setting. Named project IDs are excluded without this mapping. Only the platform default store uses the catalog beside the conventional user configuration. The TUI never substitutes its own configuration override for an unknown server catalog.
 
@@ -218,6 +223,21 @@ are validated as bounded nonempty strings, not as immutable digests, because
 local tags are resolved to Docker image IDs at container startup. CLI image
 flags override their respective config fields. Startup only inspects local
 images; it never pulls or builds them.
+
+### Free (Auto) built-in boundary
+
+Free (Auto) is currently a runtime-only binding, not an entry in revision-2
+provider/model documents. Its provider identity is `@free` and its model
+identities are `free/<source>/<model>`. Local provider and model IDs permit
+only letters, digits, `-` and `_`, and every configured provider carries an
+environment or stored credential reference, so these identities cannot be
+saved in `providers` or `models`. Server, TUI and Web synthesize the Free
+choice independently; the Server enforces bearer authentication and restricts
+the model to the reviewed Kilo and Vireonix routes.
+
+Do not represent Free with a fake credential or permit arbitrary keyless
+endpoints through user configuration. Free selection is not durable across
+processes and Web consent is not persisted.
 
 ### Provider task reasoning effort
 

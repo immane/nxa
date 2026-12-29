@@ -420,14 +420,6 @@ pub trait SessionStore {
         Err(store_error("session deletion is unsupported by this store"))
     }
 
-    /// Explicitly reads and imports legacy session storage, returning the number
-    /// of sessions imported. Stores without legacy import support fail explicitly.
-    fn import_legacy_sessions(&mut self) -> Result<usize, AgentError> {
-        Err(store_error(
-            "legacy session import is unsupported by this store",
-        ))
-    }
-
     /// Authorize an explicit restore and materialize remote history if needed.
     /// Called under the same store lock as recovery, never for ordinary reads.
     fn prepare_restore(&mut self, _session: &SessionId) -> Result<(), AgentError> {

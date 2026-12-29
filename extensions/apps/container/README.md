@@ -72,10 +72,9 @@ Changing grants or images still requires restarting the server.
 
 ### macOS app
 
-Once a project is open, the desktop launcher stops forcing local execution and
-passes the project root to the server, which resolves the configured execution
-mode. Before any project is selected, the service still runs locally with fake
-tools so the in-app folder picker works. If the configured container cannot
+The desktop launcher requests real tools. The server uses the selected project
+or the default `~/nxa-workspace` and resolves the configured execution mode.
+If the configured container cannot
 start, the app reports a stopped service and points at the log; it does not
 retry with local execution.
 

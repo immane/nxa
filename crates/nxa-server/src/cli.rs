@@ -45,7 +45,7 @@ const MAX_CONNECTIONS: usize = 64;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: nxa-server [--port N] [--config PATH] [--base-config PATH] [--config-overlay PATH ...] [--check-config|--print-effective-config] [--session-store DIRECTORY] [--tools fake|real] [--tools-root PATH] [--strict-tools] [--network enabled|disabled] [--execution local|container] [--gateway-image IMAGE@sha256:DIGEST] [--container-image IMAGE@sha256:DIGEST] [--benchmark-pilot] [--auth-token-env NAME] [--help]"
+        "usage: nxa-server [--port N] [--config PATH] [--base-config PATH] [--config-overlay PATH ...] [--check-config|--print-effective-config] [--session-store DIRECTORY] [--tools none|real] [--tools-root PATH] [--strict-tools] [--network enabled|disabled] [--execution local|container] [--gateway-image IMAGE@sha256:DIGEST] [--container-image IMAGE@sha256:DIGEST] [--benchmark-pilot] [--auth-token-env NAME] [--help]"
     );
     eprintln!("  Serves the loopback API on 127.0.0.1:N (default {DEFAULT_PORT}).");
     eprintln!("  --config overrides NXA_CONFIG and the platform config path.");
@@ -57,7 +57,7 @@ fn usage() -> ! {
     );
     #[cfg(unix)]
     eprintln!(
-        "  --session-store opts into private original-source and tool-operation records in a dedicated directory; no session restore API."
+        "  --session-store opts into private revision-6 session history in a dedicated directory."
     );
     eprintln!("  --benchmark-pilot enables isolated benchmark execution requirements.");
     eprintln!(
@@ -65,15 +65,19 @@ fn usage() -> ! {
     );
     #[cfg(unix)]
     eprintln!(
-        "  --tools real executes filesystem tools and sandboxed host_exec with --tools-root as the project (default: working directory);"
+        "  --tools real executes filesystem tools and sandboxed host_exec with --tools-root as the project (local default: ~/nxa-workspace);"
     );
     #[cfg(unix)]
     eprintln!(
-        "  real tools default to development mode; --strict-tools requires approval for writes/exec. The default --tools fake disables workspace tools."
+        "  real tools default to development mode; --strict-tools requires approval for writes/exec. The default --tools none disables workspace tools."
     );
     #[cfg(not(unix))]
     eprintln!(
         "  Windows: --tools real --strict-tools enables project-local read/list only. Development, container, and --session-store are unavailable."
+    );
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    eprintln!(
+        "  --history-default opts into private revision-6 history for the verified --tools-root checkout; it requires --tools real --strict-tools."
     );
     #[cfg(all(
         target_os = "windows",
@@ -102,6 +106,28 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
+#[cfg(unix)]
+fn desktop_project(path: &std::path::Path) -> Option<PathBuf> {
+    if !path.is_absolute() || !path.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    crate::projects::validate_project_root(path).ok()
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn desktop_credential() -> String {
+    use std::io::Read;
+
+    let mut credential = [0; 64];
+    if std::io::stdin().lock().read_exact(&mut credential).is_err()
+        || !credential.iter().all(u8::is_ascii_hexdigit)
+    {
+        eprintln!("nxa-server: Windows desktop handoff credential is missing or invalid");
+        std::process::exit(1);
+    }
+    String::from_utf8(credential.to_vec()).expect("verified ASCII")
+}
+
 /// CLI outcome: run with a port, or print usage and exit. Splitting the
 /// decision from the exit keeps every rejection path unit-testable.
 // The startup parser constructs this once; boxing its owned arguments would
@@ -124,11 +150,14 @@ enum CliAction {
         auth_token_env: Option<String>,
         benchmark_pilot: bool,
         session_store: Option<String>,
+        history_default: bool,
         base_config: Option<PathBuf>,
         config_overlays: Vec<PathBuf>,
         check_config: bool,
         print_effective_config: bool,
     },
+    /// Print the obsolete tool-mode migration diagnostic and exit 2.
+    ObsoleteToolsMode,
     /// Print usage and exit 2.
     Usage,
 }
@@ -147,6 +176,7 @@ fn parse_args(argv: &[String]) -> CliAction {
     let mut auth_token_env = None;
     let mut benchmark_pilot = false;
     let mut session_store = None;
+    let mut history_default = false;
     let mut base_config = None;
     let mut config_overlays = Vec::new();
     let mut check_config = false;
@@ -191,6 +221,17 @@ fn parse_args(argv: &[String]) -> CliAction {
                     }
                     _ => return CliAction::Usage,
                 };
+            }
+            "--history-default" => {
+                if !cfg!(all(
+                    target_os = "windows",
+                    target_arch = "x86_64",
+                    target_env = "msvc"
+                )) || history_default
+                {
+                    return CliAction::Usage;
+                }
+                history_default = true;
             }
             "--benchmark-pilot" => {
                 if benchmark_pilot {
@@ -262,7 +303,8 @@ fn parse_args(argv: &[String]) -> CliAction {
             "--print-effective-config" => print_effective_config = true,
             "--tools" => match args.next().map(String::as_str) {
                 Some("real") => tools = Some(nxa_config::ServerToolsMode::Real),
-                Some("fake") => tools = Some(nxa_config::ServerToolsMode::Fake),
+                Some("none") => tools = Some(nxa_config::ServerToolsMode::Disabled),
+                Some("fake" | "fakes") => return CliAction::ObsoleteToolsMode,
                 _ => return CliAction::Usage,
             },
             "--tools-root" => match args.next() {
@@ -271,6 +313,9 @@ fn parse_args(argv: &[String]) -> CliAction {
             },
             _ => return CliAction::Usage,
         }
+    }
+    if history_default && session_store.is_some() {
+        return CliAction::Usage;
     }
     CliAction::Run {
         network_access,
@@ -286,6 +331,7 @@ fn parse_args(argv: &[String]) -> CliAction {
         auth_token_env,
         benchmark_pilot,
         session_store,
+        history_default,
         base_config,
         config_overlays,
         check_config,
@@ -359,7 +405,7 @@ fn bootstrap_failure(error: BootstrapError) -> ! {
             );
             2
         }
-        BootstrapError::WindowsSessionStoreUnavailable => {
+        BootstrapError::WindowsSessionStorePathUnsupported => {
             eprintln!("nxa-server: --session-store is unavailable in the Windows native server");
             2
         }
@@ -414,7 +460,7 @@ pub fn run(argv: &[String]) {
     {
         let path = std::path::Path::new(path);
         #[cfg(unix)]
-        let valid = crate::projects::validate_project_root(path).is_ok();
+        let valid = desktop_project(path).is_some();
         #[cfg(not(unix))]
         let valid =
             nxa_tools::windows_workspace_read_tools(path, &nxa_config::ToolsSettings::default())
@@ -439,6 +485,7 @@ pub fn run(argv: &[String]) {
         auth_token_env,
         benchmark_pilot,
         session_store,
+        history_default,
         base_config,
         config_overlays,
         check_config,
@@ -458,6 +505,7 @@ pub fn run(argv: &[String]) {
             auth_token_env,
             benchmark_pilot,
             session_store,
+            history_default,
             base_config,
             config_overlays,
             check_config,
@@ -476,13 +524,20 @@ pub fn run(argv: &[String]) {
             auth_token_env,
             benchmark_pilot,
             session_store,
+            history_default,
             base_config,
             config_overlays,
             check_config,
             print_effective_config,
         ),
+        CliAction::ObsoleteToolsMode => {
+            eprintln!("nxa-server: obsolete tool mode; use --tools none");
+            std::process::exit(2);
+        }
         CliAction::Usage => usage(),
     };
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    debug_assert!(!history_default);
     let request = LaunchRequest {
         config: explicit_config,
         base_config,
@@ -501,7 +556,57 @@ pub fn run(argv: &[String]) {
         session_store,
         settings_profile: None,
     };
-    let mut loaded = load_configuration(&request).unwrap_or_else(|error| bootstrap_failure(error));
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let (windows_desktop_handoff, wants_webview_profile) =
+        match std::env::var("NXA_WINDOWS_DESKTOP_HANDOFF").as_deref() {
+            Ok("1") => (true, false),
+            Ok("2") => (true, true),
+            _ => (false, false),
+        };
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    ))]
+    let (request, loaded, desktop_token) = if windows_beta
+        && wants_webview_profile
+        && request.tools_root.is_none()
+        && !check_config
+        && !print_effective_config
+    {
+        if request.port != Some(0) || request.auth_token_env.is_some() {
+            eprintln!(
+                "nxa-server: Windows desktop handoff requires an ephemeral port and private stdin credential"
+            );
+            std::process::exit(2);
+        }
+        if request.tools != Some(nxa_config::ServerToolsMode::Real)
+            || !request.strict_tools
+            || request.session_store.is_some()
+            || request.execution == Some(ExecutionMode::Container)
+            || request.gateway_image.is_some()
+            || request.workload_image.is_some()
+            || request.benchmark_pilot
+        {
+            bootstrap_failure(BootstrapError::WindowsBetaRequiresStrictStartupProject);
+        }
+        let token = desktop_credential();
+        let mut request = request;
+        let loaded = nxa_bootstrap::load_windows_desktop_configuration(&mut request);
+        (request, loaded, Some(token))
+    } else {
+        let loaded = load_configuration(&request);
+        (request, loaded, None)
+    };
+    #[cfg(not(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        feature = "windows-beta"
+    )))]
+    let loaded = load_configuration(&request);
+    let mut loaded = loaded.unwrap_or_else(|error| bootstrap_failure(error));
     for notice in loaded.take_notices() {
         eprintln!("nxa-server: {notice}");
     }
@@ -516,13 +621,6 @@ pub fn run(argv: &[String]) {
     let resolved =
         resolve_launch(&loaded, &request).unwrap_or_else(|error| bootstrap_failure(error));
     let needs_auth = resolved.tools_real || !resolved.config.providers().is_empty();
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    let (windows_desktop_handoff, wants_webview_profile) =
-        match std::env::var("NXA_WINDOWS_DESKTOP_HANDOFF").as_deref() {
-            Ok("1") => (true, false),
-            Ok("2") => (true, true),
-            _ => (false, false),
-        };
     let env_token = || match resolved.auth_token_env.as_deref() {
         Some(name) => match std::env::var(name) {
             Ok(value) => match crate::server::validate_auth_token(&value) {
@@ -545,22 +643,15 @@ pub fn run(argv: &[String]) {
     };
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let token = if windows_desktop_handoff {
-        use std::io::Read;
-
         if resolved.port != 0 || resolved.auth_token_env.is_some() {
             eprintln!(
                 "nxa-server: Windows desktop handoff requires an ephemeral port and private stdin credential"
             );
             std::process::exit(2);
         }
-        let mut credential = [0; 64];
-        if std::io::stdin().lock().read_exact(&mut credential).is_err()
-            || !credential.iter().all(u8::is_ascii_hexdigit)
-        {
-            eprintln!("nxa-server: Windows desktop handoff credential is missing or invalid");
-            std::process::exit(1);
-        }
-        Some(String::from_utf8(credential.to_vec()).expect("verified ASCII"))
+        #[cfg(not(feature = "windows-beta"))]
+        let desktop_token = None;
+        Some(desktop_token.unwrap_or_else(desktop_credential))
     } else {
         env_token()
     };
@@ -586,25 +677,37 @@ pub fn run(argv: &[String]) {
     } = resolved;
     // These are consumed by platform/feature-specific startup branches below.
     let _ = (&gateway_image, &workload_image, windows_beta);
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    let managed_history = {
+        if history_default && (!tools_real || !strict_tools || tools_root.is_none()) {
+            eprintln!(
+                "nxa-server: --history-default requires --tools real --strict-tools --tools-root DIR"
+            );
+            std::process::exit(2);
+        }
+        history_default || (windows_beta && windows_desktop_handoff)
+    };
     #[cfg(unix)]
     let desktop_launcher =
         std::env::var_os("NXA_DESKTOP_LAUNCHER").is_some_and(|value| value == "1");
     #[cfg(unix)]
     let tools_root = tools_real.then(|| {
-        let root = tools_root.as_deref().unwrap_or(".");
-        if desktop_launcher {
-            crate::projects::validate_project_root(std::path::Path::new(root)).unwrap_or_else(
-                |_| {
-                    eprintln!("nxa-server: desktop project directory is not an allowed root");
-                    std::process::exit(2);
-                },
-            )
-        } else {
-            std::fs::canonicalize(root).unwrap_or_else(|error| {
-                eprintln!("nxa-server: real tool root is unusable ({error}): {root}");
-                std::process::exit(1);
-            })
+        if desktop_launcher || (tools_root.is_none() && execution == ExecutionMode::Local) {
+            let root = match tools_root.as_deref() {
+                Some(path) => desktop_project(std::path::Path::new(path)),
+                None => crate::projects::default_workspace(),
+            };
+            return root.unwrap_or_else(|| {
+                eprintln!("nxa-server: startup workspace unavailable; specify --tools-root DIR");
+                std::process::exit(2);
+            });
         }
+        // Standalone container launches retain their existing working directory.
+        let root = tools_root.as_deref().unwrap_or(".");
+        std::fs::canonicalize(root).unwrap_or_else(|error| {
+            eprintln!("nxa-server: real tool root is unusable ({error}): {root}");
+            std::process::exit(1);
+        })
     });
     let history = open_server_history(session_store.as_deref())
         .unwrap_or_else(|error| bootstrap_failure(error));
@@ -726,17 +829,18 @@ pub fn run(argv: &[String]) {
                 "disabled"
             }
         );
-        // Fail fast on an unreadable jail: a missing default working
-        // directory and an explicit bad root are both startup errors.
+        // Fail fast on an unreadable jail before accepting sessions.
         #[cfg(unix)]
         let root = tools_root.expect("real tools resolved before opening history");
         #[cfg(not(unix))]
-        let root = tools_root.unwrap_or_else(|| ".".to_owned());
-        #[cfg(not(unix))]
-        let root = std::path::absolute(&root).unwrap_or_else(|_| {
-            eprintln!("nxa-server: Windows project directory must be an absolute NTFS path");
-            std::process::exit(2);
-        });
+        let root = tools_root
+            .map_or_else(crate::projects::default_workspace, |path| {
+                std::path::absolute(path).ok()
+            })
+            .unwrap_or_else(|| {
+                eprintln!("nxa-server: Windows project directory must be an absolute NTFS path");
+                std::process::exit(2);
+            });
         let mode = match execution {
             ExecutionMode::Local if strict_tools => ToolsMode::RealFiles { root: root.clone() },
             ExecutionMode::Local => ToolsMode::Development { root: root.clone() },
@@ -848,18 +952,21 @@ pub fn run(argv: &[String]) {
                 eprintln!("nxa-server: Windows Beta command setup failed ({error})");
                 std::process::exit(1);
             }
-            if windows_desktop_handoff {
-                let store = nxa_session::WindowsSessionStore::open_for_project(&root)
-                    .unwrap_or_else(|error| {
-                        eprintln!(
-                            "nxa-server: Windows desktop history could not be opened ({error})"
-                        );
-                        std::process::exit(1);
-                    });
-                if let Err(error) = server.set_windows_session_store(store) {
-                    eprintln!("nxa-server: Windows desktop history could not be bound ({error})");
-                    std::process::exit(1);
-                }
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if managed_history {
+            let store = nxa_bootstrap::open_windows_managed_history(
+                std::path::Path::new(&root),
+                nxa_bootstrap::WindowsHistoryMode::Normal,
+            )
+            .unwrap_or_else(|error| bootstrap_failure(error));
+            let desktop_selection = windows_desktop_handoff && (windows_beta || history_default);
+            if let Err(error) = server.set_windows_managed_session_store(store, desktop_selection) {
+                eprintln!(
+                    "nxa-server: Windows managed history could not be bound ({})",
+                    error.message()
+                );
+                std::process::exit(1);
             }
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -1182,7 +1289,9 @@ mod cov_main_args {
                 tools_root,
                 ..
             } => (port, config, tools, tools_root),
-            CliAction::Usage => panic!("expected a run action for {args:?}"),
+            CliAction::ObsoleteToolsMode | CliAction::Usage => {
+                panic!("expected a run action for {args:?}")
+            }
         }
     }
 
@@ -1475,13 +1584,30 @@ mod cov_main_args {
         );
     }
 
-    /// `--tools` selects the executor with no root by default; `fake` is
+    /// `--tools` selects the executor with no root by default; `none` is
     /// explicit and equivalent to omitting the flag.
     #[test]
-    fn tools_flag_selects_fake_by_default_and_real_on_request() {
+    fn tools_flag_selects_none_by_default_and_real_on_request() {
         assert_eq!(tools(&[]), (false, None));
-        assert_eq!(tools(&["--tools", "fake"]), (false, None));
+        assert_eq!(tools(&["--tools", "none"]), (false, None));
         assert_eq!(tools(&["--tools", "real"]), (true, None));
+        assert!(matches!(
+            parse_args(&argv(&["--tools", "none"])),
+            CliAction::Run {
+                tools: Some(nxa_config::ServerToolsMode::Disabled),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn legacy_fake_tools_are_rejected_with_migration_message() {
+        for legacy in ["fake", "fakes"] {
+            assert!(matches!(
+                parse_args(&argv(&["--tools", legacy])),
+                CliAction::ObsoleteToolsMode
+            ));
+        }
     }
 
     /// `--tools-root` names the jail explicitly and combines with `--tools

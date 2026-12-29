@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="ライセンス: MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="ステージ: ベータ" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="ステージ: ベータ" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -171,7 +171,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## はじめに
 
-**macOS または Linux でアップグレードする場合:** まず[リリースノート](../releases/v0.6.0-beta.md)をお読みください。下記のインストーラーは `v0.6.0-beta` を取得し、v0.5.4-beta.1 の設定、保存済みセッション、プラグインの許可を維持します。v0.5.2-beta.4 以前からアップグレードする場合は、まず[アップグレードガイド](../releases/v0.5.2-beta.1.md)をお読みください。スタンドアロンの移行スクリプトは macOS 専用です。
+**macOS または Linux でアップグレードする場合:** まず[リリースノート](../releases/v0.6.0-beta.md)をお読みください。下記のインストーラーは `v0.6.0-beta` を取得し、v0.5.4-beta.1 の設定、保存済みセッション、プラグインの許可を維持します。v0.5.2-beta.4 以前からアップグレードする場合は、まず[アップグレードガイド](../releases/v0.5.2-beta.1.md)をお読みください。スタンドアロンの移行スクリプトは macOS 専用でしたが、削除されました。保存形式がリビジョン 5 以前の場合は、[バックアップを取ってから新しく始めてください](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)。古いスナップショットのインポートや変換には対応していません。
 
 **ターミナル · macOS Apple Silicon / Linux x86_64**
 
@@ -354,7 +354,7 @@ sequenceDiagram
 
 ## プロジェクトの状態
 
-**v0.6.0-beta はリリースされました。** `0.6.x` 系列は修正と互換性に重点を置いています。アプリケーションレベルの拡張制御は引き続き実験的でオプトインです。[リリースノート](../releases/v0.6.0-beta.md)、[プラットフォームチェックとリリース記録](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)、[コントリビュートガイド](../../CONTRIBUTING.md)を参照してください。
+**v0.6.1-beta.** `0.6.x` 系列は修正と互換性に重点を置いています。アプリケーションレベルの拡張制御は引き続き実験的でオプトインです。[リリースノート](../releases/v0.6.0-beta.md)、[プラットフォームチェックとリリース記録](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)、[コントリビュートガイド](../../CONTRIBUTING.md)を参照してください。
 
 ### テストとエビデンス
 

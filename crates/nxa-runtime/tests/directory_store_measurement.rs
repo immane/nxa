@@ -5,9 +5,15 @@
 //! Run with `cargo test -p nxa-runtime --test directory_store_measurement
 //! --locked --offline -- --ignored --nocapture`. Each sample starts with an
 //! empty directory and one run: one fixed read call per model turn, followed
-//! by a stop turn. Timings include submit, provider/tool doubles, runtime,
-//! event draining and durable store writes, but not setup or cleanup. Compare
-//! only runs on the same machine, filesystem, build profile and cache state.
+//! by a stop turn. On Unix the fixture opens the indexed revision-6
+//! append-only store in normal writer mode (`DirectorySessionStore::open_unix`
+//! with `UnixStoreMode::Normal`, scoped to the default project); other targets
+//! keep the directory snapshot store until a native revision-6 writer is
+//! available. Output labels the backend; do not compare timings across
+//! backends. Timings include submit, provider/tool doubles, runtime, event
+//! draining and durable store writes, but not setup or cleanup. Compare only
+//! runs on the same machine, filesystem, build profile, backend and cache
+//! state.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,11 +24,14 @@ use nxa_core::{
     CallCandidate, CommandReply, EffectState, EventPayload, Evidence, ExecutionStatus,
     FinishReason, Limits, M0_REVISION, ModelInstructions, ModelRequest, PersistenceState,
     ProviderCapabilities, ProviderContext, ProviderEvent, ProviderPort, RequestId, RunOutcome,
-    SessionId, SubmitCommand, ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort,
+    SessionId, SessionStore, SubmitCommand, ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort,
     ToolRegistration, ToolSpec, TurnFinished, Usage, UsageFinality,
 };
 use nxa_runtime::{Policy, Runtime, RuntimeConfig};
+#[cfg(unix)]
 use nxa_session::DirectorySessionStore;
+#[cfg(unix)]
+use nxa_session::UnixStoreMode;
 
 struct Provider {
     remaining: AtomicUsize,
@@ -129,6 +138,34 @@ impl Drop for TempDirectory {
     }
 }
 
+#[cfg(unix)]
+fn open_measurement_store(root: PathBuf) -> (Box<dyn SessionStore + Send>, &'static str) {
+    let store = DirectorySessionStore::open_unix(&root, UnixStoreMode::Normal)
+        .expect("open revision-6 Unix normal store")
+        .for_project("default")
+        .expect("scope default project");
+    assert!(
+        store.indexed(),
+        "measurement requires the indexed revision-6 store"
+    );
+    (Box::new(store), "unix-v6-indexed-normal")
+}
+
+#[cfg(not(unix))]
+fn open_measurement_store(root: PathBuf) -> (Box<dyn SessionStore + Send>, &'static str) {
+    let local = root.join("local-app-data");
+    let project = root.join("project");
+    std::fs::create_dir_all(&local).expect("local app data directory");
+    std::fs::create_dir_all(&project).expect("project checkout directory");
+    let store = nxa_session::WindowsManagedStore::open_at_for_tests(&local, &project)
+        .expect("open revision-6 Windows store");
+    assert!(
+        store.indexed(),
+        "measurement requires the indexed revision-6 store"
+    );
+    (Box::new(store), "windows-v6-indexed-normal")
+}
+
 #[test]
 #[ignore = "manual offline performance measurement; no wall-clock threshold"]
 fn directory_store_full_runtime_scaling() {
@@ -138,7 +175,7 @@ fn directory_store_full_runtime_scaling() {
         .expect("executor");
     for count in [16_u32, 64, 256, 512] {
         let directory = TempDirectory::new();
-        let store = DirectorySessionStore::open(directory.0.join("store")).expect("open store");
+        let (store, backend) = open_measurement_store(directory.0.join("store"));
         let provider = Arc::new(Provider {
             remaining: AtomicUsize::new(count as usize),
             calls: AtomicUsize::new(0),
@@ -165,7 +202,7 @@ fn directory_store_full_runtime_scaling() {
             provider.clone(),
             vec![ToolRegistration::read(tool.clone())],
             ModelInstructions::default(),
-            Box::new(store),
+            store,
         )
         .expect("runtime wiring");
         let elapsed = executor.block_on(async {
@@ -204,9 +241,9 @@ fn directory_store_full_runtime_scaling() {
                 RunOutcome::Completed,
                 "run failed: {finished:?}"
             );
-            assert_ne!(
+            assert_eq!(
                 finished.persistence(),
-                PersistenceState::SaveFailed,
+                PersistenceState::Saved,
                 "persistence failed: {finished:?}"
             );
             elapsed
@@ -214,7 +251,7 @@ fn directory_store_full_runtime_scaling() {
         assert_eq!(tool.calls.load(Ordering::SeqCst), count as usize);
         assert_eq!(provider.calls.load(Ordering::SeqCst), count as usize + 1);
         println!(
-            "calls={count} elapsed_ms={:.3} ms_per_call={:.3}",
+            "backend={backend} calls={count} elapsed_ms={:.3} ms_per_call={:.3}",
             elapsed.as_secs_f64() * 1000.0,
             elapsed.as_secs_f64() * 1000.0 / f64::from(count)
         );

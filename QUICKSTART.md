@@ -22,11 +22,12 @@ add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile if needed,
 or run `~/.local/bin/nxa` immediately. Windows installs under
 `%LOCALAPPDATA%\Programs\nxa\bin` and updates your user PATH.
 
-Run `nxa` in a project. With no model, the TUI opens **Connect a provider**.
-Choose **Free (Auto)** for keyless online access, or pick a service and
-press Enter, then paste a key and press Enter. A detected
-environment variable can be used by pressing Enter without pasting; only its
-name is saved. Local Ollama needs no key. Connecting requests the model
+Run `nxa` in a project. With a configured model, the TUI opens the real
+workspace directly. With no model, it opens **Connect a provider** and never
+starts a simulated conversation. Choose **Free (Auto)** for keyless online
+access, or pick a service and press Enter, then paste a key and press Enter. A
+detected environment variable can be used by pressing Enter without pasting;
+only its name is saved. Local Ollama needs no key. Connecting requests the model
 directory, not a chat completion. A recommended available model is selected
 automatically; otherwise choose one with the arrow keys. If discovery fails,
 retry or press Tab to enter an unverified model ID. Esc skips setup; submitting
@@ -38,7 +39,7 @@ optional Unix `nxa config` wizard (Python 3).
 ## Status snapshot
 
 - See `git status` and `git log` for the current worktree and revision.
-- Implementation stage: **0.6.0-beta**, built on the M0 runtime:
+- Implementation stage: **0.6.1-beta**, built on the M0 runtime:
   Chat Completions, OpenAI Responses, and Anthropic Messages adapters
   (`nxa-openai`, HTTP or
   HTTPS through verified TLS) and development-mode file
@@ -97,6 +98,10 @@ and may incur provider charges.
 | macOS arm64 | `sh scripts/package-macos-dmg.sh` | One DMG: native App, embedded Web, TUI, Server, live one-shot and both Headless modes |
 | Linux x86_64 | `python3 scripts/package-release.py --offline` | One `.tar.gz`: minified embedded Web through Server, TUI, live one-shot and both Headless modes; no desktop App |
 | Windows 11 x64 | `python -B packaging/windows/build.py --fetch-build-sdk --output-dir dist` | One portable ZIP: `nxa.exe` desktop App and the shared `nxa-cli.exe` console/backend ([prerequisites](packaging/windows/README.md)) |
+
+On Windows, `nxa.exe` opens `%USERPROFILE%\nxa-workspace` on first launch.
+Use **Open Project…** in the tray to change the remembered startup folder.
+The console still uses the working directory you launch it from.
 
 For a CI build without publication, run **Release** on the desired source ref
 and leave `tag` blank. Download the three platform artifacts and their SHA-256
@@ -244,9 +249,12 @@ the installed app version. The
 menu can also restart the server, show logs, or quit (which stops the server).
 Restart can stop a stale `nxa-server` owned by the
 current user and listening on `127.0.0.1:8471`; other listeners are left alone.
-Local tools are off until you choose **Open Project…** in the menu bar or in
-Web Settings → Projects. Confirming a folder restarts the service, interrupts
-active tasks, and remembers the folder as the startup workspace. Add or switch
+Without a saved startup folder, the macOS App creates or reuses
+`~/nxa-workspace` and starts real tools scoped to that folder. Choose
+**Open Project…** in the menu bar or in Web Settings → Projects to switch.
+Confirming a folder restarts the service and interrupts active tasks. The
+App remembers the folder once the service is ready. If the saved folder is
+missing, choose another project or **Use Default Workspace**. Add or switch
 additional project folders in the Web client without restarting.
 
 New session project assignments are stored in `session-projects.json` beside
@@ -399,9 +407,11 @@ stderr after terminal restoration, even if its earlier notice was scrolled out
 of view.
 
 The TUI uses real development tools rooted at the working directory and private
-local history. Without a model, the integrated terminal opens setup: choose
-Free after reviewing the consent prompt, or use `:connect` to add a provider.
-Startup never submits a prompt. Provider credentials are resolved at submission.
+local history. With a configured model, it opens the real workspace directly.
+Without a model, the integrated terminal opens provider setup: choose Free
+after reviewing the consent prompt, or use `:connect` to add a provider. It
+does not start a simulated conversation, and startup never submits a prompt.
+Provider credentials are resolved at submission.
 
 ## Use a configured model in the TUI
 
@@ -605,16 +615,22 @@ checked periodically, so an eligible idle session may remain until the next pass
 
 Existing startup options can also have defaults under `defaults.launch` or the
 selected profile's `launch`: `execution` (`local` or `container`),
-`strict_tools`, `tools_root`, `server_port`, `server_tools` (`fake` or `real`),
-`session_store`, and `auth_token_env` (an environment-variable **name**, never
-the token). Container image references remain in the provider/model config or
-CLI because that is where they are already stored. An explicit CLI option wins;
-otherwise launch settings apply, then the existing built-in behavior. For
-example, setting `execution` to `container` and the two image references allows
-TUI startup without repeating `--execution container`; `--execution local`
-still forces local execution. These are startup-only defaults, not hot reload or
-permission-policy overrides. `strict_tools: true` can tighten execution; config
-cannot disable strict mode selected by `--strict-tools`.
+`strict_tools`, `tools_root`, `server_port`, `server_tools` (`none` or `real`;
+default `none`), `session_store`, and `auth_token_env` (an environment-variable
+**name**, never the token). The server CLI accepts `--tools none` or
+`--tools real` and defaults to `none`; with `none`, workspace tools and the
+project catalog are disabled and no workspace path is exposed. The removed
+`fake`/`fakes` values are rejected with guidance to use `none`/`--tools none`;
+they are never reinterpreted as real tools. Container and benchmark selection
+require `--tools real`. Container image references remain in the provider/model
+config or CLI because that is where they are already stored. An explicit CLI
+option wins; otherwise launch settings apply, then the existing built-in
+behavior. For example, setting `execution` to `container` and the two image
+references allows TUI startup without repeating `--execution container`;
+`--execution local` still forces local execution. These are startup-only
+defaults, not hot reload or permission-policy overrides. `strict_tools: true`
+can tighten execution; config cannot disable strict mode selected by
+`--strict-tools`.
 
 Tool budgets belong in `defaults.tools` or `profiles.tui.tools` /
 `profiles.server.tools`: `list_entry_limit` defaults to 10,000 entries (range
@@ -633,13 +649,26 @@ than ignoring configured budgets (see [container build instructions](extensions/
 cargo run -p nxa-tui --locked --offline -- --tools-root /path/to/project
 ```
 
-`--tools-root` names the project root (default: the working directory) and
-real tools are live by default in development mode: reads, listings,
-searches, writes, patches, and sandboxed `host_exec` inside the project or
-temp directories need no approval, while file access to other paths parks on
-an approval card (`a` allows once, `s` grants that directory for the
-session, `d` denies). `host_exec` takes an `argv` array with no shell, reads
-broadly except protected credential paths, writes only the project/temp
+`--tools-root` names the project root. TUI and Headless keep their existing
+root rules. With the server default `--tools none`, workspace tools and the
+project catalog are disabled; no workspace is created or exposed. On Linux and
+macOS, a standalone `nxa server` started with
+`--tools real` and its required authentication token creates or reuses
+`~/nxa-workspace` when no CLI or configured root is selected, instead of the
+current directory. Callers that intend to use the current directory must pass
+`--tools-root "$PWD"`. Command-line `--tools-root` overrides
+`defaults.launch.tools_root`, and a missing or unusable explicitly selected
+root fails startup without falling back to the default workspace. WebVM keeps
+`/workspace`, container mode keeps its explicit selection, image, real-tool,
+and authorization requirements, and standalone Windows Beta keeps its explicit
+`--tools-root` and history requirements. The desktop app continues to reuse
+its selected startup directory. This default-workspace behavior is not yet in
+a published release. Real tools are live by default in development mode:
+reads, listings, searches, writes, patches, and sandboxed `host_exec` inside
+the project or temp directories need no approval, while file access to other
+paths parks on an approval card (`a` allows once, `s` grants that directory
+for the session, `d` denies). `host_exec` takes an `argv` array with no shell,
+reads broadly except protected credential paths, writes only the project/temp
 roots or a declared approved directory, and enables networking by default.
 `--strict-tools` restores the strict policy: project-jailed reads with
 per-call confirmation for writes and exec. File tools now bind access to
@@ -768,8 +797,9 @@ set the following in `${XDG_CONFIG_HOME:-$HOME/.config}/nxa/tui.json`
 Use the exact workspace directory. This assigns **all** `default` sessions
 to that directory. Ambiguous mappings and `source: "local"`
 stop startup. Close the session in one client before continuing in another.
-For old history, [check upgrade options](docs/contracts/04-session-store.md#moving-from-revision-5)
-before starting either client.
+For old, mixed or `.migration.json`-marked history, back up and reset the old
+store; unsupported stores are not migrated or opened, and refusal leaves them
+untouched ([clean-cut policy](docs/contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)).
 
 The macOS App uses `~/Library/Application Support/nxa/sessions`. On Linux,
 to share the TUI's default store with the browser, run from the mapped workspace:
@@ -787,36 +817,34 @@ set `shared_default_project`. This maps **all** `default` sessions in the
 source store to one workspace; use it only if they belong to that workspace.
 Unknown or unbound sessions are excluded.
 
-**Other platforms (snapshot storage only):** The TUI never locks, repairs, or
-modifies the App/Server/Web snapshot, journal, bindings, or history. Selecting a
-shared session atomically copies that history into the TUI's own local store,
-then continues there. New turns are saved only in TUI-local history and are not
-synchronized back to Web/App; deleting the local copy never deletes the source.
-In shared mode, only this workspace's local sessions can be listed, restored
-or deleted, even when the shared store is missing or unreadable. A failed
-shared read shows a notice alongside verified results. If the notice appears,
-check `session-projects.json` in the selected store and `session.shared_projects`
-for custom stores. Without a selected store, only local matches are shown
-and no warning is issued.
-If publication is interrupted, reopening the local store completes
-the transaction using its original workspace.
-`:session list` / the session picker show matching shared sessions alongside
-local ones, and restoring never replays tools or old grants.
+**Windows:** Native revision-6 shared history uses one private managed store
+per verified NTFS checkout under the current user's Local AppData. The TUI
+and its stdio child open the checkout store directly from the selected
+workspace; `session.source = "local"` and custom shared-store paths are
+rejected. Old, mixed or unsupported Windows snapshot/legacy layouts are
+refused without modifying them; back up the old store and reset it manually.
+The store layout and private access are described in the
+[session-store contract](docs/contracts/04-session-store.md). Restoring never
+replays tools or old grants.
 
-To use only TUI-local history (the pre-existing behavior, with no shared
-visibility), create `$XDG_CONFIG_HOME/nxa/tui.json` or
-`~/.config/nxa/tui.json` (override with `NXA_TUI_CONFIG`):
+Windows session inspection and maintenance use the verified project folder:
 
-```jsonc
-{
-  "revision": 1,
-  "session": {
-    "source": "local"
-  }
-}
+```powershell
+$cli = '.\nxa-cli.exe'
+$project = 'C:\path\to\checkout'
+& $cli sessions list --project $project --limit 50 --json
+& $cli sessions records SESSION_ID --project $project --after 0 --limit 50 --json
+& $cli sessions delete-records SESSION_ID --project $project --seq 12,15 --dry-run
 ```
 
-**All platforms:** For a custom shared store or explicit default-project mapping:
+List/inspection and dry-run are read-only. Apply deletion with a terminal
+confirmation or `--yes --if-version` using the exact returned version string
+(`GENERATION:OFFSET:w6-...` on Windows). Standalone Windows Server history is
+opt-in with `--history-default --tools-root DIR` plus `--tools real
+--strict-tools`. Deletion is logical, not secure erasure.
+
+**Unix custom store:** For a custom shared store or explicit default-project
+mapping on macOS or Linux:
 
 ```jsonc
 {
@@ -833,8 +861,8 @@ visibility), create `$XDG_CONFIG_HOME/nxa/tui.json` or
 This TUI-only preference file is separate from operational settings and the
 provider/model document, so older server binaries never read or reject it.
 Missing files default to `source: "shared"`; malformed or unknown fields fail
-startup explicitly. On snapshot platforms, legacy TUI-local sessions that predate project-binding
-metadata remain visible in `local` mode and are hidden in `shared` mode.
+startup explicitly. Legacy TUI-local sessions and legacy snapshot imports are
+unsupported; `:session import` is removed.
 
 Use `:model` (or `:model set <id>`) to select a configured model. Startup prefers
 the first recent, then favourite, then configured model. `Tab` in the composer
@@ -1073,7 +1101,9 @@ frontend install or build). It connects to `/health`, `/config`, and `/projects`
 on load, lets you choose a configured model and project, creates a session on
 the first message, and then uses the loopback HTTP and SSE APIs for the live
 transcript, tool activity, approvals, cancellation, usage, and terminal outcome.
-If no model is selectable, the model menu offers [Free (Auto)](#free-auto).
+On an initial authenticated connection with no selectable configured model,
+Provider setup opens while [Free (Auto)](#free-auto) remains available in the
+model menu after consent; no simulated conversation starts.
 
 On narrow screens, choose the project in the top bar before starting a
 conversation. Tap **+** for **Attach files**, **Commands** (with an empty
@@ -1190,7 +1220,9 @@ privately on the server. Stored keys are never returned to the browser. Provider
 can be deleted once all referencing models are reassigned or removed.
 Configuration edits apply to the next run, including in an already open
 conversation. Changing to a different model in the composer of an existing
-session requires `--session-store`. Active runs and project tools are unchanged.
+session requires history to be enabled (`--session-store` on Unix; on Windows
+standalone Server uses `--history-default --tools-root DIR`). Active runs and
+project tools are unchanged.
 
 After a successful connection, the bearer token is saved in same-origin browser
 storage and reused on launch. Disconnect removes it; invalid saved credentials
@@ -1223,7 +1255,8 @@ read -s NXA_SERVER_TOKEN
 export NXA_SERVER_TOKEN
 ```
 
-Workspace tools stay disabled unless `--tools real` is also passed. This
+Workspace tools default to `--tools none` and stay disabled unless
+`--tools real` is also passed. This
 creates a private, temporary curl config so the expanded credential is not
 present in curl's command-line arguments. The trap removes the file on exit:
 
@@ -1245,8 +1278,10 @@ exact ids (`POST .../approve {"approval":"...","call":"..."}`) and the
 run continues. External-path approvals additionally accept
 `"scope":"session-directory"`, which grants the runtime-published directory
 for that session only. Real file tools additionally need
-`--tools real --tools-root <dir>` (development mode by default,
-`--strict-tools` for the strict policy): project/temp operations are
+`--tools real` and its required auth token (`--tools-root` selects a workspace
+explicitly; a standalone Linux/macOS server otherwise uses
+`~/nxa-workspace`, as described above). In development mode by default
+(`--strict-tools` for the strict policy), project/temp operations are
 automatic, other paths need approval, and paths to protected credential
 files are refused.
 

@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="docs/releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.0--beta-orange.svg" alt="Stage: Beta" /></a>
+  <a href="docs/releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="Stage: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -219,9 +219,13 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 **Upgrading on macOS or Linux?** [Read the release notes first](docs/releases/v0.6.0-beta.md).
 The installers below fetch `v0.6.0-beta` and keep your configuration, saved
-sessions, and plugin grants from v0.5.4-beta.1. If you're upgrading from
-v0.5.2-beta.4 or older, read the [upgrade guide](docs/releases/v0.5.2-beta.1.md)
-first. The standalone migration script is macOS-only.
+revision-6 sessions, and plugin grants from v0.5.4-beta.1. If you're upgrading
+from v0.5.2-beta.4 or older, read the [upgrade guide](docs/releases/v0.5.2-beta.1.md)
+first; its standalone migration script was macOS-only and has since been removed.
+For old, mixed or `.migration.json`-marked session stores,
+[back up the old store and start fresh](docs/contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
+The current store does not import or convert old snapshots, and refusal leaves
+the old files untouched.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**
 
@@ -243,7 +247,11 @@ The TUI needs this mapping to open shared history.
 Run `nxa` in your project, choose **Free (Auto)** or connect a provider,
 then try: *“Trace how this project starts and show me where to add a test.”*
 Use `:connect` or `/connect` to add a provider and `:model` to switch models.
-On macOS and Linux, `nxa sessions list` shows saved sessions.
+`nxa sessions list` shows saved sessions (on Windows use
+`.\nxa-cli.exe sessions list --project <checkout> --json`). On Windows the
+TUI and desktop use the private revision-6 checkout store; old, mixed or
+unsupported snapshot layouts are refused without modification and can be
+backed up and reset.
 
 [Installer details and beta fallback](QUICKSTART.md#install-the-terminal) ·
 [Build from source](QUICKSTART.md#start-from-source)
@@ -267,12 +275,26 @@ not yet published. The terminal runs without MXC.
 
 Run `nxa server` (`.\nxa-cli.exe server` in the Windows ZIP) and open
 [http://127.0.0.1:8471/](http://127.0.0.1:8471/) to explore the interface.
-The server includes the Web client. By default, workspace tools are off.
+The server includes the Web client. By default, workspace tools and the
+project catalog are off (`--tools none`); the removed `--tools fake` is
+rejected with guidance to use `--tools none`. On Linux and macOS, a standalone
+`nxa server` started with `--tools real` and its required authentication token
+creates or reuses `~/nxa-workspace` as its
+default workspace when no tools root is selected, instead of the current
+directory. An explicit `--tools-root` overrides `defaults.launch.tools_root`,
+and an unavailable explicit root fails startup without fallback; callers that
+need the current directory must pass `--tools-root "$PWD"`. TUI/Headless,
+WebVM, container explicit authorization, and standalone Windows Beta keep
+their existing constraints; the desktop app reuses its selected startup
+directory. This default-workspace behavior is not yet in a published release.
 
 To chat, including with **Free (Auto)**, set `NXA_SERVER_TOKEN` to a random
 64-character hexadecimal token. Start `nxa server --auth-token-env NXA_SERVER_TOKEN`
 and enter the same token in **Settings**.
 This authenticates your browser to the local server, not to the model provider.
+With a configured model, the client opens the real workspace directly; with no
+configured model it opens Provider setup while consent-gated Free (Auto) remains
+available, and it never starts a simulated conversation.
 See [Web setup](docs/design/14-web-client.md) for project tools and permissions.
 
 ## Architecture
@@ -444,7 +466,7 @@ changes. Container execution is experimental. [Security](SECURITY.md) ·
 
 ## Project Status
 
-**v0.6.0-beta is released.** The `0.6.x` series focuses on fixes
+**v0.6.1-beta.** The `0.6.x` series focuses on fixes
 and compatibility. Application-level extension control remains experimental
 and opt-in. See the [release notes](docs/releases/v0.6.0-beta.md),
 [platform checks and release record](docs/tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria),

@@ -21,14 +21,17 @@
 //! 2 MiB overflow reserve per session; saturated streams close with a
 //! backpressure comment and run admission returns `409` until drained.
 //!
-//! `--session-store DIRECTORY` explicitly opens a private [`nxa_session::FileSessionStore`]
-//! before listening; failure aborts startup without falling back to memory.
+//! `--session-store DIRECTORY` explicitly opens a private revision-6 store
+//! on macOS and Linux; native Windows uses `--history-default --tools-root DIR`
+//! for the verified checkout store. Failure aborts startup without falling
+//! back to memory.
 //! [`Server::set_session_store`] attaches one shared [`nxa_runtime::SessionStoreHandle`]
 //! to all subsequently created runtimes. This retains original accepted source
 //! items and tool-operation records (including their full contents), not just
 //! summaries. Use a dedicated private directory, for example
 //! `nxa-server --session-store run/session-store`. Omit the option to preserve
-//! memory-only behavior. This does not add session listing or restore HTTP APIs.
+//! memory-only behavior. Saved-session listing, history, restore and deletion
+//! HTTP APIs are available when a store is attached.
 //!
 //! # Protocol (v1, unstable, test-only)
 //!
@@ -123,13 +126,13 @@
 //!   original adapters and tool roots.
 //! - `GET /projects` reports whether local real tools are enabled, the tool
 //!   mode, the reserved startup workspace, and admitted project roots. It
-//!   exposes no project paths in fake or container mode. Each entry reports
+//!   exposes no project paths in disabled or container mode. Each entry reports
 //!   `available`; a persisted entry whose directory disappeared keeps its ID
 //!   and name but cannot bind a session or browse files until it validates
 //!   again. Live reads and session creation reload the persisted catalog so
 //!   additions from other clients are visible without restarting.
 //!   `network_access` reports the startup tool-network setting (`null` for
-//!   fake tools and Windows read/list-only mode); it does not describe
+//!   disabled tools and Windows read/list-only mode); it does not describe
 //!   provider networking or a live toggle.
 //! - `POST /projects` with `{"name":"...","path":"/absolute/dir"}` admits one
 //!   existing canonical directory. The filesystem root, home/ancestor paths,

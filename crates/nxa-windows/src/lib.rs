@@ -12,6 +12,14 @@ mod path;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub mod ntfs;
 
+#[cfg(all(
+    feature = "test-hooks",
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc"
+))]
+pub mod memory;
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub mod random;
 

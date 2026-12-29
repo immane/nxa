@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Project catalog over the real loopback transport: canonical path
-//! admission, persistence, per-session binding, and fake-mode refusal.
+//! admission, persistence, per-session binding, and disabled-mode refusal.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -126,7 +126,7 @@ fn development_server_with_projects(
     server
 }
 
-fn fake_server() -> Server {
+fn disabled_server() -> Server {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_time()
@@ -315,12 +315,12 @@ fn project_image_previews_require_authentication_and_stay_inside_the_session_pro
     assert_eq!(status, 200);
     assert_eq!(body, png);
 
-    let fake = spawn(fake_server());
-    let (_, body) = post(fake, "/sessions", "{}");
+    let disabled = spawn(disabled_server());
+    let (_, body) = post(disabled, "/sessions", "{}");
     let session = body["session"].as_str().unwrap();
     assert_eq!(
         post(
-            fake,
+            disabled,
             &format!("/sessions/{session}/project-image"),
             r#"{"path":"plot.svg"}"#
         )
@@ -365,8 +365,8 @@ fn project_names_default_to_folder_names_and_picker_requires_auth_and_local_tool
         ),
     );
     assert_eq!(status, 401, "unauthenticated callers cannot open a dialog");
-    let (status, _) = post(spawn(fake_server()), "/projects/pick-folder", "{}");
-    assert_eq!(status, 409, "fake tools cannot open a native dialog");
+    let (status, _) = post(spawn(disabled_server()), "/projects/pick-folder", "{}");
+    assert_eq!(status, 409, "disabled tools cannot open a native dialog");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -798,21 +798,32 @@ fn unavailable_project_roots_are_preserved_but_not_usable() {
 }
 
 #[test]
-fn fake_or_container_modes_refuse_projects_without_exposing_paths() {
-    let port = spawn(fake_server());
+fn disabled_or_container_modes_refuse_projects_without_exposing_paths() {
+    let port = spawn(disabled_server());
     let (status, body) = get(port, "/projects", true);
-    assert_eq!(status, 200, "fake mode reports availability: {body}");
+    assert_eq!(status, 200, "disabled mode reports availability: {body}");
     assert_eq!(body["enabled"], false);
-    assert_eq!(body["mode"], "fakes");
+    assert_eq!(body["mode"], "none");
     assert!(body["network_access"].is_null());
     assert!(body.get("default").is_none());
     assert_eq!(body["projects"].as_array().unwrap().len(), 0);
 
     let (status, body) = post(port, "/projects", r#"{"name":"Nope","path":"/tmp"}"#);
-    assert_eq!(status, 409, "fake mode refuses additions: {body}");
+    assert_eq!(status, 409, "disabled mode refuses additions: {body}");
     let (status, body) = post(port, "/sessions", r#"{"project":"default"}"#);
-    assert_eq!(status, 400, "fake mode refuses session binding: {body}");
+    assert_eq!(status, 400, "disabled mode refuses session binding: {body}");
     assert!(body["error"].is_string());
+
+    let mut desktop = disabled_server();
+    desktop.set_desktop_launcher();
+    let desktop = spawn(desktop);
+    let (status, body) = get(desktop, "/projects", true);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["mode"], "none");
+    assert_eq!(body["enabled"], false);
+    assert_eq!(body["desktop_project_picker"], true);
+    assert!(body["network_access"].is_null());
+    assert!(body.get("default").is_none());
 }
 
 #[cfg(feature = "container")]

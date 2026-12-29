@@ -1,7 +1,10 @@
 [package]
 name = "nxa-session"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 edition = "2024"
+
+[features]
+test-hooks = []
 
 [dependencies]
 nxa-core = { path = "../nxa-core" }
@@ -15,3 +18,8 @@ rustix = { version = "1.1.5", features = ["fs"] }
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
 nxa-windows = { path = "../nxa-windows" }
+# Opaque checkout scope for Windows history continuations and previews.
+sha2 = "0.10"
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dev-dependencies]
+nxa-windows = { path = "../nxa-windows", features = ["test-hooks"] }

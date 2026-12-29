@@ -182,15 +182,19 @@ jobs:
       - name: Build portable Windows package
         shell: pwsh
         run: python -B packaging/windows/build.py --fetch-build-sdk --output-dir dist
-      - name: Verify the extracted Windows CLI
+      - name: Verify the extracted Windows package, CLI and installed history
         shell: pwsh
         run: |
           $archive = @(Get-ChildItem dist -Filter '*.zip')
           if ($archive.Count -ne 1) { throw "Expected one Windows ZIP" }
-          $scratch = Join-Path $env:RUNNER_TEMP 'nxa install with spaces'
+          $scratch = Join-Path $env:RUNNER_TEMP 'nxa 安装 with spaces'
           Expand-Archive -LiteralPath $archive[0].FullName -DestinationPath $scratch
           $cli = Join-Path $scratch "$($archive[0].BaseName)/nxa-cli.exe"
+          python -B scripts/check-windows-package.py $archive[0].FullName $scratch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B scripts/check-release-cli.py $cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B scripts/check-windows-sessions.py $cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath $cli -Destination dist/nxa-windows-x64.exe
           $hash = (Get-FileHash dist/nxa-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()

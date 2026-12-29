@@ -3,7 +3,8 @@
 **Status: 23A–F implemented and verified offline, 2026-12-27.** The
 [Server / Headless audit](../review/SERVER_HEADLESS_AUDIT.md) is the starting
 evidence. See the [verification ledger](#verification-ledger). This plan does
-not grant new client capabilities or authorize conversion of Windows history.
+not grant new client capabilities. Per the clean-cut owner decision, old
+Windows and v5 history is neither converted nor kept compatible.
 
 ## Goal
 
@@ -115,11 +116,11 @@ Rust types or adding abstractions:
 | TUI onboarding (22T) | With no preferences or catalog, local and TUI-launched stdio can start in a non-Git directory. Reopening the same directory reuses its project ID. Concurrent registrations neither duplicate a project nor overwrite another catalog update. |
 | Project isolation | An unrelated checkout cannot discover, restore or delete the session. Ambiguous mappings and missing identities for existing sessions fail closed; never repair them by registering a project. |
 | Offline list, records and dry-run | No directory creation, lock initialization, tail repair or metadata publication. A stale preview cannot authorize deletion. Partial deletion stays CLI-only. |
-| Existing Windows history | Follow the [22W compatibility gate](22w-windows-session-store.md#5-existing-windows-installations-mandatory-compatibility-gate). Do not convert, hide, relabel or discard it automatically. |
+| Legacy history | Fail closed on old, mixed or unknown layouts without reading, migrating, modifying or hiding files. Direct the user to back up and reset manually; do not keep compatibility readers or converters. |
 
 Run applicable checks on macOS/Linux at 23C. Repeat on native Windows 11
 x64 MSVC with local NTFS at 22W-D/E. The [22W handoff](22w-windows-session-store.md)
-owns native fixtures, compatibility choices and release evidence. A common
+owns native fixtures, clean-cut layout behavior and release evidence. A common
 opener does not establish NTFS durability or replace that acceptance.
 
 ### 22W-D/E integration boundary
@@ -144,9 +145,10 @@ opener does not establish NTFS durability or replace that acceptance.
   private locks; a rewrite requires explicit confirmation and a matching
   version. No provider, tools or Runtime are constructed.
 - 22W supplies the verified checkout identity and private native handles
-  behind these operations. Keep the Windows desktop snapshot owner and
-  existing compatibility gate until the native codec/IO and release checks
-  pass. No NTFS or migration guarantees follow from the Unix checks.
+  behind these operations. Keep the Windows desktop snapshot owner until the
+  native codec/IO and release checks pass, then delete it with the other
+  superseded v5/Windows snapshot implementations (22W-F). No NTFS or
+  migration guarantees follow from the Unix checks.
 
 ## 23F capability decision
 

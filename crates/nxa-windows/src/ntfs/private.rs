@@ -13,7 +13,10 @@ use std::sync::Arc;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
 };
-use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, ERROR_SUCCESS, LocalFree};
+use windows_sys::Win32::Foundation::{
+    ERROR_BUFFER_OVERFLOW, ERROR_HANDLE_EOF, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA,
+    ERROR_SHARING_VIOLATION, ERROR_SUCCESS, LocalFree,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_FILE_OBJECT,
@@ -27,8 +30,8 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_READONLY, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
-    FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA,
-    READ_CONTROL,
+    FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STREAM_INFO, FILE_TRAVERSE,
+    FILE_WRITE_DATA, FileStreamInfo, GetFileInformationByHandleEx, READ_CONTROL,
 };
 use windows_sys::Win32::System::Memory::LocalSize;
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
@@ -44,6 +47,18 @@ use super::{
 mod ephemeral;
 #[cfg(feature = "mxc-internal")]
 pub(crate) use ephemeral::EphemeralFile;
+#[cfg(test)]
+mod durability;
+mod guard;
+mod relocate;
+mod retire;
+mod stage;
+mod stream;
+mod update;
+pub use guard::PrivateGuard;
+pub use stage::{PrivateStage, PublishedError};
+pub use stream::PrivateStream;
+pub use update::PrivateUpdate;
 
 // The canonical 8.3 spelling needs no automatic short-name alias.
 pub(crate) const WRITER_LOCK: &str = "NXA.LCK";
@@ -57,6 +72,7 @@ pub struct PrivateDirectory {
     directory: File,
     ancestors: Vec<File>,
     base: Arc<[File]>,
+    leaf: Box<[u16]>,
 }
 
 impl PrivateDirectory {
@@ -66,11 +82,31 @@ impl PrivateDirectory {
         Self::open_under(&BoundRoot::open(parent)?, name)
     }
 
+    /// Bind an existing private child under an existing fixed NTFS parent.
+    /// This never creates the child or repairs its ACL; a missing entry is
+    /// reported as `NotFound`.
+    pub fn open_existing(parent: &Path, name: &OsStr) -> io::Result<Self> {
+        Self::open_under_existing(&BoundRoot::open(parent)?, name)
+    }
+
     pub(crate) fn open_under(parent: &BoundRoot, name: &OsStr) -> io::Result<Self> {
+        let leaf = component(name)?;
         Ok(Self {
             directory: open_private_directory(parent.parent(&[]), name)?,
             ancestors: Vec::new(),
             base: Arc::clone(&parent.directories),
+            leaf: leaf.into_boxed_slice(),
+        })
+    }
+
+    pub(crate) fn open_under_existing(parent: &BoundRoot, name: &OsStr) -> io::Result<Self> {
+        let leaf = component(name)?;
+        let security = SecurityDescriptor::current_user()?;
+        Ok(Self {
+            directory: open_existing_private_directory(parent.parent(&[]), &leaf, &security)?,
+            ancestors: Vec::new(),
+            base: Arc::clone(&parent.directories),
+            leaf: leaf.into_boxed_slice(),
         })
     }
 
@@ -78,17 +114,80 @@ impl PrivateDirectory {
     /// the parent by name. The caller supplies a trusted store name.
     pub fn open_child(&self, name: &OsStr) -> io::Result<Self> {
         verify_descriptor(&self.directory, &SecurityDescriptor::current_user()?)?;
+        let leaf = component(name)?;
+        let ancestors = self.child_ancestors()?;
+        Ok(Self {
+            directory: open_private_directory(&self.directory, name)?,
+            ancestors,
+            base: Arc::clone(&self.base),
+            leaf: leaf.into_boxed_slice(),
+        })
+    }
+
+    /// Bind one existing private child under this verified directory without
+    /// creating it or reopening the parent by name. Missing children return
+    /// `NotFound`; unsafe entries are refused without repair.
+    pub fn open_existing_child(&self, name: &OsStr) -> io::Result<Self> {
+        let security = SecurityDescriptor::current_user()?;
+        verify_descriptor(&self.directory, &security)?;
+        let leaf = component(name)?;
+        let ancestors = self.child_ancestors()?;
+        Ok(Self {
+            directory: open_existing_private_directory(&self.directory, &leaf, &security)?,
+            ancestors,
+            base: Arc::clone(&self.base),
+            leaf: leaf.into_boxed_slice(),
+        })
+    }
+
+    /// Flush namespace metadata for this pinned directory through a verified
+    /// writable directory handle reopened relative to its pinned parent. The
+    /// identity and private descriptor are checked before and after reopening;
+    /// the handle is never obtained by a filesystem path. This is the Windows
+    /// equivalent of syncing a parent directory after a rename or unlink.
+    pub fn sync_namespace(&self) -> io::Result<()> {
+        let security = SecurityDescriptor::current_user()?;
+        let parent = self
+            .ancestors
+            .last()
+            .or_else(|| self.base.last())
+            .ok_or_else(|| io::Error::other("private NTFS parent handle is missing"))?;
+        let parent_identity = file_identity(parent)?;
+        let reopened = open_at(
+            parent,
+            &self.leaf,
+            FILE_GENERIC_WRITE | FILE_LIST_DIRECTORY | FILE_TRAVERSE | READ_CONTROL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_OPEN,
+            FILE_DIRECTORY_FILE,
+        )?;
+        if file_identity(parent)? != parent_identity {
+            return Err(io::Error::other("private NTFS parent identity changed"));
+        }
+        if file_identity(&reopened)? != self.identity()? {
+            return Err(io::Error::other(
+                "private NTFS directory identity changed while reopening",
+            ));
+        }
+        verify_descriptor(&reopened, &security)?;
+        reopened.sync_all()?;
+        verify_descriptor(&reopened, &security)?;
+        if self.identity()? != file_identity(&reopened)? {
+            return Err(io::Error::other(
+                "private NTFS directory identity changed during flush",
+            ));
+        }
+        Ok(())
+    }
+
+    fn child_ancestors(&self) -> io::Result<Vec<File>> {
         let mut ancestors = self
             .ancestors
             .iter()
             .map(File::try_clone)
             .collect::<io::Result<Vec<_>>>()?;
         ancestors.push(self.directory.try_clone()?);
-        Ok(Self {
-            directory: open_private_directory(&self.directory, name)?,
-            ancestors,
-            base: Arc::clone(&self.base),
-        })
+        Ok(ancestors)
     }
 
     pub(crate) fn identity(&self) -> io::Result<FileIdentity> {
@@ -97,6 +196,17 @@ impl PrivateDirectory {
 
     pub(crate) fn dos_path(&self) -> io::Result<std::path::PathBuf> {
         super::names::dos_path(&self.directory)
+    }
+
+    /// Bounded enumeration through this pinned private directory handle. This
+    /// does not create a writer lock or modify the directory.
+    pub fn list(&self, limit: usize) -> io::Result<super::DirectoryListing> {
+        let security = SecurityDescriptor::current_user()?;
+        verify_descriptor(&self.directory, &security)?;
+        super::directory::check_limit(limit)?;
+        let listing = super::directory::scan(&self.directory, limit)?;
+        verify_descriptor(&self.directory, &security)?;
+        Ok(listing)
     }
 
     /// Read a bounded private regular file. Only a missing leaf yields `None`.
@@ -116,6 +226,7 @@ impl PrivateDirectory {
             result => result?,
         };
         verify_descriptor(&file, &security)?;
+        verify_unnamed_data_stream(&file)?;
         let stamp = file_stamp(&file)?;
         if !stamp.has_single_link() {
             return Err(not_private());
@@ -154,13 +265,7 @@ impl PrivateDirectory {
             FILE_NON_DIRECTORY_FILE,
             Some(&security),
         )
-        .map_err(|error| {
-            if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) {
-                io::Error::new(io::ErrorKind::WouldBlock, "private NTFS writer is busy")
-            } else {
-                error
-            }
-        })?;
+        .map_err(|error| sharing_violation(error, "private NTFS writer is busy"))?;
         verify_descriptor(&lock, &security)?;
         let stamp = file_stamp(&lock)?;
         if !stamp.has_single_link() || stamp.size != 0 {
@@ -171,40 +276,15 @@ impl PrivateDirectory {
             _lock: lock,
         })
     }
-
-    /// Hold a private directory's exclusive writer lock for the life of a
-    /// host service. This pin keeps the directory and its ancestry bound.
-    pub fn lease(self) -> io::Result<PrivateLease> {
-        let lock = self.try_writer()?._lock;
-        Ok(PrivateLease {
-            _lock: lock,
-            _directory: self,
-        })
-    }
-}
-
-/// Exclusive ownership guard for one host service, released on close.
-pub struct PrivateLease {
-    _lock: File,
-    _directory: PrivateDirectory,
 }
 
 fn open_private_directory(base: &File, name: &OsStr) -> io::Result<File> {
     let name = component(name)?;
     let security = SecurityDescriptor::current_user()?;
-    let open = || {
-        open_at(
-            base,
-            &name,
-            FILE_TRAVERSE | FILE_LIST_DIRECTORY | READ_CONTROL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            FILE_OPEN,
-            FILE_DIRECTORY_FILE,
-        )
-    };
-    let directory = match open() {
+    let existing = || open_existing_private_directory(base, &name, &security);
+    match existing() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            match open_at_with_security(
+            let created = match open_at_with_security(
                 base,
                 &name,
                 FILE_TRAVERSE | FILE_LIST_DIRECTORY | READ_CONTROL,
@@ -215,14 +295,32 @@ fn open_private_directory(base: &File, name: &OsStr) -> io::Result<File> {
             ) {
                 // Another creator may have won. Only accept their object
                 // after the same descriptor and reparse checks.
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => open()?,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return existing(),
                 result => result?,
-            }
+            };
+            let created = check_opened_type(created, true)?;
+            verify_descriptor(&created, &security)?;
+            Ok(created)
         }
-        result => result?,
-    };
+        result => result,
+    }
+}
+
+fn open_existing_private_directory(
+    base: &File,
+    name: &[u16],
+    security: &SecurityDescriptor,
+) -> io::Result<File> {
+    let directory = open_at(
+        base,
+        name,
+        FILE_TRAVERSE | FILE_LIST_DIRECTORY | READ_CONTROL,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        FILE_OPEN,
+        FILE_DIRECTORY_FILE,
+    )?;
     let directory = check_opened_type(directory, true)?;
-    verify_descriptor(&directory, &security)?;
+    verify_descriptor(&directory, security)?;
     Ok(directory)
 }
 
@@ -236,13 +334,7 @@ pub struct PrivateWriter<'a> {
 impl PrivateWriter<'_> {
     /// Bounded enumeration through the pinned private directory handle.
     pub fn list(&self, limit: usize) -> io::Result<super::DirectoryListing> {
-        let directory = &self.store.directory;
-        let security = SecurityDescriptor::current_user()?;
-        verify_descriptor(directory, &security)?;
-        super::directory::check_limit(limit)?;
-        let listing = super::directory::scan(directory, limit)?;
-        verify_descriptor(directory, &security)?;
-        Ok(listing)
+        self.store.list(limit)
     }
 
     /// Hold the verified old private file without sharing so it can be
@@ -318,7 +410,7 @@ impl PrivateWriter<'_> {
             Some(staging) => Stage::create_named(directory, &staging, Some(&security)),
             None => Stage::create(directory, Some(&security)),
         }?;
-        if let Err(error) = verify_descriptor(&stage.file, &security) {
+        if let Err(error) = verify_descriptor(stage.file(), &security) {
             return Err(stage.discard(error));
         }
         stage.publish(&name, contents, || verify_descriptor(directory, &security))?;
@@ -421,7 +513,107 @@ fn data_component(name: &OsStr) -> io::Result<Vec<u16>> {
             "private NTFS writer lock name is reserved",
         ));
     }
+    if name.eq_ignore_ascii_case("owner") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "private NTFS owner name is reserved",
+        ));
+    }
     component(name)
+}
+
+fn sharing_violation(error: io::Error, message: &'static str) -> io::Error {
+    if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) {
+        io::Error::new(io::ErrorKind::WouldBlock, message)
+    } else {
+        error
+    }
+}
+
+const STREAM_BUFFER_BYTES: usize = 4096;
+
+// The I/O manager requires FILE_STREAM_INFO records to be 8-byte aligned.
+#[repr(align(8))]
+struct StreamBuffer([u8; STREAM_BUFFER_BYTES]);
+
+const _: () = {
+    assert!(offset_of!(FILE_STREAM_INFO, StreamName) == 24);
+    assert!(STREAM_BUFFER_BYTES <= u32::MAX as usize);
+};
+
+// NTFS reports the unnamed default stream, `::$DATA`, for every file,
+// including an empty NTFS file; directories may have no streams. A missing
+// default stream, buffer overflow, extra stream, or malformed record fails
+// closed.
+fn verify_unnamed_data_stream(file: &File) -> io::Result<()> {
+    let mut buffer = StreamBuffer([0; STREAM_BUFFER_BYTES]);
+    // SAFETY: the handle is live and owned by `file`; the 4096-byte buffer is
+    // 8-byte aligned and writable for the duration of the call. FileStreamInfo
+    // writes a bounded linked list of FILE_STREAM_INFO records into it.
+    let success = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStreamInfo,
+            buffer.0.as_mut_ptr().cast(),
+            STREAM_BUFFER_BYTES as u32,
+        )
+    };
+    if success == 0 {
+        let error = io::Error::last_os_error();
+        let stream_error = matches!(
+            error.raw_os_error(),
+            Some(code)
+                if code == ERROR_MORE_DATA as i32
+                    || code == ERROR_INSUFFICIENT_BUFFER as i32
+                    || code == ERROR_BUFFER_OVERFLOW as i32
+                    || code == ERROR_HANDLE_EOF as i32
+        );
+        return if stream_error {
+            Err(not_private())
+        } else {
+            Err(error)
+        };
+    }
+    if single_unnamed_data_stream(&buffer.0) {
+        Ok(())
+    } else {
+        Err(not_private())
+    }
+}
+
+fn single_unnamed_data_stream(buffer: &[u8]) -> bool {
+    const HEADER: usize = offset_of!(FILE_STREAM_INFO, StreamName);
+    const UNNAMED_DATA: [u16; 7] = [58, 58, 36, 68, 65, 84, 65]; // "::$DATA"
+    if buffer.len() < HEADER {
+        return false;
+    }
+    let next = u32::from_le_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]);
+    let name_length = u32::from_le_bytes([buffer[4], buffer[5], buffer[6], buffer[7]]) as usize;
+    let Some(name_end) = HEADER.checked_add(name_length) else {
+        return false;
+    };
+    if next != 0 || !name_length.is_multiple_of(2) || name_end > buffer.len() {
+        return false;
+    }
+    // NTFS reports the unnamed stream as `::$DATA` and includes its
+    // terminating NUL in StreamNameLength (14 bytes); accept either spelling.
+    let raw = &buffer[HEADER..name_end];
+    let mut matched = 0usize;
+    let mut nul = false;
+    for &pair in raw.as_chunks::<2>().0 {
+        let unit = u16::from_le_bytes(pair);
+        if matched < UNNAMED_DATA.len() {
+            if unit != UNNAMED_DATA[matched] {
+                return false;
+            }
+            matched += 1;
+        } else if unit == 0 && !nul {
+            nul = true;
+        } else {
+            return false;
+        }
+    }
+    matched == UNNAMED_DATA.len()
 }
 
 fn component(name: &OsStr) -> io::Result<Vec<u16>> {
@@ -660,3 +852,96 @@ fn is_private_owner_ace(ace: &[u8], owner: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod read_tests {
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> io::Result<Self> {
+            for _ in 0..32 {
+                let path = std::env::temp_dir().join(format!(
+                    "nxa-private-read-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Ok(Self(path)),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(io::ErrorKind::AlreadyExists.into())
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            if let Err(error) = fs::remove_dir_all(&self.0) {
+                eprintln!("private read fixture cleanup failed: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn read_accepts_empty_files_and_refuses_named_streams_and_invalid_names() -> io::Result<()> {
+        let fixture = Fixture::new()?;
+        let dir = PrivateDirectory::open_or_create(&fixture.0, OsStr::new("private"))?;
+        let empty = OsStr::new("empty.bin");
+        {
+            let mut writer = dir.try_writer()?;
+            writer.create_new(empty, b"")?;
+        }
+        assert_eq!(dir.read(empty, 16)?.as_deref(), Some(b"".as_slice()));
+
+        let name = OsStr::new("data.bin");
+        {
+            let mut writer = dir.try_writer()?;
+            writer.create_new(name, b"body")?;
+        }
+        let security = SecurityDescriptor::current_user()?;
+        let stream_component: Vec<u16> = "data.bin:hidden".encode_utf16().collect();
+        let mut stream = open_at_with_security(
+            &dir.directory,
+            &stream_component,
+            FILE_WRITE_DATA,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_OPEN_IF,
+            FILE_NON_DIRECTORY_FILE,
+            Some(&security),
+        )?;
+        stream.write_all(b"hidden")?;
+        stream.sync_all()?;
+        drop(stream);
+        assert_eq!(
+            dir.read(name, 16).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(fs::read(fixture.0.join("private").join(name))?, b"body");
+
+        for reserved in ["owner", "OWNER", "NXA.LCK", "nxa.lck"] {
+            assert_eq!(
+                dir.read(OsStr::new(reserved), 16).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{reserved}"
+            );
+        }
+        let long_valid = "a".repeat(255);
+        assert_eq!(dir.read(OsStr::new(&long_valid), 16)?, None);
+        let long_invalid = "a".repeat(256);
+        assert_eq!(
+            dir.read(OsStr::new(&long_invalid), 16).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        Ok(())
+    }
+}

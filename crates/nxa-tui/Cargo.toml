@@ -1,6 +1,6 @@
 [package]
 name = "nxa-tui"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 edition = "2024"
 autotests = false
 
@@ -91,7 +91,10 @@ nxa-fakes = { path = "../nxa-fakes" }
 nxa-tui-local = { path = "../nxa-tui-local", features = ["testing"] }
 # Existing internal regressions still assemble runtimes and stores directly.
 nxa-runtime = { path = "../nxa-runtime" }
-nxa-session = { path = "../nxa-session" }
+nxa-session = { path = "../nxa-session", features = ["test-hooks"] }
 nxa-openai = { path = "../nxa-openai" }
 nxa-tools = { path = "../nxa-tools" }
 nxa-bootstrap = { path = "../nxa-bootstrap" }
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dev-dependencies]
+nxa-windows = { path = "../nxa-windows", features = ["test-hooks"] }

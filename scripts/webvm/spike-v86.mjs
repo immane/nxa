@@ -538,7 +538,7 @@ try {
   assert(pumpError === null, `port pump failed: ${pumpError}`);
 
   const cli = await command('uname -m; nxa -V; nxa --help | head -1; echo P0_CLI_DONE', 'P0_CLI_DONE');
-  if (!cli.includes('i686') || !cli.includes('nxa 0.6.0-beta') || !cli.includes('Usage: nxa')) {
+  if (!cli.includes('i686') || !cli.includes('nxa 0.6.1-beta') || !cli.includes('Usage: nxa')) {
     throw new Error('CLI assertion failed: ' + cli.slice(-1000));
   }
   console.log('CLI: i686 nxa version and help passed');
@@ -559,7 +559,7 @@ try {
   const token = 'ab'.repeat(32);
   await command(`export NXA_TOKEN=${token}; echo P0_TOKEN_SET`, 'P0_TOKEN_SET');
   const serverLog = await command(
-    '(cd /workspace && nxa server --port 0 --tools fake >/tmp/server.log 2>&1) & sleep 2; cat /tmp/server.log; echo P0_SERVER_LOG',
+    '(cd /workspace && nxa server --port 0 --tools none >/tmp/server.log 2>&1) & sleep 2; cat /tmp/server.log; echo P0_SERVER_LOG',
     'P0_SERVER_LOG',
   );
   const portMatch = serverLog.match(/127\.0\.0\.1:(\d+)/);

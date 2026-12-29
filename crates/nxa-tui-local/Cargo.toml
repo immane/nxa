@@ -1,12 +1,12 @@
 [package]
 name = "nxa-tui-local"
-version = "0.6.0-beta"
+version = "0.6.1-beta"
 edition = "2024"
 
 [features]
 default = []
 # Test-only helpers reused by the client's unit tests.
-testing = ["dep:nxa-fakes"]
+testing = ["dep:nxa-fakes", "nxa-frontend/testing"]
 # Container-backed tools, forwarded from the client's container feature.
 container = [
     "nxa-runtime/container",
@@ -43,3 +43,4 @@ nxa-container = { path = "../nxa-container", optional = true }
 
 [dev-dependencies]
 nxa-fakes = { path = "../nxa-fakes" }
+nxa-frontend = { path = "../nxa-frontend", features = ["testing"] }

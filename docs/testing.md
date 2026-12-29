@@ -74,11 +74,12 @@ Release packaging has offline stdlib-only regression tests:
 `python3 scripts/test-release.py` and `python3 scripts/test-get.py`. These cover
 the piped installer (latest, beta fallback and corrupted downloads), archive
 determinism, checksums, installation, tampering, symlink rejection, macOS ICNS payload replacement, and
-CLI dispatch without compiling Rust. On macOS,
-`python3 -B scripts/test-migrate-macos-sessions.py` exercises the standalone
-snapshot migration, backups, project mapping, interrupted publication recovery
-and rejection paths; setting `NXA_SESSION_BINARY` additionally checks written
-stores and maintenance previews with an existing compatible binary. An actual native artifact requires
+CLI dispatch without compiling Rust. Clean-cut storage tests cover rejecting
+legacy, `.migration.json`-marked or mixed layouts without writes, leaving a
+leftover sibling `.migration.lock` untouched, preserving shared
+`session-store.lock`, index and per-session coordination, and revision-6
+operations. Legacy snapshot migration scripts are removed; do not run or
+restore them. An actual native artifact requires
 `python3 scripts/package-release.py --offline` and an extracted-install smoke
 test on each intended platform; unit tests alone do not establish binary
 compatibility.
@@ -104,7 +105,10 @@ instruction bound are covered by
 and raw-fallback wiring are covered by
 `node --test website/scripts/webvm-assets.test.mjs`. The macOS workflow
 verifies and mounts the actual DMG, checks
-the App signature and exercises the copied bundle's CLI and TUI. Repeat these
+the App signature and exercises the copied bundle's CLI and TUI. On all three
+platforms, `check-release-cli.py` checks the installed multicall binary for
+known simulation markers and tests rejection of obsolete tool modes and
+test-only Headless options. Repeat these
 checks with:
 
 ```sh
@@ -126,7 +130,8 @@ The multicall run continues the same session through Desktop, TUI,
 Desktop, direct stdio and Desktop, checking each turn exactly once and
 no replay of an approved write. On macOS/Linux also run
 `python3 -B scripts/check-unix-sessions.py target/debug/nxa` for offline
-inspection, missing locks, torn tails and stale deletion previews.
+inspection, missing shared guard, index and per-session locks, torn tails and
+stale deletion previews.
 
 For [25B](tasks/25-core-stabilization-and-modularization.md#25b--define-the-minimum-complete-product),
 use the signed `nxa.app/Contents/Resources/nxa` from each comparison image.
@@ -147,11 +152,57 @@ retry partial text once. For the supported route, run `cargo test --locked
 --offline --lib -p nxa-runtime -p nxa-openai output_limit` to verify the
 recorded Pi response sizes, request caps and adapter encoding without inference.
 
-The Windows release job builds `nxa-cli.exe` with `release-package` and runs
-`check-release-cli.py` on that executable after extraction. It does not replace
-interactive Windows console or WebView2/MXC acceptance. The macOS job likewise
+The Windows release job builds the portable ZIP with `release-package` and
+`windows-beta`, extracts it into a path with spaces and non-ASCII characters,
+and verifies the archive checksum, manifest, hashes, PE subsystems and CLI
+version with `scripts/check-windows-package.py`. It then runs
+`scripts/check-release-cli.py` and `scripts/check-windows-sessions.py` on the
+extracted `nxa-cli.exe` without a sibling Headless executable. The history
+smoke uses a synthetic checkout, a loopback provider and a disposable Local
+AppData root to exercise listing, read-only inspection, deletion previews,
+stale-token refusal, TUI source-policy refusal, restart continuation and
+legacy-layout refusal. The `windows-port.yml` synthetic job runs the same
+history smoke plus the ConPTY Server/TUI/Headless continuity fixture against
+the built CLI. These checks do not replace interactive Windows console,
+WebView2/MXC or packaged desktop-launcher acceptance. The macOS job likewise
 does not replace Finder App launch, upgrade, and mounting on the minimum
 supported macOS version.
+
+Native Windows x64 MSVC revision-6 storage and client behavior are exercised
+with `cargo test --locked --target x86_64-pc-windows-msvc` for
+`nxa-session --lib`, `nxa-server --test behavior windows_native::` (default
+and `--features windows-beta`), `nxa-headless --test stdio -- history_`,
+`nxa-tui --test behavior`, and `nxa-cli --test behavior` (default and
+`--features windows-beta`). The managed-store tests cover session lifecycle,
+interrupted create/append/delete/rewrite recovery, two-process contention,
+restore and cross-client continuity, read-only inspection and maintenance CLI
+dry-run/stale-token behavior. `nxa-cli` also checks Windows TUI rejection of
+`session.source = "local"` and custom shared paths, and targeted `nxa-tui`
+library tests cover restored-session continuation into the shared store and
+stdio `--history-default` forwarding. Its Windows behavior suite runs
+`crates/nxa-cli/tests/windows_tui_continuity.py` against the multicall binary
+over Windows ConPTY: Server saves a turn and closes, the real TUI restores and
+continues it, Server sees the new turn, direct stdio restores and continues it,
+and Server sees all three turns with no replayed inference. The script uses
+only a synthetic profile/checkout, a loopback provider and a non-ASCII/space
+path. `windows-port.yml` runs this behavior suite before the installed history
+smoke. Run the ignored directory-flush probe and
+the two large-log session tests explicitly on a disposable Windows acceptance
+profile. The ignored Windows history measurement runs one fresh process per
+`NXA_BENCH_BATCHES` value (for example `8`, `64` and `256`) with
+`cargo test --locked --target x86_64-pc-windows-msvc --profile release-package
+-p nxa-session --lib -- measure_windows_history_reads --ignored --nocapture
+--test-threads=1`; record wall-clock timings, peak working set and body-read
+counts, and do not treat them as CI thresholds. Synthetic tests inject an
+isolated Local AppData root; installed package acceptance must use a disposable
+Windows user/profile or VM.
+`scripts/check-windows-sessions.py` verifies the Known Folder resolves inside
+its disposable profile before running and refuses legacy layouts without
+mutation, but process environment injection alone is not proof of isolation
+for general installed use. Process termination injection is not hardware
+power-loss evidence. The Windows Beta desktop handoff requires the separately
+delivered MXC component and remains blocked when that component is unavailable;
+storage and CLI maintenance work without MXC.
 
 Run checks for the affected packages, **sequentially**. Concurrent Cargo builds,
 tests, and clippy commands share the target directory lock and do not accelerate
@@ -171,7 +222,7 @@ With real tools in development mode, switch the Web tool-mode chip from
 confirm the write is denied while normal reads continue. Switch back to Auto
 for the next task. Check that an active run and its queued prompt keep the mode
 recorded at submission, and that steering rejects a mode change. Strict,
-fake, and container configurations keep their existing static labels.
+no-tools, and container configurations use static labels.
 
 Cancellation/storage regressions in `nxa-runtime` cover completed writes after
 cancellation or deadline expiry, saved tool outcomes followed by another run in
@@ -245,11 +296,15 @@ cargo clippy -p nxa-tools -p nxa-container -p nxa-tui -p nxa-server --all-target
 
 Use only the relevant `-p` arguments. To test one integration module, use its
 name (for example `cargo nextest run -p nxa-tools fs_patch --locked --offline`).
+For changes to frontend fixture fields, also run `cargo check -p nxa-cli
+-p nxa-tui-local --all-targets --locked --offline`. This builds the stdio
+client alongside local backend tests, a feature combination the full
+workspace suite can mask.
 TUI, server, tools, and container integration tests share one `behavior` target
 per package instead of linking an executable for every source file. New
 integration modules in these packages must be added to `tests/behavior.rs`;
 automatic test target discovery is disabled in their manifests.
-The embedded Web client's regressions run separately with Node.js:
+The `website` CI job runs the embedded Web client's regressions with Node.js:
 `node --test crates/nxa-server/tests/web_*.mjs`. They exercise settings
 navigation, tool argument presentation, literal code content, bounded
 replacement diffs, streaming/final output, disclosure states, and the install
@@ -258,6 +313,8 @@ disclosure and bounded streaming previews, and busy-state wiring with a small DO
 double. Provider settings coverage includes stored-token create/update, no
 secret echo, deletion through the authenticated route, a conflict when a model
 still references the provider, and enabled/disabled selection enforcement.
+First-connection coverage checks Provider setup, saved-session restoration,
+reconnection and the Free consent reset.
 Editor regressions cover separate list/create/edit states, unsaved draft protection,
 duplicate-ID refusal, cross-editor save locking, failure preservation, and deletion
 dependency hints. Palette tests cover the radio-card inventory, restored selection,

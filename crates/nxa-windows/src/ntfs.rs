@@ -18,7 +18,10 @@ pub use directory::{DirectoryEntry, DirectoryListing, OpenedDirectory};
 pub(crate) use names::HeldEntry;
 #[cfg(feature = "mxc-internal")]
 pub(crate) use private::EphemeralFile;
-pub use private::{PrivateDirectory, PrivateLease, PrivateRetirement, PrivateWriter};
+pub use private::{
+    PrivateDirectory, PrivateGuard, PrivateRetirement, PrivateStage, PrivateStream, PrivateUpdate,
+    PrivateWriter, PublishedError,
+};
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -278,9 +281,22 @@ impl FileStamp {
         self.identity
     }
 
-    #[cfg(feature = "mxc-internal")]
-    pub(crate) fn size(self) -> u64 {
+    /// Length in bytes at the time this stamp was captured.
+    pub fn size(self) -> u64 {
         self.size
+    }
+
+    /// Deterministic little-endian material (volume, file ID, size, last
+    /// write, change time) for an opaque hash computed by the caller only.
+    /// Never an authorization token or an ordering key.
+    pub fn version_material(self) -> [u8; 48] {
+        let mut material = [0u8; 48];
+        material[..8].copy_from_slice(&self.identity.0.to_le_bytes());
+        material[8..24].copy_from_slice(&self.identity.1);
+        material[24..32].copy_from_slice(&self.size.to_le_bytes());
+        material[32..40].copy_from_slice(&self.last_write.to_le_bytes());
+        material[40..48].copy_from_slice(&self.change_time.to_le_bytes());
+        material
     }
 
     /// A conservative read policy can refuse files that may have other names.

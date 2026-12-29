@@ -2,8 +2,8 @@
 //!
 //! This crate owns every concrete execution dependency: runtime, providers,
 //! tools, session store, delegation, bootstrap assembly, container image
-//! resolution and the scripted demo fakes. The `nxa-tui` client links it only
-//! through the default `in-process` feature.
+//! resolution and test-only scripted fixture fakes. The `nxa-tui` client links
+//! it only through the default `in-process` feature.
 
 #![forbid(unsafe_code)]
 
@@ -239,25 +239,11 @@ impl InProcessProcess {
         Ok((InProcessSession::new(runtime, binding), streams))
     }
 
-    pub fn import_legacy_sessions(&self) -> Result<usize, AgentError> {
-        match &self.store {
-            Some(store) => store.import_legacy_sessions(),
-            None => Err(missing_store_error()),
-        }
-    }
-
     pub fn delete_session(&self, session: &SessionId) -> Result<(), AgentError> {
         match &self.store {
             Some(store) => store.delete_session(session),
             None => Err(missing_store_error()),
         }
-    }
-
-    /// Whether the legacy session file is present beside the history
-    /// directory.
-    pub async fn legacy_history_present_async(&self) -> Result<bool, AgentError> {
-        Ok(nxa_session::default_data_dir()
-            .is_some_and(|directory| directory.join("session-store.json").exists()))
     }
 }
 
@@ -272,7 +258,7 @@ fn missing_store_error() -> AgentError {
 
 /// Opens the private local session store used by the production TUI.
 pub fn application_session_store() -> io::Result<SessionStoreHandle> {
-    open_application_store(None, false).map(|(store, _)| store)
+    open_application_store(None, false, None).map(|(store, _)| store)
 }
 
 /// Opens an already mapped store without onboarding.
@@ -288,7 +274,8 @@ pub fn application_session_store_with_source(
         projects_path,
         default_project_root,
     );
-    open_application_store(Some(source), false).map(|(store, _)| store)
+    open_application_store(Some(source), false, config.tools_root.as_deref())
+        .map(|(store, _)| store)
 }
 
 /// Opens the production store for an interactive TUI launch and performs
@@ -306,14 +293,15 @@ pub fn application_session_store_with_source_and_onboarding(
         projects_path,
         default_project_root,
     );
-    open_application_store(Some(source), true)
+    open_application_store(Some(source), true, config.tools_root.as_deref())
 }
 
 fn open_application_store(
     source: Option<nxa_session::SharedHistorySource>,
     interactive: bool,
+    workspace: Option<&std::path::Path>,
 ) -> io::Result<(SessionStoreHandle, bool)> {
-    let opened = nxa_bootstrap::open_workspace_history(None, source, interactive)?;
+    let opened = nxa_bootstrap::open_workspace_history(None, source, interactive, workspace)?;
     Ok((opened.handle, opened.added))
 }
 
@@ -326,10 +314,9 @@ pub fn tui_mutation_ownership() -> &'static nxa_tools::MutationOwnership {
     OWNERSHIP.get_or_init(nxa_tools::MutationOwnership::default)
 }
 
-/// Per-run resolution outcome. `Demo` (nothing selected) keeps the
-/// historic scripted script; `Failed` carries a static diagnostic for a
-/// selection that exists but is unusable, so a missing credential is an
-/// explicit terminal error instead of a silent fake run.
+/// Per-run resolution outcome. `Failed` carries a static diagnostic for an
+/// unusable selection, so a missing credential is an explicit terminal error
+/// instead of a silent fallback.
 pub enum LiveResolve {
     #[cfg(any(test, feature = "testing"))]
     Demo,
@@ -478,20 +465,18 @@ pub fn live_failure(category: ErrorCategory, message: &'static str) -> ProviderE
     )
 }
 
-/// Demo-or-live provider: serves a fresh scripted demo script for every
-/// run while nothing is selected, and the configured OpenAI-compatible
-/// adapter once the slot's selection resolves. The shared `FakeProvider`
-/// consumes its script queue across calls, so without a reset the second
-/// task in one process would observe an exhausted script and fail
-/// instantly. Resetting per run-id keeps each demo task replayable; real
-/// adapters never replay.
+/// Per-run provider: resolves the configured OpenAI-compatible adapter from
+/// the slot's shared selection, while test fixtures may serve a fresh
+/// scripted response for each run. The shared `FakeProvider` consumes its
+/// script queue across calls, so test runs reset per run-id; real adapters
+/// never replay.
 ///
 /// Resolution happens per run (not per process) from the slot's shared
 /// selection, so model switches apply to the next run. Environment
 /// credentials are inherited at process startup; exporting in another
 /// shell cannot update this process. An unusable selection (missing
 /// credential, invalid endpoint) fails the run with an explicit terminal
-/// error: it never falls back to a silent fake.
+/// error: it never falls back to a simulated provider.
 pub struct PerRunProvider {
     capabilities: ProviderCapabilities,
     binding: LiveHandle,
@@ -514,9 +499,8 @@ pub struct PerRunState {
 }
 
 impl PerRunProvider {
-    /// Demo-only wiring: the shared selection carries no models, so every
-    /// run serves the scripted demo. Unit tests use this; production uses
-    /// [`PerRunProvider::live`].
+    /// Test-only wiring: the shared selection carries no models, so every run
+    /// serves the scripted fixture. Production uses `live_with_bindings`.
     #[cfg(any(test, feature = "testing"))]
     pub fn new() -> Self {
         Self::live(Arc::new(Mutex::new(LiveSelection {
@@ -674,8 +658,8 @@ impl ProviderPort for PerRunProvider {
     }
 
     fn supports_incremental_streaming(&self) -> bool {
-        // The live path forwards wire deltas; demo providers may replay
-        // their completed prefix, without changing authoritative validation.
+        // The live path forwards wire deltas; test fixtures may replay their
+        // completed prefix, without changing authoritative validation.
         true
     }
 
@@ -749,11 +733,14 @@ impl PerRunProvider {
         summary: bool,
     ) -> Vec<ProviderEvent> {
         let provider = {
-            let mut current = self.current.lock().expect("demo provider lockable");
+            let mut current = self.current.lock().expect("per-run provider lockable");
             if current.run.as_ref() != Some(request.run()) {
                 current.run = Some(request.run().clone());
                 let selection = take_selection_for_run(&self.binding, request.run());
-                if !selection.demo && selection.active_model.is_some() {
+                let live = selection.active_model.is_some();
+                #[cfg(any(test, feature = "testing"))]
+                let live = live && !selection.demo;
+                if live {
                     let mut bindings = self.run_bindings.lock().expect("run bindings lockable");
                     bindings.clear();
                     bindings.insert(request.run().clone(), selection.clone());
@@ -872,7 +859,7 @@ pub fn build_live_runtime_with_store(
         }
         ExecutionMode::Local => match &session_config.tools_root {
             #[cfg(any(test, feature = "testing"))]
-            None => (nxa_bootstrap::session::ToolsMode::Fakes, None),
+            None => (nxa_bootstrap::session::ToolsMode::Disabled, None),
             #[cfg(not(any(test, feature = "testing")))]
             None => return Err(io::Error::other("workspace root is unavailable")),
             Some(root) => {
@@ -912,7 +899,7 @@ pub fn build_live_runtime_with_store(
             None => io::Error::other(error.message()),
         })?;
     #[cfg(any(test, feature = "testing"))]
-    let tools = if matches!(mode, nxa_bootstrap::session::ToolsMode::Fakes) {
+    let tools = if matches!(mode, nxa_bootstrap::session::ToolsMode::Disabled) {
         nxa_fakes::session_tools()
     } else {
         tools
@@ -938,30 +925,17 @@ fn runtime_with_tools(
     session_store: Option<SessionStoreHandle>,
     delegation_root: Option<&std::path::Path>,
 ) -> io::Result<(Runtime, EventStreams, LiveHandle)> {
-    let (user_config, config_path) = {
-        let document = session_config
-            .user_config
-            .lock()
-            .expect("user configuration lockable");
-        (document.config.clone(), document.path.clone())
-    };
-    let binding = Arc::new(Mutex::new(LiveSelection {
-        config: user_config,
-        config_path,
-        provider_settings: session_config.settings.provider().clone(),
-        active_model: session_config.active_model.clone(),
-        demo: session_config.demo,
-        pending_run: None,
-        pending_run_id: None,
-    }));
+    let binding = Arc::new(Mutex::new(LiveSelection::from_session(session_config)));
     let run_bindings = RunBindings::default();
     let mut config = config;
     let mut tools = tools;
     let mut instructions = ModelInstructions::default();
+    let allow_controls =
+        session_config.execution == ExecutionMode::Local && session_config.active_model.is_some();
+    #[cfg(any(test, feature = "testing"))]
+    let allow_controls = allow_controls && !session_config.demo;
     let controls = if let Some(root) = delegation_root
-        && !session_config.demo
-        && session_config.execution == ExecutionMode::Local
-        && session_config.active_model.is_some()
+        && allow_controls
         && let Ok(handle) = tokio::runtime::Handle::try_current()
     {
         let reads = nxa_tools::project_read_tools(root, session_config.settings.tools())
@@ -1009,6 +983,7 @@ fn runtime_with_tools(
 }
 
 /// Returns the local Skills dialog content for a user Skill list or preview.
+#[cfg(unix)]
 pub fn local_skill_document(
     config_path: Option<&std::path::Path>,
     id: Option<&str>,
@@ -1036,9 +1011,31 @@ pub fn local_skill_document(
     ))
 }
 
+/// Local user Skills are unavailable outside Unix.
+#[cfg(not(unix))]
+pub fn local_skill_document(
+    _config_path: Option<&std::path::Path>,
+    _id: Option<&str>,
+) -> Result<(String, String), &'static str> {
+    Err("Local Skills are unavailable on this platform.")
+}
+
 /// Loads one selected user Skill body from the local catalog.
+#[cfg(unix)]
 pub fn load_skill_body(config_path: Option<&std::path::Path>, id: &SkillId) -> io::Result<String> {
     nxa_tools::skills::SkillCatalog::for_user_config(config_path).load(id)
+}
+
+/// Local user Skill bodies are unavailable outside Unix.
+#[cfg(not(unix))]
+pub fn load_skill_body(
+    _config_path: Option<&std::path::Path>,
+    _id: &SkillId,
+) -> io::Result<String> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Local Skills are unavailable on this platform.",
+    ))
 }
 
 /// Bounded path completion beneath the canonical project root.
@@ -1095,7 +1092,6 @@ mod tests {
     use nxa_core::store::StoredMessage;
     use nxa_core::{
         ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore,
-        SourceRecord,
     };
     use nxa_frontend::shared_user_config;
 
@@ -1130,36 +1126,30 @@ mod tests {
         }
     }
 
-    fn create_session(store: &mut nxa_session::FileSessionStore, id: &str) {
+    fn create_session(store: &mut nxa_session::AppendOnlySessionStore, id: &str) {
         let session = SessionId::new(id).unwrap();
-        store
-            .save_checkpoint(
-                &SessionCheckpoint::new(
-                    session.clone(),
-                    STORE_FORMAT_REVISION,
-                    1,
-                    vec![StoredMessage {
-                        source: "user".to_owned(),
-                        text: "shared input".to_owned(),
-                        complete: true,
-                    }],
-                    "tui-local-test",
-                )
-                .unwrap(),
-            )
-            .unwrap();
+        let checkpoint = SessionCheckpoint::new(
+            session.clone(),
+            STORE_FORMAT_REVISION,
+            1,
+            vec![StoredMessage {
+                source: "user".to_owned(),
+                text: "shared input".to_owned(),
+                complete: true,
+            }],
+            "tui-local-test",
+        )
+        .unwrap();
+        store.initialize_session(&checkpoint).unwrap();
         let run = RunId::new(format!("run-{id}")).unwrap();
         store
-            .append_source_record(
-                &SourceRecord::new(
-                    session,
-                    1,
-                    run,
-                    ModelContextItem::user_text("shared input").unwrap(),
-                )
-                .unwrap(),
+            .append_source_items(
+                &session,
+                &run,
+                &[ModelContextItem::user_text("shared input").unwrap()],
             )
             .unwrap();
+        store.close_session(&session);
     }
 
     #[tokio::test]
@@ -1182,35 +1172,44 @@ mod tests {
         catalog.save(&catalog_path).unwrap();
 
         let shared_directory = root.join("shared");
-        let mut writer = nxa_session::FileSessionStore::open(&shared_directory).unwrap();
-        create_session(&mut writer, "sess-shared");
-        create_session(&mut writer, "sess-other");
-        let bindings = format!(
-            r#"{{"sess-shared":"{}","sess-other":"project-999"}}"#,
-            project.id
+        let writer = nxa_session::DirectorySessionStore::open_unified(&shared_directory).unwrap();
+        {
+            let mut shared = writer.for_project(&project.id).unwrap();
+            create_session(&mut shared, "sess-shared");
+        }
+        {
+            let mut other = writer.for_project("project-999").unwrap();
+            create_session(&mut other, "sess-other");
+        }
+        let log_path = shared_directory
+            .join("sessions")
+            .join("736573732d736861726564")
+            .join("events.jsonl");
+        let shared_before = (
+            std::fs::read(shared_directory.join("session-index.json")).unwrap(),
+            std::fs::read(shared_directory.join("session-projects.json")).unwrap(),
+            std::fs::read(&log_path).unwrap(),
         );
-        nxa_config::projects::write_project_data(
-            &shared_directory.join("session-projects.json"),
-            bindings.as_bytes(),
-        )
-        .unwrap();
-        let snapshot_before = std::fs::read(shared_directory.join("session-store.json")).unwrap();
-
-        let local_directory = root.join("local");
-        let source = nxa_session::SharedHistorySource::scoped(
-            Some(shared_directory.clone()),
-            Some(&workspace),
-            Some(path_near_config(&config_path)),
-            None,
-        );
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let local_handle = {
+            let source = nxa_session::SharedHistorySource::scoped(
+                Some(shared_directory.clone()),
+                Some(&workspace),
+                Some(catalog_path.clone()),
+                None,
+            );
+            SessionStoreHandle::new(Box::new(source.open_unified(&shared_directory).unwrap()))
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let local_handle = SessionStoreHandle::new(Box::new(
-            nxa_session::DirectorySessionStore::open(&local_directory)
+            nxa_session::DirectorySessionStore::open_unified(&shared_directory)
                 .unwrap()
-                .with_shared_history(source),
+                .for_project(&project.id)
+                .unwrap(),
         ));
         let session_config = template(&workspace, &config_path);
         let process = InProcessProcess::new(session_config.clone(), Some(local_handle.clone()));
-        let (slot, _streams) = process.create_session(&session_config).unwrap();
+        let (slot, streams) = process.create_session(&session_config).unwrap();
         let listed = slot
             .handle(Command::ListSessions(
                 ListSessionsCommand::new(RequestId::new("req-list").unwrap(), 128).unwrap(),
@@ -1237,6 +1236,35 @@ mod tests {
             slot.handle(restore(target.as_str())).await.reply(),
             CommandReply::Accepted
         );
+        let busy = local_handle
+            .load_source_records(&target, 0, 10)
+            .expect_err("the restored live session owns the writer lease");
+        assert_eq!(busy.category(), ErrorCategory::StorageFailure);
+        assert!(
+            busy.message()
+                .contains("session is in use by another writer"),
+            "{busy:?}"
+        );
+        assert_eq!(
+            std::fs::read(shared_directory.join("session-index.json")).unwrap(),
+            shared_before.0,
+            "the shared index is not modified by restore"
+        );
+        assert_eq!(
+            std::fs::read(shared_directory.join("session-projects.json")).unwrap(),
+            shared_before.1,
+            "the shared project bindings are not modified by restore"
+        );
+        assert_eq!(
+            std::fs::read(&log_path).unwrap(),
+            shared_before.2,
+            "the shared session log is not modified by restore"
+        );
+        assert_eq!(writer.list_sessions(10).unwrap().len(), 2);
+
+        drop(slot);
+        drop(streams);
+        drop(process);
         assert_eq!(
             local_handle
                 .load_source_records(&target, 0, 10)
@@ -1249,14 +1277,6 @@ mod tests {
                 .load_session(&SessionId::new("sess-other").unwrap())
                 .is_err()
         );
-        assert_eq!(
-            std::fs::read(shared_directory.join("session-store.json")).unwrap(),
-            snapshot_before
-        );
-        assert_eq!(writer.list_sessions(10).unwrap().len(), 2);
-
-        drop(slot);
-        drop(process);
         drop(local_handle);
         drop(writer);
         let _ = std::fs::remove_dir_all(root);
@@ -1270,6 +1290,7 @@ mod tests {
             Some(std::path::Path::new(".")),
             Some(source),
             true,
+            None,
         )
         .err()
         .expect("missing workspace fails before opening");
