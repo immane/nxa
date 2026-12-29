@@ -1262,16 +1262,68 @@ and non-ASCII characters, all three checks passed:
   saw the new turn, direct stdio restored and continued it, and Server saw all
   three turns with exactly three loopback provider requests and no replay.
 
-The portable launcher `nxa.exe` was built and manifest/PE-verified but not
-launched for the full Beta desktop handoff: the pinned MXC release fetch
-returned HTTP 404 on this host. The native packaging CTest suite
-(`-DNXA_BUILD_WORKSPACE_VIEW=OFF`) passed 4/4: loopback origin, Server ready
-protocol, Windows argument handling and owned-Server handoff.
+The native packaging CTest suite (`-DNXA_BUILD_WORKSPACE_VIEW=OFF`)
+passed 4/4: loopback origin, Server ready protocol, Windows argument handling
+and owned-Server handoff. The `fee2159d` launcher was not launched on that
+host because the MXC release fetch returned HTTP 404; this was superseded by
+the published release and the `86a381c6` desktop acceptance below.
+
+### Windows packaged desktop, startup surface and MXC acceptance (2026-12-29)
+
+A fresh clean-checkout build of `86a381c6`
+(`86a381c62245752b0f176cefa818cd571f97052e`, including the branded startup
+surface) produced a **2,894,227 B** ZIP with SHA-256
+`cb62fcffd2e4feb36899b661dd250b6261d86f161fc6efba58246cfbd7167740`.
+Its manifest records the same revision, `windows-beta` features,
+`release-package` profile, static CRT and pinned WebView2 SDK; `nxa.exe` is
+367,616 B and `nxa-cli.exe` 7,101,952 B. Extracted into a path with spaces
+and non-ASCII characters, `scripts/check-windows-package.py`,
+`scripts/check-release-cli.py`, `scripts/check-windows-sessions.py` and the
+ConPTY `windows_tui_continuity.py` fixture all passed.
+
+The extracted `nxa.exe` was run against a disposable injected profile,
+synthetic checkout and the loopback-only `packaging/windows/acceptance_provider.py`
+fixture (UI Automation drove the real window, native picker, WebView2 and tray;
+no production history or paid provider was used). Results:
+
+- Startup surface: cancelling the initial folder picker left the native idle
+  screen with **Choose folder**; invoking it reopened the picker. Launching
+  with an intentionally invalid config produced the failure message and
+  **Try again**; repairing the config and invoking **Try again** started the
+  Server. During first-run MXC download, four screenshots showed the
+  "Preparing workspace…" screen with the "First launch may need to download and
+  verify MXC." hint and the moving activity bar across 11 distinct sampled
+  positions. No WebView workspace controls or nonzero-size WebView document
+  appeared before navigation completed; the workspace then loaded and showed
+  **Connected**.
+- MXC component: automatic download into the disposable profile installed
+  `LICENSE.md`, `manifest.json` and `wxc-exec.exe`; `wxc-exec.exe` SHA-256 was
+  `6d466c6b0109bab4bcace6738e11f886d801ea977346db49707488fcbd3afc8a`.
+  `icacls` reported only `Kana\Duck:(F)` on both the runtime directory and
+  executable.
+- Provider checklist: `hello` returned the synthetic reply; **Read only**
+  `fixture create` returned `confirmation required but the run is read-only`
+  with no file and no approval card; **Auto in project** created
+  `fixture-native-write.txt` with `synthetic native write` and no approval;
+  `fixture overwrite` was denied with `Destination already exists; Windows
+  host_write only creates new files.` and left the bytes unchanged;
+  **Read only** `fixture write` returned the read-only refusal with no file;
+  **Auto in project** ran `host_exec` through MXC using the advertised
+  `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, showed the RUN
+  card, returned `fixture created` and created the file; `fixture cancel`
+  reached `Cancelled` and left the late marker absent 32 s after the ready
+  marker; `fixture protected` returned `protected open denied` without the
+  `.env` sentinel; `fixture search` returned exactly
+  `fixture-example.txt:1:synthetic searchable sentinel`; `@` listed project
+  files without `.env`; `fixture image` rendered the green SVG (812 exact
+  `RGB(0,128,0)` pixels); sidebar deletion removed the saved conversation; and
+  tray **Quit nxa** exited with code 0. The acceptance helper was updated to
+  read the advertised `host_exec` program path because the authorized scope
+  comparison is case-sensitive (`GetSystemDirectoryW` reports `system32` while
+  the Server advertises `System32`).
 
 Not established by these checks: hardware power-loss ordering at every
-barrier (directory flush API acceptance only), packaged `nxa.exe` desktop
-handoff with a published MXC component, installed disposable-profile
-GUI/WebView2 checks, and fresh signed macOS DMG zero-growth comparison. Six
-unrelated `nxa-tui --lib` tests fail on this Windows host around local
-config/tool-policy environment assumptions; the required TUI behavior suite
-and the new targeted store/stdio tests pass.
+barrier (directory flush API acceptance only), and Linux-native regression
+runs on this Windows host. Six unrelated `nxa-tui --lib` tests fail on this
+Windows host around local config/tool-policy environment assumptions; the
+required TUI behavior suite and targeted store/stdio tests pass.

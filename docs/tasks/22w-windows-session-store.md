@@ -5,15 +5,16 @@ Windows 11 x64 MSVC; not yet shipped.** Native storage, backend, client,
 maintenance CLI, legacy-removal, installed portable-package smoke and
 history read/working-set measurement evidence is recorded below and in
 [measurements](../measurements.md). Remaining release gates are explicit
-public-flag confirmation, packaged Beta desktop/MXC and disposable-profile
-acceptance, and hardware power-loss durability evidence. The signed macOS
-DMG comparison passed at `69078f30`. Start from the published
+public-flag confirmation and hardware power-loss durability evidence.
+Packaged Beta desktop/MXC, branded startup and disposable-profile
+GUI/WebView2 acceptance passed at `86a381c6` (recorded below). The signed
+macOS DMG comparison passed at `69078f30`. Start from the published
 [v0.6.0-beta](../releases/v0.6.0-beta.md) code (`22556d0a`, 2026-12-28).
 Tasks 23–25 are delivered work. Preserve their store resolution, task
 behavior and core boundaries. The [Task 25 release record](25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)
-documents the shipped Windows CLI checks; these do not establish native
-v6 storage or Desktop/MXC acceptance. Check the current branch and diff
-before starting; do not reset to the tag.
+documents the shipped Windows CLI checks; native v6 storage and the
+packaged desktop/MXC acceptance are recorded below. Check the current
+branch and diff before starting; do not reset to the tag.
 
 **Owner decision:** Windows has no installed history to support. Ship only
 revision 6. No Windows/v5 reader, converter, migration, downgrade support
@@ -589,9 +590,10 @@ and the Windows release workflow wires both scripts plus
 built CLI. Ignored Windows measurements at 8/64/256 batches record cold
 selection, warm 64-item tail, reverse 100-item pages, peak working set and
 data-log read counts. These public selector names remain the proposed choices
-above and await explicit owner confirmation before shipping; full Windows Beta
-desktop handoff remains blocked here because `--windows-beta` attempts an MXC
-release download that returns HTTP 404.
+above and await explicit owner confirmation before shipping. The published
+pinned MXC Release asset was later verified from the packaged Windows Beta
+desktop on the `86a381c6` build; see the packaged desktop acceptance record
+below.
 
 ## 5. Legacy data and downgrade policy: clean cut
 
@@ -734,9 +736,9 @@ Before marking 22W complete:
 - [ ] Demonstrate native private I/O, durability, recovery, bounded reads
       and same-session exclusion without a project-wide writer bottleneck.
 - [x] Demonstrate Desktop ↔ TUI ↔ Headless continuity and project isolation.
-      (Installed multicall Server/TUI/Headless ConPTY fixture and native
-      project-isolation tests; the packaged `nxa.exe` launcher/MXC GUI remains
-      a separate release gate.)
+      (Installed multicall Server/TUI/Headless ConPTY fixture, native
+      project-isolation tests, and the packaged `nxa.exe` desktop/WebView2/MXC
+      acceptance below.)
 - [x] Pass installed CLI preview/deletion and stale-token tests without MXC.
 - [ ] Pass native default/Beta tests, ZIP acceptance and Unix regressions;
       distinguish any unrun native GUI, sandbox and power-loss checks.
@@ -784,6 +786,28 @@ published MXC archive verification, partial installation and offline reuse.
 The three Task 16 `ReplaceFileW` DACL probes remain failing diagnostics
 (`probe_replace_metadata=true`); this run did not exercise them or launch MXC.
 
+**Packaged desktop and MXC acceptance (2026-12-29).** A clean rebuild at
+`86a381c6` (with the branded startup surface) produced a 2,894,227 B ZIP
+(SHA-256
+`cb62fcffd2e4feb36899b661dd250b6261d86f161fc6efba58246cfbd7167740`).
+The extracted package passed the portable manifest/PE, release-CLI, installed
+revision-6 session and ConPTY TUI continuity checks. On a disposable synthetic
+profile, `nxa.exe` passed native startup checks: cancel the initial picker,
+verify the idle startup surface and **Choose folder**, reopen the picker,
+trigger and recover from a startup failure with **Try again**, observe the
+moving activity bar and first-download MXC hint during first-run download, and
+confirm the WebView stayed hidden until navigation completed. The automatic
+pinned MXC download installed `LICENSE.md`, `manifest.json` and `wxc-exec.exe`
+with the pinned SHA-256 and owner-only `Kana\Duck:(F)` ACL, then connected the
+WebView workspace. Using the loopback-only `acceptance_provider.py` fixture,
+the GUI passed hello, Read only denials (no approval cards or files), automatic
+`host_write`, existing-file no-clobber refusal, automatic MXC `host_exec`,
+cancellation (late marker absent past the 30 s sleep), `.env` protection,
+exact search results, `@` project browsing, embedded green image, sidebar
+deletion and tray **Quit nxa** (exit code 0). The acceptance helper now uses
+the exact PowerShell path advertised by the Server because the authorized
+scope is case-sensitive.
+
 Fresh signed arm64 DMGs from `22556d0a` and `69078f30` measured 1,456,642 B
 and 1,453,830 B respectively (−2,812 B, still above the warning threshold).
 Both used the default `container,session-tasks-internal` package, Chinese
@@ -793,13 +817,11 @@ including mounted signature verification and installed CLI workflows.
 
 Open before release: explicit owner confirmation of the proposed Windows
 binding/flag names (`--history-default --tools-root DIR`, maintenance
-`--project DIR`, no arbitrary storage paths); packaged `nxa.exe` desktop
-handoff/MXC acceptance; disposable installed profile GUI/WebView2 checks;
-hardware power-loss validation at each barrier. The installed multicall
-Server/TUI/direct-stdio ConPTY fixture covers
-continuity through the real TUI executable; it does not substitute for the
-packaged `nxa.exe` launcher/WebView2/MXC handoff, which still requires the
-published MXC Release asset.
+`--project DIR`, no arbitrary storage paths) and hardware power-loss
+validation at each barrier. The installed multicall Server/TUI/direct-stdio
+ConPTY fixture covers continuity through the real TUI executable, while the
+packaged `nxa.exe` launcher/WebView2/MXC handoff passed on the `86a381c6`
+package with the published pinned MXC Release asset.
 
 ### Copyable Flash kickoff prompt (F0-1 only)
 

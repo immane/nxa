@@ -56,10 +56,28 @@ FILE_REQUESTS = {
 }
 
 
+def host_exec_program(payload):
+    """Return the exact host-bound PowerShell path advertised by the Server."""
+    for tool in payload.get("tools", []):
+        if not isinstance(tool, dict) or not isinstance(tool.get("function"), dict):
+            continue
+        if tool["function"].get("name") != "host_exec":
+            continue
+        description = tool["function"].get("description")
+        if not isinstance(description, str):
+            continue
+        prefix = "Pass argv beginning with "
+        suffix = " followed in order by"
+        if prefix in description and suffix in description:
+            return description.split(prefix, 1)[1].split(suffix, 1)[0]
+    return None
+
+
 def reply(payload, program):
     messages = payload.get("messages")
     if payload.get("model") != MODEL or not isinstance(messages, list):
         raise ValueError("expected the synthetic Chat Completions model")
+    offered_program = host_exec_program(payload)
     latest = next((
         message for message in reversed(messages)
         if isinstance(message, dict) and message.get("role") in ("user", "tool")
@@ -76,7 +94,10 @@ def reply(payload, program):
         return {"content": f"![Synthetic project image]({IMAGE_FILE})"}, "stop"
     elif prompt in SCRIPTS:
         name = "host_exec"
-        arguments = {"argv": [program, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SCRIPTS[prompt]]}
+        arguments = {"argv": [
+            offered_program or program,
+            "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SCRIPTS[prompt],
+        ]}
     else:
         message = ("Synthetic tool result received; inspect the tool card for the outcome."
                    if latest.get("role") == "tool" else "Connected to the synthetic Windows provider.")

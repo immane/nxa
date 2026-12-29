@@ -876,10 +876,13 @@ and platform-specific gaps. Check off only demonstrated outcomes.
       idle RSS and peak memory against 25A, including any accepted regressions.
 - [x] Verify Linux x64 separately with the original sandbox and the installed archive.
 - [x] Verify the Windows package and extracted CLI on native x64 CI.
-- [ ] Finish Windows desktop and MXC acceptance on a clean Windows 11 x64
-      host. No live MXC launch or interactive desktop acceptance was performed;
-      preserve unsupported-platform denials and the published release's
-      limitations. Hosted CI and a local ZIP fixture do not establish this gate.
+- [x] Finish Windows desktop and MXC acceptance on a clean Windows 11 x64
+      host. The packaged `86a381c6` app passed first-run MXC download, branded
+      startup/retry, WebView2 workspace and the loopback provider checklist on
+      a disposable synthetic profile; see the Task 22W and Windows
+      measurements records. Preserve unsupported-platform denials and the
+      published release's limitations; hardware power-loss ordering remains
+      unproven.
 - [x] Publish the core inventory, supported contract versions, migration
       instructions and the Task 26–28 boundary review before later feature
       work is scheduled. These are in the published `v0.6.0-beta` revision.
