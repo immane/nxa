@@ -7,17 +7,22 @@ import subprocess
 import sys
 import tempfile
 
+LAYOUT_DIAGNOSTIC = "unsupported session store layout; back up and reset the store"
+
 
 def check(binary, home):
     store = home / "sessions"
+    migration_lock = home / "sessions.migration.lock"
 
-    def run(*args, code=0):
+    def run(*args, code=0, stderr=None):
         result = subprocess.run(
             [binary, "sessions", *args, "--store", store], cwd=home,
             env={"HOME": str(home)}, stdin=subprocess.DEVNULL,
             capture_output=True, timeout=180,
         )
         assert result.returncode == code, result
+        if stderr is not None:
+            assert stderr.encode() in result.stderr, result
         return result.stdout
 
     run("migrate", "--from", "legacy-v5", "--yes", code=2)
@@ -26,7 +31,6 @@ def check(binary, home):
     body = store / "sessions" / key
     body.mkdir(parents=True)
     (store / "locks").mkdir()
-    (home / "sessions.migration.lock").touch()
     for lock in ("index.lock", "session-store.lock", f"locks/{key}.lock"):
         (store / lock).touch()
     (store / "session-index.json").write_text(
@@ -46,13 +50,15 @@ def check(binary, home):
         }]})
     (body / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
     assert json.loads(run("list", "--json"))["sessions"][0]["session"] == "demo"
+    assert not migration_lock.exists(), "inspection created an obsolete sibling lock"
+    legacy_lock_bytes = b"obsolete migration lock\n"
+    migration_lock.write_bytes(legacy_lock_bytes)
     delete = ["delete-records", "demo", "--seq", "1"]
     lock = store / "locks" / f"{key}.lock"
     index_lock = store / "index.lock"
-    legacy_lock = store / "session-store.lock"
-    migration_lock = home / "sessions.migration.lock"
+    store_lock = store / "session-store.lock"
     before = json.loads(run("records", "demo", "--json"))
-    for path in (index_lock, legacy_lock, migration_lock):
+    for path in (index_lock, store_lock):
         path.unlink()
         run("list", "--json", code=1)
         assert not path.exists()
@@ -92,11 +98,21 @@ def check(binary, home):
     run(*delete, code=1)
     run(*delete, "--yes", code=2)
     apply = [*delete, "--yes", "--if-version", preview["version"]]
+    # A valid deletion token must not override a mixed or interrupted layout.
+    for marker in (home / "sessions.migration.json", store / "session-store.json"):
+        marker.write_bytes(b"legacy sentinel")
+        mixed = snapshot()
+        run("list", "--json", code=1, stderr=LAYOUT_DIAGNOSTIC)
+        run(*apply, code=1, stderr=LAYOUT_DIAGNOSTIC)
+        assert snapshot() == mixed, "refusal changed the store"
+        marker.unlink()
     run(*apply)
-    assert lock.is_file() and index_lock.is_file()
+    assert lock.is_file() and index_lock.is_file() and store_lock.is_file()
     run(*apply, code=1)
     after = json.loads(run("records", "demo", "--json"))
     assert [(r["sequence"], r["preview"]) for r in after["records"]] == [(1, "keep")]
+
+    assert migration_lock.read_bytes() == legacy_lock_bytes
     if sys.platform == "linux":
         for state in (home / "custom state", home / ".local/state"):
             env = {"HOME": str(home)}
@@ -112,11 +128,12 @@ def check(binary, home):
             assert json.loads(child.stdout.splitlines()[0])["kind"] == "ready"
             root = state / "nxa/sessions"
             assert (root / "session-store.lock").is_file()
+            assert not (state / "nxa/sessions.migration.lock").exists()
             listing = subprocess.check_output(
                 [binary, "sessions", "list", "--json"], cwd=home, env=env, timeout=15,
             )
             assert json.loads(listing)["sessions"] == []
-    print("Packaged listing, preview, deletion and stale version checks passed.")
+    print("Packaged listing, preview, deletion, stale version and layout checks passed.")
 
 
 if __name__ == "__main__":

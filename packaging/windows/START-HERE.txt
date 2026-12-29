@@ -29,6 +29,7 @@ Conversation history uses a private revision-6 store per verified checkout
 under Local AppData. The TUI and desktop share it; standalone Server requires
 --history-default --tools-root DIR with real strict tools. Inspect or prune
 records with: .\nxa-cli.exe sessions --project C:\path\to\checkout --help
-Old snapshot/legacy layouts are refused without modification; back them up
-and reset manually. Old builds cannot read revision-6 history; downgrading
-is unsupported. Deletion is logical, not secure erasure.
+Old snapshot/legacy, mixed or unsupported layouts are refused without
+modification; back them up and reset manually. Old builds cannot read
+revision-6 history; downgrading is unsupported. Deletion is logical, not
+secure erasure.

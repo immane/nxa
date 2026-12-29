@@ -57,7 +57,7 @@ fn usage() -> ! {
     );
     #[cfg(unix)]
     eprintln!(
-        "  --session-store opts into private original-source and tool-operation records in a dedicated directory; no session restore API."
+        "  --session-store opts into private revision-6 session history in a dedicated directory."
     );
     eprintln!("  --benchmark-pilot enables isolated benchmark execution requirements.");
     eprintln!(

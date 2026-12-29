@@ -163,7 +163,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## 開始使用
 
-**在 macOS 或 Linux 上升級？**請先閱讀[發行說明](../releases/v0.6.0-beta.md)。下方的安裝程式會取得 `v0.6.0-beta`，並保留你在 v0.5.4-beta.1 的設定、已儲存的 v6 工作階段與外掛授權。如果工作階段儲存格式為 v5 或更早版本，請[先備份舊資料再重新開始](../contracts/04-session-store.md#compatibility-and-legacy-layouts-clean-cut)。目前的儲存系統不會匯入或轉換舊快照。
+**在 macOS 或 Linux 上升級？**請先閱讀[發行說明](../releases/v0.6.0-beta.md)。下方的安裝程式會取得 `v0.6.0-beta`，並保留你在 v0.5.4-beta.1 的設定、已儲存的 v6 工作階段與外掛授權。如果工作階段儲存格式為 v5 或更早版本，請[先備份舊資料再重新開始](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)。目前的儲存系統不會匯入或轉換舊快照。
 
 **終端機 · macOS Apple Silicon / Linux x86_64**
 

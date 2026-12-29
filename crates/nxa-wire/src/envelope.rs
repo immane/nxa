@@ -176,7 +176,7 @@ pub enum Op {
     },
     /// Report whether the legacy session file is present beside the history.
     HistoryStatus,
-    /// Import legacy sessions.
+    /// Reserved wire request. Unified history rejects it with `migration-required`.
     HistoryImport,
     /// Delete one selected session.
     HistoryDelete {

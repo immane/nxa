@@ -65,15 +65,19 @@ never replays a tool, resumes a killed run or restores approvals/grants.
 
 ```text
 <store>/
+  session-store.lock          shared guard held by every open client
+  index.lock                  metadata publication and recovery lock
   session-index.json          sorted metadata, revision and epoch
   session-projects.json       same key order, one binding per live session
   sessions/<session-hex>/
     events.jsonl              authoritative per-session history
-  locks/                      per-session leases and metadata locks
+  locks/<session-hex>.lock    per-session writer or reader lease
 ```
 
-On Windows the same layout is under the checkout's `v6/` directory; the
-checkout directory itself may contain only `v6/` and `desktop-view/`.
+On Windows the same layout is under the checkout's `v6/` directory, substituting
+`checkout.lock` for `session-store.lock` as the checkout guard (shared for
+normal and inspection opens, exclusive for offline maintenance); the checkout
+directory itself may contain only `v6/` and `desktop-view/`.
 
 - Each `events.jsonl` starts with a header and checkpoint. Every subsequent
   LF-terminated document is validated independently. A partial final record
@@ -99,12 +103,17 @@ checkout directory itself may contain only `v6/` and `desktop-view/`.
   Crossing 256 MiB in a file emits an advisory warning, never a write failure;
   the warning rearms after shrinking below it.
 - On Unix, access is current-user-only (`0700` directories, `0600` files,
-  single-link regular files, no symlink following on private paths) with
-  single-writer coordination and shared inspection locks. On native Windows,
-  the Known Folder, pinned NTFS directory ancestors, explicit protected
-  current-user DACL, single-link unnamed-stream validation and verified
-  directory public namespace flush bound the same semantics. Process-kill
-  recovery tests do not prove hardware power-loss durability.
+  single-link regular files, no symlink following on private paths). Every
+  normal, inspection or maintenance open holds `session-store.lock` shared;
+  metadata publication and recovery hold `index.lock`; per-session leases use
+  `locks/<session-hex>.lock`, exclusive for a writer and shared for readers.
+  Inspection and maintenance require existing lock entries and never create
+  them. Obsolete sibling `.migration.lock` files are never created or acquired
+  and do not replace these locks. On native Windows, the Known Folder, pinned
+  NTFS directory ancestors, explicit protected current-user DACL, single-link
+  unnamed-stream validation and verified directory public namespace flush
+  bound the same semantics. Process-kill recovery tests do not prove hardware
+  power-loss durability.
 
 ### Capability and recovery boundaries
 
@@ -134,14 +143,20 @@ unrecoverable evidence.
 ## Clean cut, reset, downgrade and deletion
 
 Revision 6 is the only supported format. There is no conversion command,
-script, importer or compatibility reader. Startup fails closed on an old,
-mixed or interrupted layout without creating, modifying, hiding or deleting
-files. To start fresh, close all clients, back up the old store if needed and
-manually reset or remove the old location. Old builds do not understand
+script, importer or compatibility reader. Startup, inspection and maintenance
+fail closed on an old or mixed layout, including an interrupted Unix migration
+marked by a sibling `<store>.migration.json`, without creating, modifying, hiding or
+deleting files, directories or locks. Mixed legacy and revision-6 data is
+never merged, converted or partially accepted. A leftover sibling
+`<store>.migration.lock` from older builds is neither consulted nor modified;
+new builds never create one. This is distinct from `session-pending.json`
+inside a v6 store, which normal opens use for publication recovery.
+To start fresh, close all clients, back up the store and any migration
+marker, then manually reset the location. Old builds do not understand
 revision 6; downgrading is unsupported and can strand or corrupt history.
-Deletion is logical removal of selected records or a whole session, not secure
-erasure: operation evidence, snapshots, backups and storage media may retain
-content.
+Deletion is logical removal of
+selected records or a whole session, not secure erasure: operation evidence,
+snapshots, backups and storage media may retain content.
 
 `history.import` is rejected with the wire error `migration-required` on every
 platform; no import path exists. On Windows, legacy `owner/`,
@@ -165,8 +180,9 @@ page contains bounded previews, not tool arguments.
 
 Inspection, list and dry-run never create a root, initialize locks, repair
 tails, publish metadata or write a replacement; they fail closed on missing,
-pending or invalid state. Close the session in all clients before applying a
-rewrite. Check the resolved `sequences` and `temporary_bytes`: selecting a
+pending, old, `.migration.json`-marked, mixed or invalid state. Close the
+session in all clients before applying a rewrite. Check the resolved
+`sequences` and `temporary_bytes`: selecting a
 prompt includes its exchange, and selecting a tool call or result includes its
 contiguous call/result group. Incomplete pairs and selections that would orphan
 operation evidence are refused. Intent/outcome evidence and uncertainty state
@@ -195,7 +211,9 @@ Test revision-6 metadata pagination beyond old caps, concurrent writers on
 distinct sessions, same-session exclusion, close/reopen, compaction and restore
 without replay, conflicting retries, stale revisions, malformed and torn
 records, intent durability, outcome failure, interrupted publication/recovery,
-clean-cut refusal of old layouts with files untouched, Windows private NTFS
+clean-cut refusal of old, `.migration.json`-marked and mixed layouts with all
+existing entries (including a leftover `.migration.lock`) untouched, shared
+`session-store.lock` and index/per-session coordination, Windows private NTFS
 access/identity/publication and Unix v6 regressions. Tests of an in-memory
 double alone are not durability evidence.
 

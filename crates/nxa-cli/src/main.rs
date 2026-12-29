@@ -228,7 +228,7 @@ fn sessions(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             if !confirmed("Delete these source records?") {
                 return Ok(preview);
             }
-            return store.delete_records(id, seq, preview["version"].as_str());
+            store.delete_records(id, seq, preview["version"].as_str())
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {

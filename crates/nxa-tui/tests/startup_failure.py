@@ -4,6 +4,7 @@ import errno
 import fcntl
 import json
 import os
+from pathlib import Path
 import pty
 import select
 import signal
@@ -53,6 +54,14 @@ def check(binary, corrupt_index, recovery=None):
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as file:
                 file.write(contents)
+
+        def tree():
+            return {
+                str(path.relative_to(store)): path.read_bytes() if path.is_file() else None
+                for path in Path(store).rglob("*")
+            }
+
+        before = tree()
 
         credentials = os.path.join(config_dir, "nxa")
         os.mkdir(credentials, 0o700)
@@ -115,12 +124,13 @@ def check(binary, corrupt_index, recovery=None):
                     if proc.poll() is not None and (master not in ready or not chunk):
                         break
                     assert time.monotonic() < deadline, ("startup timed out", output)
-                assert proc.returncode != 0, ("legacy directory must require migration", output)
-                assert b"session migration required" in output, output
+                assert proc.returncode != 0, ("unsupported store layout must refuse startup", output)
+                assert b"unsupported session store layout; back up and reset the store" in output, output
                 assert observed_frame_at is None, output
-                for path, contents in fixtures.items():
-                    with open(path, "rb") as file:
-                        assert file.read() == contents, ("legacy fixture changed", path)
+                assert tree() == before, "refused store tree changed"
+                assert not os.path.exists(store + ".migration.lock"), (
+                    "refused store created a sibling migration lock"
+                )
                 return
             finally:
                 if slave is not None:

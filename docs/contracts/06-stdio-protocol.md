@@ -313,7 +313,8 @@ Pass `result.cursor` unchanged to the next `history.list` until omitted.
 The cursor is scoped to the project and index epoch. A terminal
 `run-finished` payload may include `session_size_warning: true` on crossing
 256 MiB; this is independent of the persistence result. Revision 6 is the
-only supported format; old layouts are refused without conversion.
+only supported format. On Unix a sibling `<store>.migration.json` blocks
+opening the store; a leftover `<store>.migration.lock` is ignored.
 `history.import` returns `rejected` with `error.category`
 `unsupported-capability` and `error.code` `migration-required` on every
 supported platform; no compatibility importer exists.
@@ -334,11 +335,12 @@ or out-of-scope target is `stale` with `error.code` `unknown-target`. Capacity
 failures use `session-limit`; other restore, import, and delete failures retain
 their safe category, retry guidance, and static diagnostic with `error.code`
 `history-unavailable`. The live-session limit applies. `history.status`
-reports whether an unsupported legacy store is present beside the selected
-Unix history directory (`session-store.json`). Legacy layouts fail closed at
-startup, including native Windows managed checkout layouts outside the
-permitted `v6/` and `desktop-view/` entries, without modifying files. The
-status operation is available only with the `history` capability. On native
+reports whether `session-store.json` exists in the local Unix history
+directory, which can differ from the selected shared store. The selected
+store must pass [layout validation](04-session-store.md#clean-cut-reset-downgrade-and-deletion)
+before `ready`. Old or mixed stores are refused without modification;
+back them up before resetting. The status operation is available only
+with the `history` capability. On native
 Windows, `--history-default` requires `--tools-root DIR` and binds the
 verified checkout; explicit `--history DIR` is rejected before opening.
 

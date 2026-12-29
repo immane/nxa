@@ -3,7 +3,7 @@
 //! macOS, Linux and native Windows x64 MSVC share the revision-6 log,
 //! metadata, dependency planner and evidence validation. Platform modules
 //! own private file I/O, coordination and publication. Runtime integration is
-//! opt-in through an injected store. Old snapshot revisions are unsupported
+//! opt-in through an injected store. Old snapshot layouts are unsupported
 //! and refused without conversion.
 
 #![forbid(unsafe_code)]
@@ -48,9 +48,9 @@ pub use shared::SharedHistorySource;
 /// Entry point namespace for the shared revision-6 store openers.
 pub struct DirectorySessionStore;
 
-/// Maximum encoded snapshot or individual log document size.
+/// Maximum encoded session document or individual log record size.
 pub const MAX_STORE_BYTES: usize = nxa_validation::MAX_DOCUMENT_BYTES;
-/// Historical source-count comparison bound used by regression fixtures.
+/// Maximum source count for full-session recovery.
 pub const MAX_SOURCE_RECORDS: usize = 16_384;
 const SOURCE_PAGE_SIZE: usize = 256;
 /// Strict document-parser node bound checked by regression fixtures.
@@ -61,11 +61,6 @@ pub use nxa_config::default_data_dir;
 
 #[cfg(unix)]
 static WRITE_NONCE: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(unix)]
-fn operations_path_for(snapshot: &Path) -> PathBuf {
-    snapshot.with_extension("operations.jsonl")
-}
 
 fn session_hex(session: &SessionId) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -105,8 +100,8 @@ impl RecoveredSession {
     }
 }
 
-/// Full recovery for bounded snapshots. Unbounded stores should use
-/// [`SessionStore::restore_window`] for a selected active history.
+/// Full recovery of a saved session through the store port. Unbounded stores
+/// should use [`SessionStore::restore_window`] for a selected active history.
 pub fn recover_session(
     store: &dyn SessionStore,
     session: &SessionId,
@@ -711,12 +706,7 @@ fn parse_evidence(value: String) -> Result<Evidence, AgentError> {
 }
 
 #[cfg(unix)]
-fn atomic_write(
-    path: &Path,
-    bytes: &[u8],
-    write_uncertain: &mut bool,
-    sync: impl FnOnce(&Path) -> Result<(), AgentError>,
-) -> Result<(), AgentError> {
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), AgentError> {
     let parent = path
         .parent()
         .ok_or_else(|| store_error("session store path is invalid"))?;
@@ -741,15 +731,10 @@ fn atomic_write(
         let _ = fs::remove_file(&temporary);
         return Err(store_error("session store could not be written"));
     }
-    // Publication has occurred. Do not use the old in-memory snapshot if
-    // confirming durability fails; reopening must reconcile it with disk.
-    *write_uncertain = true;
-    sync(parent)?;
-    *write_uncertain = false;
-    Ok(())
+    // A failed sync after publication must propagate to the recovery path.
+    sync_directory(parent)
 }
 
-#[cfg(unix)]
 #[cfg(unix)]
 fn create_private(path: &Path) -> std::io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -761,22 +746,20 @@ fn create_private(path: &Path) -> std::io::Result<File> {
 }
 
 #[cfg(unix)]
-#[cfg(unix)]
-fn open_operations(path: &Path, write: bool, append: bool) -> Result<Option<File>, AgentError> {
+fn open_store_file(path: &Path, write: bool, create: bool) -> Result<Option<File>, AgentError> {
     use rustix::fs::{Mode, OFlags, open};
     let mut flags = OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     flags |= if write { OFlags::RDWR } else { OFlags::RDONLY };
-    if append {
-        flags |= OFlags::APPEND | OFlags::CREATE;
+    if create {
+        flags |= OFlags::CREATE;
     }
     match open(path, flags, Mode::from_raw_mode(0o600)) {
         Ok(fd) => Ok(Some(File::from(fd))),
-        Err(rustix::io::Errno::NOENT) if !append => Ok(None),
-        Err(_) => Err(store_error("session operation journal could not be opened")),
+        Err(rustix::io::Errno::NOENT) if !create => Ok(None),
+        Err(_) => Err(store_error("session store file could not be opened")),
     }
 }
 
-#[cfg(unix)]
 #[cfg(unix)]
 fn prepare_directory(path: &Path) -> Result<(), AgentError> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -796,7 +779,6 @@ fn prepare_directory(path: &Path) -> Result<(), AgentError> {
 }
 
 #[cfg(unix)]
-#[cfg(unix)]
 fn sync_directory(path: &Path) -> Result<(), AgentError> {
     File::open(path)
         .and_then(|directory| directory.sync_all())
@@ -810,6 +792,11 @@ fn store_error(message: &'static str) -> AgentError {
         RetryGuidance::DoNotRetry,
     )
     .expect("static session-store message builds")
+}
+
+#[cfg(unix)]
+fn layout_error() -> AgentError {
+    store_error("unsupported session store layout; back up and reset the store")
 }
 
 pub(crate) fn session_unavailable_error() -> AgentError {

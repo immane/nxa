@@ -426,13 +426,11 @@ binding, generation, source sequence, operation evidence and visible list.
 
 ## 4. Client cutover
 
-Indexed Server extension restore now checks the saved project in the
-index before binding a grant. Attaching an indexed store discards any
-previously loaded legacy sidecar. The separate legacy branch is still
-needed until 22W-F. Unix mixed-layout policy still needs reconciliation:
-the Headless restart test permits a legacy marker beside valid v6 history,
-while the clean-cut contract requires refusal. Preserve existing v6 history
-when resolving this before removal.
+Indexed Server extension restore checks the saved project in the index
+before binding a grant. Attaching an indexed store discards any previously
+loaded sidecar. The clean-cut policy also applies to Unix: a legacy
+snapshot beside a valid v6 index must block startup without modifying
+either history. See [22W-G](#22w-g--complete-legacy-v5-cleanup).
 
 Reuse the shipped [23C integration boundary](23-unified-engine-and-platform-boundaries.md#22w-de-integration-boundary)
 once 22W-A through C supply the native backend.
@@ -597,30 +595,56 @@ below.
 
 ### 22W-G — Complete legacy v5 cleanup
 
-**Deferred until the post-H/I acceptance pass.** The `86a381c6` Windows
-desktop and MXC passed before the planned startup changes.
+**Implemented; native Windows verification pending.** The owner advanced this cleanup independently of the
+remaining H/I desktop acceptance checks.
 22W-F removed the v5 implementations; this follow-up covers residual references
 and coordination code.
 
-- [ ] Audit `.migration.lock`, `session-store.lock` and migration markers.
+- [x] Audit `.migration.lock`, `session-store.lock` and migration markers.
       Remove only obsolete machinery. Verify that concurrent v6 clients,
       read-only inspection and maintenance still coordinate safely.
-- [ ] Remove unused v5 helpers and rename misleading snapshot terminology
+- [x] Remove unused v5 helpers and rename misleading snapshot terminology
       where it now describes v6 behavior.
-- [ ] Review `requires_migration()` and `legacy_server_present()`. Keep
+- [x] Review `requires_migration()` and `legacy_server_present()`. Keep
       legacy-layout detection and tell users to back up and reset unsupported
       stores instead of directing them to a removed converter.
-- [ ] Review `history.import` against the wire contract. Preserve the
+- [x] Review `history.import` against the wire contract. Preserve the
       `migration-required` rejection unless a protocol change is approved.
-- [ ] Retain regression tests proving that rejected legacy stores are not
+- [x] Retain regression tests proving that rejected legacy stores are not
       converted, overwritten or deleted.
-- [ ] Verify v6 reopen, restore and maintenance on Windows, macOS and Linux.
-      Repeat the signed macOS DMG zero-growth comparison and mounted checks.
+- [x] Verify v6 reopen, restore and maintenance on macOS.
+- [x] Verify v6 reopen, restore and maintenance on Linux.
+- [x] Repeat the signed macOS DMG zero-growth comparison and mounted checks.
+- [ ] Verify v6 reopen, restore and maintenance on native Windows x64 MSVC.
+
+Unix clients ignore any leftover sibling `.migration.lock`. They retain the
+shared `session-store.lock`, the index lock and per-session leases. A sibling
+`.migration.json` blocks startup even when the store does not yet exist;
+`session-pending.json` inside a valid v6 store still drives recovery. The
+Headless restart regression checks that a mixed store is refused unchanged,
+then restores and continues the saved session after removing the test marker.
+
+On macOS, formatting and all-target Clippy with warnings denied passed.
+The eight-package nextest run passed 1,289 tests with 13 skipped at `-j 3`
+after eight Headless handshake timeouts at default concurrency.
+The signed macOS arm64 DMG measured 1,456,246 bytes against 1,456,250 at
+`d3b77017` (−4 bytes). Mounted signature and workflow checks, packaged
+maintenance and cross-client onboarding passed. Listing, reading and
+previewing deletion against a baseline v6 store preserved all file hashes.
+Eight concurrent Headless clients opened each of 12 fresh stores; CLI
+inspection confirmed empty history and no sibling migration lock was created.
+
+Offline Linux amd64 Docker passed 37 session tests (one manual measurement
+ignored), 11 Headless history/restore tests and the CLI maintenance regression.
+Both `check-unix-sessions.py` and `check-release-cli.py` passed. The baseline
+v6 store reopened read-only with all 33 fixture entries unchanged. Two other
+CLI one-shot tests failed their home-directory entry count because Rosetta
+created `.cache/rosetta`, also reproduced independently of the CLI.
 
 ### 22W-H — Default desktop workspace and consistent startup screens
 
 **Implemented at `dfc26ac5`; hands-on acceptance pending.** Repeat desktop
-acceptance on Windows and macOS after 22W-I, before starting 22W-G.
+acceptance on Windows and macOS after 22W-I.
 
 - [x] Honor an explicitly configured startup workspace first. Otherwise
       create or reuse `%USERPROFILE%\nxa-workspace` on Windows and
@@ -726,32 +750,9 @@ and the baseline failed the new simulation marker check as expected.
 
 ### 22W-J — Make Free (Auto) a configured built-in provider
 
-**Proposed follow-up; not part of 22W-I.** Today Free (Auto) is a runtime-only
-binding rather than a saved preset. Server, TUI and Web separately recognize
-`@free` and `free/<source>/<model>`, while revision-2 provider/model documents
-reject those IDs and require an environment or stored credential reference.
-The separation avoids fabricating a key or allowing arbitrary keyless
-endpoints, but leaves configuration, model choice, consent and recent use
-inconsistent across clients. For example, Web offers Free only when no
-configured model is selectable, TUI `/connect` can still choose it, and both
-renderers omit Free from ordinary model lists and usage history.
-
-- [ ] Decide and document the persisted representation before changing the
-      schema. Prefer a config-owned built-in Free entry or dedicated section
-      over an editable ordinary provider with a fake credential. Specify
-      enablement, consent version, selected/fallback model, document revision
-      and migration behavior.
-- [ ] Keep `@free` and `free/<source>/<model>` session bindings stable for
-      existing history. Keep the reviewed Kilo/Vireonix routes and model
-      allowlist server-owned; user-edited configuration must not create
-      arbitrary anonymous endpoints or bypass local-server authentication.
-- [ ] Make Server, TUI, Web, Headless and the Windows private configuration
-      read and write the same validated Free state and offer compatible model
-      choices. Preserve the current helper/delegation restrictions, rate-limit
-      fallback and no automatic replay unless separately approved.
-- [ ] Update configuration summaries/APIs, contracts, Web/TUI strings and
-      cross-client regression tests. Verify missing, disabled, unauthenticated
-      and legacy Free bindings, including Web reload and TUI restart.
+**Withdrawn from 22W by owner decision.** A different approach will be
+handled separately. The current [Free (Auto) contract](../contracts/05-configuration.md#free-auto-built-in-boundary)
+remains in effect.
 
 ## 5. Legacy data and downgrade policy: clean cut
 

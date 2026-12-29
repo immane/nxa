@@ -763,7 +763,7 @@ struct Shared {
     /// True when the requested sink could not be opened; reported by status.
     diagnostics_failed: bool,
     history: Option<SessionStoreHandle>,
-    /// Whether the selected history location also contains a legacy store.
+    /// Local legacy marker status, independent of a selected shared source.
     history_legacy_present: bool,
     /// Test-only release marker, active only with `--scripted-provider`.
     #[cfg(any(test, feature = "testing"))]

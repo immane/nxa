@@ -30,7 +30,8 @@
 //! items and tool-operation records (including their full contents), not just
 //! summaries. Use a dedicated private directory, for example
 //! `nxa-server --session-store run/session-store`. Omit the option to preserve
-//! memory-only behavior. This does not add session listing or restore HTTP APIs.
+//! memory-only behavior. Saved-session listing, history, restore and deletion
+//! HTTP APIs are available when a store is attached.
 //!
 //! # Protocol (v1, unstable, test-only)
 //!

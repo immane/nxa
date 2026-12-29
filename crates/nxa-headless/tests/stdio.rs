@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 
 const WAIT: Duration = Duration::from_secs(10);
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const UNSUPPORTED_STORE_LAYOUT: &str =
+    "unsupported session store layout; back up and reset the store";
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
 
@@ -743,6 +746,16 @@ fn assert_startup_failure(output: &std::process::Output, message: &str) {
             .is_some_and(|value| value.contains(message)),
         "startup message: {frame:?}"
     );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn sibling_migration_lock(store: &std::path::Path) -> PathBuf {
+    let mut name = store
+        .file_name()
+        .expect("store directory has a name")
+        .to_owned();
+    name.push(".migration.lock");
+    store.with_file_name(name)
 }
 
 #[cfg(all(unix, feature = "container"))]
@@ -1739,6 +1752,8 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
             .expect("source appended");
     }
     let local_history = TempDir::new("shared-local-history");
+    std::fs::write(local_history.path.join("session-store.json"), b"{}")
+        .expect("local legacy marker is written");
     let shared_arg = shared_directory.to_str().expect("shared path");
     let workspace_arg = workspace.to_str().expect("workspace path");
     let config_arg = config_path.to_str().expect("config path");
@@ -1762,6 +1777,12 @@ fn shared_tui_history_lists_and_restores_only_the_current_project() {
         ],
     );
     child.handshake();
+    let status = send_reply(&mut child, "status-local", "history.status", json!({}));
+    assert_eq!(status["reply"], "accepted", "{status:?}");
+    assert_eq!(
+        status["result"]["legacy_present"], true,
+        "local legacy status is independent of the selected shared source"
+    );
     let first = send_reply(
         &mut child,
         "page-one",
@@ -1882,7 +1903,7 @@ fn legacy_history_layout_is_refused_without_modifying_files() {
     let legacy_files: [(&str, &[u8]); 3] = [
         (
             "session-store.json",
-            br#"{"revision":5,"sessions":[],"sentinel":"legacy-snapshot"}"#,
+            br#"{"revision":5,"sessions":[],"sentinel":"legacy-store"}"#,
         ),
         (
             "session-store.operations.jsonl",
@@ -1893,31 +1914,18 @@ fn legacy_history_layout_is_refused_without_modifying_files() {
     for &(name, bytes) in &legacy_files {
         std::fs::write(store.join(name), bytes).expect("legacy fixture writes");
     }
-    let entries = |path: &std::path::Path| {
-        let mut names: Vec<_> = std::fs::read_dir(path)
-            .expect("store entries")
-            .map(|entry| entry.expect("store entry").file_name())
-            .collect();
-        names.sort();
-        names
-    };
-    let before_entries = entries(&store);
+    let before = snapshot_tree(&fixture.path);
     let store_arg = store.to_str().expect("store path");
     let output = startup_output("history-legacy-layout", &["--history", store_arg], &[]);
-    assert_startup_failure(&output, "session migration required");
-    for &(name, bytes) in &legacy_files {
-        assert_eq!(
-            std::fs::read(store.join(name))
-                .expect("legacy fixture readable")
-                .as_slice(),
-            bytes,
-            "{name} must stay unchanged"
-        );
-    }
+    assert_startup_failure(&output, UNSUPPORTED_STORE_LAYOUT);
     assert_eq!(
-        entries(&store),
-        before_entries,
+        snapshot_tree(&fixture.path),
+        before,
         "the legacy store tree must stay unchanged"
+    );
+    assert!(
+        !sibling_migration_lock(&store).exists(),
+        "refusing a legacy layout must not create a sibling migration lock"
     );
 }
 
@@ -2019,6 +2027,30 @@ fn history_restore_creates_the_saved_session_and_reports_workspace() {
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
     std::fs::write(history.path.join("session-store.json"), b"{}")
         .expect("legacy marker is written");
+    let mixed = snapshot_tree(&history.path);
+    let refused = startup_output(
+        "history-restore-mixed",
+        &[
+            "--scripted-provider",
+            "--history",
+            history_arg,
+            "--tools-root",
+            tools_arg,
+        ],
+        &[],
+    );
+    assert_startup_failure(&refused, UNSUPPORTED_STORE_LAYOUT);
+    assert_eq!(
+        snapshot_tree(&history.path),
+        mixed,
+        "mixed legacy and revision-6 history must stay unchanged"
+    );
+    assert!(
+        !sibling_migration_lock(&history.path).exists(),
+        "refusing a mixed layout must not create a sibling migration lock"
+    );
+    std::fs::remove_file(history.path.join("session-store.json"))
+        .expect("legacy marker is removed");
 
     let mut child = StdioChild::spawn(
         "history-restore-second",
@@ -2038,7 +2070,7 @@ fn history_restore_creates_the_saved_session_and_reports_workspace() {
     assert_eq!(ready["workspace"]["root"], canonical_root.as_str());
     let status = send_reply(&mut child, "status-second", "history.status", json!({}));
     assert_eq!(status["reply"], "accepted", "{status:?}");
-    assert_eq!(status["result"]["legacy_present"], true);
+    assert_eq!(status["result"]["legacy_present"], false);
 
     // The TUI creates a fresh slot on startup before the user asks to
     // restore. That slot must not claim an ID from the previous child.
@@ -2129,6 +2161,10 @@ fn history_restore_creates_the_saved_session_and_reports_workspace() {
 
     child.close_stdin();
     assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+    assert!(
+        !sibling_migration_lock(&history.path).exists(),
+        "revision-6 store opens must not create a sibling migration lock"
+    );
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -2149,7 +2185,11 @@ fn finish_scripted_run(child: &mut StdioChild, label: &str) {
     }
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
 fn snapshot_tree(root: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
     fn walk(root: &std::path::Path, path: &std::path::Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
         let mut entries: Vec<_> = std::fs::read_dir(path)
@@ -2192,6 +2232,10 @@ fn history_windows_list_restore_contention_and_delete() {
     assert_eq!(status["result"]["legacy_present"], false);
     let imported = send_reply(&mut first, "import", "history.import", json!({}));
     assert_eq!(imported["reply"], "rejected", "{imported:?}");
+    assert_eq!(
+        imported["error"]["category"], "unsupported-capability",
+        "{imported:?}"
+    );
     assert_eq!(imported["error"]["code"], "migration-required");
     let first_session = create_session(&mut first, "create-first");
     let first_run = submit(&mut first, "submit-first", &first_session, "first prompt");
@@ -2769,6 +2813,10 @@ fn history_import_list_and_delete_over_stdio() {
 
     let imported = send_reply(&mut child, "import-1", "history.import", json!({}));
     assert_eq!(imported["reply"], "rejected", "{imported:?}");
+    assert_eq!(
+        imported["error"]["category"], "unsupported-capability",
+        "{imported:?}"
+    );
     assert_eq!(imported["error"]["code"], "migration-required");
 
     fn list(child: &mut StdioChild, id: &str) -> Vec<String> {

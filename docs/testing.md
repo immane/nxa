@@ -74,9 +74,12 @@ Release packaging has offline stdlib-only regression tests:
 `python3 scripts/test-release.py` and `python3 scripts/test-get.py`. These cover
 the piped installer (latest, beta fallback and corrupted downloads), archive
 determinism, checksums, installation, tampering, symlink rejection, macOS ICNS payload replacement, and
-CLI dispatch without compiling Rust. Clean-cut storage tests cover rejecting legacy or mixed layouts without
-modifying files and revision-6 operations. Legacy snapshot migration scripts
-are removed; do not run or restore them. An actual native artifact requires
+CLI dispatch without compiling Rust. Clean-cut storage tests cover rejecting
+legacy, `.migration.json`-marked or mixed layouts without writes, leaving a
+leftover sibling `.migration.lock` untouched, preserving shared
+`session-store.lock`, index and per-session coordination, and revision-6
+operations. Legacy snapshot migration scripts are removed; do not run or
+restore them. An actual native artifact requires
 `python3 scripts/package-release.py --offline` and an extracted-install smoke
 test on each intended platform; unit tests alone do not establish binary
 compatibility.
@@ -127,7 +130,8 @@ The multicall run continues the same session through Desktop, TUI,
 Desktop, direct stdio and Desktop, checking each turn exactly once and
 no replay of an approved write. On macOS/Linux also run
 `python3 -B scripts/check-unix-sessions.py target/debug/nxa` for offline
-inspection, missing locks, torn tails and stale deletion previews.
+inspection, missing shared guard, index and per-session locks, torn tails and
+stale deletion previews.
 
 For [25B](tasks/25-core-stabilization-and-modularization.md#25b--define-the-minimum-complete-product),
 use the signed `nxa.app/Contents/Resources/nxa` from each comparison image.

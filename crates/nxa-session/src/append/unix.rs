@@ -24,7 +24,7 @@ pub(super) fn finish_stage(mut file: Stage) -> Result<(), AgentError> {
 }
 
 pub(super) fn optional(path: &Path) -> Result<Option<File>, AgentError> {
-    open_operations(path, false, false)
+    open_store_file(path, false, false)
 }
 
 pub(super) fn sync_parent(directory: &Path) -> Result<(), AgentError> {
@@ -48,13 +48,13 @@ pub(super) fn check_directory(path: &Path) -> Result<(), AgentError> {
 }
 
 pub(super) fn existing(path: &Path, write: bool) -> Result<File, AgentError> {
-    let file = open_operations(path, write, false)?.ok_or_else(invalid)?;
+    let file = open_store_file(path, write, false)?.ok_or_else(invalid)?;
     private(&file)?;
     Ok(file)
 }
 
 pub(super) fn lock_file(path: &Path) -> Result<File, AgentError> {
-    let file = open_operations(path, true, true)?.ok_or_else(invalid)?;
+    let file = open_store_file(path, true, true)?.ok_or_else(invalid)?;
     private(&file)?;
     Ok(file)
 }
@@ -110,7 +110,7 @@ pub(super) fn publish_stage(stage: &Path, target: &Path) -> Result<(), AgentErro
 }
 
 pub(super) fn publish_bytes(path: &Path, bytes: &[u8]) -> Result<(), AgentError> {
-    atomic_write(path, bytes, &mut false, sync_directory)
+    atomic_write(path, bytes)
 }
 
 pub(super) fn present(path: &Path) -> Result<bool, AgentError> {
@@ -159,31 +159,8 @@ impl AppendOnlySessionStore {
         if present(&path)? {
             return Ok(());
         }
-        for item in fs::read_dir(&self.root).map_err(io_error)? {
-            let item = item.map_err(io_error)?;
-            if !matches!(
-                item.file_name().to_str(),
-                Some("index.lock" | "session-store.lock" | index::BINDINGS)
-            ) {
-                return Err(store_error(
-                    "session directory is not empty; explicit migration required",
-                ));
-            }
-        }
-        let bindings = self.root.join(index::BINDINGS);
-        const EMPTY_BINDINGS: &[u8; 4] = b"{\n}\n";
-        if let Some(mut file) = open_operations(&bindings, false, false)? {
-            // An interrupted first publication can leave only the empty map.
-            // Check the pinned handle rather than reopening it as a snapshot.
-            let mut bytes = [0; EMPTY_BINDINGS.len()];
-            if private(&file)?.len() != bytes.len() as u64
-                || file.read_exact(&mut bytes).is_err()
-                || &bytes != EMPTY_BINDINGS
-            {
-                return Err(invalid());
-            }
-        } else {
-            publish_bytes(&bindings, EMPTY_BINDINGS)?;
+        if !super::unified::initial_bindings_present(&self.root)? {
+            publish_bytes(&self.root.join(index::BINDINGS), b"{\n}\n")?;
         }
         let mut empty = index::header(0);
         empty.push_str("]\n");

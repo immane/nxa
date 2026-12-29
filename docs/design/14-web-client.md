@@ -455,8 +455,7 @@ selectable; with an enabled configured model present, Free is not offered
 alongside it. Consent lives in page state and is not persisted. This is a known
 limitation against the configuration model, not a reason to add a fake
 credential or user-editable keyless endpoints; see the
-[configuration contract](../contracts/05-configuration.md#free-auto-built-in-boundary)
-and [22W-J](../tasks/22w-windows-session-store.md#22w-j--make-free-auto-a-configured-built-in-provider).
+[configuration contract](../contracts/05-configuration.md#free-auto-built-in-boundary).
 
 Updates retain optional context limits when the form leaves them untouched.
 Model defaults and provider ownership are validated by `nxa-config`; an
@@ -725,9 +724,7 @@ Older builds cannot read a store containing newer multi-image records.
 - One SSE subscriber per session means multi-tab use can conflict.
 - Free (Auto) is a runtime binding, not a configured Provider. It appears only
   when no configured model is selectable, consent is not persisted, and the
-  selection is absent from `recent` and ordinary model lists. Its planned
-  configuration unification is tracked in
-  [22W-J](../tasks/22w-windows-session-store.md#22w-j--make-free-auto-a-configured-built-in-provider).
+  selection is absent from `recent` and ordinary model lists.
 - Retained event queues are bounded; saturated or evicted content is reported
   as incomplete, never reconstructed.
 - Projects require local real tools. Container-mode per-project roots are not

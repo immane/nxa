@@ -227,7 +227,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 **Está atualizando no macOS ou Linux?** [Leia primeiro as notas de lançamento](../releases/v0.6.0-beta.md).
 Os instaladores abaixo baixam a `v0.6.0-beta` e mantêm sua configuração, suas
 sessões salvas e suas permissões de plugins da v0.5.4-beta.1.
-Para a revisão 5 ou anterior, [faça um backup das sessões e comece do zero](../contracts/04-session-store.md#compatibility-and-legacy-layouts-clean-cut).
+Para a revisão 5 ou anterior, [faça um backup das sessões e comece do zero](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
 Os snapshots antigos não são importados nem convertidos.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**

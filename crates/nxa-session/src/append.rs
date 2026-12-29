@@ -1,4 +1,4 @@
-//! Revision-6 logs and metadata. No implicit conversion of snapshot stores.
+//! Revision-6 logs and metadata. Old snapshot layouts are refused without conversion.
 
 use super::*;
 use std::collections::HashMap;

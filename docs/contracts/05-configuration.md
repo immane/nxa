@@ -235,15 +235,9 @@ saved in `providers` or `models`. Server, TUI and Web synthesize the Free
 choice independently; the Server enforces bearer authentication and restricts
 the model to the reviewed Kilo and Vireonix routes.
 
-This runtime split is an implementation limitation, not the target schema.
 Do not represent Free with a fake credential or permit arbitrary keyless
-endpoints through user configuration. A future persistence change must be a
-typed built-in provider representation (or a dedicated Free configuration
-section) validated by `nxa-config`, with explicit enablement, consent-version
-and selection semantics, stable existing session bindings, and shared
-Server/TUI/Web/Windows summary and API behavior. Until then Free selection is
-not durable across processes and Web consent is not persisted. Track the work
-in [22W-J](../tasks/22w-windows-session-store.md#22w-j--make-free-auto-a-configured-built-in-provider).
+endpoints through user configuration. Free selection is not durable across
+processes and Web consent is not persisted.
 
 ### Provider task reasoning effort
 

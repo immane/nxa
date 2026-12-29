@@ -798,8 +798,8 @@ pub struct WorkspaceHistory {
     /// Local legacy status is independent of a selected shared source.
     pub local_directory: PathBuf,
     pub added: bool,
-    /// Whether an unsupported legacy snapshot store is present at this
-    /// selected history location.
+    /// Whether an unsupported legacy session-store file (`session-store.json`)
+    /// is present in the local history directory.
     pub legacy_present: bool,
 }
 

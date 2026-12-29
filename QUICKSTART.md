@@ -797,8 +797,9 @@ set the following in `${XDG_CONFIG_HOME:-$HOME/.config}/nxa/tui.json`
 Use the exact workspace directory. This assigns **all** `default` sessions
 to that directory. Ambiguous mappings and `source: "local"`
 stop startup. Close the session in one client before continuing in another.
-For old history, back up and reset the old store; legacy stores are not
-migrated or opened ([clean-cut policy](docs/contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)).
+For old, mixed or `.migration.json`-marked history, back up and reset the old
+store; unsupported stores are not migrated or opened, and refusal leaves them
+untouched ([clean-cut policy](docs/contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)).
 
 The macOS App uses `~/Library/Application Support/nxa/sessions`. On Linux,
 to share the TUI's default store with the browser, run from the mapped workspace:
@@ -820,9 +821,9 @@ Unknown or unbound sessions are excluded.
 per verified NTFS checkout under the current user's Local AppData. The TUI
 and its stdio child open the checkout store directly from the selected
 workspace; `session.source = "local"` and custom shared-store paths are
-rejected. Old Windows snapshot/legacy layouts are refused without modifying
-them; back up the old store and reset it manually. The store layout and
-private access are described in the
+rejected. Old, mixed or unsupported Windows snapshot/legacy layouts are
+refused without modifying them; back up the old store and reset it manually.
+The store layout and private access are described in the
 [session-store contract](docs/contracts/04-session-store.md). Restoring never
 replays tools or old grants.
 

@@ -285,7 +285,7 @@ as conversation/session persistence.
 | --- | --- |
 | Rust outcome/context types | Preserve existing construction paths where practical; private additive metadata with validated accessors; no dependency on Docker in core |
 | Server JSON | Document optional bounded process metadata and stream identity; old data means unknown; test consumers that reject unknown fields before selecting additive rollout or a wire revision |
-| Session persistence | Update operation outcome records and source-history tool results together. Revision 4 adds the operation journal; revision-2/3 read fixtures cover migration, and unsupported revisions fail closed instead of silently omitting journal records |
+| Session persistence | Preserve operation outcomes and source-history tool results together in revision-6 logs. Reject older or mixed layouts without writes or conversion; see the [storage contract](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion). |
 | Worker executable/protocol | Capability discovery is separate from file-protocol versioning; validate required argument features, response framing, and immutable image identity |
 | Ownership records | Version independently from session files; keep old records readable for safe inspection, never infer authority from an unrecognized record |
 | Model-visible content | Preserve bounded final content and honest status wording; optional metadata must survive serialization without granting execution authority |
@@ -298,8 +298,8 @@ Docker and container features.
 
 Rolling back a binary is not equivalent to rolling back data. Do not launch an
 older reader against newly written session/ownership revisions. Preserve original
-records and use an explicit migration/recovery process; disabling optional
-streaming cannot erase already emitted events or undo applied effects.
+records and back up unsupported stores before resetting them. Disabling
+optional streaming cannot erase already emitted events or undo applied effects.
 
 ## Review boundaries and dependency order
 

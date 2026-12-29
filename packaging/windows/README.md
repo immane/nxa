@@ -299,11 +299,12 @@ authorized Web/TUI controls, not as partial deletion.
 There is no product quota on saved sessions or history size; crossing 256
 MiB in one log only emits an advisory warning. Restore shows recorded history
 without replaying commands, resuming a killed run, or restoring approvals;
-an unsubmitted composer draft is not saved. Old Windows snapshot/legacy
-layouts are refused without modification. Close all clients, back up the old
-store if needed, and reset/remove it manually; there is no converter or
-importer, and `history.import` returns `migration-required`. Old builds do
-not understand revision 6; downgrading can strand or corrupt history.
+an unsubmitted composer draft is not saved. Old, mixed or unsupported Windows
+snapshot/legacy layouts are refused without modification. Close all clients,
+back up the old store if needed, and reset/remove it manually; there is no
+converter or importer, and `history.import` returns `migration-required`. Old
+builds do not understand revision 6; downgrading can strand or corrupt
+history.
 Deleting history is not secure erasure of NTFS backups or media.
 
 For package acceptance, run the loopback provider helper with `--relaunch`

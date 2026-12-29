@@ -171,7 +171,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 
 ## はじめに
 
-**macOS または Linux でアップグレードする場合:** まず[リリースノート](../releases/v0.6.0-beta.md)をお読みください。下記のインストーラーは `v0.6.0-beta` を取得し、v0.5.4-beta.1 の設定、保存済みセッション、プラグインの許可を維持します。保存形式がリビジョン 5 以前の場合は、[バックアップを取ってから新しく始めてください](../contracts/04-session-store.md#compatibility-and-legacy-layouts-clean-cut)。古いスナップショットのインポートや変換には対応していません。
+**macOS または Linux でアップグレードする場合:** まず[リリースノート](../releases/v0.6.0-beta.md)をお読みください。下記のインストーラーは `v0.6.0-beta` を取得し、v0.5.4-beta.1 の設定、保存済みセッション、プラグインの許可を維持します。保存形式がリビジョン 5 以前の場合は、[バックアップを取ってから新しく始めてください](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion)。古いスナップショットのインポートや変換には対応していません。
 
 **ターミナル · macOS Apple Silicon / Linux x86_64**
 

@@ -217,6 +217,40 @@ fn a_locked_session_store_exits_one() {
     assert_eq!(std::fs::read_dir(&store).unwrap().count(), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_legacy_session_store_exits_one_without_disclosing_its_path() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let fixture = Fixture::new("legacy-store");
+    let config = fixture.valid_config();
+    let base = fixture.base_config(r#"{"revision":1}"#);
+    let store = fixture.path("store");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&store)
+        .unwrap();
+    let marker = store.join("session-store.json");
+    let sentinel = b"legacy store marker\n";
+    std::fs::write(&marker, sentinel).unwrap();
+    // If validation regresses, fail at bind instead of starting a live server.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let output = run(
+        &config,
+        &base,
+        &["--session-store", store.to_str().unwrap(), "--port", &port],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        stderr,
+        "nxa-server: cannot open session store (unsupported session store layout; back up and reset the store)\n"
+    );
+    assert_eq!(std::fs::read(&marker).unwrap(), sentinel);
+}
+
 #[test]
 fn an_occupied_port_exits_one() {
     let fixture = Fixture::new("occupied-port");

@@ -237,7 +237,7 @@ https://github.com/user-attachments/assets/5bc2164f-d3b6-4c6c-95a8-061459f012ad
 Les installateurs ci-dessous récupèrent `v0.6.0-beta` et conservent votre
 configuration, vos sessions enregistrées et vos autorisations de plugins depuis
 v0.5.4-beta.1. Pour la révision 5 ou une version antérieure,
-[sauvegardez les sessions et repartez de zéro](../contracts/04-session-store.md#compatibility-and-legacy-layouts-clean-cut).
+[sauvegardez les sessions et repartez de zéro](../contracts/04-session-store.md#clean-cut-reset-downgrade-and-deletion).
 Les anciens instantanés ne sont ni importés ni convertis.
 
 **Terminal · macOS Apple Silicon / Linux x86_64**

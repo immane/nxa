@@ -86,10 +86,14 @@ fn maintenance_requires_confirmation_and_a_fresh_version() {
     use nxa_core::{
         ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore,
     };
+    use std::os::unix::fs::PermissionsExt;
     let install = Installation::new();
     let root = install.root.join("sessions");
+    let obsolete_lock = root.with_file_name("sessions.migration.lock");
+    assert!(!obsolete_lock.exists());
     let id = SessionId::new("demo").unwrap();
     let store = nxa_session::DirectorySessionStore::open_unified(&root).unwrap();
+    assert!(!obsolete_lock.exists());
     let mut writer = store.for_project("default").unwrap();
     writer
         .initialize_session(
@@ -128,6 +132,11 @@ fn maintenance_requires_confirmation_and_a_fresh_version() {
     assert!(invoke(&["list", "--json"], 0).contains("demo"));
     delete(&["--dry-run"], 1);
     drop(writer);
+    let obsolete_bytes = b"obsolete migration lock\n";
+    let mut obsolete = fs::File::create(&obsolete_lock).unwrap();
+    obsolete.write_all(obsolete_bytes).unwrap();
+    fs::set_permissions(&obsolete_lock, fs::Permissions::from_mode(0o600)).unwrap();
+    obsolete.try_lock().unwrap();
     let lock = fs::read_dir(root.join("locks"))
         .unwrap()
         .next()
@@ -135,12 +144,11 @@ fn maintenance_requires_confirmation_and_a_fresh_version() {
         .unwrap()
         .path();
     let index_lock = root.join("index.lock");
-    let legacy_lock = root.join("session-store.lock");
-    let migration_lock = root.with_file_name("sessions.migration.lock");
+    let store_lock = root.join("session-store.lock");
     let hidden = install.root.join("held-lock");
     let preview = store.delete_records(&id, &[1], None).unwrap();
     let version = preview["version"].as_str().unwrap();
-    for path in [&index_lock, &legacy_lock, &migration_lock] {
+    for path in [&index_lock, &store_lock] {
         fs::rename(path, &hidden).unwrap();
         invoke(&["list", "--json"], 1);
         assert!(!path.exists());
@@ -165,9 +173,21 @@ fn maintenance_requires_confirmation_and_a_fresh_version() {
     assert!(delete(&["--dry-run"], 0).contains(version));
     delete(&[], 1);
     delete(&["--yes"], 2);
+    let marker = root.with_file_name("sessions.migration.json");
+    let marker_bytes = b"pending legacy migration\n";
+    fs::write(&marker, marker_bytes).unwrap();
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+    invoke(&["list", "--json"], 1);
+    delete(&["--dry-run"], 1);
+    delete(&["--yes", "--if-version", version], 1);
+    assert_eq!(fs::read(&marker).unwrap(), marker_bytes);
+    fs::remove_file(&marker).unwrap();
     delete(&["--yes", "--if-version", version], 0);
     assert!(lock.is_file());
     assert!(index_lock.is_file());
+    assert!(store_lock.is_file());
+    assert_eq!(fs::read(&obsolete_lock).unwrap(), obsolete_bytes);
+    drop(obsolete);
     delete(&["--yes", "--if-version", version], 1);
     let records = invoke(&["records", "demo", "--json"], 0);
     assert!(!records.contains("first"));
