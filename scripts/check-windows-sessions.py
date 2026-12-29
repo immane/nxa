@@ -373,11 +373,12 @@ def check(executable):
             )
         nxa_root = local / "nxa"
 
-        def run_cli(args, code=0):
+        def run_cli(args, code=0, extra_env=None):
+            command_env = env if extra_env is None else {**env, **extra_env}
             result = subprocess.run(
                 [str(staged), *args],
                 cwd=root,
-                env=env,
+                env=command_env,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -429,6 +430,43 @@ def check(executable):
             child.finish(expected_code=1)
         if nxa_root.exists():
             raise AssertionError("refused explicit history path created the private root")
+
+        tui_preferences = root / "tui-preferences.json"
+        for preferences, expected in (
+            (
+                {"revision": 1, "session": {"source": "local"}},
+                "session.source = local is unsupported",
+            ),
+            (
+                {
+                    "revision": 1,
+                    "session": {"source": "shared", "shared_store": "shared"},
+                },
+                "Windows session history is bound to the selected checkout",
+            ),
+            (
+                {
+                    "revision": 1,
+                    "session": {
+                        "source": "shared",
+                        "shared_default_project": "checkout",
+                    },
+                },
+                "Windows session history is bound to the selected checkout",
+            ),
+        ):
+            tui_preferences.write_text(json.dumps(preferences), encoding="utf-8")
+            refused_tui = run_cli(
+                ["tui"],
+                code=1,
+                extra_env={"NXA_TUI_CONFIG": str(tui_preferences)},
+            )
+            if refused_tui.stdout != "" or expected not in refused_tui.stderr:
+                raise AssertionError(
+                    f"TUI policy refusal mismatch for {preferences}: {refused_tui}"
+                )
+        if nxa_root.exists():
+            raise AssertionError("refused TUI preferences created the private history root")
 
         with MockProvider() as provider:
             config = root / "provider 配置.json"
@@ -747,7 +785,8 @@ def check(executable):
 
     print(
         "Installed Windows revision-6 history listing, inspection, preview, deletion, "
-        "stale-token refusal, restart continuation and legacy refusal passed."
+        "stale-token refusal, TUI source-policy refusal, restart continuation and "
+        "legacy refusal passed."
     )
 
 

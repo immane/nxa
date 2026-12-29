@@ -574,11 +574,16 @@ restore/continue/delete, legacy layout refusal without changes, CLI read-only
 inspection snapshots and stale-token retry, and Server↔Headless continuity on
 one checkout. TUI tests cover restore-and-continue through the shared Windows
 store, rejection of `session.source = "local"` and custom shared paths, and
-stdio `--history-default` forwarding. `scripts/check-windows-sessions.py`
+stdio `--history-default` forwarding. The Windows behavior suite also runs
+the extracted/multicall `nxa-cli.exe` over ConPTY in Server → TUI → Server →
+direct stdio → Server order: the real TUI restores and continues a saved
+checkout session and Server observes the new turn, then direct stdio does the
+same, with no replayed inference. `scripts/check-windows-sessions.py`
 validates the extracted production `nxa-cli.exe` with an isolated profile,
 loopback provider and synthetic checkout; it passed listing, inspection,
-dry-run deletion, non-interactive refusal, stale-token refusal, restart
-continuation and legacy-layout refusal. `scripts/check-windows-package.py`
+dry-run deletion, non-interactive refusal, stale-token refusal, TUI
+source-policy refusal, restart continuation and legacy-layout refusal.
+`scripts/check-windows-package.py`
 verified the release-package manifest/checksum/hashes/subsystems/CLI version,
 and the Windows release workflow wires both scripts plus
 `check-release-cli.py`; `windows-port.yml` runs the history smoke against the
@@ -729,7 +734,10 @@ Before marking 22W complete:
       compatibility path remains in the shipped build.
 - [ ] Demonstrate native private I/O, durability, recovery, bounded reads
       and same-session exclusion without a project-wide writer bottleneck.
-- [ ] Demonstrate Desktop ↔ TUI ↔ Headless continuity and project isolation.
+- [x] Demonstrate Desktop ↔ TUI ↔ Headless continuity and project isolation.
+      (Installed multicall Server/TUI/Headless ConPTY fixture and native
+      project-isolation tests; the packaged `nxa.exe` launcher/MXC GUI remains
+      a separate release gate.)
 - [x] Pass installed CLI preview/deletion and stale-token tests without MXC.
 - [ ] Pass native default/Beta tests, ZIP acceptance and Unix regressions;
       distinguish any unrun native GUI, sandbox and power-loss checks.
@@ -755,13 +763,15 @@ the ignored 8/64/256-batch history measurement probe, `nxa-windows --lib`
 for permission-policy tests), `nxa-server` `windows_native` (8 default, 10
 Beta), `nxa-headless --test stdio -- history_` (4 passed), `nxa-tui --test
 behavior` (166 passed, 2 ignored), targeted `nxa-tui --lib` restore/continue
-and stdio `--history-default` tests (2 passed), `nxa-cli --test behavior` (10
-default, 10 Beta), and Windows clippy `-D warnings` passed. The clean
+and stdio `--history-default` tests (2 passed), `nxa-cli --test behavior` (11
+default, 11 Beta, including the ConPTY Server/TUI/Server/direct-stdio/Server
+continuity fixture), and Windows clippy `-D warnings` passed. The clean
 portable package build at `fee2159d` produced a 2,887,764 B ZIP; extraction to
 a path with spaces/non-ASCII passed `check-windows-package.py`,
 `check-release-cli.py` and `check-windows-sessions.py` (listing, inspection,
-preview, deletion, stale-token refusal, restart continuation and legacy
-refusal), and the native packaging CTest suite
+preview, deletion, stale-token refusal, TUI source-policy refusal, restart
+continuation and legacy refusal); the ConPTY multicall TUI continuity fixture
+also passed on the extracted package. The native packaging CTest suite
 (`-DNXA_BUILD_WORKSPACE_VIEW=OFF`) passed 4/4. Pre-existing
 `nxa-windows --test ntfs` ReplaceFileW DACL probes and
 six unrelated `nxa-tui --lib` local config/tool-policy tests fail on this
@@ -772,12 +782,12 @@ Open before release: explicit owner confirmation of the proposed Windows
 binding/flag names (`--history-default --tools-root DIR`, maintenance
 `--project DIR`, no arbitrary storage paths); packaged `nxa.exe` desktop
 handoff/MXC acceptance (MXC fetch unavailable here); disposable installed
-profile GUI/WebView2 and full interactive Desktop/TUI PTY walkthrough checks;
-hardware power-loss validation at each barrier; fresh signed macOS DMG
-zero-growth measurement with Chinese translation enabled. Native tests cover
-the TUI store restore/continue path and the installed CLI covers
-Server/Headless continuity, but that does not replace the installed GUI/TUI
-walkthrough.
+profile GUI/WebView2 checks; hardware power-loss validation at each barrier;
+fresh signed macOS DMG zero-growth measurement with Chinese translation
+enabled. The installed multicall Server/TUI/direct-stdio ConPTY fixture covers
+continuity through the real TUI executable; it does not substitute for the
+packaged `nxa.exe` launcher/WebView2/MXC handoff, which still requires the
+published MXC Release asset.
 
 ### Copyable Flash kickoff prompt (F0-1 only)
 

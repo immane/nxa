@@ -1178,17 +1178,18 @@ installed GUI/MXC or hardware power-loss validation.
 | `nxa-headless --test stdio -- history_` | 4 passed |
 | `nxa-tui --test behavior` | 166 passed, 2 ignored |
 | `nxa-tui --lib` targeted Windows store restore/continue and stdio `--history-default` tests | 2 passed |
-| `nxa-cli --test behavior` | 10 passed default; 10 passed with `windows-beta` |
+| `nxa-cli --test behavior` | 11 passed default; 11 passed with `windows-beta` |
+| `windows_tui_continuity.py` over ConPTY (multicall Server → TUI → Server → direct stdio → Server) | passed |
 | Clippy `-D warnings` for Windows crates and clients | passed (default and CLI `windows-beta`) |
 
 Coverage includes managed revision-6 create/append/checkpoint/restore/delete/
 rewrite recovery, torn-tail rollback, two-process ownership, Server and
 Headless cross-client continuation on one checkout, desktop selection
-persistence/deletion across restarts, TUI restore-and-continue through the
-Windows store, TUI `session.source = "local"`/custom-path refusal and stdio
-`--history-default` forwarding, legacy layout refusal without changes,
-read-only CLI inspection trees, stale preview refusal, and Windows workspace
-path/project isolation. The three `nxa-windows --test ntfs` failures are
+persistence/deletion across restarts, actual ConPTY TUI restore-and-continue
+through the shared Windows store observed by Server and direct stdio, TUI
+`session.source = "local"`/custom-path refusal and stdio `--history-default`
+forwarding, legacy layout refusal without changes, read-only CLI inspection
+trees, stale preview refusal, and Windows workspace path/project isolation. The three `nxa-windows --test ntfs` failures are
 pre-existing ReplaceFileW environment/DACL probe failures; revision-6
 publication does not use ReplaceFileW.
 
@@ -1250,11 +1251,16 @@ and non-ASCII characters, all three checks passed:
   Headless executable.
 - `python -B scripts/check-windows-sessions.py <nxa-cli.exe>` passed installed
   revision-6 listing, read-only inspection, dry-run deletion preview,
-  non-interactive refusal, version-checked deletion, stale-token refusal,
-  restart continuation through Headless and legacy-layout refusal. It used a
-  synthetic checkout, loopback provider and disposable profile; the script
-  verified the Known Folder resolved inside that profile and checked the
-  synthetic credential did not appear in output.
+  non-interactive refusal, version-checked deletion, stale-token refusal, TUI
+  source-policy refusal, restart continuation through Headless and
+  legacy-layout refusal. It used a synthetic checkout, loopback provider and
+  disposable profile; the script verified the Known Folder resolved inside
+  that profile and checked the synthetic credential did not appear in output.
+- `python -B crates/nxa-cli/tests/windows_tui_continuity.py <nxa-cli.exe>`
+  passed over Windows ConPTY on the extracted package: multicall Server saved
+  a turn and closed, the real packaged TUI restored and continued it, Server
+  saw the new turn, direct stdio restored and continued it, and Server saw all
+  three turns with exactly three loopback provider requests and no replay.
 
 The portable launcher `nxa.exe` was built and manifest/PE-verified but not
 launched for the full Beta desktop handoff: the pinned MXC release fetch

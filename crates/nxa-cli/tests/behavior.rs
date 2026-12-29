@@ -687,6 +687,21 @@ fn windows_tui_rejects_local_and_custom_session_sources() {
 
 #[test]
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+fn windows_installed_tui_restores_and_continues_shared_checkout_history() {
+    let status = Command::new("python")
+        .arg("-B")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/windows_tui_continuity.py"
+        ))
+        .arg(env!("CARGO_BIN_EXE_nxa"))
+        .status()
+        .expect("python is required for the Windows ConPTY TUI fixture");
+    assert!(status.success());
+}
+
+#[test]
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 fn windows_sessions_maintenance_is_read_only_for_inspection_and_rejects_stale_tokens() {
     let install = Installation::new();
     let project = install.root.join("checkout 空 格");

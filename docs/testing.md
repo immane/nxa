@@ -153,11 +153,13 @@ version with `scripts/check-windows-package.py`. It then runs
 extracted `nxa-cli.exe` without a sibling Headless executable. The history
 smoke uses a synthetic checkout, a loopback provider and a disposable Local
 AppData root to exercise listing, read-only inspection, deletion previews,
-stale-token refusal, restart continuation and legacy-layout refusal. The
-`windows-port.yml` synthetic job runs the same history smoke against the built
-CLI. These checks do not replace interactive Windows console, WebView2/MXC or
-packaged launcher acceptance. The macOS job likewise does not replace Finder
-App launch, upgrade, and mounting on the minimum supported macOS version.
+stale-token refusal, TUI source-policy refusal, restart continuation and
+legacy-layout refusal. The `windows-port.yml` synthetic job runs the same
+history smoke plus the ConPTY Server/TUI/Headless continuity fixture against
+the built CLI. These checks do not replace interactive Windows console,
+WebView2/MXC or packaged desktop-launcher acceptance. The macOS job likewise
+does not replace Finder App launch, upgrade, and mounting on the minimum
+supported macOS version.
 
 Native Windows x64 MSVC revision-6 storage and client behavior are exercised
 with `cargo test --locked --target x86_64-pc-windows-msvc` for
@@ -170,7 +172,14 @@ restore and cross-client continuity, read-only inspection and maintenance CLI
 dry-run/stale-token behavior. `nxa-cli` also checks Windows TUI rejection of
 `session.source = "local"` and custom shared paths, and targeted `nxa-tui`
 library tests cover restored-session continuation into the shared store and
-stdio `--history-default` forwarding. Run the ignored directory-flush probe and
+stdio `--history-default` forwarding. Its Windows behavior suite runs
+`crates/nxa-cli/tests/windows_tui_continuity.py` against the multicall binary
+over Windows ConPTY: Server saves a turn and closes, the real TUI restores and
+continues it, Server sees the new turn, direct stdio restores and continues it,
+and Server sees all three turns with no replayed inference. The script uses
+only a synthetic profile/checkout, a loopback provider and a non-ASCII/space
+path. `windows-port.yml` runs this behavior suite before the installed history
+smoke. Run the ignored directory-flush probe and
 the two large-log session tests explicitly on a disposable Windows acceptance
 profile. The ignored Windows history measurement runs one fresh process per
 `NXA_BENCH_BATCHES` value (for example `8`, `64` and `256`) with

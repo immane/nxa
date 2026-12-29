@@ -202,6 +202,8 @@ jobs:
         run: cargo test -p nxa-config --target x86_64-pc-windows-msvc --locked --lib windows_store::tests
       - name: Test Windows managed revision-6 history with disposable fixtures
         run: cargo test -p nxa-session --target x86_64-pc-windows-msvc --locked --lib -- append::host::tests::store:: --test-threads=1
+      - name: Test Windows CLI behavior and installed TUI continuity
+        run: cargo test -p nxa-cli --target x86_64-pc-windows-msvc --locked --features windows-beta --test behavior -- --test-threads=1
       - name: Build the Windows multicall CLI for installed-history smoke
         run: cargo build -p nxa-cli --target x86_64-pc-windows-msvc --locked --features windows-beta
       - name: Smoke-test Windows revision-6 history through the installed CLI
