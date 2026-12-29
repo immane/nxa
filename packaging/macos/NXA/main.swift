@@ -510,7 +510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                         if self.pendingProject == nil { self.pendingExecution = nil }
                         self.showStartup(
                             "nxa service stopped",
-                            detail: "Try again, check the configured execution mode, or view the service log from the menu bar."
+                            detail: "If your session store contains old or mixed history, back it up and reset it. Otherwise try again, check the configured execution mode, or view the service log from the menu bar."
                         )
                     }
                 }
