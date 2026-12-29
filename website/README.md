@@ -78,7 +78,9 @@ downloads remain anonymous and are checked against the release digest.
 `public/nxa-web/assets/app.js` with `scripts/nxa-web-confirm-patch.mjs` so
 embedded nxa Web confirmations call the host `nxaConfirm` modal hook while
 the upstream `crates/nxa-server/web/app.js` and released binaries stay
-unchanged. This is a source-anchor patch: whenever
+unchanged. The website shell leaves first-run Provider setup manual so opening
+an installed website app does not interrupt with Settings. This is a
+source-anchor patch: whenever
 `crates/nxa-server/web/app.js` changes, update the anchors in
 `scripts/nxa-web-confirm-patch.mjs` and its test. `npm run build` fails if an
 anchor is missing or duplicated.
