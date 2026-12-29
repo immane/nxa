@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="Lizenz: MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="Phase: Beta" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.7.0--beta.0-orange.svg" alt="Phase: Beta" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -464,7 +464,7 @@ ist experimentell. [Sicherheit](../../SECURITY.md) ·
 
 ## Projektstatus
 
-**v0.6.1-beta.** Die Serie `0.6.x` konzentriert sich auf
+**v0.7.0-beta.0.** Die Serie `0.6.x` konzentriert sich auf
 Fehlerbehebungen und Kompatibilität. Die Erweiterungskontrolle auf
 Anwendungsebene bleibt experimentell und optional. Siehe die [Versionshinweise](../releases/v0.6.0-beta.md),
 die [Plattformprüfungen und das Release-Protokoll](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria)

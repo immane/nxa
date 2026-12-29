@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="라이선스: MIT" /></a>
-  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.6.1--beta-orange.svg" alt="단계: 베타" /></a>
+  <a href="../releases/v0.6.0-beta.md"><img src="https://img.shields.io/badge/Stage-0.7.0--beta.0-orange.svg" alt="단계: 베타" /></a>
   <a href="https://github.com/immane/nxa/actions/workflows/ci.yml"><img src="https://github.com/immane/nxa/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -376,7 +376,7 @@ sequenceDiagram
 
 ## 프로젝트 상태
 
-**v0.6.1-beta.** `0.6.x` 시리즈는 수정과 호환성에 중점을 둡니다. 애플리케이션 수준 확장 제어는 여전히 실험적이며 옵트인입니다. [릴리스 노트](../releases/v0.6.0-beta.md), [플랫폼 검사 및 릴리스 기록](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria), [기여 가이드](../../CONTRIBUTING.md)를 참조하세요.
+**v0.7.0-beta.0.** `0.6.x` 시리즈는 수정과 호환성에 중점을 둡니다. 애플리케이션 수준 확장 제어는 여전히 실험적이며 옵트인입니다. [릴리스 노트](../releases/v0.6.0-beta.md), [플랫폼 검사 및 릴리스 기록](../tasks/25-core-stabilization-and-modularization.md#25h--release-060-beta-and-freeze-criteria), [기여 가이드](../../CONTRIBUTING.md)를 참조하세요.
 
 ### 테스트와 증거
 
