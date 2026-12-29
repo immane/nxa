@@ -174,7 +174,9 @@ jobs:
       - name: Test native Windows primitives
         run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --lib
       - name: Test shared v6 inspection on Windows
-        run: cargo test -p nxa-session --target x86_64-pc-windows-msvc --locked --lib -- append::host:: --test-threads=1
+        run: >-
+          cargo test -p nxa-session --target x86_64-pc-windows-msvc --locked
+          --lib -- append::host:: --test-threads=1
       - name: Test native Windows NTFS primitives serially
         run: cargo test -p nxa-windows --target x86_64-pc-windows-msvc --locked --test ntfs -- --test-threads=1
       - name: Test native Windows primitives and synthetic MXC fixtures
@@ -201,7 +203,9 @@ jobs:
       - name: Test Windows provider and key storage with disposable fixtures
         run: cargo test -p nxa-config --target x86_64-pc-windows-msvc --locked --lib windows_store::tests
       - name: Test Windows managed revision-6 history with disposable fixtures
-        run: cargo test -p nxa-session --target x86_64-pc-windows-msvc --locked --lib -- append::host::tests::store:: --test-threads=1
+        run: >-
+          cargo test -p nxa-session --target x86_64-pc-windows-msvc --locked
+          --lib -- append::host::tests::store:: --test-threads=1
       - name: Test Windows CLI behavior and installed TUI continuity
         run: cargo test -p nxa-cli --target x86_64-pc-windows-msvc --locked --features windows-beta --test behavior -- --test-threads=1
       - name: Build the Windows multicall CLI for installed-history smoke
