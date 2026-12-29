@@ -21,9 +21,20 @@ test("website build patches nxa Web confirmations to the host modal hook", () =>
     "function showProvider(id)",
     "function showModelCatalog(provider)",
     "function showModel(id)",
+    "// The website keeps Provider setup manual while consent-gated Free remains available.",
   ]) {
     assert.ok(patched.includes(anchor), `missing patched symbol: ${anchor}`);
   }
+});
+
+test("website build disables automatic Provider setup only in the copied shell", () => {
+  const automatic = "if (offerProviderSetup && !state.session && !state.savedView";
+  assert.ok(source.includes(automatic), "upstream app.js should keep first-run Provider setup");
+  const patched = patchNxaWebConfirm(source);
+  assert.ok(!patched.includes(automatic));
+  assert.ok(patched.includes(
+    "// The website keeps Provider setup manual while consent-gated Free remains available.",
+  ));
 });
 
 test("website build fails loudly when upstream app.js anchors move", () => {

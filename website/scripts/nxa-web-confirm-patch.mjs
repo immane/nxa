@@ -63,6 +63,15 @@ function showProviderPreset(key, serviceName) {
   resetProviderForm({ open: true });
   dom.providerForm.dataset.preset = key;`);
 
+  patched = replaceOnce(patched, "manual provider setup",
+    `      if (offerProviderSetup && !state.session && !state.savedView
+          && !state.choices.some((choice) => choice.provider !== '@free')) {
+        selectSettingsSection('providers-block');
+        if (!state.config?.providers?.length) resetProviderForm({ open: true });
+        if (!dom.settings.open) dom.openSettings.click();
+      }`,
+    `      // The website keeps Provider setup manual while consent-gated Free remains available.`);
+
   patched = replaceOnce(patched, "editor leave guard",
     `function canLeaveEditor(form) {
   if (state.configSaving || state.thinkingSaving) return false;
