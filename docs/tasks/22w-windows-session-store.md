@@ -671,6 +671,35 @@ returning profiles, including a missing saved folder.
       before/after package sizes on all three platforms. Repeat the signed
       macOS DMG zero-growth and mounted checks with Chinese assets enabled.
 
+### 22W-J — Make Free (Auto) a configured built-in provider
+
+**Proposed follow-up; not part of 22W-I.** Today Free (Auto) is a runtime-only
+binding rather than a saved preset. Server, TUI and Web separately recognize
+`@free` and `free/<source>/<model>`, while revision-2 provider/model documents
+reject those IDs and require an environment or stored credential reference.
+The separation avoids fabricating a key or allowing arbitrary keyless
+endpoints, but leaves configuration, model choice, consent and recent use
+inconsistent across clients. For example, Web offers Free only when no
+configured model is selectable, TUI `/connect` can still choose it, and both
+renderers omit Free from ordinary model lists and usage history.
+
+- [ ] Decide and document the persisted representation before changing the
+      schema. Prefer a config-owned built-in Free entry or dedicated section
+      over an editable ordinary provider with a fake credential. Specify
+      enablement, consent version, selected/fallback model, document revision
+      and migration behavior.
+- [ ] Keep `@free` and `free/<source>/<model>` session bindings stable for
+      existing history. Keep the reviewed Kilo/Vireonix routes and model
+      allowlist server-owned; user-edited configuration must not create
+      arbitrary anonymous endpoints or bypass local-server authentication.
+- [ ] Make Server, TUI, Web, Headless and the Windows private configuration
+      read and write the same validated Free state and offer compatible model
+      choices. Preserve the current helper/delegation restrictions, rate-limit
+      fallback and no automatic replay unless separately approved.
+- [ ] Update configuration summaries/APIs, contracts, Web/TUI strings and
+      cross-client regression tests. Verify missing, disabled, unauthenticated
+      and legacy Free bindings, including Web reload and TUI restart.
+
 ## 5. Legacy data and downgrade policy: clean cut
 
 The owner decision is that legacy Windows and v5 history needs no

@@ -445,6 +445,13 @@ client posts `{"preset":"@free"}` to `/config/model-catalog`. It binds a
 returned `free/<source>/<model>` ID with provider `@free`. The server checks
 the source/model pair against a fixed list and sends no credential. The
 server rejects unbound sessions with `400` rather than selecting a fallback.
+The browser injects this synthetic choice only when no configured model is
+selectable; with an enabled configured model present, Free is not offered
+alongside it. Consent lives in page state and is not persisted. This is a known
+limitation against the configuration model, not a reason to add a fake
+credential or user-editable keyless endpoints; see the
+[configuration contract](../contracts/05-configuration.md#free-auto-built-in-boundary)
+and [22W-J](../tasks/22w-windows-session-store.md#22w-j--make-free-auto-a-configured-built-in-provider).
 
 Updates retain optional context limits when the form leaves them untouched.
 Model defaults and provider ownership are validated by `nxa-config`; an
@@ -711,6 +718,11 @@ Older builds cannot read a store containing newer multi-image records.
 - Web bindings are stored in the browser, not the server checkpoint. A different
   browser must select valid provider/model/project bindings before restoring.
 - One SSE subscriber per session means multi-tab use can conflict.
+- Free (Auto) is a runtime binding, not a configured Provider. It appears only
+  when no configured model is selectable, consent is not persisted, and the
+  selection is absent from `recent` and ordinary model lists. Its planned
+  configuration unification is tracked in
+  [22W-J](../tasks/22w-windows-session-store.md#22w-j--make-free-auto-a-configured-built-in-provider).
 - Retained event queues are bounded; saturated or evicted content is reported
   as incomplete, never reconstructed.
 - Projects require local real tools. Container-mode per-project roots are not

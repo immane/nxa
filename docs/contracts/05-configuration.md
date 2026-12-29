@@ -224,6 +224,27 @@ local tags are resolved to Docker image IDs at container startup. CLI image
 flags override their respective config fields. Startup only inspects local
 images; it never pulls or builds them.
 
+### Free (Auto) built-in boundary
+
+Free (Auto) is currently a runtime-only binding, not an entry in revision-2
+provider/model documents. Its provider identity is `@free` and its model
+identities are `free/<source>/<model>`. Local provider and model IDs permit
+only letters, digits, `-` and `_`, and every configured provider carries an
+environment or stored credential reference, so these identities cannot be
+saved in `providers` or `models`. Server, TUI and Web synthesize the Free
+choice independently; the Server enforces bearer authentication and restricts
+the model to the reviewed Kilo and Vireonix routes.
+
+This runtime split is an implementation limitation, not the target schema.
+Do not represent Free with a fake credential or permit arbitrary keyless
+endpoints through user configuration. A future persistence change must be a
+typed built-in provider representation (or a dedicated Free configuration
+section) validated by `nxa-config`, with explicit enablement, consent-version
+and selection semantics, stable existing session bindings, and shared
+Server/TUI/Web/Windows summary and API behavior. Until then Free selection is
+not durable across processes and Web consent is not persisted. Track the work
+in [22W-J](../tasks/22w-windows-session-store.md#22w-j--make-free-auto-a-configured-built-in-provider).
+
 ### Provider task reasoning effort
 
 The optional `task_reasoning_effort` field is supported at the user-config root,
