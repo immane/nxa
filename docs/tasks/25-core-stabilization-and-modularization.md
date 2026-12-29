@@ -828,24 +828,25 @@ bd7e7d6f8bcab78ef486ff758fc9343cba9f752f78ba232962e29a4d899c035f  nxa-0.6.0-beta
 7d8e66bb68b8e8d481b450aad69dfd1b060dd71d4ee655826cad22e7418f469e  nxa-linux-x64.tgz
 ```
 
-**Windows prerequisite.** The repository's GitHub release lookup for
-`mxc-component-v1.1.0` returned HTTP 404. The separate local
-`nxa-mxc-1.1.0-x86_64-pc-windows-msvc.zip` (4,483,093 B) matched the pinned
+**Windows prerequisite.** The separate `mxc-component-v1.1.0` release now
+publishes `nxa-mxc-1.1.0-x86_64-pc-windows-msvc.zip` (4,483,093 B), its
+`.sha256` sidecar, and the pinned
 SHA-256 `d68b7f612d9c73da85a42f91a20321d4c3c3499c72cdc74162be44d5bfcfc228`.
 The ZIP includes Microsoft's MIT notice and the pinned npm executor; do
 not substitute the different GitHub binary. The main release does not
-upload this component. Keep the following gates separate:
+upload this component. Publication is not a native validation result;
+keep the following gates separate:
 
 1. Run [Windows port](../../.github/workflows/windows-port.yml) with
    `package_desktop` on the reviewed ref. Before promoting MXC, use the
-   exact local ZIP on clean Windows x64 for the [native component checks](16-windows-native-port.md#separate-mxc-component-for-windows-beta),
+   exact published ZIP on clean Windows x64 for the [native component checks](16-windows-native-port.md#separate-mxc-component-for-windows-beta),
    including probe, launch and loaded-module review. The workflow's two
    archive tests do not launch the executor.
-2. After separate component publication, run `verify_mxc_release` on the
-   same ref to verify download, partial installation and offline reuse.
-   Then perform [desktop acceptance](../../packaging/windows/README.md)
-   with a fresh profile. A synthetic ZIP or a preinstalled cache cannot
-   verify first launch.
+2. Run `verify_mxc_release` on the reviewed ref to verify download,
+   partial installation and offline reuse. Then perform
+   [desktop acceptance](../../packaging/windows/README.md) with a fresh
+   profile. A synthetic ZIP or a preinstalled cache cannot verify first
+   launch.
 
 **Freeze record.** The published `v0.6.0-beta` establishes the
 [repair-only policy](#version-and-freeze-policy) for `0.6.x`. Preserve the

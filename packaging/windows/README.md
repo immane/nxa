@@ -40,11 +40,11 @@ artifact for the combined Windows acceptance. `package.py` is the lower
 level packer for already-staged matching binaries and Loader notices.
 
 The **Windows native tests (x64)** CI job runs against disposable local
-fixtures without the real MXC archive. Once the pinned MXC Release asset is
-published, use `verify_mxc_release=true` in the same workflow to verify the
-archive and its private installation and offline reuse. The opt-in job does
-not launch MXC or replace the packaged desktop acceptance. macOS/Linux CI
-still runs the synthetic archive verifier tests, not the real-asset check.
+fixtures without the real MXC archive. Use `verify_mxc_release=true` in the
+same workflow to verify the published pinned MXC Release asset, its private
+installation and offline reuse. The opt-in job does not launch MXC or
+replace the packaged desktop acceptance. macOS/Linux CI still runs the
+synthetic archive verifier tests, not the real-asset check.
 
 ## Desktop shell development
 
@@ -139,8 +139,10 @@ layer refuses inherited environment overrides and checks that the
 created environment reports the expected private profile. No build step
 installs WebView2 on the user's machine.
 
-The pinned MXC GitHub Release asset is not published yet. Keep MXC separate and run
-the [combined native acceptance](../../docs/tasks/16-windows-native-port.md#separate-mxc-component-for-windows-beta)
+The pinned MXC GitHub Release asset is published as
+[`mxc-component-v1.1.0`](https://github.com/immane/nxa/releases/tag/mxc-component-v1.1.0).
+Keep MXC separate and run the
+[combined native acceptance](../../docs/tasks/16-windows-native-port.md#separate-mxc-component-for-windows-beta)
 from the packaged `nxa.exe` once both binaries are ready. Installer
 format, upgrades, uninstall, and signing are separate release work.
 
