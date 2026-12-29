@@ -28,6 +28,77 @@ External development approvals offer allow once, allow the displayed directory f
 
 The loopback server includes `session_directory` in approval JSON (`null` when unavailable). `POST /sessions/{session}/runs/{run}/approve` accepts the existing `approval` and `call` identities plus optional `scope`: `once` (default) or `session-directory`. It accepts no client-selected directory; the runtime resolves the offered directory from the pending call. Stale, consumed, cancelled, or changed targets cannot create a directory grant.
 
+## Planned local tool permission modes
+
+[Task 26](../tasks/26-final-core-boundary-and-freeze.md) targets `0.7.0`.
+The following interface is planned, not available in `0.6.x`. CLI, TUI, Web,
+desktop, Server and Headless share one runtime policy for enabled local tools.
+
+| `--permission-mode` / `tools.permission_mode` | File access and approvals | Command execution |
+| --- | --- | --- |
+| `strict` | Project-scoped reads; approve each mutation and command | Required OS sandbox with narrow reads and project-only writes |
+| `development` | Automatic project/temp access; approve additional file scopes | Required OS sandbox with broader reads and scoped writes |
+| `unrestricted` | Any path the OS user can access, including sensitive paths; no tool approvals | Native execution in any accessible directory, full inherited environment and OS-permitted networking |
+
+Keep Development as the default where real tools already default to it.
+Preserve `--strict-tools` as a Strict alias and reject conflicting explicit
+mode selections. Selecting a mode does not enable disabled tools.
+
+Only the operator may explicitly select Unrestricted through trusted startup
+arguments or configuration. Never infer it from VM detection, missing sandbox
+components, restored history, workspace content, model output or peer requests.
+Strict and Development retain their existing sandbox and network policies.
+
+In Unrestricted, the operator supplies isolation outside NXA, for example
+with a dedicated Linux guest under v86 or VMware, or an SBX environment.
+NXA skips sandbox probes and imposes no project jail, protected-path filter,
+environment filtering or tool network restriction. Commands run as the
+launching OS user and can access that user's files and environment secrets.
+Treat the entire guest, including mounted shares, as accessible to commands.
+
+This mode changes local tool execution only. Server authentication, scoped
+peer grants, delegation limits, budgets, cancellation, process reaping,
+execution records and durable session consistency still apply. A scoped
+protocol cannot isolate secrets from a native command running as the same user.
+
+## Planned approval and profile rules
+
+For [Task 26](../tasks/26-final-core-boundary-and-freeze.md#standalone-defaults-and-extension-responsibilities),
+apply the operator's execution policy, the caller's grants, the parent
+delegation limits and the selected profile together. Each can narrow access;
+none can widen another. Enforce the result at dispatch, not just in the
+model's tool list. A Skill supplies instructions, never authority.
+
+Normal adds no role restriction. ReadOnly denies non-read operations and
+calls requiring approval without prompting, even under Unrestricted.
+Preserve the [stdio `read_only` guarantee](../contracts/06-stdio-protocol.md):
+a profile name, prompt or tool's self-description cannot establish it.
+Resolve profile instructions, permitted model and constraints at admission.
+Switching roles affects future submissions only. A child cannot recover
+permissions its parent lacks.
+
+Evaluate hard denials first. Automatically permitted calls proceed directly.
+Only calls still requiring approval enter one of these paths:
+
+| Policy | Handling of pending calls |
+| --- | --- |
+| Manual (built in) | Ask the operator through the trusted channel. Deny if no handler is available. |
+| Deny (built in) | Reject without prompting. |
+| External decision provider (used by Auto) | Ask the operator-designated provider only for explicitly delegated calls. Deny all other pending calls without prompting. |
+
+Strict with Auto reviews each eligible mutation and command. Development
+with Auto reviews only calls that would otherwise prompt. Unrestricted
+local execution produces no tool approval requests. Auto cannot satisfy
+a human-only gate or turn a hard denial into an approval.
+
+Grant decision authority separately from ordinary extension hooks and
+human approvals. Send only authorized, bounded context. Bind each reply to
+the designated principal, session instance, run, call, tool implementation,
+normalized arguments, scope and deadline. Recheck authority and cancellation
+before consuming an allow once. Reject stale, malformed or missing replies,
+timeouts, disconnections and revocation without fallback to a human or
+automatic execution. Record the source, outcome and redacted reason.
+
 ## Loopback HTTP server trust boundary
 
 `nxa-server` binds only to `127.0.0.1`; loopback binding is not caller authentication. Enabling real tools or configuring a live provider requires `--auth-token-env NAME` and a token read from that environment variable before the listener binds. The token is exactly 64 hexadecimal characters (32 bytes represented as hex); generate it from an OS cryptographic random source, keep it out of command arguments, URLs, configuration files, logs, and responses, and restart the server to rotate it. The credential is server-wide: its holder can submit, inspect, approve/deny, cancel, and edit server configuration. Session and run IDs are correlation identities, not credentials. HTTP remains unencrypted and this mechanism does not isolate mutually untrusted processes running as the same user.

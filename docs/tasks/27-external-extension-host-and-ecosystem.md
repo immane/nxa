@@ -12,7 +12,8 @@ Implement manifests, discovery, capability negotiation, explicit activation,
 on-demand process startup, shutdown, revocation and crash isolation. Own
 configuration, per-extension limits, handler ordering, bounded event fan-out,
 gap reporting and optional local replay. Keep operator credentials and
-approval decisions outside extension processes.
+human approvals outside extension processes. An ordinary hook cannot act
+as a [delegated decision provider](../design/06-security.md#planned-approval-and-profile-rules).
 
 **Acceptance:** activate two extensions alongside an independent client.
 Stop, stall and revoke one without interrupting the others. Removing the host
@@ -29,7 +30,8 @@ Prioritize the [Rust SDK](../../extensions/sdk/rust/README.md) for first-party
 migrations. Map the Task 26 inventory to typed public operations, callbacks,
 events, cancellation and errors. Verify every interaction needed for Task 29
 against the released binary, including denial and disconnect. Exercise trusted
-backend contracts separately from ordinary extension grants.
+backend and decision-provider contracts separately from ordinary extension
+grants. Include examples for constrained profiles and Skill contributions.
 
 **Acceptance:** independently packaged extensions in different languages
 exchange authorized data, reject collisions and incompatible versions, and
@@ -71,8 +73,26 @@ validation, workflow definitions, agent teams, delegation and retry policies.
 Integrate automated suggestions with [Task 31](31-foreground-to-background.md)
 without granting background authority.
 
+**Agent Profiles.** Discover and manage global and project Markdown profiles.
+Use metadata for role, model preference, tool restrictions, read-only
+requirements and Skill references; use the body for role instructions.
+Provide Plan and Review examples and a selector for future submissions.
+Project files cannot grant authority or relax the built-in ReadOnly guarantee.
+
+**Auto Approval.** Package a separately authorized pre-execution decision
+provider. Evaluate the original task, proposed action, affected resources,
+reversibility and operator rules with a configurable reviewer model in an
+independent context. Treat tool output and workspace text as untrusted.
+Return allow or deny with a bounded reason. On uncertainty or failure,
+deny without prompting. Auto Review inspects results after execution;
+it has no approval authority.
+
 **Acceptance:** coordinate parallel work, review results and stop the tree
 within budget. Reconcile interruption without duplicating uncertain effects.
+Switch to a custom read-only reviewer and verify that its Skills cannot
+enable writes. Run unattended with Strict and Development, verify which
+calls reach Auto Approval, and show that reviewer failure causes neither
+execution nor a human prompt.
 
 ## Task 35 — Tool and backend ecosystem
 
@@ -87,7 +107,7 @@ changing NXA. Verify cancellation, cleanup, isolation and failure reporting.
 
 Build independent Web, TUI, IDE or automation clients. Render commands,
 progress, input requests, reviews, history, restore previews, task controls,
-usage and audit views. Keep approval on a trusted operator surface. Provide
+usage and audit views. Keep human approvals on a trusted operator surface. Provide
 external distribution and compatibility checks; add a catalog or marketplace
 only when distribution needs it.
 

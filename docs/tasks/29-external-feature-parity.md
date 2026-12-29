@@ -26,19 +26,12 @@ the source and protocol requirements; Task 28 supplies the public SDK surface.
    implementation in the parity results. Run the original behavior cases
    against both the baseline and the external package.
 
-## 29A — Establish the baseline before extraction
+## 29B — Restore the first-party packages
 
-Task 26 records the last working build, supported platforms and clients,
-entry points, configuration, grants, observable results, failure cases and
-reproducible tests for each candidate. Record whether each part stayed built
-in, moved out or was split. Include any additional removals discovered during
-size recovery. Prove each required external operation before freezing.
-
-Task 29 replays those cases. A retained feature needs a regression check,
+Replay the [29A baseline captured between 26A and 26B](26-final-core-boundary-and-freeze.md#29a--establish-the-baseline-before-extraction).
+A retained feature needs a regression check,
 not a second implementation. Restore existing behavior first; new capabilities
 such as agent teams, a marketplace and additional backends have later owners.
-
-## 29B — Restore the first-party packages
 
 | Package or feature | External delivery | Standalone or trusted responsibility |
 | --- | --- | --- |

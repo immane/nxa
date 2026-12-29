@@ -17,11 +17,32 @@ The core owns execution, admission, permissions, human approval, credentials,
 workspace isolation, budgets, cancellation and durable consistency. It sees
 an authenticated peer and scoped requests, not a registry of extensions.
 A trusted broker must preserve each installation's scope. Never give an
-extension the operator bearer, approval channel or an unrestricted private pipe.
+extension the operator bearer, human approval channel or an unrestricted private pipe.
 
 Only build a minimal external reference host and representative test clients
 here. [Tasks 27+](27-external-extension-host-and-ecosystem.md) own the
 production host and every product feature built on this boundary.
+
+Freeze one [local tool permission model](../design/06-security.md#planned-local-tool-permission-modes)
+for all clients. Preserve Strict and Development and add operator-selected
+Unrestricted for environments where an external VM supplies isolation.
+
+## Standalone defaults and extension responsibilities
+
+Keep these four decisions independent. Standalone defaults must work
+without a host. Task 26 proves the public interfaces with a minimal peer;
+[Task 27+](27-external-extension-host-and-ecosystem.md) owns production packages.
+
+| Decision | Standalone core | Public interface to prove | External product |
+| --- | --- | --- | --- |
+| Permission mode: what can execute? | Strict, Development, Unrestricted; enforce the operator's ceiling | Report effective constraints; reject escalation | No replacement for core enforcement |
+| Approval policy: who decides pending calls? | Manual and Deny; validate and record decisions | Bounded, single-use decisions from a separately authorized provider | Auto Approval: LLM risk assessment, rules and explanations |
+| Agent profile: which role is active? | Normal and ReadOnly defaults, basic switching, run constraints and child lifecycle | Contribute instructions, select an allowed model, narrow tools and delegation | Markdown profiles, discovery, selectors, Plan, Review and multi-agent orchestration |
+| Skill: how should a task be performed? | Basic local loading and bounded instruction inclusion | Contribute attributed instructions within budget | Advanced discovery, recommendations, installation and updates |
+
+Use the [approval and profile rules](../design/06-security.md#planned-approval-and-profile-rules)
+for all four decisions. No LLM reviewer, profile catalog or production
+orchestrator is required to ship `0.7.0`.
 
 ## Extraction and restoration
 
@@ -31,9 +52,9 @@ advanced Skills, context and scheduling policies for extraction. Keep a
 working Free (Auto) entry. Decide on wizard and rendering changes by measured
 net savings including the replacement protocol.
 
-Before removing any behavior, capture the baseline in 29A and prove a minimal
-external replacement through public capabilities. Identify reusable Rust
-modules, tests and fixtures at the recorded revision before removing them.
+Before removing any behavior, capture the
+[29A baseline](#29a--establish-the-baseline-before-extraction) and prove a
+minimal external replacement through public capabilities.
 Separate policy from private runtime calls and list the public operations
 needed by the Rust SDK for Task 28. If the proof fails, retain
 the behavior or resolve the gap before freezing. At 26M publish the extraction
@@ -57,7 +78,9 @@ freeze. Task 36 supplies independent client controls for all three.
 
 ## 26A–B: Inventory and feasibility
 
-- [ ] **26A — Audit.** Close or explicitly resolve outstanding
+### 26A — Audit
+
+- [ ] Close or explicitly resolve outstanding
   [Task 25 release checks](25-core-stabilization-and-modularization.md).
   Map each consumer below to existing, missing and experimental capabilities,
   transport, authority, owner and test. Start from [stdio](../contracts/06-stdio-protocol.md),
@@ -65,9 +88,30 @@ freeze. Task 36 supplies independent client controls for all three.
   The current eight scoped operations, read-only submission and exclusive
   observation slot do not establish full coverage. Document how a shipped
   binary activates and revokes the external peer without private Rust imports.
-- [ ] **26B — Measure first.** Rebuild the integrated baseline, a minimal
-  bidirectional callback and the combined candidate using the same toolchain,
-  features, assets, signing and repack settings. Record marginal and combined
+  Trace Strict and Development from operator settings through admission,
+  approval, file access and platform sandbox startup. Identify which checks
+  belong to local tool policy and which protect engine or peer authority.
+  Inventory Normal, ReadOnly and Helper behavior, including hard-coded
+  prompts, tool filters, model selection and approval routing.
+
+### 29A — Establish the baseline before extraction
+
+- [ ] After 26A and before 26B, record the last working revision and build,
+  supported platforms and clients, entry points, configuration, grants,
+  observable results, failure cases and reproducible tests for each
+  [parity candidate](29-external-feature-parity.md#29b--restore-the-first-party-packages).
+  Link reusable Rust modules, tests and fixtures at that revision. As size
+  experiments progress, mark each part retained, extracted or split. Capture
+  any newly identified candidate before removing it.
+  Include standalone Normal and ReadOnly runs and profile changes even
+  when both defaults remain built in.
+
+### 26B — Measure first
+
+- [ ] Rebuild the integrated baseline, a minimal bidirectional callback,
+  the three-mode local execution prototype and the combined candidate using
+  the same toolchain, features, assets, signing and repack settings.
+  Record marginal and combined
   DMG bytes, startup, idle and peak memory with and without the host in
   [measurements](../measurements.md). Report external downloads and running
   costs separately. Repeat close results. Aim to recover to 1,420,000 B,
@@ -96,6 +140,12 @@ and fixtures in the contracts before freezing them.
   supported versus granted operations, failure states and migration from
   current clients. Preserve existing stdio v1 meanings. Breaking changes need
   a negotiated revision, parallel fixtures and an overlap period.
+  Specify `--permission-mode strict|development|unrestricted`,
+  `tools.permission_mode`, legacy `--strict-tools` compatibility, conflicting
+  settings and how every client reports the effective mode.
+  Define separate negotiation for profile constraints and delegated decisions.
+  Preserve [stdio v1 read-only enforcement](../contracts/06-stdio-protocol.md);
+  reject unsupported required constraints rather than dropping them.
 - [ ] **26D — Bidirectional transport.** Prove a shipped, opt-in connection
   using existing framing where possible. Correlate concurrent requests,
   callbacks, replies, events and cancellations. Bound frames, queues, callback
@@ -111,6 +161,8 @@ and fixtures in the contracts before freezing them.
   continue, deny, require approval, contribution, suggestion and bounded
   continuation outcomes per point. Failure cannot bypass a required gate or
   prevent cancellation and cleanup.
+  Exercise a pre-dispatch decision callback independently of result review.
+  Distinguish an ordinary hook proposal from a delegated decision.
 - [ ] **26F — Context.** Provide scoped reads and attributed contributions for
   instructions, documents, memory, references, tool evidence and proposed
   summaries. Enforce revision, expiry, deduplication, trust, priority and
@@ -123,6 +175,8 @@ and fixtures in the contracts before freezing them.
   and context reconstruction, and [Task 31](31-foreground-to-background.md)
   supervised transfer of the same process, task inspection and cancellation.
   Bound delegation, concurrency, budgets and cancellation propagation.
+  Resolve built-in and external profiles through the same run constraints.
+  Switch profiles between runs without changing accepted or queued work.
 - [ ] **26H — Tools, models and execution.** Exercise dynamic tool discovery,
   registration, invocation, bounded results and removal alongside Plugin v2.
   Verify model discovery, generation, streaming and cancellation, a trusted
@@ -131,12 +185,19 @@ and fixtures in the contracts before freezing them.
   extensions. Prove [Task 32](32-code-checkpoints.md) capture acknowledgement
   before tracked writes and conflict-checked, separately authorized restore.
   Report gaps for shell writes and other irreversible effects.
+  Implement native Unrestricted execution without sandbox dependencies.
+  Missing isolation must never switch a constrained mode to Unrestricted.
 - [ ] **26I — Authority and compatibility.** Test issuance, inspection,
   expiry, revocation and reconciliation by the appropriate principal. Bind
   grants to installation, connection, project, session instance, operations
   and quotas. Distinguish read, write, tool, model and delegation rights.
   Recheck at dispatch and delivery. No grant inheritance on restore, no
   widening host policy, no blind retry of uncertain effects.
+  Verify that only the operator can select Unrestricted. Test that hooks,
+  extensions and delegated work cannot bypass Strict approvals or raise
+  their own permissions.
+  Reject decisions from the wrong principal, for changed arguments or
+  after consumption, cancellation, expiry or revocation.
 
 ## 26J–M: Acceptance and release
 
@@ -152,6 +213,9 @@ and fixtures in the contracts before freezing them.
 | Memory and RAG | Scoped read, retrieval, injection, expiry and budget rejection |
 | Goal and Supervisor | Observe alongside a client, continue across runs, cancel and reconcile |
 | Auto Review | Inspect an allowed result and propose validation before completion |
+| External approval decision | A deterministic authorized peer allows one pending call and denies another before execution. Timeout, malformed reply, disconnect and revocation deny without a human prompt. |
+| External agent profile | Select an allowed model and contribute review instructions and a local Skill. Narrow tools and enforce read-only even against a direct write or exec request. |
+| Built-in profile parity | Without a host, switch Normal and ReadOnly between runs. Compare built-in and external read-only denials under all three execution modes, including delegated work. |
 | Rewind and Checkpoint | Recover a history boundary independently of file restore; reject stale writes |
 | Multi-agent and background transfer | Bound children, transfer once without restart, cancel and reap |
 | Dynamic tool and existing Plugin v2 | Invoke through policy; revoke and unload without stale access |
@@ -163,6 +227,11 @@ and fixtures in the contracts before freezing them.
   callbacks, slow readers and incompatible versions. Check existing clients,
   standalone coding workflows, supported platform release checks and mounted
   integrated image size. Publish actual evidence, including unresolved failures.
+  Exercise all three modes across clients, including legacy Strict startup
+  and Development defaults. In an isolated Linux VM without sandbox helpers,
+  verify Unrestricted file access outside the project, native commands,
+  environment inheritance and networking without approval using disposable
+  fixtures. Check cancellation and process cleanup in the same run.
 - [ ] **26M — Freeze and release `0.7.0`.** Require all preceding gates.
   Record the capability matrix, compatibility fixtures, ownership, migration
   notes and artifact digests. Verify the final versioned artifacts, repeating
