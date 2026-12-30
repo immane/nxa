@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nxa.local/protocol/peer/v2",
+  "oneOf": [
+    {"$ref": "#/$defs/Hello"},
+    {"$ref": "#/$defs/Ready"},
+    {"$ref": "#/$defs/Refused"}
+  ],
+  "$defs": {
+    "Id": {"type": "string", "minLength": 1, "maxLength": 128, "not": {"pattern": "[^a-zA-Z0-9_.:-]"}},
+    "Capabilities": {
+      "type": "array", "maxItems": 64, "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/Id",
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*\\.v[1-9][0-9]*$"
+      }
+    },
+    "Hello": {
+      "type": "object", "additionalProperties": false,
+      "required": ["v", "kind", "revisions", "required", "optional"],
+      "properties": {
+        "v": {"const": 2}, "kind": {"const": "hello"},
+        "revisions": {
+          "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"type": "integer", "minimum": 1, "maximum": 65535}
+        },
+        "required": {"$ref": "#/$defs/Capabilities", "maxItems": 32},
+        "optional": {"$ref": "#/$defs/Capabilities", "maxItems": 32}
+      }
+    },
+    "Ready": {
+      "type": "object", "additionalProperties": false,
+      "required": ["v", "kind", "revision", "connection", "epoch", "supported", "granted", "execution"],
+      "properties": {
+        "v": {"const": 2}, "kind": {"const": "ready"}, "revision": {"const": 2},
+        "connection": {"$ref": "#/$defs/Id"},
+        "epoch": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "supported": {"$ref": "#/$defs/Capabilities"},
+        "granted": {"$ref": "#/$defs/Capabilities"},
+        "execution": {"$ref": "#/$defs/Execution"}
+      }
+    },
+    "Refused": {
+      "type": "object", "additionalProperties": false,
+      "required": ["v", "kind", "code"],
+      "properties": {
+        "v": {"const": 2}, "kind": {"const": "refused"},
+        "code": {"enum": ["invalid-hello", "unsupported-revision", "unsupported-capability", "not-granted", "unavailable"]}
+      }
+    },
+    "Execution": {
+      "type": "object", "additionalProperties": false,
+      "required": ["backend", "permission_mode"],
+      "properties": {
+        "backend": {"enum": ["none", "local", "container"]},
+        "permission_mode": {"enum": [null, "strict", "development", "unrestricted"]}
+      },
+      "if": {"properties": {"backend": {"const": "local"}}},
+      "then": {"properties": {"permission_mode": {"type": "string"}}},
+      "else": {"properties": {"permission_mode": {"type": "null"}}}
+    },
+    "Profile": {
+      "type": "object", "additionalProperties": false,
+      "required": ["read_only", "delegate", "tools"],
+      "properties": {
+        "read_only": {"type": "boolean"}, "delegate": {"type": "boolean"},
+        "tools": {"type": "array", "maxItems": 128, "uniqueItems": true, "items": {"$ref": "#/$defs/Id"}},
+        "model": {"$ref": "#/$defs/Id"}
+      }
+    },
+    "DecisionRequest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "tool", "preview", "timeout_ms"],
+      "properties": {
+        "id": {"$ref": "#/$defs/Id"}, "tool": {"$ref": "#/$defs/Id"},
+        "preview": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 30000}
+      }
+    },
+    "Decision": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "decision"],
+      "properties": {
+        "id": {"$ref": "#/$defs/Id"}, "decision": {"enum": ["allow", "deny"]}
+      }
+    }
+  }
+}

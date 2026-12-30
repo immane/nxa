@@ -15,6 +15,8 @@ for nxa. Installation and activation are explicit.
   [design 17](../docs/design/17-extensibility.md).
 - [`protocol/`](protocol/) — language-neutral closed protocol contract:
   `v1.schema.json` (revision 1) and conformance/wire fixtures.
+  The separate [peer v2 candidate](../docs/contracts/08-peer-negotiation.md)
+  is design input only; SDKs continue to use v1.
 - [`sdk/typescript/`](sdk/typescript/README.md) — TypeScript SDK for private
   stdio child sessions and browser-compatible scoped HTTP/SSE.
 - [`sdk/python/`](sdk/python/README.md) — dependency-free Python SDK for private

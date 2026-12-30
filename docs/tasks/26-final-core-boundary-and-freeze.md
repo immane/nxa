@@ -156,7 +156,9 @@ and fixtures in the contracts before freezing them.
 | Contribute | Validate provenance, trust and budget; assemble the final request | Retrieve, rank and propose optional data |
 | Control | Admit scoped operations and return authoritative receipts | Coordinate work, policy, commands and presentation |
 
-- [ ] **26C — Freeze candidate contract.** Define discovery, revisions,
+- [x] **26C — Freeze candidate contract.** See [candidate 2](../contracts/08-peer-negotiation.md)
+  and [parallel fixtures](../../extensions/protocol/fixtures/peer-v2.json).
+  Define discovery, revisions,
   supported versus granted operations, failure states and migration from
   current clients. Preserve existing stdio v1 meanings. Breaking changes need
   a negotiated revision, parallel fixtures and an overlap period.
