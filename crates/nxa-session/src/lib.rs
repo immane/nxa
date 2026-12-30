@@ -39,6 +39,7 @@ mod append;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub use append::{WindowsDesktopSelection, WindowsHistoryInspection, WindowsManagedStore};
 pub mod diagnostics;
+pub mod rewind;
 #[cfg(unix)]
 pub use append::{AppendOnlySessionStore, ProjectMapping, StoreMode as UnixStoreMode};
 mod shared;

@@ -8,6 +8,15 @@ metadata. Revision 6 is the only supported format on macOS, Linux and native
 Windows x64 MSVC; revision-2–5 snapshot/journal layouts and old Windows
 snapshot history are not read, converted, migrated or downgraded.
 
+The experimental Unix `create_branch` primitive publishes a fresh revision-6
+log and index entry through the existing recoverable create transaction.
+The trusted host must settle owned work and hold admission through the
+revision and source-head comparison. `fork_before` retains only complete
+exchanges before the selected prompt and returns that draft separately.
+It leaves the original session and external effects intact. No authority,
+pending work, derived summary or provider continuation transfers. Restore
+the new identity explicitly. Unsupported stores refuse atomic branching.
+
 The runtime's opt-in store mode persists accepted source items and operation
 records. The interactive TUI opens the private checkout store, lists saved
 metadata and exposes explicit restore. Server persistence is opt-in;

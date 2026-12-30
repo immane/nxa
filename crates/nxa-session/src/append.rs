@@ -295,6 +295,52 @@ impl AppendOnlySessionStore {
 
 #[cfg(unix)]
 impl SessionStore for AppendOnlySessionStore {
+    fn create_branch(
+        &mut self,
+        cp: &SessionCheckpoint,
+        records: &[SourceRecord],
+    ) -> Result<(), AgentError> {
+        let id = cp.session();
+        if self.mode != StoreMode::Normal
+            || !cp.messages().is_empty()
+            || records.len() > MAX_SOURCE_RECORDS
+            || self.writers.contains_key(id)
+        {
+            return Err(invalid());
+        }
+        let mut bytes = encode_event("checkpoint", checkpoint_value(cp))?;
+        for (index, record) in records.iter().enumerate() {
+            if record.session() != id
+                || record.sequence() != index as u64 + 1
+                || matches!(record.item(), ModelContextItem::AssistantCall { call, .. } if call.run() != record.run())
+            {
+                return Err(invalid());
+            }
+            let encoded = encode_event(
+                "source_batch",
+                Value::Array(vec![source_record_value(record)]),
+            )?;
+            if bytes.len().saturating_add(encoded.len()) > MAX_STORE_BYTES {
+                return Err(store_error("history branch exceeds its byte bound"));
+            }
+            bytes.extend_from_slice(&encoded);
+        }
+        let _lease = self.lease(id, true)?;
+        if self.lookup(id)?.is_some() {
+            return Err(store_error("history branch already exists"));
+        }
+        let entry = Entry {
+            id: id.clone(),
+            generation: 0,
+            revision: cp.logical_revision(),
+            title: records.iter().find_map(SourceRecord::prompt_title),
+            project: self.project.clone().ok_or_else(session_unavailable_error)?,
+        };
+        self.prepare_session(id)?;
+        self.publish_change(id, None, Some(entry), Some(&bytes), None, None)?;
+        Ok(())
+    }
+
     fn indexed(&self) -> bool {
         true
     }
