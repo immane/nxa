@@ -48,6 +48,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod checkpoint;
 mod contract;
 
 #[cfg(unix)]
