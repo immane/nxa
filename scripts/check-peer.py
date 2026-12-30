@@ -37,6 +37,15 @@ def check_isolation(binary):
     hello = dict(v=2, kind="hello", revisions=[2], required=[CHECK], optional=[])
     request = dict(v=2, kind="request", id=1, op=CHECK)
     connections = set()
+    for extra in (dict(permission_mode="unrestricted"), dict(decision_id="d1")):
+        wire = json.dumps(hello) + "\n" + json.dumps(dict(request, **extra)) + "\n"
+        child = subprocess.run([binary, "headless", "--peer-stdio"], input=wire,
+                               capture_output=True, text=True, timeout=10)
+        assert child.returncode == 3
+        ready, = map(json.loads, child.stdout.splitlines())
+        assert ready["kind"] == "ready"
+        assert ready["connection"] not in connections
+        connections.add(ready["connection"])
     for extra in (dict(operation_id="op1"), dict(decision="allow"),
                   dict(receipt=dict(operation_id="op1", epoch=1, state="completed"))):
         # Reuse a numeric request ID on a new connection. No embedded business

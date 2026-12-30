@@ -254,6 +254,29 @@ Result review cannot rewrite the recorded effect. The gate-only adapter
 rejects required data or continuation proposals without a budgeted consumer.
 These host interfaces confer no additional features on `transport.check.v1`.
 
+`SessionLifecycle` gates creation before assembly and restore before reading
+saved state or replacing an idle instance. An already open session is not a
+new publication. Its trusted bounded channel reports publication and final
+release, including reclamation. A change in `lost_notices()` requires
+reconciliation; a missing notice does not prove a failed operation. Never
+forward this host-wide channel or raw callbacks to an extension.
+
+Run hook IDs are unique across the frozen submission registry. Child entry
+and result review run on the child's own deadline and cancellation token
+using the parent's frozen task registrations, even for a weak host handle.
+While result review is configured, withhold streaming previews until review
+succeeds. Approval entry runs before a manual notice or delegated request;
+decision review precedes dispatch and permit consumption. A reviewed manual
+decision cannot populate a reusable grant. `HookReview` identifies model
+validation/failure, turn disposition, approval disposition, tool status and
+effect evidence, or successful child output awaiting delivery. Failed and
+cancelled tasks have no deliverable text and never wait for result review.
+`with_hook_reports` provides best-effort bounded suggestions and gate
+diagnostics to the trusted host. Escalation is supported only at tool and
+mutation gates with an existing approval route. Observe `ToolFinished` and
+`RunFinished` for cleanup accounting; neither waits for an observer or
+proves that a quarantined worker has exited.
+
 ### Context projections (26F, experimental host interface)
 
 The host binds project, session, run, source and grant generation. Keep
@@ -420,7 +443,51 @@ admission; loss or replacement cannot silently select local execution.
 | Web and desktop | Read `execution` from authenticated operator session creation/inspection. Keep `/projects.mode` separate from Build/Plan; never infer native access from unknown mode labels. |
 | Independent client | Use the corresponding negotiated report. Absent report means unknown. Refuse work requiring a verified mode when unknown. |
 
+### Tracked mutation and restore (26H, trusted host only)
+
+Install `tracked_mutation` in place of the corresponding mutation port.
+Use one serialized `(CheckpointTracker, TrackedMutationPort)` per workspace
+and coverage window. The trusted adapter must pin the workspace and file
+identity, reject escapes and aliases outside the approved scope, derive
+revisions from actual state (including absence), and compare and apply or
+restore atomically. A lexical path check alone cannot enforce this contract.
+Keep snapshot bytes private. This is a single-file dispatch primitive;
+turn grouping, retention and reopen belong to the checkpoint product.
+
+Require the exact session, run, call, approved path, pre-image revision
+and expected post-image in the capture acknowledgement before apply.
+An identical capture is idempotent; it never authorizes a second dispatch.
+Cancellation after capture and known non-application leave `NotApplied`.
+Ambiguous effects leave `Uncertain`. Neither permits replay or restore.
+The operator's trusted restore adapter alone constructs `RestoreGrant`
+after independent authorization, rechecks live access under the same
+workspace lock and supplies the trusted current time. Never deserialize
+grants, time or port implementations from peer input. Conflicts preserve
+the current file; an ambiguous restore is not retryable.
+
+Limit each tracker to 64 captures and 64 distinct gap records. Refuse
+further captures at capacity. The host records shell writes and irreversible
+effects explicitly; the tracked adapter records unknown apply effects.
+Disclose `gaps_truncated()` alongside the records. Missing coverage is never
+evidence that a history rewind also restored files.
+
 ## Migration and overlap
+
+The embedded host installs scoped HTTP routes together with the control
+owner. The standalone launcher has no such installation. Trusted host
+registrations (`DynamicToolRegistry`, `ModelCatalog`, `ExecutionDomainRegistry`)
+are separate from both the HTTP grant and the private pipe. An execution
+binding pins the specific backend through cleanup. A `tracked_mutation`
+registration requires a matching capture acknowledgement before the
+compare-and-apply step. Restore needs a separate live `RestoreGrant` and
+the expected post-write revision. Host coverage records distinguish shell
+writes, irreversible effects and uncertain results; these cannot be inferred
+to be recoverable from a checkpoint.
+
+The operator Server reports `execution` on session creation, restore and
+run snapshot. The paired stdio report is specified in the
+[revision-1 handshake](06-stdio-protocol.md#handshake). Neither report
+adds an operation to `transport.check.v1`.
 
 Candidate 3 revises unpublished policy values before first advertisement.
 After publication, add independent operations under new capability IDs.
