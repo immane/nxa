@@ -260,19 +260,26 @@ impl<P: TrackedMutationPort> ToolPort for Tracked<P> {
             return denied();
         };
         if context.check_active().is_err() {
-            // A capture alone is no evidence that this call produced the
-            // expected post-image. Never restore over an unrelated writer.
+            // Capture succeeded but apply was not attempted. Keep that
+            // distinction explicit so this capture is neither retried nor
+            // restored as if the mutation had reached the workspace.
             if let Some(record) = tracker.captures.get_mut(&ack.checkpoint) {
-                record.state = CheckpointState::Uncertain;
+                record.state = CheckpointState::NotApplied;
             }
             return denied();
         }
         let outcome = port.compare_and_apply(call, context, &ack);
-        if outcome.effect() != EffectState::KnownApplied {
-            if let Some(record) = tracker.captures.get_mut(&ack.checkpoint) {
-                record.state = CheckpointState::Uncertain;
+        match outcome.effect() {
+            EffectState::KnownApplied => {}
+            EffectState::NotStarted | EffectState::KnownNotApplied => {
+                if let Some(record) = tracker.captures.get_mut(&ack.checkpoint) {
+                    record.state = CheckpointState::NotApplied;
+                }
             }
-            if outcome.effect() == EffectState::Unknown {
+            EffectState::Unknown => {
+                if let Some(record) = tracker.captures.get_mut(&ack.checkpoint) {
+                    record.state = CheckpointState::Uncertain;
+                }
                 let _ = tracker.record_gap(call.call().as_str(), GapKind::UncertainEffect);
             }
         }
@@ -334,6 +341,7 @@ impl RestoreGrant {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckpointState {
     Captured,
+    NotApplied,
     Restored,
     Uncertain,
 }
@@ -374,6 +382,7 @@ pub struct CoverageGap {
 pub struct CheckpointTracker {
     captures: BTreeMap<CheckpointId, CheckpointRecord>,
     gaps: Vec<CoverageGap>,
+    gaps_truncated: bool,
 }
 
 impl Default for CheckpointTracker {
@@ -388,12 +397,14 @@ impl CheckpointTracker {
         Self {
             captures: BTreeMap::new(),
             gaps: Vec::new(),
+            gaps_truncated: false,
         }
     }
 
     /// Requires a successful, exactly bound capture acknowledgement before a
-    /// tracked mutation may proceed. The same exact request is idempotent; the
-    /// same session/run/call/path with a different revision conflicts.
+    /// tracked mutation may proceed. The same exact request is idempotent
+    /// while captured; terminal post-capture states refuse reuse, and a changed
+    /// revision or expected post-state on the same slot conflicts.
     pub fn capture_before_mutation(
         &mut self,
         port: &mut impl CheckpointPort,
@@ -414,7 +425,9 @@ impl CheckpointTracker {
                         expected_after: existing.expected_after.clone(),
                         checkpoint: existing.checkpoint.clone(),
                     }),
-                    CheckpointState::Restored => Err(CheckpointError::Conflict),
+                    CheckpointState::NotApplied | CheckpointState::Restored => {
+                        Err(CheckpointError::Conflict)
+                    }
                     CheckpointState::Uncertain => Err(CheckpointError::Uncertain),
                 };
             }
@@ -464,7 +477,9 @@ impl CheckpointTracker {
         }
         match record.state {
             CheckpointState::Captured => {}
-            CheckpointState::Restored => return Err(CheckpointError::Conflict),
+            CheckpointState::NotApplied | CheckpointState::Restored => {
+                return Err(CheckpointError::Conflict);
+            }
             CheckpointState::Uncertain => return Err(CheckpointError::Uncertain),
         }
         let request = RestoreRequest {
@@ -518,10 +533,17 @@ impl CheckpointTracker {
             return Ok(());
         }
         if self.gaps.len() >= MAX_GAPS {
+            self.gaps_truncated = true;
             return Err(CheckpointError::Limit);
         }
         self.gaps.push(CoverageGap { call, kind });
         Ok(())
+    }
+
+    /// Whether a distinct coverage gap was dropped after reaching the bound.
+    #[must_use]
+    pub fn gaps_truncated(&self) -> bool {
+        self.gaps_truncated
     }
 
     #[must_use]
@@ -551,6 +573,7 @@ mod file_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nxa_core::CancellationToken;
 
     #[derive(Default)]
     struct FakePort {
@@ -563,6 +586,8 @@ mod tests {
         restore_error: Option<CheckpointError>,
         corrupt_capture_ack: bool,
         corrupt_restore_ack: bool,
+        apply_effect: Option<EffectState>,
+        cancel_on_capture: Option<CancellationToken>,
     }
 
     impl FakePort {
@@ -581,6 +606,9 @@ mod tests {
             self.next += 1;
             let checkpoint = CheckpointId::new(format!("cp-{}", self.next)).unwrap();
             self.captures.insert(checkpoint.clone(), request.clone());
+            if let Some(cancel) = self.cancel_on_capture.take() {
+                cancel.cancel();
+            }
             let mut ack = CaptureAck {
                 binding: request.binding.clone(),
                 expected_after: request.expected_after.clone(),
@@ -670,6 +698,27 @@ mod tests {
             _: &ToolContext,
             ack: &CaptureAck,
         ) -> ToolOutcome {
+            if let Some(effect) = self.apply_effect
+                && effect != EffectState::KnownApplied
+            {
+                let (status, evidence, message) = match effect {
+                    EffectState::NotStarted => (
+                        ExecutionStatus::Denied,
+                        Evidence::HostObserved,
+                        "not started",
+                    ),
+                    EffectState::KnownNotApplied => (
+                        ExecutionStatus::Failed,
+                        Evidence::HostObserved,
+                        "known not applied",
+                    ),
+                    EffectState::Unknown => {
+                        (ExecutionStatus::Failed, Evidence::Uncertain, "unknown")
+                    }
+                    EffectState::KnownApplied => unreachable!("filtered above"),
+                };
+                return ToolOutcome::new(status, effect, evidence, message, false).unwrap();
+            }
             let request = self
                 .captures
                 .get(&ack.checkpoint)
@@ -956,6 +1005,7 @@ mod tests {
             .record_gap("publish", GapKind::IrreversibleEffect)
             .unwrap();
         assert_eq!(tracker.gaps()[2].kind.as_str(), "irreversible-effect");
+        assert!(!tracker.gaps_truncated());
         assert_eq!(
             tracker
                 .record_gap("bad id", GapKind::ShellWrite)
@@ -967,9 +1017,215 @@ mod tests {
                 .record_gap(format!("effect-{index}"), GapKind::UncertainEffect)
                 .unwrap();
         }
+        assert_eq!(tracker.gaps().len(), MAX_GAPS);
+        assert!(!tracker.gaps_truncated());
+        tracker.record_gap("shell-1", GapKind::ShellWrite).unwrap();
+        assert!(
+            !tracker.gaps_truncated(),
+            "duplicate known gaps are not overflow"
+        );
         assert_eq!(
             tracker.record_gap("overflow", GapKind::ShellWrite),
             Err(CheckpointError::Limit)
+        );
+        assert!(tracker.gaps_truncated());
+        assert_eq!(tracker.gaps().len(), MAX_GAPS);
+    }
+
+    fn tracked_fixture(
+        workspace: &std::sync::Arc<std::sync::Mutex<(CheckpointTracker, FakePort)>>,
+    ) -> (ToolRegistration, ToolCall, ToolContext) {
+        use nxa_core::{ApprovedScope, CallId, NormalizedArgs, RunId, SessionId, ToolId, TurnId};
+        let id = ToolId::new("host_write", nxa_core::M0_REVISION).unwrap();
+        let tool = tracked_mutation(
+            ToolSpec::new(id.clone(), "tracked write", r#"{"type":"object"}"#).unwrap(),
+            std::sync::Arc::clone(workspace),
+        );
+        let run = RunId::new("run-one").unwrap();
+        let call = ToolCall::new(
+            run.clone(),
+            TurnId::new("turn-one").unwrap(),
+            CallId::new("call-one").unwrap(),
+            id,
+            NormalizedArgs::new("{}").unwrap(),
+        );
+        let context = ToolContext::new(
+            256,
+            std::time::Duration::ZERO,
+            false,
+            ApprovedScope::new("path:/workspace/file.txt").unwrap(),
+        )
+        .unwrap()
+        .with_source_scope(SessionId::new("session-one").unwrap(), run);
+        (tool, call, context)
+    }
+
+    #[test]
+    fn not_applied_apply_outcomes_refuse_retry_and_restore() {
+        for effect in [EffectState::NotStarted, EffectState::KnownNotApplied] {
+            let workspace = std::sync::Arc::new(std::sync::Mutex::new((
+                CheckpointTracker::new(),
+                FakePort::default(),
+            )));
+            workspace.lock().unwrap().1.apply_effect = Some(effect);
+            let (tool, call, context) = tracked_fixture(&workspace);
+            let outcome = tool.port().execute(&call, &context);
+            assert_eq!(outcome.effect(), effect);
+            let retry = tool.port().execute(&call, &context);
+            assert_eq!(retry.effect(), EffectState::NotStarted);
+            let mut guard = workspace.lock().unwrap();
+            let record = guard.0.captures().next().expect("captured record").clone();
+            assert_eq!(record.state, CheckpointState::NotApplied);
+            assert!(guard.1.current.is_empty());
+            assert_eq!(guard.1.capture_calls, 1);
+            let request = guard
+                .1
+                .captures
+                .get(&record.checkpoint)
+                .expect("port capture")
+                .clone();
+            let grant = RestoreGrant::new(
+                record.checkpoint.clone(),
+                record.binding.clone(),
+                record.expected_after.clone(),
+                500,
+            )
+            .unwrap();
+            let (tracker, port) = &mut *guard;
+            assert_eq!(
+                tracker.capture_before_mutation(port, request).unwrap_err(),
+                CheckpointError::Conflict
+            );
+            assert_eq!(
+                tracker.restore(port, &grant, 10).unwrap_err(),
+                CheckpointError::Conflict
+            );
+            assert_eq!(
+                tracker.checkpoint(&record.checkpoint).unwrap().state,
+                CheckpointState::NotApplied
+            );
+            assert_eq!(port.capture_calls, 1);
+            assert_eq!(port.restore_calls, 0);
+        }
+    }
+
+    #[test]
+    fn cancellation_after_capture_marks_not_applied_and_refuses_retry_or_restore() {
+        let workspace = std::sync::Arc::new(std::sync::Mutex::new((
+            CheckpointTracker::new(),
+            FakePort::default(),
+        )));
+        let token = CancellationToken::new();
+        workspace.lock().unwrap().1.cancel_on_capture = Some(token.clone());
+        let (tool, call, context) = tracked_fixture(&workspace);
+        let context = context.with_control(
+            token,
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+        );
+        let outcome = tool.port().execute(&call, &context);
+        assert_eq!(outcome.status(), ExecutionStatus::Denied);
+        assert_eq!(outcome.effect(), EffectState::NotStarted);
+        let retry = tool.port().execute(&call, &context);
+        assert_eq!(retry.effect(), EffectState::NotStarted);
+        let mut guard = workspace.lock().unwrap();
+        let record = guard.0.captures().next().expect("captured record").clone();
+        assert_eq!(record.state, CheckpointState::NotApplied);
+        assert!(guard.1.current.is_empty());
+        assert_eq!(guard.1.capture_calls, 1);
+        let request = guard
+            .1
+            .captures
+            .get(&record.checkpoint)
+            .expect("port capture")
+            .clone();
+        let grant = RestoreGrant::new(
+            record.checkpoint.clone(),
+            record.binding.clone(),
+            record.expected_after.clone(),
+            500,
+        )
+        .unwrap();
+        let (tracker, port) = &mut *guard;
+        assert_eq!(
+            tracker.capture_before_mutation(port, request).unwrap_err(),
+            CheckpointError::Conflict
+        );
+        assert_eq!(
+            tracker.restore(port, &grant, 10).unwrap_err(),
+            CheckpointError::Conflict
+        );
+        assert_eq!(port.capture_calls, 1);
+        assert_eq!(port.restore_calls, 0);
+    }
+
+    #[test]
+    fn unknown_apply_marks_uncertain_records_gap_and_refuses_replay() {
+        let workspace = std::sync::Arc::new(std::sync::Mutex::new((
+            CheckpointTracker::new(),
+            FakePort::default(),
+        )));
+        workspace.lock().unwrap().1.apply_effect = Some(EffectState::Unknown);
+        let (tool, call, context) = tracked_fixture(&workspace);
+        let outcome = tool.port().execute(&call, &context);
+        assert_eq!(outcome.status(), ExecutionStatus::Failed);
+        assert_eq!(outcome.effect(), EffectState::Unknown);
+        assert_eq!(outcome.evidence(), Evidence::Uncertain);
+        let retry = tool.port().execute(&call, &context);
+        assert_eq!(retry.effect(), EffectState::NotStarted);
+        let mut guard = workspace.lock().unwrap();
+        let record = guard.0.captures().next().expect("captured record").clone();
+        assert_eq!(record.state, CheckpointState::Uncertain);
+        assert_eq!(guard.0.gaps().len(), 1);
+        assert_eq!(guard.0.gaps()[0].call, "call-one");
+        assert_eq!(guard.0.gaps()[0].kind, GapKind::UncertainEffect);
+        assert!(!guard.0.gaps_truncated());
+        let request = guard
+            .1
+            .captures
+            .get(&record.checkpoint)
+            .expect("port capture")
+            .clone();
+        let grant = RestoreGrant::new(
+            record.checkpoint.clone(),
+            record.binding.clone(),
+            record.expected_after.clone(),
+            500,
+        )
+        .unwrap();
+        let (tracker, port) = &mut *guard;
+        assert_eq!(
+            tracker.capture_before_mutation(port, request).unwrap_err(),
+            CheckpointError::Uncertain
+        );
+        assert_eq!(
+            tracker.restore(port, &grant, 10).unwrap_err(),
+            CheckpointError::Uncertain
+        );
+        assert_eq!(port.capture_calls, 1);
+        assert_eq!(port.restore_calls, 0);
+    }
+
+    #[test]
+    fn unknown_apply_gap_overflow_sets_truncation_flag() {
+        let mut tracker = CheckpointTracker::new();
+        for index in 0..MAX_GAPS {
+            tracker
+                .record_gap(format!("gap-{index}"), GapKind::ShellWrite)
+                .unwrap();
+        }
+        assert!(!tracker.gaps_truncated());
+        let mut port = FakePort::default();
+        port.apply_effect = Some(EffectState::Unknown);
+        let workspace = std::sync::Arc::new(std::sync::Mutex::new((tracker, port)));
+        let (tool, call, context) = tracked_fixture(&workspace);
+        let outcome = tool.port().execute(&call, &context);
+        assert_eq!(outcome.effect(), EffectState::Unknown);
+        let guard = workspace.lock().unwrap();
+        assert_eq!(guard.0.gaps().len(), MAX_GAPS);
+        assert!(guard.0.gaps_truncated());
+        assert_eq!(
+            guard.0.captures().next().expect("capture").state,
+            CheckpointState::Uncertain
         );
     }
 }

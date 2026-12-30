@@ -106,6 +106,8 @@ fn important_history_item(item: &nxa_core::ModelContextItem) -> bool {
     }
 }
 
+#[cfg(all(test, unix))]
+mod checkpoint_tests;
 #[cfg(unix)]
 #[path = "exploration.rs"]
 mod exploration;
