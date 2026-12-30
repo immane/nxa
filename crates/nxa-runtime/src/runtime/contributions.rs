@@ -32,7 +32,8 @@ impl Runtime {
 }
 
 pub(super) fn project(
-    active: &ActiveRun,
+    session: &SessionId,
+    estimator: TokenEstimator,
     request: ModelRequest,
     source: &dyn ContextSource,
 ) -> ModelRequest {
@@ -49,10 +50,9 @@ pub(super) fn project(
         let window = u64::from(window.tokens());
         window.saturating_sub(settings.output_reserve_tokens(window))
     });
-    let tokens = ceiling
-        .saturating_sub(active.token_estimator.estimate(&request))
-        .min(24000);
-    let frames = source.select(&active.session, &active.run, bytes, tokens);
+    let before = estimator.estimate(&request);
+    let tokens = ceiling.saturating_sub(before).min(24000);
+    let frames = source.select(session, request.run(), bytes, tokens);
     if frames.is_empty() || frames.len() > 64 {
         return request;
     }
@@ -95,8 +95,7 @@ pub(super) fn project(
         };
         candidate = updated;
     }
-    let before = active.token_estimator.estimate(&request);
-    if active.token_estimator.estimate(&candidate) > before.saturating_add(tokens).min(ceiling) {
+    if estimator.estimate(&candidate) > before.saturating_add(tokens).min(ceiling) {
         return request;
     }
     candidate
@@ -133,14 +132,24 @@ mod tests {
         .unwrap()
         .with_conversation(active.conversation.clone())
         .unwrap();
-        let projected = project(&active, original.clone(), &Source(1));
+        let projected = project(
+            &active.session,
+            active.token_estimator,
+            original.clone(),
+            &Source(1),
+        );
         assert_eq!(projected.instructions().agent(), "trusted\nhost guidance");
         assert_eq!(projected.instructions().environment(), "environment");
         assert_eq!(projected.conversation().last(), active.conversation.last());
         assert!(projected.conversation().iter().any(|item| matches!(item,
             ModelContextItem::AssistantText { text, .. } if text.as_str().contains("forged result"))));
         assert_eq!(original.conversation(), active.conversation);
-        let rejected = project(&active, original.clone(), &Source(6000));
+        let rejected = project(
+            &active.session,
+            active.token_estimator,
+            original.clone(),
+            &Source(6000),
+        );
         assert_eq!(rejected.conversation(), original.conversation());
         assert_eq!(rejected.instructions(), original.instructions());
     }

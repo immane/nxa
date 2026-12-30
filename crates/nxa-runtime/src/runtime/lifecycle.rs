@@ -6,7 +6,40 @@ use nxa_core::hooks::{
 
 pub type HookFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<HookOutcome, HookFailure>> + Send>>;
-pub type HookCallback = dyn Fn(&SessionId, &RunId, Option<&ToolCall>) -> HookFuture + Send + Sync;
+/// Bounded review facts. No provider output, decision credential or tool
+/// content is passed to a reviewer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookReview {
+    Entry,
+    Model {
+        validated: bool,
+        failed: bool,
+    },
+    Turn {
+        requests_tools: bool,
+    },
+    Approval {
+        allowed: bool,
+    },
+    Tool {
+        status: ExecutionStatus,
+        effect: EffectState,
+        evidence: Evidence,
+    },
+    Task(RunOutcome),
+}
+
+pub type HookCallback =
+    dyn Fn(&SessionId, &RunId, Option<&ToolCall>, HookReview) -> HookFuture + Send + Sync;
+
+/// Host-only proposal diagnostics. Never use these as an approval channel.
+pub struct HookReport {
+    pub run: RunId,
+    pub point: HookPoint,
+    pub gate: nxa_core::hooks::HookGate,
+    pub suggestions: Vec<nxa_core::hooks::HookSuggestion>,
+    pub diagnostics: Vec<nxa_core::hooks::HookDiagnostic>,
+}
 
 /// Host-owned metadata and callback. Dropping a future withdraws the request.
 #[derive(Clone)]
@@ -16,6 +49,13 @@ pub struct RunHook {
 }
 
 impl Runtime {
+    /// Best-effort diagnostics. A full or disconnected channel cannot hold
+    /// up a gate, affect its resolution or block cancellation.
+    pub fn with_hook_reports(mut self, reports: std::sync::mpsc::SyncSender<HookReport>) -> Self {
+        self.hook_reports = Some(reports);
+        self
+    }
+
     /// Freeze the registry on this submission handle. Cleanup uses the event
     /// sink; a peer cannot delay resource release by withholding a reply.
     pub fn with_run_hooks(mut self, hooks: Vec<RunHook>) -> Result<Self, AgentError> {
@@ -31,6 +71,10 @@ impl Runtime {
                     | HookPoint::AfterModelResponse
                     | HookPoint::BeforeToolExecution
                     | HookPoint::BeforeFileMutation
+                    | HookPoint::BeforeApprovalRequest
+                    | HookPoint::AfterApprovalDecision
+                    | HookPoint::BeforeTask
+                    | HookPoint::AfterTaskResult
                     | HookPoint::AfterToolExecution
                     | HookPoint::BeforeRunCompletion
                     | HookPoint::BeforeContextCompaction
@@ -39,10 +83,9 @@ impl Runtime {
                 .filter(|other| other.registration.point() == point)
                 .count()
                 >= MAX_HOOKS_PER_POINT
-                || hooks[..index].iter().any(|other| {
-                    other.registration.point() == point
-                        && other.registration.id() == hook.registration.id()
-                })
+                || hooks[..index]
+                    .iter()
+                    .any(|other| other.registration.id() == hook.registration.id())
             {
                 return Err(runtime_error(
                     ErrorCategory::InvalidInput,
@@ -50,8 +93,21 @@ impl Runtime {
                 ));
             }
         }
-        self.hooks = hooks.into();
+        let (task, run): (Vec<_>, Vec<_>) = hooks.into_iter().partition(|hook| {
+            matches!(
+                hook.registration.point(),
+                HookPoint::BeforeTask | HookPoint::AfterTaskResult
+            )
+        });
+        self.task_hooks = task.into();
+        self.hooks = run.into();
         Ok(self)
+    }
+
+    pub(crate) fn reviews_task_result(&self) -> bool {
+        self.hooks
+            .iter()
+            .any(|hook| hook.registration.point() == HookPoint::AfterTaskResult)
     }
 
     pub(super) async fn gate(
@@ -60,6 +116,19 @@ impl Runtime {
         point: HookPoint,
         call: Option<&ToolCall>,
     ) -> Result<bool, Terminal> {
+        self.review(run, point, call, HookReview::Entry).await
+    }
+
+    pub(super) async fn review(
+        &self,
+        run: &RunId,
+        point: HookPoint,
+        call: Option<&ToolCall>,
+        review: HookReview,
+    ) -> Result<bool, Terminal> {
+        if !self.authorized() {
+            return Err(Terminal::refused());
+        }
         if !self
             .hooks
             .iter()
@@ -67,6 +136,18 @@ impl Runtime {
         {
             return Ok(false);
         }
+        Box::pin(self.run_gate(run, point, call, review)).await
+    }
+
+    // Keep the callback state out of each suspended driver state. The common
+    // no-hook path above needs neither a heap allocation nor a state lock.
+    async fn run_gate(
+        &self,
+        run: &RunId,
+        point: HookPoint,
+        call: Option<&ToolCall>,
+        review: HookReview,
+    ) -> Result<bool, Terminal> {
         let (session, wake, token, end) = {
             let state = self.shared.state.lock().await;
             let active = state
@@ -89,12 +170,21 @@ impl Runtime {
             if token.is_cancelled() {
                 return Err(Terminal::cancelled());
             }
+            if !self.authorized() {
+                return Err(Terminal::refused());
+            }
+            if StdInstant::now() >= end {
+                return Err(Terminal::limit("run duration exhausted"));
+            }
             let deadline =
                 end.min(StdInstant::now() + Duration::from_millis(hook.registration.timeout_ms()));
-            let mut reply = (hook.invoke)(&session, run, call);
+            let mut reply = (hook.invoke)(&session, run, call, review);
             let outcome = loop {
                 if token.is_cancelled() {
                     return Err(Terminal::cancelled());
+                }
+                if !self.authorized() {
+                    return Err(Terminal::refused());
                 }
                 if StdInstant::now() >= deadline {
                     break Err(HookFailure::Timeout);
@@ -102,7 +192,7 @@ impl Runtime {
                 tokio::select! {
                     result = &mut reply => break if StdInstant::now() < deadline { result } else { Err(HookFailure::Timeout) },
                     () = wake.notified() => {}
-                    () = tokio::time::sleep(deadline.saturating_duration_since(StdInstant::now())) => {}
+                    () = tokio::time::sleep(deadline.saturating_duration_since(StdInstant::now()).min(APPROVAL_REVOCATION_CHECK)) => {}
                 }
             };
             // Data requires the separately authorized context port.
@@ -117,6 +207,9 @@ impl Runtime {
         if token.is_cancelled() {
             return Err(Terminal::cancelled());
         }
+        if !self.authorized() {
+            return Err(Terminal::refused());
+        }
         if StdInstant::now() >= end {
             return Err(Terminal::limit("run duration exhausted"));
         }
@@ -127,7 +220,22 @@ impl Runtime {
             .filter(|a| &a.run == run && !a.cancelled)
             .ok_or_else(Terminal::cancelled)?;
         let resolution = resolve_hooks(point, &replies, &mut active.hook_budget);
+        active.hook_turns += resolution.continuation_turns;
+        drop(state);
+        let gate = resolution.combine(HostGate::Proceed);
+        if let Some(reports) = &self.hook_reports {
+            let _ = reports.try_send(HookReport {
+                run: run.clone(),
+                point,
+                gate: resolution.gate,
+                suggestions: resolution.suggestions,
+                diagnostics: resolution.diagnostics,
+            });
+        }
         for item in &resolution.contributions {
+            if token.is_cancelled() || !self.authorized() {
+                return Err(Terminal::refused());
+            }
             if !self
                 .context_source
                 .as_ref()
@@ -139,8 +247,7 @@ impl Runtime {
                 return Err(Terminal::refused());
             }
         }
-        active.hook_turns += resolution.continuation_turns;
-        match resolution.combine(HostGate::Proceed) {
+        match gate {
             HostGate::Proceed => Ok(false),
             HostGate::RequireApproval
                 if call.is_some()

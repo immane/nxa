@@ -69,7 +69,7 @@ use crate::transport::{CONTROL_CAPACITY, DATA_CAPACITY};
 use context_compaction::PendingCompaction;
 #[cfg(test)]
 use context_compaction::prepare_context_request;
-pub use lifecycle::{HookFuture, RunHook};
+pub use lifecycle::{HookFuture, HookReport, HookReview, RunHook};
 use nxa_core::hooks::HookPoint;
 
 // Observation time for cooperative cleanup, not additional execution authority.
@@ -134,6 +134,8 @@ pub struct Runtime {
     observer: Option<EventObserver>,
     decision_provider: Option<Arc<dyn DecisionProvider>>,
     hooks: Arc<[RunHook]>,
+    hook_reports: Option<std::sync::mpsc::SyncSender<HookReport>>,
+    task_hooks: Arc<[RunHook]>,
     context_source: Option<Arc<dyn ContextSource>>,
     constraints: Option<Arc<RunConstraints>>,
     authority: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
@@ -186,6 +188,8 @@ impl WeakRuntime {
             observer: None,
             decision_provider: None,
             hooks: Arc::default(),
+            hook_reports: None,
+            task_hooks: Arc::default(),
             context_source: None,
             constraints: None,
             authority: None,
@@ -517,6 +521,7 @@ const CONTROL_OUTBOX_TERMINAL_RESERVE_BYTES: usize = 65_536;
 const MAX_HISTORY_OMISSION_SESSIONS: usize = 128;
 
 struct ActiveRun {
+    task_hooks: Arc<[RunHook]>,
     authority: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     constraints: Option<Arc<RunConstraints>>,
     observer: Option<EventObserver>,
@@ -1138,6 +1143,8 @@ impl Runtime {
             observer: None,
             decision_provider: None,
             hooks: Arc::default(),
+            hook_reports: None,
+            task_hooks: Arc::default(),
             context_source: None,
             constraints: None,
             authority: None,
@@ -1511,6 +1518,15 @@ impl Runtime {
         let allow_helper_edits = allow_helper_edits
             && !read_only
             && self.constraints.as_ref().is_none_or(|c| c.delegate);
+        if !self.authorized() || (self.authority.is_some() && self.shared.policy.is_unrestricted())
+        {
+            return CommandResponse::new(request, CommandReply::Rejected, None).with_error(
+                runtime_error(
+                    ErrorCategory::PermissionDenied,
+                    "execution domain cannot enforce the caller's authority",
+                ),
+            );
+        }
         if self.shared.store_uncertain.load(Ordering::SeqCst) {
             return CommandResponse::new(request, CommandReply::Rejected, None)
                 .with_error(runtime_error(
@@ -1526,6 +1542,9 @@ impl Runtime {
             return CommandResponse::new(request, CommandReply::Rejected, None);
         };
         let mut state = self.shared.state.lock().await;
+        if !self.authorized() {
+            return CommandResponse::new(request, CommandReply::Rejected, None);
+        }
         if let Some(active) = state.active.as_ref() {
             return CommandResponse::new(request, CommandReply::Busy, Some(active.run.clone()));
         }
@@ -1609,6 +1628,7 @@ impl Runtime {
         let summary_max_output_tokens = self.provider().summary_max_output_tokens_for_run(&run);
         let reasoning_replay_policy = self.provider().reasoning_replay_policy();
         state.active = Some(ActiveRun {
+            task_hooks: self.task_hooks.clone(),
             authority: self.authority.clone(),
             constraints: self.constraints.clone(),
             observer: self.observer.clone(),
@@ -1879,7 +1899,8 @@ impl Runtime {
         let Some(pending) = active.pending.get(&approval) else {
             return CommandResponse::new(request, CommandReply::StaleOrUnknownTarget, Some(run));
         };
-        if pending.binding.run() != &run
+        if active.authority.as_ref().is_some_and(|live| !live())
+            || pending.binding.run() != &run
             || pending.binding.call() != &call
             || pending.binding.is_expired(now)
             || self.shared.tools[pending.binding.tool().name()]
@@ -1895,7 +1916,8 @@ impl Runtime {
                 | ApprovalDecision::RunTool
                 | ApprovalDecision::SessionTool
         ) {
-            if active.cancelled
+            if active.authority.is_some()
+                || active.cancelled
                 || active.token.is_cancelled()
                 || active.read_only
                 || StdInstant::now() >= active.deadline
@@ -2094,6 +2116,8 @@ impl Runtime {
             observer: self.observer.clone(),
             decision_provider: self.decision_provider.clone(),
             hooks: self.hooks.clone(),
+            hook_reports: self.hook_reports.clone(),
+            task_hooks: self.task_hooks.clone(),
             context_source: self.context_source.clone(),
             constraints: self.constraints.clone(),
             authority: self.authority.clone(),
@@ -2347,7 +2371,7 @@ impl Runtime {
                 "exploration deadline already elapsed",
             ));
         }
-        let (parent_deadline, parent_authority) = state
+        let (parent_deadline, parent_authority, task_hooks) = state
             .active
             .as_ref()
             .filter(|active| {
@@ -2363,7 +2387,13 @@ impl Runtime {
                     })
                     && edit_allowed(active)
             })
-            .map(|active| (active.deadline, active.authority.clone()))
+            .map(|active| {
+                (
+                    active.deadline,
+                    active.authority.clone(),
+                    active.task_hooks.clone(),
+                )
+            })
             .ok_or_else(|| {
                 runtime_error(
                     ErrorCategory::InvalidInput,
@@ -2414,11 +2444,14 @@ impl Runtime {
             )?,
         )?;
         child.authority = parent_authority;
+        // Helper admission can use a weak handle without the submitting
+        // handle's registry. Only the frozen parent may select task gates.
+        child.hooks = task_hooks;
         let child_session = SessionId::new(format!("explore-{:x}", child.shared.incarnation))
             .expect("generated exploration session ID");
         let command = SubmitCommand::new(job_id.clone(), child_session, brief, "explore")?
             .with_read_only(!writable);
-        let job = Job::with_authority(authority);
+        let job = Job::bound(authority, child.authority.clone());
         let mut state = self.shared.state.lock().await;
         let active = state
             .active
@@ -2835,6 +2868,12 @@ impl Runtime {
                 _ => return,
             }
         };
+        // The input may already be durable. Settle the admitted run instead
+        // of returning a retryable rejection after its authority was lost.
+        if !self.authorized() {
+            self.finish_run(&run, RunOutcome::Refused, None).await;
+            return;
+        }
         if self
             .publish_control(&run, EventPayload::RunStarted { request })
             .await
@@ -2843,10 +2882,12 @@ impl Runtime {
             self.finish_run(&run, RunOutcome::Cancelled, None).await;
             return;
         }
-        if let Err(terminal) = self.gate(&run, HookPoint::BeforeRun, None).await {
-            self.finish_run(&run, terminal.outcome, terminal.error)
-                .await;
-            return;
+        for point in [HookPoint::BeforeTask, HookPoint::BeforeRun] {
+            if let Err(terminal) = self.gate(&run, point, None).await {
+                self.finish_run(&run, terminal.outcome, terminal.error)
+                    .await;
+                return;
+            }
         }
         // Reserve the allocation before any port can change its access mode.
         let _container_lease;
@@ -2858,21 +2899,32 @@ impl Runtime {
                 .map(|tool| Arc::clone(&tool.port))
                 .collect();
             // Retain the active run until preparation settles, even if cancelled.
+            let driver = self.clone();
             let prepared = tokio::task::spawn_blocking(move || {
                 let mut lease = None;
                 for port in &ports {
+                    if !driver.authorized() {
+                        return Err("container authority withdrawn");
+                    }
                     lease = port.acquire_mode_lease(read_only)?;
                     if lease.is_some() {
                         break;
                     }
                 }
-                ports
-                    .iter()
-                    .try_for_each(|port| port.prepare_run_mode(read_only))?;
+                for port in &ports {
+                    if !driver.authorized() {
+                        return Err("container authority withdrawn");
+                    }
+                    port.prepare_run_mode(read_only)?;
+                }
                 Ok(lease)
             })
             .await
             .unwrap_or(Err("container preparation worker failed"));
+            if !self.authorized() {
+                self.finish_run(&run, RunOutcome::Refused, None).await;
+                return;
+            }
             _container_lease = match prepared {
                 Ok(lease) => lease,
                 Err(message) => {
@@ -3294,8 +3346,21 @@ impl Runtime {
                             "model attempt is no longer active",
                         ))];
                     };
-                    worker_request =
-                        contributions::project(active, worker_request, source.as_ref());
+                    let session = active.session.clone();
+                    let estimator = active.token_estimator;
+                    drop(state);
+                    if authority.as_ref().is_some_and(|check| !check()) {
+                        return vec![ProviderEvent::Failed(runtime_error(
+                            ErrorCategory::PermissionDenied,
+                            "model authority withdrawn",
+                        ))];
+                    }
+                    worker_request = contributions::project(
+                        &session,
+                        estimator,
+                        worker_request,
+                        source.as_ref(),
+                    );
                 }
                 if let Err(error) = worker_context.check_active() {
                     return vec![ProviderEvent::Failed(error)];
@@ -3349,13 +3414,12 @@ impl Runtime {
                         provider.stream_with_sink(&worker_request, &worker_context, &sink)
                     }
                 } else if summary_call {
-                    if let Some(events) =
-                        provider.native_compaction(&worker_request, &worker_context)
-                    {
-                        events
-                    } else {
-                        provider.stream_summary(&worker_request, &worker_context)
-                    }
+                    context_compaction::dispatch_summary(
+                        provider.as_ref(),
+                        &worker_request,
+                        &worker_context,
+                        || authority.as_ref().is_none_or(|check| check()),
+                    )
                 } else {
                     provider.stream(&worker_request, &worker_context)
                 }
@@ -3423,15 +3487,9 @@ impl Runtime {
                     }
                     self.publish_model_request_finished(run, &turn, response_validated)
                         .await;
-                    // A completed, already dispatched provider attempt is
-                    // operator evidence. Never retry or admit a new effect
-                    // under a withdrawn grant, even if cancellation lost.
-                    if !self.authorized()
-                        && (summary_call
-                            || !matches!(
-                                events.last(), Some(ProviderEvent::TurnFinished(end)) if end.reason() == FinishReason::Stop
-                            ))
-                    {
+                    // Keep request accounting, but never deliver a late result
+                    // to the session after the submitting grant is withdrawn.
+                    if !self.authorized() {
                         return Err(Terminal::refused());
                     }
                     if stream_overflow.load(Ordering::SeqCst) || prefix.exceeded.is_some() {
@@ -3577,7 +3635,19 @@ impl Runtime {
                             continue;
                         }
                     }
-                    self.gate(run, HookPoint::AfterModelResponse, None).await?;
+                    self.review(
+                        run,
+                        HookPoint::AfterModelResponse,
+                        None,
+                        HookReview::Model {
+                            validated: response_validated,
+                            failed: matches!(events.last(), Some(ProviderEvent::Failed(_))),
+                        },
+                    )
+                    .await?;
+                    if !self.authorized() {
+                        return Err(Terminal::refused());
+                    }
                     let result = self
                         .ingest_model_batch(run, &turn, events, &mut prefix)
                         .await;
@@ -3598,7 +3668,22 @@ impl Runtime {
                             .as_ref()
                             .is_err_and(|t| t.outcome == RunOutcome::Completed)
                     {
-                        self.gate(run, HookPoint::AfterTurnResult, None).await?;
+                        self.review(
+                            run,
+                            HookPoint::AfterTurnResult,
+                            None,
+                            HookReview::Turn {
+                                requests_tools: false,
+                            },
+                        )
+                        .await?;
+                        self.review(
+                            run,
+                            HookPoint::AfterTaskResult,
+                            None,
+                            HookReview::Task(RunOutcome::Completed),
+                        )
+                        .await?;
                         self.gate(run, HookPoint::BeforeRunCompletion, None).await?;
                         let mut state = self.shared.state.lock().await;
                         let active = state
@@ -3624,6 +3709,15 @@ impl Runtime {
                         }
                     }
                     if matches!(&result, Ok(RunState::ValidatingTools)) {
+                        self.review(
+                            run,
+                            HookPoint::AfterTurnResult,
+                            None,
+                            HookReview::Turn {
+                                requests_tools: true,
+                            },
+                        )
+                        .await?;
                         self.gate(run, HookPoint::BeforeContextCompaction, None)
                             .await?;
                         let reduction = {
@@ -3732,6 +3826,9 @@ impl Runtime {
     async fn deliver_steering(&self, run: &RunId) -> Result<(), Terminal> {
         let deliveries = {
             let mut state = self.shared.state.lock().await;
+            if !self.authorized() {
+                return Err(Terminal::refused());
+            }
             let Some(active) = state.active.as_mut().filter(|active| &active.run == run) else {
                 return Ok(());
             };
@@ -3802,6 +3899,9 @@ impl Runtime {
         let mut state = self.shared.state.lock().await;
         if let Some(active) = state.active.as_mut().filter(|active| &active.run == run) {
             for payload in deliveries {
+                if !self.authorized() {
+                    return Err(Terminal::refused());
+                }
                 let result = emit_control(&self.shared, active, run, payload);
                 apply_required_control_outcome(active, result);
             }
@@ -4908,6 +5008,9 @@ impl Runtime {
             }
         }
         let mut state = self.shared.state.lock().await;
+        if !self.authorized() {
+            return Err(Terminal::refused());
+        }
         let Some(active) = state.active.as_mut() else {
             return Err(Terminal::cancelled());
         };
@@ -4981,6 +5084,13 @@ impl Runtime {
             };
         }
         if escalate && !queued.needs_approval {
+            if self.shared.policy.is_unrestricted() {
+                return Ok(deny_queued(
+                    active,
+                    queued,
+                    "required approval is unavailable for native execution",
+                ));
+            }
             // A stricter gate cannot turn a failing automatic scope check
             // into a broader manual grant.
             let scope = self.shared.policy.authorize_with_directories(
@@ -5112,7 +5222,16 @@ impl Runtime {
             expires_at_elapsed,
             self.shared.policy.revision(),
         );
-        let run_tool = !escalate && port.allows_run_approval();
+        // Only the operator can use or mint reusable grants.
+        // An approval awaiting result review must not seed a cache before
+        // the review can refuse it.
+        let reusable = !escalate
+            && active.authority.is_none()
+            && !self
+                .hooks
+                .iter()
+                .any(|hook| hook.registration.point() == HookPoint::AfterApprovalDecision);
+        let run_tool = reusable && port.allows_run_approval();
         let summary = format!("run tool {}", queued.call.tool().name());
         let mut notice = ApprovalNotice::new(
             approval.clone(),
@@ -5130,7 +5249,7 @@ impl Runtime {
             .policy
             .approval_directory(&queued.call)
             .map_err(Terminal::failed)?
-            .filter(|_| !escalate)
+            .filter(|_| reusable)
             .map(|path| path.to_string_lossy().into_owned());
         notice.validate().map_err(Terminal::failed)?;
         if self.decision_provider.is_some() {
@@ -5164,6 +5283,32 @@ impl Runtime {
                 dispatched: false,
             });
             return Ok(RunState::ExecutingTool);
+        }
+        // A proposal is not an approval. Do not publish a resolvable notice
+        // until the pre-request gate has settled outside the state lock.
+        if self
+            .hooks
+            .iter()
+            .any(|h| h.registration.point() == HookPoint::BeforeApprovalRequest)
+        {
+            drop(state);
+            self.gate(run, HookPoint::BeforeApprovalRequest, Some(&queued.call))
+                .await?;
+            state = self.shared.state.lock().await;
+        }
+        let active = state
+            .active
+            .as_mut()
+            .filter(|a| &a.run == run && !a.token.is_cancelled() && a.terminal.is_none())
+            .ok_or_else(Terminal::cancelled)?;
+        if binding.is_expired(active.started.elapsed())
+            || port.availability() == ToolAvailability::Revoked
+        {
+            return Ok(deny_queued(
+                active,
+                queued,
+                "approval request is no longer available",
+            ));
         }
         active.pending.insert(
             approval.clone(),
@@ -5340,6 +5485,30 @@ impl Runtime {
                     return Ok(RunState::RecordingResult);
                 }
                 Wake::Decision(decision) => {
+                    if self
+                        .hooks
+                        .iter()
+                        .any(|h| h.registration.point() == HookPoint::AfterApprovalDecision)
+                    {
+                        let call = self
+                            .shared
+                            .state
+                            .lock()
+                            .await
+                            .active
+                            .as_ref()
+                            .filter(|a| &a.run == run)
+                            .and_then(|a| a.current.as_ref())
+                            .map(|c| c.call.clone())
+                            .ok_or_else(Terminal::cancelled)?;
+                        self.review(
+                            run,
+                            HookPoint::AfterApprovalDecision,
+                            Some(&call),
+                            HookReview::Approval { allowed: decision },
+                        )
+                        .await?;
+                    }
                     let mut state = self.shared.state.lock().await;
                     if let Some(active) = state.active.as_mut()
                         && &active.run == run
@@ -5372,6 +5541,9 @@ impl Runtime {
     async fn on_executing(&self, run: &RunId) -> Result<RunState, Terminal> {
         let setup = {
             let mut state = self.shared.state.lock().await;
+            if !self.authorized() {
+                return Err(Terminal::refused());
+            }
             let Some(active) = state.active.as_mut() else {
                 return Err(Terminal::cancelled());
             };
@@ -5545,9 +5717,15 @@ impl Runtime {
         let call_id = call.call().clone();
         let mut permit = None;
         if let Some((provider, binding, access, deadline)) = delegated {
+            self.gate(run, HookPoint::BeforeApprovalRequest, Some(&call))
+                .await?;
+            if !self.authorized() || token.is_cancelled() || StdInstant::now() >= deadline {
+                return Err(Terminal::refused());
+            }
             let mut answer = provider.request(&session, &binding, access, deadline);
             let allowed = loop {
                 if token.is_cancelled()
+                    || !self.authorized()
                     || StdInstant::now() >= deadline
                     || tool.availability() == ToolAvailability::Revoked
                 {
@@ -5559,6 +5737,16 @@ impl Runtime {
                     () = tokio::time::sleep(deadline.saturating_duration_since(StdInstant::now()).min(APPROVAL_REVOCATION_CHECK)) => {}
                 }
             };
+            drop(answer);
+            self.review(
+                run,
+                HookPoint::AfterApprovalDecision,
+                Some(&call),
+                HookReview::Approval {
+                    allowed: allowed.is_some(),
+                },
+            )
+            .await?;
             match allowed {
                 Some(consume) if !token.is_cancelled() && StdInstant::now() < deadline => {
                     permit = Some((deadline, consume));
@@ -5577,6 +5765,9 @@ impl Runtime {
                     return Ok(RunState::RecordingResult);
                 }
             }
+        }
+        if !self.authorized() {
+            return Err(Terminal::refused());
         }
         if let Err(error) = self
             .persist_write(&session, run, StoreWrite::Intent(intent.clone()))
@@ -5656,88 +5847,6 @@ impl Runtime {
                 ));
                 return Ok(RunState::RecordingResult);
             }
-            let Some(current) = active.current.as_ref() else {
-                return Ok(RunState::ValidatingTools);
-            };
-            let authorization = if let Some(binding) = current.binding.as_ref() {
-                binding
-                    .check_valid_for_dispatch(
-                        call.run(),
-                        call.call(),
-                        call.tool(),
-                        call.args(),
-                        self.shared.policy.revision(),
-                        active.started.elapsed(),
-                    )
-                    .ok()
-                    .map(|()| binding.scope().clone())
-            } else {
-                let Some(registered) = self.shared.tools.get(call.tool().name()) else {
-                    active.outcome_slot = Some((
-                        call_id,
-                        denied_outcome("tool registration changed before dispatch"),
-                    ));
-                    return Ok(RunState::RecordingResult);
-                };
-                self.shared
-                    .policy
-                    .authorize_with_directories(
-                        &call,
-                        self.shared
-                            .session_directories
-                            .lock()
-                            .expect("session permissions lock")
-                            .get(&active.session)
-                            .filter(|_| {
-                                self.decision_provider.is_none() && self.authority.is_none()
-                            })
-                            .map_or(&[], Vec::as_slice),
-                        registered.access,
-                    )
-                    .ok()
-            };
-            let authorization = authorization.and_then(|scope| {
-                self.shared
-                    .tools
-                    .get(call.tool().name())?
-                    .port
-                    .bind_dispatch_scope(scope)
-            });
-            if current.call != call
-                || !self.authorized()
-                || current.dispatched
-                || authorization.as_ref() != Some(&intent.scope)
-                || (current.binding.is_some()
-                    && (self.shared.policy.is_development() || self.shared.policy.is_container())
-                    && self.shared.policy.approval_scope(&call).ok().as_ref()
-                        != current.binding.as_ref().map(ApprovalBinding::scope))
-                || tool.availability() == ToolAvailability::Revoked
-                || permit
-                    .is_some_and(|(deadline, consume)| StdInstant::now() >= deadline || !consume())
-            {
-                active.outcome_slot = Some((
-                    call_id,
-                    denied_outcome("dispatch authority changed during persistence"),
-                ));
-                return Ok(RunState::RecordingResult);
-            }
-            let delivery = emit_control(
-                &self.shared,
-                active,
-                run,
-                EventPayload::ToolStarted(ToolStartedInfo {
-                    call: call.call().clone(),
-                    tool: call.tool().clone(),
-                    args_preview: self.shared.policy.tool_started_preview(&call).ok(),
-                }),
-            );
-            apply_required_control_outcome(active, delivery);
-            if active.terminal.is_some() {
-                return Ok(RunState::Finished);
-            }
-            if let Some(current) = active.current.as_mut() {
-                current.dispatched = true;
-            }
         }
         #[cfg(test)]
         let probe = self
@@ -5749,11 +5858,118 @@ impl Runtime {
             .map(|sender| (sender, call.run().clone(), call.call().clone()));
         #[cfg(test)]
         let submitted = probe.as_ref().map(|_| StdInstant::now());
+        let driver = self.clone();
         let mut handle = tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             if let Some((sender, run, call_id)) = probe {
                 let entered = StdInstant::now();
                 let _ = sender.send((run, call_id, submitted.unwrap(), entered));
+            }
+            // Queueing a worker is not authority to execute. Consume the
+            // decision only when this worker owns the dispatch slot.
+            let backend = tool.backend_state();
+            let refused = || {
+                (
+                    denied_outcome("dispatch authority changed during persistence"),
+                    backend,
+                )
+            };
+            {
+                let mut state = driver.shared.state.blocking_lock();
+                let Some(active) = state.active.as_mut().filter(|a| {
+                    &a.run == call.run()
+                        && !a.cancelled
+                        && a.terminal.is_none()
+                        && a.outcome_slot.is_none()
+                }) else {
+                    return refused();
+                };
+                let Some(current) = active.current.as_ref() else {
+                    return refused();
+                };
+                let authorization = if let Some(binding) = current.binding.as_ref() {
+                    binding
+                        .check_valid_for_dispatch(
+                            call.run(),
+                            call.call(),
+                            call.tool(),
+                            call.args(),
+                            driver.shared.policy.revision(),
+                            active.started.elapsed(),
+                        )
+                        .ok()
+                        .map(|()| binding.scope().clone())
+                } else {
+                    let Some(registered) = driver.shared.tools.get(call.tool().name()) else {
+                        return refused();
+                    };
+                    driver
+                        .shared
+                        .policy
+                        .authorize_with_directories(
+                            &call,
+                            driver
+                                .shared
+                                .session_directories
+                                .lock()
+                                .expect("session permissions lock")
+                                .get(&active.session)
+                                .filter(|_| {
+                                    driver.decision_provider.is_none() && driver.authority.is_none()
+                                })
+                                .map_or(&[], Vec::as_slice),
+                            registered.access,
+                        )
+                        .ok()
+                };
+                let authorization = authorization.and_then(|scope| {
+                    driver
+                        .shared
+                        .tools
+                        .get(call.tool().name())?
+                        .port
+                        .bind_dispatch_scope(scope)
+                });
+                if backend == BackendState::Unavailable
+                    || current.call != call
+                    || current.dispatched
+                    || authorization.as_ref() != Some(&intent.scope)
+                    || (current.binding.is_some()
+                        && (driver.shared.policy.is_development()
+                            || driver.shared.policy.is_container())
+                        && driver.shared.policy.approval_scope(&call).ok().as_ref()
+                            != current.binding.as_ref().map(ApprovalBinding::scope))
+                    || tool.availability() == ToolAvailability::Revoked
+                    || !driver.authorized()
+                    || context.check_active().is_err()
+                    || permit.is_some_and(|(deadline, consume)| {
+                        StdInstant::now() >= deadline || !consume() || !driver.authorized()
+                    })
+                {
+                    return refused();
+                }
+                let delivery = emit_control(
+                    &driver.shared,
+                    active,
+                    call.run(),
+                    EventPayload::ToolStarted(ToolStartedInfo {
+                        call: call.call().clone(),
+                        tool: call.tool().clone(),
+                        args_preview: driver.shared.policy.tool_started_preview(&call).ok(),
+                    }),
+                );
+                apply_required_control_outcome(active, delivery);
+                if active.terminal.is_some()
+                    || active.force_terminal.is_some()
+                    || context.check_active().is_err()
+                    || tool.availability() == ToolAvailability::Revoked
+                    || !driver.authorized()
+                {
+                    return refused();
+                }
+                if let Some(current) = active.current.as_mut() {
+                    current.dispatched = true;
+                }
             }
             let outcome = tool.execute(&call, &context);
             let backend = tool.backend_state();
@@ -5894,6 +6110,19 @@ impl Runtime {
         let Some((call, outcome)) = active.outcome_slot.take() else {
             return Ok(RunState::ValidatingTools);
         };
+        // Preserve the evidence for reconciliation and pair the accepted
+        // call, but do not retain tool content past the grant's lifetime.
+        let outcome = if active
+            .current
+            .as_ref()
+            .is_some_and(|current| current.dispatched)
+            && !self.authorized()
+        {
+            active.force_terminal.get_or_insert(RunOutcome::Refused);
+            withheld_outcome(&outcome)
+        } else {
+            outcome
+        };
         let outcome = bound_outcome(&self.shared, outcome);
         active.outcomes.push(OutcomeSummary {
             call: call.clone(),
@@ -5917,6 +6146,11 @@ impl Runtime {
             active.conversation.push(item);
             reviewed = Some(current.call);
         }
+        let review = HookReview::Tool {
+            status: outcome.status(),
+            effect: outcome.effect(),
+            evidence: outcome.evidence(),
+        };
         let delivery = emit_control(
             &self.shared,
             active,
@@ -5940,8 +6174,13 @@ impl Runtime {
             }
             return Ok(RunState::Finished);
         }
-        self.gate(run, HookPoint::AfterToolExecution, reviewed.as_ref())
-            .await?;
+        self.review(
+            run,
+            HookPoint::AfterToolExecution,
+            reviewed.as_ref(),
+            review,
+        )
+        .await?;
         self.gate(run, HookPoint::BeforeContextCompaction, None)
             .await?;
         let mut state = self.shared.state.lock().await;
@@ -6307,6 +6546,11 @@ impl Runtime {
                 .current
                 .as_ref()
                 .is_some_and(|current| current.dispatched && current.call.call() == &call);
+            let decided = if dispatched && !self.authorized() {
+                withheld_outcome(&decided)
+            } else {
+                decided
+            };
             if dispatched
                 && !active.conversation.iter().any(|item| {
                     matches!(item, ModelContextItem::ToolResult { call: recorded, .. } if recorded == &call)
@@ -7275,6 +7519,17 @@ fn record_denied(
     apply_required_control_outcome(active, delivery);
 }
 
+fn withheld_outcome(outcome: &ToolOutcome) -> ToolOutcome {
+    ToolOutcome::new(
+        outcome.status(),
+        outcome.effect(),
+        outcome.evidence(),
+        "tool result withheld after revocation",
+        true,
+    )
+    .expect("bounded redaction")
+}
+
 fn bound_outcome(shared: &Arc<Shared>, outcome: ToolOutcome) -> ToolOutcome {
     let budget = shared.effective_output_budget;
     if outcome.content().len() <= budget {
@@ -8189,7 +8444,7 @@ mod tests {
     }
 
     pub(super) struct FakeProvider {
-        calls: AtomicUsize,
+        pub(super) calls: AtomicUsize,
         script: StdMutex<VecDeque<Vec<ProviderEvent>>>,
         delay: Duration,
     }
@@ -9146,6 +9401,8 @@ mod tests {
                     "{}",
                 )]),
                 FakeProvider::stop_turn("done"),
+                FakeProvider::tool_turn(vec![candidate("scoped", "plugin_test_first", "{}")]),
+                FakeProvider::stop_turn("done"),
             ])),
             vec![
                 ToolRegistration::mutation(first.clone()),
@@ -9228,6 +9485,25 @@ mod tests {
                 })
                 .await;
             collect_until_finished(&mut streams.data, &mut streams.control).await;
+            if session_grant {
+                let scoped = runtime.clone().with_authority(|| true);
+                let reply = scoped.submit(submit_cmd("scoped-run-tool")).await;
+                assert_eq!(reply.reply(), CommandReply::Accepted);
+                let (events, finished) =
+                    collect_until_finished(&mut streams.data, &mut streams.control).await;
+                assert_eq!(finished.outcome(), RunOutcome::Completed);
+                assert_eq!(
+                    tool_finished_map(&events).values().next().unwrap().status(),
+                    ExecutionStatus::Denied
+                );
+                assert!(
+                    !events
+                        .control
+                        .iter()
+                        .any(|event| matches!(event.payload(), EventPayload::ApprovalRequired(_)))
+                );
+                assert_eq!(first.executed.load(Ordering::SeqCst), 4);
+            }
         });
     }
 
@@ -9710,7 +9986,7 @@ mod tests {
                 true,
             )
             .unwrap(),
-            invoke: Arc::new(|_, _, _| {
+            invoke: Arc::new(|_, _, _, _| {
                 Box::pin(async {
                     Ok(HookOutcome::ContinueBounded {
                         turns: 1,
@@ -9735,6 +10011,7 @@ mod tests {
     fn required_hook_failure_before_dispatch_and_after_result_has_distinct_effects() {
         use nxa_core::hooks::{HookFailure, HookRegistration};
         for (point, executed) in [
+            (HookPoint::AfterTurnResult, 0),
             (HookPoint::BeforeToolExecution, 0),
             (HookPoint::AfterToolExecution, 1),
         ] {
@@ -9749,9 +10026,25 @@ mod tests {
             let hook = RunHook {
                 registration: HookRegistration::with_default_timeout("review", point, true)
                     .unwrap(),
-                invoke: Arc::new(|_, _, _| Box::pin(async { Err(HookFailure::Disconnected) })),
+                invoke: Arc::new(move |_, _, _, review| {
+                    if point == HookPoint::AfterToolExecution {
+                        assert!(matches!(
+                            review,
+                            HookReview::Tool {
+                                status: ExecutionStatus::Succeeded,
+                                ..
+                            }
+                        ));
+                    }
+                    Box::pin(async { Err(HookFailure::Disconnected) })
+                }),
             };
-            let runtime = bed.runtime.with_run_hooks(vec![hook]).unwrap();
+            let (reports, received) = std::sync::mpsc::sync_channel(1);
+            let runtime = bed
+                .runtime
+                .with_run_hooks(vec![hook])
+                .unwrap()
+                .with_hook_reports(reports);
             test_rt().block_on(async {
                 let reply = runtime.submit(submit_cmd("review")).await;
                 assert_eq!(reply.reply(), CommandReply::Accepted);
@@ -9761,6 +10054,17 @@ mod tests {
                 assert_eq!(bed.read_tool.executed.load(Ordering::SeqCst), executed);
                 assert_eq!(tool_started_calls(&events).len(), executed);
                 assert_eq!(tool_finished_map(&events).len(), executed);
+                let report = received.try_recv().expect("hook failure report");
+                assert_eq!(report.point, point);
+                assert_eq!(report.run, *reply.run().unwrap());
+                assert!(matches!(
+                    report.gate,
+                    nxa_core::hooks::HookGate::Deny { .. }
+                ));
+                assert_eq!(
+                    report.diagnostics,
+                    [nxa_core::hooks::HookDiagnostic::HookFailed { required: true }]
+                );
             });
         }
     }
@@ -11361,6 +11665,60 @@ mod cov_runtime_private {
     }
 
     #[tokio::test]
+    async fn task_gates_follow_the_parent_even_via_a_bare_handle() {
+        use super::tests::FakeProvider;
+        use nxa_core::hooks::{HookFailure, HookRegistration};
+        for (point, calls) in [(HookPoint::BeforeTask, 0), (HookPoint::AfterTaskResult, 1)] {
+            let (runtime, _streams) = Runtime::new(
+                RuntimeConfig {
+                    limits: Limits::m0_test(),
+                    policy: Policy::m0_test(),
+                    has_approval_handler: false,
+                },
+                Arc::new(NoopProvider),
+                Vec::new(),
+            );
+            let submitting = runtime
+                .clone()
+                .with_run_hooks(vec![RunHook {
+                    registration: HookRegistration::with_default_timeout(
+                        "task-review",
+                        point,
+                        true,
+                    )
+                    .unwrap(),
+                    invoke: Arc::new(|_, _, _, _| {
+                        Box::pin(async { Err(HookFailure::Disconnected) })
+                    }),
+                }])
+                .unwrap();
+            let parent = RunId::new("parent-review").unwrap();
+            let mut active = active_for(&parent);
+            active.task_hooks = submitting.task_hooks.clone();
+            runtime.shared.state.lock().await.active = Some(active);
+            let job = RequestId::new("child-review").unwrap();
+            let provider = Arc::new(FakeProvider::new(vec![FakeProvider::stop_turn(
+                "private answer",
+            )]));
+            runtime
+                .start_exploration(&parent, job.clone(), "inspect", provider.clone(), vec![])
+                .await
+                .unwrap();
+            let crate::ExplorationWait::Finished(result) =
+                runtime.await_exploration(&parent, &job).await
+            else {
+                panic!("missing task result");
+            };
+            assert_eq!(
+                provider.calls.load(std::sync::atomic::Ordering::SeqCst),
+                calls
+            );
+            assert_eq!(result.outcome, RunOutcome::Refused);
+            assert!(result.text.is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn exploration_uses_the_parents_model_turn_and_tool_call_limits() {
         use super::tests::{FakeProvider, FakeTool};
 
@@ -11726,6 +12084,7 @@ mod cov_runtime_private {
 
     fn active_for(run: &RunId) -> ActiveRun {
         ActiveRun {
+            task_hooks: Arc::default(),
             authority: None,
             constraints: None,
             observer: None,
@@ -12607,6 +12966,11 @@ mod cov_runtime_private {
 
     #[test]
     fn terminal_outcome_slot_for_dispatched_call_becomes_retained_tool_result() {
+        check_terminal_slot(true);
+        check_terminal_slot(false);
+    }
+
+    fn check_terminal_slot(live: bool) {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -12621,7 +12985,9 @@ mod cov_runtime_private {
                 Arc::new(NoopProvider),
                 Vec::new(),
             );
+            let runtime = runtime.with_authority(move || live);
             let mut active = context_run();
+            active.authority = runtime.authority.clone();
             let run = active.run.clone();
             let call = ToolCall::new(
                 run.clone(),
@@ -12670,6 +13036,11 @@ mod cov_runtime_private {
                 ModelContextItem::ToolResult { call: retained_call, outcome, .. }
                     if retained_call == call.call()
                         && outcome.effect() == EffectState::Unknown
+                        && outcome.content() == if live {
+                            "tool termination is unconfirmed"
+                        } else {
+                            "tool result withheld after revocation"
+                        }
             )));
             assert!(!state.history_safety_exhausted);
             assert!(context_calls_are_paired(retained));
@@ -13688,6 +14059,7 @@ mod cov_runtime_topup_private {
     fn active_for(run: &RunId) -> ActiveRun {
         let now = StdInstant::now();
         ActiveRun {
+            task_hooks: Arc::default(),
             authority: None,
             constraints: None,
             observer: None,

@@ -25,6 +25,68 @@ fn configured_summary_output_cap(active: &ActiveRun) -> u64 {
 
 const SUMMARY_REQUEST: &str = "Summarize the preceding historical data now. Do not continue the original task. Return only a concise, nonempty compact summary, not reasoning alone.";
 
+type AuthorityCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+fn live_authority(runtime: Option<&AuthorityCheck>, active: Option<&AuthorityCheck>) -> bool {
+    match (runtime, active) {
+        (Some(runtime), Some(active)) if Arc::ptr_eq(runtime, active) => runtime(),
+        (runtime, active) => {
+            runtime.is_none_or(|check| check()) && active.is_none_or(|check| check())
+        }
+    }
+}
+
+fn authority_live(runtime: &Runtime, active: &ActiveRun) -> bool {
+    live_authority(runtime.authority.as_ref(), active.authority.as_ref())
+}
+
+#[derive(Clone)]
+struct CapturedAuthority {
+    runtime: Option<AuthorityCheck>,
+    active: Option<AuthorityCheck>,
+}
+
+impl CapturedAuthority {
+    fn capture(runtime: &Runtime, active: &ActiveRun) -> Self {
+        Self {
+            runtime: runtime.authority.clone(),
+            active: active.authority.clone(),
+        }
+    }
+
+    fn live(&self) -> bool {
+        live_authority(self.runtime.as_ref(), self.active.as_ref())
+    }
+}
+
+pub(super) fn dispatch_summary(
+    provider: &dyn ProviderPort,
+    request: &ModelRequest,
+    context: &ProviderContext,
+    live: impl Fn() -> bool,
+) -> Vec<ProviderEvent> {
+    let check = || {
+        context.check_active()?;
+        live().then_some(()).ok_or_else(|| {
+            runtime_error(
+                ErrorCategory::PermissionDenied,
+                "summary authority withdrawn",
+            )
+        })
+    };
+    if let Err(error) = check() {
+        return vec![ProviderEvent::Failed(error)];
+    }
+    if let Some(events) = provider.native_compaction(request, context) {
+        return events;
+    }
+    // A provider may decline native compaction after authority has changed.
+    match check() {
+        Ok(()) => provider.stream_summary(request, context),
+        Err(error) => vec![ProviderEvent::Failed(error)],
+    }
+}
+
 /// Disjoint payload-byte categories, not independently rounded token estimates.
 /// Framing and estimator calibration are reported separately.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -2033,6 +2095,9 @@ pub(super) async fn execute_summary_map_phase(
         else {
             return Ok(());
         };
+        if !authority_live(runtime, active) {
+            return Err(Terminal::refused());
+        }
         (stage.summary_chunks.clone(), stage.summary_chunks.len())
     };
     let mut tasks: VecDeque<SummaryMapTask> = initial_chunks
@@ -2053,8 +2118,8 @@ pub(super) async fn execute_summary_map_phase(
     let mut total_chunks = total_chunks;
 
     while !tasks.is_empty() {
-        let mut prepared = Vec::new();
-        {
+        let mut prepared = Vec::<PreparedSummaryMapTask>::new();
+        let authority = {
             let mut state = runtime.shared.state.lock().await;
             let active = state
                 .active
@@ -2073,8 +2138,14 @@ pub(super) async fn execute_summary_map_phase(
             if StdInstant::now() >= active.deadline {
                 return Err(Terminal::limit("run duration exhausted during compaction"));
             }
+            if !authority_live(runtime, active) {
+                return Err(Terminal::refused());
+            }
             while prepared.len() < SUMMARY_MAP_CONCURRENCY {
                 if tasks.is_empty() {
+                    break;
+                }
+                if !authority_live(runtime, active) {
                     break;
                 }
                 // Reserve the current map batch, future queued map calls,
@@ -2185,7 +2256,23 @@ pub(super) async fn execute_summary_map_phase(
                     context,
                 });
             }
-        }
+            if !authority_live(runtime, active) {
+                for prepared in prepared.drain(..) {
+                    let outcome = emit_control(
+                        &runtime.shared,
+                        active,
+                        run,
+                        EventPayload::ModelRequestFinished {
+                            turn: prepared.turn,
+                            response_validated: false,
+                        },
+                    );
+                    apply_control_outcome(active, outcome);
+                }
+                return Err(Terminal::refused());
+            }
+            CapturedAuthority::capture(runtime, active)
+        };
         if prepared.is_empty() {
             continue;
         }
@@ -2195,12 +2282,11 @@ pub(super) async fn execute_summary_map_phase(
             let request = prepared.request.clone();
             let context = prepared.context.clone();
             let provider = provider.clone();
+            let worker_authority = authority.clone();
             let handle = tokio::task::spawn_blocking(move || {
-                if let Some(events) = provider.native_compaction(&request, &context) {
-                    events
-                } else {
-                    provider.stream_summary(&request, &context)
-                }
+                dispatch_summary(provider.as_ref(), &request, &context, || {
+                    worker_authority.live()
+                })
             });
             handles.push_back((prepared, handle));
         }
@@ -2220,7 +2306,9 @@ pub(super) async fn execute_summary_map_phase(
             loop {
                 if deferred_terminal.is_none() {
                     deferred_terminal = runtime.active_terminal(run).await.or_else(|| {
-                        if token.is_cancelled() {
+                        if !authority.live() {
+                            Some(Terminal::refused())
+                        } else if token.is_cancelled() {
                             Some(Terminal::cancelled())
                         } else if StdInstant::now() >= deadline {
                             Some(Terminal::limit("run duration exhausted during compaction"))
@@ -2268,7 +2356,14 @@ pub(super) async fn execute_summary_map_phase(
                 .as_mut()
                 .filter(|active| &active.run == run)
                 .ok_or_else(Terminal::cancelled)?;
+            if !authority_live(runtime, active) {
+                deferred_terminal.get_or_insert(Terminal::refused());
+            }
             for (prepared, joined) in results {
+                let authority_ok = authority_live(runtime, active);
+                if !authority_ok {
+                    deferred_terminal.get_or_insert(Terminal::refused());
+                }
                 let events = match joined {
                     Ok(events) => events,
                     Err(join) => {
@@ -2302,7 +2397,8 @@ pub(super) async fn execute_summary_map_phase(
                 };
                 let mut limits = runtime.shared.limits;
                 limits.max_tool_output_bytes = runtime.shared.effective_output_budget;
-                let valid = crate::protocol::validate_batch(&events, &limits).is_ok();
+                let valid =
+                    authority_ok && crate::protocol::validate_batch(&events, &limits).is_ok();
                 let outcome = emit_control(
                     &runtime.shared,
                     active,
@@ -2350,8 +2446,10 @@ pub(super) async fn execute_summary_map_phase(
                     );
                 }
                 // Every completed sibling has now published its lifecycle and
-                // usage. An earlier failure must not drop these settlements.
-                if deferred_terminal.is_some() {
+                // usage. An earlier failure or revocation must not drop these
+                // settlements, but no response content is ingested afterward.
+                if deferred_terminal.is_some() || !authority_live(runtime, active) {
+                    deferred_terminal.get_or_insert(Terminal::refused());
                     continue;
                 }
                 if let Some(ProviderEvent::Failed(error)) = events.last() {
@@ -2594,6 +2692,17 @@ pub(super) async fn execute_summary_map_phase(
             }
         }
         for (mut task, turn, error) in access_retries {
+            let live = {
+                let state = runtime.shared.state.lock().await;
+                state
+                    .active
+                    .as_ref()
+                    .filter(|active| &active.run == run)
+                    .is_some_and(|active| authority_live(runtime, active))
+            };
+            if !live {
+                return Err(Terminal::refused());
+            }
             runtime.wait_provider_recovery(run, &turn, &error).await?;
             task.charge_turn = false;
             front_tasks.push(task);
@@ -2633,6 +2742,9 @@ pub(super) async fn execute_summary_map_phase(
     }
     if StdInstant::now() >= active.deadline {
         return Err(Terminal::limit("run duration exhausted during compaction"));
+    }
+    if !authority_live(runtime, active) {
+        return Err(Terminal::refused());
     }
     let stage = active
         .pending_compaction
@@ -2805,11 +2917,37 @@ fn accept_held_summary(
     Ok(true)
 }
 
+fn take_background_summary_for_discard(
+    shared: &Arc<Shared>,
+    active: &mut ActiveRun,
+    run: &RunId,
+) -> Option<JoinHandle<Vec<ProviderEvent>>> {
+    let mut held = active.background_summary.take()?;
+    held.cancel.cancel();
+    let handle = held.handle.take();
+    if handle.is_some() {
+        let outcome = emit_control(
+            shared,
+            active,
+            run,
+            EventPayload::ModelRequestFinished {
+                turn: held.turn,
+                response_validated: false,
+            },
+        );
+        apply_control_outcome(active, outcome);
+    }
+    handle
+}
+
 fn start_background_summary_locked(
     runtime: &Runtime,
     active: &mut ActiveRun,
     run: &RunId,
 ) -> Result<(), Terminal> {
+    if !authority_live(runtime, active) {
+        return Err(Terminal::refused());
+    }
     if active.command_follow_up
         || !active.context_management.background_summary
         || active.pending_compaction.is_some()
@@ -2945,6 +3083,9 @@ fn start_background_summary_locked(
     {
         return Ok(());
     }
+    if !authority_live(runtime, active) {
+        return Err(Terminal::refused());
+    }
     active.turn_seq += 1;
     active.turns_used += 1;
     let raw_estimate = estimated_input_tokens(&request);
@@ -2978,6 +3119,19 @@ fn start_background_summary_locked(
             error: active.terminal_error.clone(),
         });
     }
+    if !authority_live(runtime, active) {
+        let outcome = emit_control(
+            &runtime.shared,
+            active,
+            run,
+            EventPayload::ModelRequestFinished {
+                turn: turn.clone(),
+                response_validated: false,
+            },
+        );
+        apply_control_outcome(active, outcome);
+        return Err(Terminal::refused());
+    }
     let cancel = CancellationToken::new();
     let context = ProviderContext::new(active.started.elapsed(), active.cancelled, None)
         .with_control(cancel.clone(), active.deadline);
@@ -3007,12 +3161,11 @@ fn start_background_summary_locked(
     let provider = runtime.provider().clone();
     let worker_request = request;
     let worker_context = context;
+    let worker_authority = CapturedAuthority::capture(runtime, active);
     let handle = tokio::task::spawn_blocking(move || {
-        if let Some(events) = provider.native_compaction(&worker_request, &worker_context) {
-            events
-        } else {
-            provider.stream_summary(&worker_request, &worker_context)
-        }
+        dispatch_summary(provider.as_ref(), &worker_request, &worker_context, || {
+            worker_authority.live()
+        })
     });
     let mut held = held;
     held.handle = Some(handle);
@@ -3072,9 +3225,10 @@ pub(super) async fn drive_background_summary(
         {
             return Ok(());
         }
+        let live = authority_live(runtime, active);
         let mut limits = runtime.shared.limits;
         limits.max_tool_output_bytes = runtime.shared.effective_output_budget;
-        let valid = joined_ok && crate::protocol::validate_batch(&events, &limits).is_ok();
+        let valid = live && joined_ok && crate::protocol::validate_batch(&events, &limits).is_ok();
         let outcome = emit_control(
             &runtime.shared,
             active,
@@ -3110,6 +3264,9 @@ pub(super) async fn drive_background_summary(
             held.scale_millis,
             &events,
         );
+        if !live || !authority_live(runtime, active) {
+            return Err(Terminal::refused());
+        }
         if valid {
             observe_estimate(
                 &mut active.summary_token_estimator,
@@ -3160,8 +3317,9 @@ pub(super) async fn drive_background_summary(
     }
 
     // 2. Swap an already-completed held summary at the trigger, or discard
-    //    a running/held summary whose prefix or model scope became invalid.
+    //    a running/held summary whose prefix, model scope, or authority changed.
     let mut discard_handle = None;
+    let mut revoked = false;
     {
         let mut state = runtime.shared.state.lock().await;
         let Some(active) = state.active.as_mut().filter(|active| &active.run == run) else {
@@ -3174,7 +3332,10 @@ pub(super) async fn drive_background_summary(
         {
             return Ok(());
         }
-        if let Some(held) = active.background_summary.as_ref() {
+        if !authority_live(runtime, active) {
+            discard_handle = take_background_summary_for_discard(&runtime.shared, active, run);
+            revoked = true;
+        } else if let Some(held) = active.background_summary.as_ref() {
             let matches = held_summary_matches(active, held);
             let pressure = background_pressure_reached(&runtime.shared, active);
             if held.handle.is_none() && held.completed_summary.is_some() {
@@ -3210,22 +3371,7 @@ pub(super) async fn drive_background_summary(
                 || active.continuation.is_some()
                 || pressure
             {
-                let mut held = active
-                    .background_summary
-                    .take()
-                    .expect("held summary exists");
-                held.cancel.cancel();
-                discard_handle = held.handle.take();
-                let outcome = emit_control(
-                    &runtime.shared,
-                    active,
-                    run,
-                    EventPayload::ModelRequestFinished {
-                        turn: held.turn,
-                        response_validated: false,
-                    },
-                );
-                apply_control_outcome(active, outcome);
+                discard_handle = take_background_summary_for_discard(&runtime.shared, active, run);
             }
         }
     }
@@ -3235,6 +3381,9 @@ pub(super) async fn drive_background_summary(
             .is_err()
     {
         runtime.quarantine_provider(run, handle).await;
+    }
+    if revoked {
+        return Err(Terminal::refused());
     }
 
     // 3. Start a new held summary before the trigger when opted in.
@@ -3248,6 +3397,9 @@ pub(super) async fn drive_background_summary(
         || StdInstant::now() >= active.deadline
     {
         return Ok(());
+    }
+    if !authority_live(runtime, active) {
+        return Err(Terminal::refused());
     }
     start_background_summary_locked(runtime, active, run)
 }
@@ -7596,6 +7748,325 @@ mod tests {
         drop(state);
         drop(runtime);
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn background_summary_dispatch_rechecks_runtime_and_active_authority() {
+        for use_active_authority in [false, true] {
+            let directory = std::env::temp_dir().join(format!(
+                "nxa-runtime-background-authority-{}-{}-{}",
+                std::process::id(),
+                use_active_authority as u8,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos(),
+            ));
+            let provider = Arc::new(ImmediateHeldSummaryProvider::default());
+            let store = open_test_session_store(&directory);
+            let (runtime, mut streams) = Runtime::try_new_with_session_store(
+                RuntimeConfig {
+                    limits: Limits::m0_test(),
+                    policy: Policy::m0_test(),
+                    has_approval_handler: false,
+                },
+                provider.clone(),
+                Vec::new(),
+                ModelInstructions::default(),
+                store,
+            )
+            .expect("runtime with store");
+            let live = Arc::new(AtomicBool::new(false));
+            let check = live.clone();
+            let runtime = if use_active_authority {
+                runtime
+            } else {
+                runtime.with_authority(move || check.load(Ordering::SeqCst))
+            };
+            let mut active = background_test_active();
+            if use_active_authority {
+                let check = live.clone();
+                let authority: AuthorityCheck = Arc::new(move || check.load(Ordering::SeqCst));
+                active.authority = Some(authority);
+            } else {
+                active.authority = runtime.authority.clone();
+            }
+            let original = active.conversation.clone();
+            let run = active.run.clone();
+            runtime.shared.state.lock().await.active = Some(active);
+            let terminal = drive_background_summary(&runtime, &run)
+                .await
+                .expect_err("revoked dispatch must refuse");
+            assert_eq!(terminal.outcome, RunOutcome::Refused);
+            assert_eq!(provider.summary_calls.load(Ordering::SeqCst), 0);
+            {
+                let state = runtime.shared.state.lock().await;
+                let active = state.active.as_ref().expect("active run");
+                assert_eq!(active.conversation, original);
+                assert!(active.derived_memory.is_none());
+                assert!(active.background_summary.is_none());
+                assert_eq!(active.turns_used, 0);
+            }
+            while let Ok(event) = streams.control.try_recv() {
+                assert!(!matches!(
+                    event.payload(),
+                    EventPayload::ModelRequestStarted { .. }
+                        | EventPayload::ModelRequestFinished { .. }
+                ));
+            }
+            drop(runtime);
+            let _ = std::fs::remove_dir_all(directory);
+        }
+    }
+
+    #[tokio::test]
+    async fn background_summary_ingestion_refuses_revoked_late_result_and_settles() {
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-runtime-background-ingest-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+        ));
+        let (release, blocked) = std::sync::mpsc::channel();
+        let started = Arc::new(Notify::new());
+        let provider = Arc::new(BlockedSummary {
+            started: started.clone(),
+            release: StdMutex::new(blocked),
+        });
+        let store = open_test_session_store(&directory);
+        let (runtime, mut streams) = Runtime::try_new_with_session_store(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            provider,
+            Vec::new(),
+            ModelInstructions::default(),
+            store,
+        )
+        .expect("runtime with store");
+        let live = Arc::new(AtomicBool::new(true));
+        let check = live.clone();
+        let runtime = runtime.with_authority(move || check.load(Ordering::SeqCst));
+        let mut active = background_test_active();
+        active.authority = runtime.authority.clone();
+        let original = active.conversation.clone();
+        let run = active.run.clone();
+        runtime.shared.state.lock().await.active = Some(active);
+        drive_background_summary(&runtime, &run)
+            .await
+            .unwrap_or_else(|terminal| {
+                panic!("background summary refused: {:?}", terminal.outcome)
+            });
+        tokio::time::timeout(Duration::from_secs(2), started.notified())
+            .await
+            .expect("background provider started");
+        live.store(false, Ordering::SeqCst);
+        release.send(()).expect("release provider");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let done = {
+                    let state = runtime.shared.state.lock().await;
+                    state
+                        .active
+                        .as_ref()
+                        .and_then(|active| active.background_summary.as_ref())
+                        .and_then(|held| held.handle.as_ref())
+                        .is_some_and(|handle| handle.is_finished())
+                };
+                if done {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("provider result finished");
+        let terminal = drive_background_summary(&runtime, &run)
+            .await
+            .expect_err("revoked late summary must be refused");
+        assert_eq!(terminal.outcome, RunOutcome::Refused);
+        {
+            let state = runtime.shared.state.lock().await;
+            let active = state.active.as_ref().expect("active run");
+            assert!(active.background_summary.is_none());
+            assert_eq!(active.conversation, original);
+            assert!(active.derived_memory.is_none());
+            assert_eq!(active.turns_used, 1);
+            assert!(state.quarantine.is_empty());
+        }
+        let mut started_events = 0;
+        let mut finished_events = 0;
+        while let Ok(event) = streams.control.try_recv() {
+            match event.payload() {
+                EventPayload::ModelRequestStarted { .. } => started_events += 1,
+                EventPayload::ModelRequestFinished { .. } => finished_events += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(started_events, 1);
+        assert_eq!(finished_events, 1);
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn summary_map_dispatch_rechecks_runtime_and_active_authority() {
+        for use_active_authority in [false, true] {
+            let provider = Arc::new(ParallelMapProvider::default());
+            let mut limits = Limits::m0_test();
+            limits.max_model_turns_per_run = 5;
+            let (runtime, mut streams) = Runtime::new(
+                RuntimeConfig {
+                    limits,
+                    policy: Policy::m0_test(),
+                    has_approval_handler: false,
+                },
+                provider.clone(),
+                Vec::new(),
+            );
+            let live = Arc::new(AtomicBool::new(false));
+            let check = live.clone();
+            let runtime = if use_active_authority {
+                runtime
+            } else {
+                runtime.with_authority(move || check.load(Ordering::SeqCst))
+            };
+            let mut active = loaded_history(ContextCompactionStrategy::Summarize);
+            active.conversation[1] =
+                ModelContextItem::assistant_text("old-answer", "old source history ".repeat(410))
+                    .expect("answer");
+            if use_active_authority {
+                let check = live.clone();
+                let authority: AuthorityCheck = Arc::new(move || check.load(Ordering::SeqCst));
+                active.authority = Some(authority);
+            } else {
+                active.authority = runtime.authority.clone();
+            }
+            let run = active.run.clone();
+            assert!(matches!(
+                prepare_context_request_inner(&runtime.shared, &mut active, &turn()),
+                Ok(PreparedContextRequest::SummaryMapPending)
+            ));
+            let original = active.conversation.clone();
+            runtime.shared.state.lock().await.active = Some(active);
+            let terminal = execute_summary_map_phase(&runtime, &run)
+                .await
+                .expect_err("revoked map dispatch must refuse");
+            assert_eq!(terminal.outcome, RunOutcome::Refused);
+            assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+            {
+                let state = runtime.shared.state.lock().await;
+                let active = state.active.as_ref().expect("active run");
+                assert_eq!(active.conversation, original);
+                assert!(active.derived_memory.is_none());
+                assert_eq!(active.turns_used, 0);
+                assert!(
+                    active
+                        .pending_compaction
+                        .as_ref()
+                        .is_some_and(|stage| stage.summary_map)
+                );
+            }
+            while let Ok(event) = streams.control.try_recv() {
+                assert!(!matches!(
+                    event.payload(),
+                    EventPayload::ModelRequestStarted { .. }
+                        | EventPayload::ModelRequestFinished { .. }
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn summary_map_ingestion_rechecks_authority_and_settles_requests() {
+        let started = Arc::new(Notify::new());
+        let release = Arc::new((StdMutex::new(false), std::sync::Condvar::new()));
+        let mut limits = Limits::m0_test();
+        limits.max_model_turns_per_run = 5;
+        let (runtime, mut streams) = Runtime::new(
+            RuntimeConfig {
+                limits,
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(BlockedMapProvider {
+                complete_first: false,
+                started: started.clone(),
+                release: release.clone(),
+            }),
+            Vec::new(),
+        );
+        let live = Arc::new(AtomicBool::new(true));
+        let check = live.clone();
+        let runtime = runtime.with_authority(move || check.load(Ordering::SeqCst));
+        let mut active = loaded_history(ContextCompactionStrategy::Summarize);
+        active.conversation[1] =
+            ModelContextItem::assistant_text("old-answer", "old source history ".repeat(410))
+                .expect("answer");
+        let run = active.run.clone();
+        assert!(matches!(
+            prepare_context_request_inner(&runtime.shared, &mut active, &turn()),
+            Ok(PreparedContextRequest::SummaryMapPending)
+        ));
+        active.authority = runtime.authority.clone();
+        let original = active.conversation.clone();
+        runtime.shared.state.lock().await.active = Some(active);
+        let driver_runtime = runtime.clone();
+        let driver_run = run.clone();
+        let worker =
+            tokio::spawn(
+                async move { execute_summary_map_phase(&driver_runtime, &driver_run).await },
+            );
+        tokio::time::timeout(Duration::from_secs(2), started.notified())
+            .await
+            .expect("map worker started");
+        live.store(false, Ordering::SeqCst);
+        {
+            let (lock, condvar) = &*release;
+            *lock.lock().expect("map release lockable") = true;
+            condvar.notify_all();
+        }
+        let terminal = tokio::time::timeout(Duration::from_secs(2), worker)
+            .await
+            .expect("map phase completes")
+            .expect("map task joined")
+            .expect_err("revoked map ingestion must refuse");
+        assert_eq!(terminal.outcome, RunOutcome::Refused);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !runtime.shared.state.lock().await.quarantine.is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("late map workers cleaned up");
+        {
+            let state = runtime.shared.state.lock().await;
+            let active = state.active.as_ref().expect("active run");
+            assert_eq!(active.conversation, original);
+            assert!(active.derived_memory.is_none());
+            assert_eq!(active.turns_used, 2);
+            assert!(
+                active
+                    .pending_compaction
+                    .as_ref()
+                    .is_some_and(|stage| stage.summary_map)
+            );
+        }
+        let mut started_events = 0;
+        let mut finished_events = 0;
+        while let Ok(event) = streams.control.try_recv() {
+            match event.payload() {
+                EventPayload::ModelRequestStarted { .. } => started_events += 1,
+                EventPayload::ModelRequestFinished { .. } => finished_events += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(started_events, 2);
+        assert_eq!(finished_events, 2);
     }
 
     #[tokio::test]

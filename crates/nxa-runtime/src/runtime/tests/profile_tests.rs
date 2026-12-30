@@ -22,6 +22,41 @@ fn read_candidate() -> CallCandidate {
 }
 
 #[test]
+#[cfg(unix)]
+fn native_operator_mode_never_widens_scoped_or_read_only_runs() {
+    let mut config = quick_config();
+    config.policy = Policy::unrestricted(&std::env::temp_dir()).unwrap();
+    let mut bed = bed_with(
+        vec![
+            FakeProvider::tool_turn(vec![write_candidate()]),
+            FakeProvider::stop_turn("denied"),
+            FakeProvider::tool_turn(vec![write_candidate()]),
+            FakeProvider::stop_turn("written"),
+        ],
+        config,
+        Duration::ZERO,
+    );
+    test_rt().block_on(async {
+        let scoped = bed.runtime.clone().with_authority(|| true);
+        assert_eq!(
+            scoped.submit(submit_cmd("scoped")).await.reply(),
+            CommandReply::Rejected
+        );
+        for (name, read_only, count) in [("plan", true, 0), ("operator", false, 1)] {
+            let response = bed
+                .runtime
+                .submit(submit_cmd(name).with_read_only(read_only))
+                .await;
+            assert_eq!(response.reply(), CommandReply::Accepted);
+            let (events, finished) = collect_until_finished(&mut bed.data, &mut bed.control).await;
+            assert_eq!(finished.outcome(), RunOutcome::Completed);
+            assert_eq!(tool_started_calls(&events).len(), count);
+            assert_eq!(bed.write_tool.executed.load(Ordering::SeqCst), count);
+        }
+    });
+}
+
+#[test]
 fn constrained_allowlist_denies_unlisted_tool_and_other_scopes_are_independent() {
     let script = vec![
         FakeProvider::tool_turn(vec![write_candidate()]),
@@ -228,6 +263,87 @@ fn read_candidate_external() -> CallCandidate {
 }
 
 #[test]
+fn revocation_during_execution_preserves_effect_but_withholds_content() {
+    let mut bed = bed_with(
+        vec![
+            FakeProvider::tool_turn(vec![read_candidate()]),
+            FakeProvider::stop_turn("unused"),
+        ],
+        quick_config(),
+        Duration::ZERO,
+    );
+    let read = bed.read_tool.clone();
+    let runtime = bed
+        .runtime
+        .with_authority(move || read.executed.load(Ordering::SeqCst) == 0);
+    test_rt().block_on(async {
+        assert_eq!(
+            runtime.submit(submit_cmd("revoke-in-tool")).await.reply(),
+            CommandReply::Accepted
+        );
+        let (events, finished) = collect_until_finished(&mut bed.data, &mut bed.control).await;
+        assert_eq!(finished.outcome(), RunOutcome::Refused);
+        assert_eq!(bed.provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(tool_started_calls(&events).len(), 1);
+        let outcomes = tool_finished_map(&events);
+        let result = outcomes.values().next().unwrap();
+        assert_eq!(result.effect(), EffectState::KnownApplied);
+        assert_eq!(result.content(), "tool result withheld after revocation");
+        assert!(result.is_truncated());
+    });
+}
+
+#[test]
+fn tool_started_observer_revocation_blocks_tool_execution() {
+    use std::sync::atomic::AtomicBool;
+
+    let live = Arc::new(AtomicBool::new(true));
+    let observed = Arc::new(AtomicBool::new(false));
+    let authority_live = live.clone();
+    let observer_live = live.clone();
+    let observer_seen = observed.clone();
+    let mut bed = bed_with(
+        vec![
+            FakeProvider::tool_turn(vec![read_candidate()]),
+            FakeProvider::stop_turn("unused"),
+        ],
+        quick_config(),
+        Duration::ZERO,
+    );
+    let runtime = bed
+        .runtime
+        .clone()
+        .with_authority(move || authority_live.load(Ordering::SeqCst))
+        .with_event_observer(move |event| {
+            if matches!(event.payload(), EventPayload::ToolStarted(_)) {
+                observer_seen.store(true, Ordering::SeqCst);
+                observer_live.store(false, Ordering::SeqCst);
+            }
+        });
+    test_rt().block_on(async {
+        assert_eq!(
+            runtime.submit(submit_cmd("observer-revoke")).await.reply(),
+            CommandReply::Accepted
+        );
+        let (events, finished) = collect_until_finished(&mut bed.data, &mut bed.control).await;
+        assert_eq!(finished.outcome(), RunOutcome::Refused);
+        assert!(observed.load(Ordering::SeqCst));
+        assert_eq!(bed.provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(bed.read_tool.executed.load(Ordering::SeqCst), 0);
+        assert_eq!(tool_started_calls(&events).len(), 1);
+        let outcomes = tool_finished_map(&events);
+        assert_eq!(outcomes.len(), 1);
+        let outcome = outcomes.values().next().expect("denied outcome");
+        assert_eq!(outcome.status(), ExecutionStatus::Denied);
+        assert_eq!(outcome.effect(), EffectState::NotStarted);
+        assert_eq!(
+            outcome.content(),
+            "dispatch authority changed during persistence"
+        );
+    });
+}
+
+#[test]
 fn model_result_after_authority_revoked_cannot_dispatch() {
     use nxa_core::hooks::{HookOutcome, HookPoint, HookRegistration};
     use std::sync::Arc;
@@ -242,7 +358,7 @@ fn model_result_after_authority_revoked_cannot_dispatch() {
             true,
         )
         .unwrap(),
-        invoke: Arc::new(move |_, _, _| {
+        invoke: Arc::new(move |_, _, _, _| {
             let live = hook_live.clone();
             Box::pin(async move {
                 live.store(false, Ordering::SeqCst);
@@ -279,14 +395,7 @@ fn model_result_after_authority_revoked_cannot_dispatch() {
                 .iter()
                 .any(|event| matches!(event.payload(), EventPayload::ApprovalRequired(_)))
         );
-        let outcomes = tool_finished_map(&events);
-        assert_eq!(outcomes.len(), 1);
-        let outcome = outcomes.values().next().expect("denied outcome");
-        assert_eq!(outcome.status(), ExecutionStatus::Denied);
-        assert_eq!(outcome.effect(), EffectState::NotStarted);
-        assert_eq!(
-            outcome.content(),
-            "dispatch authority changed during persistence"
-        );
+        // The response itself was discarded before tool-call ingestion.
+        assert!(tool_finished_map(&events).is_empty());
     });
 }
