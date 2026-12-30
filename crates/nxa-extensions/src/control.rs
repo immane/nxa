@@ -252,6 +252,8 @@ enum ReceiptState {
 
 #[derive(Clone, Debug)]
 struct Receipt {
+    // Process-local proof, never reconstructed from a durable session ID.
+    live_target: Option<Arc<()>>,
     operation_id: String,
     digest: [u8; 32],
     created_ms: u64,
@@ -928,6 +930,40 @@ impl ExtensionControl {
         operation: Operation,
         session: &str,
     ) -> Result<GrantView, ControlError> {
+        self.insert_session(token, installation, operation, session)
+            .map(|(view, ..)| view)
+    }
+
+    /// Reserve a host session and own only this incarnation's quota. Failed
+    /// construction and final reclamation both refund through the same Drop.
+    pub fn lease_session(
+        self: &Arc<Self>,
+        token: &str,
+        installation: &str,
+        operation: Operation,
+        session: &str,
+    ) -> Result<SessionLease, ControlError> {
+        let (view, identity, expires_ms) =
+            self.insert_session(token, installation, operation, session)?;
+        Ok(SessionLease(ScopedSession {
+            control: self.clone(),
+            token: token.to_owned(),
+            installation: installation.to_owned(),
+            operation,
+            session: session.to_owned(),
+            identity,
+            generation: view.generation,
+            expires_ms,
+        }))
+    }
+
+    fn insert_session(
+        &self,
+        token: &str,
+        installation: &str,
+        operation: Operation,
+        session: &str,
+    ) -> Result<(GrantView, Arc<()>, u64), ControlError> {
         if !matches!(
             operation,
             Operation::SessionCreate | Operation::SessionRestore
@@ -945,8 +981,9 @@ impl ExtensionControl {
         if grant.sessions.contains_key(session) {
             return Err(ControlError::Conflict);
         }
-        grant.sessions.insert(session.to_owned(), Arc::new(()));
-        Ok(grant.view())
+        let identity = Arc::new(());
+        grant.sessions.insert(session.to_owned(), identity.clone());
+        Ok((grant.view(), identity, grant.spec.expires_ms))
     }
 
     pub fn release_session(&self, token: &str, session: &str) {
@@ -1036,9 +1073,14 @@ impl ExtensionControl {
         let mut inner = self.inner.lock().expect("control lockable");
         inner.ensure_available()?;
         let now_ms = inner.now_ms;
-        let scope_key = {
+        let (scope_key, live_target) = {
             let grant = authorize_locked(&inner, token, installation, operation, now_ms)?;
-            grant.scope()
+            let target = correlation
+                .session
+                .as_ref()
+                .and_then(|id| grant.sessions.get(id))
+                .cloned();
+            (grant.scope(), target)
         };
         let mut expired_all = inner.expire_all(now_ms);
         let other_scope_bytes: usize = inner
@@ -1096,6 +1138,7 @@ impl ExtensionControl {
                     Action::Limit
                 } else {
                     record.receipts.push(Receipt {
+                        live_target,
                         operation_id: operation_id.to_owned(),
                         digest,
                         created_ms: now_ms,
@@ -1134,6 +1177,43 @@ impl ExtensionControl {
                 completed: false,
             })),
         }
+    }
+
+    /// A durable receipt prevents redispatch but does not entitle the caller
+    /// to its original live response after replacement or reconnect.
+    pub fn check_delivery(
+        &self,
+        token: &str,
+        installation: &str,
+        operation: Operation,
+        operation_id: &str,
+    ) -> Result<(), ControlError> {
+        let inner = self.inner.lock().expect("control lockable");
+        inner.ensure_available()?;
+        let grant = authorize_locked(&inner, token, installation, operation, inner.now_ms)?;
+        let receipt = inner
+            .scopes
+            .get(&grant.scope())
+            .and_then(|scope| {
+                scope
+                    .receipts
+                    .iter()
+                    .find(|r| r.operation_id == operation_id)
+            })
+            .ok_or(ControlError::Forbidden)?;
+        let session = receipt
+            .correlation
+            .session
+            .as_deref()
+            .ok_or(ControlError::Forbidden)?;
+        let identity = receipt
+            .live_target
+            .as_ref()
+            .ok_or(ControlError::Forbidden)?;
+        if !grant.session_matches(session, identity) {
+            return Err(ControlError::Forbidden);
+        }
+        Ok(())
     }
 
     fn correlate_operation(
@@ -1227,7 +1307,7 @@ impl ExtensionControl {
             .ok_or(ControlError::Conflict)?
             .scope();
         let now_ms = inner.now_ms;
-        let pending_exists = inner
+        let pending = inner
             .scopes
             .get(&scope_key)
             .and_then(|scope| {
@@ -1236,10 +1316,13 @@ impl ExtensionControl {
                     .iter()
                     .find(|receipt| receipt.operation_id == operation_id)
             })
-            .is_some_and(|receipt| matches!(receipt.state, ReceiptState::Pending));
-        if !pending_exists {
-            return Err(ControlError::Conflict);
-        }
+            .filter(|receipt| matches!(receipt.state, ReceiptState::Pending))
+            .ok_or(ControlError::Conflict)?;
+        // Create/restore reserve their receipt before binding a session.
+        let live_target = pending.live_target.clone().or_else(|| {
+            let id = pending.correlation.session.as_ref()?;
+            inner.grants.get(token)?.sessions.get(id).cloned()
+        });
         let _expired_all = inner.expire_all(now_ms);
         let mut limit_exceeded = false;
         let other_scope_bytes: usize = inner
@@ -1288,6 +1371,7 @@ impl ExtensionControl {
                     limit_exceeded = true;
                 } else {
                     receipt.state = ReceiptState::Finished { status, body };
+                    receipt.live_target = live_target;
                     receipt.resolved_ms = Some(now_ms);
                 }
             }
@@ -1385,6 +1469,28 @@ impl ExtensionControl {
             .values()
             .map(|scope| scope.receipts.len())
             .sum()
+    }
+}
+
+pub struct SessionLease(ScopedSession);
+
+impl SessionLease {
+    pub fn owns(&self, session: &str, token: Option<&str>) -> bool {
+        self.0.session == session
+            && token.is_none_or(|token| token == self.0.token)
+            && self.0.recheck().is_ok()
+    }
+}
+
+impl Drop for SessionLease {
+    fn drop(&mut self) {
+        let scoped = &self.0;
+        let mut inner = scoped.control.inner.lock().expect("control lockable");
+        if let Some(grant) = inner.grants.get_mut(&scoped.token)
+            && grant.session_matches(&scoped.session, &scoped.identity)
+        {
+            grant.sessions.remove(&scoped.session);
+        }
     }
 }
 
@@ -2313,6 +2419,7 @@ fn parse_ledger(value: &Value, reopened: bool) -> Result<Inner, ControlError> {
                 return Err(ControlError::Storage);
             }
             receipts.push(Receipt {
+                live_target: None,
                 operation_id,
                 digest: digest_array,
                 created_ms,
@@ -2859,6 +2966,9 @@ mod tests {
             panic!("fresh receipt");
         };
         ticket.finish(Some((201, b"ok".to_vec()))).unwrap();
+        let delivery =
+            || control.check_delivery(&token, &installation(), Operation::RunSubmit, "op-1");
+        delivery().unwrap();
         let stale_submit = control
             .authorize_session(&token, &installation(), Operation::RunSubmit, "session-one")
             .unwrap();
@@ -2881,6 +2991,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(stale_submit.recheck(), Err(ControlError::Forbidden));
+        assert_eq!(delivery(), Err(ControlError::Forbidden));
         assert_eq!(stale_reader.recheck(), Err(ControlError::Forbidden));
         assert_eq!(
             control.reserve_run(&stale_submit).err(),

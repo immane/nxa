@@ -276,6 +276,13 @@ inspection record of the accepted request for explicit reconciliation.
 `reconcile_operation` and `retire_scope` are host APIs, not reachable over
 HTTP, and never return signatures, response bodies or secrets.
 
+The Server uses `lease_session` for construction and publishes the lease
+only with that instance. Dropping an old lease cannot release a replacement.
+Before sending a successful mutation response (including replay), call
+`check_delivery` against the original live binding. This proof is deliberately
+process-local. A durable receipt can still prevent redispatch and support a
+separately authorized status lookup after the binding has disappeared.
+
 **Independent observation (26E).** Request discovery with
 `X-NXA-Observation: independent-v1` (the default response stays closed).
 When discovery reports
@@ -298,6 +305,11 @@ The additional `run.lifecycle.v1` grant enables `model.started`,
 `tool.started`, `tool.finished`, `task.delivered`, `run.steered` (empty
 detail) on this stream. It does not replace `run.observe`. Never expose
 prompt text, reasoning, arguments, tool output or approval tokens.
+Terminal errors are generic; operator diagnostics stay on the operator
+stream. These additional kinds are specific to the negotiated HTTP stream,
+not the five-kind default v1 SDK parser. Clients using that parser must not
+opt into the extended stream. `task.delivered` describes an actual host
+handoff; observing it cannot enable delegation or command views.
 
 Scoped runs and dependent children recheck authority at dispatch and
 request cooperative cancellation on loss. Admission and request accounting

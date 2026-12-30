@@ -112,6 +112,8 @@ mod checkpoint_tests;
 #[path = "exploration.rs"]
 mod exploration;
 mod extension;
+mod lifecycle;
+pub use lifecycle::{SessionHook, SessionLifecycle, SessionNotice};
 #[cfg(unix)]
 mod plugins;
 
@@ -241,6 +243,7 @@ impl ProviderPort for PerRunProvider {
 
 /// One web session: an owned runtime plus its unconsumed event receivers.
 pub struct Session {
+    lifecycle: Option<Arc<SessionLifecycle>>,
     execution: Value,
     #[cfg(all(
         feature = "session-tasks-internal",
@@ -293,8 +296,7 @@ pub struct Session {
     /// Present only for a session created by the experimental extension
     /// adapter. It binds access to the exact live session instance, so a
     /// legacy save/restore or cleanup that reuses an ID cannot inherit it.
-    extension_owner: Mutex<Option<String>>,
-    quota_owner: Option<Arc<dyn extension::Adapter>>,
+    extension_owner: Option<extension::Owner>,
     /// Recent runs whose events were consumed by the scoped SSE route. Their
     /// channel events cannot be replayed; a second scoped or legacy attach
     /// must fail explicitly instead of waiting forever.
@@ -667,13 +669,8 @@ impl Drop for Session {
             runtime.stop_explorations();
         }
         self.inbox_changed.notify_waiters();
-        if let Some(adapter) = &self.quota_owner
-            && let Some(token) = self
-                .extension_owner
-                .get_mut()
-                .unwrap_or_else(|e| e.into_inner())
-        {
-            adapter.release(token, self.session.as_str());
+        if let Some(lifecycle) = &self.lifecycle {
+            lifecycle.publish(SessionNotice::Closed(self.session.clone()));
         }
     }
 }
@@ -750,6 +747,7 @@ pub struct Server {
     projects_path: Option<PathBuf>,
     auth_token: Option<AuthToken>,
     extension_control: Option<Arc<dyn extension::Adapter>>,
+    lifecycle: Option<Arc<SessionLifecycle>>,
     profile_resolver: Option<Arc<ProfileResolver>>,
     #[cfg(test)]
     extension_before_dispatch: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -995,6 +993,7 @@ impl Server {
             projects_path: None,
             auth_token: None,
             extension_control: None,
+            lifecycle: None,
             profile_resolver: None,
             #[cfg(test)]
             extension_before_dispatch: None,
@@ -1507,13 +1506,19 @@ impl Server {
         model: Option<&str>,
         project: Option<&str>,
         delegation: bool,
-        extension_owner: Option<&str>,
+        extension_owner: Option<extension::Owner>,
     ) -> Result<String, SessionError> {
         let Some(store) = self.session_store.clone() else {
             return Err(SessionError::new(409, "session persistence is not enabled"));
         };
         let session = SessionId::new(id)
             .map_err(|_| SessionError::new(400, "saved session identity is invalid"))?;
+        // A restore may replace an idle live instance. Refuse before reading
+        // saved state or removing that instance, including same-ID reuse.
+        if let Some(lifecycle) = &self.lifecycle {
+            lifecycle.check(&self.handle, &session, true)?;
+        }
+        extension::check_owner(&extension_owner, &session)?;
         if store.indexed() {
             let (bound, _, _) = store
                 .saved_identity(&session)
@@ -1536,11 +1541,7 @@ impl Server {
             if extension_owner.is_some() {
                 return Err(SessionError::new(409, "session is already open"));
             }
-            let extension_owned = existing
-                .extension_owner
-                .lock()
-                .expect("extension owner lockable")
-                .is_some();
+            let extension_owned = existing.extension_owner.is_some();
             if existing.provider.as_deref() != provider
                 || existing.model.as_deref() != model
                 || existing.project.as_deref() != project
@@ -1605,7 +1606,7 @@ impl Server {
         project: Option<&str>,
         delegation: bool,
         restore: bool,
-        extension_owner: Option<&str>,
+        extension_owner: Option<extension::Owner>,
         task_completions: bool,
     ) -> Result<String, SessionError> {
         // Reserve capacity under the map lock, then release it before any
@@ -1669,6 +1670,10 @@ impl Server {
             Some(id) => Some(self.select_provider(id, model)?),
         };
         let token = session.as_str().to_owned();
+        if !restore && let Some(lifecycle) = &self.lifecycle {
+            lifecycle.check(&self.handle, &session, false)?;
+        }
+        extension::check_owner(&extension_owner, &session)?;
         let assembly = self.session_assembly(project_root.as_deref())?;
         #[cfg(all(
             feature = "session-tasks-internal",
@@ -1885,6 +1890,7 @@ impl Server {
             }
         }
         let mut entry = Session {
+            lifecycle: None,
             execution: self.execution_report(),
             #[cfg(all(
                 feature = "session-tasks-internal",
@@ -1918,8 +1924,7 @@ impl Server {
             last_run: Mutex::new(None),
             inbox: Mutex::new(SessionInbox::default()),
             attachments: Mutex::new(crate::attachments::DraftAttachments::default()),
-            extension_owner: Mutex::new(extension_owner.map(str::to_owned)),
-            quota_owner: None,
+            extension_owner,
             scoped_observed: Mutex::new(VecDeque::new()),
             extension_runs: Mutex::new(VecDeque::new()),
             projections: Mutex::new(VecDeque::new()),
@@ -1935,6 +1940,7 @@ impl Server {
         if sessions.contains_key(&token) {
             return Err(SessionError::new(409, "session is already open"));
         }
+        extension::check_owner(&entry.extension_owner, &entry.session)?;
         if let Some(id) = entry
             .project
             .as_deref()
@@ -1996,12 +2002,17 @@ impl Server {
                 bindings.entries = entries;
             }
         }
-        // Failed construction is refunded by the caller. Only a published
-        // instance owns its reservation, even if the host swaps adapters.
-        if extension_owner.is_some() {
-            entry.quota_owner = self.extension_control.clone();
+        extension::check_owner(&entry.extension_owner, &entry.session)?;
+        entry.lifecycle = self.lifecycle.clone();
+        let entry = Arc::new(entry);
+        sessions.insert(token.clone(), entry.clone());
+        if let Some(lifecycle) = &entry.lifecycle {
+            lifecycle.publish(if restore {
+                SessionNotice::Restored(entry.session.clone())
+            } else {
+                SessionNotice::Created(entry.session.clone())
+            });
         }
-        sessions.insert(token.clone(), Arc::new(entry));
         drop(sessions);
         drop(admission);
         Ok(token)
@@ -2956,13 +2967,7 @@ impl Server {
             .get(token)
             .cloned()
             .ok_or_else(|| error_response(404, "unknown session"))?;
-        if session
-            .extension_owner
-            .lock()
-            .expect("extension owner lockable")
-            .is_some()
-            || session.commands.is_none()
-        {
+        if session.extension_owner.is_some() || session.commands.is_none() {
             return Err(error_response(
                 403,
                 "task views are unavailable for this session",
@@ -6890,7 +6895,7 @@ mod tests {
             None,
             false,
             false,
-            Some("grant"),
+            Some(Box::new(|_, _| true)),
             false,
         );
         assert_eq!(result.unwrap_err().status(), 403);
@@ -8212,6 +8217,35 @@ mod tests {
         (server, runtime)
     }
 
+    #[test]
+    fn session_gates_refuse_before_publication_and_close_never_waits_for_a_reader() {
+        use nxa_core::hooks::{HookFailure, HookPoint, HookRegistration};
+        let (mut server, _runtime) = server_with_gated_config();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let failed = |point| SessionHook {
+            registration: HookRegistration::with_default_timeout("session-check", point, true)
+                .unwrap(),
+            invoke: Arc::new(|_| Box::pin(async { Err(HookFailure::Disconnected) })),
+        };
+        server.set_session_lifecycle(Arc::new(
+            SessionLifecycle::new(vec![failed(HookPoint::BeforeSessionCreate)], tx.clone())
+                .unwrap(),
+        ));
+        assert!(server.create_session().is_err());
+        assert!(server.sessions.lock().unwrap().is_empty());
+        assert!(rx.try_recv().is_err());
+        let lifecycle = Arc::new(
+            SessionLifecycle::new(vec![failed(HookPoint::BeforeSessionRestore)], tx).unwrap(),
+        );
+        server.set_session_lifecycle(lifecycle.clone());
+        let token = server.create_session().unwrap();
+        let id = SessionId::new(&token).unwrap();
+        assert!(lifecycle.check(&server.handle, &id, true).is_err());
+        server.sessions.lock().unwrap().remove(&token).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), SessionNotice::Created(id));
+        assert_eq!(lifecycle.lost_notices(), 1);
+    }
+
     /// A JSON submit body naming the given optional selection fields.
     fn submit_body(provider: Option<&str>, model: Option<&str>) -> Value {
         let mut body = serde_json::Map::new();
@@ -8978,6 +9012,60 @@ mod tests {
     }
 
     #[test]
+    fn rebind_during_session_hook_refuses_publication_without_refunding_the_new_owner() {
+        use nxa_core::hooks::{HookOutcome, HookPoint, HookRegistration};
+        use nxa_extensions::control::Operation::SessionCreate;
+        let (mut server, _runtime) = server_with_gated_config();
+        let (control, token) = extension_test_control();
+        let installation = "a".repeat(64);
+        let lease = control
+            .lease_session(&token, &installation, SessionCreate, "same")
+            .unwrap();
+        let callback = {
+            let control = control.clone();
+            let token = token.clone();
+            let installation = installation.clone();
+            SessionHook {
+                registration: HookRegistration::with_default_timeout(
+                    "rebind",
+                    HookPoint::BeforeSessionCreate,
+                    true,
+                )
+                .unwrap(),
+                invoke: Arc::new(move |id| {
+                    control.release_session(&token, id.as_str());
+                    control
+                        .bind_session(&token, &installation, SessionCreate, id.as_str())
+                        .unwrap();
+                    Box::pin(async { Ok(HookOutcome::Continue) })
+                }),
+            }
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        server.set_session_lifecycle(Arc::new(SessionLifecycle::new(vec![callback], tx).unwrap()));
+        let error = server
+            .build_session(
+                SessionId::new("same").unwrap(),
+                None,
+                None,
+                None,
+                false,
+                false,
+                Some(extension::owner(lease)),
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(error.status(), 403);
+        assert!(server.session("same").is_none());
+        assert!(rx.try_recv().is_err());
+        assert!(
+            control
+                .authorize_session(&token, &installation, SessionCreate, "same")
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn idle_reclamation_refunds_only_the_published_session_quota() {
         use nxa_extensions::control::Operation::SessionCreate;
         let (mut server, _runtime) = server_with_gated_config();
@@ -8985,7 +9073,9 @@ mod tests {
         server.set_extension_control(control.clone());
         let installation = "a".repeat(64);
         let bind = |id| control.bind_session(&grant, &installation, SessionCreate, id);
-        bind("idle").unwrap();
+        let lease = control
+            .lease_session(&grant, &installation, SessionCreate, "idle")
+            .unwrap();
         server
             .build_session(
                 SessionId::new("idle").unwrap(),
@@ -8994,7 +9084,7 @@ mod tests {
                 None,
                 false,
                 false,
-                Some(&grant),
+                Some(extension::owner(lease)),
                 false,
             )
             .unwrap_or_else(|error| panic!("{}", error.message()));

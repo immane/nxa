@@ -18,6 +18,25 @@ use super::*;
 mod receipts;
 mod sessions;
 
+// Keep stream resource bounds independent of history ownership retention.
+const MAX_STREAM_RECORDS: usize = 32;
+
+pub(super) type Owner = Box<dyn Fn(&str, Option<&str>) -> bool + Send + Sync>;
+
+pub(super) fn owner(lease: nxa_extensions::control::SessionLease) -> Owner {
+    Box::new(move |session, token| lease.owns(session, token))
+}
+
+pub(super) fn check_owner(owner: &Option<Owner>, session: &SessionId) -> Result<(), SessionError> {
+    if owner
+        .as_ref()
+        .is_some_and(|live| !live(session.as_str(), None))
+    {
+        return Err(SessionError::new(403, "session authority withdrawn"));
+    }
+    Ok(())
+}
+
 /// Install the optional HTTP entry point and its authority together. The
 /// standalone launcher never installs this adapter.
 pub(super) trait Adapter: Send + Sync {
@@ -34,7 +53,6 @@ pub(super) trait Adapter: Send + Sync {
         runtime: Runtime,
         model: Option<&str>,
     ) -> Result<(Runtime, Option<Arc<IndependentProjection>>), Response>;
-    fn release(&self, token: &str, session: &str);
 }
 
 impl Adapter for Arc<nxa_extensions::control::ExtensionControl> {
@@ -61,10 +79,6 @@ impl Adapter for Arc<nxa_extensions::control::ExtensionControl> {
             &scope.session,
         )
         .is_ok()
-    }
-
-    fn release(&self, token: &str, session: &str) {
-        self.release_session(token, session);
     }
 
     fn prepare(
@@ -319,7 +333,7 @@ impl Server {
             }
             let pending = entry.pending.lock().expect("pending lockable");
             if pending.runnable_drain().is_some()
-                || pending.deferred_drains.len() >= MAX_EXTENSION_RUNS
+                || pending.deferred_drains.len() >= MAX_STREAM_RECORDS
                 || (!pending.can_receive_more() && !pending.has_run(&run))
             {
                 return Some(error_response(409, "event drain pending"));
@@ -370,7 +384,7 @@ impl Server {
                 .lock()
                 .expect("scoped observed lockable");
             let pending = entry.pending.lock().expect("pending lockable");
-            while observed.len() >= MAX_EXTENSION_RUNS {
+            while observed.len() >= MAX_STREAM_RECORDS {
                 let index = observed
                     .iter()
                     .position(|id| !pending.deferred_drains.contains(id))
@@ -800,14 +814,15 @@ impl Server {
                     &normalized,
                     correlation,
                     || {
-                        if let Err(error) = control.bind_session(
+                        let lease = match control.lease_session(
                             grant,
                             installation,
                             nxa_extensions::control::Operation::SessionCreate,
                             &token,
                         ) {
-                            return extension_error(error);
-                        }
+                            Ok(lease) => lease,
+                            Err(error) => return extension_error(error),
+                        };
                         match self.build_session(
                             session,
                             Some(provider),
@@ -815,17 +830,14 @@ impl Server {
                             Some(&project),
                             false,
                             false,
-                            Some(grant),
+                            Some(owner(lease)),
                             false,
                         ) {
                             Ok(_) => json_response(
                                 201,
                                 body_json(serde_json::json!({ "session": token })),
                             ),
-                            Err(_) => {
-                                control.release_session(grant, &token);
-                                error_response(400, "session could not be created")
-                            }
+                            Err(_) => error_response(400, "session could not be created"),
                         }
                     },
                 )
@@ -1174,21 +1186,22 @@ impl Server {
                         ) {
                             return extension_error(error);
                         }
-                        if let Err(error) = control.bind_session(
+                        let lease = match control.lease_session(
                             grant,
                             installation,
                             nxa_extensions::control::Operation::SessionRestore,
                             session,
                         ) {
-                            return extension_error(error);
-                        }
+                            Ok(lease) => lease,
+                            Err(error) => return extension_error(error),
+                        };
                         match self.restore_session_owned(
                             session,
                             Some(provider),
                             Some(model),
                             Some(&view.project),
                             false,
-                            Some(grant),
+                            Some(owner(lease)),
                         ) {
                             Ok(_) => json_response(
                                 200,
@@ -1197,10 +1210,7 @@ impl Server {
                                     "restored": true,
                                 })),
                             ),
-                            Err(error) => {
-                                control.release_session(grant, session);
-                                error_response(error.status(), error.message())
-                            }
+                            Err(error) => error_response(error.status(), error.message()),
                         }
                     },
                 )
@@ -1392,10 +1402,8 @@ impl Server {
     pub(super) fn extension_owned(entry: &Session, token: &str) -> bool {
         entry
             .extension_owner
-            .lock()
-            .expect("extension owner lockable")
-            .as_deref()
-            == Some(token)
+            .as_ref()
+            .is_some_and(|owns| owns(entry.session.as_str(), Some(token)))
     }
 
     /// Whether this exact run was minted for the extension grant and session.
@@ -1434,7 +1442,7 @@ impl Server {
         let Some(operation_id) = request.header("x-nxa-operation") else {
             return error_response(400, "operation identity is required");
         };
-        match control.begin_operation_correlated(
+        let response = match control.begin_operation_correlated(
             token,
             installation,
             operation,
@@ -1468,7 +1476,13 @@ impl Server {
                 }
             }
             Err(error) => extension_error(error),
+        };
+        if (200..300).contains(&response.status)
+            && let Err(error) = control.check_delivery(token, installation, operation, operation_id)
+        {
+            return extension_error(error);
         }
+        response
     }
 }
 
@@ -1532,7 +1546,9 @@ mod tests {
             None,
             false,
             false,
-            Some("grant"),
+            Some(Box::new(|_, token| {
+                token.is_none_or(|token| token == "grant")
+            })),
             false,
         ) {
             Ok(token) => token,
@@ -1701,8 +1717,8 @@ mod tests {
         let mut server = Server::scripted_for_tests(runtime.handle().clone());
         server.set_extension_control(Arc::clone(&control));
         let session_id = SessionId::new("receipt-session").expect("session id");
-        control
-            .bind_session(
+        let lease = control
+            .lease_session(
                 &token,
                 &installation,
                 nxa_extensions::control::Operation::SessionCreate,
@@ -1716,7 +1732,7 @@ mod tests {
             None,
             false,
             false,
-            Some(&token),
+            Some(owner(lease)),
             false,
         ) {
             Ok(session) => session,

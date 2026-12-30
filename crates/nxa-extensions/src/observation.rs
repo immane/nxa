@@ -165,7 +165,7 @@ impl Projection {
                         nxa_core::PersistenceState::Saved => "saved",
                         nxa_core::PersistenceState::SaveFailed => "save-failed",
                     },
-                    "error": finished.error().map(nxa_core::AgentError::message),
+                    "error": finished.error().map(|_| "run failed"),
                 }),
             },
             _ if self.lifecycle => {
@@ -665,8 +665,10 @@ pub fn reconcile_reconnect(
 mod tests {
     use super::*;
     use nxa_core::{
-        ApprovalId, AssistantText, CallId, ContextReductionMethod, EventPayload, RequestId,
-        RunFinished, RunId, SessionId, TurnId, Usage, UsageFinality,
+        ApprovalId, AssistantText, CallId, ContextReductionMethod, EffectState, ErrorCategory,
+        EventPayload, Evidence, ExecutionStatus, OutputLimitNotice, RequestId, RunFinished, RunId,
+        SessionId, ToolFinishedInfo, ToolId, ToolOutcome, ToolStartedInfo, TurnId, Usage,
+        UsageFinality,
     };
 
     fn run_event(seq: u64, payload: EventPayload) -> RunEvent {
@@ -788,6 +790,157 @@ mod tests {
         assert_eq!(
             projection.project(7, &wrong),
             Err(ProjectionError::WrongTarget)
+        );
+    }
+
+    fn lifecycle_sample() -> Vec<(RunEvent, &'static str)> {
+        let turn = TurnId::new("turn-one").unwrap();
+        let tool = ToolId::new("host_write", nxa_core::M0_REVISION).unwrap();
+        let call = CallId::new("call-secret").unwrap();
+        let child = nxa_core::provider::ChildCompletion::new(
+            RunId::new("run-one").unwrap(),
+            RequestId::new("secret-job").unwrap(),
+            nxa_core::provider::ChildStatus::Completed,
+            "secret child result".into(),
+            false,
+        )
+        .unwrap();
+        let outcome = ToolOutcome::new(
+            ExecutionStatus::Succeeded,
+            EffectState::KnownApplied,
+            Evidence::HostObserved,
+            "secret tool result",
+            false,
+        )
+        .unwrap();
+        let payloads = [
+            (
+                EventPayload::UserSteered {
+                    request: RequestId::new("secret-request").unwrap(),
+                    text: "secret steering text".into(),
+                },
+                "run.steered",
+            ),
+            (EventPayload::ChildDelivered(child), "task.delivered"),
+            (
+                EventPayload::ModelRequestFinished {
+                    turn: turn.clone(),
+                    response_validated: true,
+                },
+                "model.finished",
+            ),
+            (
+                EventPayload::ModelResponseDiscarded {
+                    turn: turn.clone(),
+                    output_limit: Some(OutputLimitNotice::Text),
+                    retry: true,
+                },
+                "model.discarded",
+            ),
+            (
+                EventPayload::ModelRequestRetrying {
+                    turn,
+                    attempt: 1,
+                    max_attempts: 2,
+                    delay_seconds: 3,
+                    category: ErrorCategory::Timeout,
+                },
+                "model.retrying",
+            ),
+            (
+                EventPayload::ToolStarted(ToolStartedInfo {
+                    call: call.clone(),
+                    tool,
+                    args_preview: Some("secret args preview".into()),
+                }),
+                "tool.started",
+            ),
+            (
+                EventPayload::ToolFinished(ToolFinishedInfo { call, outcome }),
+                "tool.finished",
+            ),
+        ];
+        payloads
+            .into_iter()
+            .enumerate()
+            .map(|(seq, (payload, kind))| (run_event(seq as u64 + 1, payload), kind))
+            .collect()
+    }
+
+    #[test]
+    fn lifecycle_projection_is_opted_in_redacted_and_guarded() {
+        let epoch = 7;
+        let mut base = Projection::new(epoch, "session-one", "run-one");
+        let mut opted = Projection::lifecycle(epoch, "session-one", "run-one");
+        for projection in [&mut base, &mut opted] {
+            assert!(matches!(
+                projection.project(epoch, &started(0)),
+                Ok(ProjectionOutcome::Emitted(_))
+            ));
+        }
+        for (seq, (event, kind)) in lifecycle_sample().into_iter().enumerate() {
+            assert_eq!(
+                base.project(epoch, &event).unwrap(),
+                ProjectionOutcome::Filtered
+            );
+            let ProjectionOutcome::Emitted(projected) = opted.project(epoch, &event).unwrap()
+            else {
+                panic!("{kind} emits");
+            };
+            assert_eq!(projected.kind, kind);
+            assert_eq!(projected.cursor, seq as u64 + 1);
+            assert_eq!(
+                projected.detail,
+                if kind.starts_with("model.") {
+                    json!({ "turn": "turn-one" })
+                } else {
+                    json!({})
+                }
+            );
+            let serialized = serde_json::to_string(&projected.to_json()).unwrap();
+            assert!(!serialized.contains("secret"), "{kind} leaked secret data");
+            if seq == 0 {
+                assert_eq!(
+                    opted.project(epoch, &event).unwrap(),
+                    ProjectionOutcome::Duplicate
+                );
+            }
+        }
+        let next = usage(9);
+        assert_eq!(opted.project(epoch, &next), Err(ProjectionError::SourceGap));
+        let error = nxa_core::AgentError::new(
+            ErrorCategory::Unavailable,
+            "secret adapter failure",
+            nxa_core::RetryGuidance::DoNotRetry,
+        )
+        .unwrap();
+        let terminal_event = run_event(
+            8,
+            EventPayload::RunFinished(
+                RunFinished::new(
+                    RunOutcome::Failed,
+                    nxa_core::PersistenceState::Ephemeral,
+                    None,
+                )
+                .unwrap()
+                .with_error(error),
+            ),
+        );
+        let ProjectionOutcome::Emitted(terminal) = opted.project(epoch, &terminal_event).unwrap()
+        else {
+            panic!("terminal emits");
+        };
+        assert_eq!(terminal.cursor, 8);
+        assert!(terminal.terminal);
+        assert_eq!(terminal.detail["error"], "run failed");
+        assert!(
+            !serde_json::to_string(&terminal.to_json())
+                .unwrap()
+                .contains("secret adapter failure")
+        );
+        assert_eq!(
+            opted.project(epoch, &next),
+            Err(ProjectionError::AfterTerminal)
         );
     }
 

@@ -3503,30 +3503,82 @@ fn drain_sse_to_terminal(sse: &mut LiveSse, mut events: Vec<Value>) -> Vec<Value
     }
 }
 
-#[test]
-fn independent_scoped_projection_and_operator_sse_overlap_for_same_run() {
+fn allowed_projection_kind(kind: &str, lifecycle: bool) -> bool {
+    matches!(
+        kind,
+        "run.started" | "usage.updated" | "context.reduced" | "approval.required" | "run.finished"
+    ) || (lifecycle
+        && matches!(
+            kind,
+            "model.started"
+                | "model.finished"
+                | "model.retrying"
+                | "model.discarded"
+                | "tool.started"
+                | "tool.finished"
+                | "task.delivered"
+                | "run.steered"
+        ))
+}
+
+fn independent_projection_with_operator_sse(lifecycle: bool) {
+    use std::sync::atomic::AtomicUsize;
+
+    let gate = AtomicUsize::new(0);
     let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
     let (release_tx, release_rx) = mpsc::sync_channel(0);
     let (base, mock) = serve_mock_with_rejection(1_048_576, move |_| {
-        let _ = arrived_tx.send(());
-        let _ = release_rx.recv_timeout(Duration::from_secs(10));
+        if gate.fetch_add(1, Ordering::SeqCst) == 0 {
+            let _ = arrived_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(10));
+        }
         false
     });
     let control = Arc::new(ExtensionControl::new());
     control.set_now(1_000).unwrap();
+    let operations: Vec<Operation> = if lifecycle {
+        vec![
+            Operation::SessionCreate,
+            Operation::RunSubmit,
+            Operation::RunObserve,
+            Operation::RunLifecycle,
+        ]
+    } else {
+        all_operations().into_iter().collect()
+    };
     let token = issue_grant(
         &control,
         "planner",
         "project-1",
         1,
-        all_operations(),
+        operations,
         1,
-        1,
+        if lifecycle { 2 } else { 1 },
         50_000,
     );
     let (port, _, _) = spawn(Arc::clone(&control), &base);
 
-    let mut independent_headers = extension_headers(&token, INSTALLATION, None);
+    let plain_headers = extension_headers(&token, INSTALLATION, None);
+    if lifecycle {
+        let (status, bytes) = request_bytes(
+            port,
+            "GET",
+            "/extensions/v1/capabilities",
+            &plain_headers,
+            None,
+        );
+        let capabilities = parse(&bytes);
+        assert_eq!(status, 200, "{capabilities}");
+        assert!(capabilities.get("independent_observation").is_none());
+        assert!(
+            capabilities["features"]
+                .as_array()
+                .expect("features")
+                .contains(&json!("run.lifecycle.v1"))
+        );
+    }
+
+    let mut independent_headers = plain_headers.clone();
     independent_headers.push(("x-nxa-observation".to_owned(), "independent-v1".to_owned()));
     let (status, bytes) = request_bytes(
         port,
@@ -3543,24 +3595,32 @@ fn independent_scoped_projection_and_operator_sse_overlap_for_same_run() {
         "{capabilities}"
     );
 
+    let tag = if lifecycle {
+        "lifecycle"
+    } else {
+        "independent"
+    };
+    let create_op = format!("create-{tag}-observation");
+    let submit_op = format!("submit-{tag}-observation");
     let (status, created) = extension_request(
         port,
         "POST",
         "/extensions/v1/sessions",
         &token,
         INSTALLATION,
-        Some("create-independent-observation"),
+        Some(create_op.as_str()),
         Some(r#"{"provider":"mock","model":"m"}"#),
     );
     assert_eq!(status, 201, "{created}");
     let session = created["session"].as_str().expect("session").to_owned();
+    let runs = format!("/extensions/v1/sessions/{session}/runs");
     let (status, submitted) = extension_request(
         port,
         "POST",
-        &format!("/extensions/v1/sessions/{session}/runs"),
+        &runs,
         &token,
         INSTALLATION,
-        Some("submit-independent-observation"),
+        Some(submit_op.as_str()),
         Some(r#"{"input":"private prompt canary"}"#),
     );
     assert_eq!(status, 201, "{submitted}");
@@ -3595,24 +3655,44 @@ fn independent_scoped_projection_and_operator_sse_overlap_for_same_run() {
     assert_eq!(terminal["kind"], "run.finished");
     assert_eq!(terminal["terminal"], true);
     assert_eq!(terminal["detail"]["outcome"], "completed");
+    let kinds: Vec<&str> = projection_events
+        .iter()
+        .filter_map(|event| event["kind"].as_str())
+        .collect();
+    if lifecycle {
+        assert!(kinds.contains(&"model.started"), "{projection_events:?}");
+        assert!(kinds.contains(&"model.finished"), "{projection_events:?}");
+    }
     for (index, event) in projection_events.iter().enumerate() {
         assert_eq!(event["cursor"], index);
         assert_eq!(event["session"], session);
         assert_eq!(event["run"], run);
+        assert_eq!(event["terminal"], index + 1 == projection_events.len());
+        let kind = event["kind"].as_str().expect("projection kind");
         assert!(
-            matches!(
-                event["kind"].as_str(),
-                Some(
-                    "run.started"
-                        | "usage.updated"
-                        | "context.reduced"
-                        | "approval.required"
-                        | "run.finished"
-                )
-            ),
+            allowed_projection_kind(kind, lifecycle),
             "unexpected projection kind {event}"
         );
-        assert_eq!(event["terminal"], index + 1 == projection_events.len());
+        if lifecycle
+            && matches!(
+                kind,
+                "model.started" | "model.finished" | "model.retrying" | "model.discarded"
+            )
+        {
+            let detail = event["detail"].as_object().expect("lifecycle detail");
+            assert_eq!(
+                detail.len(),
+                1,
+                "model lifecycle detail must be opaque: {event}"
+            );
+            assert!(
+                detail
+                    .get("turn")
+                    .and_then(Value::as_str)
+                    .is_some_and(|turn| !turn.is_empty()),
+                "missing opaque turn: {event}"
+            );
+        }
     }
     let projection_text = String::from_utf8_lossy(&projection.raw);
     assert!(!projection_text.contains("private prompt canary"));
@@ -3645,6 +3725,51 @@ fn independent_scoped_projection_and_operator_sse_overlap_for_same_run() {
         String::from_utf8_lossy(&raw)
     );
     assert_no_secret(&raw, &token, INSTALLATION);
+
+    if !lifecycle {
+        return;
+    }
+
+    // The lifecycle grant does not enable lifecycle kinds on the legacy scoped
+    // stream; only the independent-v1 opt-in selects that projection.
+    let (status, submitted) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("submit-lifecycle-legacy"),
+        Some(r#"{"input":"legacy prompt canary"}"#),
+    );
+    assert_eq!(status, 201, "{submitted}");
+    let legacy_run = submitted["run"].as_str().expect("legacy run");
+    let legacy_path = format!("/extensions/v1/sessions/{session}/runs/{legacy_run}/events");
+    let mut legacy = open_sse(port, &legacy_path, &plain_headers);
+    let first_legacy = legacy.next_event();
+    assert_eq!(first_legacy["kind"], "run.started");
+    let legacy_events = drain_sse_to_terminal(&mut legacy, vec![first_legacy]);
+    assert_eq!(legacy_events.last().unwrap()["kind"], "run.finished");
+    for event in &legacy_events {
+        assert!(
+            allowed_projection_kind(event["kind"].as_str().unwrap_or_default(), false),
+            "legacy scoped stream exposed lifecycle kind: {event}"
+        );
+    }
+    let legacy_text = String::from_utf8_lossy(&legacy.raw);
+    assert!(!legacy_text.contains("legacy prompt canary"));
+    assert!(!legacy_text.contains("mock says hi"));
+    assert_no_secret(&legacy.raw, &token, INSTALLATION);
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn independent_scoped_projection_and_operator_sse_overlap_for_same_run() {
+    independent_projection_with_operator_sse(false);
+}
+
+#[test]
+fn independent_lifecycle_projection_is_sanitized_and_opt_in() {
+    independent_projection_with_operator_sse(true);
 }
 
 #[test]
@@ -3699,6 +3824,19 @@ fn scoped_session_listing_and_close_do_not_cross_principals() {
         end(&owner).0,
         403,
         "closed target no longer belongs to this grant"
+    );
+    let (status, _) = extension_request(
+        port,
+        "POST",
+        path,
+        &owner,
+        INSTALLATION,
+        Some("create"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(
+        status, 403,
+        "creation replay must not return a closed session"
     );
     assert_eq!(get(path, &owner).1, json!({"sessions":[]}));
     assert_eq!(mock.hits.load(Ordering::SeqCst), 0);
