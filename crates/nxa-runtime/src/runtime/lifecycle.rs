@@ -1,8 +1,7 @@
 //! Trusted host adapters project these inputs; peers never receive raw calls.
 use super::*;
 use nxa_core::hooks::{
-    ContinuationBudget, HookFailure, HookOutcome, HookRegistration, HostGate, MAX_HOOKS_PER_POINT,
-    resolve_hooks,
+    HookFailure, HookOutcome, HookRegistration, HostGate, MAX_HOOKS_PER_POINT, resolve_hooks,
 };
 
 pub type HookFuture =
@@ -26,6 +25,7 @@ impl Runtime {
                 point,
                 HookPoint::BeforeRun
                     | HookPoint::BeforeTurn
+                    | HookPoint::AfterTurnResult
                     | HookPoint::BeforeContextAssembly
                     | HookPoint::BeforeModelRequest
                     | HookPoint::AfterModelResponse
@@ -103,10 +103,9 @@ impl Runtime {
                     () = tokio::time::sleep(deadline.saturating_duration_since(StdInstant::now())) => {}
                 }
             };
-            // Data and continuation require explicit host budgets; never
-            // acknowledge an unsupported required outcome as successful.
+            // Data requires the separately authorized context port.
             let outcome = match outcome {
-                Ok(HookOutcome::Contribute { .. } | HookOutcome::ContinueBounded { .. }) => {
+                Ok(HookOutcome::Contribute { .. }) if self.context_source.is_none() => {
                     Err(HookFailure::Invalid)
                 }
                 other => other,
@@ -119,9 +118,27 @@ impl Runtime {
         if StdInstant::now() >= end {
             return Err(Terminal::limit("run duration exhausted"));
         }
-        match resolve_hooks(point, &replies, &mut ContinuationBudget::default())
-            .combine(HostGate::Proceed)
-        {
+        let mut state = self.shared.state.lock().await;
+        let active = state
+            .active
+            .as_mut()
+            .filter(|a| &a.run == run && !a.cancelled)
+            .ok_or_else(Terminal::cancelled)?;
+        let resolution = resolve_hooks(point, &replies, &mut active.hook_budget);
+        for item in &resolution.contributions {
+            if !self
+                .context_source
+                .as_ref()
+                .is_some_and(|source| source.contribute(&session, run, item.hook_id(), item.text()))
+                && replies
+                    .iter()
+                    .any(|reply| reply.hook().id() == item.hook_id() && reply.hook().required())
+            {
+                return Err(Terminal::refused());
+            }
+        }
+        active.hook_turns += resolution.continuation_turns;
+        match resolution.combine(HostGate::Proceed) {
             HostGate::Proceed => Ok(false),
             HostGate::RequireApproval
                 if call.is_some()

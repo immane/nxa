@@ -61,6 +61,8 @@ use crate::policy::Policy;
 use crate::transport::EventStreams;
 mod archive;
 mod context_compaction;
+mod contributions;
+pub use contributions::{ContextFrame, ContextSource};
 mod lifecycle;
 #[cfg(test)]
 use crate::transport::{CONTROL_CAPACITY, DATA_CAPACITY};
@@ -132,6 +134,7 @@ pub struct Runtime {
     observer: Option<EventObserver>,
     decision_provider: Option<Arc<dyn DecisionProvider>>,
     hooks: Arc<[RunHook]>,
+    context_source: Option<Arc<dyn ContextSource>>,
 }
 
 type EventObserver = Arc<dyn Fn(&RunEvent) + Send + Sync>;
@@ -166,6 +169,7 @@ impl WeakRuntime {
             observer: None,
             decision_provider: None,
             hooks: Arc::default(),
+            context_source: None,
         })
     }
 }
@@ -475,6 +479,8 @@ const MAX_HISTORY_OMISSION_SESSIONS: usize = 128;
 
 struct ActiveRun {
     observer: Option<EventObserver>,
+    hook_budget: nxa_core::hooks::ContinuationBudget,
+    hook_turns: u8,
     run_instructions: Option<ModelInstructions>,
     context_management: nxa_core::ContextManagementSettings,
     /// Frozen settings for a separately routed summary model. `None` follows
@@ -1091,6 +1097,7 @@ impl Runtime {
             observer: None,
             decision_provider: None,
             hooks: Arc::default(),
+            context_source: None,
         };
         runtime.log_initial_context_budget();
         Ok((
@@ -1556,6 +1563,8 @@ impl Runtime {
         let reasoning_replay_policy = self.provider().reasoning_replay_policy();
         state.active = Some(ActiveRun {
             observer: self.observer.clone(),
+            hook_budget: Default::default(),
+            hook_turns: 0,
             run_instructions,
             context_management,
             summary_context_management,
@@ -2018,6 +2027,7 @@ impl Runtime {
             observer: self.observer.clone(),
             decision_provider: self.decision_provider.clone(),
             hooks: self.hooks.clone(),
+            context_source: self.context_source.clone(),
         })
     }
 
@@ -2816,13 +2826,6 @@ impl Runtime {
             }
         }
         let (outcome, error) = self.run_loop(&run).await;
-        if outcome == RunOutcome::Completed
-            && let Err(terminal) = self.gate(&run, HookPoint::BeforeRunCompletion, None).await
-        {
-            self.finish_run(&run, terminal.outcome, terminal.error)
-                .await;
-            return;
-        }
         self.finish_run(&run, outcome, error).await;
     }
 
@@ -3155,7 +3158,19 @@ impl Runtime {
             let producer_bytes = stream_bytes.clone();
             let executor = tokio::runtime::Handle::current();
             let worker_context = context.clone();
-            let worker_request = request.clone();
+            let mut worker_request = request.clone();
+            if !summary_call
+                && request.continuation().is_none()
+                && let Some(source) = &self.context_source
+            {
+                let state = self.shared.state.lock().await;
+                let active = state
+                    .active
+                    .as_ref()
+                    .filter(|a| &a.run == run && !a.cancelled)
+                    .ok_or_else(Terminal::cancelled)?;
+                worker_request = contributions::project(active, worker_request, source.as_ref());
+            }
             let mut handle = tokio::task::spawn_blocking(move || {
                 if incremental {
                     let sink = |event: ProviderEvent| {
@@ -3430,6 +3445,36 @@ impl Runtime {
                             active.persistence_error = Some(error.clone());
                         }
                         return Err(Terminal::failed(error));
+                    }
+                    if !self.hooks.is_empty()
+                        && result
+                            .as_ref()
+                            .is_err_and(|t| t.outcome == RunOutcome::Completed)
+                    {
+                        self.gate(run, HookPoint::AfterTurnResult, None).await?;
+                        self.gate(run, HookPoint::BeforeRunCompletion, None).await?;
+                        let mut state = self.shared.state.lock().await;
+                        let active = state
+                            .active
+                            .as_mut()
+                            .filter(|a| &a.run == run)
+                            .ok_or_else(Terminal::cancelled)?;
+                        if active.hook_turns > 0
+                            && active.continuation.is_none()
+                            && !active.child_follow_up
+                            && !active.command_follow_up
+                            && self
+                                .shared
+                                .limits
+                                .check_model_turns(active.turns_used)
+                                .is_ok()
+                        {
+                            active.hook_turns -= 1;
+                            active.response_recovery_note = Some(
+                                "A bounded host review requested another pass on the existing task. No additional permissions were granted.",
+                            );
+                            return Ok(RunState::Preparing);
+                        }
                     }
                     if matches!(&result, Ok(RunState::ValidatingTools)) {
                         self.gate(run, HookPoint::BeforeContextCompaction, None)
@@ -4698,7 +4743,7 @@ impl Runtime {
                 escalate = self
                     .gate(run, HookPoint::BeforeToolExecution, Some(&call))
                     .await?;
-                if access == ToolAccess::Mutation {
+                if access != ToolAccess::Read {
                     escalate |= self
                         .gate(run, HookPoint::BeforeFileMutation, Some(&call))
                         .await?;
@@ -9482,6 +9527,44 @@ mod tests {
     }
 
     #[test]
+    fn completion_hook_cannot_replenish_its_own_turn_budget() {
+        use nxa_core::hooks::{HookOutcome, HookReason, HookRegistration};
+        let mut bed = bed_with(
+            (0..6)
+                .map(|_| FakeProvider::stop_turn("reviewed"))
+                .collect(),
+            quick_config(),
+            Duration::ZERO,
+        );
+        let hook = RunHook {
+            registration: HookRegistration::with_default_timeout(
+                "review",
+                HookPoint::BeforeRunCompletion,
+                true,
+            )
+            .unwrap(),
+            invoke: Arc::new(|_, _, _| {
+                Box::pin(async {
+                    Ok(HookOutcome::ContinueBounded {
+                        turns: 1,
+                        reason: HookReason::new("review").unwrap(),
+                    })
+                })
+            }),
+        };
+        test_rt().block_on(async {
+            let runtime = bed.runtime.with_run_hooks(vec![hook]).unwrap();
+            assert_eq!(
+                runtime.submit(submit_cmd("review")).await.reply(),
+                CommandReply::Accepted
+            );
+            let (_, finished) = collect_until_finished(&mut bed.data, &mut bed.control).await;
+            assert_eq!(finished.outcome(), RunOutcome::Completed);
+            assert_eq!(bed.provider.calls.load(Ordering::SeqCst), 5);
+        });
+    }
+
+    #[test]
     fn required_hook_failure_before_dispatch_and_after_result_has_distinct_effects() {
         use nxa_core::hooks::{HookFailure, HookRegistration};
         for (point, executed) in [
@@ -11477,6 +11560,8 @@ mod cov_runtime_private {
     fn active_for(run: &RunId) -> ActiveRun {
         ActiveRun {
             observer: None,
+            hook_budget: Default::default(),
+            hook_turns: 0,
             run_instructions: None,
             context_management: nxa_core::ContextManagementSettings::default(),
             summary_context_management: None,
@@ -13435,6 +13520,8 @@ mod cov_runtime_topup_private {
         let now = StdInstant::now();
         ActiveRun {
             observer: None,
+            hook_budget: Default::default(),
+            hook_turns: 0,
             run_instructions: None,
             context_management: nxa_core::ContextManagementSettings::default(),
             summary_context_management: None,

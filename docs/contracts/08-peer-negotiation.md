@@ -254,6 +254,25 @@ Result review cannot rewrite the recorded effect. The gate-only adapter
 rejects required data or continuation proposals without a budgeted consumer.
 These host interfaces confer no additional features on `transport.check.v1`.
 
+### Context projections (26F, experimental host interface)
+
+The host binds project, session, run, source and grant generation. Keep
+connection and installation identities out of model text. Within one
+source, a key and revision identify immutable content; reject conflicting
+replays, stale revisions and changes of kind or trust. Only separately
+trusted instructions enter the instruction field. Documents, references,
+memory, proposed summaries and reported tool evidence are untrusted
+assistant context, never source history or a tool result.
+
+Select live, authorized entries after normal compaction. Prefer trusted
+instructions, then descending priority and admission order. Limit the
+store to 64 entries, 64 KiB and 24,000 estimated tokens including framing;
+recheck the assembled request against the actual remaining byte and
+estimated token budgets including output reserve. Skip optional context
+if it cannot fit. Never change an opaque continuation or summary request.
+Decision context uses a separate, at most 8 KiB redacted projection;
+withdraw the reference when the request settles or is abandoned.
+
 ## Operation identity and receipts
 
 For future side-effecting Control operations (26G–I), embed `Operation`

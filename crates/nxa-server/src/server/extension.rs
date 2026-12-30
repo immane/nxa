@@ -74,7 +74,7 @@ impl IndependentProjection {
         }
         let (mut state, _) = self
             .changed
-            .wait_timeout(state, SSE_IDLE)
+            .wait_timeout(state, Duration::from_secs(1))
             .expect("projection lockable");
         poll(&mut state)
     }

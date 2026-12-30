@@ -8,7 +8,9 @@
 //! profile and never installs this control plane).
 #![forbid(unsafe_code)]
 
+pub mod contribution;
 pub mod control;
+pub mod decision;
 pub use nxa_core::hooks;
 pub mod observation;
 pub mod protocol;

@@ -8234,6 +8234,7 @@ mod tests {
             observer: None,
             decision_provider: None,
             hooks: Arc::default(),
+            context_source: None,
         };
         let active = background_test_active();
         let run = active.run.clone();

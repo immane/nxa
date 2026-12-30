@@ -208,6 +208,8 @@ and fixtures in the contracts before freezing them.
   remaining token/byte budgets. Preserve trusted instructions, tool pairing
   and authoritative history. Test decision context references against
   another provider, a settled decision and revoked read access.
+  In progress: host-scoped store, decision references and per-attempt model
+  projection implemented; joint validation and revocation review pending.
 - [ ] **26G — Session, run, agent and task control.** Verify create, list,
   inspect, history, restore, close, fork and safe rewind; submit, queue, steer,
   snapshot and cancel; constrained child creation, inspection, wait and stop.
