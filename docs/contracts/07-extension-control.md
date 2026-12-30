@@ -628,6 +628,13 @@ until a shared host owns its reader.
   explicit `overflow` gap without affecting a fast subscriber's contiguous
   cursors. `cancel_all` immediately clears queues and marks `cancelled` so
   cancellation remains responsive under saturation.
+  In the transport-neutral hub, a source gap, unverifiable or conflicting
+  duplicate, or projection failure before terminal closes the stream and
+  clears queued projections for all subscribers (`closed` gap; recover
+  through a newly authorized snapshot). Foreign targets and epochs are
+  rejected without invalidating the intended stream. Detaching one reader
+  drops only that reader's queue. After terminal, existing readers can
+  drain their queues; late subscriptions require snapshot recovery.
 - **Reconnect reconciliation:** a reconnect supplies an authenticated cursor,
   optional snapshot observation and bounded receipt observations. Revoked
   access is rejected before any data; wrong epoch/target is rejected; pending

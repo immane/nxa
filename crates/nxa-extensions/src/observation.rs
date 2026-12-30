@@ -306,15 +306,16 @@ impl ProjectionHub {
         }
     }
 
+    /// A terminal projection has no replay buffer. Late readers need a snapshot.
     pub fn subscribe(&mut self) -> Result<u64, LossReason> {
-        if self.closed {
+        if self.closed || self.projection.terminal {
             return Err(LossReason::Closed);
         }
         if self.subscribers.len() >= self.max_subscribers {
             return Err(LossReason::Overflow);
         }
         let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
+        self.next_id = self.next_id.checked_add(1).ok_or(LossReason::Closed)?;
         self.subscribers.insert(
             id,
             Subscriber {
@@ -338,7 +339,22 @@ impl ProjectionHub {
         if self.closed {
             return Err(ProjectionError::Closed);
         }
-        let outcome = self.projection.project(epoch, event)?;
+        let outcome = match self.projection.project(epoch, event) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // A foreign event cannot invalidate this run. After terminal
+                // delivery is queued, preserve it even if the source misbehaves.
+                if !self.projection.terminal
+                    && !matches!(
+                        error,
+                        ProjectionError::WrongEpoch | ProjectionError::WrongTarget
+                    )
+                {
+                    self.close(LossReason::Closed);
+                }
+                return Err(error);
+            }
+        };
         if let ProjectionOutcome::Emitted(projected) = &outcome {
             let bytes = serde_json::to_vec(&projected.to_json())
                 .map_err(|_| ProjectionError::Limit)?
@@ -378,11 +394,15 @@ impl ProjectionHub {
 
     /// Cancels every subscriber without waiting for queued delivery.
     pub fn cancel_all(&mut self) {
+        self.close(LossReason::Cancelled);
+    }
+
+    fn close(&mut self, reason: LossReason) {
         self.closed = true;
         for subscriber in self.subscribers.values_mut() {
             subscriber.queue.clear();
             subscriber.bytes = 0;
-            subscriber.loss = Some(LossReason::Cancelled);
+            subscriber.loss = Some(reason);
         }
     }
 }
@@ -820,6 +840,41 @@ mod tests {
             hub.publish(3, &finished(4, RunOutcome::Completed)),
             Err(ProjectionError::Closed)
         ));
+    }
+
+    #[test]
+    fn source_gap_invalidates_all_live_queues_but_foreign_epochs_do_not() {
+        let mut hub = ProjectionHub::new(3, "session-one", "run-one");
+        let fast = hub.subscribe().unwrap();
+        let slow = hub.subscribe().unwrap();
+        hub.publish(3, &started(0)).unwrap();
+        assert_eq!(hub.publish(4, &usage(1)), Err(ProjectionError::WrongEpoch));
+        assert!(matches!(hub.poll(fast), PollOutcome::Next(e) if e.cursor == 0));
+        assert_eq!(hub.publish(3, &usage(2)), Err(ProjectionError::SourceGap));
+        for id in [fast, slow] {
+            assert_eq!(hub.poll(id), PollOutcome::Gap(LossReason::Closed));
+        }
+        assert_eq!(hub.subscribe(), Err(LossReason::Closed));
+        assert_eq!(hub.publish(3, &usage(1)), Err(ProjectionError::Closed));
+    }
+
+    #[test]
+    fn detached_observer_does_not_consume_another_readers_terminal() {
+        let mut hub = ProjectionHub::new(3, "session-one", "run-one");
+        let remaining = hub.subscribe().unwrap();
+        let detached = hub.subscribe().unwrap();
+        hub.publish(3, &started(0)).unwrap();
+        hub.unsubscribe(detached);
+        hub.publish(3, &finished(1, RunOutcome::Completed)).unwrap();
+        assert_eq!(hub.subscribe(), Err(LossReason::Closed));
+        assert_eq!(
+            hub.publish(3, &usage(2)),
+            Err(ProjectionError::AfterTerminal)
+        );
+        assert_eq!(hub.poll(detached), PollOutcome::Unknown);
+        assert!(matches!(hub.poll(remaining), PollOutcome::Next(e) if e.cursor == 0));
+        assert!(matches!(hub.poll(remaining), PollOutcome::Next(e) if e.terminal && e.cursor == 1));
+        assert_eq!(hub.poll(remaining), PollOutcome::Empty);
     }
 
     fn cursor() -> ObservationCursor {
