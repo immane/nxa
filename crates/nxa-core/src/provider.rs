@@ -1086,6 +1086,7 @@ impl ModelRequest {
 /// [`CancellationToken`] and an evaluable [`Instant`] deadline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderContext {
+    dependencies: Vec<CancellationToken>,
     single_attempt: bool,
     deadline_elapsed: Duration,
     cancelled: bool,
@@ -1104,6 +1105,7 @@ impl ProviderContext {
         credential: Option<CredentialRef>,
     ) -> Self {
         Self {
+            dependencies: Vec::new(),
             single_attempt: false,
             deadline_elapsed,
             cancelled,
@@ -1123,6 +1125,14 @@ impl ProviderContext {
     #[must_use]
     pub fn single_attempt(&self) -> bool {
         self.single_attempt
+    }
+
+    /// An adapter lease can cancel this invocation without cancelling
+    /// unrelated work sharing the caller's run token.
+    #[must_use]
+    pub fn with_dependency(mut self, token: CancellationToken) -> Self {
+        self.dependencies.push(token);
+        self
     }
 
     /// Additively installs live cancellation and monotonic deadline control,
@@ -1157,6 +1167,10 @@ impl ProviderContext {
         self.token
             .as_ref()
             .is_some_and(CancellationToken::is_cancelled)
+            || self
+                .dependencies
+                .iter()
+                .any(CancellationToken::is_cancelled)
             || self.cancelled
     }
 
