@@ -7,6 +7,155 @@ document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
 evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
+## Task 26B — Integrated feasibility
+
+2026-12-30, `6585d29193254391a862ccc10db1ed6825f1967f` (`0.7.0-beta.0`),
+macOS 26.3.1 arm64, rustc 1.99.0 (`b940084d7`), esbuild 0.28.2.
+These local rehearsal images are not release artifacts. All four retain
+Container, session tasks and the same embedded clients. The only source
+differences are measurement overlays applied inside a fresh `git archive`.
+Use the [local Swift overlay and absolute esbuild path](testing.md#local-macos-app-build-and-update-rules)
+as needed. From the repository root:
+
+```sh
+sh scripts/26b/build.sh
+# Set OUT to the absolute "Outputs:" directory printed above.
+for variant in base callback modes combined; do
+  sh scripts/check-macos-dmg.sh "$OUT/$variant/nxa-macos-arm64.dmg"
+done
+python3 -B scripts/26b/measure.py "$OUT" combined callback modes base
+```
+
+[build.sh](../scripts/26b/build.sh) uses the stock locked offline macOS
+packager, deployment target 13, `release-package`, `opt-level=z`, disabled
+machine outlining, ad hoc signatures with 16 KiB pages, HFS+ and repacked
+ULMO. Repeat packaging includes signing and repacking. Each signed multicall
+was 4,474,816 B. Deltas compare the same packaging pass to Base.
+
+| Variant | DMG B (two packs) | Fresh rebuild B (two packs) | Paired delta range B | Remaining B below strict limit (worst) |
+| --- | ---: | ---: | ---: | ---: |
+| Base | 1,456,458 / 1,456,458 | 1,456,462 / 1,456,458 | 0 | 18,097 |
+| Callback | 1,456,526 / 1,456,526 | 1,456,534 / 1,456,526 | +68–72 | 18,025 |
+| Modes | 1,456,978 / 1,456,982 | 1,456,978 / 1,456,974 | +516–524 | 17,577 |
+| Combined | 1,457,574 / 1,457,574 | 1,457,574 / 1,457,578 | +1,112–1,120 | 16,981 |
+
+The first driver invocation reported a shell parsing error after writing
+all eight images when its source changed during execution. The final
+driver completed from a fresh archive and `cmp` confirmed byte-identical
+signed payloads for each variant across builds. Both packaging passes use
+the same compiled code. No image from this experiment is a distribution.
+
+SHA-256 for the first pass (DMG then signed `Contents/Resources/nxa`):
+
+```text
+base      fe4892a5964f091d37af70ed18fe110dfaa626a0c72a96f386a2ff0f73e00e01  27f0e333e51a3a47d9d4eff92b709d05ceccd00c96c0a38bff376a1bedce508c
+callback  faf36d1f359607952ba9641af154f7afe440bbb3be7d593328c9ba0c231de997  0691955774c948d92026982a1ce10673399d0d7994396d9a8872b21f2029eebe
+modes     565d5fd9bde87875170d37526925bbd19551d8baea25849c3b06e45358b50670  5723c7758ce18e71debc25a062a42c94fad36c571755b41deb9e7d2ca3e3934b
+combined  a17f8d4bee95c4fa95a42e062766a855b6816351e11847a84ec65d01b2ee4924  ba8f872087566f14a98b969b39eecdf370662b561e1592fdd51c4ba4c85d3618
+```
+
+The [callback](../scripts/26b/callback.rs) holds a local Unix stream
+through Server lifetime. It performs one startup request, nested callback,
+matching reply and receipt with fixed eight-byte frames and one-second
+socket I/O timeouts. This measures a transport floor, not authenticated
+grants, multiplexing, absolute deadlines or an approval implementation.
+The [mode probe](../scripts/26b/modes.rs) uses the existing Strict and
+Development sandbox probes and command builders or a native process with
+inherited environment. Its only command reads a disposable marker with
+`/usr/bin/printenv`. It exposes no general command input. Neither overlay
+is compiled into normal workspace builds. File policy, client settings,
+delegated decisions and Linux VM acceptance remain 26C–L work.
+
+### Server and external peer costs
+
+[measure.py](../scripts/26b/measure.py) uses seven fresh isolated homes per
+cell, no provider, `server --port 0` and a successful `/health` with task
+views. Times are medians to that response from Server launch and from the
+start of the whole process pair (including Python startup when present).
+Idle is `ps` RSS one second later; peak is each child's `wait4` high-water
+mark after three rounds fetching `/`, `/assets/app.js` and `/assets/app.css`.
+These are independent process measurements, not additive peaks, WebView
+metrics or the older Task 25 background-output stress workload.
+
+With a host, a separate [fixture](../scripts/26b/peer.py) starts first
+and checks loopback health on each variant. Only Callback and Combined
+also exchange frames before Server readiness. Base and Modes are controls
+for the extra process. The fixture uses existing Python 3.13.5 and its
+standard library (1,254 B source, zero additional downloads here); its RSS
+is not an estimate for the production host. The no-host path starts no
+peer. Mode commands run in separate functional probes, not at every idle
+startup. No inference or external network service is used.
+
+| Variant | Host | Server ms | Pair ms | Server idle / peak B | Peer idle / peak B |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Base | No | 6.310 | 6.310 | 7,847,936 / 8,617,984 | — |
+| Base | Yes | 6.886 | 42.072 | 7,864,320 / 8,650,752 | 18,415,616 / 18,546,688 |
+| Callback | No | 7.485 | 7.485 | 7,831,552 / 8,667,136 | — |
+| Callback | Yes | 7.638 | 37.949 | 7,880,704 / 8,650,752 | 18,153,472 / 19,021,824 |
+| Modes | No | 6.357 | 6.357 | 7,864,320 / 8,650,752 | — |
+| Modes | Yes | 7.196 | 32.790 | 7,700,480 / 8,601,600 | 14,204,928 / 18,350,080 |
+| Combined | No | 15.739 | 15.739 | 7,847,936 / 8,634,368 | — |
+| Combined | Yes | 7.914 | 47.012 | 7,864,320 / 8,634,368 | 18,104,320 / 18,219,008 |
+
+Both callback builds rejected wrong correlation, denial, EOF and a stalled
+peer before opening the server. Both mode builds observed the marker only
+in native execution. A passing fixture is not a production permission grant.
+Reversing the order for another seven starts per cell gave no-host medians
+of 8.916 / 6.972 / 6.462 / 7.190 ms (Base, Modes, Callback, Combined);
+hosted pair medians were 39.078 / 35.467 / 32.307 / 45.949 ms. Server
+peaks in the second pass ranged from 8,617,984 to 8,667,136 B. The first
+Combined startup outlier did not reproduce. Development-machine load was
+not controlled; do not attribute small timing changes to either prototype.
+
+### Parity checks at the pinned revision
+
+- `sh scripts/check-macos-dmg.sh` on all four first-pass images: verification,
+  mount, copied signature, history, CLI/Server/Headless, TUI pressure and
+  approval/model/Plan parity, and both offline coding loops passed.
+- `node --test crates/nxa-server/tests/web_*.mjs`: 279 passed, including
+  Free consent, mode selection, task views and presentation.
+- `python3 -B scripts/test-config.py`: 18 passed with a temporary
+  `nxa-server` on PATH forwarding arguments to the signed Base `nxa server`.
+- `python3 -B crates/nxa-tui/tests/plugin_lifecycle.py "$OUT/base/nxa.app/Contents/Resources/nxa" --multicall`:
+  installed LSP import, scoped execution, refusal, stale approval, revocation,
+  update, rollback and removal passed against Base.
+- Targeted `cargo test --locked --offline` runs below: 264 passing tests
+  across the indicated selections, three Docker cases ignored. The first
+  batch exceeded its outer timeout during Runtime; the remaining selections
+  were rerun separately. With parallel test threads, three Container
+  `worker_transport` fixtures hit `Deadline` at transport creation
+  (`argv_cancellation`, `stdout_and_stderr_overflow`, `validates_context`).
+  All 91 non-ignored Container tests passed serially without source changes.
+  The parallel deadline sensitivity remains unresolved.
+
+```sh
+cargo test --locked --offline -p nxa-bootstrap -p nxa-config -p nxa-runtime -p nxa-tools --lib -- cli_launch_options_override_settings development_automatic_writes_are_denied_in_read_only_runs development_directory_grants_cover_queued_calls_and_stay_session_local executor_construction_defers_sandbox_probe side_question skills::tests presets::tests delegation:: context_compaction::
+cargo test --locked --offline -p nxa-container --lib -- --test-threads=1
+cargo test --locked --offline -p nxa-server --test behavior --features session-tasks-internal -- extension_control:: writable_helpers:: a_profile_override read_only_submission --test-threads=1
+cargo test --locked --offline -p nxa-headless --test stdio --features session-tasks-internal -- helpers_run read_only_submit skills_catalog task_views_list strict_policy approval_denial --test-threads=1
+cargo test --locked --offline -p nxa-runtime --features session-tasks-internal --lib read_only_plan_excludes_task_tools_from_every_tool_view
+```
+
+### Size decision
+
+The combined cost exceeds the sum of the isolated compressed deltas. Use
+the measured range, not the sum. At the largest observed size recovery
+still needs 37,578 B for 1,420,000 B or 57,578 B for 1,400,000 B.
+The full prototype fits; **the full protocol is not yet proven to fit**.
+Repack each proposed extraction with its replacement before relying on it.
+
+**Separate recovery experiment.** In the archive left by `build.sh` with
+both overlays, run `sh scripts/package-macos-dmg.sh --measurement-companion OUT`
+twice with fresh output paths. This changes only the Container feature
+selection. The signed multicall was 4,409,024 B, the DMGs 1,439,410 and
+1,439,394 B. Compared to 1,457,574 B this saves 18,164–18,180 B, leaving
+the larger image 19,410 B over the first recovery target. The first image
+passed `check-macos-dmg.sh` for standalone workflows. Running
+`sh extensions/apps/container/package-backend.sh OUT/backend` in the same
+archive produced a separate 348,047 B download. No Docker workload was
+started; backend execution costs and parity are unverified here. Do not
+count this variant towards the integrated gate or remove Container yet.
+
 ## Task 22W — first Unix I/O split
 
 Local pre-cutover comparison on 2026-12-28, macOS 26.3.1 arm64, rustc

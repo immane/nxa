@@ -71,7 +71,8 @@ the source and protocol requirements; Task 28 supplies the public SDK surface.
 
 ## 29B — Restore the first-party packages
 
-Replay the [29A baseline captured between 26A and 26B](26-final-core-boundary-and-freeze.md#29a--establish-the-baseline-before-extraction).
+Replay the [29A baseline](evidence/29a-baseline.md) captured for
+[Task 26](26-final-core-boundary-and-freeze.md#29a--establish-the-baseline-before-extraction).
 A retained feature needs a regression check,
 not a second implementation. Restore existing behavior first; new capabilities
 such as agent teams, a marketplace and additional backends have later owners.

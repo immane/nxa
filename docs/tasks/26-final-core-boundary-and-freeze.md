@@ -1,6 +1,6 @@
 # Task 26: Final core boundary and freeze
 
-**Status: Planned. Completion releases `0.7.0`.** Keep `0.6.x` repair-only
+**Status: In progress on `0.7.0-beta.0`. Completion releases `0.7.0`.** Keep `0.6.x` repair-only
 under the [Task 25 policy](25-core-stabilization-and-modularization.md#version-and-freeze-policy).
 Target the boundary changes at `0.7.0`. Do not promote the version on design
 approval, prototype completion or a partial pass.
@@ -84,7 +84,7 @@ freeze. Task 36 supplies independent client controls for all three.
 
 ### 26A — Audit
 
-- [ ] Close or explicitly resolve outstanding
+- [x] Close or explicitly resolve outstanding
   [Task 25 release checks](25-core-stabilization-and-modularization.md).
   Map each consumer below to existing, missing and experimental capabilities,
   transport, authority, owner and test. Start from [stdio](../contracts/06-stdio-protocol.md),
@@ -98,9 +98,13 @@ freeze. Task 36 supplies independent client controls for all three.
   Inventory Normal, ReadOnly and Helper behavior, including hard-coded
   prompts, tool filters, model selection and approval routing.
 
+[Audit and release-check disposition](evidence/26a-consumers.md): the
+scoped adapter still requires a Rust embedder. The proposed operator launch
+and revocation path needs public negotiation and proof in 26C–I.
+
 ### 29A — Establish the baseline before extraction
 
-- [ ] After 26A and before 26B, record the last working revision and build,
+- [x] After 26A and before 26B, record the last working revision and build,
   supported platforms and clients, entry points, configuration, grants,
   observable results, failure cases and reproducible tests for each
   [parity candidate](29-external-feature-parity.md#29b--restore-the-first-party-packages).
@@ -110,9 +114,12 @@ freeze. Task 36 supplies independent client controls for all three.
   Include standalone Normal and ReadOnly runs and profile changes even
   when both defaults remain built in.
 
+[Baseline and replay cases](evidence/29a-baseline.md) are pinned to
+`6585d291`. All candidates remain integrated at this checkpoint.
+
 ### 26B — Measure first
 
-- [ ] Rebuild the integrated baseline, a minimal bidirectional callback,
+- [x] Rebuild the integrated baseline, a minimal bidirectional callback,
   the three-mode local execution prototype and the combined candidate using
   the same toolchain, features, assets, signing and repack settings.
   Record marginal and combined
@@ -123,8 +130,17 @@ freeze. Task 36 supplies independent client controls for all three.
   planning targets, not measured savings. If the full image cannot fit,
   stop and review the design; a stripped engine cannot pass this gate.
 
-Planning estimate: 40–50 person-days including validation, with substantial
-uncertainty around size recovery and execution adapters. Re-estimate after 26B.
+[Matched builds and process measurements](../measurements.md#task-26b--integrated-feasibility)
+show that the combined prototype fits, but neither recovery target has been
+met. Keep the next protocol change small enough to measure in isolation.
+
+**Post-probe estimate (planning only):** allow 40–55 person-days remaining:
+5–7 for 26C–D negotiation and transport, 9–12 for 26E–G lifecycle and
+control, 10–14 for 26H–I adapters and authority, 10–14 for 26J–M acceptance
+and release, and 6–8 for size recovery and retesting. This replaces the
+initial 40–50 person-day whole-task estimate. Revisit after measuring the
+first integrated protocol slice: a 16,981 B margin cannot be treated as
+proof that the full boundary fits.
 
 ## 26C–I: Contract and implementation
 
