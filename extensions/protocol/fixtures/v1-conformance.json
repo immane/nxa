@@ -216,7 +216,8 @@
         "kind": "ready",
         "protocol": 1,
         "server": "nxa-headless/0.5.0",
-        "capabilities": ["sessions", "submit", "submit-read-only", "snapshot", "cancel"],
+        "capabilities": ["sessions", "submit", "submit-read-only", "snapshot", "cancel", "execution-report-v1"],
+        "execution": {"backend": "local", "permission_mode": "strict"},
         "limits": {"max_frame_bytes": 1048576, "max_pending_requests": 64, "max_sessions": 1},
         "workspace": {"root": "/tmp/project", "execution": "local"},
         "build": "descriptive-additive-field"
@@ -260,6 +261,17 @@
     }
   ],
   "rejected": [
+    {
+      "name": "stdio-container-cannot-select-local-permissions",
+      "definition": "StdioReady",
+      "value": {
+        "v": 1, "kind": "ready", "protocol": 1, "server": "fixture",
+        "capabilities": ["execution-report-v1"],
+        "execution": {"backend": "container", "permission_mode": "unrestricted"},
+        "limits": {"max_frame_bytes": 4096, "max_pending_requests": 1, "max_sessions": 1},
+        "workspace": {"root": "/tmp/project", "execution": "container"}
+      }
+    },
     {
       "name": "malformed-discovery-missing-limits",
       "definition": "Discovery",

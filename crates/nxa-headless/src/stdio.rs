@@ -688,6 +688,7 @@ async fn handshake(
                     max_sessions: MAX_SESSIONS as u64,
                 },
                 workspace: Some(nxa_wire::WorkspaceInfo {
+                    report: None,
                     root: workspace_root,
                     execution: Some(
                         match execution {

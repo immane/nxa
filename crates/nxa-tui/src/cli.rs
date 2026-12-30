@@ -8719,6 +8719,7 @@ mod cov_main_topup {
             workspace: Some(nxa_wire::WorkspaceInfo {
                 root: None,
                 execution: None,
+                report: None,
             }),
             ..old
         };

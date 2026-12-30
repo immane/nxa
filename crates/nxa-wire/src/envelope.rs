@@ -24,6 +24,28 @@ pub struct ProtocolRange {
     pub max: u32,
 }
 
+/// Reported execution default, never authority to enable tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionReport {
+    None,
+    Container,
+    Strict,
+    Development,
+    Unrestricted,
+}
+
+impl ExecutionReport {
+    fn fields(self) -> (&'static str, Option<&'static str>) {
+        match self {
+            Self::None => ("none", None),
+            Self::Container => ("container", None),
+            Self::Strict => ("local", Some("strict")),
+            Self::Development => ("local", Some("development")),
+            Self::Unrestricted => ("local", Some("unrestricted")),
+        }
+    }
+}
+
 /// Ready-advertised workspace binding. `root` is the child's canonical tools
 /// root, or `None` when the child runs without a real workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +55,8 @@ pub struct WorkspaceInfo {
     /// Execution mode reported by the child (`"local"` or `"container"`).
     /// `None` for older children.
     pub execution: Option<String>,
+    /// Top-level `ready.execution` when `execution-report-v1` was advertised.
+    pub report: Option<ExecutionReport>,
 }
 
 /// Ready-advertised limits.
@@ -340,6 +364,15 @@ pub fn encode(frame: &Frame) -> Value {
                 }),
             );
             if let Some(workspace) = workspace {
+                if let Some(report) = workspace.report
+                    && capabilities.iter().any(|c| c == "execution-report-v1")
+                {
+                    let (backend, mode) = report.fields();
+                    map.insert(
+                        "execution".into(),
+                        json!({"backend": backend, "permission_mode": mode}),
+                    );
+                }
                 let mut workspace_map = serde_json::Map::new();
                 workspace_map.insert("root".to_owned(), json!(workspace.root));
                 if let Some(execution) = workspace.execution.as_deref() {
@@ -438,14 +471,58 @@ fn decode_ready(map: &Map<String, Value>) -> Result<Frame, DecodeError> {
         .get("limits")
         .and_then(Value::as_object)
         .ok_or(DecodeError::MissingField("limits"))?;
+    let report = if capabilities.iter().any(|c| c == "execution-report-v1") {
+        let invalid = DecodeError::InvalidField("execution");
+        let info = map
+            .get("execution")
+            .and_then(Value::as_object)
+            .filter(|v| v.len() == 2)
+            .ok_or(DecodeError::InvalidField("execution"))?;
+        let mode = match info.get("permission_mode") {
+            Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            _ => return Err(invalid),
+        };
+        let backend = required_str(info, "backend")?;
+        Some(
+            [
+                ExecutionReport::None,
+                ExecutionReport::Container,
+                ExecutionReport::Strict,
+                ExecutionReport::Development,
+                ExecutionReport::Unrestricted,
+            ]
+            .into_iter()
+            .find(|r| r.fields() == (backend, mode))
+            .ok_or(invalid)?,
+        )
+    } else {
+        None
+    };
     let workspace = match map.get("workspace") {
         None | Some(Value::Null) => None,
         Some(Value::Object(workspace)) => Some(WorkspaceInfo {
             root: optional_str(workspace, "root")?.map(str::to_owned),
             execution: optional_str(workspace, "execution")?.map(str::to_owned),
+            report,
         }),
         Some(_) => return Err(DecodeError::InvalidField("workspace")),
     };
+    if let Some(report) = report {
+        let binding = workspace
+            .as_ref()
+            .ok_or(DecodeError::MissingField("workspace"))?;
+        let expected = if report == ExecutionReport::Container {
+            "container"
+        } else {
+            "local"
+        };
+        if binding.execution.as_deref() != Some(expected)
+            || binding.root.is_none() != (report == ExecutionReport::None)
+        {
+            return Err(DecodeError::InvalidField("execution"));
+        }
+    }
     Ok(Frame::Ready {
         protocol,
         server,

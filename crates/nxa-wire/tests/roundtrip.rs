@@ -284,15 +284,18 @@ fn ready_workspace_is_optional_and_round_trips() {
         None,
         Some(nxa_wire::WorkspaceInfo {
             root: None,
+            report: None,
             execution: None,
         }),
         Some(nxa_wire::WorkspaceInfo {
             root: Some("/tmp/project".to_owned()),
             execution: None,
+            report: None,
         }),
         Some(nxa_wire::WorkspaceInfo {
             root: Some("/tmp/project".to_owned()),
             execution: Some("container".to_owned()),
+            report: None,
         }),
     ] {
         let frame = nxa_wire::Frame::Ready {
@@ -314,6 +317,27 @@ fn ready_workspace_is_optional_and_round_trips() {
         );
         round_trip(&frame);
     }
+}
+
+#[test]
+fn ready_execution_requires_capability_and_consistent_workspace() {
+    let mut ready = serde_json::json!({
+        "v":1, "kind":"ready", "protocol":1, "server":"test",
+        "limits":{"max_frame_bytes":4096,"max_pending_requests":1,"max_sessions":1},
+        "capabilities":[], "workspace":{"root":"/project","execution":"local"},
+        "execution":{"backend":"local","permission_mode":"unrestricted"}
+    });
+    let parse = |v: &serde_json::Value| decode(v.as_object().unwrap().clone());
+    assert!(encode(&parse(&ready).unwrap()).get("execution").is_none());
+    ready["capabilities"] = serde_json::json!(["execution-report-v1"]);
+    let frame = parse(&ready).unwrap();
+    assert_eq!(encode(&frame)["execution"], ready["execution"]);
+    ready["execution"]["backend"] = "container".into();
+    assert!(parse(&ready).is_err());
+    ready["execution"]["permission_mode"] = serde_json::Value::Null;
+    assert!(parse(&ready).is_err());
+    ready["workspace"]["execution"] = "container".into();
+    round_trip(&parse(&ready).unwrap());
 }
 
 #[test]
