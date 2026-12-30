@@ -13,4 +13,5 @@ pub mod control;
 pub mod decision;
 pub use nxa_core::hooks;
 pub mod observation;
+pub mod profiles;
 pub mod protocol;

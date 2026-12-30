@@ -221,6 +221,11 @@ and fixtures in the contracts before freezing them.
   Switch profiles between runs without changing accepted or queued work.
   Lose a reply after a committed effect. Verify separately authorized
   receipt lookup after reconnect, stale revisions and no redispatch.
+  In progress: scoped session views and receipt reads, frozen profile
+  ceilings, individual child cancellation, recoverable Unix history branches
+  and same-supervisor foreground transfer. Host APIs require an explicit
+  binding; the isolated transport check still grants no runtime operations.
+  Combined integration and size validation are pending.
 - [ ] **26H — Tools, models and execution.** Exercise dynamic tool discovery,
   registration, invocation, bounded results and removal alongside Plugin v2.
   Verify model discovery, generation, streaming and cancellation, a trusted

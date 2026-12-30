@@ -190,6 +190,11 @@ when included in the grant:
 | Operation | Target | Additional checks | Not granted |
 | --- | --- | --- | --- |
 | `session.create` | grant project/model | binding, session quota | project override, arbitrary provider, helpers, delegation |
+| `session.list` | owned live instances | exact live grant and project | saved catalog, other sessions |
+| `session.inspect` | owned live instance | opaque identity, project, epoch and read-only constraint | history or credentials |
+| `session.history` | owned persisted run records | up to 64 sequence, run and exchange-boundary facts after a cursor | text, reasoning, tool data, other grants' records |
+| `session.close` | owned idle instance | empty queue, settled work, no competing owners, operation receipt | cancel, delete, transfer |
+| `receipt.read` | owned session and exact generation | same principal, installation, project and session; recheck on return | response body, normalized request, redispatch or reconciliation |
 | `session.restore` | saved session bound to grant project | explicit provider/model request, saved-session project binding, fresh live runtime owned by this grant, session quota | grant inheritance, live-session takeover, unbound saved sessions, history listing |
 | `run.submit` | owned live session instance | runtime `read_only:true`, run quota | queue, steer, mode override, model switch, attachments, skill, approval |
 | `queue.add` | owned live session instance | explicit `delivery:"queue"` + `submission_id`, `run.submit` also granted, run quota reserved at queue acceptance | steering, mode/model change, execution without grant, unbounded inbox |
@@ -197,6 +202,21 @@ when included in the grant:
 | `run.cancel` | owned live session instance/run | runtime identity check | rollback, fabricated terminal |
 | `run.snapshot` | owned live session instance/run | bounded runtime snapshot, post-collection recheck | event subscription, history, reasoning, other projects |
 | `run.observe` | owned live session instance/run | allowlisted projected events, contiguous per-attachment cursor, recheck before each delivery | raw text, reasoning, tool arguments, approval details, durable replay, other projects |
+| `run.lifecycle.v1` | independent projection | requires `run.observe` | independent access or callback authority |
+
+Under `/extensions/v1/sessions`, use GET on the collection or `/{s}` for
+list and inspect, GET `/{s}/history/{after}` for boundary metadata, and
+POST `/{s}/close` with `{}` and an operation ID for idle release. A closed
+target is no longer owned, including on replay. The `read_only` inspection
+field describes the caller's grant, not a restriction on the operator.
+GET `/{s}/receipts/{generation}/{operation}` returns only disposition,
+optional status or reconciliation outcome and retained opaque correlation.
+An expired tombstone carries no correlation. Only the last 32 session-bound
+expirations per scope in the live process can establish this status. After
+eviction or restart, return conflict without revealing filter membership;
+the durable filter still prevents redispatch. Authority to read an earlier
+generation requires a fresh grant on the live session; never infer a
+generation or reissue a mutation when a reply is lost.
 
 The adapter paths are `GET /extensions/v1/capabilities`, `POST
 /extensions/v1/sessions`, `POST /extensions/v1/sessions/{s}/restore`, `POST
@@ -271,8 +291,12 @@ The additional `run.lifecycle.v1` grant enables `model.started`,
 detail) on this stream. It does not replace `run.observe`. Never expose
 prompt text, reasoning, arguments, tool output or approval tokens.
 
-**Known limits:** Revoking does not cancel an already dispatched
-active run (queued follow-ups are withdrawn before dispatch). The HTTP
+Scoped runs and dependent children recheck authority at dispatch and
+request cooperative cancellation on loss. A completed model response can
+win that race and remain operator evidence. Scoped delivery still stops.
+Queued follow-ups are withdrawn before dispatch.
+
+**Known limits:** The HTTP
 default observation route is deliberately single-reader with
 legacy SSE and exposes a per-attachment projected cursor, not the transport
 engine's in-memory multi-subscriber fan-out or a durable event log; durable

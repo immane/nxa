@@ -15,6 +15,8 @@ use nxa_runtime::transport::OrderedEventConsumer;
 use serde_json::Value;
 
 use super::*;
+mod receipts;
+mod sessions;
 
 /// A single bounded projection retained from admission, independent of
 /// operator consumption. Never hold this lock across socket I/O or auth.
@@ -591,6 +593,45 @@ impl Server {
         };
         let segments: Vec<&str> = request.route_path().split('/').collect();
         match (request.method.as_str(), segments.as_slice()) {
+            ("GET", ["", "extensions", "v1", "sessions"]) => {
+                self.extension_sessions(control, request, grant, installation, None)
+            }
+            ("GET", ["", "extensions", "v1", "sessions", session]) => {
+                self.extension_sessions(control, request, grant, installation, Some(session))
+            }
+            (
+                "GET",
+                [
+                    "",
+                    "extensions",
+                    "v1",
+                    "sessions",
+                    session,
+                    "history",
+                    after,
+                ],
+            ) => self.extension_history(control, request, grant, installation, session, after),
+            ("POST", ["", "extensions", "v1", "sessions", session, "close"]) => {
+                self.extension_close(control, request, grant, installation, session)
+            }
+            (
+                "GET",
+                [
+                    "",
+                    "extensions",
+                    "v1",
+                    "sessions",
+                    session,
+                    "receipts",
+                    generation,
+                    operation,
+                ],
+            ) if !session.is_empty() && !generation.is_empty() && !operation.is_empty() => {
+                if request.path.contains('?') {
+                    return error_response(400, "invalid extension request");
+                }
+                self.extension_receipt(control, grant, installation, session, generation, operation)
+            }
             ("GET", ["", "extensions", "v1", "capabilities"]) => {
                 if request.path.contains('?') {
                     return error_response(400, "invalid extension request");
@@ -840,10 +881,30 @@ impl Server {
                 if !Self::extension_owned(&entry, grant) {
                     return extension_error(nxa_extensions::control::ControlError::Forbidden);
                 }
+                let resolved = if let Some(resolve) = &self.profile_resolver {
+                    let view = match control.authorize(grant, installation, operation) {
+                        Ok(view) => view,
+                        Err(error) => return extension_error(error),
+                    };
+                    let Some(model) = entry.model.as_deref() else {
+                        return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                    };
+                    let Some(resolved) = resolve(&view, profile, model).filter(|value| {
+                        value.identity().as_str() == profile
+                            && value.model() == model
+                            && view.models.iter().any(|allowed| allowed == model)
+                    }) else {
+                        return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                    };
+                    Some(resolved)
+                } else {
+                    None
+                };
                 let queue_scope = Some(ExtensionQueueScope {
                     token: grant.to_owned(),
                     installation: installation.to_owned(),
                     session: (*session).to_owned(),
+                    profile: resolved,
                 });
                 if let Some(run) = &steer_run
                     && !Self::extension_run_owned(&entry, run, grant, installation, session)
@@ -1594,6 +1655,7 @@ mod tests {
                 token: token.clone(),
                 installation: installation.clone(),
                 session: session.clone(),
+                profile: None,
             },
         ));
         let command = SubmitCommand::new(

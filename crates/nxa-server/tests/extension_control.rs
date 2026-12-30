@@ -3561,3 +3561,245 @@ fn independent_scoped_projection_and_operator_sse_overlap_for_same_run() {
     );
     assert_no_secret(&raw, &token, INSTALLATION);
 }
+
+#[test]
+fn scoped_session_listing_and_close_do_not_cross_principals() {
+    let (base, mock) = serve_mock();
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let operations = [
+        Operation::SessionCreate,
+        Operation::SessionList,
+        Operation::SessionInspect,
+        Operation::SessionClose,
+    ];
+    let owner = issue_grant(&control, "owner", "project-1", 1, operations, 1, 1, 50_000);
+    let other = issue_grant(&control, "other", "project-1", 1, operations, 1, 1, 50_000);
+    let (port, _, _) = spawn(control, &base);
+    let path = "/extensions/v1/sessions";
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        path,
+        &owner,
+        INSTALLATION,
+        Some("create"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().unwrap();
+    let inspect = format!("{path}/{session}");
+    let close = format!("{inspect}/close");
+    let get = |path: &str, token: &str| {
+        extension_request(port, "GET", path, token, INSTALLATION, None, None)
+    };
+    let end = |token: &str| {
+        extension_request(
+            port,
+            "POST",
+            &close,
+            token,
+            INSTALLATION,
+            Some("close"),
+            Some("{}"),
+        )
+    };
+    assert_eq!(get(path, &owner).1, json!({"sessions":[session]}));
+    assert_eq!(get(path, &other).1, json!({"sessions":[]}));
+    assert_eq!(get(&inspect, &other).0, 403);
+    assert_eq!(end(&other).0, 403);
+    assert_eq!(get(&inspect, &owner).1["read_only"], true);
+    assert_eq!(end(&owner), (200, json!({"closed":true})));
+    assert_eq!(
+        end(&owner).0,
+        403,
+        "closed target no longer belongs to this grant"
+    );
+    assert_eq!(get(path, &owner).1, json!({"sessions":[]}));
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn scoped_receipt_lookup_is_separately_authorized_and_disclosure_safe() {
+    let (base, mock) = serve_mock();
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let reader = issue_grant(
+        &control,
+        "receipt-planner",
+        "project-1",
+        1,
+        [
+            Operation::SessionCreate,
+            Operation::RunSubmit,
+            Operation::ReceiptRead,
+        ],
+        1,
+        1,
+        50_000,
+    );
+    let no_read = issue_grant(
+        &control,
+        "receipt-no-read",
+        "project-1",
+        1,
+        [Operation::SessionCreate, Operation::RunSubmit],
+        1,
+        1,
+        50_000,
+    );
+    let foreign = issue_grant(
+        &control,
+        "receipt-foreign",
+        "project-2",
+        1,
+        [Operation::ReceiptRead],
+        1,
+        1,
+        50_000,
+    );
+    let (port, _, _) = spawn(Arc::clone(&control), &base);
+
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &reader,
+        INSTALLATION,
+        Some("create-receipt-reader"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session").to_owned();
+    let (status, submitted) = extension_request(
+        port,
+        "POST",
+        &format!("/extensions/v1/sessions/{session}/runs"),
+        &reader,
+        INSTALLATION,
+        Some("submit-receipt"),
+        Some(r#"{"input":"private prompt canary"}"#),
+    );
+    assert_eq!(status, 201, "{submitted}");
+    let run = submitted["run"].as_str().expect("run").to_owned();
+    let snapshot = wait_bearer_finalized(port, &session, &run);
+    assert_eq!(snapshot["outcome"], "completed");
+    let hits = mock.hits.load(Ordering::SeqCst);
+
+    let receipt_path = format!("/extensions/v1/sessions/{session}/receipts/1/submit-receipt");
+    let (status, raw) = request_bytes(
+        port,
+        "GET",
+        &receipt_path,
+        &extension_headers(&reader, INSTALLATION, None),
+        None,
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    assert_no_secret(&raw, &reader, INSTALLATION);
+    let text = String::from_utf8_lossy(&raw);
+    assert!(!text.contains("private prompt canary"));
+    assert!(!text.contains("mock says hi"));
+    assert_eq!(
+        parse(&raw),
+        json!({
+            "state": "finished",
+            "status": 201,
+            "correlation": {"session": session, "run": run},
+        })
+    );
+    assert_eq!(
+        mock.hits.load(Ordering::SeqCst),
+        hits,
+        "receipt lookup must not dispatch"
+    );
+
+    // The same session ID and path are refused when the reader lacks the
+    // separate operation, the grant owns another session, or is another subject.
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &no_read,
+        INSTALLATION,
+        Some("create-receipt-no-read"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let unread_session = created["session"].as_str().expect("session");
+    let unread_path =
+        format!("/extensions/v1/sessions/{unread_session}/receipts/1/create-receipt-no-read");
+    let (status, raw) = request_bytes(
+        port,
+        "GET",
+        &unread_path,
+        &extension_headers(&no_read, INSTALLATION, None),
+        None,
+    );
+    assert_eq!(status, 403);
+    assert_no_secret(&raw, &no_read, INSTALLATION);
+    assert_eq!(
+        request_bytes(
+            port,
+            "GET",
+            &receipt_path,
+            &extension_headers(&foreign, INSTALLATION, None),
+            None,
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        request_bytes(
+            port,
+            "GET",
+            &receipt_path,
+            &extension_headers(&reader, OTHER_INSTALLATION, None),
+            None,
+        )
+        .0,
+        401
+    );
+
+    // Query parameters, non-canonical generations and unknown operations are
+    // refused without touching the receipt or redispatching the run.
+    assert_eq!(
+        request_bytes(
+            port,
+            "GET",
+            &format!("{receipt_path}?cursor=0"),
+            &extension_headers(&reader, INSTALLATION, None),
+            None,
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        request_bytes(
+            port,
+            "GET",
+            &format!("/extensions/v1/sessions/{session}/receipts/01/submit-receipt"),
+            &extension_headers(&reader, INSTALLATION, None),
+            None,
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        request_bytes(
+            port,
+            "GET",
+            &format!("/extensions/v1/sessions/{session}/receipts/1/missing-receipt"),
+            &extension_headers(&reader, INSTALLATION, None),
+            None,
+        )
+        .0,
+        409
+    );
+    let mut bearer_headers = extension_headers(&reader, INSTALLATION, None);
+    bearer_headers.push(("authorization".to_owned(), format!("Bearer {BEARER}")));
+    assert_eq!(
+        request_bytes(port, "GET", &receipt_path, &bearer_headers, None).0,
+        403
+    );
+    assert_eq!(mock.hits.load(Ordering::SeqCst), hits);
+}

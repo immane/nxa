@@ -135,6 +135,23 @@ pub struct Runtime {
     decision_provider: Option<Arc<dyn DecisionProvider>>,
     hooks: Arc<[RunHook]>,
     context_source: Option<Arc<dyn ContextSource>>,
+    constraints: Option<Arc<RunConstraints>>,
+    authority: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+/// Immutable ceiling attached by the host at admission. It can only narrow
+/// the runtime's validated registrations and policy.
+#[derive(Clone)]
+pub struct RunConstraints {
+    pub read_only: bool,
+    pub delegate: bool,
+    pub tools: std::collections::BTreeSet<String>,
+}
+
+impl RunConstraints {
+    fn permits(&self, name: &str) -> bool {
+        self.tools.contains(name) && (self.delegate || !name.starts_with("delegate_"))
+    }
 }
 
 type EventObserver = Arc<dyn Fn(&RunEvent) + Send + Sync>;
@@ -170,6 +187,8 @@ impl WeakRuntime {
             decision_provider: None,
             hooks: Arc::default(),
             context_source: None,
+            constraints: None,
+            authority: None,
         })
     }
 }
@@ -338,6 +357,26 @@ impl SessionStoreHandle {
             .map_err(|_| runtime_error(ErrorCategory::Internal, "session store is unavailable"))?
             .delete_session(session)
     }
+
+    /// Host must hold the source session's admission guard until publication.
+    /// The store lock serializes the revision comparison and fresh branch.
+    pub fn fork_before(
+        &self,
+        source: &SessionId,
+        destination: &SessionId,
+        request: &nxa_session::rewind::RewindRequest,
+    ) -> Result<nxa_session::rewind::EditablePrompt, AgentError> {
+        let mut store = self.0.lock().map_err(|_| {
+            runtime_error(
+                ErrorCategory::StorageFailure,
+                "session store is unavailable",
+            )
+        })?;
+        store.prepare_restore(source)?;
+        let result = nxa_session::rewind::fork_before(store.as_mut(), source, destination, request);
+        store.finish_restore(source, false);
+        result
+    }
 }
 
 struct RegisteredTool {
@@ -478,6 +517,8 @@ const CONTROL_OUTBOX_TERMINAL_RESERVE_BYTES: usize = 65_536;
 const MAX_HISTORY_OMISSION_SESSIONS: usize = 128;
 
 struct ActiveRun {
+    authority: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    constraints: Option<Arc<RunConstraints>>,
     observer: Option<EventObserver>,
     hook_budget: nxa_core::hooks::ContinuationBudget,
     hook_turns: u8,
@@ -1098,6 +1139,8 @@ impl Runtime {
             decision_provider: None,
             hooks: Arc::default(),
             context_source: None,
+            constraints: None,
+            authority: None,
         };
         runtime.log_initial_context_budget();
         Ok((
@@ -1464,6 +1507,10 @@ impl Runtime {
         item: ModelContextItem,
         run_instructions: Option<ModelInstructions>,
     ) -> CommandResponse {
+        let read_only = read_only || self.constraints.as_ref().is_some_and(|c| c.read_only);
+        let allow_helper_edits = allow_helper_edits
+            && !read_only
+            && self.constraints.as_ref().is_none_or(|c| c.delegate);
         if self.shared.store_uncertain.load(Ordering::SeqCst) {
             return CommandResponse::new(request, CommandReply::Rejected, None)
                 .with_error(runtime_error(
@@ -1562,6 +1609,8 @@ impl Runtime {
         let summary_max_output_tokens = self.provider().summary_max_output_tokens_for_run(&run);
         let reasoning_replay_policy = self.provider().reasoning_replay_policy();
         state.active = Some(ActiveRun {
+            authority: self.authority.clone(),
+            constraints: self.constraints.clone(),
             observer: self.observer.clone(),
             hook_budget: Default::default(),
             hook_turns: 0,
@@ -1700,12 +1749,30 @@ impl Runtime {
         // The supervisor owns the driver's join handle so a panic or an
         // abrupt return still finalizes the slot exactly once.
         tokio::spawn(async move {
-            let inner = {
+            let mut inner = {
                 let driver = driver.clone();
                 let run = run_for_task.clone();
                 tokio::spawn(async move { driver.drive(run, discovery).await })
             };
-            if let Err(join) = inner.await {
+            let joined = if driver.authority.is_some() {
+                loop {
+                    tokio::select! {
+                        result = &mut inner => break result,
+                        () = tokio::time::sleep(Duration::from_millis(100)) => {
+                            if !driver.authorized() {
+                                driver.cancel(CancelCommand {
+                                    request: RequestId::new("authority-withdrawn").expect("static id"),
+                                    run: run_for_task.clone(),
+                                }).await;
+                                break inner.await;
+                            }
+                        }
+                    }
+                }
+            } else {
+                inner.await
+            };
+            if let Err(join) = joined {
                 driver.on_driver_failure(&run_for_task, join).await;
             }
         });
@@ -2028,6 +2095,8 @@ impl Runtime {
             decision_provider: self.decision_provider.clone(),
             hooks: self.hooks.clone(),
             context_source: self.context_source.clone(),
+            constraints: self.constraints.clone(),
+            authority: self.authority.clone(),
         })
     }
 
@@ -2055,6 +2124,32 @@ impl Runtime {
     pub fn with_decision_provider(mut self, provider: Arc<dyn DecisionProvider>) -> Self {
         self.decision_provider = Some(provider);
         self
+    }
+
+    #[must_use]
+    pub fn constrained(mut self, mut ceiling: RunConstraints) -> Self {
+        if let Some(previous) = &self.constraints {
+            ceiling.read_only |= previous.read_only;
+            ceiling.delegate &= previous.delegate;
+            ceiling.tools.retain(|name| previous.tools.contains(name));
+        }
+        self.constraints = Some(Arc::new(ceiling));
+        self
+    }
+
+    /// A scoped initiator never borrows operator approvals. The host must
+    /// provide a bounded live grant check, not a cached admission result.
+    #[must_use]
+    pub fn with_authority(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        let previous = self.authority.take();
+        self.authority = Some(Arc::new(move || {
+            previous.as_ref().is_none_or(|live| live()) && check()
+        }));
+        self
+    }
+
+    fn authorized(&self) -> bool {
+        self.authority.as_ref().is_none_or(|check| check())
     }
 
     /// Install the opted-in variant of an existing delegate_start schema.
@@ -2252,16 +2347,23 @@ impl Runtime {
                 "exploration deadline already elapsed",
             ));
         }
-        let parent_deadline = state
+        let (parent_deadline, parent_authority) = state
             .active
             .as_ref()
             .filter(|active| {
                 &active.run == parent
                     && active.terminal.is_none()
                     && !active.token.is_cancelled()
+                    && active.constraints.as_ref().is_none_or(|c| {
+                        c.delegate
+                            && tools
+                                .iter()
+                                .all(|tool| c.permits(tool.port().describe().id().name()))
+                            && (edit.is_none() || c.permits("host_patch"))
+                    })
                     && edit_allowed(active)
             })
-            .map(|active| active.deadline)
+            .map(|active| (active.deadline, active.authority.clone()))
             .ok_or_else(|| {
                 runtime_error(
                     ErrorCategory::InvalidInput,
@@ -2286,7 +2388,7 @@ impl Runtime {
         if let Some(edit) = &edit {
             tools.push(ToolRegistration::mutation(edit.patch.port().clone()));
         }
-        let (child, streams) = Self::try_new_with_instructions(
+        let (mut child, streams) = Self::try_new_with_instructions(
             RuntimeConfig {
                 limits,
                 policy: if writable { Policy::helper_edit() } else { Policy::m0_test() },
@@ -2311,6 +2413,7 @@ impl Runtime {
                 },
             )?,
         )?;
+        child.authority = parent_authority;
         let child_session = SessionId::new(format!("explore-{:x}", child.shared.incarnation))
             .expect("generated exploration session ID");
         let command = SubmitCommand::new(job_id.clone(), child_session, brief, "explore")?
@@ -2324,6 +2427,7 @@ impl Runtime {
                 &active.run == parent
                     && active.terminal.is_none()
                     && !active.token.is_cancelled()
+                    && child.authorized()
                     && edit_allowed(active)
             })
             .ok_or_else(|| {
@@ -2446,6 +2550,15 @@ impl Runtime {
             Some(job) => job.take_until(deadline).await,
             None => crate::ExplorationWait::Unknown,
         }
+    }
+
+    /// Stop exactly one live child without consuming a completed result.
+    /// A successful request does not imply worker termination or rollback.
+    pub fn stop_exploration(&self, parent: &RunId, job: &RequestId) -> bool {
+        self.shared
+            .exploration_workers
+            .get(parent, job)
+            .is_some_and(|job| job.stop_pending())
     }
 
     /// Reads a bounded presentation snapshot without claiming the child result.
@@ -3142,6 +3255,9 @@ impl Runtime {
                 ));
             }
             self.gate(run, HookPoint::BeforeModelRequest, None).await?;
+            if !self.authorized() {
+                return Err(Terminal::refused());
+            }
             let provider = self.provider().clone();
             let incremental = if summary_call {
                 !provider.supports_native_compaction()
@@ -3159,22 +3275,42 @@ impl Runtime {
             let executor = tokio::runtime::Handle::current();
             let worker_context = context.clone();
             let mut worker_request = request.clone();
-            if !summary_call
-                && request.continuation().is_none()
-                && let Some(source) = &self.context_source
-            {
-                let state = self.shared.state.lock().await;
-                let active = state
-                    .active
-                    .as_ref()
-                    .filter(|a| &a.run == run && !a.cancelled)
-                    .ok_or_else(Terminal::cancelled)?;
-                worker_request = contributions::project(active, worker_request, source.as_ref());
-            }
+            // The blocking pool may queue work. Select optional data only
+            // once the worker owns the attempt, after any queue delay.
+            let source = self
+                .context_source
+                .clone()
+                .filter(|_| !summary_call && request.continuation().is_none())
+                .map(|source| (self.shared.clone(), source));
+            let authority = self.authority.clone();
             let mut handle = tokio::task::spawn_blocking(move || {
+                if let Some((shared, source)) = source {
+                    let state = shared.state.blocking_lock();
+                    let Some(active) = state.active.as_ref().filter(|a| {
+                        &a.run == worker_request.run() && !a.cancelled && a.terminal.is_none()
+                    }) else {
+                        return vec![ProviderEvent::Failed(runtime_error(
+                            ErrorCategory::Cancelled,
+                            "model attempt is no longer active",
+                        ))];
+                    };
+                    worker_request =
+                        contributions::project(active, worker_request, source.as_ref());
+                }
+                if let Err(error) = worker_context.check_active() {
+                    return vec![ProviderEvent::Failed(error)];
+                }
+                if authority.as_ref().is_some_and(|check| !check()) {
+                    return vec![ProviderEvent::Failed(runtime_error(
+                        ErrorCategory::PermissionDenied,
+                        "model authority withdrawn",
+                    ))];
+                }
                 if incremental {
                     let sink = |event: ProviderEvent| {
-                        if worker_context.check_active().is_err() {
+                        if worker_context.check_active().is_err()
+                            || authority.as_ref().is_some_and(|check| !check())
+                        {
                             return;
                         }
                         if !matches!(
@@ -3287,6 +3423,17 @@ impl Runtime {
                     }
                     self.publish_model_request_finished(run, &turn, response_validated)
                         .await;
+                    // A completed, already dispatched provider attempt is
+                    // operator evidence. Never retry or admit a new effect
+                    // under a withdrawn grant, even if cancellation lost.
+                    if !self.authorized()
+                        && (summary_call
+                            || !matches!(
+                                events.last(), Some(ProviderEvent::TurnFinished(end)) if end.reason() == FinishReason::Stop
+                            ))
+                    {
+                        return Err(Terminal::refused());
+                    }
                     if stream_overflow.load(Ordering::SeqCst) || prefix.exceeded.is_some() {
                         self.check_completed_stream_limits(
                             run,
@@ -3870,7 +4017,11 @@ impl Runtime {
         let Some(active) = state.active.as_mut() else {
             return;
         };
-        if &active.run != run || active.cancelled || active.token.is_cancelled() {
+        if &active.run != run
+            || active.cancelled
+            || active.token.is_cancelled()
+            || !self.authorized()
+        {
             return;
         }
         prefix.event_count = prefix.event_count.saturating_add(1);
@@ -4641,6 +4792,12 @@ impl Runtime {
                 .tools
                 .get(candidate.tool_name())
                 .filter(|_| !active.child_follow_up)
+                .filter(|_| {
+                    active
+                        .constraints
+                        .as_ref()
+                        .is_none_or(|c| c.permits(candidate.tool_name()))
+                })
             else {
                 let outcome = bound_outcome(&self.shared, denied_outcome("unknown tool"));
                 denied_results.push(denied_context(
@@ -4794,7 +4951,7 @@ impl Runtime {
                     .lock()
                     .expect("session permissions lock")
                     .get(&active.session)
-                    .filter(|_| self.decision_provider.is_none())
+                    .filter(|_| self.decision_provider.is_none() && self.authority.is_none())
                     .map_or(&[], Vec::as_slice),
                 queued.access,
             );
@@ -4833,6 +4990,7 @@ impl Runtime {
                     .lock()
                     .expect("session permissions lock")
                     .get(&active.session)
+                    .filter(|_| self.decision_provider.is_none() && self.authority.is_none())
                     .map_or(&[], Vec::as_slice),
                 queued.access,
             );
@@ -4866,7 +5024,7 @@ impl Runtime {
         }
         if queued.needs_approval
             && self.decision_provider.is_none()
-            && !self.shared.has_approval_handler
+            && (!self.shared.has_approval_handler || self.authority.is_some())
         {
             let call = queued.call.call().clone();
             active.outcome_slot = Some((
@@ -5297,6 +5455,7 @@ impl Runtime {
                         .lock()
                         .expect("session permissions lock")
                         .get(&active.session)
+                        .filter(|_| self.decision_provider.is_none() && self.authority.is_none())
                         .map_or(&[], Vec::as_slice),
                     registered.access,
                 ) {
@@ -5529,6 +5688,9 @@ impl Runtime {
                             .lock()
                             .expect("session permissions lock")
                             .get(&active.session)
+                            .filter(|_| {
+                                self.decision_provider.is_none() && self.authority.is_none()
+                            })
                             .map_or(&[], Vec::as_slice),
                         registered.access,
                     )
@@ -5542,6 +5704,7 @@ impl Runtime {
                     .bind_dispatch_scope(scope)
             });
             if current.call != call
+                || !self.authorized()
                 || current.dispatched
                 || authorization.as_ref() != Some(&intent.scope)
                 || (current.binding.is_some()
@@ -5738,6 +5901,7 @@ impl Runtime {
             effect: outcome.effect(),
             evidence: outcome.evidence(),
         });
+        let mut reviewed = None;
         if let Some(current) = active.current.take() {
             if current.dispatched {
                 active.dispatched_calls.insert(call.clone());
@@ -5751,6 +5915,7 @@ impl Runtime {
             )
             .map_err(Terminal::failed)?;
             active.conversation.push(item);
+            reviewed = Some(current.call);
         }
         let delivery = emit_control(
             &self.shared,
@@ -5775,7 +5940,8 @@ impl Runtime {
             }
             return Ok(RunState::Finished);
         }
-        self.gate(run, HookPoint::AfterToolExecution, None).await?;
+        self.gate(run, HookPoint::AfterToolExecution, reviewed.as_ref())
+            .await?;
         self.gate(run, HookPoint::BeforeContextCompaction, None)
             .await?;
         let mut state = self.shared.state.lock().await;
@@ -7768,6 +7934,7 @@ fn snapshot_view(
 #[cfg(test)]
 mod tests {
     mod decision_tests;
+    mod profile_tests;
 
     #[test]
     fn restored_history_only_replays_images_with_durable_provider_output() {
@@ -11559,6 +11726,8 @@ mod cov_runtime_private {
 
     fn active_for(run: &RunId) -> ActiveRun {
         ActiveRun {
+            authority: None,
+            constraints: None,
             observer: None,
             hook_budget: Default::default(),
             hook_turns: 0,
@@ -13519,6 +13688,8 @@ mod cov_runtime_topup_private {
     fn active_for(run: &RunId) -> ActiveRun {
         let now = StdInstant::now();
         ActiveRun {
+            authority: None,
+            constraints: None,
             observer: None,
             hook_budget: Default::default(),
             hook_turns: 0,
@@ -17071,6 +17242,114 @@ mod cov_runtime_topup_private {
         let store = nxa_session::DirectorySessionStore::open_append_only(&directory).unwrap();
         assert_eq!(store.last_source_sequence(&session).unwrap(), last + 2);
         drop(store);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restored_branch_dispatches_only_retained_exchanges_and_new_input() {
+        use nxa_session::rewind::{RewindRequest, Settlement};
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-fork-{}-{}",
+            std::process::id(),
+            next_incarnation()
+        ));
+        let mut store = nxa_session::DirectorySessionStore::open_append_only(&directory).unwrap();
+        let source = SessionId::new("original").unwrap();
+        let branch = SessionId::new("revised").unwrap();
+        let cp = SessionCheckpoint::new(
+            source.clone(),
+            nxa_core::STORE_FORMAT_REVISION,
+            7,
+            vec![],
+            "profile",
+        )
+        .unwrap();
+        store.initialize_session(&cp).unwrap();
+        let retained = [
+            ModelContextItem::user_text("keep").unwrap(),
+            ModelContextItem::assistant_text("answer", "kept").unwrap(),
+        ];
+        store
+            .append_source_items(&source, &run_id("first"), &retained)
+            .unwrap();
+        store
+            .append_source_items(
+                &source,
+                &run_id("last"),
+                &[
+                    ModelContextItem::user_text("discard").unwrap(),
+                    ModelContextItem::assistant_text("answer", "obsolete").unwrap(),
+                ],
+            )
+            .unwrap();
+        let handle = SessionStoreHandle::new(Box::new(store));
+        assert!(
+            handle
+                .fork_before(
+                    &source,
+                    &branch,
+                    &RewindRequest::new(3, 7, 3, Settlement::Idle)
+                )
+                .is_err()
+        );
+        let draft = handle
+            .fork_before(
+                &source,
+                &branch,
+                &RewindRequest::new(3, 7, 4, Settlement::Idle),
+            )
+            .unwrap();
+        assert_eq!(draft.text, "discard");
+        assert_eq!(handle.last_source_sequence(&source).unwrap(), 4);
+        drop(handle);
+        let provider = Arc::new(ScriptedProvider::new(vec![stop_turn("continued")]));
+        let (runtime, mut streams) = Runtime::try_new_with_session_store(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            provider.clone(),
+            vec![],
+            ModelInstructions::default(),
+            Box::new(nxa_session::DirectorySessionStore::open_append_only(&directory).unwrap()),
+        )
+        .unwrap();
+        test_rt().block_on(async {
+            let restored = runtime
+                .restore_before_model_selection(RestoreSessionCommand {
+                    request: RequestId::new("restore-fork").unwrap(),
+                    session: branch.clone(),
+                })
+                .await;
+            assert_eq!(restored.restored_history(), &retained);
+            assert_eq!(provider.call_count(), 0);
+            let reply = runtime
+                .submit(
+                    SubmitCommand::new(
+                        RequestId::new("edited").unwrap(),
+                        branch,
+                        "new input",
+                        "profile",
+                    )
+                    .unwrap(),
+                )
+                .await;
+            assert_eq!(reply.reply(), CommandReply::Accepted);
+            while let Some(event) = streams.control.recv().await {
+                if event.is_terminal() {
+                    break;
+                }
+            }
+        });
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].continuation().is_none());
+        let mut expected = retained.to_vec();
+        expected.push(ModelContextItem::user_text("new input").unwrap());
+        assert_eq!(requests[0].conversation(), expected);
+        drop(runtime);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

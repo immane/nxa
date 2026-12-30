@@ -311,7 +311,18 @@ struct ExtensionQueueScope {
     token: String,
     installation: String,
     session: String,
+    profile: Option<nxa_extensions::profiles::ResolvedProfile>,
 }
+
+/// Installed by the operator before serving. Resolve at admission, not when
+/// a queued run later reaches the head of its inbox.
+pub type ProfileResolver = dyn Fn(
+        &nxa_extensions::control::GrantView,
+        &str,
+        &str,
+    ) -> Option<nxa_extensions::profiles::ResolvedProfile>
+    + Send
+    + Sync;
 
 type SessionInbox = PromptInbox<ExtensionQueueScope>;
 
@@ -725,6 +736,7 @@ pub struct Server {
     projects_path: Option<PathBuf>,
     auth_token: Option<AuthToken>,
     extension_control: Option<Arc<nxa_extensions::control::ExtensionControl>>,
+    profile_resolver: Option<Arc<ProfileResolver>>,
     #[cfg(test)]
     extension_before_dispatch: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
@@ -967,6 +979,7 @@ impl Server {
             projects_path: None,
             auth_token: None,
             extension_control: None,
+            profile_resolver: None,
             #[cfg(test)]
             extension_before_dispatch: None,
             #[cfg(test)]
@@ -1339,6 +1352,10 @@ impl Server {
         control: Arc<nxa_extensions::control::ExtensionControl>,
     ) {
         self.extension_control = Some(control);
+    }
+
+    pub fn set_extension_profiles(&mut self, resolver: Arc<ProfileResolver>) {
+        self.profile_resolver = Some(resolver);
     }
 
     /// Opt into deterministic, unbound sessions for integration tests.
@@ -2177,6 +2194,54 @@ impl Server {
         )
     }
 
+    /// Host-only, non-destructive rewind. Return a new saved identity and
+    /// draft, never submit it or transfer authority from the original.
+    /// Restore the branch explicitly with fresh permissions to continue.
+    pub fn fork_before(
+        &self,
+        id: &str,
+        target: u64,
+        revision: u64,
+        head: u64,
+    ) -> Result<(String, nxa_session::rewind::EditablePrompt), SessionError> {
+        use nxa_session::rewind::{RewindRequest, Settlement};
+        let entry = self
+            .session(id)
+            .ok_or(SessionError::new(404, "session unavailable"))?;
+        let inbox = entry.inbox.lock().expect("inbox lockable");
+        if !inbox.waiting.is_empty()
+            || inbox.watching.is_some()
+            || !self.session_is_reclaimable(&entry)
+        {
+            return Err(SessionError::new(
+                409,
+                "settle active and queued work before branching",
+            ));
+        }
+        let runtime = entry.runtime.lock().expect("runtime lockable");
+        if self.handle.block_on(runtime.has_unconfirmed_work()) {
+            return Err(SessionError::new(409, "session has unconfirmed work"));
+        }
+        let store = runtime
+            .session_store_handle()
+            .filter(SessionStoreHandle::indexed)
+            .ok_or(SessionError::new(
+                409,
+                "indexed session persistence is required",
+            ))?;
+        let (token, destination) = new_session_identity()?;
+        let request = RewindRequest::new(target, revision, head, Settlement::Idle);
+        let draft = store
+            .fork_before(&entry.session, &destination, &request)
+            .map_err(|_| {
+                SessionError::new(
+                    409,
+                    "branch not confirmed; reconcile saved history before retrying",
+                )
+            })?;
+        Ok((token, draft))
+    }
+
     fn cleanup_idle_sessions_at(&self, now: Instant) {
         #[cfg(all(
             feature = "session-tasks-internal",
@@ -2823,6 +2888,29 @@ impl Server {
             Some(entry) => handler(entry),
             None => Some(error_response(404, "unknown session")),
         }
+    }
+
+    /// Trusted operator action only. Reuse the authenticated task owner,
+    /// never an extension-owned runtime or a new command invocation.
+    #[cfg(all(
+        feature = "session-tasks-internal",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    pub fn transfer_foreground(
+        &self,
+        session: &str,
+        run: &RunId,
+        call: &nxa_core::CallId,
+    ) -> Result<Value, SessionError> {
+        let entry = self
+            .task_session(session)
+            .map_err(|error| SessionError::new(error.status, "task authority unavailable"))?;
+        entry
+            .commands
+            .as_ref()
+            .ok_or(SessionError::new(403, "task authority unavailable"))?
+            .transfer_foreground(&entry.session, run, call)
+            .map_err(|error| SessionError::new(409, error.as_str()))
     }
 
     /// Resolves a live session without refreshing its idle activity stamp.
@@ -4748,6 +4836,7 @@ impl Server {
     fn start_inbox_head(self: &Arc<Self>, session: &Arc<Session>, id: &str) -> Response {
         let mut inbox = session.inbox.lock().expect("inbox lockable");
         inbox.expire_children(Instant::now());
+        self.withdraw_revoked_prompts(session, &mut inbox);
         if let Some(PromptReceipt {
             state: PromptReceiptState::Started { run, .. },
             ..
@@ -4844,6 +4933,29 @@ impl Server {
         }
         let mut inbox = session.inbox.lock().expect("inbox lockable");
         self.drain_inbox_locked(session, &mut inbox);
+    }
+
+    fn withdraw_revoked_prompts(&self, session: &Arc<Session>, inbox: &mut SessionInbox) {
+        let mut removed = Vec::new();
+        inbox.waiting.retain(|entry| {
+            if entry
+                .extension_scope
+                .as_ref()
+                .is_some_and(|scope| !self.extension_queue_live(session, scope))
+            {
+                removed.push(entry.id.clone());
+                return false;
+            }
+            true
+        });
+        if !removed.is_empty() {
+            for id in removed {
+                inbox.remember(id, PromptReceiptState::Removed);
+            }
+            inbox.paused = Some("Extension grant no longer authorizes queued work.");
+            inbox.ready = false;
+            session.inbox_changed.notify_waiters();
+        }
     }
 
     fn extension_queue_live(&self, session: &Arc<Session>, scope: &ExtensionQueueScope) -> bool {
@@ -5038,6 +5150,7 @@ impl Server {
 
     fn drain_inbox_locked(self: &Arc<Self>, session: &Arc<Session>, inbox: &mut SessionInbox) {
         inbox.expire_children(Instant::now());
+        self.withdraw_revoked_prompts(session, inbox);
         if !inbox.ready || *session.streaming.lock().expect("stream flag lockable") {
             return;
         }
@@ -5281,6 +5394,22 @@ impl Server {
         });
         #[cfg(unix)]
         let allows_helper_edits = matches!(&input, InboxInput::User(_, _, true));
+        let run_runtime = if let Some(scope) = &extension_scope {
+            let Some(control) = &self.extension_control else {
+                return error_response(403, "extension control unavailable");
+            };
+            let Ok(grant) = control.authorize_session(
+                &scope.token,
+                &scope.installation,
+                nxa_extensions::control::Operation::RunSubmit,
+                &scope.session,
+            ) else {
+                return error_response(403, "extension submission no longer authorized");
+            };
+            run_runtime.with_authority(move || grant.recheck().is_ok())
+        } else {
+            run_runtime
+        };
         // Bind before submit: even a provider completing inline must not race
         // the observer. Never install a projection for operator submissions.
         let projection = extension_scope.as_ref().and_then(|scope| {
@@ -5309,6 +5438,21 @@ impl Server {
                 lifecycle,
             )))
         });
+        let run_runtime = if let Some(profile) = extension_scope
+            .as_ref()
+            .and_then(|scope| scope.profile.as_ref())
+        {
+            if session.model.as_deref() != Some(profile.model()) {
+                return error_response(409, "profile model binding changed");
+            }
+            run_runtime.constrained(nxa_runtime::runtime::RunConstraints {
+                read_only: true,
+                delegate: false,
+                tools: profile.tools().clone(),
+            })
+        } else {
+            run_runtime
+        };
         let run_runtime = if let Some(sink) = projection.clone() {
             run_runtime.with_event_observer(move |event| sink.publish(event))
         } else {

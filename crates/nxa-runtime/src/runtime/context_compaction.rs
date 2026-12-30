@@ -698,6 +698,12 @@ fn task_tool_definitions<'a>(
         .tool_definitions
         .iter()
         .filter(move |spec| !task_tool_excluded(shared, active, spec.id().name()))
+        .filter(move |spec| {
+            active
+                .constraints
+                .as_ref()
+                .is_none_or(|c| c.permits(spec.id().name()))
+        })
         .map(move |spec| task_tool_spec(shared, active, spec))
 }
 
@@ -8235,6 +8241,8 @@ mod tests {
             decision_provider: None,
             hooks: Arc::default(),
             context_source: None,
+            constraints: None,
+            authority: None,
         };
         let active = background_test_active();
         let run = active.run.clone();

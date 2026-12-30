@@ -442,6 +442,25 @@ impl Job {
         })
     }
 
+    pub(crate) fn stop_pending(&self) -> bool {
+        let won = self.completion.send_if_modified(|state| {
+            if !matches!(state, Completion::Pending) {
+                return false;
+            }
+            *state = Completion::ParentStopped;
+            let mut preview = self.preview.lock().expect("child preview lock");
+            preview.status = Some(ChildStatus::Cancelled);
+            preview.text.clear();
+            preview.truncated = false;
+            true
+        });
+        if won {
+            self.revoke_edits();
+            self.cancel.send_replace(true);
+        }
+        won
+    }
+
     fn stop(&self) {
         self.revoke_edits();
         self.completion.send_modify(|state| {
@@ -1001,6 +1020,19 @@ mod tests {
             )),
             other => panic!("unexpected claim: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn stopping_one_pending_child_does_not_consume_a_finished_sibling() {
+        let first = Job::new();
+        let second = Job::new();
+        second.finish(stopped(RunOutcome::Refused, false));
+        assert!(first.stop_pending());
+        assert!(!first.stop_pending());
+        assert!(!second.stop_pending());
+        first.finish(stopped(RunOutcome::Completed, false));
+        assert_eq!(first.take().await, ExplorationWait::ParentStopped);
+        assert!(matches!(second.take().await, ExplorationWait::Finished(_)));
     }
 
     #[tokio::test]
