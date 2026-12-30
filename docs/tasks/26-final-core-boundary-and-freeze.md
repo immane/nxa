@@ -199,8 +199,9 @@ and fixtures in the contracts before freezing them.
   Distinguish an ordinary hook proposal from a delegated decision. Verify
   human-only routing, insufficient evidence denial and redacted reasons.
   In progress: [projection hub](../contracts/07-extension-control.md#8-scoped-observation-engine-e15e17-prototype)
-  handles source loss and late subscribers. Shared operator/extension
-  delivery and runtime hooks still require integration.
+  handles source loss and late subscribers. Opt-in independent SSE uses
+  the committed runtime sequence alongside the operator stream. Run hooks
+  and dispatch callbacks are under integration; joint validation is pending.
 - [ ] **26F — Context.** Provide scoped reads and attributed contributions for
   instructions, documents, memory, references, tool evidence and proposed
   summaries. Enforce revision, expiry, deduplication, trust, priority and

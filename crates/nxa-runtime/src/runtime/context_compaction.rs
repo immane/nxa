@@ -8231,6 +8231,9 @@ mod tests {
         let runtime = Runtime {
             shared,
             provider_override: Some(harness.provider().clone()),
+            observer: None,
+            decision_provider: None,
+            hooks: Arc::default(),
         };
         let active = background_test_active();
         let run = active.run.clone();

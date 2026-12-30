@@ -3,18 +3,82 @@
 //! Transport-neutral control, receipts, observation projection and protocol
 //! helpers live in the `nxa-extensions` crate. This child module only binds
 //! them to Server/Session ownership, runtime admission and the shared
-//! single-reader SSE slot.
+//! single-reader SSE slot or the independently buffered projection.
 
 use std::io::Write;
 use std::net::TcpStream;
 use std::sync::Arc;
 
 use nxa_core::{CommandReply, GetSnapshotCommand, RequestId, RunId};
-use nxa_extensions::observation::{Projection, ProjectionOutcome};
+use nxa_extensions::observation::{PollOutcome, Projection, ProjectionHub, ProjectionOutcome};
 use nxa_runtime::transport::OrderedEventConsumer;
 use serde_json::Value;
 
 use super::*;
+
+/// A single bounded projection retained from admission, independent of
+/// operator consumption. Never hold this lock across socket I/O or auth.
+pub(super) struct IndependentProjection {
+    epoch: u64,
+    lifecycle: bool,
+    state: Mutex<Option<(ProjectionHub, u64)>>,
+    changed: std::sync::Condvar,
+}
+
+impl IndependentProjection {
+    pub(super) fn new(epoch: u64, lifecycle: bool) -> Self {
+        Self {
+            epoch,
+            lifecycle,
+            state: Mutex::new(None),
+            changed: std::sync::Condvar::new(),
+        }
+    }
+
+    pub(super) fn publish(&self, event: &nxa_core::RunEvent) {
+        let mut state = self.state.lock().expect("projection lockable");
+        let (hub, _) = state.get_or_insert_with(|| {
+            let project = if self.lifecycle {
+                Projection::lifecycle
+            } else {
+                Projection::new
+            };
+            let mut hub = ProjectionHub::with_limits(
+                project(self.epoch, event.session().as_str(), event.run().as_str()),
+                1,
+                nxa_extensions::observation::MAX_SUBSCRIBER_EVENTS,
+                nxa_extensions::observation::MAX_SUBSCRIBER_BYTES,
+            );
+            let id = hub.subscribe().expect("fresh projection has capacity");
+            (hub, id)
+        });
+        // Source loss closes the hub and becomes an explicit gap at poll.
+        if !matches!(
+            hub.publish(self.epoch, event),
+            Ok(ProjectionOutcome::Filtered)
+        ) {
+            self.changed.notify_one();
+        }
+    }
+
+    fn next(&self) -> PollOutcome {
+        let mut state = self.state.lock().expect("projection lockable");
+        let poll = |state: &mut Option<(ProjectionHub, u64)>| {
+            state
+                .as_mut()
+                .map_or(PollOutcome::Empty, |(hub, id)| hub.poll(*id))
+        };
+        let outcome = poll(&mut state);
+        if outcome != PollOutcome::Empty {
+            return outcome;
+        }
+        let (mut state, _) = self
+            .changed
+            .wait_timeout(state, SSE_IDLE)
+            .expect("projection lockable");
+        poll(&mut state)
+    }
+}
 
 impl Server {
     /// Experimental scoped SSE event projection. Uses the same single
@@ -91,6 +155,79 @@ impl Server {
             return Some(extension_error(
                 nxa_extensions::control::ControlError::Forbidden,
             ));
+        }
+        if let Some(mode) = request.header("x-nxa-observation") {
+            if mode != "independent-v1" {
+                return Some(error_response(400, "unsupported observation mode"));
+            }
+            let authorized = || {
+                scoped.recheck().is_ok()
+                    && Self::extension_owned(&entry, grant)
+                    && Self::extension_run_owned(&entry, &run, grant, installation, session)
+                    && self
+                        .session(session)
+                        .is_some_and(|live| Arc::ptr_eq(&live, &entry))
+            };
+            drop(admission);
+            if !authorized() {
+                return Some(extension_error(
+                    nxa_extensions::control::ControlError::Forbidden,
+                ));
+            }
+            let projection = {
+                let mut retained = entry.projections.lock().expect("projections lockable");
+                let Some(index) = retained.iter().position(|(id, projection)| {
+                    id == &run && projection.epoch == scoped.generation()
+                }) else {
+                    return Some(error_response(
+                        409,
+                        "projection unavailable; recover with snapshot",
+                    ));
+                };
+                retained.remove(index).expect("matched projection").1
+            };
+            let lifecycle = if projection.lifecycle {
+                match control.authorize_session(
+                    grant,
+                    installation,
+                    nxa_extensions::control::Operation::RunLifecycle,
+                    session,
+                ) {
+                    Ok(view) if view.generation() == projection.epoch => Some(view),
+                    _ => {
+                        return Some(extension_error(
+                            nxa_extensions::control::ControlError::Forbidden,
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
+            let can_deliver =
+                || authorized() && lifecycle.as_ref().is_none_or(|view| view.recheck().is_ok());
+            if !can_deliver() || http::write_sse_headers(stream).is_err() {
+                return None;
+            }
+            loop {
+                let next = projection.next();
+                if !can_deliver() {
+                    break;
+                }
+                let (line, done) = match next {
+                    PollOutcome::Next(event) => {
+                        (format!("data: {}\n\n", event.to_json()), event.terminal)
+                    }
+                    PollOutcome::Empty => (": idle\n\n".to_owned(), false),
+                    PollOutcome::Gap(_) | PollOutcome::Unknown => (
+                        ": projection gap; reconnect with snapshot\n\n".to_owned(),
+                        true,
+                    ),
+                };
+                if stream.write_all(line.as_bytes()).is_err() || done {
+                    break;
+                }
+            }
+            return None;
         }
         {
             let mut streaming = entry.streaming.lock().expect("stream flag lockable");
@@ -459,9 +596,8 @@ impl Server {
                     return error_response(400, "invalid extension request");
                 }
                 match control.discover(grant, installation) {
-                    Ok(view) => json_response(
-                        200,
-                        body_json(serde_json::json!({
+                    Ok(view) => {
+                        let mut capabilities = serde_json::json!({
                             "protocol": { "min": 1, "max": 1 },
                             "features": view.operations,
                             "models": view.models,
@@ -472,8 +608,16 @@ impl Server {
                                 "accepted_runs": view.accepted_runs,
                             },
                             "epoch": view.generation,
-                        })),
-                    ),
+                        });
+                        if let Some(mode) = request.header("x-nxa-observation") {
+                            if mode != "independent-v1" {
+                                return error_response(400, "unsupported observation mode");
+                            }
+                            capabilities["independent_observation"] =
+                                Value::Bool(view.operations.contains(&"run.observe"));
+                        }
+                        json_response(200, body_json(capabilities))
+                    }
                     Err(error) => extension_error(error),
                 }
             }

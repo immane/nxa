@@ -300,6 +300,7 @@ pub struct Session {
     /// alone, so an extension cannot inspect, observe, cancel or steer a
     /// trusted operator's run in the same session.
     extension_runs: Mutex<VecDeque<(RunId, ExtensionQueueScope)>>,
+    projections: Mutex<VecDeque<(RunId, Arc<extension::IndependentProjection>)>>,
 }
 
 const MAX_EXTENSION_RUNS: usize = 32;
@@ -1876,6 +1877,7 @@ impl Server {
             extension_owner: Mutex::new(extension_owner.map(str::to_owned)),
             scoped_observed: Mutex::new(VecDeque::new()),
             extension_runs: Mutex::new(VecDeque::new()),
+            projections: Mutex::new(VecDeque::new()),
         });
         let mut sessions = self.sessions.lock().expect("sessions lockable");
         #[cfg(all(
@@ -5279,6 +5281,39 @@ impl Server {
         });
         #[cfg(unix)]
         let allows_helper_edits = matches!(&input, InboxInput::User(_, _, true));
+        // Bind before submit: even a provider completing inline must not race
+        // the observer. Never install a projection for operator submissions.
+        let projection = extension_scope.as_ref().and_then(|scope| {
+            let grant = self
+                .extension_control
+                .as_ref()?
+                .authorize_session(
+                    &scope.token,
+                    &scope.installation,
+                    nxa_extensions::control::Operation::RunObserve,
+                    &scope.session,
+                )
+                .ok()?;
+            let lifecycle = self
+                .extension_control
+                .as_ref()?
+                .authorize_session(
+                    &scope.token,
+                    &scope.installation,
+                    nxa_extensions::control::Operation::RunLifecycle,
+                    &scope.session,
+                )
+                .is_ok_and(|view| view.generation() == grant.generation());
+            Some(Arc::new(extension::IndependentProjection::new(
+                grant.generation(),
+                lifecycle,
+            )))
+        });
+        let run_runtime = if let Some(sink) = projection.clone() {
+            run_runtime.with_event_observer(move |event| sink.publish(event))
+        } else {
+            run_runtime
+        };
         #[cfg(unix)]
         let reply = self.handle.block_on(async {
             match input {
@@ -5381,6 +5416,13 @@ impl Server {
                 runs.push_back((run.clone(), scope.clone()));
                 while runs.len() > MAX_EXTENSION_RUNS {
                     runs.pop_front();
+                }
+                if let Some(projection) = projection {
+                    let mut retained = session.projections.lock().expect("projections lockable");
+                    retained.push_back((run.clone(), projection));
+                    while retained.len() > MAX_RETAINED_STREAMS {
+                        retained.pop_front();
+                    }
                 }
             }
             if let (Some(id), Some(input)) = (queue_id, original) {

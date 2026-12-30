@@ -232,6 +232,28 @@ fallback. Record source, outcome and a safe reason. The provider's optional
 `reason` (up to 512 characters) is untrusted; redact before recording and
 render as inert text. It never changes the decision or creates a reusable grant.
 
+### Host lifecycle gates (26E, experimental)
+
+The host registers the point, required flag and timeout, never the peer.
+At most eight callbacks run per point, in registration order, each for
+at most five seconds within the remaining run deadline. Cancellation drops
+the pending request. Timeout, disconnect and malformed outcomes deny a
+required gate. Optional failures are discarded. A valid denial at either
+kind of gate wins. Do not wait for cleanup, close or cancellation callbacks.
+
+| Point | Permitted proposals |
+| --- | --- |
+| Run/turn entry, request, pre-dispatch tool, tracked write, task and session entry | Continue, suggest, deny, require approval |
+| Context assembly or compaction | As above, plus an attributed contribution under a separate context budget |
+| Response, tool, decision or task result review | Continue, suggest, deny further work |
+| Turn result or normal completion | Also request bounded continuation (two turns per proposal, four total, subject to run limits) |
+| Close and cleanup | Continue or suggest only; never block cleanup |
+
+The runtime adapter denies escalations without a matching approval route.
+Result review cannot rewrite the recorded effect. The gate-only adapter
+rejects required data or continuation proposals without a budgeted consumer.
+These host interfaces confer no additional features on `transport.check.v1`.
+
 ## Operation identity and receipts
 
 For future side-effecting Control operations (26G–I), embed `Operation`

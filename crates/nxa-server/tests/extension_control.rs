@@ -3332,3 +3332,232 @@ fn extension_owned_development_session_has_no_task_views() {
         403
     );
 }
+
+struct LiveSse {
+    stream: TcpStream,
+    buffered: Vec<u8>,
+    raw: Vec<u8>,
+}
+
+impl LiveSse {
+    fn next_event(&mut self) -> Value {
+        loop {
+            if let Some(index) = self
+                .buffered
+                .windows(2)
+                .position(|window| window == b"\n\n")
+            {
+                let frame: Vec<u8> = self.buffered.drain(..index + 2).collect();
+                for line in String::from_utf8_lossy(&frame[..index]).lines() {
+                    if let Some(payload) = line.strip_prefix("data: ") {
+                        return serde_json::from_str(payload).expect("SSE event is JSON");
+                    }
+                }
+                continue;
+            }
+            let mut chunk = [0u8; 4096];
+            let read = self.stream.read(&mut chunk).expect("reads SSE");
+            assert!(read > 0, "SSE ended before the terminal event");
+            self.raw.extend_from_slice(&chunk[..read]);
+            self.buffered.extend_from_slice(&chunk[..read]);
+        }
+    }
+}
+
+fn open_sse(port: u16, path: &str, headers: &[(String, String)]) -> LiveSse {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("SSE connects");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("SSE timeout");
+    let mut request = format!("GET {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\n");
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .expect("SSE request writes");
+    let mut response = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(index) = response.windows(4).position(|window| window == b"\r\n\r\n") {
+            break index;
+        }
+        let read = stream.read(&mut chunk).expect("reads SSE headers");
+        assert!(read > 0, "SSE closed before response headers");
+        response.extend_from_slice(&chunk[..read]);
+    };
+    let head = String::from_utf8_lossy(&response[..header_end]);
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|value| value.parse().ok())
+        .expect("SSE status");
+    assert_eq!(status, 200, "SSE attach refused: {head}");
+    assert!(
+        head.to_ascii_lowercase().contains("text/event-stream"),
+        "unexpected SSE headers: {head}"
+    );
+    let remainder = response[header_end + 4..].to_vec();
+    LiveSse {
+        stream,
+        raw: remainder.clone(),
+        buffered: remainder,
+    }
+}
+
+fn drain_sse_to_terminal(sse: &mut LiveSse, mut events: Vec<Value>) -> Vec<Value> {
+    loop {
+        let event = sse.next_event();
+        let terminal = event["terminal"].as_bool() == Some(true);
+        events.push(event);
+        if terminal {
+            return events;
+        }
+    }
+}
+
+#[test]
+fn independent_scoped_projection_and_operator_sse_overlap_for_same_run() {
+    let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
+    let (release_tx, release_rx) = mpsc::sync_channel(0);
+    let (base, mock) = serve_mock_with_rejection(1_048_576, move |_| {
+        let _ = arrived_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_secs(10));
+        false
+    });
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let token = issue_grant(
+        &control,
+        "planner",
+        "project-1",
+        1,
+        all_operations(),
+        1,
+        1,
+        50_000,
+    );
+    let (port, _, _) = spawn(Arc::clone(&control), &base);
+
+    let mut independent_headers = extension_headers(&token, INSTALLATION, None);
+    independent_headers.push(("x-nxa-observation".to_owned(), "independent-v1".to_owned()));
+    let (status, bytes) = request_bytes(
+        port,
+        "GET",
+        "/extensions/v1/capabilities",
+        &independent_headers,
+        None,
+    );
+    let capabilities = parse(&bytes);
+    assert_eq!(status, 200, "{capabilities}");
+    assert_eq!(
+        capabilities["independent_observation"],
+        json!(true),
+        "{capabilities}"
+    );
+
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &token,
+        INSTALLATION,
+        Some("create-independent-observation"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session").to_owned();
+    let (status, submitted) = extension_request(
+        port,
+        "POST",
+        &format!("/extensions/v1/sessions/{session}/runs"),
+        &token,
+        INSTALLATION,
+        Some("submit-independent-observation"),
+        Some(r#"{"input":"private prompt canary"}"#),
+    );
+    assert_eq!(status, 201, "{submitted}");
+    let run = submitted["run"].as_str().expect("run").to_owned();
+    arrived_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("provider reached");
+
+    let scoped_path = format!("/extensions/v1/sessions/{session}/runs/{run}/events");
+    let mut projection = open_sse(port, &scoped_path, &independent_headers);
+    let first_projection = projection.next_event();
+    assert_eq!(
+        first_projection["kind"], "run.started",
+        "{first_projection}"
+    );
+    assert_eq!(first_projection["cursor"], 0);
+    assert_eq!(first_projection["epoch"], 1);
+    assert_eq!(first_projection["session"], session);
+    assert_eq!(first_projection["run"], run);
+
+    let operator_path = format!("/sessions/{session}/runs/{run}/events");
+    let operator_headers = vec![("authorization".to_owned(), format!("Bearer {BEARER}"))];
+    let mut operator = open_sse(port, &operator_path, &operator_headers);
+    let first_operator = operator.next_event();
+    assert_eq!(first_operator["kind"], "run-started", "{first_operator}");
+
+    release_tx.send(()).expect("release blocked provider");
+    let projection_events = drain_sse_to_terminal(&mut projection, vec![first_projection]);
+    let operator_events = drain_sse_to_terminal(&mut operator, vec![first_operator]);
+
+    let terminal = projection_events.last().expect("projection terminal");
+    assert_eq!(terminal["kind"], "run.finished");
+    assert_eq!(terminal["terminal"], true);
+    assert_eq!(terminal["detail"]["outcome"], "completed");
+    for (index, event) in projection_events.iter().enumerate() {
+        assert_eq!(event["cursor"], index);
+        assert_eq!(event["session"], session);
+        assert_eq!(event["run"], run);
+        assert!(
+            matches!(
+                event["kind"].as_str(),
+                Some(
+                    "run.started"
+                        | "usage.updated"
+                        | "context.reduced"
+                        | "approval.required"
+                        | "run.finished"
+                )
+            ),
+            "unexpected projection kind {event}"
+        );
+        assert_eq!(event["terminal"], index + 1 == projection_events.len());
+    }
+    let projection_text = String::from_utf8_lossy(&projection.raw);
+    assert!(!projection_text.contains("private prompt canary"));
+    assert!(!projection_text.contains("mock says hi"));
+    assert_no_secret(&projection.raw, &token, INSTALLATION);
+
+    let operator_terminal = operator_events.last().expect("operator terminal");
+    assert_eq!(operator_terminal["kind"], "run-finished");
+    assert_eq!(operator_terminal["terminal"], true);
+    assert_eq!(operator_terminal["detail"]["outcome"], "completed");
+    let operator_text: Vec<&str> = operator_events
+        .iter()
+        .filter(|event| event["kind"] == "assistant-text")
+        .filter_map(|event| event["detail"]["text"].as_str())
+        .collect();
+    assert_eq!(operator_text, ["mock says hi"]);
+    assert!(
+        String::from_utf8_lossy(&operator.raw).contains("mock says hi"),
+        "operator stream omitted full model output"
+    );
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+
+    drop(projection);
+    drop(operator);
+    let (status, raw) = request_bytes(port, "GET", &scoped_path, &independent_headers, None);
+    assert_eq!(
+        status,
+        409,
+        "repeated independent observation must be refused: {}",
+        String::from_utf8_lossy(&raw)
+    );
+    assert_no_secret(&raw, &token, INSTALLATION);
+}

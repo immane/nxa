@@ -184,7 +184,7 @@ adapter is isolated in `nxa-server::server::extension` and is enabled only by
 the trusted host API `Server::set_extension_control`; no CLI flag installs it.
 `nxa-headless` keeps its separate v1 stdio profile and never installs this
 control plane.
-It implements a closed eight-operation matrix; each feature is advertised only
+It implements the following operation matrix; each feature is advertised only
 when included in the grant:
 
 | Operation | Target | Additional checks | Not granted |
@@ -248,10 +248,32 @@ inspection record of the accepted request for explicit reconciliation.
 `reconcile_operation` and `retire_scope` are host APIs, not reachable over
 HTTP, and never return signatures, response bodies or secrets.
 
-**Known limits:** capabilities are projected from the adapter and only cover
-the eight operations above. Revoking does not cancel an already dispatched
+**Independent observation (26E).** Request discovery with
+`X-NXA-Observation: independent-v1` (the default response stays closed).
+When discovery reports
+`independent_observation:true`, a `run.observe` holder may add
+`X-NXA-Observation: independent-v1` to the existing scoped SSE GET.
+The operator uses the original full stream normally. The independent
+subscriber consumes no operator events, takes no operator stream slot and
+does not mark inbox delivery complete. The operator remains responsible for
+draining its own stream. The original scoped request without this header
+retains single-reader behavior. Reject duplicate or unknown selectors.
+
+One independent stream per owned run is buffered from admission (two
+unclaimed runs retained per session). Check ownership, generation and
+grant at attachment and before delivery. Once claimed, an independent
+stream is not replayable. A second claim or eviction returns 409. A gap
+comment or EOF without terminal requires an independently authorized
+snapshot. Each stream has the [projection bounds](#8-scoped-observation-engine-e15e17-prototype).
+The additional `run.lifecycle.v1` grant enables `model.started`,
+`model.finished`, `model.retrying`, `model.discarded` (opaque `turn` only),
+`tool.started`, `tool.finished`, `task.delivered`, `run.steered` (empty
+detail) on this stream. It does not replace `run.observe`. Never expose
+prompt text, reasoning, arguments, tool output or approval tokens.
+
+**Known limits:** Revoking does not cancel an already dispatched
 active run (queued follow-ups are withdrawn before dispatch). The HTTP
-observation route is deliberately single-reader with
+default observation route is deliberately single-reader with
 legacy SSE and exposes a per-attachment projected cursor, not the transport
 engine's in-memory multi-subscriber fan-out or a durable event log; durable
 records cover scoped operation receipts and generation floors, not

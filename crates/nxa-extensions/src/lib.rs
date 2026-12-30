@@ -9,5 +9,6 @@
 #![forbid(unsafe_code)]
 
 pub mod control;
+pub use nxa_core::hooks;
 pub mod observation;
 pub mod protocol;

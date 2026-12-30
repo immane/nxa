@@ -72,6 +72,7 @@ pub enum ProjectionOutcome {
 }
 
 pub struct Projection {
+    lifecycle: bool,
     epoch: u64,
     session: String,
     run: String,
@@ -85,6 +86,7 @@ impl Projection {
     #[must_use]
     pub fn new(epoch: u64, session: &str, run: &str) -> Self {
         Self {
+            lifecycle: false,
             epoch,
             session: session.to_owned(),
             run: run.to_owned(),
@@ -92,6 +94,16 @@ impl Projection {
             terminal: false,
             last_source: None,
             seen: VecDeque::new(),
+        }
+    }
+
+    /// Add redacted transition facts only for explicitly selected independent
+    /// streams. The original scoped stream keeps its closed event vocabulary.
+    #[must_use]
+    pub fn lifecycle(epoch: u64, session: &str, run: &str) -> Self {
+        Self {
+            lifecycle: true,
+            ..Self::new(epoch, session, run)
         }
     }
 
@@ -156,6 +168,33 @@ impl Projection {
                     "error": finished.error().map(nxa_core::AgentError::message),
                 }),
             },
+            _ if self.lifecycle => {
+                let kind = match payload {
+                    EventPayload::UserSteered { .. } => "run.steered",
+                    EventPayload::ChildDelivered(_) => "task.delivered",
+                    EventPayload::ModelRequestStarted { .. } => "model.started",
+                    EventPayload::ModelRequestFinished { .. } => "model.finished",
+                    EventPayload::ModelResponseDiscarded { .. } => "model.discarded",
+                    EventPayload::ModelRequestRetrying { .. } => "model.retrying",
+                    EventPayload::ToolStarted(_) => "tool.started",
+                    EventPayload::ToolFinished(_) => "tool.finished",
+                    _ => return Ok(None),
+                };
+                let detail = match payload {
+                    EventPayload::ModelRequestStarted { turn, .. }
+                    | EventPayload::ModelRequestFinished { turn, .. }
+                    | EventPayload::ModelResponseDiscarded { turn, .. }
+                    | EventPayload::ModelRequestRetrying { turn, .. } => {
+                        json!({"turn": turn.as_str()})
+                    }
+                    _ => json!({}),
+                };
+                ProjectionBody {
+                    kind,
+                    terminal: false,
+                    detail,
+                }
+            }
             _ => return Ok(None),
         };
         let bytes = serde_json::to_vec(&mapped.detail).map_err(|_| ProjectionError::Limit)?;

@@ -44,6 +44,7 @@ pub enum Operation {
     RunCancel,
     RunSnapshot,
     RunObserve,
+    RunLifecycle,
     QueueAdd,
     RunSteer,
     SessionRestore,
@@ -57,6 +58,7 @@ impl Operation {
             "run.cancel" => Some(Self::RunCancel),
             "run.snapshot" => Some(Self::RunSnapshot),
             "run.observe" => Some(Self::RunObserve),
+            "run.lifecycle.v1" => Some(Self::RunLifecycle),
             "queue.add" => Some(Self::QueueAdd),
             "run.steer" => Some(Self::RunSteer),
             "session.restore" => Some(Self::SessionRestore),
@@ -71,6 +73,7 @@ impl Operation {
             Self::RunCancel => "run.cancel",
             Self::RunSnapshot => "run.snapshot",
             Self::RunObserve => "run.observe",
+            Self::RunLifecycle => "run.lifecycle.v1",
             Self::QueueAdd => "queue.add",
             Self::RunSteer => "run.steer",
             Self::SessionRestore => "session.restore",
@@ -1359,7 +1362,10 @@ impl ScopedSession {
             self.operation,
             now_ms,
         )?;
-        if grant.spec.expires_ms != self.expires_ms || !grant.sessions.contains(&self.session) {
+        if grant.spec.generation != self.generation
+            || grant.spec.expires_ms != self.expires_ms
+            || !grant.sessions.contains(&self.session)
+        {
             return Err(ControlError::Forbidden);
         }
         Ok(())
@@ -2349,7 +2355,9 @@ pub fn normalized_request(
         Operation::QueueAdd => (1, &["input", "profile", "submission_id"]),
         Operation::RunSteer => (2, &["input", "profile", "submission_id"]),
         Operation::SessionRestore => (1, &["provider", "model"]),
-        Operation::RunSnapshot | Operation::RunObserve => return Err(ControlError::Invalid),
+        Operation::RunSnapshot | Operation::RunObserve | Operation::RunLifecycle => {
+            return Err(ControlError::Invalid);
+        }
     };
     if targets.len() != expected_targets
         || fields.len() != expected_fields.len()
