@@ -2,6 +2,7 @@
 //! No HTTP route or transport capability installs a broker.
 
 use nxa_core::{ApprovalBinding, SessionId, ToolAccess};
+use nxa_extensions::contribution::{self, ContextProjection, ContextRef, DecisionContexts};
 use nxa_extensions::decision::*;
 use nxa_runtime::runtime::{DecisionFuture, DecisionProvider, DispatchPermit};
 use std::sync::{Arc, Mutex};
@@ -20,7 +21,7 @@ pub struct Proposal {
     pub delegated: bool,
     pub preview: String,
     pub resources: Vec<String>,
-    pub context_ref: Option<String>,
+    pub context: Option<ContextProjection>,
     pub deadline: Instant,
 }
 
@@ -32,14 +33,71 @@ pub type Answer =
 /// the runtime. Audit receives only the bounded host record.
 pub trait DecisionHost: Send + Sync {
     fn project(&self, id: &str, session: &SessionId, call: &ApprovalBinding) -> Option<Proposal>;
-    fn ask(&self, provider: &ProviderBinding, request: &DecisionRequest) -> Answer;
+    fn ask(
+        &self,
+        provider: &ProviderBinding,
+        request: &DecisionRequest,
+        context: Option<DecisionRead>,
+    ) -> Answer;
     fn record(&self, record: DecisionRecord);
     /// Withdraw any outstanding callback and context reference, including
     /// when cancellation drops a future before its first poll.
     fn withdraw(&self, id: &str);
 }
 
-pub struct Broker(pub Arc<dyn DecisionHost>);
+/// Frozen by the trusted owner at run admission, independently of proposals.
+pub struct Broker {
+    pub host: Arc<dyn DecisionHost>,
+    pub initiator: AuthorityContext,
+    pub provider: ProviderBinding,
+    pub operation: String,
+    pub dependencies: Vec<DependencyBinding>,
+}
+
+#[derive(Clone)]
+pub struct DecisionRead {
+    contexts: Arc<Mutex<DecisionContexts>>,
+    reference: ContextRef,
+    provider: contribution::ProviderBinding,
+    binding: DecisionBinding,
+    state: Arc<Mutex<CurrentState>>,
+    start: Instant,
+}
+
+impl DecisionRead {
+    /// The adapter authenticates the reader; the opaque ID alone grants nothing.
+    pub fn read(
+        &self,
+        reader: &ProviderBinding,
+        decision: &str,
+        reference: &str,
+    ) -> Option<ContextProjection> {
+        if reader != &self.binding.provider || reference != self.reference.as_str() {
+            return None;
+        }
+        let live = self.state.lock().ok()?;
+        let mut contexts = self.contexts.lock().ok()?;
+        contexts
+            .read(
+                &self.reference,
+                decision,
+                &self.provider,
+                self.start.elapsed().as_millis() as u64,
+                || {
+                    live.binding == self.binding
+                        && live.context_access_granted
+                        && !live.initiator_revoked
+                        && !live.provider_revoked
+                        && !live.cancelled
+                        && !live.disconnected
+                        && live.budget_available
+                        && live.evidence == EvidenceState::Sufficient
+                },
+            )
+            .ok()
+            .cloned()
+    }
+}
 
 impl Broker {
     /// Only the trusted composition root can install this per-submission
@@ -49,10 +107,42 @@ impl Broker {
     }
 }
 
-struct Withdrawal(Arc<dyn DecisionHost>, String);
+struct Withdrawal(Arc<dyn DecisionHost>, String, Option<DecisionRead>);
+
+/// Moves with the dispatch permit so cancellation during persistence also
+/// settles the decision, without recording an allow before consumption.
+struct Audit {
+    host: Arc<dyn DecisionHost>,
+    id: String,
+    pending: Option<DenialReason>,
+}
+
+impl Audit {
+    fn finish(mut self, record: DecisionRecord) {
+        self.pending = None;
+        self.host.record(record);
+    }
+}
+
+impl Drop for Audit {
+    fn drop(&mut self) {
+        if let Some(reason) = self.pending {
+            self.host.record(DecisionRecord::denied(
+                &self.id,
+                DecisionSource::Engine,
+                reason,
+            ));
+        }
+    }
+}
 
 impl Drop for Withdrawal {
     fn drop(&mut self) {
+        if let Some(read) = &self.2
+            && let Ok(mut contexts) = read.contexts.lock()
+        {
+            contexts.settle(&self.1);
+        }
         self.0.withdraw(&self.1);
     }
 }
@@ -65,13 +155,25 @@ impl DecisionProvider for Broker {
         access: ToolAccess,
         deadline: Instant,
     ) -> DecisionFuture {
-        let host = self.0.clone();
+        let host = self.host.clone();
+        let expected = (
+            self.initiator.clone(),
+            self.provider.clone(),
+            self.operation.clone(),
+            self.dependencies.clone(),
+        );
         let session = session.clone();
         let call = call.clone();
+        let id = format!("decision-{}", call.approval().as_str());
+        let mut audit = Audit {
+            host: host.clone(),
+            id: id.clone(),
+            pending: Some(DenialReason::Cancelled),
+        };
+        let mut withdrawal = Withdrawal(host.clone(), id.clone(), None);
         Box::pin(async move {
             let start = Instant::now();
-            let id = format!("decision-{}", call.approval().as_str());
-            let withdrawal = Withdrawal(host.clone(), id.clone());
+            audit.pending = Some(DenialReason::InvalidRequest);
             let proposal = host.project(&id, &session, &call)?;
             let state = proposal.state.lock().ok()?.clone();
             let binding = &state.binding;
@@ -96,7 +198,12 @@ impl DecisionProvider for Broker {
                 externally_delegated: proposal.delegated,
                 provider: binding.provider.readiness(true),
             });
+            audit.pending = Some(DenialReason::HardDenied);
             if route != PolicyRoute::AskDecisionProvider
+                || binding.initiator != expected.0
+                || binding.provider != expected.1
+                || binding.operation != expected.2
+                || binding.dependencies != expected.3
                 || binding.session != session.as_str()
                 || binding.run != call.run().as_str()
                 || binding.call != call.call().as_str()
@@ -110,18 +217,49 @@ impl DecisionProvider for Broker {
             {
                 return None;
             }
+            audit.pending = Some(DenialReason::InsufficientEvidence);
             let deadline_ms = deadline
                 .min(proposal.deadline)
                 .saturating_duration_since(start)
                 .as_millis()
                 .min(u128::from(MAX_TIMEOUT_MS)) as u64;
+            if let Some(projection) = proposal.context {
+                if !state.context_access_granted {
+                    return None;
+                }
+                let p = &binding.provider;
+                let provider = contribution::ProviderBinding::new(
+                    &p.principal,
+                    &p.installation,
+                    &p.connection,
+                    p.grant_generation,
+                )
+                .ok()?;
+                let scope =
+                    contribution::DecisionBinding::new(&id, provider.clone(), deadline_ms).ok()?;
+                let mut contexts = DecisionContexts::new();
+                let reference = contexts
+                    .issue(scope, projection, start.elapsed().as_millis() as u64)
+                    .ok()?;
+                withdrawal.2 = Some(DecisionRead {
+                    contexts: Arc::new(Mutex::new(contexts)),
+                    reference,
+                    provider,
+                    binding: binding.clone(),
+                    state: proposal.state.clone(),
+                    start,
+                });
+            }
             let request = DecisionRequest {
                 id,
                 tool: binding.tool.clone(),
                 action,
                 resources: proposal.resources,
                 effects: vec![effect, DecisionEffect::Unknown],
-                context_ref: proposal.context_ref,
+                context_ref: withdrawal
+                    .2
+                    .as_ref()
+                    .map(|read| read.reference.as_str().to_owned()),
                 preview: proposal.preview,
                 timeout_ms: deadline_ms,
             };
@@ -139,25 +277,37 @@ impl DecisionProvider for Broker {
             let mut request = pending.request().clone();
             request.timeout_ms = pending.remaining_timeout_ms(start.elapsed().as_millis() as u64)?;
             let expires = start + std::time::Duration::from_millis(deadline_ms);
-            let (responder, bytes) = tokio::time::timeout(
+            audit.pending = Some(DenialReason::Cancelled);
+            let answer = tokio::time::timeout(
                 expires.saturating_duration_since(Instant::now()),
-                host.ask(&pending.binding().provider, &request),
+                host.ask(&pending.binding().provider, &request, withdrawal.2.clone()),
             )
-            .await
-            .ok()??;
+            .await;
             drop(withdrawal);
-            if responder != pending.binding().provider || Instant::now() >= expires {
+            audit.pending = Some(DenialReason::Expired);
+            if Instant::now() >= expires {
                 return None;
             }
+            let answer = answer.ok()?;
+            audit.pending = Some(DenialReason::Disconnected);
+            let (responder, bytes) = answer?;
+            if responder != pending.binding().provider {
+                audit.pending = Some(DenialReason::ChangedProvider);
+                drop(audit);
+                return None;
+            }
+            audit.pending = Some(DenialReason::MalformedReply);
             let reply = DecisionReply::parse_json(&bytes).ok()?;
             if reply.id() != pending.id() || reply.decision() != DecisionValue::Allow {
-                host.record(
+                let live = proposal.state.lock().ok()?.clone();
+                audit.finish(
                     pending
-                        .resolve(start.elapsed().as_millis() as u64, &reply, &state)
+                        .resolve(start.elapsed().as_millis() as u64, &reply, &live)
                         .into_record(),
                 );
                 return None;
             }
+            audit.pending = Some(DenialReason::Cancelled);
             let permit: DispatchPermit = Box::new(move || {
                 let Ok(current) = proposal.state.lock() else {
                     return false;
@@ -165,7 +315,7 @@ impl DecisionProvider for Broker {
                 let result = pending.resolve(start.elapsed().as_millis() as u64, &reply, &current);
                 drop(current);
                 let allow = result.is_allowed();
-                host.record(result.into_record());
+                audit.finish(result.into_record());
                 allow
             });
             Some(permit)

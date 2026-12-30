@@ -773,6 +773,7 @@ pub struct CurrentState {
     pub budget_available: bool,
 }
 
+#[cfg(test)]
 impl CurrentState {
     /// Healthy continuation of an already valid binding. Callers flip flags
     /// as live authority, cancellation, connection, evidence or budget change.

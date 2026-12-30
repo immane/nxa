@@ -461,6 +461,39 @@ impl ContributionStore {
         self.entries.get(&DedupKey::new(attribution, key))
     }
 
+    /// Builds the exact candidate `admit` would store without mutating this
+    /// store. Hosts use the detached snapshot to invoke external authorization
+    /// predicates before acquiring the store lock for real admission.
+    pub fn preview_admission(
+        &self,
+        authority: &ContributionAuthority,
+        draft: &ContributionDraft,
+        now_ms: u64,
+    ) -> Result<Contribution, ContributionError> {
+        let mut preview = Self {
+            scope: self.scope.clone(),
+            limits: self.limits,
+            entries: self.entries.clone(),
+            next_order: self.next_order,
+        };
+        preview.admit(authority.clone(), draft.clone(), now_ms)?;
+        preview
+            .get(authority.attribution(), &draft.key)
+            .cloned()
+            .ok_or(ContributionError::Conflict)
+    }
+
+    /// Snapshot of live entries for external authorization outside the store
+    /// lock. Callers pass the accepted snapshots to [`Self::select_approved`].
+    #[must_use]
+    pub fn live_candidates(&self, now_ms: u64) -> Vec<Contribution> {
+        self.entries
+            .values()
+            .filter(|entry| entry.expires_at_ms > now_ms)
+            .cloned()
+            .collect()
+    }
+
     pub fn admit(
         &mut self,
         authority: ContributionAuthority,
@@ -565,12 +598,41 @@ impl ContributionStore {
     /// skipped so a smaller lower-priority item may still fit.
     #[must_use]
     pub fn select(&self, now_ms: u64, budget: Budget) -> Selection<'_> {
+        self.select_matching(now_ms, budget, |_| true)
+    }
+
+    /// Budget selection restricted to snapshots previously approved by an
+    /// external predicate. Exact snapshot equality rejects replaced, removed
+    /// or expired entries; the predicate must already have run outside the
+    /// store lock.
+    #[must_use]
+    pub fn select_approved(
+        &self,
+        now_ms: u64,
+        budget: Budget,
+        approved: &[Contribution],
+    ) -> Selection<'_> {
+        self.select_matching(now_ms, budget, |entry| {
+            approved.iter().any(|candidate| candidate == entry)
+        })
+    }
+
+    fn select_matching(
+        &self,
+        now_ms: u64,
+        budget: Budget,
+        include: impl Fn(&Contribution) -> bool,
+    ) -> Selection<'_> {
+        let expired = self
+            .entries
+            .values()
+            .filter(|entry| entry.expires_at_ms <= now_ms)
+            .count();
         let mut live: Vec<&Contribution> = self
             .entries
             .values()
-            .filter(|entry| entry.expires_at_ms > now_ms)
+            .filter(|entry| entry.expires_at_ms > now_ms && include(*entry))
             .collect();
-        let expired = self.entries.len() - live.len();
         live.sort_by(|left, right| {
             right
                 .is_trusted_instruction()
@@ -1403,5 +1465,53 @@ mod tests {
         contexts.issue(sweeping, projection(), 100).unwrap();
         assert_eq!(contexts.expire(2_000), 1);
         assert!(contexts.is_empty());
+    }
+
+    #[test]
+    fn preview_is_detached_and_approved_selection_budgets_only_approved_entries() {
+        let mut store = store(ContributionLimits::default());
+        let authority = authority("extension", 1, "extension", Trust::Untrusted);
+        let high = draft(
+            ContributionKind::Document,
+            "high",
+            1,
+            "a much longer high-priority body",
+            200,
+            1_000,
+        );
+        let preview = store.preview_admission(&authority, &high, 0).unwrap();
+        assert!(store.is_empty(), "preview must not admit");
+        assert_eq!(preview.key(), "high");
+        store.admit(authority.clone(), high, 0).unwrap();
+        let admitted_high = store.get(authority.attribution(), "high").unwrap().clone();
+        assert_eq!(preview, admitted_high);
+
+        let low = draft(ContributionKind::Document, "low", 1, "short", 1, 1_000);
+        store.admit(authority.clone(), low.clone(), 0).unwrap();
+        let admitted_low = store.get(authority.attribution(), "low").unwrap().clone();
+        let budget = Budget {
+            max_bytes: admitted_high.cost().bytes,
+            max_tokens: admitted_high.cost().tokens,
+        };
+        let selected = store.select_approved(0, budget, std::slice::from_ref(&admitted_low));
+        assert_eq!(key_strings(&selected), ["low"]);
+        assert_eq!(selected.used.bytes, admitted_low.cost().bytes);
+
+        let mut replacement = low;
+        replacement.revision = 2;
+        replacement.content = "updated".into();
+        store.admit(authority, replacement, 0).unwrap();
+        let stale = store.select_approved(
+            0,
+            Budget {
+                max_bytes: 10_000,
+                max_tokens: 10_000,
+            },
+            &[admitted_low],
+        );
+        assert!(
+            stale.contributions.is_empty(),
+            "an approved snapshot cannot authorize a replaced revision"
+        );
     }
 }
