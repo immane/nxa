@@ -799,6 +799,34 @@ pub fn demo_session(limits: nxa_core::Limits) -> io::Result<(InProcessSession, E
     Ok((InProcessSession::from_runtime(runtime), streams))
 }
 
+fn local_tools_mode(
+    session_config: &SessionConfig,
+    canonical: std::path::PathBuf,
+) -> io::Result<nxa_bootstrap::session::ToolsMode> {
+    use nxa_bootstrap::session::ToolsMode;
+    use nxa_config::PermissionMode;
+
+    let permission = session_config.settings.permission_mode();
+    if session_config.strict_tools || permission == Some(PermissionMode::Strict) {
+        return Ok(ToolsMode::RealFiles { root: canonical });
+    }
+    if permission == Some(PermissionMode::Unrestricted) {
+        #[cfg(unix)]
+        {
+            return Ok(ToolsMode::Unrestricted { root: canonical });
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = canonical;
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "unrestricted local tools are unavailable on this platform",
+            ));
+        }
+    }
+    Ok(ToolsMode::Development { root: canonical })
+}
+
 /// Production composition over the startup configuration: the provider
 /// resolves per run from the slot's selection, and file reads/writes are
 /// real and jailed to the startup root (`--tools-root`, else the working
@@ -872,15 +900,7 @@ pub fn build_live_runtime_with_store(
                         "tools root is unusable",
                     ));
                 }
-                let mode = if session_config.strict_tools {
-                    nxa_bootstrap::session::ToolsMode::RealFiles {
-                        root: canonical.clone(),
-                    }
-                } else {
-                    nxa_bootstrap::session::ToolsMode::Development {
-                        root: canonical.clone(),
-                    }
-                };
+                let mode = local_tools_mode(session_config, canonical.clone())?;
                 (mode, Some(canonical))
             }
         },
@@ -1124,6 +1144,66 @@ mod tests {
             workload_image: None,
             demo: false,
         }
+    }
+
+    #[test]
+    fn local_tools_mode_uses_unrestricted_only_when_explicitly_resolved() {
+        let workspace = std::path::PathBuf::from("/workspace");
+        let config_path = Path::new("/tmp/nxa-tui-config.json");
+        let mode = |session_config: &SessionConfig| {
+            local_tools_mode(session_config, workspace.clone()).unwrap()
+        };
+        assert_eq!(
+            mode(&template(&workspace, config_path)),
+            nxa_bootstrap::session::ToolsMode::Development {
+                root: workspace.clone()
+            }
+        );
+
+        let mut legacy_strict = template(&workspace, config_path);
+        legacy_strict.strict_tools = true;
+        assert_eq!(
+            mode(&legacy_strict),
+            nxa_bootstrap::session::ToolsMode::RealFiles {
+                root: workspace.clone()
+            }
+        );
+
+        let mut explicit_strict = template(&workspace, config_path);
+        explicit_strict
+            .settings
+            .resolve_permission_mode(Some(nxa_config::PermissionMode::Strict), false, true)
+            .unwrap();
+        assert_eq!(
+            mode(&explicit_strict),
+            nxa_bootstrap::session::ToolsMode::RealFiles {
+                root: workspace.clone()
+            }
+        );
+
+        let mut development = template(&workspace, config_path);
+        development
+            .settings
+            .resolve_permission_mode(Some(nxa_config::PermissionMode::Development), false, true)
+            .unwrap();
+        assert_eq!(
+            mode(&development),
+            nxa_bootstrap::session::ToolsMode::Development {
+                root: workspace.clone()
+            }
+        );
+
+        let mut unrestricted = template(&workspace, config_path);
+        unrestricted
+            .settings
+            .resolve_permission_mode(Some(nxa_config::PermissionMode::Unrestricted), false, true)
+            .unwrap();
+        assert_eq!(
+            mode(&unrestricted),
+            nxa_bootstrap::session::ToolsMode::Unrestricted {
+                root: workspace.clone()
+            }
+        );
     }
 
     fn create_session(store: &mut nxa_session::AppendOnlySessionStore, id: &str) {

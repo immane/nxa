@@ -103,6 +103,7 @@ pub struct Policy {
     auto_tools: Vec<String>,
     revision: u32,
     development: Option<nxa_permissions::DirectoryPolicy>,
+    native: Option<nxa_permissions::UnrestrictedFilePolicy>,
     container: bool,
     exploration: bool,
     helper_patch: bool,
@@ -138,6 +139,7 @@ impl Policy {
             auto_tools,
             revision,
             development: None,
+            native: None,
             container: false,
             exploration: false,
             helper_patch: false,
@@ -158,6 +160,7 @@ impl Policy {
             auto_tools: Vec::new(),
             revision: M0_REVISION,
             development: None,
+            native: None,
             container: true,
             exploration: false,
             helper_patch: false,
@@ -180,6 +183,61 @@ impl Policy {
 
     pub fn is_development(&self) -> bool {
         self.development.is_some()
+    }
+
+    /// Only the operator's native composition root may construct this policy.
+    #[cfg(unix)]
+    pub fn unrestricted(root: &std::path::Path) -> Result<Self, AgentError> {
+        let mut policy = Self::m0_test();
+        policy.native = Some(
+            nxa_permissions::UnrestrictedFilePolicy::new(root)
+                .map_err(|message| policy_error(ErrorCategory::InvalidInput, message))?,
+        );
+        Ok(policy)
+    }
+
+    pub fn is_unrestricted(&self) -> bool {
+        self.native.is_some()
+    }
+
+    fn native_scope(
+        &self,
+        call: &ToolCall,
+        access: ToolAccess,
+    ) -> Result<ApprovedScope, AgentError> {
+        let denied = || {
+            policy_error(
+                ErrorCategory::PermissionDenied,
+                "native tool scope is unavailable",
+            )
+        };
+        let policy = self.native.as_ref().ok_or_else(denied)?;
+        if call.tool().revision() != self.revision {
+            return Err(denied());
+        }
+        let args = parse_object_args(call)?;
+        let scope = match (call.tool().name(), access) {
+            ("host_read" | "host_list" | "host_search", ToolAccess::Read)
+            | ("host_write" | "host_patch", ToolAccess::Mutation) => policy.scope(
+                args.get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(denied)?,
+            ),
+            ("host_exec", ToolAccess::Process) => {
+                let raw = match args.get("cwd") {
+                    Some(value) => value.as_str().ok_or_else(denied)?,
+                    None => ".",
+                };
+                let dir = policy.resolve(raw).map_err(|_| denied())?;
+                if !dir.is_dir() {
+                    return Err(denied());
+                }
+                nxa_permissions::exec_directory_scope(&dir)
+            }
+            _ => return Err(denied()),
+        }
+        .map_err(|_| denied())?;
+        bounded_scope(&scope)
     }
 
     /// Enable only alongside the host's session-bound executor and task control.
@@ -373,6 +431,9 @@ impl Policy {
             self.validate_container_call(call, access)?;
             return bounded_scope("/workspace");
         }
+        if self.is_unrestricted() && call.tool().name() != "host_archive" {
+            return self.native_scope(call, access);
+        }
         if !self.is_development() {
             return self.authorize(call);
         }
@@ -532,6 +593,16 @@ impl Policy {
     /// authorization boundary.
     #[must_use]
     pub fn requires_approval(&self, access: ToolAccess, tool: &ToolId) -> bool {
+        if self.is_unrestricted()
+            && tool.revision() == self.revision
+            && matches!(
+                (tool.name(), access),
+                ("host_write" | "host_patch", ToolAccess::Mutation)
+                    | ("host_exec", ToolAccess::Process)
+            )
+        {
+            return false;
+        }
         if (self.authorizes_exploration(access, tool)
             || self.authorizes_helper_patch(access, tool)
             || self.authorizes_project_create(access, tool)

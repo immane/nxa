@@ -239,6 +239,7 @@ impl ProviderPort for PerRunProvider {
 
 /// One web session: an owned runtime plus its unconsumed event receivers.
 pub struct Session {
+    execution: Value,
     #[cfg(all(
         feature = "session-tasks-internal",
         any(target_os = "macos", target_os = "linux")
@@ -912,6 +913,8 @@ impl Server {
 
     fn catalog_root(&self) -> Option<&Path> {
         match &self.tools_mode {
+            #[cfg(unix)]
+            ToolsMode::Unrestricted { root } => Some(root),
             ToolsMode::Development { root } | ToolsMode::RealFiles { root } => Some(root),
             #[cfg(all(unix, feature = "container"))]
             ToolsMode::Container { root, .. }
@@ -1193,6 +1196,9 @@ impl Server {
             }
             if let ToolsMode::Development { root } = &mode {
                 Policy::development(root)?;
+            }
+            if let ToolsMode::Unrestricted { root } = &mode {
+                Policy::unrestricted(root)?;
             }
         }
         #[cfg(not(unix))]
@@ -1603,6 +1609,13 @@ impl Server {
         // Reserve capacity under the map lock, then release it before any
         // provider/container construction so existing sessions remain
         // cancellable while Docker is slow.
+        #[cfg(unix)]
+        if extension_owner.is_some() && matches!(self.tools_mode, ToolsMode::Unrestricted { .. }) {
+            return Err(SessionError::new(
+                403,
+                "scoped sessions require an isolated execution domain",
+            ));
+        }
         self.cleanup_idle_sessions();
         let admission = {
             let sessions = self.sessions.lock().expect("sessions lockable");
@@ -1870,6 +1883,7 @@ impl Server {
             }
         }
         let mut entry = Session {
+            execution: self.execution_report(),
             #[cfg(all(
                 feature = "session-tasks-internal",
                 any(target_os = "macos", target_os = "linux")
@@ -2513,6 +2527,7 @@ impl Server {
                     Ok(token) => {
                         let mut reply = serde_json::json!({
                             "session": token,
+                            "execution": self.session(&token).map(|s| s.execution.clone()),
                             "delegation": self.session_delegation(&token),
                             "writable_helpers": self.session_writable_helpers(&token),
                         });
@@ -2568,6 +2583,7 @@ impl Server {
                         200,
                         body_json(serde_json::json!({
                             "session": token,
+                            "execution": self.session(&token).map(|s| s.execution.clone()),
                             "restored": true,
                             "project": project,
                             "delegation": self.session_delegation(&token),
@@ -3554,10 +3570,27 @@ impl Server {
         json_response(200, body_json(summary(&config)))
     }
 
+    // Freeze the report with the backend, even if the embedding host later
+    // changes its default for new sessions.
+    fn execution_report(&self) -> Value {
+        let (backend, mode) = match &self.tools_mode {
+            ToolsMode::Disabled => ("none", None),
+            ToolsMode::RealFiles { .. } => ("local", Some("strict")),
+            ToolsMode::Development { .. } => ("local", Some("development")),
+            #[cfg(unix)]
+            ToolsMode::Unrestricted { .. } => ("local", Some("unrestricted")),
+            #[allow(unreachable_patterns)]
+            _ => ("container", None),
+        };
+        serde_json::json!({"backend":backend, "permission_mode":mode})
+    }
+
     /// Reports the local real-tool mode, the reserved startup workspace, and
     /// operator-added projects. Container clients select by ID only.
     fn projects_body(&self) -> Vec<u8> {
         let (mode, enabled, default_root) = match &self.tools_mode {
+            #[cfg(unix)]
+            ToolsMode::Unrestricted { root } => ("unrestricted", true, Some(root)),
             ToolsMode::Development { root } => ("development", true, Some(root)),
             #[cfg(unix)]
             ToolsMode::RealFiles { root } => ("strict", true, Some(root)),
@@ -5631,10 +5664,11 @@ impl Server {
         let runtime = session.runtime.lock().expect("runtime lockable");
         let (response, snapshot) = self.handle.block_on(runtime.get_snapshot(command));
         match (response.reply(), snapshot) {
-            (CommandReply::Accepted, Some(snapshot)) => Some(json_response(
-                200,
-                body_json(crate::json::snapshot_json(&snapshot)),
-            )),
+            (CommandReply::Accepted, Some(snapshot)) => {
+                let mut reply = crate::json::snapshot_json(&snapshot);
+                reply["execution"] = session.execution.clone();
+                Some(json_response(200, body_json(reply)))
+            }
             (reply, _) => Some(json_response(
                 crate::json::reply_status(reply),
                 body_json(serde_json::json!({ "reply": crate::json::reply_name(reply) })),
@@ -6836,11 +6870,38 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn native_selection_cannot_grant_scoped_sessions_or_change_a_live_report() {
+        let (mut server, _runtime) = server_with_gated_config();
+        let token = server.create_session().unwrap();
+        server
+            .set_tools_mode(ToolsMode::Unrestricted {
+                root: std::env::temp_dir(),
+            })
+            .unwrap();
+        assert_eq!(server.session(&token).unwrap().execution["backend"], "none");
+        assert_eq!(server.execution_report()["permission_mode"], "unrestricted");
+        let result = server.build_session(
+            SessionId::new("scoped-native").unwrap(),
+            None,
+            None,
+            None,
+            false,
+            false,
+            Some("grant"),
+            false,
+        );
+        assert_eq!(result.unwrap_err().status(), 403);
+        assert!(server.session("scoped-native").is_none());
+    }
+
+    #[test]
     fn tools_settings_are_atomic_and_rejected_with_sessions_or_reservations() {
         let (mut server, _runtime) = server_with_gated_config();
         assert_eq!(server.tools_settings, ToolsSettings::default());
         let settings = ToolsSettings {
             network_access: false,
+            permission_mode: None,
             list_entry_limit: 1,
             search_file_bytes: 4,
         };

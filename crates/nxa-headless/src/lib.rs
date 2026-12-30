@@ -134,7 +134,7 @@ pub const FAKE_BANNER: &str = "nxa-headless: FAKE TEST-ONLY wiring rev m0-test-1
 
 /// Usage hint for stderr diagnostics.
 #[cfg(any(test, feature = "testing"))]
-pub const USAGE: &str = "usage: nxa-headless [--mode plan|build|<custom>] <task>; prefix with 'deny:' to exercise headless denial, 'refuse:' for refusal; interactive: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--network enabled|disabled] [--history DIR|--history-default] [--scripted-provider]";
+pub const USAGE: &str = "usage: nxa-headless [--mode plan|build|<custom>] <task>; prefix with 'deny:' to exercise headless denial, 'refuse:' for refusal; interactive: nxa-headless --stdio [--config FILE] [--base-config FILE] [--config-overlay FILE]... [--tools-root DIR] [--strict-tools] [--permission-mode strict|development|unrestricted] [--network enabled|disabled] [--history DIR|--history-default] [--scripted-provider]";
 
 /// Exit code for a stdout consumer that closed early (broken pipe). The
 /// report is incomplete by construction, so this is deliberately distinct

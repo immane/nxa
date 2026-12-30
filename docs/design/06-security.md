@@ -152,7 +152,14 @@ Isolation must fit behind executor boundaries rather than adding sandbox APIs to
 
 ### `host_exec` v1 boundary
 
-Real-files tools register `host_exec`; its mandatory backend must pass a startup probe (`sandbox-exec` on macOS, `bwrap` on Linux), otherwise calls are denied without spawning a command. It never falls back to an unsandboxed child, and other filesystem tools remain available. Calls accept a non-empty argv array and do not automatically invoke a shell. Development mode additionally accepts one existing `write_dir`; external access must receive runtime approval before the adapter accepts its canonical scope. A failed command is never automatically replayed with wider permissions. Strict approvals remain bound to exact normalized arguments. The working directory is the configured project root.
+Strict and Development register sandboxed `host_exec`; its mandatory backend must pass a probe (`sandbox-exec` on macOS, `bwrap` on Linux), otherwise calls are denied without spawning a command. It never falls back to an unsandboxed child, and other filesystem tools remain available. Calls accept a non-empty argv array and do not automatically invoke a shell. Development mode additionally accepts one existing `write_dir`; external access must receive runtime approval before the adapter accepts its canonical scope. A failed command is never automatically replayed with wider permissions. Strict approvals remain bound to exact normalized arguments. The working directory is the configured project root.
+
+Explicit Unrestricted uses a separate `host_exec` adapter accepting `argv` and
+optional `cwd`. It checks the canonical directory against the dispatch scope,
+then shares the process-group, deadline, output and cleanup machinery with
+the sandboxed executor. Scoped HTTP sessions are refused in this domain.
+Read-only Helpers receive only the project reader set. Desktop execution
+links cannot turn on native execution, including links in rendered model output.
 
 Strict mode retains selected system/toolchain reads and project-only writes. Development mode grants broad reads and project/temp writes, inherits only PATH from the host, clears other environment variables, sets HOME to a nonexistent location, and supplies TMPDIR and PYTHONDONTWRITEBYTECODE. This supports interpreters located outside standard system paths without inheriting provider credentials. Both modes enable networking by default without changing their approval rules. macOS allows outgoing connections plus selected system DNS/TLS reads; Linux online mode shares the host network namespace, exposing host/LAN/metadata services and permitting listeners according to OS policy. Offline mode retains IP network denial/private namespace behavior; it is not a universal Unix-socket or data-exfiltration boundary. Readable project data can be uploaded in online mode. No proxy variables, SSH agent, or provider credentials are automatically inherited; networking is not authenticated registry/Git support. Sandbox initialization failures still deny execution without fallback.
 

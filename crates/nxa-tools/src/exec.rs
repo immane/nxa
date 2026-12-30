@@ -14,6 +14,7 @@ use nxa_core::{
     RetryGuidance, ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort, ToolSpec,
 };
 
+pub(crate) mod native;
 pub(crate) mod session;
 #[cfg(all(
     any(test, feature = "session-tasks-internal"),
@@ -458,7 +459,7 @@ impl SandboxedExecutor {
         self.probe().map_err(Failure::Unavailable)?;
         check_active(context)?;
         let PreparedCommand {
-            mut command,
+            command,
             #[cfg(target_os = "macos")]
             _scratch,
         } = self.prepare_command(
@@ -470,6 +471,15 @@ impl SandboxedExecutor {
                 CommandMode::Exec
             },
         )?;
+        Self::run_prepared(command, input, context, grant)
+    }
+
+    fn run_prepared(
+        mut command: Command,
+        input: Option<&[u8]>,
+        context: &ToolContext,
+        grant: Option<&PluginGrant>,
+    ) -> Result<(String, bool), Failure> {
         command
             .stdin(if input.is_some() {
                 Stdio::piped()
@@ -656,7 +666,11 @@ impl SandboxedExecutor {
             truncated = true;
         }
         if truncated {
-            text.push_str("\n[output truncated]");
+            const MARKER: &str = "\n[output truncated]";
+            if let Some(limit) = context.output_budget_bytes().checked_sub(MARKER.len()) {
+                text.truncate(text.floor_char_boundary(limit));
+                text.push_str(MARKER);
+            }
         }
         if status.success() {
             Ok((text, truncated))

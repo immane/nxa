@@ -75,6 +75,53 @@ fn check_config_reports_success_on_stdout() {
 }
 
 #[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn permission_mode_is_resolved_before_checks_or_effective_printing() {
+    let fixture = Fixture::new("mode-report");
+    let config = fixture.valid_config();
+    let base = fixture
+        .base_config(r#"{"revision":1,"defaults":{"tools":{"permission_mode":"unrestricted"}}}"#);
+    let root = fixture.directory.to_str().unwrap();
+    for flag in ["--check-config", "--print-effective-config"] {
+        let output = run(
+            &config,
+            &base,
+            &[
+                "--tools",
+                "real",
+                "--tools-root",
+                root,
+                "--strict-tools",
+                flag,
+            ],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            output.stderr,
+            b"nxa-server: permission mode conflicts with strict tools\n"
+        );
+    }
+    let output = run(
+        &config,
+        &base,
+        &[
+            "--tools",
+            "real",
+            "--tools-root",
+            root,
+            "--print-effective-config",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["execution"],
+        serde_json::json!({"backend":"local","permission_mode":"unrestricted"})
+    );
+}
+
+#[test]
 fn invalid_configuration_reports_the_path_and_exits_one() {
     let fixture = Fixture::new("check-invalid");
     let config = fixture.path("config.json");

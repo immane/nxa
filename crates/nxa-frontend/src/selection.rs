@@ -165,6 +165,11 @@ impl RunSelection {
     }
 
     #[must_use]
+    pub fn provider_notice(&self) -> String {
+        provider_notice(&self.binding.lock().expect("live selection lockable"))
+    }
+
+    #[must_use]
     pub fn wiring_notice(
         &self,
         tools_root: Option<&std::path::Path>,
@@ -196,6 +201,15 @@ pub fn take_selection_for_run(binding: &LiveHandle, run: &RunId) -> LiveSelectio
     selection
 }
 
+fn provider_notice(selection: &LiveSelection) -> String {
+    match selection.active_model.as_deref() {
+        Some(model) => format!("selected model ({model}); provider validated on submission"),
+        #[cfg(any(test, feature = "testing"))]
+        None if selection.demo => "demo script".to_owned(),
+        None => "no model selected".to_owned(),
+    }
+}
+
 /// Reports the selection without resolving credentials or claiming it is usable.
 #[must_use]
 pub fn wiring_notice(
@@ -203,12 +217,7 @@ pub fn wiring_notice(
     tools_root: Option<&std::path::Path>,
     execution: ExecutionMode,
 ) -> String {
-    let provider = match selection.active_model.as_deref() {
-        Some(model) => format!("selected model ({model}); provider validated on submission"),
-        #[cfg(any(test, feature = "testing"))]
-        None if selection.demo => "demo script".to_owned(),
-        None => "no model selected".to_owned(),
-    };
+    let provider = provider_notice(selection);
     let tools = match (execution, tools_root) {
         (ExecutionMode::Container, Some(root)) => format!(
             "UNVALIDATED container tools at {} (workspace is writable; isolation is not established)",
@@ -219,7 +228,7 @@ pub fn wiring_notice(
         }
         (ExecutionMode::Local, None) => "tools unavailable (workspace unavailable)".to_owned(),
         (ExecutionMode::Local, Some(root)) => format!(
-            "real file tools + sandboxed exec at {} (writes/exec require approval)",
+            "real file tools + exec at {} (approval and sandbox policy depends on permission mode)",
             root.display()
         ),
     };

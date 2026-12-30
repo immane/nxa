@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use nxa_config::PermissionMode;
 use nxa_core::{
     AgentError, Command, CommandResponse, ErrorCategory, GetSnapshotCommand, RetryGuidance,
     RunEvent, RunId, SessionId, SkillId, Snapshot, SubmitCommand,
@@ -21,7 +22,8 @@ pub(crate) use nxa_frontend::{LiveSelection, RunSelection};
 #[cfg(all(test, feature = "in-process"))]
 pub(crate) use nxa_frontend::{take_selection_for_run, wiring_notice};
 use nxa_wire::{
-    ConfigSnapshot, Op, ReadyInfo, Reply, StdioClient, decode_command_response, decode_snapshot,
+    ConfigSnapshot, ExecutionReport, Op, ReadyInfo, Reply, StdioClient, decode_command_response,
+    decode_snapshot,
 };
 use tokio::sync::mpsc;
 
@@ -36,6 +38,8 @@ const STDIO_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const STEER_CAPABILITY: &str = "steer-v1";
 const STEER_UNSUPPORTED: &str =
     "steering requires a paired nxa-headless with the steer-v1 capability";
+/// Additive child capability carrying the resolved execution report.
+pub(crate) const EXECUTION_REPORT_CAPABILITY: &str = "execution-report-v1";
 
 /// Why a stdio configuration operation did not apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -721,6 +725,70 @@ pub(crate) fn ready_supports_restore(ready: &ReadyInfo) -> bool {
     ready.workspace.is_some()
 }
 
+/// Effective local permission mode represented by an already-resolved launch.
+pub(crate) fn effective_permission_mode(config: &SessionConfig) -> Option<PermissionMode> {
+    if config.execution != ExecutionMode::Local || config.tools_root.is_none() {
+        return None;
+    }
+    Some(if config.strict_tools {
+        PermissionMode::Strict
+    } else {
+        config
+            .settings
+            .permission_mode()
+            .unwrap_or(PermissionMode::Development)
+    })
+}
+
+/// Resolved execution report for an already-validated session configuration.
+pub(crate) fn session_execution_report(config: &SessionConfig) -> ExecutionReport {
+    match config.execution {
+        ExecutionMode::Container => ExecutionReport::Container,
+        ExecutionMode::Local if config.tools_root.is_none() => ExecutionReport::None,
+        ExecutionMode::Local => {
+            match effective_permission_mode(config).unwrap_or(PermissionMode::Development) {
+                PermissionMode::Strict => ExecutionReport::Strict,
+                PermissionMode::Development => ExecutionReport::Development,
+                PermissionMode::Unrestricted => ExecutionReport::Unrestricted,
+            }
+        }
+    }
+}
+
+/// Child-reported execution when the additive capability was negotiated.
+/// Missing capability, workspace, or report means unknown.
+pub(crate) fn ready_execution_report(ready: &ReadyInfo) -> Option<ExecutionReport> {
+    ready
+        .supports(EXECUTION_REPORT_CAPABILITY)
+        .then(|| {
+            ready
+                .workspace
+                .as_ref()
+                .and_then(|workspace| workspace.report)
+        })
+        .flatten()
+}
+
+/// Paired startup validation: always reject a known report that disagrees
+/// with the locally resolved selection, and reject an unknown report when the
+/// operator explicitly requested the mode/backend.
+pub(crate) fn validate_ready_execution(
+    config: &SessionConfig,
+    explicit_execution: bool,
+    ready: &ReadyInfo,
+) -> Result<Option<ExecutionReport>, &'static str> {
+    let expected = session_execution_report(config);
+    let reported = ready_execution_report(ready);
+    match reported {
+        Some(actual) if actual == expected => Ok(Some(actual)),
+        Some(_) => Err("stdio child execution report does not match the requested execution mode"),
+        None if explicit_execution || config.settings.permission_mode().is_some() => {
+            Err("stdio child execution report is unavailable for the requested execution mode")
+        }
+        None => Ok(None),
+    }
+}
+
 impl InProcessBackend {
     #[cfg(feature = "in-process")]
     pub(crate) fn new(
@@ -852,6 +920,17 @@ impl InProcessBackend {
                 .as_ref()
                 .map(|workspace| workspace.root.clone()),
             Self::Empty(_) => None,
+        }
+    }
+
+    /// Resolved execution report for display. `None` means a paired child
+    /// omitted the report/capability and the mode must be treated as unknown.
+    pub(crate) fn reported_execution_report(&self) -> Option<ExecutionReport> {
+        match self {
+            #[cfg(feature = "in-process")]
+            Self::InProcess(process) => Some(session_execution_report(process.template())),
+            Self::Stdio(process) => ready_execution_report(&process.ready),
+            Self::Empty(template) => Some(session_execution_report(template)),
         }
     }
 
@@ -1013,9 +1092,14 @@ pub(crate) fn task_views_requested(ready: &ReadyInfo, session_config: &SessionCo
         return false;
     }
     ready.supports(TASK_VIEWS_CAPABILITY)
+        && ready_execution_report(ready) == Some(ExecutionReport::Development)
         && session_config.execution == ExecutionMode::Local
         && session_config.tools_root.is_some()
         && !session_config.strict_tools
+        && session_config
+            .settings
+            .permission_mode()
+            .is_none_or(|mode| mode == PermissionMode::Development)
 }
 
 /// Picks the child create operation and whether that request may enable task
@@ -1886,7 +1970,7 @@ pub(crate) use nxa_tui_local::{
 #[cfg(all(test, feature = "session-tasks-internal"))]
 mod task_tests {
     use super::*;
-    use nxa_config::UserConfig;
+    use nxa_config::{PermissionMode, UserConfig};
     use nxa_core::CommandReply;
     use nxa_frontend::shared_user_config;
     use serde_json::json;
@@ -1905,6 +1989,29 @@ mod task_tests {
                 max_sessions: 8,
             },
             workspace: None,
+        }
+    }
+
+    fn ready_with_report(capabilities: &[&str], report: Option<ExecutionReport>) -> ReadyInfo {
+        let (root, execution) = match report {
+            Some(ExecutionReport::None) => (None, Some("local".to_owned())),
+            Some(ExecutionReport::Container) => {
+                (Some("/workspace".to_owned()), Some("container".to_owned()))
+            }
+            Some(_) => (Some("/workspace".to_owned()), Some("local".to_owned())),
+            None => (None, None),
+        };
+        ReadyInfo {
+            workspace: Some(nxa_wire::WorkspaceInfo {
+                root,
+                execution,
+                report: if capabilities.contains(&EXECUTION_REPORT_CAPABILITY) {
+                    report
+                } else {
+                    None
+                },
+            }),
+            ..ready_with(capabilities)
         }
     }
 
@@ -1930,10 +2037,49 @@ mod task_tests {
         }
     }
 
+    fn task_config_with_mode(
+        active_model: Option<&str>,
+        root: Option<&str>,
+        execution: ExecutionMode,
+        strict_tools: bool,
+        demo: bool,
+        permission_mode: PermissionMode,
+    ) -> SessionConfig {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("nxa-tui-task-mode-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("temporary directory");
+        let base = directory.join("base.json");
+        std::fs::write(
+            &base,
+            format!(
+                r#"{{"revision":1,"profiles":{{"tui":{{"tools":{{"permission_mode":"{}"}}}}}}}}"#,
+                permission_mode.as_str()
+            ),
+        )
+        .expect("temporary settings");
+        let settings =
+            nxa_config::load_settings(nxa_config::SettingsProfile::Tui, Some(&base), &[])
+                .expect("test settings load");
+        std::fs::remove_dir_all(directory).expect("temporary directory removed");
+        let mut config = task_config(active_model, root, execution, strict_tools, demo);
+        config.settings = settings;
+        config
+    }
+
     #[test]
     fn task_views_requested_requires_capability_and_local_development() {
-        let capable = ready_with(&["task-views-v1"]);
+        let capable = ready_with_report(
+            &["task-views-v1", EXECUTION_REPORT_CAPABILITY],
+            Some(ExecutionReport::Development),
+        );
         let old = ready_with(&["helpers"]);
+        let unknown = ready_with(&["task-views-v1"]);
+        let missing_report =
+            ready_with_report(&["task-views-v1", EXECUTION_REPORT_CAPABILITY], None);
         let local_dev = task_config(
             Some("model-a"),
             Some("/workspace"),
@@ -1943,6 +2089,8 @@ mod task_tests {
         );
         assert!(task_views_requested(&capable, &local_dev));
         assert!(!task_views_requested(&old, &local_dev));
+        assert!(!task_views_requested(&unknown, &local_dev));
+        assert!(!task_views_requested(&missing_report, &local_dev));
         for (label, config) in [
             (
                 "demo",
@@ -1978,6 +2126,17 @@ mod task_tests {
                     false,
                 ),
             ),
+            (
+                "unrestricted",
+                task_config_with_mode(
+                    Some("model-a"),
+                    Some("/workspace"),
+                    ExecutionMode::Local,
+                    false,
+                    false,
+                    PermissionMode::Unrestricted,
+                ),
+            ),
         ] {
             assert!(!task_views_requested(&capable, &config), "{label}");
         }
@@ -1985,7 +2144,10 @@ mod task_tests {
 
     #[test]
     fn session_create_op_selects_task_session_only_when_requested() {
-        let ready = ready_with(&["task-views-v1", "helpers"]);
+        let ready = ready_with_report(
+            &["task-views-v1", "helpers", EXECUTION_REPORT_CAPABILITY],
+            Some(ExecutionReport::Development),
+        );
         let dev = task_config(
             Some("model-a"),
             Some("/workspace"),
@@ -2459,5 +2621,171 @@ mod steer_tests {
             steer_reply_error(&error(ErrorCategory::Internal, "unexpected")),
             "steering was rejected"
         );
+    }
+}
+
+#[cfg(test)]
+mod execution_report_tests {
+    use super::*;
+    use nxa_config::UserConfig;
+    use nxa_frontend::shared_user_config;
+    use std::path::PathBuf;
+
+    fn config_with_mode(
+        mode: Option<&str>,
+        execution: ExecutionMode,
+        root: Option<&str>,
+        strict_tools: bool,
+    ) -> SessionConfig {
+        let settings = if let Some(mode) = mode {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos();
+            let directory = std::env::temp_dir().join(format!(
+                "nxa-tui-exec-report-{}-{nonce}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&directory).expect("temporary directory");
+            let path = directory.join("base.json");
+            std::fs::write(
+                &path,
+                format!(
+                    r#"{{"revision":1,"profiles":{{"tui":{{"tools":{{"permission_mode":"{mode}"}}}}}}}}"#
+                ),
+            )
+            .expect("temporary settings");
+            let settings =
+                nxa_config::load_settings(nxa_config::SettingsProfile::Tui, Some(&path), &[])
+                    .expect("test settings load");
+            std::fs::remove_dir_all(directory).expect("temporary directory removed");
+            settings
+        } else {
+            nxa_config::load_settings(nxa_config::SettingsProfile::Tui, None, &[])
+                .expect("test settings load")
+        };
+        let mut config = SessionConfig::local(
+            shared_user_config(UserConfig::default_config(), None),
+            settings,
+            None,
+        );
+        config.tools_root = root.map(PathBuf::from);
+        config.strict_tools = strict_tools;
+        config.execution = execution;
+        config
+    }
+
+    fn ready(capability: bool, report: Option<ExecutionReport>) -> ReadyInfo {
+        let capabilities = if capability {
+            vec![EXECUTION_REPORT_CAPABILITY.to_owned()]
+        } else {
+            Vec::new()
+        };
+        let workspace = Some(nxa_wire::WorkspaceInfo {
+            root: match report {
+                Some(ExecutionReport::None) | None => None,
+                Some(_) => Some("/workspace".to_owned()),
+            },
+            execution: Some(
+                match report {
+                    Some(ExecutionReport::Container) => "container",
+                    Some(_) | None => "local",
+                }
+                .to_owned(),
+            ),
+            report: if capability { report } else { None },
+        });
+        ReadyInfo {
+            protocol: 1,
+            server: "nxa-headless/test".to_owned(),
+            capabilities,
+            limits: nxa_wire::Limits {
+                max_frame_bytes: 1_048_576,
+                max_pending_requests: 64,
+                max_sessions: 8,
+            },
+            workspace,
+        }
+    }
+
+    #[test]
+    fn session_execution_report_maps_resolved_configuration() {
+        let default = config_with_mode(None, ExecutionMode::Local, Some("/workspace"), false);
+        assert_eq!(
+            effective_permission_mode(&default),
+            Some(PermissionMode::Development)
+        );
+        assert_eq!(
+            session_execution_report(&default),
+            ExecutionReport::Development
+        );
+        assert_eq!(
+            session_execution_report(&config_with_mode(
+                None,
+                ExecutionMode::Local,
+                Some("/workspace"),
+                true
+            )),
+            ExecutionReport::Strict
+        );
+        assert_eq!(
+            session_execution_report(&config_with_mode(
+                Some("unrestricted"),
+                ExecutionMode::Local,
+                Some("/workspace"),
+                false
+            )),
+            ExecutionReport::Unrestricted
+        );
+        assert_eq!(
+            session_execution_report(&config_with_mode(
+                None,
+                ExecutionMode::Container,
+                Some("/workspace"),
+                false
+            )),
+            ExecutionReport::Container
+        );
+        assert_eq!(
+            session_execution_report(&config_with_mode(None, ExecutionMode::Local, None, false)),
+            ExecutionReport::None
+        );
+    }
+
+    #[test]
+    fn ready_execution_report_requires_capability_and_workspace_report() {
+        let dev = ready(true, Some(ExecutionReport::Development));
+        assert_eq!(
+            ready_execution_report(&dev),
+            Some(ExecutionReport::Development)
+        );
+        let old = ready(false, Some(ExecutionReport::Development));
+        assert_eq!(ready_execution_report(&old), None);
+        let missing = ready(true, None);
+        assert_eq!(ready_execution_report(&missing), None);
+    }
+
+    #[test]
+    fn explicit_request_rejects_unknown_or_mismatched_child_report() {
+        let explicit_dev = config_with_mode(
+            Some("development"),
+            ExecutionMode::Local,
+            Some("/workspace"),
+            false,
+        );
+        let matching = ready(true, Some(ExecutionReport::Development));
+        assert_eq!(
+            validate_ready_execution(&explicit_dev, false, &matching),
+            Ok(Some(ExecutionReport::Development))
+        );
+        let mismatch = ready(true, Some(ExecutionReport::Strict));
+        assert!(validate_ready_execution(&explicit_dev, false, &mismatch).is_err());
+        let unknown = ready(false, None);
+        assert!(validate_ready_execution(&explicit_dev, false, &unknown).is_err());
+
+        let legacy = config_with_mode(None, ExecutionMode::Local, Some("/workspace"), false);
+        assert_eq!(validate_ready_execution(&legacy, false, &unknown), Ok(None));
+        assert!(validate_ready_execution(&legacy, true, &unknown).is_err());
+        assert!(validate_ready_execution(&legacy, false, &mismatch).is_err());
     }
 }
