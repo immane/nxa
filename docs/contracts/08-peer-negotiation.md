@@ -1,8 +1,10 @@
-# Peer negotiation and execution policy — candidate 2
+# Peer negotiation and execution policy — candidate 3
 
-**Task 26C design freeze only.** This is an input to 26D–I. No released
-binary accepts this handshake, exposes these settings or grants these
-capabilities. The [26B probes](../measurements.md#task-26b--integrated-feasibility)
+**Task 26C.1 design, wire revision 2.** Candidate numbers track draft edits.
+The [26D transport check](#private-transport-check) implements only discovery
+and an isolated round trip. Authority, policy and receipt values below are
+inputs to 26E–I; no runtime capability has been advertised by this check.
+The [26B probes](../measurements.md#task-26b--integrated-feasibility)
 are measurement fixtures, not a protocol implementation. See the
 [consumer audit](../tasks/evidence/26a-consumers.md) for the current gaps.
 
@@ -26,19 +28,21 @@ channel establishment; partial reads do not restart it.
 
 The [closed schema](../../extensions/protocol/peer-v2.schema.json) defines
 the bootstrap frames and typed policy values. The [parallel cases](../../extensions/protocol/fixtures/peer-v2.json)
-include refusals. Validate `cases` against the named `$defs` entry. The
-`negotiation` rows supply `hello` fields other than `v` and `kind` for a
-live binding supporting both IDs but granting only `profile.constraints.v1`.
-The first two cases show its successful exchange. Check set relationships
-and revision selection separately from schema validation.
+include refusals. Validate `cases` against the named `$defs` entry. The first
+two cases give a policy example, with both requested policy IDs supported
+but only `profile.constraints.v1` granted. `negotiation` uses that binding
+and supplies `hello` fields other than `v` and `kind`. `ready_checks` overlays
+its `hello` and `ready` fields on the first pair; both frames must pass
+schema validation even when the **exchange** must be rejected. See the
+[contract check](../testing.md#normal-workflow).
 Only `hello`, `ready` and `refused` are handshake frames.
-Policy values are embedded data, never independently callable operations.
+Policy and receipt values are embedded data, never independently callable operations.
 Treat an unknown required constraint or decision value as a refusal, not
 as an invitation to ignore the field.
 
 1. Peer sends exactly one `hello`. `v:2` identifies the bootstrap format;
-   `revisions` lists acceptable application revisions. The only candidate
-   is 2. Choose the greatest common revision, never an unlisted one.
+   `revisions` lists acceptable application revisions. The only application
+   revision here is 2. Choose the greatest common revision, never an unlisted one.
 2. `required` and `optional` are disjoint sets of versioned capability
    IDs. Each set is bounded to 32 unique entries. Unknown well-formed
    optional IDs are ignored; unknown required IDs refuse the handshake.
@@ -52,8 +56,14 @@ as an invitation to ignore the field.
    capability or selecting a revision outside the offer invalidates the
    connection. Reject a second handshake or work before readiness.
 
+In particular, `required ⊆ granted ⊆ supported ⊆ (required ∪ optional)`.
+Clients check containment, not equality with the offer. Only the engine
+knows the full set actually supported and authorized for this binding.
+
 `connection` is a fresh opaque correlation ID, not a credential. `epoch`
-is the host's grant generation. Replies, callbacks, event delivery and queued
+is the host's grant generation. Never reuse a runtime generation for a
+principal and installation while old receipts could still be addressed.
+Replies, callbacks, event delivery and queued
 work must still match that connection, generation, live session instance,
 target, permitted operation and quota. Recheck on dispatch and delivery.
 Expiry, revocation or an authority change ends the binding; no in-place
@@ -62,51 +72,216 @@ undispatched work. A new connection negotiates afresh, including after
 restore. Do not replay uncertain effects; reconcile through the trusted
 [receipt owner](07-extension-control.md#5-experimental-scoped-adapter-opt-in-memory-default-optional-durable-receipts).
 
+## Authority across participants
+
+The engine records an internal authority context at admission, including
+queue admission. A peer cannot submit this context. The effective ceiling is
+the intersection of operator policy, initiating grant, target scope, parent
+limits, frozen run constraints and current tool policy. Keep the originating
+principal, installation, connection and epoch with the exact project, live
+session instance, operation, budget owner and dependencies. An approval can
+satisfy a pending gate **within** that ceiling; it cannot raise it.
+
+| Participant | Required check |
+| --- | --- |
+| Initiator or child | Check the originating grant and every necessary parent delegation. A new child, connection, queue start or steer cannot replace the initiator or reset quotas. |
+| Profile or Skill contributor | Authorize the contribution at admission. Keep accepted restrictions even if its source disappears. An optional contributor need not stay connected; a required live gate must. |
+| Decision provider | Check its separate designation and grant for this call in addition to the initiator's authority. Never use the provider's own tool rights to execute. |
+| Tool or backend owner | Pin the registration, implementation/schema revision and execution domain. Check live availability and authorization before use; same-name replacement is a new registration. |
+| Observer | Check disclosure rights for the exact projection at delivery. Losing an observer does not cancel another principal's run. |
+
+Session directory and tool approvals stay with their authorized subject and
+live session. Never reuse an operator's or another installation's cached
+approval just because the session matches. Restore inherits no grants.
+
+Serialize revocation with admission and dispatch. After waits, recheck all
+required live dependencies, current policy, scope, cancellation, deadline
+and quota reservations at the point of effect. If revocation wins, withdraw
+queued work and invalidate pending decisions. Otherwise stop new effects
+and delivery under the lost grant, request cancellation of dependent active
+work, supervise cleanup and reconcile any effects already dispatched. A
+disconnect proves neither rollback nor completion.
+
+**Execution isolation.** Operator selection of Unrestricted is a local
+executor ceiling, never a grant to a peer or child. Check what the selected
+domain can actually enforce, including readable files, inherited environment,
+network and access to control credentials or handles. A same-user native
+command with the Server's environment cannot enforce a project-only grant.
+A VM enclosing both processes does not isolate them from one another.
+Refuse the operation before dispatch if the selected domain cannot enforce
+the subject's limits. A separately authorized isolated backend may be
+selected explicitly; never switch backends to rescue a failed check.
+ReadOnly still applies in every domain.
+
 ## Capability contracts
 
 | ID | Meaning when granted | Never implies |
 | --- | --- | --- |
+| `transport.check.v1` | Check the private pipe with a correlated callback | Any runtime operation |
 | `profile.constraints.v1` | Supply a `Profile` value at run admission | Submission, model access, tool use, instruction trust or approval authority |
 | `approval.decision.v1` | Answer a delegated pre-dispatch `DecisionRequest` with one `Decision` | Human approval, ordinary hook authority, tool invocation or grant management |
 
-These are the only IDs defined by this negotiation slice. Each subsequent
+These are the only IDs defined so far. Each subsequent
 operation needs a named capability, payload, bounds, errors and fixtures
 before advertisement. Do not infer the eight [scoped HTTP operations](07-extension-control.md#5-experimental-scoped-adapter-opt-in-memory-default-optional-durable-receipts)
 from `ready`, or expose Observe/Intercept/Contribute/Control as unrestricted
 methods. The bootstrap itself grants no run access. Frame correlation,
-backpressure and cancellation after negotiation belong to 26D.
+backpressure and cancellation for the first operation are defined below.
 
-**Profile.** `read_only` and `delegate` are explicit booleans. `tools` is
+## Private transport check
+
+On Unix the trusted broker explicitly spawns `nxa headless --peer-stdio`
+with dedicated stdin and stdout pipes and no other arguments. Use a new
+process per binding, exclusively owned ends and an operator-selected binary.
+This child checks pipe type, not the broker's identity. The broker owns
+authentication and isolation. The child has no project, configuration,
+tools, providers, grants to runtime operations or durable state. Its single
+immutable generation is 1. Terminate the binding by closing the pipes and
+reap the child. Do not expose these pipes as an authenticated service.
+
+Only `transport.check.v1` is supported and granted when requested. Example:
+
+```json
+{"v":2,"kind":"hello","revisions":[2],"required":["transport.check.v1"],"optional":[]}
+```
+
+After `ready` use the closed [`CheckFrame`](../../extensions/protocol/peer-v2.schema.json)
+shapes below. All frames carry `v:2` and the same positive integer `id`
+(at most 9007199254740991) within an exchange. No payload is echoed.
+This request ID is local to the connection. It can restart on reconnect;
+it never indexes an operation ledger. Reject `operation_id`, decision
+fields and embedded receipts on check frames, even for a pending ID.
+
+| Direction | `kind` | Additional fields | Meaning |
+| --- | --- | --- | --- |
+| Peer → engine | `request` | `op:"transport.check.v1"` | Strictly increasing ID per connection, including busy attempts |
+| Engine → peer | `event` | `state:"started"` | Accepted; precedes exactly one callback on a healthy connection |
+| Engine → peer | `callback` | — | Ask the peer to acknowledge this request |
+| Peer → engine | `result` or `cancel` | — | First matching frame wins, independent of request order |
+| Engine → peer | `reply` | `status:"completed"` or `"cancelled"` | Terminal acknowledgment |
+| Engine → peer | `reply` | `status:"busy"` or `"stale"` | No admission at capacity, or no matching pending result/cancel target |
+
+One loop owns at most eight pending exchanges, one input line and one
+outgoing frame. No recursive callbacks or blocking waits for a particular
+result. Service unrelated requests while callbacks are pending. Drain output
+while sending; a blocked writer closes the channel after at most 3 s.
+The oldest callback deadline (3 s from admission) caps all reads and writes.
+With no work pending, allow 60 s for the next frame. Partial lines never
+renew a deadline. The strict parser also caps depth at 48 and nodes at
+200,000. Counters use integer tokens without fractional or exponent syntax.
+
+Idle EOF after negotiation exits 0. Extra arguments exit 2. Refusal, invalid
+frame or direction, unnegotiated operation, reused request ID, timeout,
+broken output and EOF with pending work exit 3. Discard connection state.
+Only a received terminal acknowledgment confirms completion or cancellation;
+otherwise outstanding requests are interrupted. `stale` is not a receipt.
+
+## Candidate policy values
+
+### Profile
+
+`read_only` and `delegate` are explicit booleans. `tools` is
 a complete allowlist of registered IDs (empty disables all tools), not a
 list of additions. Optional `model` must be an allowed configured ID;
 omission retains the admitted selection. Reject unresolvable IDs and
 unsupported required constraints before queueing or starting a run. Intersect
 with caller, operator and parent limits: `false` cannot remove an existing
 read-only restriction; `true` cannot enable forbidden delegation. Freeze
-the resolved shape and model on admission. Steering cannot change them.
+the resolved shape, tool registrations and model binding on admission.
+Steering cannot change them. Reject a stale registration rather than
+resolving the name again at queue start or dispatch.
 Recheck mutable authority on use. Instructions and Skills require separate
 attributed contributions; text, role names and model output confer no rights.
 
-**Decision.** Only a separately designated decision provider can receive a
-request. First deny forbidden work, including ReadOnly mutations and calls
-requiring approval. Execute already-permitted calls without review. For a
-remaining eligible call bind a unique single-use ID to the authenticated
-connection, epoch, live session, run, call, tool revision, exact normalized
-arguments and scope. Keep the binding in the engine. Send only a bounded,
-redacted preview; if insufficient for safe review, deny. `timeout_ms` is
-remaining time, capped at 30,000 and the run deadline; the engine's monotonic
-deadline wins. Reject late, mismatched, duplicate or changed decisions.
-On `allow`, revalidate and atomically consume before dispatch. `deny`,
-malformed reply, cancellation, timeout, disconnect or revocation cannot
-trigger execution, retry or a human fallback. Record a safe reason.
-Manual uses the operator surface only; Deny refuses pending calls. Neither
-can be changed by a peer. Review of completed results is a separate hook.
+### Decision
+
+Apply the first matching row. Only the operator selects the approval policy.
+An ordinary hook or a review of completed results cannot answer a pending call.
+
+| Condition | Route |
+| --- | --- |
+| Hard denial, or ReadOnly and (non-read or approval required) | Deny without prompting |
+| No approval required | Proceed directly subject to dispatch checks |
+| Pending, Deny policy | Deny without prompting |
+| Pending, Manual policy | Trusted operator surface only; deny if unavailable |
+| Pending, external policy, human-only or outside explicit delegation | Deny without prompting |
+| Remaining pending call | Ask only the designated, authorized decision provider; deny if unavailable |
+
+Bind a unique single-use `id` in the engine to the initiating authority
+context, designated provider binding, live session, run, call, tool revision,
+exact normalized arguments, scope, policy revision and deadline. The engine
+classifies `action` and potential `effects` conservatively; `unknown` makes
+no safety claim. `resources` contains up to 16 authorized opaque resource
+IDs, empty only if no resource is implicated. The redacted `preview` (up
+to 2,048 characters) is untrusted display text, never the binding.
+
+An optional `context_ref` identifies a bounded, redacted projection of task
+intent and relevant evidence. Include it only with separately negotiated
+and granted context access (26F). Scope it to this provider, pending decision
+and deadline. Recheck on read; expire on settlement or loss of authority.
+Neither the reference nor `approval.decision.v1` grants history access.
+If required facts cannot be safely disclosed within bounds, deny rather
+than omit them or approve a truncated description.
+
+`timeout_ms` is remaining time, capped at 30,000 ms and by the approval,
+grant and run deadlines; the engine's monotonic deadline wins. Reject late,
+mismatched, duplicate or changed decisions. On `allow`, revalidate and
+atomically consume once before dispatch. `deny`, malformed reply, cancellation,
+timeout, disconnect or revocation cannot trigger execution, retry or human
+fallback. Record source, outcome and a safe reason. The provider's optional
+`reason` (up to 512 characters) is untrusted; redact before recording and
+render as inert text. It never changes the decision or creates a reusable grant.
+
+## Operation identity and receipts
+
+For future side-effecting Control operations (26G–I), embed `Operation`
+alongside the operation-specific payload. Transport `id` correlates one
+exchange; a caller-chosen `operation_id` identifies one logical intent
+across exchanges. `target` is an opaque engine-resolved resource or parent
+for creation. Bind the exact live instance internally. Require an opaque
+`expected_revision` for changes based on mutable state; only an operation
+whose contract needs no prior version may omit it. Compare at commit under
+the resource owner's lock. A stale version has no effect on that resource.
+
+Reserve a bounded receipt before dispatch. Bind the key to principal,
+installation, project, originating grant generation and `operation_id`;
+bind the normalized intent to operation kind, exact target instance,
+expected revision and validated arguments. Within that scope serialize
+duplicates: same intent returns the authorized disposition without another
+dispatch, changed intent conflicts. Check duplicates before applying a
+fresh revision precondition. Fail closed at capacity; never evict unresolved
+work. Publish retention, expiry floors and crash guarantees for each
+operation before advertisement. Reuse the [ledger rules](07-extension-control.md#7-reliable-receipt-ledger-e11-decision-proposed)
+without changing the scoped HTTP v1 wire or storage format.
+
+`Receipt` is the engine's bounded public disposition, not a raw ledger entry:
+
+| `state` | Meaning |
+| --- | --- |
+| `pending` | Intent reserved; admission unresolved |
+| `rejected` | Refused before dispatch |
+| `accepted` | Admitted; a run, queue item or task may still be active |
+| `completed` | Operation settled; consult the typed result for outcome and effects |
+| `interrupted` | Continuity lost; reconciliation required |
+| `unknown` | Reconciliation could not establish the outcome |
+
+After a lost reply, never resubmit under a fresh grant. A separately
+authorized read may ask the trusted receipt owner for the original
+`epoch` and `operation_id` within the same principal, installation and
+project. Recheck current disclosure rights and target scope. Return only
+the permitted disposition and optional opaque `correlation`; no replay,
+old credentials, live-session adoption or right to reconcile ledger entries.
+If unavailable or expired, surface uncertainty, never infer `rejected`.
+Only the trusted owner resolves interrupted records. A check-frame `reply`
+is not a runtime receipt.
 
 ## Failure states
 
 For a well-framed bootstrap rejection send `refused` with one static code
 then close. Never echo raw input. A peer must also handle EOF without a
-reply. Resolve failures in the following order:
+reply. Check binding validity before disclosing support or grants and
+again before sending the reply. If the binding expires or is revoked,
+return only `unavailable` or close. Otherwise resolve failures in order:
 
 | Code | Condition | Outcome |
 | --- | --- | --- |
@@ -114,7 +289,7 @@ reply. Resolve failures in the following order:
 | `unsupported-revision` | No common application revision | No downgrade |
 | `unsupported-capability` | Required ID not supported | No partial activation |
 | `not-granted` | Required ID supported but unauthorized | No additional rights requested automatically |
-| `unavailable` | Binding expired, revoked or capacity unavailable before ready | Start over only after operator recovery |
+| `unavailable` | Capacity unavailable before ready | Start over only after operator recovery |
 
 Unauthenticated connections receive no discovery data. After readiness,
 an unsupported or unauthorized requirement rejects the **whole** associated
@@ -136,10 +311,11 @@ startup sources are eligible; reject workspace-supplied native execution.
    option). Collect settings on the selected profile's active layer chain
    and the CLI. Equal choices agree; different explicit modes conflict.
    An unused profile does not select a mode.
-2. Preserve legacy resolution when the new option is absent. The resolved
-   `launch.strict_tools:true` or `--strict-tools` requires Strict; the
-   legacy false/default is not an explicit Development request. Combining
-   a strict requirement with a different explicit mode fails startup.
+2. Preserve legacy resolution when no new mode is explicit. When mixing
+   forms, `--strict-tools` or any `launch.strict_tools:true` on the active
+   chain requires Strict, even if a later layer sets false. Legacy false
+   is not an explicit Development request. Combining a strict requirement
+   with a different explicit mode fails startup.
 3. Preserve existing disabled-tools, Container and platform eligibility.
    No mode enables tools or changes execution backends. Reject an explicit
    local mode with disabled tools or Container; keep legacy Container
@@ -155,7 +331,8 @@ startup sources are eligible; reject workspace-supplied native execution.
 Keep operational revision 1, with the new key optional. Older readers
 reject unknown settings; use separate settings files during overlap.
 Resolve and validate mode before `--check-config`, effective printing and
-normal startup. TUI must forward the resolved selection to its paired child.
+normal startup. TUI must forward the resolved selection to its paired child
+without converting legacy-only defaults into explicit mode choices.
 Keep legacy Strict argv valid, including `--strict-tools --network disabled`.
 An old child rejecting a new option is a startup failure; never drop it and
 retry. Validate saved macOS launcher options on restore; never migrate a
@@ -173,26 +350,43 @@ Unix tools, networking enabled and no additional policy restriction.
 | `tools.permission_mode:development` | `--strict-tools` | Conflict, including on effective print |
 | Defaults Strict, active profile Development | No flags | Conflict, not last value wins |
 | `launch.strict_tools:false` | `--permission-mode unrestricted` | Unrestricted |
+| Base `launch.strict_tools:true`, active overlay `false` | `--permission-mode unrestricted` | Conflict; a later false cannot erase a Strict requirement when mixing forms |
+| Base `launch.strict_tools:true`, active overlay `false` | No new mode or flags | Legacy resolution (Development) |
 | `tools.network_access:false` | `--permission-mode unrestricted` | Reject incompatible network policy |
 | Absent | Sandbox unavailable in Strict | Deny constrained execution, no native fallback |
 | Absent | `--permission-mode development` with tools disabled | Reject, do not enable tools |
 | Absent | Container without a local selection | Container, null local mode |
 | Absent | Restored session requests native execution | Ignore restored authority, use operator selection |
 
-**Reporting.** The single engine-resolved `Execution` shape has `backend`
-`none`, `local` or `container`; `permission_mode` is non-null only for
-local tools. `none` means no tools, not native execution. Never conflate
-this with the run's read-only bit or report the operator's requested value
-as effective. A peer gets `ready.execution` only after authentication.
+**Reporting.** `Execution.backend` is `none`, `local`, `container` or
+`external`; `permission_mode` is non-null only for local tools. `none`
+means no tools. Only `external` carries a required opaque `backend_id`
+for an operator-approved execution adapter, never an endpoint or credential.
+Backend authority and isolation guarantees require separate negotiation.
+Reject a local mode with any non-local backend. Never infer native access
+from a report or conflate execution with the run's read-only bit.
+
+Authenticated `ready.execution` reports the engine-resolved connection
+default. Session creation and inspection report the effective `execution`
+for that session; use it instead of the default. If the session can differ
+and its report is absent, treat the mode as unknown. Pin the backend at
+admission; loss or replacement cannot silently select local execution.
 
 | Surface | Candidate reporting rule |
 | --- | --- |
-| CLI and Server | `--print-effective-config` on settings-capable entry points includes `execution`; Server reports the same pair at startup. Tool-free one-shot reports no tools in diagnostics, not in model output. |
-| TUI and Headless | In-process TUI uses the resolved pair; paired TUI reads optional `ready.execution` only with additive stdio capability `execution-report-v1`. Display separately from Build/Plan. |
+| CLI and Server | `--print-effective-config` on settings-capable entry points includes `execution`; Server reports the same value at startup. Tool-free one-shot reports no tools in diagnostics, not in model output. |
+| TUI and Headless | In-process TUI uses the resolved value; paired TUI reads optional `ready.execution` only with additive stdio capability `execution-report-v1`. Display separately from Build/Plan. |
 | Web and desktop | Read `execution` from authenticated operator session creation/inspection. Keep `/projects.mode` separate from Build/Plan; never infer native access from unknown mode labels. |
 | Independent client | Use the corresponding negotiated report. Absent report means unknown. Refuse work requiring a verified mode when unknown. |
 
 ## Migration and overlap
+
+Candidate 3 revises unpublished policy values before first advertisement.
+After publication, add independent operations under new capability IDs.
+Changing a closed payload (even adding an optional field) or its authority
+semantics requires a new capability version. Changes to shared framing,
+negotiation, or mandatory `ready` values require a new negotiated revision
+with parallel fixtures and overlap. Never reinterpret an existing ID.
 
 Keep [stdio v1](06-stdio-protocol.md), operator HTTP/SSE and experimental
 scoped HTTP v1 on their existing paths. Do not send a v2 hello to a v1

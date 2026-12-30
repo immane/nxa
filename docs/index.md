@@ -126,7 +126,7 @@ behavior.
 | [05 - Configuration](contracts/05-configuration.md) | Configuration snapshots, credentials, permissions, and bounded defaults | Draft contract |
 | [06 - Interactive stdio protocol](contracts/06-stdio-protocol.md) | Private TUI ↔ `nxa-headless --stdio` pipe mapping of commands and events | Revision 1 implemented; contract draft |
 | [07 - Extension control](contracts/07-extension-control.md) | Existing transport map, application profile, observations, safe reconciliation and proposed scoped control | Experimental private-child profile; shared control proposed |
-| [08 - Peer negotiation](contracts/08-peer-negotiation.md) | Separate peer discovery, permission reporting, profile constraints and delegated decisions | Task 26C candidate; not implemented |
+| [08 - Peer negotiation](contracts/08-peer-negotiation.md) | Separate peer discovery, permission reporting, profile constraints and delegated decisions | Experimental Unix transport check; policy contracts proposed |
 
 ## Research
 

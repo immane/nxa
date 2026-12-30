@@ -60,6 +60,11 @@ This mode changes local tool execution only. Server authentication, scoped
 peer grants, delegation limits, budgets, cancellation, process reaping,
 execution records and durable session consistency still apply. A scoped
 protocol cannot isolate secrets from a native command running as the same user.
+For [scoped work](../contracts/08-peer-negotiation.md#authority-across-participants),
+deny dispatch if the selected execution domain cannot enforce the caller's
+limits. In particular, sharing a guest with the operator does not protect
+control credentials in an inherited environment. Selecting Unrestricted
+does not delegate the operator's authority to a peer or child.
 
 ## Planned approval and profile rules
 
@@ -75,7 +80,9 @@ Preserve the [stdio `read_only` guarantee](../contracts/06-stdio-protocol.md):
 a profile name, prompt or tool's self-description cannot establish it.
 Resolve profile instructions, permitted model and constraints at admission.
 Switching roles affects future submissions only. A child cannot recover
-permissions its parent lacks.
+permissions its parent lacks. Pin tool registrations at admission and keep
+session approvals subject-specific. A decision provider's authorization
+cannot substitute for a revoked initiator or parent grant.
 
 Evaluate hard denials first. Automatically permitted calls proceed directly.
 Only calls still requiring approval enter one of these paths:
