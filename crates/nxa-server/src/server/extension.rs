@@ -18,6 +18,85 @@ use super::*;
 mod receipts;
 mod sessions;
 
+/// Install the optional HTTP entry point and its authority together. The
+/// standalone launcher never installs this adapter.
+pub(super) trait Adapter: Send + Sync {
+    fn route(
+        &self,
+        server: &Arc<Server>,
+        request: &Request,
+        stream: &mut TcpStream,
+    ) -> Option<Response>;
+    fn live(&self, scope: &ExtensionQueueScope) -> bool;
+    fn prepare(
+        &self,
+        scope: &ExtensionQueueScope,
+        runtime: Runtime,
+        model: Option<&str>,
+    ) -> Result<(Runtime, Option<Arc<IndependentProjection>>), Response>;
+}
+
+impl Adapter for Arc<nxa_extensions::control::ExtensionControl> {
+    fn route(
+        &self,
+        server: &Arc<Server>,
+        request: &Request,
+        stream: &mut TcpStream,
+    ) -> Option<Response> {
+        if request.method == "GET"
+            && nxa_extensions::protocol::events_target(request.route_path()).is_some()
+        {
+            server.extension_events_route(request, self, stream)
+        } else {
+            Some(server.extension_route(request, self))
+        }
+    }
+
+    fn live(&self, scope: &ExtensionQueueScope) -> bool {
+        self.authorize_session(
+            &scope.token,
+            &scope.installation,
+            nxa_extensions::control::Operation::RunSubmit,
+            &scope.session,
+        )
+        .is_ok()
+    }
+
+    fn prepare(
+        &self,
+        scope: &ExtensionQueueScope,
+        mut runtime: Runtime,
+        model: Option<&str>,
+    ) -> Result<(Runtime, Option<Arc<IndependentProjection>>), Response> {
+        use nxa_extensions::control::Operation;
+        let authorize = |operation| {
+            self.authorize_session(&scope.token, &scope.installation, operation, &scope.session)
+        };
+        let grant = authorize(Operation::RunSubmit).map_err(extension_error)?;
+        runtime = runtime.with_authority(move || grant.recheck().is_ok());
+        if let Some(profile) = &scope.profile {
+            if model != Some(profile.model()) {
+                return Err(error_response(409, "profile model binding changed"));
+            }
+            runtime = runtime.constrained(nxa_runtime::runtime::RunConstraints {
+                read_only: true,
+                delegate: false,
+                tools: profile.tools().clone(),
+            });
+        }
+        // Attach before submission so even inline completion is observed.
+        let projection = authorize(Operation::RunObserve).ok().map(|observer| {
+            let lifecycle = authorize(Operation::RunLifecycle)
+                .is_ok_and(|view| view.generation() == observer.generation());
+            Arc::new(IndependentProjection::new(observer.generation(), lifecycle))
+        });
+        if let Some(sink) = projection.clone() {
+            runtime = runtime.with_event_observer(move |event| sink.publish(event));
+        }
+        Ok((runtime, projection))
+    }
+}
+
 /// A single bounded projection retained from admission, independent of
 /// operator consumption. Never hold this lock across socket I/O or auth.
 pub(super) struct IndependentProjection {

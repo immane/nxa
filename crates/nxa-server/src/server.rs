@@ -735,7 +735,7 @@ pub struct Server {
     /// Optional catalog file. `None` keeps project additions in memory.
     projects_path: Option<PathBuf>,
     auth_token: Option<AuthToken>,
-    extension_control: Option<Arc<nxa_extensions::control::ExtensionControl>>,
+    extension_control: Option<Box<dyn extension::Adapter>>,
     profile_resolver: Option<Arc<ProfileResolver>>,
     #[cfg(test)]
     extension_before_dispatch: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -1351,7 +1351,7 @@ impl Server {
         &mut self,
         control: Arc<nxa_extensions::control::ExtensionControl>,
     ) {
-        self.extension_control = Some(control);
+        self.extension_control = Some(Box::new(control));
     }
 
     pub fn set_extension_profiles(&mut self, resolver: Arc<ProfileResolver>) {
@@ -2324,17 +2324,10 @@ impl Server {
         let (request, response) = match http::read_request(&mut stream) {
             Ok(request) => {
                 if request.route_path().starts_with("/extensions/v1/")
-                    && let Some(control) = self.extension_control.as_ref()
+                    && let Some(adapter) = self.extension_control.as_ref()
                 {
                     let response = if auth::authorize(&request, port, None, false).is_ok() {
-                        if request.method == "GET"
-                            && nxa_extensions::protocol::events_target(request.route_path())
-                                .is_some()
-                        {
-                            self.extension_events_route(&request, control, &mut stream)
-                        } else {
-                            Some(self.extension_route(&request, control))
-                        }
+                        adapter.route(self, &request, &mut stream)
                     } else {
                         Some(error_response(403, "host or origin is not allowed"))
                     };
@@ -4962,16 +4955,10 @@ impl Server {
         self.session(&scope.session)
             .is_some_and(|current| Arc::ptr_eq(&current, session))
             && Self::extension_owned(session, &scope.token)
-            && self.extension_control.as_ref().is_some_and(|control| {
-                control
-                    .authorize_session(
-                        &scope.token,
-                        &scope.installation,
-                        nxa_extensions::control::Operation::RunSubmit,
-                        &scope.session,
-                    )
-                    .is_ok()
-            })
+            && self
+                .extension_control
+                .as_ref()
+                .is_some_and(|adapter| adapter.live(scope))
     }
 
     #[cfg(all(
@@ -5394,69 +5381,16 @@ impl Server {
         });
         #[cfg(unix)]
         let allows_helper_edits = matches!(&input, InboxInput::User(_, _, true));
-        let run_runtime = if let Some(scope) = &extension_scope {
-            let Some(control) = &self.extension_control else {
+        let (run_runtime, projection) = if let Some(scope) = &extension_scope {
+            let Some(adapter) = &self.extension_control else {
                 return error_response(403, "extension control unavailable");
             };
-            let Ok(grant) = control.authorize_session(
-                &scope.token,
-                &scope.installation,
-                nxa_extensions::control::Operation::RunSubmit,
-                &scope.session,
-            ) else {
-                return error_response(403, "extension submission no longer authorized");
-            };
-            run_runtime.with_authority(move || grant.recheck().is_ok())
-        } else {
-            run_runtime
-        };
-        // Bind before submit: even a provider completing inline must not race
-        // the observer. Never install a projection for operator submissions.
-        let projection = extension_scope.as_ref().and_then(|scope| {
-            let grant = self
-                .extension_control
-                .as_ref()?
-                .authorize_session(
-                    &scope.token,
-                    &scope.installation,
-                    nxa_extensions::control::Operation::RunObserve,
-                    &scope.session,
-                )
-                .ok()?;
-            let lifecycle = self
-                .extension_control
-                .as_ref()?
-                .authorize_session(
-                    &scope.token,
-                    &scope.installation,
-                    nxa_extensions::control::Operation::RunLifecycle,
-                    &scope.session,
-                )
-                .is_ok_and(|view| view.generation() == grant.generation());
-            Some(Arc::new(extension::IndependentProjection::new(
-                grant.generation(),
-                lifecycle,
-            )))
-        });
-        let run_runtime = if let Some(profile) = extension_scope
-            .as_ref()
-            .and_then(|scope| scope.profile.as_ref())
-        {
-            if session.model.as_deref() != Some(profile.model()) {
-                return error_response(409, "profile model binding changed");
+            match adapter.prepare(scope, run_runtime, session.model.as_deref()) {
+                Ok(prepared) => prepared,
+                Err(error) => return error,
             }
-            run_runtime.constrained(nxa_runtime::runtime::RunConstraints {
-                read_only: true,
-                delegate: false,
-                tools: profile.tools().clone(),
-            })
         } else {
-            run_runtime
-        };
-        let run_runtime = if let Some(sink) = projection.clone() {
-            run_runtime.with_event_observer(move |event| sink.publish(event))
-        } else {
-            run_runtime
+            (run_runtime, None)
         };
         #[cfg(unix)]
         let reply = self.handle.block_on(async {

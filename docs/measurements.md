@@ -7,6 +7,19 @@ document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
 evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
+## Task 26E–G — integrated size gate (failed)
+
+An isolated `git archive ad06fbd8` using the 26D arm64 packaging settings
+produced a signed, verified app. The signed `Contents/Resources/nxa` SHA-256
+was `49b98bf0033d7c23842679e63667e349d218190f5c5e3fc290fa758829a3958c`.
+Stock ULMO was 1,765,717 B; repacked ULMO **1,483,634 B**, up 22,576 B
+from 26D. At least 9,075 B must be saved for the strict gate. The packager
+rejected and discarded this image before DMG verification; no DMG digest
+or mount result is available. This excludes the pending 26H changes.
+An isolated final-link trial enabling LLVM function merging and homogeneous
+prologues/epilogues increased the same repacked image to 1,489,982 B.
+Those options were rejected.
+
 ## Task 26D — Candidate 3 joint review
 
 macOS arm64, wire revision 2. Built an archive of `2915cb22` with the 26D
