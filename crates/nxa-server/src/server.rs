@@ -291,6 +291,7 @@ pub struct Session {
     /// adapter. It binds access to the exact live session instance, so a
     /// legacy save/restore or cleanup that reuses an ID cannot inherit it.
     extension_owner: Mutex<Option<String>>,
+    quota_owner: Option<Arc<dyn extension::Adapter>>,
     /// Recent runs whose events were consumed by the scoped SSE route. Their
     /// channel events cannot be replayed; a second scoped or legacy attach
     /// must fail explicitly instead of waiting forever.
@@ -303,7 +304,9 @@ pub struct Session {
     projections: Mutex<VecDeque<(RunId, Arc<extension::IndependentProjection>)>>,
 }
 
-const MAX_EXTENSION_RUNS: usize = 32;
+// Retain ownership for the grant's entire run budget, including earlier
+// pages of history. Never infer ownership from a saved session ID.
+const MAX_EXTENSION_RUNS: usize = nxa_extensions::control::MAX_GRANT_RUNS as usize;
 
 /// Per-session extension ownership carried by queued user prompts.
 #[derive(Clone)]
@@ -661,6 +664,14 @@ impl Drop for Session {
             runtime.stop_explorations();
         }
         self.inbox_changed.notify_waiters();
+        if let Some(adapter) = &self.quota_owner
+            && let Some(token) = self
+                .extension_owner
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner())
+        {
+            adapter.release(token, self.session.as_str());
+        }
     }
 }
 
@@ -735,7 +746,7 @@ pub struct Server {
     /// Optional catalog file. `None` keeps project additions in memory.
     projects_path: Option<PathBuf>,
     auth_token: Option<AuthToken>,
-    extension_control: Option<Box<dyn extension::Adapter>>,
+    extension_control: Option<Arc<dyn extension::Adapter>>,
     profile_resolver: Option<Arc<ProfileResolver>>,
     #[cfg(test)]
     extension_before_dispatch: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -1351,7 +1362,7 @@ impl Server {
         &mut self,
         control: Arc<nxa_extensions::control::ExtensionControl>,
     ) {
-        self.extension_control = Some(Box::new(control));
+        self.extension_control = Some(Arc::new(control));
     }
 
     pub fn set_extension_profiles(&mut self, resolver: Arc<ProfileResolver>) {
@@ -1858,7 +1869,7 @@ impl Server {
                 ));
             }
         }
-        let entry = Arc::new(Session {
+        let mut entry = Session {
             #[cfg(all(
                 feature = "session-tasks-internal",
                 any(target_os = "macos", target_os = "linux")
@@ -1892,10 +1903,11 @@ impl Server {
             inbox: Mutex::new(SessionInbox::default()),
             attachments: Mutex::new(crate::attachments::DraftAttachments::default()),
             extension_owner: Mutex::new(extension_owner.map(str::to_owned)),
+            quota_owner: None,
             scoped_observed: Mutex::new(VecDeque::new()),
             extension_runs: Mutex::new(VecDeque::new()),
             projections: Mutex::new(VecDeque::new()),
-        });
+        };
         let mut sessions = self.sessions.lock().expect("sessions lockable");
         #[cfg(all(
             feature = "session-tasks-internal",
@@ -1968,7 +1980,12 @@ impl Server {
                 bindings.entries = entries;
             }
         }
-        sessions.insert(token.clone(), entry);
+        // Failed construction is refunded by the caller. Only a published
+        // instance owns its reservation, even if the host swaps adapters.
+        if extension_owner.is_some() {
+            entry.quota_owner = self.extension_control.clone();
+        }
+        sessions.insert(token.clone(), Arc::new(entry));
         drop(sessions);
         drop(admission);
         Ok(token)
@@ -4904,6 +4921,8 @@ impl Server {
                 if ready {
                     server.drain_inbox_locked(&session, &mut inbox);
                 } else if inbox.paused.is_some() {
+                    // A refused run pauses dispatch, not grant revocation.
+                    server.withdraw_revoked_prompts(&session, &mut inbox);
                     logging::event(
                         "inbox.paused",
                         format_args!(
@@ -8893,6 +8912,35 @@ mod tests {
                 .recent()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn idle_reclamation_refunds_only_the_published_session_quota() {
+        use nxa_extensions::control::Operation::SessionCreate;
+        let (mut server, _runtime) = server_with_gated_config();
+        let (control, grant) = extension_test_control();
+        server.set_extension_control(control.clone());
+        let installation = "a".repeat(64);
+        let bind = |id| control.bind_session(&grant, &installation, SessionCreate, id);
+        bind("idle").unwrap();
+        server
+            .build_session(
+                SessionId::new("idle").unwrap(),
+                None,
+                None,
+                None,
+                false,
+                false,
+                Some(&grant),
+                false,
+            )
+            .unwrap_or_else(|error| panic!("{}", error.message()));
+        assert!(bind("replacement").is_err());
+        server.cleanup_idle_sessions_at(
+            Instant::now() + Duration::from_secs(server.server_settings.session_idle_seconds + 1),
+        );
+        assert!(server.session("idle").is_none());
+        bind("replacement").unwrap();
     }
 
     #[test]

@@ -591,7 +591,7 @@ fn scoped_observation_streams_allowlisted_events_and_requires_feature() {
     let missing = format!("/extensions/v1/sessions/{session}/runs/missing-run/events");
     assert_eq!(
         extension_request(port, "GET", &missing, &observer, INSTALLATION, None, None,).0,
-        404
+        403
     );
     assert_eq!(mock.hits.load(Ordering::SeqCst), 2);
 }
@@ -2504,6 +2504,17 @@ fn restored_session_with_the_same_id_cannot_inherit_extension_ownership() {
         .0,
         403
     );
+    let (status, next_created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &token,
+        INSTALLATION,
+        Some("create-2"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{next_created}");
+    assert_ne!(next_created["session"], json!(session));
     assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
 }
 
@@ -2679,6 +2690,75 @@ fn same_settings_legacy_restore_and_foreign_run_steer_drop_extension_access() {
         403
     );
     assert_eq!(mock.hits.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn scoped_snapshot_and_events_do_not_distinguish_foreign_from_unknown_runs() {
+    let (base, _mock) = serve_mock();
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let token = issue_grant(
+        &control,
+        "planner",
+        "project-1",
+        1,
+        all_operations(),
+        1,
+        2,
+        50_000,
+    );
+    let (port, _, _) = spawn(Arc::clone(&control), &base);
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &token,
+        INSTALLATION,
+        Some("create-oracle"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session");
+    let legacy_runs = format!("/sessions/{session}/runs");
+    let (status, operator) = bearer_request(
+        port,
+        "POST",
+        &legacy_runs,
+        Some(r#"{"input":"operator run","mode":"auto"}"#),
+    );
+    assert_eq!(status, 201, "{operator}");
+    let foreign_run = operator["run"].as_str().expect("operator run");
+    assert_eq!(
+        wait_bearer_finalized(port, session, foreign_run)["outcome"],
+        "completed"
+    );
+
+    let headers = extension_headers(&token, INSTALLATION, None);
+    let foreign_snapshot = format!("/extensions/v1/sessions/{session}/snapshot?run={foreign_run}");
+    let unknown_snapshot = format!("/extensions/v1/sessions/{session}/snapshot?run=missing-run");
+    let foreign_snapshot = request_bytes(port, "GET", &foreign_snapshot, &headers, None);
+    let unknown_snapshot = request_bytes(port, "GET", &unknown_snapshot, &headers, None);
+    assert_eq!(
+        foreign_snapshot.0,
+        403,
+        "{}",
+        String::from_utf8_lossy(&foreign_snapshot.1)
+    );
+    assert_eq!(foreign_snapshot, unknown_snapshot);
+
+    let foreign_events = format!("/extensions/v1/sessions/{session}/runs/{foreign_run}/events");
+    let unknown_events = format!("/extensions/v1/sessions/{session}/runs/missing-run/events");
+    let foreign_events = request_bytes(port, "GET", &foreign_events, &headers, None);
+    let unknown_events = request_bytes(port, "GET", &unknown_events, &headers, None);
+    assert_eq!(
+        foreign_events.0,
+        403,
+        "{}",
+        String::from_utf8_lossy(&foreign_events.1)
+    );
+    assert_eq!(foreign_events, unknown_events);
+    assert_no_secret(&foreign_snapshot.1, &token, INSTALLATION);
+    assert_no_secret(&foreign_events.1, &token, INSTALLATION);
 }
 
 #[test]
@@ -3043,7 +3123,10 @@ fn revoked_scoped_observer_drains_runtime_and_unblocks_follow_up_work() {
     let mut tail = Vec::new();
     stream.read_to_end(&mut tail).expect("scoped stream closes");
     let snapshot = wait_bearer_finalized(port, session, run);
-    assert_eq!(snapshot["outcome"], "completed");
+    // The provider completed after revocation. Retain the operator's
+    // terminal record, but discard the reply before session ingestion.
+    assert_eq!(snapshot["outcome"], "refused", "{snapshot}");
+    assert!(!String::from_utf8_lossy(&tail).contains("run.finished"));
 
     // The disconnected observer no longer consumes the runtime channel. The
     // trusted operator must still be able to start follow-up work once the
@@ -3274,7 +3357,9 @@ fn revocation_while_run_is_in_flight_records_one_admitted_request() {
     );
     release_tx.send(()).expect("release provider");
     let snapshot = wait_bearer_finalized(port, &session, &run);
-    assert_eq!(snapshot["outcome"], "completed");
+    assert_eq!(snapshot["outcome"], "refused", "{snapshot}");
+    assert_eq!(snapshot["run"], run);
+    assert_eq!(control.inspect(&token).unwrap().accepted_runs, 1);
     assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(

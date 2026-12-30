@@ -34,6 +34,7 @@ pub(super) trait Adapter: Send + Sync {
         runtime: Runtime,
         model: Option<&str>,
     ) -> Result<(Runtime, Option<Arc<IndependentProjection>>), Response>;
+    fn release(&self, token: &str, session: &str);
 }
 
 impl Adapter for Arc<nxa_extensions::control::ExtensionControl> {
@@ -60,6 +61,10 @@ impl Adapter for Arc<nxa_extensions::control::ExtensionControl> {
             &scope.session,
         )
         .is_ok()
+    }
+
+    fn release(&self, token: &str, session: &str) {
+        self.release_session(token, session);
     }
 
     fn prepare(
@@ -210,7 +215,9 @@ impl Server {
                 nxa_extensions::control::ControlError::Forbidden,
             ));
         };
-        if !Self::extension_owned(&entry, grant) {
+        if !Self::extension_owned(&entry, grant)
+            || !Self::extension_run_owned(&entry, &run, grant, installation, session)
+        {
             return Some(extension_error(
                 nxa_extensions::control::ControlError::Forbidden,
             ));
@@ -232,11 +239,6 @@ impl Server {
             return Some(error_response(404, "unknown run"));
         }
         drop(runtime);
-        if !Self::extension_run_owned(&entry, &run, grant, installation, session) {
-            return Some(extension_error(
-                nxa_extensions::control::ControlError::Forbidden,
-            ));
-        }
         if let Some(mode) = request.header("x-nxa-observation") {
             if mode != "independent-v1" {
                 return Some(error_response(400, "unsupported observation mode"));
@@ -1343,12 +1345,6 @@ impl Server {
                             installation,
                             scoped.session(),
                         ) {
-                            let response = self
-                                .snapshot(&entry, run.as_str())
-                                .unwrap_or_else(|| error_response(404, "unknown run"));
-                            if response.status == 404 {
-                                return response;
-                            }
                             return extension_error(
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
@@ -1359,9 +1355,6 @@ impl Server {
                         // Do not deliver data if the scope was revoked or
                         // expired or the run/session ownership changed while
                         // the snapshot was being collected.
-                        if let Err(error) = scoped.recheck() {
-                            return extension_error(error);
-                        }
                         let Some(current) = self.session(scoped.session()) else {
                             return extension_error(
                                 nxa_extensions::control::ControlError::Forbidden,
@@ -1380,6 +1373,9 @@ impl Server {
                             return extension_error(
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
+                        }
+                        if let Err(error) = scoped.recheck() {
+                            return extension_error(error);
                         }
                         response
                     }

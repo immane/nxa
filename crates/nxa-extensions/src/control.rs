@@ -6,7 +6,7 @@
 //! invalidates all authority and a host must use a new generation. Receipts
 //! can optionally be backed by a host-selected private durable ledger.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -22,6 +22,7 @@ pub const MAX_SCOPE_BYTES: usize = 128 * 1024;
 pub const MAX_RECEIPT_BYTES: usize = MAX_SCOPE_BYTES;
 pub const MAX_SCOPES: usize = 32;
 pub const MAX_FLOORS: usize = 128;
+pub const MAX_GRANT_RUNS: u32 = 128;
 pub const MAX_LEDGER_BYTES: usize = 1024 * 1024;
 pub const MAX_NORMALIZED_BYTES: usize = 128 * 1024;
 /// Reserved headroom for a pending receipt's complete correlation IDs and a
@@ -304,7 +305,9 @@ impl Receipt {
 struct Grant {
     spec: GrantSpec,
     revoked: bool,
-    sessions: BTreeSet<String>,
+    // Each bind gets a fresh identity so handles from a released binding
+    // cannot match a replacement that reuses the same session ID.
+    sessions: BTreeMap<String, Arc<()>>,
     accepted_runs: u32,
     reserved_runs: u32,
 }
@@ -331,6 +334,12 @@ impl Grant {
 
     fn scope(&self) -> OperationScope {
         OperationScope::from_spec(&self.spec)
+    }
+
+    fn session_matches(&self, session: &str, identity: &Arc<()>) -> bool {
+        self.sessions
+            .get(session)
+            .is_some_and(|bound| Arc::ptr_eq(bound, identity))
     }
 }
 
@@ -636,7 +645,7 @@ impl ExtensionControl {
             Grant {
                 spec,
                 revoked: false,
-                sessions: BTreeSet::new(),
+                sessions: BTreeMap::new(),
                 accepted_runs: 0,
                 reserved_runs: 0,
             },
@@ -933,10 +942,10 @@ impl ExtensionControl {
         if grant.sessions.len() >= grant.spec.max_sessions as usize {
             return Err(ControlError::Limit);
         }
-        if grant.sessions.contains(session) {
+        if grant.sessions.contains_key(session) {
             return Err(ControlError::Conflict);
         }
-        grant.sessions.insert(session.to_owned());
+        grant.sessions.insert(session.to_owned(), Arc::new(()));
         Ok(grant.view())
     }
 
@@ -960,17 +969,19 @@ impl ExtensionControl {
         inner.ensure_available()?;
         let now_ms = inner.now_ms;
         let grant = authorize_mut(&mut inner, token, installation, operation, now_ms)?;
-        if !grant.sessions.contains(session) {
-            return Err(ControlError::Forbidden);
-        }
-        let expires_ms = grant.spec.expires_ms;
+        let identity = grant
+            .sessions
+            .get(session)
+            .cloned()
+            .ok_or(ControlError::Forbidden)?;
         Ok(ScopedSession {
             control: Arc::clone(self),
             token: token.to_owned(),
             installation: installation.to_owned(),
             operation,
             session: session.to_owned(),
-            expires_ms,
+            identity,
+            expires_ms: grant.spec.expires_ms,
             generation: grant.spec.generation,
         })
     }
@@ -1344,7 +1355,9 @@ impl ExtensionControl {
             Operation::RunSubmit,
             now_ms,
         )?;
-        if grant.spec.expires_ms != scoped.expires_ms || !grant.sessions.contains(&scoped.session) {
+        if grant.spec.expires_ms != scoped.expires_ms
+            || !grant.session_matches(&scoped.session, &scoped.identity)
+        {
             return Err(ControlError::Unauthorized);
         }
         if grant.accepted_runs.saturating_add(grant.reserved_runs) >= grant.spec.max_runs {
@@ -1356,6 +1369,7 @@ impl ExtensionControl {
             token: scoped.token.clone(),
             installation: scoped.installation.clone(),
             session: scoped.session.clone(),
+            identity: Arc::clone(&scoped.identity),
             state: ReservationState::Reserved,
         })
     }
@@ -1382,6 +1396,7 @@ pub struct ScopedSession {
     installation: String,
     operation: Operation,
     session: String,
+    identity: Arc<()>,
     expires_ms: u64,
     generation: u64,
 }
@@ -1400,7 +1415,7 @@ impl ScopedSession {
         )?;
         if grant.spec.generation != self.generation
             || grant.spec.expires_ms != self.expires_ms
-            || !grant.sessions.contains(&self.session)
+            || !grant.session_matches(&self.session, &self.identity)
         {
             return Err(ControlError::Forbidden);
         }
@@ -1451,7 +1466,7 @@ impl ScopedSession {
             )?;
             if grant.spec.generation != self.generation
                 || grant.spec.expires_ms != self.expires_ms
-                || !grant.sessions.contains(&self.session)
+                || !grant.session_matches(&self.session, &self.identity)
             {
                 return Err(ControlError::Forbidden);
             }
@@ -1517,6 +1532,7 @@ pub struct RunReservation {
     token: String,
     installation: String,
     session: String,
+    identity: Arc<()>,
     state: ReservationState,
 }
 
@@ -1564,7 +1580,7 @@ impl RunReservation {
             return Err(ControlError::Expired);
         }
         if !grant.spec.operations.contains(&Operation::RunSubmit)
-            || !grant.sessions.contains(&self.session)
+            || !grant.session_matches(&self.session, &self.identity)
         {
             return Err(ControlError::Forbidden);
         }
@@ -1584,6 +1600,8 @@ impl RunReservation {
             return;
         }
         let mut inner = self.control.inner.lock().expect("control lockable");
+        // This owned slot is charged to the grant, not the live binding.
+        // Rebinding cannot admit stale work, but must not strand its debit.
         if let Some(grant) = inner.grants.get_mut(&self.token) {
             grant.accepted_runs = grant.accepted_runs.saturating_sub(1);
         }
@@ -1687,7 +1705,7 @@ fn validate_spec(spec: &GrantSpec) -> Result<(), ControlError> {
         || spec.max_sessions == 0
         || spec.max_sessions > 32
         || spec.max_runs == 0
-        || spec.max_runs > 128
+        || spec.max_runs > MAX_GRANT_RUNS
         || spec.expires_ms == 0
         || spec.generation == 0
     {
@@ -2801,6 +2819,163 @@ mod tests {
                 .accepted_runs,
             2
         );
+    }
+
+    #[test]
+    fn stale_scoped_session_cannot_operate_after_same_id_rebind() {
+        let control = Arc::new(ExtensionControl::new());
+        let token = control
+            .issue(GrantSpec {
+                operations: BTreeSet::from([
+                    Operation::SessionCreate,
+                    Operation::RunSubmit,
+                    Operation::ReceiptRead,
+                ]),
+                ..spec(0)
+            })
+            .unwrap();
+        control
+            .bind_session(
+                &token,
+                &installation(),
+                Operation::SessionCreate,
+                "session-one",
+            )
+            .unwrap();
+        let OperationReceipt::Reserved(ticket) = control
+            .begin_operation_correlated(
+                &token,
+                &installation(),
+                Operation::RunSubmit,
+                "op-1",
+                b"body",
+                OperationCorrelation {
+                    session: Some("session-one".into()),
+                    run: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("fresh receipt");
+        };
+        ticket.finish(Some((201, b"ok".to_vec()))).unwrap();
+        let stale_submit = control
+            .authorize_session(&token, &installation(), Operation::RunSubmit, "session-one")
+            .unwrap();
+        let stale_reader = control
+            .authorize_session(
+                &token,
+                &installation(),
+                Operation::ReceiptRead,
+                "session-one",
+            )
+            .unwrap();
+        control.release_session(&token, "session-one");
+        control
+            .bind_session(
+                &token,
+                &installation(),
+                Operation::SessionCreate,
+                "session-one",
+            )
+            .unwrap();
+
+        assert_eq!(stale_submit.recheck(), Err(ControlError::Forbidden));
+        assert_eq!(stale_reader.recheck(), Err(ControlError::Forbidden));
+        assert_eq!(
+            control.reserve_run(&stale_submit).err(),
+            Some(ControlError::Unauthorized)
+        );
+        let scope = OperationScope {
+            principal: "planner".into(),
+            installation: installation(),
+            generation: 1,
+        };
+        assert_eq!(
+            stale_reader.read_receipt(&scope, "op-1").err(),
+            Some(ControlError::Forbidden)
+        );
+
+        let fresh_submit = control
+            .authorize_session(&token, &installation(), Operation::RunSubmit, "session-one")
+            .unwrap();
+        fresh_submit.recheck().unwrap();
+        drop(control.reserve_run(&fresh_submit).unwrap());
+        let fresh_reader = control
+            .authorize_session(
+                &token,
+                &installation(),
+                Operation::ReceiptRead,
+                "session-one",
+            )
+            .unwrap();
+        assert_eq!(
+            fresh_reader.read_receipt(&scope, "op-1").unwrap(),
+            ReceiptRead {
+                state: ReceiptInspection::Finished { status: 201 },
+                correlation: Some(OperationCorrelation {
+                    session: Some("session-one".into()),
+                    run: None,
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn stale_run_reservations_cannot_operate_on_a_rebound_session() {
+        let control = Arc::new(ExtensionControl::new());
+        let token = control
+            .issue(GrantSpec {
+                max_runs: 4,
+                ..spec(0)
+            })
+            .unwrap();
+        control
+            .bind_session(
+                &token,
+                &installation(),
+                Operation::SessionCreate,
+                "session-one",
+            )
+            .unwrap();
+        let stale_scoped = control
+            .authorize_session(&token, &installation(), Operation::RunSubmit, "session-one")
+            .unwrap();
+        let mut stale_admitted = control.reserve_run(&stale_scoped).unwrap();
+        stale_admitted.admit().unwrap();
+        let mut stale_pending = control.reserve_run(&stale_scoped).unwrap();
+        control.release_session(&token, "session-one");
+        control
+            .bind_session(
+                &token,
+                &installation(),
+                Operation::SessionCreate,
+                "session-one",
+            )
+            .unwrap();
+        let fresh_scoped = control
+            .authorize_session(&token, &installation(), Operation::RunSubmit, "session-one")
+            .unwrap();
+        let mut fresh_admitted = control.reserve_run(&fresh_scoped).unwrap();
+        fresh_admitted.admit().unwrap();
+        let fresh_pending = control.reserve_run(&fresh_scoped).unwrap();
+        let inspected = control.inspect(&token).unwrap();
+        assert_eq!(inspected.accepted_runs, 2);
+        assert_eq!(inspected.reserved_runs, 2);
+
+        assert_eq!(stale_pending.admit(), Err(ControlError::Forbidden));
+        assert_eq!(
+            control.reserve_run(&fresh_scoped).err(),
+            Some(ControlError::Limit)
+        );
+        assert_eq!(control.inspect(&token).unwrap().accepted_runs, 2);
+        stale_admitted.rollback();
+        assert_eq!(control.inspect(&token).unwrap().accepted_runs, 1);
+        drop(stale_pending);
+        assert_eq!(control.inspect(&token).unwrap().reserved_runs, 1);
+        drop(fresh_pending);
+        assert_eq!(control.inspect(&token).unwrap().reserved_runs, 0);
+        assert_eq!(control.inspect(&token).unwrap().accepted_runs, 1);
     }
 
     #[test]

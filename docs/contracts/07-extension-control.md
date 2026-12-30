@@ -246,13 +246,21 @@ typed-request SHA-256 digest and targets defined in section 7; duplicate JSON
 keys, repeated/ambiguous query fields and unknown fields are rejected. Session ownership
 is bound both to the grant and to the exact live Server session
 instance, so reclaiming, replacing or legacy-restoring the same session ID
-cannot inherit extension access. Replay and new dispatch both require a live
+cannot inherit extension access. Release the live session quota on close,
+reclamation, replacement or deletion. A new binding of the same ID under
+the same grant does not revive earlier handles. Retain run ownership proof
+for the grant's full run budget (at most 128 runs); refuse history pages
+containing records without proof, including pre-restore records.
+Replay and new dispatch both require a live
 owned target. A repeated key with the same request returns the retained
 response; changed input conflicts; pending or interrupted operations conflict;
 an expired key is denied as expired. Refusal cases include missing operation,
 wrong installation, absent operation, unknown/reclaimed session, wrong project,
 expired grant at `now >= expiry`, revoked token, over-quota and changed
-request. Snapshots recheck the grant before and after collection.
+request. Scoped snapshot and event reads return the same `403` for an
+unknown run and a foreign run, before any runtime lookup. This replaces
+the prototype's `404` for unowned missing runs; legacy operator routes
+are unaffected. Snapshots recheck the grant before and after collection.
 
 Section 7's per-scope receipt model is implemented in both modes: 32 entries
 and 128 KiB per `(principal, installation, generation)` scope, at most 32
@@ -292,9 +300,12 @@ detail) on this stream. It does not replace `run.observe`. Never expose
 prompt text, reasoning, arguments, tool output or approval tokens.
 
 Scoped runs and dependent children recheck authority at dispatch and
-request cooperative cancellation on loss. A completed model response can
-win that race and remain operator evidence. Scoped delivery still stops.
-Queued follow-ups are withdrawn before dispatch.
+request cooperative cancellation on loss. Admission and request accounting
+remain available to the operator. A model response arriving after revocation
+is refused before ingestion, even if it reports successful completion. For
+already dispatched tools retain effect evidence and withhold result text.
+Scoped delivery stops. Withdraw queued follow-ups even when the preceding
+run's refusal pauses queue dispatch.
 
 **Known limits:** The HTTP
 default observation route is deliberately single-reader with

@@ -38,6 +38,9 @@ impl Server {
                 continue;
             }
             if target.is_some() {
+                if control.authorize(grant, installation, operation).is_err() {
+                    return extension_error(ControlError::Forbidden);
+                }
                 return json_response(
                     200,
                     body_json(serde_json::json!({
@@ -107,11 +110,12 @@ impl Server {
                 "exchange_start":record.item().starts_exchange()
             }));
         }
-        if scoped.recheck().is_err()
-            || !self.session(session).is_some_and(|live| {
-                Arc::ptr_eq(&live, &entry) && Self::extension_owned(&live, grant)
-            })
-        {
+        if !self.session(session).is_some_and(|live| {
+            Arc::ptr_eq(&live, &entry) && Self::extension_owned(&live, grant)
+        }) {
+            return extension_error(ControlError::Forbidden);
+        }
+        if scoped.recheck().is_err() {
             return extension_error(ControlError::Forbidden);
         }
         json_response(200, body_json(serde_json::json!({"items":items})))
@@ -180,7 +184,6 @@ impl Server {
                 }
                 sessions.remove(session);
                 drop(sessions);
-                control.release_session(grant, session);
                 if let Some(run) = entry.last_run.lock().expect("last run lockable").as_ref() {
                     self.record_model_use(run.as_str());
                 }
