@@ -296,6 +296,7 @@ const state = {
   teamwork: true,
   sessionDelegation: null,
   sessionDelegationActive: null,
+  sessionExecution: null,
   pinned: true,
   connectGeneration: 0,
   healthWatching: false,
@@ -1538,6 +1539,8 @@ function configModeLabel(mode) {
       return 'Development tools';
     case 'strict':
       return 'Strict tools';
+    case 'unrestricted':
+      return 'Unrestricted tools';
     case 'windows-read-only':
       return 'Windows read/list only';
     case 'windows-beta':
@@ -1572,6 +1575,9 @@ function renderProjectsList() {
   const network = state.projects.network_access === false ? 'disabled'
     : state.projects.network_access === true ? 'enabled (host reachability)' : 'not reported';
   switch (state.projects.mode) {
+    case 'unrestricted':
+      dom.projectsNote.textContent = `${configModeLabel(state.projects.mode)} · no project jail, sandbox, environment filtering, tool approvals, or tool network restriction; native file access and commands run as the launching OS user.`;
+      break;
     case 'windows-read-only':
       dom.projectsNote.textContent = 'Windows read/list only · startup workspace · command execution is unavailable.';
       break;
@@ -1725,15 +1731,21 @@ function hydrateExecutionForm() {
   const form = dom.executionForm;
   const projects = state.projects;
   const container = projects?.mode === 'container';
+  const apply = document.querySelector('#execution-apply');
+  const status = document.querySelector('#execution-status');
   form.hidden = !['development', 'strict', 'container'].includes(projects?.mode)
     || (container && !projects.enabled);
   if (form.hidden) {
     delete form.dataset.generation;
+    form.oninput = form.onchange = null;
+    if (apply) {
+      apply.hidden = true;
+      apply.removeAttribute('href');
+    }
+    if (status) status.textContent = '';
     return;
   }
   const field = id => form.elements.namedItem(`execution-${id}`);
-  const apply = document.querySelector('#execution-apply');
-  const status = document.querySelector('#execution-status');
   const mountList = document.querySelector('#execution-mounts');
   const currentMounts = new Map((projects.mounts || []).map(m => [m.name, m.writable ? 'rw' : 'ro']));
   const fresh = form.dataset.generation !== String(state.connectGeneration);
@@ -1797,6 +1809,10 @@ function hydrateExecutionForm() {
       }
     } else if (args && field('policy').value === 'strict') {
       args.push('--strict-tools');
+    } else if (args && field('policy').value === 'development') {
+      args.push('--permission-mode', 'development');
+    } else if (args) {
+      error = t('Unknown tool mode');
     }
     status.textContent = error;
     field('cli').hidden = document.querySelector('#execution-cli-label').hidden = state.embedded;
@@ -3048,6 +3064,7 @@ async function restoreSavedView(job) {
       ensureProjectExpanded(state.sessionProjectId || '');
     }
     state.sessionDelegationActive = typeof reply.delegation === 'boolean' ? reply.delegation : null;
+    state.sessionExecution = reply.execution ?? null;
     rememberSession(view.id, {
       title: state.sessionTitle,
       provider: state.sessionProvider,
@@ -3256,6 +3273,7 @@ async function openSavedSession(id) {
   leaveCurrentSession();
   projectImageObserver?.disconnect();
   state.session = id;
+  state.sessionExecution = null;
   renderPromptInbox(null);
   if (switching && state.attachmentDraft?.length) clearDraftAttachments();
   state.sessionProvider = body.provider || null;
@@ -3478,7 +3496,7 @@ function resetRunState() {
 // receiving events while the DOM is detached.
 const PARKED_SESSION_FIELDS = [
   'session', 'sessionTitle', 'sessionProvider', 'sessionModel', 'sessionProjectId',
-  'sessionDelegation', 'sessionDelegationActive', 'selection', 'savedView',
+  'sessionDelegation', 'sessionDelegationActive', 'sessionExecution', 'selection', 'savedView',
   'run', 'active', 'runTerminal', 'inFlightUnknown', 'cancelRequested',
   'lastSeq', 'lastOutcome', 'lastUsage', 'context', 'inbox', 'imageRetry',
   'assistantItems', 'reasoningItems', 'tools', 'approvals', 'pendingApprovalSeen',
@@ -3634,6 +3652,7 @@ function startNewSession({ force = false } = {}) {
   }
   leaveCurrentSession();
   state.session = null;
+  state.sessionExecution = null;
   renderPromptInbox(null);
   state.sessionProvider = null;
   state.sessionModel = null;
@@ -3724,6 +3743,7 @@ async function ensureSession({ restore = false } = {}) {
     state.sessionModel = model;
     state.sessionDelegation = delegation;
     state.sessionDelegationActive = typeof restored?.delegation === 'boolean' ? restored.delegation : null;
+    state.sessionExecution = restored?.execution ?? null;
     rememberSession(state.session, { provider, model, delegation });
     return;
   }
@@ -3737,6 +3757,7 @@ async function ensureSession({ restore = false } = {}) {
     throw new ApiError(200, 'Server did not return a session identity.');
   }
   state.session = reply.session;
+  state.sessionExecution = reply.execution ?? null;
   state.sessionProvider = state.selection.provider;
   state.sessionModel = state.selection.model;
   state.sessionProjectId = state.projects?.enabled && state.projectSelection
@@ -7291,10 +7312,18 @@ async function verifyTerminalSnapshot(session, run, lastSeq, fromSnapshot) {
 
 async function fetchSnapshot(session = state.session, run = state.run) {
   if (!session || !run) return { error: new ApiError(404, 'No run is available.') };
+  const generation = state.sessionViewGeneration;
   try {
     const snapshot = await api(
       `/sessions/${encodeURIComponent(session)}/snapshot?run=${encodeURIComponent(run)}`,
     );
+    if (state.connected && state.session === session && state.run === run
+        && state.sessionViewGeneration === generation
+        && snapshot && typeof snapshot === 'object'
+        && Object.hasOwn(snapshot, 'execution')) {
+      state.sessionExecution = snapshot.execution ?? null;
+      if (typeof updateToolsModeChip === 'function') updateToolsModeChip();
+    }
     return { snapshot };
   } catch (error) {
     return { error };
@@ -8263,16 +8292,31 @@ function updateModelTrigger() {
   renderHelperStatus();
 }
 
-function canChooseToolsMode() {
+function sessionToolsMode() {
   const mode = state.projects?.mode;
+  if (!state.session) return mode;
+  const report = state.sessionExecution;
+  if (!report) return 'unknown';
+  if (report.backend === 'local' && ['strict', 'development', 'unrestricted'].includes(report.permission_mode)) {
+    if (report.permission_mode === 'strict' && ['windows-beta', 'windows-read-only'].includes(mode)) return mode;
+    return report.permission_mode;
+  }
+  return report.permission_mode === null && ['container', 'none'].includes(report.backend)
+    ? report.backend : 'unknown';
+}
+
+function canChooseToolsMode() {
+  const mode = sessionToolsMode();
   return state.connected && (mode === 'development' || mode === 'container' || mode === 'windows-beta');
 }
 
 function updateToolsModeChip() {
-  const mode = state.connected ? state.projects?.mode : '';
+  const mode = state.connected ? sessionToolsMode() : '';
   const labels = {
     development: ['Auto in project', 'Project and temporary file changes and sandboxed commands run automatically. External paths ask first.'],
     strict: ['Ask first', 'Edits and commands wait for your approval. Reads stay inside the project.'],
+    unrestricted: ['Unrestricted', 'Native file access and commands run as the launching OS user with no project jail, sandbox, environment filtering, or tool approvals.'],
+    unknown: ['Mode unknown', 'The execution mode for this session could not be verified.'],
     'windows-read-only': ['Windows read/list only', 'Project reads and listings are available. Edits and command execution are unavailable.'],
     'windows-beta': state.projects?.automatic_creation === true
       ? ['Auto in project · Windows Beta', `Project reads and new files run automatically. ${state.projects?.automatic_commands === true ? 'PowerShell commands run automatically through MXC.' : 'PowerShell commands require approval.'} Direct overwrites and patches are unavailable. MXC does not isolate NTFS hard links by object.`]
@@ -8284,7 +8328,8 @@ function updateToolsModeChip() {
   const readOnlyLabel = mode === 'container' ? 'Plan' : 'Read only';
   dom.toolsMode.hidden = !entry;
   const canChoose = canChooseToolsMode();
-  if (!canChoose) state.readOnlyNextTask = false;
+  // Losing a report during recovery must not widen an already selected task.
+  if (!canChoose && mode !== 'unknown') state.readOnlyNextTask = false;
   const readOnly = canChoose && Boolean(state.readOnlyNextTask);
   dom.toolsMode.disabled = !canChoose;
   if (!canChoose) {

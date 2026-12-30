@@ -292,7 +292,8 @@ function toolsModeFixture() {
   };
   const state = {
     connected: true, teamwork: true, projects: { mode: 'development', enabled: true },
-    session: 'example', sessionProjectId: 'project',
+    session: 'example', sessionExecution: { backend: 'local', permission_mode: 'development' },
+    sessionProjectId: 'project',
     selection: { provider: 'p', model: 'm' }, sessionProvider: 'p', sessionModel: 'm',
   };
   const document = { createTextNode: text => text, activeElement: null };
@@ -367,6 +368,7 @@ test('mobile permission sheet keeps the full mode name and closes after selectio
 test('Windows Beta can switch task modes', () => {
   const { state, dom, update } = toolsModeFixture();
   state.projects.mode = 'windows-beta';
+  state.sessionExecution = { backend: 'local', permission_mode: 'strict' };
   state.projects.automatic_creation = true;
   state.projects.automatic_commands = true;
   update();
@@ -387,6 +389,7 @@ test('Windows Beta can switch task modes', () => {
 test('disabled workspace mode reports no workspace access without project tools', () => {
   const { state, dom, update } = toolsModeFixture();
   state.projects = { mode: 'none', enabled: false };
+  state.sessionExecution = { backend: 'none', permission_mode: null };
   update();
   assert.equal(dom.toolsMode.hidden, false);
   assert.equal(dom.toolsMode.disabled, true);
