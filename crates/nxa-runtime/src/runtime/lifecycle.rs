@@ -60,12 +60,11 @@ impl Runtime {
         point: HookPoint,
         call: Option<&ToolCall>,
     ) -> Result<bool, Terminal> {
-        let mut hooks = self
+        if !self
             .hooks
             .iter()
-            .filter(|h| h.registration.point() == point)
-            .peekable();
-        if hooks.peek().is_none() {
+            .any(|hook| hook.registration.point() == point)
+        {
             return Ok(false);
         }
         let (session, wake, token, end) = {
@@ -83,7 +82,10 @@ impl Runtime {
             )
         };
         let mut replies = Vec::new();
-        for hook in hooks {
+        for hook in self.hooks.iter() {
+            if hook.registration.point() != point {
+                continue;
+            }
             if token.is_cancelled() {
                 return Err(Terminal::cancelled());
             }

@@ -8,7 +8,9 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use serde_json::{Value, json};
+#[cfg(test)]
+use serde_json::Value;
+use serde_json::json;
 
 use crate::control::OperationScope;
 
@@ -352,6 +354,7 @@ fn frame_contribution(
     let instruction_authority = kind == ContributionKind::Instructions && trust == Trust::Trusted;
     json!({
         "attribution": {
+            "generation": attribution.scope().generation,
             "principal": attribution.scope().principal.as_str(),
             "source": attribution.source(),
         },
@@ -1272,7 +1275,7 @@ mod tests {
         assert_eq!(store.prune(1_000), 1);
         assert_eq!(store.len(), 2);
 
-        let mut scoped = store(ContributionLimits::default());
+        let mut scoped = self::store(ContributionLimits::default());
         let generation_one = authority("operator", 1, "profile", Trust::Trusted);
         let generation_two = authority("operator", 2, "profile", Trust::Trusted);
         for (generation, key) in [(1, "old"), (2, "new")] {
