@@ -83,7 +83,6 @@ struct ProviderEntry {
 pub struct ModelCatalog {
     providers: BTreeMap<String, ProviderEntry>,
     model_owners: BTreeMap<String, String>,
-    next_registration: u64,
 }
 
 impl Default for ModelCatalog {
@@ -98,7 +97,6 @@ impl ModelCatalog {
         Self {
             providers: BTreeMap::new(),
             model_owners: BTreeMap::new(),
-            next_registration: 1,
         }
     }
 
@@ -151,11 +149,14 @@ impl ModelCatalog {
         {
             return Err(CatalogError::Conflict);
         }
-        let registration = RegistrationId(self.next_registration);
-        self.next_registration = self
-            .next_registration
-            .checked_add(1)
-            .ok_or(CatalogError::Limit)?;
+        // A stale withdrawal from a replaced catalog must not revoke the
+        // first provider in the new catalog. Never recycle an ID on overflow.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let registration = RegistrationId(
+            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                .map_err(|_| CatalogError::Limit)?,
+        );
         for model in models.keys() {
             self.model_owners.insert(model.clone(), provider_id.clone());
         }
@@ -581,6 +582,12 @@ mod tests {
         let registration = catalog
             .register_provider("ext-1", lease.clone(), [offered(&provider)])
             .unwrap();
+        let mut other = ModelCatalog::new();
+        other
+            .register_provider("ext-1", ProviderLease::new(), [offered(&provider)])
+            .unwrap();
+        assert!(!other.withdraw(registration));
+        assert!(other.select("m1").is_ok());
         assert_eq!(
             catalog.model_ids().collect::<Vec<_>>(),
             ["m1"],

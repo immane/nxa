@@ -316,6 +316,9 @@ impl Server {
 }
 
 #[cfg(test)]
+mod host_ports_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
