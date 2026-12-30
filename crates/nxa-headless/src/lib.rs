@@ -78,6 +78,8 @@
 
 pub mod cli;
 pub mod one_shot;
+#[cfg(unix)]
+mod peer;
 pub mod stdio;
 pub use nxa_openai::preset_models;
 

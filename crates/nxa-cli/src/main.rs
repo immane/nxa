@@ -24,6 +24,8 @@ fn usage() {
     ))]
     println!("  sessions            List, inspect or prune history (sessions --help)");
     #[cfg(unix)]
+    println!("  headless --peer-stdio  Check a private peer transport (experimental, no tools)");
+    #[cfg(unix)]
     println!("  config              Run the paired configuration wizard when installed");
 }
 

@@ -58,6 +58,10 @@ serde_json = "1"
 # supplies `select!`, and `time` bounds handshake/shutdown waits.
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
 
+[target.'cfg(unix)'.dependencies]
+nxa-validation = { path = "../nxa-validation" }
+rustix = { version = "1.1.5", features = ["event", "fs"] }
+
 [dev-dependencies]
 nxa-headless = { path = ".", features = ["testing"] }
 # The real-child client tests enable the optional client feature in the test

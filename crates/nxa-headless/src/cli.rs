@@ -75,6 +75,13 @@ fn dispatch(
     #[cfg(any(test, feature = "testing"))] fixtures: bool,
 ) -> ExitCode {
     let mut raw_args = args.into_iter().peekable();
+    #[cfg(unix)]
+    if raw_args.peek().is_some_and(|arg| arg == "--peer-stdio") {
+        if raw_args.nth(1).is_some() {
+            return ExitCode::from(2);
+        }
+        return ExitCode::from(if crate::peer::serve().is_ok() { 0 } else { 3 });
+    }
     let stdio = raw_args
         .peek()
         .is_some_and(|arg| arg == std::ffi::OsStr::new("--stdio"));

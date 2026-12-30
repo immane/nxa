@@ -42,6 +42,18 @@ Run the paired Rust suites and cross-transport parity with
 `cargo nextest run -p nxa-headless -p nxa-wire --locked --offline`.
 See [task 20](tasks/20-extensibility.md) for acceptance and measurement scope.
 
+Check the [peer v2 candidate](contracts/08-peer-negotiation.md) with
+`python3 -B scripts/check-peer-contract.py` (development-only Python
+`jsonschema` with Draft 2020-12 support). This validates the schema, positive
+and negative values, negotiation refusals and offer/reply relationships
+offline. It does not exercise runtime authorization.
+
+For the separate [Unix peer check](contracts/08-peer-negotiation.md#private-transport-check),
+run `cargo test --locked --offline -p nxa-headless --test peer`, then
+`python3 -B scripts/check-peer.py /absolute/path/to/nxa` against the packaged
+multicall. The latter keeps input open across a partial frame to check the
+callback deadline. No model, workspace or extension credentials are needed.
+
 Command-plugin regressions cover v1 positional arguments, v2 schema validation
 and complete approval previews, literal JSON stdin, concurrent input/output,
 deadline handling, and catalog import/revocation. Run the focused Rust tests

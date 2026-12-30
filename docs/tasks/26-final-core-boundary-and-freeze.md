@@ -156,7 +156,7 @@ and fixtures in the contracts before freezing them.
 | Contribute | Validate provenance, trust and budget; assemble the final request | Retrieve, rank and propose optional data |
 | Control | Admit scoped operations and return authoritative receipts | Coordinate work, policy, commands and presentation |
 
-- [x] **26C — Freeze candidate contract.** See [candidate 2](../contracts/08-peer-negotiation.md)
+- [x] **26C — Freeze candidate contract.** See the [peer contract](../contracts/08-peer-negotiation.md)
   and [parallel fixtures](../../extensions/protocol/fixtures/peer-v2.json).
   Define discovery, revisions,
   supported versus granted operations, failure states and migration from
@@ -168,11 +168,23 @@ and fixtures in the contracts before freezing them.
   Define separate negotiation for profile constraints and delegated decisions.
   Preserve [stdio v1 read-only enforcement](../contracts/06-stdio-protocol.md);
   reject unsupported required constraints rather than dropping them.
-- [ ] **26D — Bidirectional transport.** Prove a shipped, opt-in connection
+- [x] **26C.1 — Candidate 3 contract revision (parallel with 26D).**
+  Define [authority across participants](../contracts/08-peer-negotiation.md#authority-across-participants),
+  execution isolation, backend reporting, pinned profiles, [delegated decisions](../contracts/08-peer-negotiation.md#decision)
+  and [operation receipts](../contracts/08-peer-negotiation.md#operation-identity-and-receipts).
+  Keep wire revision 2. Check the [schema](../../extensions/protocol/peer-v2.schema.json),
+  fixtures and offer/reply relationships with `python3 -B scripts/check-peer-contract.py`.
+  Runtime enforcement and external proof remain 26E–K work.
+- [x] **26D — Bidirectional transport.** Prove a shipped, opt-in connection
   using existing framing where possible. Correlate concurrent requests,
   callbacks, replies, events and cancellations. Bound frames, queues, callback
   depth and deadlines. Prevent reentrant deadlocks. Disconnect must release
   resources and distinguish interrupted work from confirmed completion.
+  **Before 26E**, complete 26C.1 and 26D together and review the transport
+  against candidate 3. Confirm the isolated check advertises only the
+  requested transport capability and cannot grant runtime authority.
+  [Joint review and signed build](../measurements.md#task-26d--candidate-3-joint-review):
+  Unix transport only; request IDs are connection-local, never operation IDs.
 - [ ] **26E — Events and hooks.** Cover session, run, turn, model, tool,
   context, task and approval lifecycles. Support simultaneous operator and
   extension observation without competing for one reader. Specify ordering,
@@ -184,12 +196,14 @@ and fixtures in the contracts before freezing them.
   continuation outcomes per point. Failure cannot bypass a required gate or
   prevent cancellation and cleanup.
   Exercise a pre-dispatch decision callback independently of result review.
-  Distinguish an ordinary hook proposal from a delegated decision.
+  Distinguish an ordinary hook proposal from a delegated decision. Verify
+  human-only routing, insufficient evidence denial and redacted reasons.
 - [ ] **26F — Context.** Provide scoped reads and attributed contributions for
   instructions, documents, memory, references, tool evidence and proposed
   summaries. Enforce revision, expiry, deduplication, trust, priority and
   remaining token/byte budgets. Preserve trusted instructions, tool pairing
-  and authoritative history.
+  and authoritative history. Test decision context references against
+  another provider, a settled decision and revoked read access.
 - [ ] **26G — Session, run, agent and task control.** Verify create, list,
   inspect, history, restore, close, fork and safe rewind; submit, queue, steer,
   snapshot and cancel; constrained child creation, inspection, wait and stop.
@@ -199,6 +213,8 @@ and fixtures in the contracts before freezing them.
   Bound delegation, concurrency, budgets and cancellation propagation.
   Resolve built-in and external profiles through the same run constraints.
   Switch profiles between runs without changing accepted or queued work.
+  Lose a reply after a committed effect. Verify separately authorized
+  receipt lookup after reconnect, stale revisions and no redispatch.
 - [ ] **26H — Tools, models and execution.** Exercise dynamic tool discovery,
   registration, invocation, bounded results and removal alongside Plugin v2.
   Verify model discovery, generation, streaming and cancellation, a trusted
@@ -209,6 +225,9 @@ and fixtures in the contracts before freezing them.
   Report gaps for shell writes and other irreversible effects.
   Implement native Unrestricted execution without sandbox dependencies.
   Missing isolation must never switch a constrained mode to Unrestricted.
+  Reject scoped execution in a domain unable to enforce the caller's limits.
+  Test same-name tool replacement and a session backend differing from the
+  connection default, including backend loss without local fallback.
 - [ ] **26I — Authority and compatibility.** Test issuance, inspection,
   expiry, revocation and reconciliation by the appropriate principal. Bind
   grants to installation, connection, project, session instance, operations
@@ -220,6 +239,9 @@ and fixtures in the contracts before freezing them.
   their own permissions.
   Reject decisions from the wrong principal, for changed arguments or
   after consumption, cancellation, expiry or revocation.
+  Revoke the initiator while the decision provider remains authorized.
+  Check both sides of the dispatch race, cross-principal session approval
+  isolation, and mixed legacy Strict settings across active layers.
 
 ## 26J–M: Acceptance and release
 
@@ -229,6 +251,8 @@ and fixtures in the contracts before freezing them.
 - [ ] **26K — External acceptance.** Record command, platform, artifact,
   result and evidence for each row. If a case needs a core change, rebuild
   and rerun the matrix before freezing.
+  Check the largest real per-binding capability offer against the 32 required
+  and 32 optional limits without dropping requirements or merging identities.
 
 | External proof | Required observation |
 | --- | --- |

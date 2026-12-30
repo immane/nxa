@@ -520,7 +520,9 @@ dependencies = [
  "nxa-server",
  "nxa-session",
  "nxa-tools",
+ "nxa-validation",
  "nxa-wire",
+ "rustix",
  "serde_json",
  "tokio",
 ]

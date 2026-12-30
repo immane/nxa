@@ -7,6 +7,49 @@ document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
 evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
+## Task 26D — Candidate 3 joint review
+
+macOS arm64, wire revision 2. Built an archive of `2915cb22` with the 26D
+CLI, Headless and dependency changes, using the integrated 26B packaging
+settings. No probe overlays or unrelated working-tree edits. The repeat
+elided an explicit Rust lifetime; `cmp` verified identical signed payloads.
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Integrated DMG | 1,461,058 | `7472ddaa62466dc457fecef5327240a2b467ac6045e2c833f62ca92c74105101` |
+| Repeat DMG | 1,461,050 | `4ff2058a6c6d2fa68058c94940a7553859139e486149a3124a43a06ade22f926` |
+
+Signed `Contents/Resources/nxa` SHA-256:
+`1c97f306d80974baa40ae1f02234caa121d05c2ab13d0945609bfb455ab7ad77`.
+The larger image is 4,596 B above the largest 26B Base, with 13,501 B
+remaining under the strict limit. It passed `sh scripts/check-macos-dmg.sh`.
+Measure again before expanding the integrated boundary.
+
+Joint review against [Candidate 3](contracts/08-peer-negotiation.md):
+
+- `python3 -B scripts/check-peer-contract.py`: 50 shape cases, five
+  negotiations and nine offer/reply checks passed. The policy example
+  binding is not the transport child's binding.
+- `cargo test --locked --offline -p nxa-headless --test peer`: eight passed.
+  Required unsupported operations refuse negotiation; optional policy IDs
+  convey no authority. Attempts to submit work or answer approvals fail.
+  No project, runtime, provider, ledger or session is opened. The broker
+  remains responsible for private launch and authentication.
+- `python3 -B scripts/check-peer.py "$APP/Contents/Resources/nxa"` passed.
+  A fresh connection can reuse a numeric request ID; injecting a business
+  operation ID, decision or receipt cannot settle a pending callback.
+  Reverse-order completion, cancellation and a stalled partial frame were
+  exercised. Five additional packaged transcripts checked output schemas,
+  required policy refusal, missing grant, `run.submit` and `operation_id`
+  rejection. A check reply never establishes a business outcome.
+- The first live probe exceeded its 5 s response budget. A separate first
+  launch of the copied binary took 83.68 s for `--version` alone. The check
+  now warms the executable separately; the engine deadlines are unchanged.
+  Cold startup variability remains unexplained.
+
+This qualifies the isolated Unix transport to proceed to 26E, not runtime
+authorization, cross-platform support or release acceptance.
+
 ## Task 26B — Integrated feasibility
 
 2026-12-30, `6585d29193254391a862ccc10db1ed6825f1967f` (`0.7.0-beta.0`),
