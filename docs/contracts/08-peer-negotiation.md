@@ -348,6 +348,31 @@ telemetry and calibration use the input projected on that attempt.
 Decision context uses a separate, at most 8 KiB redacted projection;
 withdraw the reference when the request settles or is abandoned.
 
+### Host composition and transport boundaries (26F–26I)
+
+`ScopedContext`, `DecisionContexts` and `Broker` are trusted embedder-host
+primitives. The bundled CLI/Server does not activate them from configuration,
+workspace files, extensions or peer frames; a trusted embedding host composes
+them with the runtime context-source and decision-provider handles and the
+server's opt-in extension, profile and lifecycle installation points.
+Ordinary hook `Contribute` outcomes remain untrusted `Document` data.
+
+Trusted external `ProviderPort` and `ToolPort`/execution-backend
+implementations are likewise installed by the embedding host with explicit
+trust, tool category and authority; Plugin v2, workspace configuration and MCP
+cannot promote themselves to those trust levels. The bundled server keeps its
+configured providers and built-in tools unless a host embeds the runtime and
+ports directly.
+
+`ConnectionGrant` is the process-local host transport-ownership API.
+`transport.check.v1` confers no runtime authority and scoped HTTP v1 retains
+its separate credential contract. A host-owned transport using
+`ConnectionGrant` must authenticate its own connections and must never select
+a handle from peer-supplied connection IDs or bearer secrets. No shipped
+default route infers connection identity or enables runtime operations.
+Acceptance of 26F–26I therefore covers these primitives and their host tests
+without adding default CLI flags, implicit activation or a new v1 wire rule.
+
 ## Operation identity and receipts
 
 For future side-effecting Control operations (26G–I), embed `Operation`

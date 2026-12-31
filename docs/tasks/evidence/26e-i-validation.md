@@ -98,7 +98,10 @@ an explicit final-validation item rather than suppressed.
 - The final read-only security review confirmed the response-review-before-
   retry fix (`7bbc6aed`) and reported no remaining blocker in the reviewed
   changes.
-- Host composition for scoped context/decision primitives, a shipped
-  transport using `ConnectionGrant`, and trusted external provider/backend
-  installation remain host-API integration risks for final acceptance.
+- Host composition boundaries are explicitly documented in
+  `docs/contracts/08-peer-negotiation.md#host-composition-and-transport-boundaries-26f26i`:
+  scoped context/decision primitives, external trusted providers/backends and
+  `ConnectionGrant` remain trusted embedder-host APIs, not default CLI/Server
+  activation or v1 wire features. This matches Task 26's host-interface scope
+  and avoids adding implicit authority paths.
 - Task 26J–26M and `0.7.0` release work have not started.
