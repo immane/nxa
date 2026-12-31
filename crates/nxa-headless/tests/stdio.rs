@@ -5922,6 +5922,75 @@ fn permission_mode_startup_rejects_conflicts_disabled_tools_and_container() {
     assert_startup_failure(&output, "permission mode requires enabled local tools");
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn mixed_legacy_strict_active_layers_preserve_default_and_cli_mode_rules() {
+    let workspace = TempDir::new("mixed-strict-workspace");
+    let root = workspace.path.to_str().expect("workspace path");
+    let settings = TempDir::new("mixed-strict-settings");
+    let base = settings.path.join("base.json");
+    let overlay = settings.path.join("overlay.json");
+    std::fs::write(
+        &base,
+        br#"{"revision":1,"defaults":{"launch":{"strict_tools":true}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &overlay,
+        br#"{"revision":1,"profiles":{"tui":{"launch":{"strict_tools":false}}}}"#,
+    )
+    .unwrap();
+    let base = base.to_str().expect("base path");
+    let overlay = overlay.to_str().expect("overlay path");
+
+    for (extra, expected) in [
+        (Vec::new(), "development"),
+        (vec!["--permission-mode", "strict"], "strict"),
+    ] {
+        let mut args = vec![
+            "--base-config",
+            base,
+            "--config-overlay",
+            overlay,
+            "--tools-root",
+            root,
+            "--scripted-provider",
+        ];
+        args.extend(extra);
+        let mut child = StdioChild::spawn("mixed-strict-ready", &args, &[]);
+        child.send_value(&hello(1, 1));
+        let ready = child.wait_for_kind("ready", WAIT);
+        assert_eq!(ready["workspace"]["execution"], "local", "{ready:?}");
+        assert_eq!(
+            ready["execution"],
+            json!({"backend": "local", "permission_mode": expected}),
+            "{ready:?}"
+        );
+        child.close_stdin();
+        assert_eq!(child.wait_exit(WAIT).code(), Some(0));
+    }
+
+    for mode in ["development", "unrestricted"] {
+        let output = startup_output(
+            "mixed-strict-conflict",
+            &[
+                "--base-config",
+                base,
+                "--config-overlay",
+                overlay,
+                "--tools-root",
+                root,
+                "--network",
+                "enabled",
+                "--permission-mode",
+                mode,
+            ],
+            &[],
+        );
+        assert_startup_failure(&output, "permission mode conflicts with strict tools");
+    }
+}
+
 #[test]
 fn launch_server_tools_default_does_not_enable_headless_tools() {
     let settings = TempDir::new("launch-server-tools");

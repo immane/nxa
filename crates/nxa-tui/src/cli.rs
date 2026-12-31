@@ -12616,6 +12616,144 @@ mod cov_live_wiring {
         assert!(resolve_tui_permission_mode(&mut container, &explicit_container, false).is_err());
         std::fs::remove_dir_all(directory).unwrap();
     }
+
+    #[test]
+    fn launcher_mixed_legacy_strict_resolves_without_user_settings_and_forwards_strict() {
+        let directory = test_directory("mixed-legacy-strict");
+        let user_config_path = directory.join("config.json");
+        let base = directory.join("base.json");
+        let overlay = directory.join("overlay.json");
+        let workspace = directory.join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace directory");
+        std::fs::write(
+            &user_config_path,
+            nxa_config::UserConfig::default_config().to_json(),
+        )
+        .expect("explicit user config fixture");
+        std::fs::write(
+            &base,
+            r#"{"revision":1,"defaults":{"launch":{"strict_tools":true}}}"#,
+        )
+        .expect("strict base fixture");
+        std::fs::write(
+            &overlay,
+            r#"{"revision":1,"profiles":{"tui":{"launch":{"strict_tools":false}}}}"#,
+        )
+        .expect("active overlay fixture");
+        let user_config = user_config_path.to_str().expect("UTF-8 path").to_owned();
+        let base = base.to_str().expect("UTF-8 path").to_owned();
+        let overlay = overlay.to_str().expect("UTF-8 path").to_owned();
+        let workspace = workspace.to_str().expect("UTF-8 path").to_owned();
+        let prepare = |extra: &[&str]| {
+            let mut flags = vec![
+                "--backend",
+                "stdio",
+                "--base-config",
+                base.as_str(),
+                "--config-overlay",
+                overlay.as_str(),
+                "--tools-root",
+                workspace.as_str(),
+            ];
+            flags.extend_from_slice(extra);
+            let StartupAction::Run(mut args) = parse_startup_args(&argv(&flags)) else {
+                panic!("launcher flags parse: {flags:?}");
+            };
+            let loaded = load_tui_configuration(
+                Some(user_config.clone()),
+                args.network_access,
+                args.base_config.clone(),
+                args.config_overlays.clone(),
+            )
+            .expect("launcher settings load with explicit fixture files");
+            let mut session = session_config_from_loaded(&loaded);
+            apply_tui_launch_defaults(&mut args, session.settings.launch());
+            session.tools_root = resolve_tools_root(args.tools_root.clone());
+            (loaded, args, session)
+        };
+        let child_args = |args: &StartupArgs, session: &SessionConfig| {
+            let launch = StdioLaunch {
+                child: PathBuf::from("/install/nxa-headless"),
+                entry: EntryPoint::Standalone,
+                config: Some(PathBuf::from(user_config.as_str())),
+                base_config: args.base_config.clone(),
+                config_overlays: args.config_overlays.clone(),
+                history: None,
+                diagnostics: None,
+                history_default: true,
+                diagnostics_default: true,
+                tools_root: session.tools_root.clone(),
+                strict_tools: args.strict_tools,
+                permission_mode: session.settings.permission_mode(),
+                execution: session.execution,
+                execution_set: args.execution_set,
+                gateway_image: session.gateway_image.clone(),
+                workload_image: session.workload_image.clone(),
+                network: args.network_access,
+            };
+            stdio_child_args(&launch)
+                .into_iter()
+                .map(|arg| arg.into_string().expect("UTF-8 child arg"))
+                .collect::<Vec<_>>()
+        };
+
+        let (loaded, args, mut session) = prepare(&[]);
+        assert!(loaded.settings().legacy_strict_tools_required());
+        assert_eq!(loaded.settings().launch().strict_tools, Some(false));
+        assert!(!args.strict_tools);
+        let resolved = resolve_tui_permission_mode(&mut session.settings, &args, true)
+            .expect("legacy mixed strict resolves");
+        assert_eq!(resolved, PermissionMode::Development);
+        assert_eq!(
+            session.settings.permission_mode(),
+            None,
+            "legacy-only layers must not synthesize an explicit mode"
+        );
+        session.strict_tools = resolved == PermissionMode::Strict;
+        let forwarded = child_args(&args, &session);
+        assert!(!forwarded.iter().any(|arg| arg == "--strict-tools"));
+        assert!(!forwarded.iter().any(|arg| arg == "--permission-mode"));
+
+        for mode in ["development", "unrestricted"] {
+            let (_, args, mut session) = prepare(&["--permission-mode", mode]);
+            let error = resolve_tui_permission_mode(&mut session.settings, &args, true)
+                .expect_err("strict legacy layer must reject explicit non-strict modes");
+            assert_eq!(
+                error.to_string(),
+                "permission mode conflicts with strict tools",
+                "{mode}"
+            );
+        }
+
+        let (_, args, mut session) = prepare(&["--strict-tools", "--network", "disabled"]);
+        let resolved = resolve_tui_permission_mode(&mut session.settings, &args, true)
+            .expect("legacy strict with disabled network remains valid");
+        assert_eq!(resolved, PermissionMode::Strict);
+        assert_eq!(session.settings.permission_mode(), None);
+        session.strict_tools = true;
+        let forwarded = child_args(&args, &session);
+        assert!(forwarded.iter().any(|arg| arg == "--strict-tools"));
+        assert!(!forwarded.iter().any(|arg| arg == "--permission-mode"));
+
+        let (_, args, mut session) = prepare(&["--permission-mode", "strict"]);
+        let resolved = resolve_tui_permission_mode(&mut session.settings, &args, true)
+            .expect("explicit strict resolves");
+        assert_eq!(resolved, PermissionMode::Strict);
+        assert_eq!(
+            session.settings.permission_mode(),
+            Some(PermissionMode::Strict)
+        );
+        session.strict_tools = true;
+        let forwarded = child_args(&args, &session);
+        assert!(
+            forwarded
+                .windows(2)
+                .any(|pair| pair[0] == "--permission-mode" && pair[1] == "strict")
+        );
+        assert!(!forwarded.iter().any(|arg| arg == "--strict-tools"));
+
+        std::fs::remove_dir_all(directory).expect("temporary directory removed");
+    }
 }
 
 #[cfg(all(test, feature = "in-process"))]
