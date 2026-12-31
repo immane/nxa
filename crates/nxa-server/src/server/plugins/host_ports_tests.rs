@@ -7,19 +7,25 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use nxa_config::CredentialRef;
 use nxa_core::{
-    ApproveCommand, CommandReply, EffectState, EventPayload, Evidence, ExecutionStatus, Limits,
-    M0_REVISION, ProviderPort, RequestId, RunEvent, RunFinished, RunOutcome, SessionId,
-    SubmitCommand, ToolAccess, ToolCall, ToolContext, ToolId, ToolOutcome, ToolPort, ToolSpec,
+    ApproveCommand, CommandReply, EffectState, ErrorCategory, EventPayload, Evidence,
+    ExecutionStatus, Limits, M0_REVISION, ProviderPort, RequestId, RunEvent, RunFinished,
+    RunOutcome, SessionId, SubmitCommand, ToolAccess, ToolCall, ToolContext, ToolId, ToolOutcome,
+    ToolPort, ToolSpec,
 };
 use nxa_extensions::dynamic_tools::{DynamicToolRegistry, ToolOwner};
-use nxa_extensions::trusted_models::{ModelCatalog, ModelOffer, ProviderLease};
+use nxa_extensions::trusted_models::{CatalogError, ModelCatalog, ModelOffer, ProviderLease};
 use nxa_fakes::{FakeProvider, candidate, stop_turn, tool_turn};
+use nxa_openai::OpenAiProvider;
 use nxa_runtime::{Policy, Runtime, RuntimeConfig};
 use nxa_tools::SandboxedExecutor;
 use nxa_tools::plugins::{Manifest, PluginGrant};
 use serde_json::json;
 use tokio::sync::mpsc;
+
+#[path = "../../../tests/support/mod.rs"]
+mod support;
 
 struct CountingDynamicTool {
     spec: ToolSpec,
@@ -411,5 +417,135 @@ fn frozen_model_catalog_dynamic_snapshot_and_plugin_v2_tool_share_runtime() {
         assert_eq!(outcomes[0].effect(), EffectState::NotStarted);
         assert_eq!(outcomes[0].content(), "tool registration was revoked");
         assert_eq!(provider.call_count(), 4);
+    });
+}
+
+#[test]
+fn trusted_external_provider_generates_and_withdrawal_blocks_further_requests() {
+    let (base_url, mock) = support::serve_mock();
+    let provider = Arc::new(
+        OpenAiProvider::new(
+            &base_url,
+            CredentialRef::env_var("NXA_TEST_UNUSED_TOKEN").expect("credential reference"),
+            "mock-upstream-model",
+        )
+        .expect("real chat-completions adapter builds")
+        .with_resolved_credential("fixture-not-a-secret"),
+    );
+    let lease = ProviderLease::new();
+    let mut catalog = ModelCatalog::new();
+    let registration = catalog
+        .register_provider(
+            "trusted-external",
+            lease.clone(),
+            [ModelOffer::new("trusted-mock", provider)],
+        )
+        .expect("trusted external provider registers");
+    let frozen = catalog
+        .select("trusted-mock")
+        .expect("trusted model freezes");
+    assert_eq!(frozen.registration(), registration);
+    assert_eq!(frozen.provider_id(), "trusted-external");
+    assert_eq!(frozen.model_id(), "trusted-mock");
+    assert_eq!(frozen.adapter_identity(), "openai-chat-completions-v1");
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 0);
+
+    let runtime_provider: Arc<dyn ProviderPort + Send + Sync> = Arc::new(frozen);
+    let (runtime, mut streams) = Runtime::try_new(
+        RuntimeConfig {
+            limits: Limits::m0_test(),
+            policy: Policy::development(Path::new(env!("CARGO_MANIFEST_DIR")))
+                .expect("development policy"),
+            has_approval_handler: true,
+        },
+        runtime_provider,
+        Vec::new(),
+    )
+    .expect("runtime assembles the trusted external provider");
+
+    let tokio_runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime builds");
+    tokio_runtime.block_on(async {
+        let first = SubmitCommand::new(
+            RequestId::new("req-host-ports-external").expect("request id"),
+            SessionId::new("sess-host-ports-external").expect("session id"),
+            "generate through the trusted external provider",
+            "host-ports-test",
+        )
+        .expect("submit command");
+        let accepted = runtime.submit(first).await;
+        assert_eq!(accepted.reply(), CommandReply::Accepted);
+        let first_done = collect_until_finished(&mut streams.data, &mut streams.control).await;
+        assert_eq!(
+            first_done
+                .finished
+                .as_ref()
+                .expect("first terminal")
+                .outcome(),
+            RunOutcome::Completed
+        );
+        let text: String = first_done
+            .data
+            .iter()
+            .filter_map(|event| match event.payload() {
+                EventPayload::AssistantTextDelta(delta) => Some(delta.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "mock says hi");
+        assert_eq!(
+            mock.hits.load(Ordering::SeqCst),
+            1,
+            "one real provider generation request"
+        );
+        {
+            let raw = mock.request.lock().expect("request log").clone();
+            let request = std::str::from_utf8(&raw).expect("request is UTF-8");
+            assert!(
+                request.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"),
+                "real adapter must use the configured Chat Completions path"
+            );
+            let (_, body) = request.split_once("\r\n\r\n").expect("request body");
+            let body: serde_json::Value = serde_json::from_str(body).expect("JSON request body");
+            assert_eq!(body["model"].as_str(), Some("mock-upstream-model"));
+            assert_eq!(body["stream"].as_bool(), Some(true));
+            assert!(
+                body["messages"]
+                    .to_string()
+                    .contains("generate through the trusted external provider"),
+                "runtime prompt reaches the real adapter"
+            );
+        }
+
+        assert!(catalog.withdraw(registration));
+        assert!(lease.is_revoked());
+        assert!(matches!(
+            catalog.select("trusted-mock"),
+            Err(CatalogError::Unavailable)
+        ));
+
+        let second = SubmitCommand::new(
+            RequestId::new("req-host-ports-external-withdrawn").expect("request id"),
+            SessionId::new("sess-host-ports-external").expect("session id"),
+            "must not reach the withdrawn provider",
+            "host-ports-test",
+        )
+        .expect("second submit command");
+        let accepted = runtime.submit(second).await;
+        assert_eq!(accepted.reply(), CommandReply::Accepted);
+        let second_done = collect_until_finished(&mut streams.data, &mut streams.control).await;
+        let finished = second_done.finished.as_ref().expect("second terminal");
+        assert_eq!(finished.outcome(), RunOutcome::Failed);
+        assert_eq!(
+            finished.error().map(|error| error.category()),
+            Some(ErrorCategory::Unavailable)
+        );
+        assert_eq!(
+            mock.hits.load(Ordering::SeqCst),
+            1,
+            "withdrawn frozen provider must make no further HTTP request"
+        );
     });
 }
