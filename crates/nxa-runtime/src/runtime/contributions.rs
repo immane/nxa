@@ -38,10 +38,14 @@ pub(super) fn project(
     source: &dyn ContextSource,
 ) -> ModelRequest {
     let settings = request.context_management();
-    let used = request.conversation().iter().fold(
-        request.instructions().payload_bytes() + request.context_note_bytes(),
-        |total, item| total.saturating_add(item.context_budget_bytes()),
-    );
+    let conversation_bytes = request.conversation().iter().fold(0usize, |total, item| {
+        total.saturating_add(item.context_budget_bytes())
+    });
+    let used = request
+        .instructions()
+        .payload_bytes()
+        .saturating_add(request.context_note_bytes())
+        .saturating_add(conversation_bytes);
     let bytes = settings
         .max_conversation_bytes()
         .saturating_sub(used)
@@ -68,6 +72,8 @@ pub(super) fn project(
     }
     let limit = before.saturating_add(tokens).min(ceiling);
     let base = request.instructions();
+    let marker = nxa_context::contribution_marker_bytes(request.conversation());
+    let data_overhead = nxa_context::contribution_overhead_bytes() + marker;
     let mut added_bytes = 0;
     let mut data_present = false;
     for frame in frames {
@@ -95,21 +101,25 @@ pub(super) fn project(
                 )
             }
             ContextFrame::Data(text) => {
-                if request.conversation().len() >= nxa_core::MAX_CONVERSATION_ITEMS {
+                if request.conversation().len() + 1 + usize::from(marker != 0)
+                    > nxa_core::MAX_CONVERSATION_ITEMS
+                {
                     continue;
                 }
-                let overhead = if data_present {
-                    0
-                } else {
-                    nxa_context::contribution_overhead_bytes()
-                };
+                let overhead = if data_present { 0 } else { data_overhead };
                 (&mut data, text, overhead, true)
             }
         };
         let next = added_bytes + overhead + text.len() + 1;
+        let framing_data = data_present || is_data;
+        let framing_raw = if framing_data && marker != 0 { 32 } else { 0 };
         // Round the delta up independently (at most one extra raw token).
         if next > bytes
-            || estimator.estimate_with_contributions(raw, next, data_present || is_data) > limit
+            || estimator.estimate_with_contributions(
+                raw.saturating_add(framing_raw),
+                next,
+                framing_data,
+            ) > limit
         {
             continue;
         }
@@ -163,6 +173,81 @@ mod tests {
                 ContextFrame::Data("smaller".into()),
             ]
         }
+    }
+
+    struct MarkerBoundarySource;
+
+    impl ContextSource for MarkerBoundarySource {
+        fn select(&self, _: &SessionId, _: &RunId, _: usize, _: u64) -> Vec<ContextFrame> {
+            vec![
+                ContextFrame::Data("x".repeat(300)),
+                ContextFrame::Data("small".into()),
+            ]
+        }
+    }
+
+    #[test]
+    fn synthetic_marker_bytes_and_item_framing_are_charged_to_the_budget() {
+        let active = super::super::cov_runtime_private::context_run();
+        let estimator = TokenEstimator::default();
+        let base_request = ModelRequest::new(
+            active.run.clone(),
+            TurnId::new("turn").unwrap(),
+            "default",
+            Vec::new(),
+            None,
+            4096,
+        )
+        .unwrap()
+        .with_conversation(active.conversation.clone())
+        .unwrap();
+        let raw = estimator.raw_estimate(&base_request);
+        let large = "x".repeat(300);
+        let small = "small";
+        let undercount = estimator.estimate_with_contributions(
+            raw,
+            nxa_context::contribution_overhead_bytes() + large.len() + 1,
+            true,
+        );
+        let large_items = nxa_context::conversation_with_contributions(
+            &active.conversation,
+            &format!("\n{large}"),
+        )
+        .unwrap();
+        let large_actual =
+            estimator.estimate(&base_request.clone().with_conversation(large_items).unwrap());
+        let small_items = nxa_context::conversation_with_contributions(
+            &active.conversation,
+            &format!("\n{small}"),
+        )
+        .unwrap();
+        let small_actual = estimator.estimate(
+            &base_request
+                .clone()
+                .with_conversation(small_items.clone())
+                .unwrap(),
+        );
+        assert!(undercount >= small_actual, "{undercount} vs {small_actual}");
+        assert!(undercount < large_actual, "{undercount} vs {large_actual}");
+        let ceiling = undercount;
+        let window = nxa_core::ContextWindow::new(
+            u32::try_from(ceiling).unwrap() + 1024,
+            nxa_core::ContextWindowSource::Configured,
+        )
+        .unwrap();
+        let settings = nxa_core::ContextManagementSettings {
+            window: Some(window),
+            max_output_tokens: Some(1024),
+            ..Default::default()
+        };
+        let projected = project(
+            &active.session,
+            estimator,
+            base_request.with_context_management(settings),
+            &MarkerBoundarySource,
+        );
+        assert_eq!(projected.conversation(), small_items.as_slice());
+        assert!(estimator.estimate(&projected) <= ceiling);
     }
 
     #[test]
