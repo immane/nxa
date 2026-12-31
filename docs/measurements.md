@@ -20,6 +20,31 @@ An isolated final-link trial enabling LLVM function merging and homogeneous
 prologues/epilogues increased the same repacked image to 1,489,982 B.
 Those options were rejected.
 
+## Task 26 — temporary no-Container measurement (experiment)
+
+An isolated `git archive 3c6fa165` built with the temporary package default
+`FEATURES=session-tasks-internal` (Container code and feature retained, not
+compiled) produced a verified signed arm64 app. Same macOS 13,
+`release-package`, Swift overlay, esbuild 0.28.2, 16 KiB signature pages,
+HFS+ ULMO repacking and ARM64 BCJ settings as the 26E–G measurement.
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Signed `Contents/Resources/nxa` | 4,342,960 | `40455ae67c578a4b28d512225d2bb6b56fa3b151ba0a7c8f2d4e4726ae8453b3` |
+| Repacked signed DMG | 1,417,054 | `f070995549175ea5e39c8fdc21287e07b6dd1ed3b03f9a6e014d8e2a2ccf9b0f` |
+
+The image is 57,506 B below the 1,474,560 B strict limit and 2,946 B below
+the 1,420,000 B recovery target. `hdiutil verify`, `scripts/check-macos-dmg.sh`
+(mounted install, signatures, CLI and PTY offline workflows) and
+`scripts/check-peer.py` passed. With `NXA_TEST_BINARY` set to the signed
+payload above, `node --test extensions/sdk/typescript/tests/*.test.mts
+extensions/apps/goal/tests/*.test.mts` passed 51 tests with none skipped.
+The build used `--measurement-no-container`
+with the temporary packaging default change; it is not a controlled
+same-revision comparison against the historical 26E–G 1,483,634 B result,
+does not remove or disable the Container feature in source, and does not
+settle 26L extraction or 26M freeze decisions.
+
 ## Task 26D — Candidate 3 joint review
 
 macOS arm64, wire revision 2. Built an archive of `2915cb22` with the 26D
