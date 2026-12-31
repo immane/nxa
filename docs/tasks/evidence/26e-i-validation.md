@@ -108,12 +108,16 @@ the two test-only closure tuple annotations in
   retry fix (`7bbc6aed`) and reported no remaining blocker in the reviewed
   changes. `cargo clippy --all-targets -- -D warnings` passes for the affected
   core crates after the final test-only cleanup.
-- Host composition boundaries are explicitly documented in
-  `docs/contracts/08-peer-negotiation.md#host-composition-and-transport-boundaries-26f26i`:
-  scoped context/decision primitives, external trusted providers/backends and
-  `ConnectionGrant` remain trusted embedder-host APIs, not default CLI/Server
-  activation or v1 wire features. This matches Task 26's host-interface scope
-  and avoids adding implicit authority paths.
+- Host composition is now wired through trusted server installation APIs:
+  `Server::set_runtime_composer` (context source/decision provider/hooks),
+  `Server::set_host_tools` (external trusted ToolPort/backend with explicit
+  access classification) and `Server::set_host_provider` (trusted ProviderPort
+  with reserved-ID/config-collision checks). Ordinary config, workspace,
+  Plugin v2 and MCP cannot call them; `ConnectionGrant` remains the
+  process-local transport-owner boundary documented at
+  `docs/contracts/08-peer-negotiation.md#host-composition-and-transport-boundaries-26f26i`.
+  The server host API compiles with `--all-targets` in both default and
+  feature-gated builds.
 - Feature-gated surface variants are implemented in `nxa-cli` (`tui`, `web`,
   `app`; `app` implies `web`), with `nxa-server/web` gating Web assets and
   explicit `503` UI responses when disabled. The packaging script supports

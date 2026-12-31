@@ -352,17 +352,24 @@ withdraw the reference when the request settles or is abandoned.
 
 `ScopedContext`, `DecisionContexts` and `Broker` are trusted embedder-host
 primitives. The bundled CLI/Server does not activate them from configuration,
-workspace files, extensions or peer frames; a trusted embedding host composes
-them with the runtime context-source and decision-provider handles and the
-server's opt-in extension, profile and lifecycle installation points.
-Ordinary hook `Contribute` outcomes remain untrusted `Document` data.
+workspace files, extensions or peer frames. A trusted embedding host composes
+them with `Server::set_runtime_composer`, which receives each newly built
+session runtime before restore/publication and can attach a context source,
+decision provider or run hooks, alongside the opt-in extension, profile and
+lifecycle installation points. Ordinary hook `Contribute` outcomes remain
+untrusted `Document` data. The composer is host-only API, not a CLI flag or
+configuration field.
 
 Trusted external `ProviderPort` and `ToolPort`/execution-backend
-implementations are likewise installed by the embedding host with explicit
-trust, tool category and authority; Plugin v2, workspace configuration and MCP
-cannot promote themselves to those trust levels. The bundled server keeps its
-configured providers and built-in tools unless a host embeds the runtime and
-ports directly.
+implementations can likewise be installed through `Server::set_host_provider`
+and `Server::set_host_tools`. Host providers require text capability, reject
+the reserved `@` namespace, empty IDs and configured-ID collisions, and are
+selected only by host installation. Host tools retain the explicit
+`ToolAccess` classification assigned by the host. Plugin v2, workspace
+configuration, CLI flags and MCP cannot call these installation points or
+promote themselves to those trust levels. The bundled CLI keeps its configured
+providers and built-in tools unless a host embeds the server and installs
+these ports.
 
 `ConnectionGrant` is the process-local host transport-ownership API.
 `transport.check.v1` confers no runtime authority and scoped HTTP v1 retains

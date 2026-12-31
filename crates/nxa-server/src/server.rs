@@ -334,6 +334,10 @@ pub type ProfileResolver = dyn Fn(
     + Send
     + Sync;
 
+/// Trusted embedder hook for composing runtime-only host ports (for example
+/// a scoped context source or decision provider) onto each new session.
+pub type RuntimeComposer = dyn Fn(&SessionId, Runtime) -> Runtime + Send + Sync;
+
 type SessionInbox = PromptInbox<ExtensionQueueScope>;
 
 fn inbox_input_json(input: &InboxInput, id: &RequestId) -> Value {
@@ -752,6 +756,12 @@ pub struct Server {
     extension_control: Option<Arc<dyn extension::Adapter>>,
     lifecycle: Option<Arc<SessionLifecycle>>,
     profile_resolver: Option<Arc<ProfileResolver>>,
+    runtime_composer: Option<Arc<RuntimeComposer>>,
+    host_tools: Vec<(
+        Arc<dyn nxa_core::ToolPort + Send + Sync>,
+        nxa_core::ToolAccess,
+    )>,
+    host_providers: HashMap<String, Arc<dyn ProviderPort + Send + Sync>>,
     #[cfg(test)]
     extension_before_dispatch: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
@@ -1002,6 +1012,9 @@ impl Server {
             extension_control: None,
             lifecycle: None,
             profile_resolver: None,
+            runtime_composer: None,
+            host_tools: Vec::new(),
+            host_providers: HashMap::new(),
             #[cfg(test)]
             extension_before_dispatch: None,
             #[cfg(test)]
@@ -1387,6 +1400,55 @@ impl Server {
         self.profile_resolver = Some(resolver);
     }
 
+    /// Installs a trusted host composer for newly created session runtimes.
+    /// The host may attach context sources, decision providers or run hooks.
+    pub fn set_runtime_composer(&mut self, composer: Arc<RuntimeComposer>) {
+        self.runtime_composer = Some(composer);
+    }
+
+    /// Installs trusted external tool/backend ports with host-assigned access
+    /// categories. They join the built-in session tool assembly without being
+    /// discoverable from configuration, workspace files or Plugin v2.
+    pub fn set_host_tools(&mut self, tools: Vec<nxa_core::ToolRegistration>) {
+        self.host_tools = tools.into_iter().map(|tool| tool.into_parts()).collect();
+    }
+
+    /// Installs a trusted external provider port under an explicit host-only
+    /// identifier. It cannot use the reserved `@` namespace or collide with a
+    /// configured provider.
+    pub fn set_host_provider(
+        &mut self,
+        id: impl Into<String>,
+        provider: Arc<dyn ProviderPort + Send + Sync>,
+    ) -> Result<(), nxa_core::AgentError> {
+        let id = id.into();
+        let invalid = |message| {
+            nxa_core::AgentError::new(
+                nxa_core::ErrorCategory::InvalidInput,
+                message,
+                nxa_core::RetryGuidance::DoNotRetry,
+            )
+            .expect("static host diagnostic is valid")
+        };
+        if id.is_empty() || id.starts_with('@') || id.len() > 128 {
+            return Err(invalid("host provider id is invalid"));
+        }
+        if self
+            .config
+            .lock()
+            .expect("config lockable")
+            .provider(&id)
+            .is_some()
+        {
+            return Err(invalid("host provider id conflicts with configuration"));
+        }
+        if !provider.capabilities().text {
+            return Err(invalid("host provider must support text output"));
+        }
+        self.host_providers.insert(id, provider);
+        Ok(())
+    }
+
     /// Opt into deterministic, unbound sessions for integration tests.
     #[cfg(feature = "testing")]
     pub fn scripted_for_tests(handle: tokio::runtime::Handle) -> Self {
@@ -1683,16 +1745,18 @@ impl Server {
         // checked against what this session actually dispatches to.
         let bound_provider = provider.map(str::to_owned);
         let bound_model = model.map(str::to_owned);
-        let provider = match provider {
+        let host_provider = provider.and_then(|id| self.host_providers.get(id).cloned());
+        let provider = match (provider, host_provider.clone()) {
             #[cfg(any(test, feature = "testing"))]
-            None if self.scripted => None,
-            None => {
+            (None, _) if self.scripted => None,
+            (None, _) => {
                 return Err(SessionError::new(
                     400,
                     "select Free or a configured provider",
                 ));
             }
-            Some(id) => Some(self.select_provider(id, model)?),
+            (Some(_), Some(_)) => None,
+            (Some(id), None) => Some(self.select_provider(id, model)?),
         };
         let token = session.as_str().to_owned();
         if !restore && let Some(lifecycle) = &self.lifecycle {
@@ -1835,12 +1899,16 @@ impl Server {
         #[cfg(not(unix))]
         let helpers: Option<nxa_bootstrap::session::HelperRegistration> = None;
         let discovery_adapter = provider.map(|(adapter, _)| Arc::new(adapter));
-        let provider: Arc<dyn ProviderPort + Send + Sync> = match &discovery_adapter {
-            Some(adapter) => adapter.clone(),
-            #[cfg(any(test, feature = "testing"))]
-            None => Arc::new(PerRunProvider::new()),
-            #[cfg(not(any(test, feature = "testing")))]
-            None => return Err(SessionError::new(400, "provider required")),
+        let provider: Arc<dyn ProviderPort + Send + Sync> = if let Some(host) = host_provider {
+            host
+        } else {
+            match &discovery_adapter {
+                Some(adapter) => adapter.clone(),
+                #[cfg(any(test, feature = "testing"))]
+                None => Arc::new(PerRunProvider::new()),
+                #[cfg(not(any(test, feature = "testing")))]
+                None => return Err(SessionError::new(400, "provider required")),
+            }
         };
         let store =
             nxa_bootstrap::project_history(self.session_store.as_ref(), bound_project.as_deref())
@@ -1852,6 +1920,11 @@ impl Server {
             runtime
         } else {
             runtime.with_diagnostic_writer(std::io::stderr())
+        };
+        let runtime = if let Some(composer) = &self.runtime_composer {
+            composer(&session, runtime)
+        } else {
+            runtime
         };
         if self.auth_token.is_some() && extension_owner.is_none() {
             runtime.enable_web_reasoning();
@@ -2064,7 +2137,7 @@ impl Server {
             desktop_launcher: self.desktop_launcher,
         };
         #[cfg(all(unix, feature = "container"))]
-        let assembly = nxa_bootstrap::session::SessionAssembly::prepare_with_allocation(
+        let mut assembly = nxa_bootstrap::session::SessionAssembly::prepare_with_allocation(
             request,
             match (project_root, &self.catalog_containers) {
                 (Some(_), Some(manager)) => {
@@ -2077,9 +2150,7 @@ impl Server {
             },
         )?;
         #[cfg(not(all(unix, feature = "container")))]
-        let assembly = nxa_bootstrap::session::SessionAssembly::prepare(request)?;
-        #[cfg(any(unix, test, feature = "testing"))]
-        let mut assembly = assembly;
+        let mut assembly = nxa_bootstrap::session::SessionAssembly::prepare(request)?;
         #[cfg(any(test, feature = "testing"))]
         if self.scripted && matches!(self.tools_mode, ToolsMode::Disabled) {
             assembly.tools = nxa_fakes::session_tools();
@@ -2087,6 +2158,12 @@ impl Server {
         #[cfg(unix)]
         if let Some(workspace) = assembly.workspace.as_deref() {
             self.register_plugins(workspace, &mut assembly.tools)?;
+        }
+        for (port, access) in &self.host_tools {
+            assembly.tools.push(nxa_core::ToolRegistration::classified(
+                Arc::clone(port),
+                *access,
+            ));
         }
         Ok(assembly)
     }
@@ -2773,17 +2850,24 @@ impl Server {
                 let Some(provider) = entry.provider.as_deref() else {
                     return Some(error_response(409, "side questions need a configured model"));
                 };
-                let (adapter, _) = match self.select_provider(provider, entry.model.as_deref()) {
-                    Ok(selection) => selection,
-                    Err(error) => {
-                        return Some(error_response(error.status, error.message));
-                    }
-                };
+                let provider_port: Arc<dyn ProviderPort + Send + Sync> =
+                    if let Some(host) = self.host_providers.get(provider).cloned() {
+                        host
+                    } else {
+                        let (adapter, _) =
+                            match self.select_provider(provider, entry.model.as_deref()) {
+                                Ok(selection) => selection,
+                                Err(error) => {
+                                    return Some(error_response(error.status, error.message));
+                                }
+                            };
+                        Arc::new(adapter)
+                    };
                 let runtime = match entry
                     .runtime
                     .lock()
                     .expect("runtime lockable")
-                    .with_provider(Arc::new(adapter))
+                    .with_provider(provider_port)
                 {
                     Ok(runtime) => runtime,
                     Err(_) => return Some(error_response(400, "provider capabilities do not satisfy runtime requirements")),
@@ -5487,57 +5571,77 @@ impl Server {
         }
         // IDs remain bound to the session; resolve their current settings for
         // this run without replacing the runtime or any of its session state.
-        let selection = match session.provider.as_deref() {
-            None => None,
-            Some(id) => match self.select_provider(id, session.model.as_deref()) {
-                Ok(selection) => Some(selection),
-                Err(error) => {
-                    if !queue_if_busy {
-                        inbox.paused = Some(error.message);
+        let host_provider = session
+            .provider
+            .as_deref()
+            .and_then(|id| self.host_providers.get(id).cloned());
+        let selection = if host_provider.is_some() {
+            None
+        } else {
+            match session.provider.as_deref() {
+                None => None,
+                Some(id) => match self.select_provider(id, session.model.as_deref()) {
+                    Ok(selection) => Some(selection),
+                    Err(error) => {
+                        if !queue_if_busy {
+                            inbox.paused = Some(error.message);
+                        }
+                        return error_response(error.status, error.message);
                     }
-                    return error_response(error.status, error.message);
-                }
-            },
+                },
+            }
         };
         #[cfg(unix)]
         let parent = selection
             .as_ref()
             .map(|(adapter, binding)| (binding.clone(), adapter.supports_child_completion()));
-        let run_runtime = match selection {
-            Some((mut adapter, _)) => {
-                #[cfg(all(
-                    feature = "session-tasks-internal",
-                    any(target_os = "macos", target_os = "linux")
-                ))]
-                if session
-                    .commands
-                    .as_ref()
-                    .and_then(nxa_tools::SessionTasks::schedule)
-                    .is_some()
-                    && !adapter.supports_child_completion()
-                {
-                    return error_response(409, "command completion delivery unavailable");
-                }
-                let mut cache = session
-                    .discovery_adapter
-                    .lock()
-                    .expect("discovery adapter lockable");
-                if let Some(previous) = cache.as_ref() {
-                    adapter.reuse_context_discovery(previous);
-                }
-                let adapter = Arc::new(adapter);
-                *cache = Some(adapter.clone());
-                match runtime.with_provider(adapter) {
-                    Ok(runtime) => runtime,
-                    Err(_) => {
-                        return error_response(
-                            400,
-                            "provider capabilities do not satisfy runtime requirements",
-                        );
-                    }
+        let run_runtime = if let Some(provider) = host_provider {
+            match runtime.with_provider(provider) {
+                Ok(runtime) => runtime,
+                Err(_) => {
+                    return error_response(
+                        400,
+                        "provider capabilities do not satisfy runtime requirements",
+                    );
                 }
             }
-            None => runtime.clone(),
+        } else {
+            match selection {
+                Some((mut adapter, _)) => {
+                    #[cfg(all(
+                        feature = "session-tasks-internal",
+                        any(target_os = "macos", target_os = "linux")
+                    ))]
+                    if session
+                        .commands
+                        .as_ref()
+                        .and_then(nxa_tools::SessionTasks::schedule)
+                        .is_some()
+                        && !adapter.supports_child_completion()
+                    {
+                        return error_response(409, "command completion delivery unavailable");
+                    }
+                    let mut cache = session
+                        .discovery_adapter
+                        .lock()
+                        .expect("discovery adapter lockable");
+                    if let Some(previous) = cache.as_ref() {
+                        adapter.reuse_context_discovery(previous);
+                    }
+                    let adapter = Arc::new(adapter);
+                    *cache = Some(adapter.clone());
+                    match runtime.with_provider(adapter) {
+                        Ok(runtime) => runtime,
+                        Err(_) => {
+                            return error_response(
+                                400,
+                                "provider capabilities do not satisfy runtime requirements",
+                            );
+                        }
+                    }
+                }
+                None => runtime.clone(),
+            }
         };
         let mut run_models = self.run_models.lock().expect("run model map lockable");
         if model.is_some() && run_models.len() >= MAX_USAGE_ASSOCIATIONS {
@@ -8850,6 +8954,89 @@ mod tests {
         assert!(
             String::from_utf8_lossy(&response.body)
                 .contains("web interface is unavailable in this build")
+        );
+    }
+
+    #[test]
+    fn host_composer_provider_and_tools_are_trusted_server_installation_points() {
+        use nxa_core::{
+            EffectState, Evidence, ExecutionStatus, M0_REVISION, ToolCall, ToolContext, ToolId,
+            ToolOutcome, ToolPort, ToolRegistration, ToolSpec,
+        };
+
+        struct HostProbeTool {
+            spec: ToolSpec,
+        }
+        impl ToolPort for HostProbeTool {
+            fn describe(&self) -> ToolSpec {
+                self.spec.clone()
+            }
+            fn execute(&self, _: &ToolCall, _: &ToolContext) -> ToolOutcome {
+                ToolOutcome::new(
+                    ExecutionStatus::Succeeded,
+                    EffectState::KnownApplied,
+                    Evidence::HostObserved,
+                    "probe",
+                    false,
+                )
+                .expect("static outcome")
+            }
+        }
+        let spec = ToolSpec::new(
+            ToolId::new("host_probe", M0_REVISION).expect("tool id"),
+            "host-injected probe",
+            "{}",
+        )
+        .expect("tool spec");
+        let (mut server, _runtime) = server_with_gated_config();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::clone(&calls);
+        server.set_runtime_composer(Arc::new(move |session, runtime| {
+            assert_eq!(session.as_str(), "host-composed-session");
+            hook_calls.fetch_add(1, Ordering::SeqCst);
+            runtime
+        }));
+        server.set_host_tools(vec![ToolRegistration::read(Arc::new(HostProbeTool {
+            spec,
+        }))]);
+        let provider: Arc<dyn ProviderPort + Send + Sync> =
+            Arc::new(FakeProvider::new(vec![nxa_fakes::stop_turn("unused")]));
+        assert!(
+            server
+                .set_host_provider("host-provider", provider.clone())
+                .is_ok()
+        );
+        assert!(server.set_host_provider("gated", provider.clone()).is_err());
+        assert!(server.set_host_provider("@free", provider.clone()).is_err());
+        assert!(server.set_host_provider("", provider).is_err());
+        let assembly = server
+            .session_assembly(None)
+            .unwrap_or_else(|error| panic!("assembly: {}", error.message()));
+        assert!(
+            assembly
+                .tools
+                .iter()
+                .any(|tool| tool.port().describe().id().name() == "host_probe"),
+            "trusted host tool must join session assembly"
+        );
+        let session = SessionId::new("host-composed-session").unwrap();
+        server
+            .build_session(
+                session,
+                Some("host-provider"),
+                Some("m"),
+                None,
+                false,
+                false,
+                None,
+                false,
+            )
+            .unwrap_or_else(|error| panic!("host provider session builds: {}", error.message()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(
+            server
+                .session("host-composed-session")
+                .is_some_and(|entry| entry.provider.as_deref() == Some("host-provider"))
         );
     }
 
