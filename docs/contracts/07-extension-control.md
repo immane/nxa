@@ -272,6 +272,11 @@ the default remains memory-only. Run quota reservation and admission share the
 ledger mutex with revocation and clock expiry: a revoke before admission
 refuses dispatch, while a revoke after admission retains a bounded host-only
 inspection record of the accepted request for explicit reconciliation.
+Admission reserves quota; it does not guarantee that a run will be created.
+If the dispatch recheck refuses submission before a run or queue slot exists,
+refund the reservation and retain the refusal. If a run was already created,
+retain its correlation and creation status for host inspection even when
+revocation prevents delivery of that success to the caller.
 `ExtensionControl::inspect`, `inspect_scope`, `inspect_operation`,
 `reconcile_operation` and `retire_scope` are host APIs, not reachable over
 HTTP, and never return signatures, response bodies or secrets.
@@ -617,6 +622,9 @@ invalid values fail open with `storage`.
      the original response. Never publish in-memory success or fabricate a
      later replay. A durable `finished` found after reopen is host-inspectable
      metadata only; no response body is reconstructed and no operation replays.
+     A run correlation proves admission, not a provider call. A degraded
+     ledger cannot authorize a new provider dispatch; a request already
+     dispatched may have taken effect and must not be retried automatically.
   7. **Reconciliation and retirement commits:** require durable commit before
      acknowledging; on failure remain `interrupted`/degraded and return
      `storage`. `retire_scope` failure keeps the scope record and returns

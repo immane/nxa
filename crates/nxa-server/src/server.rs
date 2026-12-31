@@ -752,6 +752,8 @@ pub struct Server {
     #[cfg(test)]
     extension_before_dispatch: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
+    extension_before_submit_finish: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
     extension_after_terminal_consumed: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     stream_before_attach: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -997,6 +999,8 @@ impl Server {
             profile_resolver: None,
             #[cfg(test)]
             extension_before_dispatch: None,
+            #[cfg(test)]
+            extension_before_submit_finish: None,
             #[cfg(test)]
             extension_after_terminal_consumed: None,
             #[cfg(test)]
@@ -10171,6 +10175,15 @@ mod tests {
 
     #[test]
     fn revocation_during_admitted_dispatch_keeps_a_host_inspectable_record() {
+        check_submit_revocation(false);
+    }
+
+    #[test]
+    fn revocation_after_run_creation_withholds_success_but_retains_correlation() {
+        check_submit_revocation(true);
+    }
+
+    fn check_submit_revocation(run_created: bool) {
         let (control, token) = extension_test_control();
         let mock_port = quick_chat_provider();
         let (entered, entered_wait) = std::sync::mpsc::sync_channel(0);
@@ -10215,13 +10228,19 @@ mod tests {
         server.set_auth_token(&"c".repeat(64)).expect("bearer");
         server.set_extension_control(Arc::clone(&control));
         let release_wait = Mutex::new(release_wait);
-        server.extension_before_dispatch = Some(Arc::new(move || {
+        let gate = Arc::new(move || {
             let _ = entered.send(());
-            let _ = release_wait
+            release_wait
                 .lock()
                 .expect("gate wait lockable")
-                .recv_timeout(Duration::from_secs(5));
-        }));
+                .recv_timeout(Duration::from_secs(5))
+                .expect("release after revocation");
+        });
+        if run_created {
+            server.extension_before_submit_finish = Some(gate);
+        } else {
+            server.extension_before_dispatch = Some(gate);
+        }
         let server = Arc::new(server);
 
         let created = server.extension_route(
@@ -10286,11 +10305,28 @@ mod tests {
         )));
         release.send(()).unwrap();
         let response = dispatch.join().expect("dispatch thread");
-        assert_eq!(response.status, 201);
+        assert_eq!(response.status, 401);
+        let body: Value = serde_json::from_slice(&response.body).unwrap();
+        assert!(body.get("run").is_none());
+        assert!(body.get("reply").is_none());
         let finished = control.inspect(&token).expect("finished host inspect");
+        assert_eq!(finished.accepted_runs, u32::from(run_created));
+        let receipt = control
+            .inspect_operation(
+                &nxa_extensions::control::OperationScope {
+                    principal: "planner".into(),
+                    installation: "a".repeat(64),
+                    generation: 1,
+                },
+                "submit-gate",
+            )
+            .expect("host retains the disposition after revocation");
+        assert_eq!(receipt.correlation.run.is_some(), run_created);
         assert!(finished.accepted_operations.contains(&(
             "submit-gate".to_owned(),
-            nxa_extensions::control::ReceiptInspection::Finished { status: 201 }
+            nxa_extensions::control::ReceiptInspection::Finished {
+                status: if run_created { 201 } else { 401 }
+            }
         )));
         drop(server);
         drop(runtime);
@@ -10323,6 +10359,7 @@ mod tests {
         let mock_port = listener.local_addr().unwrap().port();
         let hits = Arc::new(AtomicUsize::new(0));
         let captured_hits = Arc::clone(&hits);
+        let (received, request_seen) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 let mut head = Vec::new();
@@ -10347,6 +10384,7 @@ mod tests {
                 let mut body = vec![0u8; length.min(1_048_576)];
                 let _ = stream.read_exact(&mut body);
                 captured_hits.fetch_add(1, Ordering::SeqCst);
+                let _ = received.send(());
                 let payload = r#"{"choices":[{"message":{"role":"assistant","content":"mock says hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":2}}"#;
                 let response = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
@@ -10410,6 +10448,16 @@ mod tests {
             .expect("tools");
         server.set_auth_token(&"c".repeat(64)).expect("bearer");
         server.set_extension_control(Arc::clone(&control));
+        // Exercise storage failure after an external effect. Otherwise the
+        // degraded ledger can correctly refuse dispatch before the first call.
+        let request_seen = Mutex::new(request_seen);
+        server.extension_before_submit_finish = Some(Arc::new(move || {
+            request_seen
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .expect("provider received the request before ledger failure");
+        }));
         let server = Arc::new(server);
 
         let created = server.extension_route(
@@ -10480,10 +10528,6 @@ mod tests {
             installation: "a".repeat(64),
             generation: 1,
         };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while hits.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         let pending = control.inspect_operation(&scope, "submit-fail").unwrap();
         assert_eq!(

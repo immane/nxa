@@ -1470,6 +1470,13 @@ impl Server {
                 {
                     return extension_error(error);
                 }
+                #[cfg(test)]
+                if operation == nxa_extensions::control::Operation::RunSubmit
+                    && response.status == 201
+                    && let Some(gate) = &self.extension_before_submit_finish
+                {
+                    gate();
+                }
                 match ticket.finish(Some((response.status, response.body.clone()))) {
                     Ok(()) => response,
                     Err(_) => error_response(503, "extension operation outcome is uncertain"),
