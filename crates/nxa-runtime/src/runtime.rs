@@ -250,6 +250,14 @@ impl Drop for SideQuestionGuard {
     }
 }
 
+struct SideQuestionCancel(CancellationToken);
+
+impl Drop for SideQuestionCancel {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// Cloneable owner for one session store shared by multiple runtime instances.
 /// The store's own single-writer lock remains held until every clone drops.
 #[derive(Clone)]
@@ -2819,26 +2827,15 @@ impl Runtime {
             .with_max_output_tokens(768)?;
         let timeout = Duration::from_secs(30);
         let token = CancellationToken::new();
+        let _cancel_on_drop = SideQuestionCancel(token.clone());
         let provider_context = ProviderContext::new(timeout, false, None)
             .with_control(token.clone(), StdInstant::now() + timeout);
         let provider = Arc::clone(self.provider());
         let mut limits = self.shared.limits;
         limits.max_tool_output_bytes = limits.max_tool_output_bytes.min(OUTPUT_BYTES);
         let authority = self.authority.clone();
-        let watchdog = authority.clone().map(|authority| {
-            let token = token.clone();
-            tokio::spawn(async move {
-                loop {
-                    if !authority() {
-                        token.cancel();
-                        return;
-                    }
-                    tokio::time::sleep(APPROVAL_REVOCATION_CHECK).await;
-                }
-            })
-        });
         let worker_authority = authority.clone();
-        let worker = tokio::task::spawn_blocking(move || {
+        let mut worker = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             if worker_authority.as_ref().is_some_and(|check| !check()) {
                 return Err(runtime_error(
@@ -2846,6 +2843,7 @@ impl Runtime {
                     "side question authority withdrawn",
                 ));
             }
+            provider_context.check_active()?;
             let events = provider.stream(&request, &provider_context);
             provider_context.check_active()?;
             crate::protocol::validate_batch(&events, &limits)?;
@@ -2874,10 +2872,29 @@ impl Runtime {
                 "side question did not produce a text answer",
             ))
         });
-        let outcome = tokio::time::timeout(timeout, worker).await;
-        if let Some(watchdog) = watchdog {
-            watchdog.abort();
-        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        let outcome = loop {
+            if authority.as_ref().is_some_and(|check| !check()) {
+                token.cancel();
+                return Err(runtime_error(
+                    ErrorCategory::PermissionDenied,
+                    "side question authority withdrawn",
+                ));
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                token.cancel();
+                return Err(runtime_error(
+                    ErrorCategory::Timeout,
+                    "side question timed out",
+                ));
+            }
+            let check_at = (now + APPROVAL_REVOCATION_CHECK).min(deadline);
+            tokio::select! {
+                result = &mut worker => break result,
+                () = tokio::time::sleep_until(check_at) => {}
+            }
+        };
         if authority.as_ref().is_some_and(|check| !check()) {
             return Err(runtime_error(
                 ErrorCategory::PermissionDenied,
@@ -2885,18 +2902,11 @@ impl Runtime {
             ));
         }
         match outcome {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(runtime_error(
+            Ok(result) => result,
+            Err(_) => Err(runtime_error(
                 ErrorCategory::Internal,
                 "side question worker failed",
             )),
-            Err(_) => {
-                token.cancel();
-                Err(runtime_error(
-                    ErrorCategory::Timeout,
-                    "side question timed out",
-                ))
-            }
         }
     }
 
@@ -12646,6 +12656,128 @@ mod cov_runtime_private {
             let runtime = runtime.with_run_hooks(vec![hook]).unwrap();
             let error = runtime.side_question(&session, "why?").await.unwrap_err();
             assert_eq!(error.category(), ErrorCategory::UnsupportedCapability);
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+        });
+    }
+
+    #[test]
+    fn dropping_side_question_cancels_blocked_provider_without_detached_watchdog() {
+        struct BlockingProvider {
+            started: Arc<AtomicBool>,
+            canceled: Arc<AtomicBool>,
+        }
+        impl ProviderPort for BlockingProvider {
+            fn capabilities(&self) -> ProviderCapabilities {
+                NoopProvider.capabilities()
+            }
+
+            fn stream(&self, _: &ModelRequest, context: &ProviderContext) -> Vec<ProviderEvent> {
+                self.started.store(true, Ordering::SeqCst);
+                while context.check_active().is_ok() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                self.canceled.store(true, Ordering::SeqCst);
+                Vec::new()
+            }
+        }
+        let started = Arc::new(AtomicBool::new(false));
+        let canceled = Arc::new(AtomicBool::new(false));
+        let (runtime, _) = Runtime::new(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(BlockingProvider {
+                started: Arc::clone(&started),
+                canceled: Arc::clone(&canceled),
+            }),
+            Vec::new(),
+        );
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let session = SessionId::new("sess-aside-cancel").unwrap();
+        executor.block_on(async {
+            let mut future = Box::pin(runtime.side_question(&session, "why?"));
+            tokio::select! {
+                _ = &mut future => panic!("blocked side question completed unexpectedly"),
+                () = async {
+                    while !started.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                } => {}
+            }
+            drop(future);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !canceled.load(Ordering::SeqCst) || runtime.has_unconfirmed_work().await {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("dropping the future must cancel the provider and clear ownership");
+        });
+    }
+
+    #[test]
+    fn queued_side_question_cancels_before_provider_dispatch() {
+        struct CountingProvider {
+            calls: Arc<AtomicUsize>,
+        }
+        impl ProviderPort for CountingProvider {
+            fn capabilities(&self) -> ProviderCapabilities {
+                NoopProvider.capabilities()
+            }
+
+            fn stream(&self, _: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            }
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (runtime, _) = Runtime::new(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(CountingProvider {
+                calls: Arc::clone(&calls),
+            }),
+            Vec::new(),
+        );
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let session = SessionId::new("sess-aside-queued").unwrap();
+        executor.block_on(async {
+            let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+            let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+            let blocker = tokio::task::spawn_blocking(move || {
+                ready_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            });
+            ready_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("blocking worker started");
+            let mut future = Box::pin(runtime.side_question(&session, "why?"));
+            tokio::select! {
+                _ = &mut future => panic!("queued side question completed unexpectedly"),
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+            drop(future);
+            release_tx.send(()).unwrap();
+            blocker.await.unwrap();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while runtime.has_unconfirmed_work().await {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("queued side-question ownership clears after cancellation");
             assert_eq!(calls.load(Ordering::SeqCst), 0);
         });
     }

@@ -362,17 +362,21 @@ configuration field.
 
 Trusted external `ProviderPort` and `ToolPort`/execution-backend
 implementations can likewise be installed through `Server::set_host_provider`
-and `Server::set_host_tools`. Host providers require text capability and an
-explicit bounded list of model IDs; they reject the reserved `@` namespace,
-empty IDs and configured-ID collisions. Session creation, restore, submission
-and side questions reject models outside that allowlist and reject a host/config
-ID collision in either registration order; provider configuration edits reject
-an installed host ID. Installed host providers or tools also make bearer
-authentication required.
+and `Server::set_host_tools`. Each host provider registration binds one port
+to one explicit model identity; multiple models require distinct host provider
+IDs and distinct `ProviderPort` installations, and reusing the same port for
+another registration is rejected. Host providers require text capability and
+reject the reserved
+`@` namespace, empty IDs and configured-ID collisions. Session creation,
+restore, submission and side questions reject a model mismatch and a
+host/config ID collision in either registration order; provider configuration
+edits reject an installed host ID. Installed host providers or tools also make
+bearer authentication required.
 Host tools retain the explicit `ToolAccess` classification assigned by the
 host, require an enabled tools mode (the mode cannot later switch to disabled),
-and carry a bounded host backend label in the session execution report. Plugin
-v2, workspace configuration, CLI flags and MCP cannot call these installation
+and report `execution.backend: "external"` with null `permission_mode` and the
+required bounded `backend_id` in the session execution report. Plugin v2,
+workspace configuration, CLI flags and MCP cannot call these installation
 points or promote themselves to those trust levels. The bundled CLI keeps its
 configured providers and built-in tools unless a host embeds the server and
 installs these ports.

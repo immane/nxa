@@ -771,7 +771,7 @@ pub struct Server {
         Arc<dyn nxa_core::ToolPort + Send + Sync>,
         nxa_core::ToolAccess,
     )>,
-    host_providers: HashMap<String, (Vec<String>, Arc<dyn ProviderPort + Send + Sync>)>,
+    host_providers: HashMap<String, (String, Arc<dyn ProviderPort + Send + Sync>)>,
     #[cfg(test)]
     extension_before_dispatch: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
@@ -1452,31 +1452,24 @@ impl Server {
         Ok(())
     }
 
-    /// Installs a trusted external provider port bound to explicit model IDs
-    /// under a host-only identifier. It cannot use the reserved `@` namespace
-    /// or collide with a configured provider in either registration order.
+    /// Installs a trusted external provider port bound to one explicit model
+    /// identity under a host-only identifier. A port is selected only for
+    /// that exact model; multiple models require distinct registrations and
+    /// ports. Reserved `@` IDs and configured-provider collisions in either
+    /// registration order are rejected.
     pub fn set_host_provider(
         &mut self,
         id: impl Into<String>,
-        models: Vec<String>,
+        model: impl Into<String>,
         provider: Arc<dyn ProviderPort + Send + Sync>,
     ) -> Result<(), nxa_core::AgentError> {
         let id = id.into();
         if id.is_empty() || id.starts_with('@') || id.len() > 128 {
             return Err(host_api_error("host provider id is invalid"));
         }
-        if models.is_empty() || models.len() > 64 {
-            return Err(host_api_error("host provider model list is invalid"));
-        }
-        let mut unique = std::collections::BTreeSet::new();
-        for model in &models {
-            if model.is_empty()
-                || model.len() > 128
-                || model.chars().any(char::is_control)
-                || !unique.insert(model.clone())
-            {
-                return Err(host_api_error("host provider model list is invalid"));
-            }
+        let model = model.into();
+        if model.is_empty() || model.len() > 128 || model.chars().any(char::is_control) {
+            return Err(host_api_error("host provider model binding is invalid"));
         }
         if self
             .config
@@ -1492,7 +1485,14 @@ impl Server {
         if !provider.capabilities().text {
             return Err(host_api_error("host provider must support text output"));
         }
-        self.host_providers.insert(id, (models, provider));
+        if self
+            .host_providers
+            .values()
+            .any(|(_, existing)| Arc::ptr_eq(existing, &provider))
+        {
+            return Err(host_api_error("host provider port is already registered"));
+        }
+        self.host_providers.insert(id, (model, provider));
         Ok(())
     }
 
@@ -1501,7 +1501,7 @@ impl Server {
         id: &str,
         model: Option<&str>,
     ) -> Result<Option<Arc<dyn ProviderPort + Send + Sync>>, SessionError> {
-        let Some((models, provider)) = self.host_providers.get(id) else {
+        let Some((allowed, provider)) = self.host_providers.get(id) else {
             return Ok(None);
         };
         if self
@@ -1516,7 +1516,7 @@ impl Server {
                 "host provider id conflicts with configuration",
             ));
         }
-        if !model.is_some_and(|model| models.iter().any(|allowed| allowed == model)) {
+        if model != Some(allowed.as_str()) {
             return Err(SessionError::new(
                 400,
                 "host provider model binding is invalid",
@@ -3849,7 +3849,14 @@ impl Server {
     // Freeze the report with the backend, even if the embedding host later
     // changes its default for new sessions.
     fn execution_report(&self) -> Value {
-        let (builtin, mode) = match &self.tools_mode {
+        if let Some(backend_id) = &self.host_backend {
+            return serde_json::json!({
+                "backend": "external",
+                "permission_mode": Value::Null,
+                "backend_id": backend_id,
+            });
+        }
+        let (backend, mode) = match &self.tools_mode {
             ToolsMode::Disabled => ("none", None),
             ToolsMode::RealFiles { .. } => ("local", Some("strict")),
             ToolsMode::Development { .. } => ("local", Some("development")),
@@ -3858,7 +3865,6 @@ impl Server {
             #[allow(unreachable_patterns)]
             _ => ("container", None),
         };
-        let backend = self.host_backend.as_deref().unwrap_or(builtin);
         serde_json::json!({"backend":backend, "permission_mode":mode})
     }
 
@@ -9102,7 +9108,7 @@ mod tests {
         )
         .expect("tool spec");
         let tool = || ToolRegistration::read(Arc::new(HostProbeTool { spec: spec.clone() }));
-        let (mut server, _runtime) = server_with_gated_config();
+        let (mut server, runtime_handle) = server_with_gated_config();
         assert!(server.set_host_tools("host-backend", vec![tool()]).is_err());
         server
             .set_tools_mode(ToolsMode::Development {
@@ -9119,42 +9125,64 @@ mod tests {
             hook_calls.fetch_add(1, Ordering::SeqCst);
             runtime
         }));
-        let provider: Arc<dyn ProviderPort + Send + Sync> =
-            Arc::new(FakeProvider::new(vec![nxa_fakes::stop_turn("unused")]));
+        let provider_a: Arc<dyn ProviderPort + Send + Sync> =
+            Arc::new(FakeProvider::new(vec![nxa_fakes::stop_turn("answer-a")]));
+        let provider_b: Arc<dyn ProviderPort + Send + Sync> =
+            Arc::new(FakeProvider::new(vec![nxa_fakes::stop_turn("answer-b")]));
         assert!(
             server
-                .set_host_provider("host-provider", Vec::new(), provider.clone())
+                .set_host_provider("host-provider", "", provider_a.clone())
                 .is_err()
         );
         assert!(
             server
-                .set_host_provider(
-                    "host-provider",
-                    vec!["m".into(), "m".into()],
-                    provider.clone()
-                )
+                .set_host_provider("host-provider", "m\n", provider_a.clone())
                 .is_err()
         );
         assert!(
             server
-                .set_host_provider("host-provider", vec!["m".into()], provider.clone())
+                .set_host_provider("host-provider", "m", provider_a.clone())
                 .is_ok()
         );
         assert!(
             server
-                .set_host_provider("gated", vec!["m".into()], provider.clone())
+                .set_host_provider("host-provider-b", "m-b", provider_b.clone())
+                .is_ok()
+        );
+        assert!(
+            server
+                .set_host_provider("host-provider-alias", "m-alias", provider_a.clone())
                 .is_err()
         );
         assert!(
             server
-                .set_host_provider("@free", vec!["m".into()], provider.clone())
+                .set_host_provider("gated", "m", provider_a.clone())
                 .is_err()
         );
         assert!(
             server
-                .set_host_provider("", vec!["m".into()], provider)
+                .set_host_provider("@free", "m", provider_a.clone())
                 .is_err()
         );
+        assert!(
+            server
+                .set_host_provider("", "m", provider_a.clone())
+                .is_err()
+        );
+        let selected_a = match server.host_provider("host-provider", Some("m")) {
+            Ok(Some(provider)) => provider,
+            Ok(None) => panic!("host provider A is installed"),
+            Err(error) => panic!("host provider A lookup failed: {}", error.message()),
+        };
+        let selected_b = match server.host_provider("host-provider-b", Some("m-b")) {
+            Ok(Some(provider)) => provider,
+            Ok(None) => panic!("host provider B is installed"),
+            Err(error) => panic!("host provider B lookup failed: {}", error.message()),
+        };
+        assert!(Arc::ptr_eq(&selected_a, &provider_a));
+        assert!(Arc::ptr_eq(&selected_b, &provider_b));
+        assert!(server.host_provider("host-provider", Some("m-b")).is_err());
+        assert!(server.host_provider("host-provider-b", Some("m")).is_err());
         let assembly = server
             .session_assembly(None)
             .unwrap_or_else(|error| panic!("assembly: {}", error.message()));
@@ -9165,7 +9193,9 @@ mod tests {
                 .any(|tool| tool.port().describe().id().name() == "host_probe"),
             "trusted host tool must join session assembly"
         );
-        assert_eq!(server.execution_report()["backend"], "host-backend");
+        assert_eq!(server.execution_report()["backend"], "external");
+        assert_eq!(server.execution_report()["permission_mode"], Value::Null);
+        assert_eq!(server.execution_report()["backend_id"], "host-backend");
         let session = SessionId::new("host-composed-session").unwrap();
         assert_eq!(
             server
@@ -9201,7 +9231,19 @@ mod tests {
             .expect("host session published");
         assert_eq!(entry.provider.as_deref(), Some("host-provider"));
         assert_eq!(entry.model.as_deref(), Some("m"));
-        assert_eq!(entry.execution["backend"], "host-backend");
+        assert_eq!(entry.execution["backend"], "external");
+        assert_eq!(entry.execution["permission_mode"], Value::Null);
+        assert_eq!(entry.execution["backend_id"], "host-backend");
+        let runtime = entry
+            .runtime
+            .lock()
+            .unwrap()
+            .with_provider(selected_a)
+            .unwrap();
+        let (answer, _) = runtime_handle
+            .block_on(runtime.side_question(&entry.session, "which provider?"))
+            .unwrap();
+        assert_eq!(answer, "answer-a");
         assert!(server.set_tools_mode(ToolsMode::Disabled).is_err());
     }
 
@@ -9219,7 +9261,7 @@ mod tests {
         let provider: Arc<dyn ProviderPort + Send + Sync> =
             Arc::new(FakeProvider::new(vec![nxa_fakes::stop_turn("unused")]));
         server
-            .set_host_provider("host-provider", vec!["m".into()], provider)
+            .set_host_provider("host-provider", "m", provider)
             .unwrap();
         let server = Arc::new(server);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -9261,7 +9303,7 @@ mod tests {
         let provider: Arc<dyn ProviderPort + Send + Sync> =
             Arc::new(FakeProvider::new(vec![nxa_fakes::stop_turn("unused")]));
         server
-            .set_host_provider("shared-host", vec!["m".into()], provider.clone())
+            .set_host_provider("shared-host", "m", provider.clone())
             .unwrap();
         let profile = ProviderProfile::new(
             "shared-host",
@@ -9282,7 +9324,7 @@ mod tests {
         server.set_config(colliding, None);
         assert!(
             server
-                .set_host_provider("shared-host", vec!["m".into()], provider)
+                .set_host_provider("shared-host", "m", provider)
                 .is_err()
         );
         let error = match server.select_provider("shared-host", Some("m")) {
