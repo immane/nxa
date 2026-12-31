@@ -4223,3 +4223,307 @@ fn scoped_receipt_lookup_is_separately_authorized_and_disclosure_safe() {
     );
     assert_eq!(mock.hits.load(Ordering::SeqCst), hits);
 }
+
+#[cfg(unix)]
+#[test]
+fn lost_submit_reply_reconnect_receipt_read_does_not_redispatch() {
+    let (base, mock) = serve_mock();
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let owner = issue_grant(
+        &control,
+        "lost-reply",
+        "project-1",
+        1,
+        [
+            Operation::SessionCreate,
+            Operation::RunSubmit,
+            Operation::SessionClose,
+        ],
+        1,
+        1,
+        50_000,
+    );
+    let store_root = temp("lost-reply-store").join("sessions");
+    let store = nxa_session::DirectorySessionStore::open_unix(
+        &store_root,
+        nxa_session::UnixStoreMode::Normal,
+    )
+    .expect("session store opens");
+    let store = nxa_runtime::SessionStoreHandle::new(Box::new(store));
+    let (port, _, _) =
+        spawn_with_store_and_bindings(Arc::clone(&control), &base, Some(store.clone()), None);
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &owner,
+        INSTALLATION,
+        Some("create-lost-reply"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session").to_owned();
+    let runs = format!("/extensions/v1/sessions/{session}/runs");
+
+    // Send the submit and discard the connection without reading its reply.
+    let input = r#"{"input":"lost submit prompt canary"}"#;
+    let headers = extension_headers(&owner, INSTALLATION, Some("submit-lost-reply"));
+    let mut raw = format!("POST {runs} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\n");
+    for (name, value) in &headers {
+        raw.push_str(&format!("{name}: {value}\r\n"));
+    }
+    raw.push_str(&format!("content-length: {}\r\n\r\n{input}", input.len()));
+    let mut lost_reply = TcpStream::connect(("127.0.0.1", port)).expect("lost reply connects");
+    lost_reply
+        .write_all(raw.as_bytes())
+        .expect("lost submit written");
+
+    let scope = OperationScope {
+        principal: "lost-reply".into(),
+        installation: INSTALLATION.into(),
+        generation: 1,
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let inspected = loop {
+        if let Ok(inspected) = control.inspect_operation(&scope, "submit-lost-reply") {
+            let finished = match &inspected.state {
+                ReceiptInspection::Finished { status: 201 } => true,
+                ReceiptInspection::Finished { status } => {
+                    panic!("lost submit finished with unexpected status {status}");
+                }
+                _ => false,
+            };
+            if finished {
+                break inspected;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "lost submit receipt did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    drop(lost_reply);
+    let lost_run = inspected
+        .correlation
+        .run
+        .as_deref()
+        .expect("lost submit correlated its run")
+        .to_owned();
+    assert_eq!(
+        inspected.correlation.session.as_deref(),
+        Some(session.as_str())
+    );
+    let snapshot = wait_bearer_finalized(port, &session, &lost_run);
+    assert_eq!(snapshot["outcome"], "completed");
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+
+    let close_path = format!("/extensions/v1/sessions/{session}/close");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut closed_session = false;
+    for attempt in 0..16 {
+        let operation_id = format!("close-lost-reply-{attempt}");
+        let (status, closed) = extension_request(
+            port,
+            "POST",
+            &close_path,
+            &owner,
+            INSTALLATION,
+            Some(operation_id.as_str()),
+            Some("{}"),
+        );
+        if status == 200 {
+            assert_eq!(closed, json!({"closed": true}));
+            closed_session = true;
+            break;
+        }
+        assert_eq!(status, 409, "unexpected close failure: {closed}");
+        assert!(
+            Instant::now() < deadline,
+            "session did not become closeable: {closed}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(closed_session, "session was not closed before reconnect");
+
+    let reader = issue_grant(
+        &control,
+        "lost-reply",
+        "project-1",
+        2,
+        [Operation::SessionRestore, Operation::ReceiptRead],
+        1,
+        1,
+        50_000,
+    );
+    let (reconnected, _, _) =
+        spawn_with_store_and_bindings(Arc::clone(&control), &base, Some(store), None);
+    let restore_path = format!("/extensions/v1/sessions/{session}/restore");
+    let (status, raw) = request_bytes(
+        reconnected,
+        "POST",
+        &restore_path,
+        &extension_headers(&reader, INSTALLATION, Some("reconnect-restore")),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    assert_eq!(
+        parse(&raw),
+        json!({"session": session.as_str(), "restored": true}),
+        "{}",
+        String::from_utf8_lossy(&raw)
+    );
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+
+    let receipt_path = format!("/extensions/v1/sessions/{session}/receipts/1/submit-lost-reply");
+    let (status, raw) = request_bytes(
+        reconnected,
+        "GET",
+        &receipt_path,
+        &extension_headers(&reader, INSTALLATION, None),
+        None,
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    assert_no_secret(&raw, &reader, INSTALLATION);
+    let text = String::from_utf8_lossy(&raw);
+    assert!(
+        !text.contains(owner.as_str()),
+        "old grant was echoed: {text}"
+    );
+    assert!(!text.contains("lost submit prompt canary"));
+    assert!(!text.contains("mock says hi"));
+    assert_eq!(
+        parse(&raw),
+        json!({
+            "state": "finished",
+            "status": 201,
+            "correlation": {"session": session.as_str(), "run": lost_run.as_str()},
+        })
+    );
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+
+    let (status, refused) = extension_request(
+        reconnected,
+        "POST",
+        &runs,
+        &owner,
+        INSTALLATION,
+        Some("old-generation-submit"),
+        Some(r#"{"input":"must not dispatch"}"#),
+    );
+    assert_eq!(status, 401, "{refused}");
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn fork_before_refuses_stale_selection_and_branches_retained_history() {
+    use nxa_core::{
+        ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionId, SessionStore,
+    };
+
+    let directory = temp("fork-before-store");
+    let store_root = directory.join("sessions");
+    let store = nxa_session::DirectorySessionStore::open_unix(
+        &store_root,
+        nxa_session::UnixStoreMode::Normal,
+    )
+    .expect("session store opens");
+    let mut writer = store.for_project("default").expect("project store");
+    let store = nxa_runtime::SessionStoreHandle::new(Box::new(store));
+    let probe = store.clone();
+    let executor = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_time()
+        .build()
+        .expect("executor");
+    let mut server = Server::scripted_for_tests(executor.handle().clone());
+    server.set_session_store(store);
+    let token = server.create_session().expect("live session");
+    let session_id = SessionId::new(&token).expect("session id");
+    writer
+        .initialize_session(
+            &SessionCheckpoint::new(
+                session_id.clone(),
+                STORE_FORMAT_REVISION,
+                7,
+                Vec::new(),
+                "extension",
+            )
+            .expect("checkpoint"),
+        )
+        .expect("session initializes");
+    let run = RunId::new("run-fork-before").expect("run id");
+    let history = [
+        ModelContextItem::user_text("keep").expect("prompt"),
+        ModelContextItem::assistant_text("answer", "kept").expect("answer"),
+        ModelContextItem::user_text("edit").expect("prompt"),
+        ModelContextItem::assistant_text("answer-later", "discarded").expect("answer"),
+    ];
+    assert_eq!(
+        writer
+            .append_source_items(&session_id, &run, &history)
+            .expect("history stored"),
+        4
+    );
+    writer.close_session(&session_id);
+    drop(writer);
+    let before = probe
+        .load_source_records(&session_id, 0, 64)
+        .expect("stored source history");
+    assert_eq!(before.len(), 4);
+    assert_eq!(probe.list_sessions(10).expect("listing").len(), 1);
+
+    // The observed revision or head is stale after source advanced to 4.
+    assert!(server.fork_before(&token, 3, 6, 4).is_err());
+    assert!(server.fork_before(&token, 3, 7, 3).is_err());
+    assert_eq!(
+        probe
+            .load_source_records(&session_id, 0, 64)
+            .expect("source history"),
+        before,
+        "stale rewind must not change source history"
+    );
+    assert_eq!(probe.last_source_sequence(&session_id).expect("head"), 4);
+    assert_eq!(probe.list_sessions(10).expect("listing").len(), 1);
+
+    let (branch, draft) = server
+        .fork_before(&token, 3, 7, 4)
+        .unwrap_or_else(|error| panic!("branch refused: {}", error.message()));
+    assert_ne!(branch, token);
+    assert_eq!(draft.text, "edit");
+    assert!(draft.images.is_empty());
+    assert_eq!(
+        probe
+            .load_source_records(&session_id, 0, 64)
+            .expect("source history"),
+        before,
+        "branching must not change source history"
+    );
+    assert_eq!(probe.last_source_sequence(&session_id).expect("head"), 4);
+    let branch_id = SessionId::new(&branch).expect("branch id");
+    assert!(
+        probe
+            .saved_identity(&branch_id)
+            .expect("identity lookup")
+            .is_some_and(|(project, _, _)| project == "default"),
+        "branch is persisted in the source project"
+    );
+    let retained = probe
+        .load_source_records(&branch_id, 0, 64)
+        .expect("branch history");
+    assert_eq!(retained.len(), 2);
+    assert_eq!(retained[0].session(), &branch_id);
+    assert_eq!(retained[0].sequence(), 1);
+    assert_eq!(retained[0].item(), before[0].item());
+    assert_eq!(retained[1].session(), &branch_id);
+    assert_eq!(retained[1].sequence(), 2);
+    assert_eq!(retained[1].item(), before[1].item());
+    assert_eq!(probe.list_sessions(10).expect("listing").len(), 2);
+
+    drop(probe);
+    drop(server);
+    drop(executor);
+    let _ = std::fs::remove_dir_all(directory);
+}
