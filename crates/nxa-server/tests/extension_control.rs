@@ -239,6 +239,22 @@ fn spawn_configured(
     spawn_configured_with_mode(control, endpoint, store, bindings_dir, limits, false)
 }
 
+fn spawn_with_profiles(
+    control: Arc<ExtensionControl>,
+    endpoint: &str,
+    resolver: Arc<nxa_server::server::ProfileResolver>,
+) -> (u16, PathBuf, PathBuf) {
+    spawn_configured_with_mode_and_profiles(
+        control,
+        endpoint,
+        None,
+        None,
+        None,
+        false,
+        Some(resolver),
+    )
+}
+
 fn spawn_configured_with_mode(
     control: Arc<ExtensionControl>,
     endpoint: &str,
@@ -246,6 +262,26 @@ fn spawn_configured_with_mode(
     bindings_dir: Option<PathBuf>,
     limits: Option<nxa_core::Limits>,
     development: bool,
+) -> (u16, PathBuf, PathBuf) {
+    spawn_configured_with_mode_and_profiles(
+        control,
+        endpoint,
+        store,
+        bindings_dir,
+        limits,
+        development,
+        None,
+    )
+}
+
+fn spawn_configured_with_mode_and_profiles(
+    control: Arc<ExtensionControl>,
+    endpoint: &str,
+    store: Option<nxa_runtime::SessionStoreHandle>,
+    bindings_dir: Option<PathBuf>,
+    limits: Option<nxa_core::Limits>,
+    development: bool,
+    resolver: Option<Arc<nxa_server::server::ProfileResolver>>,
 ) -> (u16, PathBuf, PathBuf) {
     let root = temp("workspace");
     let a = temp("project-a");
@@ -282,6 +318,9 @@ fn spawn_configured_with_mode(
             .expect("session project bindings load");
     }
     server.set_extension_control(control);
+    if let Some(resolver) = resolver {
+        server.set_extension_profiles(resolver);
+    }
     let server = Arc::new(server);
     std::thread::spawn(move || {
         std::mem::forget(runtime);
@@ -886,6 +925,164 @@ fn scoped_queue_steer_usage_and_revocation_match_legacy_effects() {
         .to_owned();
     let latest = wait_bearer_finalized(port, session, &queued_run);
     assert_eq!(latest["outcome"], "completed");
+}
+
+#[test]
+fn scoped_profile_resolver_freezes_queued_scope_against_later_denial() {
+    use nxa_extensions::profiles::{
+        ExternalProfile, ProfileLimits, ProfileSelection, resolve_profile,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    let blocked = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::clone(&blocked);
+    let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
+    let (release_tx, release_rx) = mpsc::sync_channel(0);
+    let (base, mock) = serve_mock_with_rejection(1_048_576, move |_| {
+        if gate.fetch_add(1, Ordering::SeqCst) == 0 {
+            let _ = arrived_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        }
+        false
+    });
+    let control = Arc::new(ExtensionControl::new());
+    control.set_now(1_000).unwrap();
+    let token = issue_grant(
+        &control,
+        "planner",
+        "project-1",
+        1,
+        all_operations(),
+        1,
+        2,
+        50_000,
+    );
+    let resolver_calls = Arc::new(AtomicUsize::new(0));
+    let calls = resolver_calls.clone();
+    let allow = Arc::new(AtomicBool::new(true));
+    let resolver_allow = allow.clone();
+    let host = ProfileLimits {
+        read_only: false,
+        delegate: false,
+        allowed_models: BTreeSet::from(["m".to_owned()]),
+        allowed_tools: BTreeSet::new(),
+    };
+    let caller = host.clone();
+    let resolver: Arc<nxa_server::server::ProfileResolver> =
+        Arc::new(move |view, profile, model| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            if !resolver_allow.load(Ordering::SeqCst)
+                || profile != "extension"
+                || model != "m"
+                || !view.models.iter().any(|allowed| allowed == model)
+            {
+                return None;
+            }
+            resolve_profile(
+                ProfileSelection::External(ExternalProfile {
+                    id: profile.to_owned(),
+                    read_only: true,
+                    delegate: false,
+                    tools: Vec::new(),
+                    model: Some(model.to_owned()),
+                }),
+                &host,
+                &caller,
+                model,
+            )
+            .ok()
+        });
+    let (port, _, _) = spawn_with_profiles(Arc::clone(&control), &base, resolver);
+
+    let (status, created) = extension_request(
+        port,
+        "POST",
+        "/extensions/v1/sessions",
+        &token,
+        INSTALLATION,
+        Some("create-profile-queue"),
+        Some(r#"{"provider":"mock","model":"m"}"#),
+    );
+    assert_eq!(status, 201, "{created}");
+    let session = created["session"].as_str().expect("session");
+    let runs = format!("/extensions/v1/sessions/{session}/runs");
+    let (status, submitted) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("submit-profile-first"),
+        Some(r#"{"input":"first task"}"#),
+    );
+    assert_eq!(status, 201, "{submitted}");
+    arrived_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first provider reached");
+    assert_eq!(resolver_calls.load(Ordering::SeqCst), 1);
+
+    let (status, queued) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("queue-profile-scope"),
+        Some(r#"{"input":"queued task","delivery":"queue","submission_id":"profile-queue"}"#),
+    );
+    assert_eq!(status, 202, "{queued}");
+    assert_eq!(queued["reply"], "queued");
+    assert_eq!(resolver_calls.load(Ordering::SeqCst), 2);
+
+    // The accepted queue scope retains its resolved profile. A later resolver
+    // denial must not re-resolve or withdraw the already-queued prompt.
+    allow.store(false, Ordering::SeqCst);
+    release_tx.send(()).expect("release first provider");
+    assert!(wait_until(Duration::from_secs(5), || {
+        mock.hits.load(Ordering::SeqCst) == 2
+    }));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let queued_run = loop {
+        let (status, inbox) =
+            bearer_request(port, "GET", &format!("/sessions/{session}/inbox"), None);
+        assert_eq!(status, 200, "{inbox}");
+        if let Some(run) = inbox["recent"]
+            .as_array()
+            .expect("recent")
+            .iter()
+            .find(|entry| entry["id"] == "profile-queue")
+            .and_then(|entry| entry["run"].as_str())
+        {
+            break run.to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "queued run did not start: {inbox}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        resolver_calls.load(Ordering::SeqCst),
+        2,
+        "queued run must not re-resolve its frozen profile"
+    );
+    assert_eq!(
+        wait_bearer_finalized(port, session, &queued_run)["outcome"],
+        "completed"
+    );
+    assert_eq!(resolver_calls.load(Ordering::SeqCst), 2);
+
+    let (status, denied) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("submit-profile-later-denial"),
+        Some(r#"{"input":"later selection"}"#),
+    );
+    assert_eq!(status, 403, "{denied}");
+    assert_eq!(resolver_calls.load(Ordering::SeqCst), 3);
 }
 
 #[test]
