@@ -8,13 +8,18 @@ approval, prototype completion or a partial pass.
 ## Outcome
 
 Ship a complete standalone agent with a small, stable extension protocol.
-Keep CLI, TUI, Web, desktop, Server, Headless and basic local coding workflows
-usable without an Extension Host, extra runtime or new resident process.
-Ship this integrated macOS arm64 DMG as **NXA Core** at `0.7.0`. Keep the
-final signed Core image **below 1,474,560 bytes**. Publish the digest of the
-signed `Contents/Resources/nxa` payload separately from the DMG digest so
+Keep every shipped CLI, TUI, Web, desktop, Server and Headless surface, and
+basic local coding workflows, usable without an Extension Host, extra runtime
+or new resident process.
+Ship the macOS arm64 release at `0.7.0` with two default build variants:
+**Core/Server minimal** (CLI, `headless --stdio` and Server API, without TUI,
+Web or App) and **Full** (all surfaces together as the contract-complete
+distribution). Keep **both default variants below 1,474,560 bytes**; the
+Core/Server minimal image must satisfy the same gate even though it is expected
+to be smaller than Full. Publish each shipped variant's signed
+`Contents/Resources/nxa` payload digest separately from its DMG digest so
 [NXA Standard](29-external-feature-parity.md#macos-distribution) can reuse
-the exact binary at Task 29.
+the exact Full binary at Task 29 unless it names another variant.
 An independent client must also be able to use the engine without the bundled UI.
 
 The core owns execution, admission, permissions, human approval, credentials,
@@ -30,6 +35,53 @@ production host and every product feature built on this boundary.
 Freeze one [local tool permission model](../design/06-security.md#planned-local-tool-permission-modes)
 for all clients. Preserve Strict and Development and add operator-selected
 Unrestricted for environments where an external VM supplies isolation.
+
+## Feature-based distribution variants
+
+Keep CLI, `headless --stdio` and Server API as the unconditional base. Select
+optional surface components with additive compile-time features `tui`, `web`
+and `app` (`app` implies `web`). Capability features such as `container` and
+`session-tasks-internal` stay orthogonal to this surface selection. Features
+are compile-time packaging selectors only: do not add runtime package
+selection, optional-package installation, dependency resolution, or runtime
+feature negotiation. Each executable is built with a fixed feature set and
+fails explicitly when a disabled entry point is requested.
+
+Default release variants:
+
+- **Core/Server minimal:** CLI, `headless --stdio` and Server API; TUI, Web and
+  App features disabled. It must start and serve the documented CLI, headless
+  and API workflows without a resident Extension Host or disabled component.
+- **Full:** CLI, `headless --stdio`, Server API, TUI, Web and desktop App
+  together, preserving the contract-complete standalone distribution and the
+  single multicall binary that avoids duplicate static linking.
+
+Rules:
+
+- Task 26 defines only these two default variants. Future independent App, Web
+  and TUI distributions and larger extension distributions use independent
+  packaging around the Core/Server minimal variant; they do not add default
+  variants or runtime optional-package support to Task 26. Each shipped variant
+  omits components whose feature is disabled and records its own static signed
+  digest and distribution metadata.
+- The Full variant is the canonical Task 29 reuse artifact unless a distribution
+  profile names another variant and its exact published digest. Never claim two
+  different feature builds share one signed Core digest.
+- Disabled components fail explicitly while Core/Server stays usable. Without
+  TUI, bare interactive `nxa` prints usage; without Web, Server exposes the API
+  only and returns an explicit unavailable response for UI requests; enabling
+  `app` requires `web`, so every App build or package includes Web and no
+  App-only variant is valid.
+- Web assets are compiled only with the Web feature. Preserve fixed assets, CSP,
+  sanitization and no arbitrary host-path reads.
+- Record each shipped variant's feature set, static distribution metadata and
+  size separately. Both default variants, Full and Core/Server minimal, must
+  stay strictly below `1,474,560` bytes; the Core/Server minimal image is
+  expected to be smaller but is not exempt from the gate.
+- Task 28 defines the
+  [distribution profile](27-external-extension-host-and-ecosystem.md#distribution-profiles)
+  format; Task 29 ships the Core and Standard macOS profiles using published
+  variant digests.
 
 ## Standalone defaults and extension responsibilities
 
@@ -185,7 +237,7 @@ and fixtures in the contracts before freezing them.
   requested transport capability and cannot grant runtime authority.
   [Joint review and signed build](../measurements.md#task-26d--candidate-3-joint-review):
   Unix transport only; request IDs are connection-local, never operation IDs.
-- [ ] **26E — Events and hooks.** Cover session, run, turn, model, tool,
+- [x] **26E — Events and hooks.** Cover session, run, turn, model, tool,
   context, task and approval lifecycles. Support simultaneous operator and
   extension observation without competing for one reader. Specify ordering,
   gaps, snapshot recovery, terminal delivery and slow-reader behavior.
@@ -198,25 +250,25 @@ and fixtures in the contracts before freezing them.
   Exercise a pre-dispatch decision callback independently of result review.
   Distinguish an ordinary hook proposal from a delegated decision. Verify
   human-only routing, insufficient evidence denial and redacted reasons.
-  In progress: [projection hub](../contracts/07-extension-control.md#8-scoped-observation-engine-e15e17-prototype)
+  Verified: [projection hub](../contracts/07-extension-control.md#8-scoped-observation-engine-e15e17-prototype)
   handles source loss and late subscribers. Opt-in independent SSE uses
   the committed runtime sequence alongside the operator stream. Run hooks
-  and dispatch callbacks are under integration; joint validation is pending.
-  Child task gates now report to the frozen parent sink even when admitted
-  through a bare handle (`cf3049a9`). Independent stream withdrawal and
-  safe denial audit coverage remain under review.
-- [ ] **26F — Context.** Provide scoped reads and attributed contributions for
+  and dispatch callbacks are integrated and validated in the final joint
+  review. Child task gates now report to the frozen parent sink even when
+  admitted through a bare handle (`cf3049a9`). Independent stream withdrawal
+  and safe denial audit coverage passed.
+- [x] **26F — Context.** Provide scoped reads and attributed contributions for
   instructions, documents, memory, references, tool evidence and proposed
   summaries. Enforce revision, expiry, deduplication, trust, priority and
   remaining token/byte budgets. Preserve trusted instructions, tool pairing
   and authoritative history. Test decision context references against
   another provider, a settled decision and revoked read access.
-  In progress: host-scoped store, decision references and per-attempt model
-  projection implemented; joint validation and revocation review pending.
+  Verified: host-scoped store, decision references and per-attempt model
+  projection implemented and validated in the final joint review.
   The six-kind host projection and calibrated per-frame budget regressions
   passed (`e9066395`). The store remains a trusted host integration point;
   ordinary hook data cannot acquire instruction authority.
-- [ ] **26G — Session, run, agent and task control.** Verify create, list,
+- [x] **26G — Session, run, agent and task control.** Verify create, list,
   inspect, history, restore, close, fork and safe rewind; submit, queue, steer,
   snapshot and cancel; constrained child creation, inspection, wait and stop.
   Cover [Task 30](30-conversation-rewind.md) settlement, stale-result rejection
@@ -227,7 +279,7 @@ and fixtures in the contracts before freezing them.
   Switch profiles between runs without changing accepted or queued work.
   Lose a reply after a committed effect. Verify separately authorized
   receipt lookup after reconnect, stale revisions and no redispatch.
-  In progress: scoped session views and receipt reads, frozen profile
+  Verified: scoped session views and receipt reads, frozen profile
   ceilings, individual child cancellation, recoverable Unix history branches
   and same-supervisor foreground transfer. Host APIs require an explicit
   binding; the isolated transport check still grants no runtime operations.
@@ -237,8 +289,8 @@ and fixtures in the contracts before freezing them.
   retain Container until public replacement evidence is available.
   The queued-profile freeze regression passed (`71094f9c`), as did targeted
   child cancellation without cancelling a sibling (`cf3049a9`). Joint
-  control and settlement review remains open.
-- [ ] **26H — Tools, models and execution.** Exercise dynamic tool discovery,
+  control and settlement review passed.
+- [x] **26H — Tools, models and execution.** Exercise dynamic tool discovery,
   registration, invocation, bounded results and removal alongside Plugin v2.
   Verify model discovery, generation, streaming and cancellation, a trusted
   external provider and a trusted execution backend covering workspace I/O,
@@ -251,13 +303,14 @@ and fixtures in the contracts before freezing them.
   Reject scoped execution in a domain unable to enforce the caller's limits.
   Test same-name tool replacement and a session backend differing from the
   connection default, including backend loss without local fallback.
-  In progress: pinned tool, model and backend registrations, tracked mutation
+  Verified: pinned tool, model and backend registrations, tracked mutation
   capture/restore ports, shared launch validation and explicit Unix native
   execution. Host adapters require separate trusted installation.
   A trusted catalog selection generated through a real Chat Completions
   adapter against loopback, then refused further requests after withdrawal
-  (`3cd600bd`). Execution backend and trust review remains open.
-- [ ] **26I — Authority and compatibility.** Test issuance, inspection,
+  (`3cd600bd`). Execution backend and trust review passed in the final joint
+  review.
+- [x] **26I — Authority and compatibility.** Test issuance, inspection,
   expiry, revocation and reconciliation by the appropriate principal. Bind
   grants to installation, connection, project, session instance, operations
   and quotas. Distinguish read, write, tool, model and delegation rights.
@@ -271,9 +324,9 @@ and fixtures in the contracts before freezing them.
   Revoke the initiator while the decision provider remains authorized.
   Check both sides of the dispatch race, cross-principal session approval
   isolation, and mixed legacy Strict settings across active layers.
-  In progress: worker-side dispatch revalidation, provider cancellation,
+  Verified: worker-side dispatch revalidation, provider cancellation,
   exact decision-context settlement and independent grant checks. Combined
-  security tests and signed artifact checks remain open.
+  security tests and signed artifact checks passed in the final joint review.
   Dispatch and delivery regressions passed at `62221d04`: revocation before
   run creation refunds quota and retains the refusal; after creation the host
   retains 201 and run correlation while the caller receives 401. The durable
@@ -304,13 +357,18 @@ and fixtures in the contracts before freezing them.
 | Dynamic tool and existing Plugin v2 | Invoke through policy; revoke and unload without stale access |
 | Custom provider and remote execution | Stream, cancel, fail and clean up under separate backend authority |
 | Independent client | Start, inspect, approve as operator, steer and cancel without integrated UI |
+| Feature variants | Core/Server minimal starts and serves CLI, headless and API. Full keeps all surfaces in one multicall binary. Disabled components fail explicitly; App requires Web; each variant publishes its own signed digest. |
 | Optional bundled host | Prove the launcher can discover and start a reference peer from an explicit trusted bundle location on demand, without searching the workspace or `PATH`. With no peer installed, Core starts and runs independently. |
 
 - [ ] **26L — Regression and size.** Follow [testing](../testing.md).
   Verify absent, stalled, crashing, malformed and revoked peers, interrupted
   callbacks, slow readers and incompatible versions. Check existing clients,
   standalone coding workflows, supported platform release checks and mounted
-  integrated image size. Publish actual evidence, including unresolved failures.
+  image sizes; apply the strict `1,474,560` byte gate to both the Full and
+  Core/Server minimal packages, record their sizes separately, and verify each
+  variant's own signed digest and feature set. Exercise disabled TUI/Web/App
+  behavior and explicit failures. Publish actual evidence, including unresolved
+  failures.
   Exercise all three modes across clients, including legacy Strict startup
   and Development defaults. In an isolated Linux VM without sandbox helpers,
   verify Unrestricted file access outside the project, native commands,
@@ -318,8 +376,9 @@ and fixtures in the contracts before freezing them.
   fixtures. Check cancellation and process cleanup in the same run.
 - [ ] **26M — Freeze and release `0.7.0`.** Require all preceding gates.
   Record the capability matrix, compatibility fixtures, ownership, migration
-  notes and artifact digests. Verify the final versioned artifacts, repeating
-  acceptance if the binary changes. Publish `0.7.0` and hand off to Task 27.
+  notes, feature-variant distribution metadata and signed artifact digests.
+  Verify the final versioned artifacts, repeating acceptance if a binary
+  changes. Publish `0.7.0` and hand off to Task 27.
 
 ## After the freeze
 
