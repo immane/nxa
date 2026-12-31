@@ -845,11 +845,7 @@ impl ExtensionControl {
                 .ok_or(ControlError::Conflict)?;
             let eligible = matches!(receipt.state, ReceiptState::Pending)
                 || matches!(receipt.state, ReceiptState::Finished { status: 202, .. });
-            if !eligible
-                || receipt
-                    .live_operation
-                    .is_some_and(|operation| operation != Operation::QueueAdd)
-            {
+            if !eligible || receipt.live_operation != Some(Operation::QueueAdd) {
                 return Err(ControlError::Conflict);
             }
             let mut merged = receipt.correlation.clone();

@@ -1019,29 +1019,6 @@ impl Server {
                 let operation_id = (mode == 1)
                     .then(|| request.header("x-nxa-operation").map(str::to_owned))
                     .flatten();
-                if mode == 1
-                    && let Some(id) = submission_id.as_ref()
-                    && let Some(operation_id) = operation_id.as_deref()
-                    && entry
-                        .inbox
-                        .lock()
-                        .expect("inbox lockable")
-                        .waiting
-                        .iter()
-                        .any(|waiting| {
-                            &waiting.id == id
-                                && waiting
-                                    .extension_scope
-                                    .as_ref()
-                                    .and_then(|scope| scope.operation_id.as_deref())
-                                    .is_some_and(|existing| existing != operation_id)
-                        })
-                {
-                    return error_response(
-                        409,
-                        "submission identity conflicts with queued operation",
-                    );
-                }
                 let queue_scope = Some(ExtensionQueueScope {
                     token: grant.to_owned(),
                     installation: installation.to_owned(),
@@ -1199,32 +1176,6 @@ impl Server {
                         return extension_error(nxa_extensions::control::ControlError::Forbidden);
                     }
                 };
-                // Gate before reading saved identity metadata so a denial is
-                // indistinguishable from any other refused restore.
-                if self.lifecycle.as_ref().is_some_and(|lifecycle| {
-                    lifecycle.check(&self.handle, &session_id, true).is_err()
-                }) {
-                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
-                }
-                // Explicit restore is closed to a saved session already bound
-                // to the grant's project; missing bindings fail closed.
-                let bound = if let Some(store) = self.session_store.as_ref().filter(|s| s.indexed())
-                {
-                    match store.saved_identity(&session_id) {
-                        Ok(row) => row.map(|(project, _, _)| project),
-                        Err(_) => return error_response(503, "session index is unavailable"),
-                    }
-                } else {
-                    self.session_projects
-                        .lock()
-                        .expect("session projects lockable")
-                        .as_ref()
-                        .and_then(|bindings| bindings.entries.get(*session).cloned())
-                        .flatten()
-                };
-                if bound.as_deref() != Some(view.project.as_str()) {
-                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
-                }
                 let normalized = match nxa_extensions::control::normalized_request(
                     nxa_extensions::control::Operation::SessionRestore,
                     &[session],
@@ -1252,6 +1203,38 @@ impl Server {
                             nxa_extensions::control::Operation::SessionRestore,
                         ) {
                             return extension_error(error);
+                        }
+                        // A replay returned before this closure. Fresh work
+                        // gates before reading saved identity metadata so a
+                        // denial cannot distinguish missing or mismatched rows.
+                        if self.lifecycle.as_ref().is_some_and(|lifecycle| {
+                            lifecycle.check(&self.handle, &session_id, true).is_err()
+                        }) {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
+                        }
+                        let bound = if let Some(store) =
+                            self.session_store.as_ref().filter(|s| s.indexed())
+                        {
+                            match store.saved_identity(&session_id) {
+                                Ok(row) => row.map(|(project, _, _)| project),
+                                Err(_) => {
+                                    return error_response(503, "session index is unavailable");
+                                }
+                            }
+                        } else {
+                            self.session_projects
+                                .lock()
+                                .expect("session projects lockable")
+                                .as_ref()
+                                .and_then(|bindings| bindings.entries.get(*session).cloned())
+                                .flatten()
+                        };
+                        if bound.as_deref() != Some(view.project.as_str()) {
+                            return extension_error(
+                                nxa_extensions::control::ControlError::Forbidden,
+                            );
                         }
                         let lease = match control.lease_session(
                             grant,

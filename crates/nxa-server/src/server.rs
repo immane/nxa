@@ -4866,6 +4866,22 @@ impl Server {
         }
         let mut inbox = session.inbox.lock().expect("inbox lockable");
         inbox.settle_steering(false);
+        if let (Some(id), Some(scope)) = (&queue_id, extension_scope.as_ref())
+            && let Some(operation_id) = scope.operation_id.as_deref()
+            && inbox.waiting.iter().any(|waiting| {
+                &waiting.id == id
+                    && waiting
+                        .extension_scope
+                        .as_ref()
+                        .and_then(|scope| scope.operation_id.as_deref())
+                        .is_some_and(|existing| existing != operation_id)
+            })
+        {
+            return Some(error_response(
+                409,
+                "submission identity conflicts with queued operation",
+            ));
+        }
         if let Some(id) = &queue_id
             && let Some(decision) = inbox.repeat(
                 id,
@@ -4902,7 +4918,9 @@ impl Server {
                     "the run no longer accepts steering; send again to queue",
                 ));
             };
-            if !self.extension_insertion_authorized(session, extension_scope.as_ref()) {
+            if !self.extension_insertion_authorized(session, extension_scope.as_ref())
+                && receipt.withdraw()
+            {
                 return Some(error_response(
                     401,
                     "extension grant no longer authorizes queued work",

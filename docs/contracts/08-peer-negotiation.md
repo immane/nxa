@@ -285,7 +285,9 @@ These host interfaces confer no additional features on `transport.check.v1`.
 `SessionLifecycle` gates creation before assembly and restore before reading
 saved state or replacing an idle instance. Both HTTP restore routes run the
 restore gate before looking up saved-identity project metadata; an already
-open matching session is returned without a new gate hit. It also accepts
+open matching session is returned without a new gate hit, and a replay of a
+finished scoped restore returns its recorded disposition before the
+fresh-dispatch gate runs. It also accepts
 best-effort `SessionClose` observation, run only on drop after the session
 runtime has been stopped. An already open session is not a new publication. Its trusted bounded channel reports publication and final
 release, including reclamation. A change in `lost_notices()` requires
