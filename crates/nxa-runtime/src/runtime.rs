@@ -6194,6 +6194,8 @@ impl Runtime {
             effect: outcome.effect(),
             evidence: outcome.evidence(),
         };
+        let cleanup_session = active.session.clone();
+        let cleanup_call = reviewed.clone();
         let delivery = emit_control(
             &self.shared,
             active,
@@ -6206,6 +6208,13 @@ impl Runtime {
             active.terminal.get_or_insert(outcome);
         }
         drop(state);
+        self.observe_cleanup(
+            &cleanup_session,
+            run,
+            HookPoint::ToolCleanup,
+            cleanup_call.as_ref(),
+            review,
+        );
         if let Err(error) = self.persist_pending_source(run, StoreWait::Required).await {
             let mut state = self.shared.state.lock().await;
             if let Some(active) = state.active.as_mut().filter(|active| &active.run == run) {
@@ -6532,6 +6541,7 @@ impl Runtime {
             state.active = Some(active);
             return;
         }
+        let cleanup_session = active.session.clone();
         if let Some((turn, handle)) = context_compaction::finish_background_summary(&mut active) {
             let outcome = emit_control(
                 &self.shared,
@@ -6617,6 +6627,16 @@ impl Runtime {
                 effect: decided.effect(),
                 evidence: decided.evidence(),
             });
+            let cleanup_review = HookReview::Tool {
+                status: decided.status(),
+                effect: decided.effect(),
+                evidence: decided.evidence(),
+            };
+            let cleanup_call = active
+                .current
+                .as_ref()
+                .filter(|current| current.call.call() == &call)
+                .map(|current| current.call.clone());
             emit_control(
                 &self.shared,
                 &mut active,
@@ -6626,12 +6646,20 @@ impl Runtime {
                     outcome: decided,
                 }),
             );
+            self.observe_cleanup(
+                &cleanup_session,
+                run,
+                HookPoint::ToolCleanup,
+                cleanup_call.as_ref(),
+                cleanup_review,
+            );
         }
         // Defensive: a supervised driver failure can end the run while a
         // call was admitted but no outcome was recorded. The honest record
         // is an unknown cancellation, never a fabricated success.
         let mut unrecorded_current_call = false;
         if let Some(current) = active.current.take() {
+            let cleanup_call = current.call.clone();
             let call = current.call.call().clone();
             if current.dispatched {
                 active.dispatched_calls.insert(call.clone());
@@ -6645,6 +6673,11 @@ impl Runtime {
                     effect: decided.effect(),
                     evidence: decided.evidence(),
                 });
+                let cleanup_review = HookReview::Tool {
+                    status: decided.status(),
+                    effect: decided.effect(),
+                    evidence: decided.evidence(),
+                };
                 emit_control(
                     &self.shared,
                     &mut active,
@@ -6653,6 +6686,13 @@ impl Runtime {
                         call,
                         outcome: decided,
                     }),
+                );
+                self.observe_cleanup(
+                    &cleanup_session,
+                    run,
+                    HookPoint::ToolCleanup,
+                    Some(&cleanup_call),
+                    cleanup_review,
                 );
             }
         }
@@ -6681,6 +6721,13 @@ impl Runtime {
         let delivery_closed =
             delivery == ControlOutcome::Closed || self.shared.control_closed.load(Ordering::SeqCst);
         let delivery_truncated = delivery_closed || delivery == ControlOutcome::Exhausted;
+        self.observe_cleanup(
+            &cleanup_session,
+            run,
+            HookPoint::RunCleanup,
+            None,
+            HookReview::Entry,
+        );
         self.shared.diagnostic(format_args!(
             "nxa-runtime: run finished run={} outcome={outcome:?} error_category={:?} source_persistence={persistence:?} adapter={} turns={} calls={} elapsed_ms={} output_limit_recovery_used={} data_dropped={} terminal_delivery={delivery:?}",
             run.as_str(),
@@ -10048,6 +10095,100 @@ mod tests {
             assert_eq!(finished.outcome(), RunOutcome::Completed);
             assert_eq!(bed.provider.calls.load(Ordering::SeqCst), 5);
         });
+    }
+
+    #[tokio::test]
+    async fn cleanup_reviews_run_detached_and_report_after_completion() {
+        use nxa_core::hooks::{HookOutcome, HookRegistration};
+
+        let mut bed = bed_with(
+            vec![
+                FakeProvider::tool_turn(vec![candidate("host_read", r#"{"path":"src"}"#)]),
+                FakeProvider::stop_turn("done"),
+            ],
+            quick_config(),
+            Duration::ZERO,
+        );
+        let (reports, received) = std::sync::mpsc::sync_channel(4);
+        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let cleanup_hook = |point: HookPoint| {
+            let barrier = Arc::clone(&barrier);
+            RunHook {
+                registration: HookRegistration::new(point.as_str(), point, false, 5_000).unwrap(),
+                invoke: Arc::new(move |_, _, call, review| {
+                    if point == HookPoint::ToolCleanup {
+                        assert!(call.is_some());
+                        assert!(matches!(review, HookReview::Tool { .. }));
+                    } else {
+                        assert!(call.is_none());
+                        assert_eq!(review, HookReview::Entry);
+                    }
+                    let barrier = Arc::clone(&barrier);
+                    Box::pin(async move {
+                        barrier.wait().await;
+                        Ok(HookOutcome::Suggest {
+                            text: format!("{} cleanup", point.as_str()),
+                        })
+                    })
+                }),
+            }
+        };
+        let runtime = bed
+            .runtime
+            .clone()
+            .with_hook_reports(reports)
+            .with_run_hooks(vec![
+                cleanup_hook(HookPoint::ToolCleanup),
+                cleanup_hook(HookPoint::RunCleanup),
+            ])
+            .unwrap();
+        assert_eq!(
+            runtime.submit(submit_cmd("cleanup")).await.reply(),
+            CommandReply::Accepted
+        );
+        let (_, finished) = tokio::time::timeout(
+            Duration::from_secs(2),
+            collect_until_finished(&mut bed.data, &mut bed.control),
+        )
+        .await
+        .expect("cleanup review must not delay the terminal");
+        assert_eq!(finished.outcome(), RunOutcome::Completed);
+        assert!(received.try_recv().is_err(), "cleanup is still pending");
+        tokio::time::timeout(Duration::from_secs(2), barrier.wait())
+            .await
+            .expect("release cleanup hooks");
+        let mut reports = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::task::spawn_blocking(move || {
+                let mut reports = Vec::new();
+                for _ in 0..2 {
+                    reports.push(
+                        received
+                            .recv_timeout(Duration::from_secs(2))
+                            .expect("cleanup report"),
+                    );
+                }
+                reports
+            }),
+        )
+        .await
+        .expect("cleanup reports arrive")
+        .unwrap();
+        reports.sort_by_key(|report| report.point);
+        assert_eq!(
+            reports
+                .iter()
+                .map(|report| report.point)
+                .collect::<Vec<_>>(),
+            [HookPoint::RunCleanup, HookPoint::ToolCleanup]
+        );
+        for report in reports {
+            assert_eq!(report.suggestions.len(), 1);
+            assert_eq!(
+                report.suggestions[0].text(),
+                format!("{} cleanup", report.point.as_str())
+            );
+        }
     }
 
     #[test]

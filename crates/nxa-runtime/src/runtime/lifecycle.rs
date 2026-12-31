@@ -78,6 +78,8 @@ impl Runtime {
                     | HookPoint::AfterToolExecution
                     | HookPoint::BeforeRunCompletion
                     | HookPoint::BeforeContextCompaction
+                    | HookPoint::RunCleanup
+                    | HookPoint::ToolCleanup
             ) || hooks[..index]
                 .iter()
                 .filter(|other| other.registration.point() == point)
@@ -137,6 +139,58 @@ impl Runtime {
             return Ok(false);
         }
         Box::pin(self.run_gate(run, point, call, review)).await
+    }
+
+    /// Cleanup and close reviews never extend the run or delay cleanup.
+    /// Run them on a detached task with each hook's bounded timeout; only the
+    /// trusted host report channel observes their proposals and diagnostics.
+    pub(super) fn observe_cleanup(
+        &self,
+        session: &SessionId,
+        run: &RunId,
+        point: HookPoint,
+        call: Option<&ToolCall>,
+        review: HookReview,
+    ) {
+        if !point.is_cleanup() {
+            return;
+        }
+        let hooks: Vec<RunHook> = self
+            .hooks
+            .iter()
+            .filter(|hook| hook.registration.point() == point)
+            .cloned()
+            .collect();
+        if hooks.is_empty() {
+            return;
+        }
+        let session = session.clone();
+        let run = run.clone();
+        let call = call.cloned();
+        let reports = self.hook_reports.clone();
+        tokio::spawn(async move {
+            let mut replies = Vec::with_capacity(hooks.len());
+            for hook in hooks {
+                let timeout = Duration::from_millis(hook.registration.timeout_ms());
+                let outcome = tokio::time::timeout(
+                    timeout,
+                    (hook.invoke)(&session, &run, call.as_ref(), review),
+                )
+                .await
+                .unwrap_or(Err(HookFailure::Timeout));
+                replies.push(hook.registration.reply(outcome));
+            }
+            let resolution = resolve_hooks(point, &replies, &mut Default::default());
+            if let Some(reports) = reports {
+                let _ = reports.try_send(HookReport {
+                    run,
+                    point,
+                    gate: resolution.gate,
+                    suggestions: resolution.suggestions,
+                    diagnostics: resolution.diagnostics,
+                });
+            }
+        });
     }
 
     // Keep the callback state out of each suspended driver state. The common

@@ -259,6 +259,12 @@ at most five seconds within the remaining run deadline. Cancellation drops
 the pending request. Timeout, disconnect and malformed outcomes deny a
 required gate. Optional failures are discarded. A valid denial at either
 kind of gate wins. Do not wait for cleanup, close or cancellation callbacks.
+The runtime adapter runs accepted run and tool cleanup hooks on detached
+bounded tasks and reports their proposals only through the trusted hook
+report channel; close observation uses the same detached pattern once a
+server runtime is bound to `SessionLifecycle`. A pending callback never
+delays terminal delivery, resource release, session drop or publication
+notices.
 
 | Point | Permitted proposals |
 | --- | --- |
@@ -274,8 +280,9 @@ rejects required data or continuation proposals without a budgeted consumer.
 These host interfaces confer no additional features on `transport.check.v1`.
 
 `SessionLifecycle` gates creation before assembly and restore before reading
-saved state or replacing an idle instance. An already open session is not a
-new publication. Its trusted bounded channel reports publication and final
+saved state or replacing an idle instance. It also accepts best-effort
+`SessionClose` observation, run only on drop after the session runtime has
+been stopped. An already open session is not a new publication. Its trusted bounded channel reports publication and final
 release, including reclamation. A change in `lost_notices()` requires
 reconciliation; a missing notice does not prove a failed operation. Never
 forward this host-wide channel or raw callbacks to an extension.

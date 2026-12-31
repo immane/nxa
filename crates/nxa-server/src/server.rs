@@ -671,6 +671,7 @@ impl Drop for Session {
         self.inbox_changed.notify_waiters();
         if let Some(lifecycle) = &self.lifecycle {
             lifecycle.publish(SessionNotice::Closed(self.session.clone()));
+            lifecycle.observe_close(self.session.clone());
         }
     }
 }
@@ -8372,6 +8373,39 @@ mod tests {
         server.sessions.lock().unwrap().remove(&token).unwrap();
         assert_eq!(rx.try_recv().unwrap(), SessionNotice::Created(id));
         assert_eq!(lifecycle.lost_notices(), 1);
+    }
+
+    #[test]
+    fn closing_a_session_runs_the_close_review_detached() {
+        use nxa_core::hooks::{HookOutcome, HookPoint, HookRegistration};
+
+        let (mut server, _runtime) = server_with_gated_config();
+        let (reports, received) = std::sync::mpsc::sync_channel(1);
+        let hook = SessionHook {
+            registration: HookRegistration::new("close", HookPoint::SessionClose, false, 5_000)
+                .unwrap(),
+            invoke: Arc::new(|_| {
+                Box::pin(async {
+                    Ok(HookOutcome::Suggest {
+                        text: "release session".into(),
+                    })
+                })
+            }),
+        };
+        server.set_session_lifecycle(Arc::new(
+            SessionLifecycle::new(vec![hook], std::sync::mpsc::sync_channel(2).0)
+                .unwrap()
+                .with_reports(reports),
+        ));
+        let token = server.create_session().unwrap();
+        let session = server.sessions.lock().unwrap().remove(&token).unwrap();
+        let id = session.session.clone();
+        drop(session);
+        let (target, point, resolution) = received
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("close report");
+        assert_eq!((target, point), (id, HookPoint::SessionClose));
+        assert_eq!(resolution.suggestions[0].text(), "release session");
     }
 
     /// A JSON submit body naming the given optional selection fields.
