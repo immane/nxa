@@ -2,37 +2,72 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-FEATURES=container,session-tasks-internal
-BUILD="$ROOT/target/package-macos13"
-OUT_SUFFIX=
+FEATURES=session-tasks-internal
+VARIANT=full
+EXPLICIT_VARIANT=0
+MEASUREMENT=
+usage() {
+  printf '%s\n' 'Usage: scripts/package-macos-dmg.sh [OPTIONS] [OUT]' \
+    '       scripts/package-macos-dmg.sh --variant core-minimal [OPTIONS] OUT' \
+    '  --variant full|core-minimal  Select compile-time surface variant (default full).' \
+    '  --measurement-no-container OUT  Build the temporary no-Container measurement.' \
+    '  --measurement-companion OUT     Build the Container companion measurement.' \
+    '  Builds an arm64 DMG; requires Python 3, esbuild 0.28.2 and xz with ARM64 BCJ.'
+}
 case "${1-}" in
   # Retain the former opt-in spelling for local build callers.
   --five-surface) shift ;;
-  --measurement-no-container|--measurement-companion)
-    variant=${1#--}
-    shift
-    if [ "$#" -ne 1 ] || [ -z "$1" ] || [ "${1#-}" != "$1" ]; then
-      echo "Usage: $0 --$variant OUT" >&2
-      exit 2
-    fi
-    FEATURES=session-tasks-internal
-    if [ "$variant" = measurement-companion ]; then
+esac
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --variant)
+      [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+      VARIANT=$2
+      EXPLICIT_VARIANT=1
+      shift 2
+      ;;
+    --measurement-no-container)
+      MEASUREMENT=measurement-no-container
+      FEATURES=session-tasks-internal
+      shift
+      ;;
+    --measurement-companion)
+      MEASUREMENT=measurement-companion
       FEATURES=container-companion,session-tasks-internal
-    fi
-    BUILD="$BUILD-$variant"
-    OUT_SUFFIX=/$variant
-    ;;
+      shift
+      ;;
+    --help)
+      usage
+      exit 0
+      ;;
+    -*) usage >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+case "$VARIANT" in
+  full|core-minimal) ;;
+  *) echo "Unknown package variant: $VARIANT" >&2; usage >&2; exit 2 ;;
 esac
 if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "${1#-}" != "$1" ]; }; then
-  printf '%s\n' 'Usage: scripts/package-macos-dmg.sh [OUT]' \
-    '       scripts/package-macos-dmg.sh --measurement-no-container OUT' \
-    '       scripts/package-macos-dmg.sh --measurement-companion OUT' \
-    '  Builds the integrated arm64 DMG; requires Python 3, esbuild 0.28.2 and xz with ARM64 BCJ.' \
-    '  Measurement builds require OUT and write under OUT/measurement-<variant>.'
-  [ "$#" -eq 1 ] && [ "$1" = "--help" ] && exit 0
+  usage >&2
   exit 2
 fi
-OUT=${1:-"$ROOT/dist"}$OUT_SUFFIX
+if [ -n "$MEASUREMENT" ] && [ "$#" -ne 1 ]; then
+  usage >&2
+  exit 2
+fi
+OUT=${1:-"$ROOT/dist"}
+BUILD="$ROOT/target/package-macos13"
+if [ -n "$MEASUREMENT" ]; then
+  OUT="$OUT/$MEASUREMENT"
+  BUILD="$BUILD-$MEASUREMENT"
+fi
+if [ "$EXPLICIT_VARIANT" -eq 1 ]; then
+  OUT="$OUT/$VARIANT"
+fi
+if [ "$VARIANT" = core-minimal ]; then
+  BUILD="$BUILD-core-minimal"
+fi
 DMG="$OUT/nxa-macos-arm64.dmg"
 APP="$OUT/nxa.app"
 TARGET=aarch64-apple-darwin
@@ -54,12 +89,14 @@ if [ -e "$APP" ] || [ -L "$APP" ] || [ -e "$DMG" ] || [ -L "$DMG" ]; then
 fi
 
 command -v python3 >/dev/null
-NXA_ESBUILD=${NXA_ESBUILD:-esbuild}
-if [ "$("$NXA_ESBUILD" --version)" != 0.28.2 ]; then
-  echo 'Set NXA_ESBUILD to the esbuild 0.28.2 executable for Web asset minification.' >&2
-  exit 1
+if [ "$VARIANT" = full ]; then
+  NXA_ESBUILD=${NXA_ESBUILD:-esbuild}
+  if [ "$("$NXA_ESBUILD" --version)" != 0.28.2 ]; then
+    echo 'Set NXA_ESBUILD to the esbuild 0.28.2 executable for Web asset minification.' >&2
+    exit 1
+  fi
+  export NXA_ESBUILD
 fi
-export NXA_ESBUILD
 if ! xz --arm64 --lzma2 </dev/null >/dev/null; then
   echo 'An xz build with ARM64 BCJ support is required.' >&2
   exit 1
@@ -68,11 +105,23 @@ fi
 # smaller executable produced by outlining. Scope this to the final LTO link.
 # Match the launcher and Info.plist. Targeting macOS 13 also reduces the
 # compressed size of the bundled multicall executable.
-# The measurement variant changes only FEATURES; keep every other input matched.
-MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z \
-  cargo rustc --profile "$PROFILE" --locked \
-  --target "$TARGET" --target-dir "$BUILD" -p nxa-cli --features "$FEATURES" --bin nxa \
-  -- -C llvm-args=--enable-machine-outliner=never
+# The measurement variant changes only the feature set; keep every other input matched.
+if [ "$VARIANT" = core-minimal ]; then
+  MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z \
+    cargo rustc --profile "$PROFILE" --locked \
+    --target "$TARGET" --target-dir "$BUILD" -p nxa-cli \
+    --no-default-features --features "$FEATURES" --bin nxa \
+    -- -C llvm-args=--enable-machine-outliner=never
+else
+  MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_PROFILE_RELEASE_PACKAGE_OPT_LEVEL=z \
+    cargo rustc --profile "$PROFILE" --locked \
+    --target "$TARGET" --target-dir "$BUILD" -p nxa-cli \
+    --features "tui,web,app,$FEATURES" --bin nxa \
+    -- -C llvm-args=--enable-machine-outliner=never
+fi
+printf 'variant=%s\nfeatures=%s\n' "$VARIANT" \
+  "$(if [ "$VARIANT" = core-minimal ]; then echo "$FEATURES"; else echo "tui,web,app,$FEATURES"; fi)" \
+  > "$OUT/package-variant.txt"
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/packaging/macos/Info.plist" "$APP/Contents/Info.plist"

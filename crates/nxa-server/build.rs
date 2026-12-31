@@ -1,6 +1,9 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    if env::var_os("CARGO_FEATURE_WEB").is_none() {
+        return;
+    }
     println!("cargo:rerun-if-env-changed=NXA_ESBUILD");
     let mut web = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web");
     if let Some(esbuild) = env::var_os("NXA_ESBUILD") {

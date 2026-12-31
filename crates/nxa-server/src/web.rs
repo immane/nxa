@@ -2,6 +2,22 @@
 
 use crate::http::Response;
 
+#[cfg(not(feature = "web"))]
+pub(crate) fn requested_ui_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/" | "/assets/app.css"
+            | "/assets/app.js"
+            | "/assets/i18n.mjs"
+            | "/assets/zh-CN.mjs"
+            | "/assets/manifest.webmanifest"
+            | "/assets/icon-192.png"
+            | "/assets/icon-512.png"
+            | "/sw.js"
+    )
+}
+
+#[cfg(feature = "web")]
 pub(crate) fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     match path {
         "/" => Some((
@@ -38,6 +54,11 @@ pub(crate) fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     }
 }
 
+#[cfg(not(feature = "web"))]
+pub(crate) fn asset(_path: &str) -> Option<(&'static str, &'static [u8])> {
+    None
+}
+
 pub(crate) fn response(path: &str) -> Option<Response> {
     asset(path).map(|(mime, body)| Response::new(200, mime, body.to_vec()))
 }
@@ -53,7 +74,7 @@ pub(crate) const HEADERS: &str = concat!(
     "form-action 'none'; frame-ancestors 'none'\r\n",
 );
 
-#[cfg(test)]
+#[cfg(all(test, feature = "web"))]
 mod tests {
     use super::*;
 

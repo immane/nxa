@@ -96,6 +96,13 @@ restore them. An actual native artifact requires
 test on each intended platform; unit tests alone do not establish binary
 compatibility.
 
+Surface selection is compile-time only in `nxa-cli`: default features are
+`tui`, `web` and `app` (`app` implies `web`); the Core/Server-minimal variant
+builds with `--no-default-features --features session-tasks-internal`.
+`scripts/package-macos-dmg.sh --variant full|core-minimal` builds the selected
+variant, with `--measurement-no-container` placing it under the matching
+measurement directory. Disabled TUI/Web entry points must fail explicitly.
+
 The Linux archive uses the size-focused `release-linux-package` profile but
 keeps the same `.tar.gz` layout and container feature. The Linux archive and
 i686 WebVM package build with esbuild 0.28.2 minifying the embedded Web assets

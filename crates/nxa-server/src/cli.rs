@@ -1096,7 +1096,10 @@ pub fn run(argv: &[String]) {
             }
         );
     }
+    #[cfg(feature = "web")]
     eprintln!("nxa-server: embedded web client at http://127.0.0.1:{port}/");
+    #[cfg(not(feature = "web"))]
+    eprintln!("nxa-server: API at http://127.0.0.1:{port}/ (web client unavailable in this build)");
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     if windows_desktop_handoff {
         use std::io::Write;

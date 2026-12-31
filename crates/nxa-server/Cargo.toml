@@ -11,7 +11,8 @@ path = "src/main.rs"
 
 [features]
 container-companion = ["container", "nxa-container/companion-client"]
-default = []
+default = ["web"]
+web = []
 testing = ["dep:nxa-fakes"]
 session-tasks-internal = ["nxa-bootstrap/session-tasks-internal", "dep:signal-hook"]
 windows-beta = ["nxa-tools/windows-exec-beta", "nxa-bootstrap/windows-beta"]

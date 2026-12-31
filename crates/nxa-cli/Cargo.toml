@@ -14,21 +14,25 @@ name = "behavior"
 path = "tests/behavior.rs"
 
 [features]
+default = ["tui", "web", "app"]
+tui = ["dep:nxa-tui"]
+web = ["nxa-server/web"]
+app = ["web"]
 container = ["nxa-server/container", "nxa-headless/container"]
 container-companion = ["container", "nxa-server/container-companion"]
 windows-beta = ["nxa-server/windows-beta", "nxa-headless/windows-beta"]
 session-tasks-internal = [
     "nxa-headless/session-tasks-internal",
     "nxa-server/session-tasks-internal",
-    "nxa-tui/session-tasks-internal",
+    "nxa-tui?/session-tasks-internal",
 ]
 
 [dependencies]
 nxa-core = { path = "../nxa-core" }
 nxa-session = { path = "../nxa-session" }
 nxa-headless = { path = "../nxa-headless" }
-nxa-server = { path = "../nxa-server" }
-nxa-tui = { path = "../nxa-tui", default-features = false }
+nxa-server = { path = "../nxa-server", default-features = false }
+nxa-tui = { path = "../nxa-tui", default-features = false, optional = true }
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
 nxa-bootstrap = { path = "../nxa-bootstrap" }

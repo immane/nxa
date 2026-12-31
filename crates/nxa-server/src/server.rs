@@ -2405,6 +2405,13 @@ impl Server {
                     }
                     return;
                 }
+                #[cfg(not(feature = "web"))]
+                if request.method == "GET" && crate::web::requested_ui_path(request.route_path()) {
+                    let response =
+                        error_response(503, "web interface is unavailable in this build");
+                    write_logged_response(&mut stream, Some(&request), &response, started);
+                    return;
+                }
                 let health = request.method == "GET" && request.route_path() == "/health";
                 let desktop_login =
                     request.method == "POST" && request.route_path() == "/desktop-login";
@@ -2451,10 +2458,17 @@ impl Server {
     /// Routes a parsed request. Returns `None` when the SSE loop took over
     /// the stream (headers already written); anything else is framed here.
     fn route(self: &Arc<Self>, request: &Request, stream: &mut TcpStream) -> Option<Response> {
-        if request.method == "GET"
-            && let Some(response) = crate::web::response(request.route_path())
-        {
-            return Some(response);
+        if request.method == "GET" {
+            if let Some(response) = crate::web::response(request.route_path()) {
+                return Some(response);
+            }
+            #[cfg(not(feature = "web"))]
+            if crate::web::requested_ui_path(request.route_path()) {
+                return Some(error_response(
+                    503,
+                    "web interface is unavailable in this build",
+                ));
+            }
         }
         let parsed: Value = if request.method == "POST" && request.route_path() == "/plugins" {
             match std::str::from_utf8(&request.body).ok().and_then(|text| {
@@ -8814,6 +8828,29 @@ mod tests {
         let config = server.config.lock().unwrap();
         assert!(config.provider("@free").is_none());
         assert!(config.model(model).is_none());
+    }
+
+    #[cfg(not(feature = "web"))]
+    #[test]
+    fn web_ui_is_explicitly_unavailable_without_web_feature() {
+        let (server, _runtime) = server_with_gated_config();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let _peer = listener.accept().unwrap().0;
+        let request = Request {
+            method: "GET".into(),
+            path: "/".into(),
+            headers: HashMap::new(),
+            body: Vec::new(),
+        };
+        let response = Arc::new(server)
+            .route(&request, &mut stream)
+            .expect("disabled UI route response");
+        assert_eq!(response.status, 503);
+        assert!(
+            String::from_utf8_lossy(&response.body)
+                .contains("web interface is unavailable in this build")
+        );
     }
 
     #[test]
