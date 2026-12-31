@@ -85,6 +85,7 @@ impl ContextSource for ScopedContext {
             return Vec::new();
         }
         let select_now = (self.now_ms)();
+        let _ = (bytes, tokens);
         let selected: Vec<Contribution> = {
             let Ok(store) = self.store.try_lock() else {
                 return Vec::new();
@@ -92,9 +93,14 @@ impl ContextSource for ScopedContext {
             if !matches_scope(&store, &self.project, session, run) {
                 return Vec::new();
             }
+            // The runtime performs final fitting after charging the marker,
+            // item framing and calibrated estimate. Returning every live
+            // authorized candidate in priority order prevents a large
+            // candidate from consuming the preliminary budget and hiding a
+            // smaller later candidate.
             let budget = Budget {
-                max_bytes: bytes.saturating_sub(MAX_CONTRIBUTIONS),
-                max_tokens: tokens,
+                max_bytes: usize::MAX,
+                max_tokens: u64::MAX,
             };
             store
                 .select_approved(select_now, budget, &approved)
@@ -266,6 +272,37 @@ mod tests {
             auth_unlocked.load(Ordering::SeqCst),
             "external authorization predicates must run without the store lock"
         );
+    }
+
+    #[test]
+    fn select_returns_all_authorized_candidates_for_runtime_fitting() {
+        let mut store = ContributionStore::new(scope(), ContributionLimits::default()).unwrap();
+        add(&mut store, "high-source", "high", &"x".repeat(300), 200);
+        add(&mut store, "low-source", "low", "small", 1);
+        let store = Arc::new(Mutex::new(store));
+        let authorized: Arc<dyn Fn(&Contribution) -> bool + Send + Sync> = Arc::new(|_| true);
+        let hook_grant: Arc<HookGrant> = Arc::new(|_: &str| None);
+        let context = ScopedContext {
+            project: "project".into(),
+            store,
+            now_ms: Arc::new(|| 0),
+            authorized,
+            hook_grant,
+        };
+        let (session, run) = ids();
+        // A tight preliminary budget must not hide either candidate from the
+        // runtime, which performs final marker/framing-aware fitting.
+        let frames = ContextSource::select(&context, &session, &run, 1, 1);
+        assert_eq!(frames.len(), 2);
+        let texts: Vec<&str> = frames
+            .iter()
+            .map(|frame| match frame {
+                ContextFrame::Data(text) => text.as_str(),
+                ContextFrame::TrustedInstruction(_) => panic!("untrusted data promoted"),
+            })
+            .collect();
+        assert!(texts[0].contains("high-source"));
+        assert!(texts[1].contains("low-source"));
     }
 
     #[test]
