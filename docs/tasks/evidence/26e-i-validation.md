@@ -96,11 +96,13 @@ the two test-only closure tuple annotations in
     51,970 B below the strict limit and 2,590 B above the planning target.
   - Core/Server-minimal (`session-tasks-internal`): signed payload 3,092,640 B
     SHA-256 `d6579c69e08c73f7edd2bfd99f96f555b8b2415e7e54fa435d17ee923c44cc29`;
-    signed DMG 1,064,022 B SHA-256
-    `9a26abc7d159482bc33950fa8dce557defb24fd0656153076eea02aa58bb78d7`;
-    410,538 B below the strict limit.
-  - `scripts/check-macos-dmg.sh` passed for Full. Minimal binary passed bare
-    usage, explicit `tui` refusal, `/health`, and Web `503` checks.
+    signed DMG 1,022,726 B SHA-256
+    `6593c9908ed07ccf62773c297892ea3b7a760cda0dc252b2d71d790a434f3732`;
+    451,834 B below the strict limit. The packaged launcher is a C trampoline
+    linked only to `libSystem` (no AppKit/WebKit); strict codesign and
+    hdiutil verification passed, along with bare usage, explicit `tui`
+    refusal, `/health`, and Web `503` checks.
+  - `scripts/check-macos-dmg.sh` passed for Full.
   - This does not settle 26L or 26M.
 - The final read-only security review confirmed the response-review-before-
   retry fix (`7bbc6aed`) and reported no remaining blocker in the reviewed

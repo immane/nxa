@@ -57,17 +57,19 @@ only for `swiftc`, without changing the SDK or source tree.
 | Variant | Signed payload | Signed DMG | DMG SHA-256 |
 | --- | ---: | ---: | --- |
 | Full (`tui,web,app,session-tasks-internal`) | 4,359,472 B | 1,422,590 B | `0145cee90fb85b4bd971766b9518baac761caa39a09edbbec248e282d0b53079` |
-| Core/Server-minimal (`session-tasks-internal`) | 3,092,640 B | 1,064,022 B | `9a26abc7d159482bc33950fa8dce557defb24fd0656153076eea02aa58bb78d7` |
+| Core/Server-minimal (`session-tasks-internal`) | 3,092,640 B | 1,022,726 B | `6593c9908ed07ccf62773c297892ea3b7a760cda0dc252b2d71d790a434f3732` |
 
 Payload SHA-256: Full `b5111ad8b2920b11680751d6b72b90ef3fbac1b92db4130e0d286da724a82d32`;
 Core/Server-minimal `d6579c69e08c73f7edd2bfd99f96f555b8b2415e7e54fa435d17ee923c44cc29`.
 
 Full is 51,970 B below the strict 1,474,560 B gate; Core/Server-minimal is
-410,538 B below it. Full is 2,590 B above the 1,420,000 B planning target.
+451,834 B below it. Full is 2,590 B above the 1,420,000 B planning target.
 `scripts/check-macos-dmg.sh` passed for Full (mounted install, strict
 signatures, CLI/PTY offline workflows, core coding workflow). The minimal
-binary was checked for bare usage, explicit `tui` refusal, live `/health`,
-explicit `503` Web unavailability, and its server log naming API-only mode.
+package uses a tiny C trampoline linked only to `libSystem` (no
+AppKit/WebKit); it was checked for bare usage, explicit `tui` refusal, live
+`/health`, explicit `503` Web unavailability, strict code signature and DMG
+verification.
 This is implementation evidence under the temporary no-Container packaging
 default, not a controlled release comparison, and does not settle Task
 26L/26M.

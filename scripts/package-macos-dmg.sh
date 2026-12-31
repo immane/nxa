@@ -74,7 +74,6 @@ TARGET=aarch64-apple-darwin
 PROFILE=release-package
 APP_ICON="$ROOT/docs/icons/nxa-icon-1024.png"
 VERSION=$(awk -F '"' '/^version = / { print $2; exit }' "$ROOT/crates/nxa-tui/Cargo.toml" | sed 's/-.*//')
-SWIFTC=${SWIFTC:-$(xcrun --sdk macosx --find swiftc)}
 MACOS_SDK=$(xcrun --sdk macosx --show-sdk-path)
 
 case "$(uname -m)" in
@@ -128,14 +127,24 @@ cp "$ROOT/packaging/macos/Info.plist" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 install -m 755 "$BUILD/$TARGET/$PROFILE/nxa" "$APP/Contents/Resources/nxa"
 install -m 755 "$ROOT/scripts/config.sh" "$APP/Contents/Resources/nxa-config-multicall"
-# Pass the SDK to the Clang link step too. Otherwise the launcher can record
-# the deployment target as its SDK, changing WKWebView's native scrollbars.
-"$SWIFTC" -sdk "$MACOS_SDK" -target arm64-apple-macos13.0 \
-  -Xclang-linker -isysroot -Xclang-linker "$MACOS_SDK" \
-  -parse-as-library -framework AppKit -framework Security -framework WebKit \
-  -Osize -D NXA_MULTICALL "$ROOT/packaging/macos/NXA/main.swift" -o "$APP/Contents/MacOS/nxa"
+if [ "$VARIANT" = core-minimal ]; then
+  # The minimal variant ships no desktop AppKit/WebKit surface. Its bundle
+  # trampoline only forwards argv to the multicall payload.
+  CLANG=${CLANG:-$(xcrun --sdk macosx --find clang)}
+  "$CLANG" -isysroot "$MACOS_SDK" -target arm64-apple-macos13.0 \
+    -mmacosx-version-min=13.0 -O2 \
+    "$ROOT/packaging/macos/NXA/minimal.c" -o "$APP/Contents/MacOS/nxa"
+else
+  SWIFTC=${SWIFTC:-$(xcrun --sdk macosx --find swiftc)}
+  # Pass the SDK to the Clang link step too. Otherwise the launcher can record
+  # the deployment target as its SDK, changing WKWebView's native scrollbars.
+  "$SWIFTC" -sdk "$MACOS_SDK" -target arm64-apple-macos13.0 \
+    -Xclang-linker -isysroot -Xclang-linker "$MACOS_SDK" \
+    -parse-as-library -framework AppKit -framework Security -framework WebKit \
+    -Osize -D NXA_MULTICALL "$ROOT/packaging/macos/NXA/main.swift" -o "$APP/Contents/MacOS/nxa"
+fi
 # The launcher is re-signed by the packaging step; dropping its local symbols
-# keeps the bundle small without affecting the AppKit/WebKit entry points.
+# keeps the bundle small.
 strip -x "$APP/Contents/MacOS/nxa"
 expected_sdk=$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1,2)
 linked_sdk=$(xcrun vtool -show-build "$APP/Contents/MacOS/nxa" | awk '$1 == "sdk" {print $2}' | cut -d. -f1,2)

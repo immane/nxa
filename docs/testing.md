@@ -101,7 +101,9 @@ Surface selection is compile-time only in `nxa-cli`: default features are
 builds with `--no-default-features --features session-tasks-internal`.
 `scripts/package-macos-dmg.sh --variant full|core-minimal` builds the selected
 variant, with `--measurement-no-container` placing it under the matching
-measurement directory. Disabled TUI/Web entry points must fail explicitly.
+measurement directory. Disabled TUI/Web entry points must fail explicitly. Full uses the Swift
+AppKit/WebKit launcher; core-minimal uses a small C trampoline with no
+AppKit/WebKit linkage.
 
 The Linux archive uses the size-focused `release-linux-package` profile but
 keeps the same `.tar.gz` layout and container feature. The Linux archive and
