@@ -835,7 +835,10 @@ impl Server {
                         ) {
                             Ok(_) => json_response(
                                 201,
-                                body_json(serde_json::json!({ "session": token })),
+                                body_json(serde_json::json!({
+                                    "session": token,
+                                    "execution": self.execution_report(),
+                                })),
                             ),
                             Err(_) => error_response(400, "session could not be created"),
                         }
@@ -1082,8 +1085,8 @@ impl Server {
                                         let mut admitted = control
                                             .reserve_run(submit_scoped)
                                             .map_err(extension_error)?;
-                                        // Admission is the linearization point
-                                        // against revocation and expiry.
+                                        // Charge quota before dispatch. No run
+                                        // or inbox slot exists at this point.
                                         admitted.admit().map_err(extension_error)?;
                                         reservation = Some(admitted);
                                     }
@@ -1091,7 +1094,9 @@ impl Server {
                                     if let Some(gate) = &self.extension_before_dispatch {
                                         gate();
                                     }
-                                    Ok(())
+                                    // Called with the inbox locked, including
+                                    // queue and steer paths that skip launch.
+                                    scoped.recheck().map_err(extension_error)
                                 },
                                 &mut accepted_new,
                             )
@@ -1208,6 +1213,7 @@ impl Server {
                                 body_json(serde_json::json!({
                                     "session": session,
                                     "restored": true,
+                                    "execution": self.execution_report(),
                                 })),
                             ),
                             Err(error) => error_response(error.status(), error.message()),

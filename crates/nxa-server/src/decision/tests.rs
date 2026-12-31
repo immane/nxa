@@ -337,6 +337,8 @@ fn projection_cannot_substitute_the_admitted_subject_operation_or_provider() {
     let call = approval_call();
     for (field, expected) in [
         ("initiator", DenialReason::ChangedAuthority),
+        ("principal", DenialReason::ChangedAuthority),
+        ("session", DenialReason::ChangedSession),
         ("operation", DenialReason::ChangedOperation),
         ("provider", DenialReason::ChangedProvider),
         ("dependency", DenialReason::ChangedDependencies),
@@ -346,6 +348,8 @@ fn projection_cannot_substitute_the_admitted_subject_operation_or_provider() {
             let binding = &mut state.lock().unwrap().binding;
             match field {
                 "initiator" => binding.initiator.installation = "other".into(),
+                "principal" => binding.initiator.principal = "another-planner".into(),
+                "session" => binding.session = "another-session".into(),
                 "operation" => binding.operation = "another".into(),
                 "provider" => binding.provider.epoch += 1,
                 _ => binding.dependencies.push(DependencyBinding {
@@ -442,6 +446,52 @@ fn wrong_responder_records_only_engine_denial() {
         OutcomeReason::Denied(DenialReason::ChangedProvider)
     );
     assert_eq!(host.withdrawals(), vec![DECISION_ID.to_owned()]);
+}
+
+#[test]
+fn provider_allow_cannot_follow_a_changed_dispatch_target() {
+    let session = SessionId::new("session-1").unwrap();
+    let call = approval_call();
+    for expected in [
+        DenialReason::ChangedArguments,
+        DenialReason::ChangedSession,
+        DenialReason::ChangedAuthority,
+        DenialReason::Disconnected,
+    ] {
+        let state = fresh_state(&session, &call);
+        let host = Arc::new(FakeHost::new(
+            new_proposal(state.clone()),
+            AskReply::Ready {
+                responder: provider(),
+                bytes: ALLOW_JSON.to_vec(),
+            },
+        ));
+        let permit = executor()
+            .block_on(broker(host.clone()).request(
+                &session,
+                &call,
+                ToolAccess::Process,
+                Instant::now() + Duration::from_secs(30),
+            ))
+            .expect("valid answer before dispatch");
+        {
+            let mut live = state.lock().unwrap();
+            match expected {
+                DenialReason::ChangedArguments => {
+                    live.binding.arguments_digest = normalized_arguments_digest(b"changed");
+                }
+                DenialReason::ChangedSession => live.binding.session = "session-2".into(),
+                DenialReason::ChangedAuthority => live.binding.initiator.principal = "other".into(),
+                DenialReason::Disconnected => live.disconnected = true,
+                _ => unreachable!(),
+            }
+        }
+        assert!(!permit());
+        let records = host.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].source, DecisionSource::Engine);
+        assert_eq!(records[0].reason.code(), OutcomeReason::Denied(expected));
+    }
 }
 
 #[test]

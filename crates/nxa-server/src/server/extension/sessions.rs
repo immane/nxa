@@ -44,7 +44,8 @@ impl Server {
                 return json_response(
                     200,
                     body_json(serde_json::json!({
-                        "session":id, "project":view.project, "epoch":view.generation, "read_only":view.read_only
+                        "session":id, "project":view.project, "epoch":view.generation,
+                        "read_only":view.read_only, "execution":entry.execution
                     })),
                 );
             }

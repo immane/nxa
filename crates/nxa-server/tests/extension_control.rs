@@ -1352,6 +1352,10 @@ fn assert_scoped_explicit_restore(
     let restored = parse(&raw);
     assert_eq!(restored["session"], saved);
     assert_eq!(restored["restored"], true);
+    assert_eq!(
+        restored["execution"],
+        json!({"backend":"local", "permission_mode":"strict"})
+    );
     let (status, replay) = request_bytes(
         port,
         "POST",
@@ -3718,9 +3722,16 @@ fn allowed_projection_kind(kind: &str, lifecycle: bool) -> bool {
         ))
 }
 
-fn independent_projection_with_operator_sse(lifecycle: bool) {
+enum ProjectionCase {
+    Ordinary,
+    Lifecycle,
+    Revoke,
+}
+
+fn independent_projection_with_operator_sse(case: ProjectionCase) {
     use std::sync::atomic::AtomicUsize;
 
+    let lifecycle = matches!(case, ProjectionCase::Lifecycle);
     let gate = AtomicUsize::new(0);
     let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
     let (release_tx, release_rx) = mpsc::sync_channel(0);
@@ -3844,6 +3855,39 @@ fn independent_projection_with_operator_sse(lifecycle: bool) {
     let first_operator = operator.next_event();
     assert_eq!(first_operator["kind"], "run-started", "{first_operator}");
 
+    if matches!(case, ProjectionCase::Revoke) {
+        assert!(control.revoke(&token));
+        let mut tail = std::mem::take(&mut projection.buffered);
+        projection
+            .stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        projection
+            .stream
+            .read_to_end(&mut tail)
+            .expect("revoked subscriber closes before provider release");
+        let tail_text = String::from_utf8_lossy(&tail);
+        assert!(
+            !tail_text.contains("data:"),
+            "unexpected delivery: {tail_text}"
+        );
+        projection.raw.extend_from_slice(&tail);
+        assert_no_secret(&projection.raw, &token, INSTALLATION);
+        release_tx.send(()).expect("release blocked provider");
+        let events = drain_sse_to_terminal(&mut operator, vec![first_operator]);
+        let terminal = events.last().expect("operator terminal");
+        assert_eq!(terminal["kind"], "run-finished");
+        assert_eq!(terminal["terminal"], true);
+        assert_eq!(terminal["detail"]["outcome"], "refused", "{terminal}");
+        for stream in [&projection, &operator] {
+            let text = String::from_utf8_lossy(&stream.raw);
+            assert!(!text.contains("mock says hi"));
+            assert!(!text.contains("private prompt canary"));
+        }
+        assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
+        return;
+    }
+
     release_tx.send(()).expect("release blocked provider");
     let projection_events = drain_sse_to_terminal(&mut projection, vec![first_projection]);
     let operator_events = drain_sse_to_terminal(&mut operator, vec![first_operator]);
@@ -3961,12 +4005,17 @@ fn independent_projection_with_operator_sse(lifecycle: bool) {
 
 #[test]
 fn independent_scoped_projection_and_operator_sse_overlap_for_same_run() {
-    independent_projection_with_operator_sse(false);
+    independent_projection_with_operator_sse(ProjectionCase::Ordinary);
 }
 
 #[test]
 fn independent_lifecycle_projection_is_sanitized_and_opt_in() {
-    independent_projection_with_operator_sse(true);
+    independent_projection_with_operator_sse(ProjectionCase::Lifecycle);
+}
+
+#[test]
+fn independent_projection_revocation_cuts_subscriber_and_preserves_operator_sse() {
+    independent_projection_with_operator_sse(ProjectionCase::Revoke);
 }
 
 #[test]
@@ -4015,7 +4064,13 @@ fn scoped_session_listing_and_close_do_not_cross_principals() {
     assert_eq!(get(path, &other).1, json!({"sessions":[]}));
     assert_eq!(get(&inspect, &other).0, 403);
     assert_eq!(end(&other).0, 403);
-    assert_eq!(get(&inspect, &owner).1["read_only"], true);
+    let inspected = get(&inspect, &owner).1;
+    assert_eq!(inspected["read_only"], true);
+    assert_eq!(
+        created["execution"],
+        json!({"backend":"local", "permission_mode":"strict"})
+    );
+    assert_eq!(inspected["execution"], created["execution"]);
     assert_eq!(end(&owner), (200, json!({"closed":true})));
     assert_eq!(
         end(&owner).0,
