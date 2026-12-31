@@ -310,7 +310,10 @@ outcome carries no child text; a review hook is not a context read grant.
 Failed and cancelled tasks have no deliverable text and never wait for
 result review.
 `with_hook_reports` provides best-effort bounded suggestions and gate
-diagnostics to the trusted host. Escalation is supported only at tool and
+diagnostics to the trusted host. When `BeforeModelRequest` or
+`AfterModelResponse` gates are registered, optimized parallel summary-map and
+background summary workers are disabled so every summary request and result
+passes through the same ordered gates as a normal model attempt. Escalation is supported only at tool and
 mutation gates with an existing approval route. `BeforeFileMutation` is
 conservative: it also gates process and unclassified calls that could write
 files. A gate is not evidence of checkpoint capture; only the tracked
@@ -330,12 +333,13 @@ assistant context, never source history or a tool result.
 
 Select live, authorized entries after normal compaction. Prefer trusted
 instructions, then descending priority and admission order. Limit the
-store to 64 entries, 64 KiB and 24,000 estimated tokens including framing;
-recheck the assembled request against the actual remaining byte and
-estimated token budgets including output reserve. Charge the data label,
+store to 64 entries, 64 KiB and 24,000 estimated tokens including framing.
+The host returns authorized candidates in that order without pre-budgeting
+them; the runtime performs final fitting against the actual remaining byte
+and estimated token budgets including output reserve. Charge the data label,
 item key, separators, conditional user marker and calibrated item framing.
-Skip a non-fitting optional
-entry without discarding earlier entries; consider later smaller entries.
+Skip a non-fitting optional entry without discarding earlier entries and
+still consider later smaller entries.
 Never change an opaque continuation or summary request. The request-start
 estimate describes the prepared input before worker admission. Usage
 telemetry and calibration use the input projected on that attempt.

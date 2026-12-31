@@ -1270,7 +1270,11 @@ fn stage_planned_reduction(
                     "context summary unavailable; original conversation preserved",
                 ));
             }
-            stage.summary_map = stage.summary_chunks.len() > 1;
+            // Optimized parallel map and background summary workers bypass
+            // the per-request hook path; with model gates registered, use the
+            // normal sequential summary path so BeforeModelRequest and
+            // AfterModelResponse still apply.
+            stage.summary_map = stage.summary_chunks.len() > 1 && !active.model_hooks_present;
             stage.summary_started_at = Some(StdInstant::now());
             stage.summary_chunk_count = stage.summary_chunks.len();
             let required_calls = stage
@@ -2949,6 +2953,7 @@ fn start_background_summary_locked(
         return Err(Terminal::refused());
     }
     if active.command_follow_up
+        || active.model_hooks_present
         || !active.context_management.background_summary
         || active.pending_compaction.is_some()
         || active.continuation.is_some()
@@ -7911,6 +7916,69 @@ mod tests {
         assert_eq!(finished_events, 1);
         drop(runtime);
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn model_hooks_disable_summary_optimizations_and_deny_summary_dispatch() {
+        use nxa_core::hooks::{HookFailure, HookRegistration};
+
+        let provider = Arc::new(ParallelMapProvider::default());
+        let (runtime, _streams) = Runtime::new(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            provider.clone(),
+            Vec::new(),
+        );
+        let runtime = runtime
+            .with_run_hooks(vec![RunHook {
+                registration: HookRegistration::with_default_timeout(
+                    "deny-model",
+                    HookPoint::BeforeModelRequest,
+                    true,
+                )
+                .unwrap(),
+                invoke: Arc::new(|_, _, _, _| Box::pin(async { Err(HookFailure::Disconnected) })),
+            }])
+            .unwrap();
+        let mut active = loaded_history(ContextCompactionStrategy::Summarize);
+        active.conversation[1] =
+            ModelContextItem::assistant_text("old-answer", "old source history ".repeat(410))
+                .expect("answer");
+        active.model_hooks_present = true;
+        let original = active.conversation.clone();
+        let run = active.run.clone();
+        assert!(matches!(
+            prepare_context_request_inner(&runtime.shared, &mut active, &turn()),
+            Ok(PreparedContextRequest::Request(_))
+        ));
+        assert!(
+            active
+                .pending_compaction
+                .as_ref()
+                .is_some_and(|stage| !stage.summary_map),
+            "model hooks must disable the parallel map shortcut"
+        );
+        let mut active = active;
+        active.context_management.background_summary = true;
+        assert!(start_background_summary_locked(&runtime, &mut active, &run).is_ok());
+        assert!(
+            active.background_summary.is_none(),
+            "model hooks must disable the background summary shortcut"
+        );
+        runtime.shared.state.lock().await.active = Some(active);
+        let terminal = runtime
+            .on_calling_model(&run)
+            .await
+            .expect_err("required model hook denial must stop summary dispatch");
+        assert_eq!(terminal.outcome, RunOutcome::Refused);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+        let state = runtime.shared.state.lock().await;
+        let active = state.active.as_ref().expect("active run");
+        assert_eq!(active.conversation, original);
+        assert!(active.derived_memory.is_none());
     }
 
     #[tokio::test]

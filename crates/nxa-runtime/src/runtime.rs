@@ -523,6 +523,7 @@ const MAX_HISTORY_OMISSION_SESSIONS: usize = 128;
 struct ActiveRun {
     task_hooks: Arc<[RunHook]>,
     task_reports: Option<std::sync::mpsc::SyncSender<HookReport>>,
+    model_hooks_present: bool,
     authority: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     constraints: Option<Arc<RunConstraints>>,
     observer: Option<EventObserver>,
@@ -1632,6 +1633,12 @@ impl Runtime {
         state.active = Some(ActiveRun {
             task_hooks: self.task_hooks.clone(),
             task_reports: self.hook_reports.clone(),
+            model_hooks_present: self.hooks.iter().any(|hook| {
+                matches!(
+                    hook.registration.point(),
+                    HookPoint::BeforeModelRequest | HookPoint::AfterModelResponse
+                )
+            }),
             authority: self.authority.clone(),
             constraints: self.constraints.clone(),
             observer: self.observer.clone(),
@@ -1910,6 +1917,13 @@ impl Runtime {
         };
         if active.run != run {
             return self.stale_or_finalized(&state, &request, &run);
+        }
+        if active.cancelled
+            || active.token.is_cancelled()
+            || active.terminal.is_some()
+            || StdInstant::now() >= active.deadline
+        {
+            return CommandResponse::new(request, CommandReply::StaleOrUnknownTarget, Some(run));
         }
         let now = active.started.elapsed();
         let Some(pending) = active.pending.get(&approval) else {
@@ -2898,9 +2912,13 @@ impl Runtime {
                 _ => return,
             }
         };
-        // The input may already be durable. Settle the admitted run instead
-        // of returning a retryable rejection after its authority was lost.
+        // The input may already be durable. Publish the accepted run's start
+        // before settling its withdrawal so the terminal lifecycle sequence
+        // remains authoritative; a closed observer cannot change the outcome.
         if !self.authorized() {
+            let _ = self
+                .publish_control(&run, EventPayload::RunStarted { request })
+                .await;
             self.finish_run(&run, RunOutcome::Refused, None).await;
             return;
         }
@@ -9465,6 +9483,71 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn cancellation_rejects_one_shot_approval_and_denial() {
+        let mut tool = FakeTool::succeeding("plugin_test_once", nxa_core::M0_REVISION);
+        tool.run_approval = true;
+        let tool = Arc::new(tool);
+        let (runtime, mut streams) = Runtime::new(
+            quick_config(),
+            Arc::new(FakeProvider::new(vec![
+                FakeProvider::tool_turn(vec![candidate("plugin_test_once", "{}")]),
+                FakeProvider::stop_turn("done"),
+            ])),
+            vec![ToolRegistration::mutation(tool.clone())],
+        );
+        let submitted = runtime.submit(submit_cmd("cancel-once")).await;
+        assert_eq!(submitted.reply(), CommandReply::Accepted);
+        let run = submitted.run().cloned().expect("run id");
+        let notice = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = streams.control.recv().await.expect("control event");
+                if let EventPayload::ApprovalRequired(notice) = event.payload() {
+                    break notice.clone();
+                }
+            }
+        })
+        .await
+        .expect("approval notice");
+        assert_eq!(
+            runtime
+                .cancel(CancelCommand {
+                    request: RequestId::new("cancel-once-command").unwrap(),
+                    run: run.clone(),
+                })
+                .await
+                .reply(),
+            CommandReply::Accepted
+        );
+        assert_eq!(
+            runtime
+                .approve(ApproveCommand {
+                    request: RequestId::new("approve-after-cancel").unwrap(),
+                    run: run.clone(),
+                    call: notice.call.clone(),
+                    approval: notice.approval.clone(),
+                })
+                .await
+                .reply(),
+            CommandReply::StaleOrUnknownTarget
+        );
+        assert_eq!(
+            runtime
+                .deny(DenyCommand {
+                    request: RequestId::new("deny-after-cancel").unwrap(),
+                    run: run.clone(),
+                    call: notice.call,
+                    approval: notice.approval,
+                })
+                .await
+                .reply(),
+            CommandReply::StaleOrUnknownTarget
+        );
+        let (_, finished) = collect_until_finished(&mut streams.data, &mut streams.control).await;
+        assert_eq!(finished.outcome(), RunOutcome::Cancelled);
+        assert_eq!(tool.executed.load(Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn run_tool_approval_covers_new_arguments_but_not_other_tools_or_next_run() {
         check_tool_approval_lifetime(false);
@@ -12447,6 +12530,7 @@ mod cov_runtime_private {
         ActiveRun {
             task_hooks: Arc::default(),
             task_reports: None,
+            model_hooks_present: false,
             authority: None,
             constraints: None,
             observer: None,
@@ -14424,6 +14508,7 @@ mod cov_runtime_topup_private {
         ActiveRun {
             task_hooks: Arc::default(),
             task_reports: None,
+            model_hooks_present: false,
             authority: None,
             constraints: None,
             observer: None,
@@ -18736,6 +18821,112 @@ mod cov_runtime_topup_private {
             .await
             .unwrap();
         });
+    }
+
+    #[tokio::test]
+    async fn authority_loss_during_blocked_input_admission_publishes_start_before_refused() {
+        struct AdmissionStore(Gate);
+        impl SessionStore for AdmissionStore {
+            fn list_sessions(
+                &self,
+                _: usize,
+            ) -> Result<Vec<nxa_core::SessionMetadata>, AgentError> {
+                Ok(Vec::new())
+            }
+            fn load_session(&self, _: &SessionId) -> Result<SessionCheckpoint, AgentError> {
+                Err(runtime_error(
+                    ErrorCategory::StorageFailure,
+                    "session not found",
+                ))
+            }
+            fn save_checkpoint(&mut self, _: &SessionCheckpoint) -> Result<(), AgentError> {
+                Ok(())
+            }
+            fn initialize_session(&mut self, _: &SessionCheckpoint) -> Result<bool, AgentError> {
+                self.0.wait();
+                Ok(true)
+            }
+            fn append_source_items(
+                &mut self,
+                _: &SessionId,
+                _: &RunId,
+                _: &[ModelContextItem],
+            ) -> Result<u64, AgentError> {
+                Ok(1)
+            }
+            fn record_intent(&mut self, _: &ToolIntentRecord) -> Result<(), AgentError> {
+                Ok(())
+            }
+            fn record_outcome(&mut self, _: &ToolOutcomeRecord) -> Result<(), AgentError> {
+                Ok(())
+            }
+        }
+        let (gate, mut gate_handle) = gate();
+        let (runtime, mut streams) = Runtime::try_new_with_session_store(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(ScriptedProvider::new(Vec::new())),
+            Vec::new(),
+            ModelInstructions::default(),
+            Box::new(AdmissionStore(gate)),
+        )
+        .unwrap();
+        let live = Arc::new(AtomicBool::new(true));
+        let check = Arc::clone(&live);
+        let runtime = runtime.with_authority(move || check.load(Ordering::SeqCst));
+        let submitter = runtime.clone();
+        let submitting = tokio::spawn(async move {
+            submitter
+                .submit(
+                    SubmitCommand::new(
+                        RequestId::new("req-admission-authority").unwrap(),
+                        session_id(),
+                        "input",
+                        "profile",
+                    )
+                    .unwrap(),
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), gate_handle.entered.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        live.store(false, Ordering::SeqCst);
+        gate_handle.release.send(()).unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(1), submitting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.reply(), CommandReply::Accepted);
+        let mut control = Vec::new();
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(2), streams.control.recv())
+                .await
+                .expect("terminal event arrives")
+                .expect("control channel remains open");
+            let finished = matches!(event.payload(), EventPayload::RunFinished(_));
+            if let EventPayload::RunFinished(finished) = event.payload() {
+                assert_eq!(finished.outcome(), RunOutcome::Refused);
+            }
+            control.push(event);
+            if finished {
+                break;
+            }
+        }
+        let started = control
+            .iter()
+            .position(|event| matches!(event.payload(), EventPayload::RunStarted { .. }));
+        let terminal = control
+            .iter()
+            .position(|event| matches!(event.payload(), EventPayload::RunFinished(_)));
+        assert!(
+            started.is_some_and(|index| terminal.is_some_and(|end| index < end)),
+            "accepted run must publish RunStarted before its refusal terminal"
+        );
     }
 
     #[test]
