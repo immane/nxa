@@ -4457,7 +4457,11 @@ fn lost_submit_reply_reconnect_receipt_read_does_not_redispatch() {
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
     assert_eq!(
         parse(&raw),
-        json!({"session": session.as_str(), "restored": true}),
+        json!({
+            "session": session.as_str(),
+            "restored": true,
+            "execution": {"backend": "local", "permission_mode": "strict"},
+        }),
         "{}",
         String::from_utf8_lossy(&raw)
     );
