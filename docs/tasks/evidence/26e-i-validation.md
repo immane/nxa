@@ -49,6 +49,8 @@ revision/code state. Logs are local under `dist/26low.pRlpuX/`.
 | Core/Server-minimal runtime checks | bare usage, `tui` refusal, `/health` and Web `503` passed | `minimal-tui.log`, `minimal-server-health.out` |
 | Default Full feature surface tests | `nxa-server` lib 136, behavior 204, `nxa-cli` behavior 11 passed | `variant-surface-tests.log` |
 | Full / core-minimal compile checks | `cargo check -p nxa-cli` and minimal features both passed | `full-check.log`, `minimal-check-2.log` |
+| Host installation API regression | `host_composer_provider_and_tools_are_trusted_server_installation_points` passed | `host-api-test-release.log` |
+| ConnectionGrant transport token regression | `connection_owner_is_not_a_bearer_and_disconnect_withdraws_pending_work` passed | `connection-transport-token-release.log` |
 | Python SDK tests | 21 passed | `final-python-sdk.log` |
 | TypeScript SDK + Goal tests on signed payload | 51 passed, 0 skipped | `final-ts-goal.log` |
 | Signed payload peer isolation check | PASS | `final-check-peer.log` |
@@ -119,7 +121,8 @@ the two test-only closure tuple annotations in
   A host-owned synchronous transport can bridge
   `ConnectionGrant::transport_token()` into the existing scoped HTTP header
   contract, and dropping the owner revokes it. The server host API compiles
-  with `--all-targets` in both default and feature-gated builds.
+  with `--all-targets` in both default and feature-gated builds; the host API
+  and transport-token regressions passed in release test binaries.
 - Feature-gated surface variants are implemented in `nxa-cli` (`tui`, `web`,
   `app`; `app` implies `web`), with `nxa-server/web` gating Web assets and
   explicit `503` UI responses when disabled. The packaging script supports
