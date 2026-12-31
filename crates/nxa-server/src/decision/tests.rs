@@ -247,7 +247,7 @@ fn successful_allow_uses_candidate_reply_json_and_records_provider_allow() {
 fn abandoned_decisions_and_malformed_replies_are_audited_once() {
     let session = SessionId::new("session-1").unwrap();
     let call = approval_call();
-    for case in ["unpolled", "malformed", "abandoned-permit"] {
+    for case in ["unpolled", "malformed", "abandoned-permit", "expired"] {
         let host = Arc::new(FakeHost::new(
             new_proposal(fresh_state(&session, &call)),
             AskReply::Ready {
@@ -259,12 +259,12 @@ fn abandoned_decisions_and_malformed_replies_are_audited_once() {
                 },
             },
         ));
-        let request = broker(host.clone()).request(
-            &session,
-            &call,
-            ToolAccess::Process,
-            Instant::now() + Duration::from_secs(30),
-        );
+        let deadline = if case == "expired" {
+            Instant::now() - Duration::from_secs(1)
+        } else {
+            Instant::now() + Duration::from_secs(30)
+        };
+        let request = broker(host.clone()).request(&session, &call, ToolAccess::Process, deadline);
         if case == "unpolled" {
             drop(request);
         } else {
@@ -277,11 +277,15 @@ fn abandoned_decisions_and_malformed_replies_are_audited_once() {
         assert_eq!(records[0].source, DecisionSource::Engine);
         assert_eq!(
             records[0].reason.code(),
-            OutcomeReason::Denied(if case == "malformed" {
-                DenialReason::MalformedReply
-            } else {
-                DenialReason::Cancelled
+            OutcomeReason::Denied(match case {
+                "malformed" => DenialReason::MalformedReply,
+                "expired" => DenialReason::Expired,
+                _ => DenialReason::Cancelled,
             })
+        );
+        assert_eq!(
+            host.asks(),
+            usize::from(matches!(case, "malformed" | "abandoned-permit"))
         );
         assert_eq!(host.withdrawals(), [DECISION_ID]);
     }
@@ -289,7 +293,10 @@ fn abandoned_decisions_and_malformed_replies_are_audited_once() {
 
 #[test]
 fn human_only_and_insufficient_evidence_never_call_provider() {
-    for (human_only, insufficient) in [(true, false), (false, true)] {
+    for (human_only, insufficient, expected) in [
+        (true, false, DenialReason::HumanOnly),
+        (false, true, DenialReason::InsufficientEvidence),
+    ] {
         let session = SessionId::new("session-1").expect("session");
         let call = approval_call();
         let state = fresh_state(&session, &call);
@@ -316,6 +323,10 @@ fn human_only_and_insufficient_evidence_never_call_provider() {
         assert_eq!(host.asks(), 0);
         assert_eq!(host.records().len(), 1);
         assert_eq!(host.records()[0].outcome, DecisionOutcome::Denied);
+        assert_eq!(
+            host.records()[0].reason.code(),
+            OutcomeReason::Denied(expected)
+        );
         assert_eq!(host.withdrawals(), vec![DECISION_ID.to_owned()]);
     }
 }
@@ -324,7 +335,12 @@ fn human_only_and_insufficient_evidence_never_call_provider() {
 fn projection_cannot_substitute_the_admitted_subject_operation_or_provider() {
     let session = SessionId::new("session-1").unwrap();
     let call = approval_call();
-    for field in ["initiator", "operation", "provider", "dependency"] {
+    for (field, expected) in [
+        ("initiator", DenialReason::ChangedAuthority),
+        ("operation", DenialReason::ChangedOperation),
+        ("provider", DenialReason::ChangedProvider),
+        ("dependency", DenialReason::ChangedDependencies),
+    ] {
         let state = fresh_state(&session, &call);
         {
             let binding = &mut state.lock().unwrap().binding;
@@ -348,7 +364,51 @@ fn projection_cannot_substitute_the_admitted_subject_operation_or_provider() {
         );
         assert!(executor().block_on(decision).is_none());
         assert_eq!(host.asks(), 0);
+        let records = host.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].reason.code(), OutcomeReason::Denied(expected));
     }
+
+    let dependencies = vec![
+        DependencyBinding {
+            kind: "policy".into(),
+            id: "default".into(),
+            revision: "r1".into(),
+        },
+        DependencyBinding {
+            kind: "parent".into(),
+            id: "grant-1".into(),
+            revision: "r2".into(),
+        },
+    ];
+    let state = fresh_state(&session, &call);
+    state.lock().unwrap().binding.dependencies = dependencies.iter().rev().cloned().collect();
+    let binding = decision_binding(&session, &call);
+    let host = Arc::new(FakeHost::new(new_proposal(state), AskReply::Pending));
+    let broker = Broker {
+        host: host.clone(),
+        initiator: binding.initiator,
+        provider: binding.provider,
+        operation: binding.operation,
+        dependencies,
+    };
+    assert!(
+        executor()
+            .block_on(broker.request(
+                &session,
+                &call,
+                ToolAccess::Process,
+                Instant::now() + Duration::from_secs(1),
+            ))
+            .is_none()
+    );
+    assert_eq!(host.asks(), 0);
+    let records = host.records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].reason.code(),
+        OutcomeReason::Denied(DenialReason::ChangedDependencies)
+    );
 }
 
 #[test]
@@ -495,5 +555,334 @@ fn context_withdrawal_denies_permit_and_dropped_pending_future_withdraws() {
     assert_eq!(
         host.records()[0].reason.code(),
         OutcomeReason::Denied(DenialReason::Cancelled)
+    );
+}
+
+#[test]
+fn context_projection_requires_separate_read_access_before_asking() {
+    let session = SessionId::new("session-1").expect("session");
+    let call = approval_call();
+    let state = fresh_state(&session, &call);
+    state.lock().expect("state lock").context_access_granted = false;
+    let mut proposal = new_proposal(state);
+    proposal.context = Some(ContextProjection::new("intent", vec![]).unwrap());
+    let host = Arc::new(FakeHost::new(
+        proposal,
+        AskReply::Ready {
+            responder: provider(),
+            bytes: ALLOW_JSON.to_vec(),
+        },
+    ));
+    assert!(
+        executor()
+            .block_on(broker(host.clone()).request(
+                &session,
+                &call,
+                ToolAccess::Process,
+                Instant::now() + Duration::from_secs(30),
+            ))
+            .is_none()
+    );
+    assert_eq!(host.asks(), 0);
+    assert_eq!(host.records().len(), 1);
+    assert_eq!(
+        host.records()[0].reason.code(),
+        OutcomeReason::Denied(DenialReason::ContextUnavailable)
+    );
+    assert_eq!(host.withdrawals(), vec![DECISION_ID.to_owned()]);
+}
+
+#[test]
+fn pre_bind_hard_denial_flags_record_specific_safe_reasons() {
+    let session = SessionId::new("session-1").expect("session");
+    let call = approval_call();
+    let cases: [(&str, DenialReason); 7] = [
+        ("cancelled", DenialReason::Cancelled),
+        ("initiator_revoked", DenialReason::InitiatorRevoked),
+        ("provider_revoked", DenialReason::ProviderRevoked),
+        ("disconnected", DenialReason::Disconnected),
+        ("budget_unavailable", DenialReason::BudgetUnavailable),
+        ("not_delegated", DenialReason::NotDelegated),
+        ("provider_unauthorized", DenialReason::ProviderUnauthorized),
+    ];
+    for (case, expected) in cases {
+        let state = fresh_state(&session, &call);
+        let mut proposal = new_proposal(state.clone());
+        {
+            let mut live = state.lock().expect("state lock");
+            match case {
+                "cancelled" => live.cancelled = true,
+                "initiator_revoked" => live.initiator_revoked = true,
+                "provider_revoked" => live.provider_revoked = true,
+                "disconnected" => live.disconnected = true,
+                "budget_unavailable" => live.budget_available = false,
+                "not_delegated" => proposal.delegated = false,
+                "provider_unauthorized" => live.binding.provider.designated = false,
+                _ => unreachable!(),
+            }
+        }
+        let host = Arc::new(FakeHost::new(
+            proposal,
+            AskReply::Ready {
+                responder: provider(),
+                bytes: ALLOW_JSON.to_vec(),
+            },
+        ));
+        assert!(
+            executor()
+                .block_on(broker(host.clone()).request(
+                    &session,
+                    &call,
+                    ToolAccess::Process,
+                    Instant::now() + Duration::from_secs(30),
+                ))
+                .is_none(),
+            "{case} must be denied"
+        );
+        assert_eq!(host.asks(), 0, "{case} must not prompt");
+        let records = host.records();
+        assert_eq!(records.len(), 1, "{case} must audit once");
+        assert_eq!(
+            records[0].reason.code(),
+            OutcomeReason::Denied(expected),
+            "{case} reason"
+        );
+        assert_eq!(host.withdrawals(), vec![DECISION_ID.to_owned()]);
+    }
+
+    let state = fresh_state(&session, &call);
+    let mut proposal = new_proposal(state);
+    proposal.resources.clear();
+    let host = Arc::new(FakeHost::new(proposal, AskReply::Pending));
+    assert!(
+        executor()
+            .block_on(broker(host.clone()).request(
+                &session,
+                &call,
+                ToolAccess::Process,
+                Instant::now() + Duration::from_secs(30),
+            ))
+            .is_none()
+    );
+    assert_eq!(host.asks(), 0);
+    let records = host.records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].reason.code(),
+        OutcomeReason::Denied(DenialReason::InsufficientEvidence)
+    );
+}
+
+#[test]
+fn pending_context_read_requires_exact_provider_identity() {
+    let session = SessionId::new("session-1").expect("session");
+    let call = approval_call();
+    let state = fresh_state(&session, &call);
+    let mut proposal = new_proposal(state);
+    proposal.context =
+        Some(ContextProjection::new("intent", vec!["evidence".into()]).expect("projection"));
+    let host = Arc::new(FakeHost::new(proposal, AskReply::Pending));
+    let broker = broker(host.clone());
+    let runtime = executor();
+    runtime.block_on(async {
+        let mut future = broker.request(
+            &session,
+            &call,
+            ToolAccess::Process,
+            Instant::now() + Duration::from_secs(30),
+        );
+        assert!(matches!(poll_once(&mut future), std::task::Poll::Pending));
+        assert_eq!(host.asks(), 1);
+        let read = host.read.lock().unwrap().clone().expect("pending read");
+        let base = provider();
+        let projection = read
+            .read(&base, DECISION_ID, "ctx-1")
+            .expect("authorized read");
+        assert_eq!(projection.intent(), "intent");
+        assert_eq!(projection.evidence().len(), 1);
+        assert_eq!(projection.evidence()[0].as_str(), "evidence");
+
+        let wrong_providers = [
+            (
+                "principal",
+                ProviderBinding {
+                    principal: "provider-2".into(),
+                    ..base.clone()
+                },
+            ),
+            (
+                "installation",
+                ProviderBinding {
+                    installation: "install-other".into(),
+                    ..base.clone()
+                },
+            ),
+            (
+                "connection",
+                ProviderBinding {
+                    connection: "conn-other".into(),
+                    ..base.clone()
+                },
+            ),
+            (
+                "epoch",
+                ProviderBinding {
+                    epoch: base.epoch + 1,
+                    ..base.clone()
+                },
+            ),
+            (
+                "grant_generation",
+                ProviderBinding {
+                    grant_generation: base.grant_generation + 1,
+                    ..base.clone()
+                },
+            ),
+            (
+                "designated",
+                ProviderBinding {
+                    designated: false,
+                    ..base.clone()
+                },
+            ),
+            (
+                "capability_granted",
+                ProviderBinding {
+                    capability_granted: false,
+                    ..base.clone()
+                },
+            ),
+        ];
+        for (field, wrong) in wrong_providers {
+            assert!(
+                read.read(&wrong, DECISION_ID, "ctx-1").is_none(),
+                "wrong {field} must be denied"
+            );
+        }
+        assert!(read.read(&base, DECISION_ID, "ctx-2").is_none());
+        assert!(read.read(&base, "decision-other", "ctx-1").is_none());
+        assert!(read.read(&base, DECISION_ID, "ctx-1").is_some());
+        drop(future);
+        assert!(read.read(&base, DECISION_ID, "ctx-1").is_none());
+    });
+    assert_eq!(host.withdrawals(), vec![DECISION_ID.to_owned()]);
+    let records = host.records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].reason.code(),
+        OutcomeReason::Denied(DenialReason::Cancelled)
+    );
+}
+
+#[test]
+fn pending_context_read_is_revoked_by_each_live_authority_flag() {
+    let session = SessionId::new("session-1").expect("session");
+    let call = approval_call();
+    let cases = [
+        "context_access_granted",
+        "initiator_revoked",
+        "provider_revoked",
+        "cancelled",
+        "disconnected",
+        "budget_available",
+        "evidence",
+        "binding",
+    ];
+    for case in cases {
+        let state = fresh_state(&session, &call);
+        let original = state.lock().expect("state lock").clone();
+        let mut proposal = new_proposal(state.clone());
+        proposal.context = Some(ContextProjection::new("intent", vec![]).unwrap());
+        let host = Arc::new(FakeHost::new(proposal, AskReply::Pending));
+        let broker = broker(host.clone());
+        let runtime = executor();
+        runtime.block_on(async {
+            let mut future = broker.request(
+                &session,
+                &call,
+                ToolAccess::Process,
+                Instant::now() + Duration::from_secs(30),
+            );
+            assert!(matches!(poll_once(&mut future), std::task::Poll::Pending));
+            assert_eq!(host.asks(), 1);
+            let read = host.read.lock().unwrap().clone().expect("pending read");
+            assert!(
+                read.read(&provider(), DECISION_ID, "ctx-1").is_some(),
+                "{case} starts authorized"
+            );
+            {
+                let mut live = state.lock().expect("state lock");
+                match case {
+                    "context_access_granted" => live.context_access_granted = false,
+                    "initiator_revoked" => live.initiator_revoked = true,
+                    "provider_revoked" => live.provider_revoked = true,
+                    "cancelled" => live.cancelled = true,
+                    "disconnected" => live.disconnected = true,
+                    "budget_available" => live.budget_available = false,
+                    "evidence" => live.evidence = EvidenceState::Insufficient,
+                    "binding" => live.binding.call = "call-other".into(),
+                    _ => unreachable!(),
+                }
+            }
+            assert!(
+                read.read(&provider(), DECISION_ID, "ctx-1").is_none(),
+                "{case} must withdraw the pending read"
+            );
+            *state.lock().expect("state lock") = original.clone();
+            assert!(
+                read.read(&provider(), DECISION_ID, "ctx-1").is_none(),
+                "{case} revocation must consume the reference"
+            );
+            drop(future);
+        });
+        assert_eq!(host.withdrawals(), vec![DECISION_ID.to_owned()]);
+        let records = host.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].reason.code(),
+            OutcomeReason::Denied(DenialReason::Cancelled)
+        );
+    }
+}
+
+#[test]
+fn pending_context_read_is_withdrawn_when_provider_denies() {
+    let session = SessionId::new("session-1").expect("session");
+    let call = approval_call();
+    let state = fresh_state(&session, &call);
+    let mut proposal = new_proposal(state);
+    proposal.context = Some(ContextProjection::new("intent", vec![]).unwrap());
+    let host = Arc::new(FakeHost::new(
+        proposal,
+        AskReply::Ready {
+            responder: provider(),
+            bytes: br#"{"id":"decision-appr-1","decision":"deny","reason":"not allowed"}"#.to_vec(),
+        },
+    ));
+    let broker = broker(host.clone());
+    let decision = broker.request(
+        &session,
+        &call,
+        ToolAccess::Process,
+        Instant::now() + Duration::from_secs(30),
+    );
+    assert!(executor().block_on(decision).is_none());
+    let requests = host.requests.lock().expect("requests lock").clone();
+    assert_eq!(requests[0].context_ref.as_deref(), Some("ctx-1"));
+    let read = host
+        .read
+        .lock()
+        .expect("read lock")
+        .clone()
+        .expect("read handle");
+    assert!(read.read(&provider(), DECISION_ID, "ctx-1").is_none());
+    assert_eq!(host.withdrawals(), vec![DECISION_ID.to_owned()]);
+    let records = host.records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].source, DecisionSource::Provider);
+    assert_eq!(records[0].outcome, DecisionOutcome::Denied);
+    assert_eq!(
+        records[0].reason.code(),
+        OutcomeReason::Denied(DenialReason::ProviderDenied)
     );
 }

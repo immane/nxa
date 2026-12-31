@@ -118,6 +118,11 @@ struct Audit {
 }
 
 impl Audit {
+    fn deny(mut self, reason: DenialReason) -> Option<DispatchPermit> {
+        self.pending = Some(reason);
+        None
+    }
+
     fn finish(mut self, record: DecisionRecord) {
         self.pending = None;
         self.host.record(record);
@@ -147,6 +152,42 @@ impl Drop for Withdrawal {
     }
 }
 
+fn hard_denied_reason(state: &CurrentState) -> DenialReason {
+    if state.initiator_revoked {
+        DenialReason::InitiatorRevoked
+    } else if state.provider_revoked {
+        DenialReason::ProviderRevoked
+    } else if state.cancelled {
+        DenialReason::Cancelled
+    } else if state.disconnected {
+        DenialReason::Disconnected
+    } else if !state.budget_available {
+        DenialReason::BudgetUnavailable
+    } else {
+        DenialReason::HardDenied
+    }
+}
+
+fn route_denial_reason(route: PolicyRoute, state: &CurrentState) -> Option<DenialReason> {
+    match route {
+        PolicyRoute::AskDecisionProvider => None,
+        PolicyRoute::Deny(DenialReason::HardDenied) => Some(hard_denied_reason(state)),
+        PolicyRoute::Deny(reason) => Some(reason),
+        PolicyRoute::Proceed | PolicyRoute::AskOperator => Some(DenialReason::HardDenied),
+    }
+}
+
+fn context_setup_denial_reason(error: contribution::ContributionError) -> DenialReason {
+    match error {
+        contribution::ContributionError::Expired => DenialReason::Expired,
+        contribution::ContributionError::Limit => DenialReason::Capacity,
+        contribution::ContributionError::Conflict => DenialReason::DuplicateId,
+        contribution::ContributionError::Invalid
+        | contribution::ContributionError::Forbidden
+        | contribution::ContributionError::Stale { .. } => DenialReason::InvalidRequest,
+    }
+}
+
 impl DecisionProvider for Broker {
     fn request(
         &self,
@@ -156,12 +197,20 @@ impl DecisionProvider for Broker {
         deadline: Instant,
     ) -> DecisionFuture {
         let host = self.host.clone();
-        let expected = (
-            self.initiator.clone(),
-            self.provider.clone(),
-            self.operation.clone(),
-            self.dependencies.clone(),
-        );
+        let expected = DecisionBinding {
+            initiator: self.initiator.clone(),
+            provider: self.provider.clone(),
+            session: session.as_str().to_owned(),
+            run: call.run().as_str().to_owned(),
+            call: call.call().as_str().to_owned(),
+            tool: call.tool().name().to_owned(),
+            tool_revision: call.tool().revision().to_string(),
+            arguments_digest: normalized_arguments_digest(call.args().as_str().as_bytes()),
+            scope: call.scope().as_str().to_owned(),
+            policy_revision: u64::from(call.policy_revision()),
+            operation: self.operation.clone(),
+            dependencies: self.dependencies.clone(),
+        };
         let session = session.clone();
         let call = call.clone();
         let id = format!("decision-{}", call.approval().as_str());
@@ -198,49 +247,52 @@ impl DecisionProvider for Broker {
                 externally_delegated: proposal.delegated,
                 provider: binding.provider.readiness(true),
             });
-            audit.pending = Some(DenialReason::HardDenied);
-            if route != PolicyRoute::AskDecisionProvider
-                || binding.initiator != expected.0
-                || binding.provider != expected.1
-                || binding.operation != expected.2
-                || binding.dependencies != expected.3
-                || binding.session != session.as_str()
-                || binding.run != call.run().as_str()
-                || binding.call != call.call().as_str()
-                || binding.tool != call.tool().name()
-                || binding.tool_revision != call.tool().revision().to_string()
-                || binding.arguments_digest
-                    != normalized_arguments_digest(call.args().as_str().as_bytes())
-                || binding.scope != call.scope().as_str()
-                || binding.policy_revision != u64::from(call.policy_revision())
-                || proposal.resources.is_empty()
-            {
-                return None;
+            if let Some(reason) = route_denial_reason(route, &state) {
+                return audit.deny(reason);
             }
-            audit.pending = Some(DenialReason::InsufficientEvidence);
+            if let Some(reason) = binding.first_change(&expected) {
+                return audit.deny(reason);
+            }
+            // first_change canonicalizes dependencies for comparison; the
+            // binding also requires the exact frozen dependency vector.
+            if binding.dependencies != expected.dependencies {
+                return audit.deny(DenialReason::ChangedDependencies);
+            }
+            if proposal.resources.is_empty() {
+                return audit.deny(DenialReason::InsufficientEvidence);
+            }
             let deadline_ms = deadline
                 .min(proposal.deadline)
                 .saturating_duration_since(start)
                 .as_millis()
                 .min(u128::from(MAX_TIMEOUT_MS)) as u64;
+            if deadline_ms == 0 {
+                return audit.deny(DenialReason::Expired);
+            }
             if let Some(projection) = proposal.context {
                 if !state.context_access_granted {
-                    return None;
+                    return audit.deny(DenialReason::ContextUnavailable);
                 }
                 let p = &binding.provider;
-                let provider = contribution::ProviderBinding::new(
+                let Ok(provider) = contribution::ProviderBinding::new(
                     &p.principal,
                     &p.installation,
                     &p.connection,
                     p.grant_generation,
-                )
-                .ok()?;
-                let scope =
-                    contribution::DecisionBinding::new(&id, provider.clone(), deadline_ms).ok()?;
+                ) else {
+                    return audit.deny(DenialReason::InvalidRequest);
+                };
+                let Ok(scope) =
+                    contribution::DecisionBinding::new(&id, provider.clone(), deadline_ms)
+                else {
+                    return audit.deny(DenialReason::InvalidRequest);
+                };
                 let mut contexts = DecisionContexts::new();
-                let reference = contexts
-                    .issue(scope, projection, start.elapsed().as_millis() as u64)
-                    .ok()?;
+                let reference =
+                    match contexts.issue(scope, projection, start.elapsed().as_millis() as u64) {
+                        Ok(reference) => reference,
+                        Err(error) => return audit.deny(context_setup_denial_reason(error)),
+                    };
                 withdrawal.2 = Some(DecisionRead {
                     contexts: Arc::new(Mutex::new(contexts)),
                     reference,
@@ -263,7 +315,7 @@ impl DecisionProvider for Broker {
                 preview: proposal.preview,
                 timeout_ms: deadline_ms,
             };
-            let mut pending = PendingDecision::bind(
+            let mut pending = match PendingDecision::bind(
                 PendingDecisionSpec {
                     request,
                     binding: state.binding.clone(),
@@ -272,10 +324,16 @@ impl DecisionProvider for Broker {
                     context_access_granted: state.context_access_granted,
                 },
                 0,
-            )
-            .ok()?;
+            ) {
+                Ok(pending) => pending,
+                Err(error) => return audit.deny(error.denial_reason()),
+            };
+            let Some(timeout_ms) = pending.remaining_timeout_ms(start.elapsed().as_millis() as u64)
+            else {
+                return audit.deny(DenialReason::Expired);
+            };
             let mut request = pending.request().clone();
-            request.timeout_ms = pending.remaining_timeout_ms(start.elapsed().as_millis() as u64)?;
+            request.timeout_ms = timeout_ms;
             let expires = start + std::time::Duration::from_millis(deadline_ms);
             audit.pending = Some(DenialReason::Cancelled);
             let answer = tokio::time::timeout(
