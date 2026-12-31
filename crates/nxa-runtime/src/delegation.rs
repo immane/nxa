@@ -280,6 +280,10 @@ pub(crate) struct Explorations {
 }
 
 impl Explorations {
+    pub(crate) fn admitted(&self) -> usize {
+        self.jobs.len()
+    }
+
     pub(crate) fn get(&self, id: &RequestId) -> Option<Arc<Job>> {
         self.jobs.get(id).cloned()
     }

@@ -421,6 +421,95 @@ fn frozen_model_catalog_dynamic_snapshot_and_plugin_v2_tool_share_runtime() {
 }
 
 #[test]
+fn disconnect_withdraws_active_runtime_gate_without_provider_dispatch() {
+    use nxa_core::hooks::{HookPoint, HookRegistration};
+    use nxa_extensions::control::{ExtensionControl, GrantSpec, Operation};
+    use nxa_runtime::runtime::RunHook;
+
+    let control = Arc::new(ExtensionControl::new());
+    let owner = control
+        .issue_connection(GrantSpec {
+            principal: "planner".into(),
+            installation: "a".repeat(64),
+            project: "project".into(),
+            generation: 1,
+            models: vec!["mock".into()],
+            operations: [Operation::SessionCreate, Operation::RunSubmit].into(),
+            max_sessions: 1,
+            max_runs: 1,
+            expires_ms: 60_000,
+        })
+        .unwrap();
+    let session = SessionId::new("connection-session").unwrap();
+    let lease = owner
+        .lease_session(Operation::SessionCreate, session.as_str())
+        .unwrap();
+    let target = owner
+        .authorize_session(Operation::RunSubmit, session.as_str())
+        .unwrap();
+    let mut reservation = control.reserve_run(&target).unwrap();
+    let provider = Arc::new(FakeProvider::new(vec![stop_turn("never dispatched")]));
+    let (runtime, mut streams) = Runtime::try_new(
+        RuntimeConfig {
+            limits: Limits::m0_test(),
+            policy: Policy::m0_test(),
+            has_approval_handler: false,
+        },
+        provider.clone(),
+        vec![],
+    )
+    .unwrap();
+    let (entered, mut waiting) = mpsc::channel(1);
+    let scoped = runtime
+        .with_authority(move || target.recheck().is_ok())
+        .with_run_hooks(vec![RunHook {
+            registration: HookRegistration::with_default_timeout(
+                "wait",
+                HookPoint::BeforeModelRequest,
+                true,
+            )
+            .unwrap(),
+            invoke: Arc::new(move |_, _, _, _| {
+                entered.try_send(()).unwrap();
+                Box::pin(std::future::pending())
+            }),
+        }])
+        .unwrap();
+    let command = SubmitCommand::new(
+        RequestId::new("request").unwrap(),
+        session.clone(),
+        "inspect",
+        "extension",
+    )
+    .unwrap()
+    .with_read_only(true);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            reservation.admit().unwrap();
+            assert_eq!(scoped.submit(command).await.reply(), CommandReply::Accepted);
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(5), waiting.recv())
+                    .await
+                    .unwrap(),
+                Some(())
+            );
+            drop(owner);
+            assert!(!lease.owns(session.as_str(), None));
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                collect_until_finished(&mut streams.data, &mut streams.control),
+            )
+            .await
+            .expect("disconnect interrupts the pending gate before its own timeout");
+            assert_eq!(result.finished.unwrap().outcome(), RunOutcome::Refused);
+            assert_eq!(provider.call_count(), 0);
+        });
+}
+
+#[test]
 fn trusted_external_provider_generates_and_withdrawal_blocks_further_requests() {
     let (base_url, mock) = support::serve_mock();
     let provider = Arc::new(

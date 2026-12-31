@@ -1782,10 +1782,7 @@ impl Runtime {
                         result = &mut inner => break result,
                         () = tokio::time::sleep(Duration::from_millis(100)) => {
                             if !driver.authorized() {
-                                driver.cancel(CancelCommand {
-                                    request: RequestId::new("authority-withdrawn").expect("static id"),
-                                    run: run_for_task.clone(),
-                                }).await;
+                                driver.withdraw_authority(&run_for_task).await;
                                 break inner.await;
                             }
                         }
@@ -1799,6 +1796,18 @@ impl Runtime {
             }
         });
         CommandResponse::new(request, CommandReply::Accepted, Some(run))
+    }
+
+    // Signal the same workers as cancellation without impersonating an
+    // operator cancel. Explicit cancellation still wins terminal arbitration.
+    async fn withdraw_authority(&self, run: &RunId) {
+        let mut state = self.shared.state.lock().await;
+        if let Some(active) = state.active.as_mut().filter(|a| &a.run == run) {
+            active.terminal.get_or_insert(RunOutcome::Refused);
+            active.token.cancel();
+            active.explorations.cancel_all();
+            active.wake.notify_one();
+        }
     }
 
     /// Stops future dispatch and signals active work. Idempotent: repeats
@@ -2479,6 +2488,17 @@ impl Runtime {
                 "exploration id already exists",
             ));
         }
+        // A scoped host may launch directly, outside the model tool loop.
+        // Charge retained jobs under the parent lock, including completed
+        // ones, so concurrent requests and collection cannot reset the bound.
+        if (active.constraints.is_some() || active.authority.is_some())
+            && active.explorations.admitted() >= limits.max_tool_calls_per_run as usize
+        {
+            return Err(runtime_error(
+                ErrorCategory::ResourceLimit,
+                "child budget exhausted",
+            ));
+        }
         let admit_time = StdInstant::now();
         if admit_time >= deadline
             || admission_deadline.is_some_and(|deadline| admit_time >= deadline)
@@ -2671,6 +2691,7 @@ impl Runtime {
             || active.token.is_cancelled()
             || StdInstant::now() >= active.deadline
             || active.steering.len() >= 16
+            || active.authority.as_ref().is_some_and(|live| !live())
         {
             return None;
         }
@@ -10032,14 +10053,15 @@ mod tests {
     #[test]
     fn required_hook_failure_before_dispatch_and_after_result_has_distinct_effects() {
         use nxa_core::hooks::{HookFailure, HookRegistration};
-        for (point, executed) in [
-            (HookPoint::AfterTurnResult, 0),
-            (HookPoint::BeforeToolExecution, 0),
-            (HookPoint::AfterToolExecution, 1),
+        for (point, tool, executed) in [
+            (HookPoint::AfterTurnResult, "host_read", 0),
+            (HookPoint::BeforeToolExecution, "host_read", 0),
+            (HookPoint::BeforeFileMutation, "host_write", 0),
+            (HookPoint::AfterToolExecution, "host_read", 1),
         ] {
             let mut bed = bed_with(
                 vec![
-                    FakeProvider::tool_turn(vec![candidate("host_read", r#"{"path":"src"}"#)]),
+                    FakeProvider::tool_turn(vec![candidate(tool, r#"{"path":"src"}"#)]),
                     FakeProvider::stop_turn("done"),
                 ],
                 quick_config(),
@@ -10074,6 +10096,7 @@ mod tests {
                     collect_until_finished(&mut bed.data, &mut bed.control).await;
                 assert_eq!(finished.outcome(), RunOutcome::Refused);
                 assert_eq!(bed.read_tool.executed.load(Ordering::SeqCst), executed);
+                assert_eq!(bed.write_tool.executed.load(Ordering::SeqCst), 0);
                 assert_eq!(tool_started_calls(&events).len(), executed);
                 assert_eq!(tool_finished_map(&events).len(), executed);
                 let report = received.try_recv().expect("hook failure report");
@@ -11745,6 +11768,54 @@ mod cov_runtime_private {
             assert_ne!(report.run, parent);
             assert_eq!(report.diagnostics.len(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn scoped_child_admission_shares_a_finite_parent_budget_across_handles() {
+        use super::tests::FakeProvider;
+        let mut limits = Limits::m0_test();
+        limits.max_tool_calls_per_run = 1;
+        limits.max_tool_calls_per_turn = 1;
+        let (runtime, _streams) = Runtime::new(
+            RuntimeConfig {
+                limits,
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(NoopProvider),
+            Vec::new(),
+        );
+        let parent = RunId::new("scoped-parent").unwrap();
+        let mut active = active_for(&parent);
+        active.constraints = Some(Arc::new(RunConstraints {
+            read_only: true,
+            delegate: true,
+            tools: Default::default(),
+        }));
+        runtime.shared.state.lock().await.active = Some(active);
+        let provider = Arc::new(FakeProvider::new(vec![FakeProvider::stop_turn("done")]));
+        let first = RequestId::new("first").unwrap();
+        runtime
+            .start_exploration(&parent, first.clone(), "inspect", provider.clone(), vec![])
+            .await
+            .unwrap();
+        assert!(matches!(
+            runtime.await_exploration(&parent, &first).await,
+            crate::ExplorationWait::Finished(_)
+        ));
+        let error = runtime
+            .clone()
+            .start_exploration(
+                &parent,
+                RequestId::new("second").unwrap(),
+                "inspect",
+                provider.clone(),
+                vec![],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::ResourceLimit);
+        assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
