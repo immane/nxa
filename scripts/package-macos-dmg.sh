@@ -2,7 +2,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-FEATURES=session-tasks-internal
+FEATURES=container,session-tasks-internal
 VARIANT=full
 EXPLICIT_VARIANT=0
 MEASUREMENT=
