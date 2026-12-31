@@ -1834,7 +1834,8 @@ mod tests {
     #[test]
     fn changed_dependencies_each_deny_without_dispatch() {
         let base = binding();
-        let cases: Vec<(Box<dyn Fn(&mut DecisionBinding)>, DenialReason)> = vec![
+        type DecisionMutation = Box<dyn Fn(&mut DecisionBinding)>;
+        let cases: Vec<(DecisionMutation, DenialReason)> = vec![
             (
                 Box::new(|b| b.initiator.epoch += 1),
                 DenialReason::ChangedAuthority,
@@ -1912,7 +1913,8 @@ mod tests {
     #[test]
     fn revocation_cancellation_disconnect_evidence_context_and_budget_deny() {
         let base = binding();
-        let cases: Vec<(Box<dyn Fn(&mut CurrentState)>, DenialReason)> = vec![
+        type StateMutation = Box<dyn Fn(&mut CurrentState)>;
+        let cases: Vec<(StateMutation, DenialReason)> = vec![
             (
                 Box::new(|s| s.initiator_revoked = true),
                 DenialReason::InitiatorRevoked,

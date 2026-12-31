@@ -44,16 +44,15 @@ revision/code state. Logs are local under `dist/26low.pRlpuX/`.
 | `nxa-server --test behavior` | 204 passed | `final-behavior.log` |
 | Peer v2 contract checker | PASS: 54 cases, 5 negotiation, 9 ready checks | `peer-contract.log` |
 | Mixed legacy Strict tests | server, headless stdio and TUI targeted regressions passed | prior targeted logs |
-| Core library Clippy (`-D warnings`) | passed for extensions/context/runtime/server libs | `clippy-final-lib.log` |
+| Core Clippy (`-D warnings`, lib + all targets) | passed for extensions/context/runtime/server | `clippy-final-all-targets.log` |
 | Signed DMG mounted checks | `scripts/check-macos-dmg.sh` passed | `final-dmg-check.log` |
 | Python SDK tests | 21 passed | `final-python-sdk.log` |
 | TypeScript SDK + Goal tests on signed payload | 51 passed, 0 skipped | `final-ts-goal.log` |
 | Signed payload peer isolation check | PASS | `final-check-peer.log` |
 
-`cargo clippy --all-targets -- -D warnings` still reports two pre-existing
-test-only `type_complexity` warnings in `crates/nxa-extensions/src/decision.rs`
-(lines 1837 and 1915); they were not introduced by this work and are kept as
-an explicit final-validation item rather than suppressed.
+`cargo clippy --all-targets -- -D warnings` now also passes after replacing
+the two test-only closure tuple annotations in
+`crates/nxa-extensions/src/decision.rs` with local type aliases.
 
 ## Review fixes covered by regressions
 
