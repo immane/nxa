@@ -1103,6 +1103,22 @@ fn scoped_profile_resolver_freezes_queued_scope_against_later_denial() {
         "completed"
     );
     assert_eq!(resolver_calls.load(Ordering::SeqCst), 2);
+    let (status, replay) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("queue-profile-scope"),
+        Some(r#"{"input":"queued task","delivery":"queue","submission_id":"profile-queue"}"#),
+    );
+    assert_eq!(status, 202, "{replay}");
+    assert_eq!(replay, queued);
+    assert_eq!(
+        resolver_calls.load(Ordering::SeqCst),
+        2,
+        "replaying a recorded operation must not resolve a withdrawn profile"
+    );
 
     let (status, denied) = extension_request(
         port,

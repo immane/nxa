@@ -1001,36 +1001,9 @@ impl Server {
                     Ok(view) => view,
                     Err(error) => return extension_error(error),
                 };
-                let resolved = if let Some(resolve) = &self.profile_resolver {
-                    let Some(model) = entry.model.as_deref() else {
-                        return extension_error(nxa_extensions::control::ControlError::Forbidden);
-                    };
-                    let Some(resolved) = resolve(&view, profile, model).filter(|value| {
-                        value.identity().as_str() == profile
-                            && value.model() == model
-                            && view.models.iter().any(|allowed| allowed == model)
-                    }) else {
-                        return extension_error(nxa_extensions::control::ControlError::Forbidden);
-                    };
-                    Some(resolved)
-                } else {
-                    None
-                };
                 let operation_id = (mode == 1)
                     .then(|| request.header("x-nxa-operation").map(str::to_owned))
                     .flatten();
-                let queue_scope = Some(ExtensionQueueScope {
-                    token: grant.to_owned(),
-                    installation: installation.to_owned(),
-                    session: (*session).to_owned(),
-                    profile: resolved,
-                    operation_scope: nxa_extensions::control::OperationScope {
-                        principal: view.principal.clone(),
-                        installation: installation.to_owned(),
-                        generation: view.generation,
-                    },
-                    operation_id,
-                });
                 if let Some(run) = &steer_run
                     && !Self::extension_run_owned(&entry, run, grant, installation, session)
                 {
@@ -1077,6 +1050,40 @@ impl Server {
                                 nxa_extensions::control::ControlError::Forbidden,
                             );
                         }
+                        // Profile resolution is frozen into fresh work only.
+                        // A replay returns before this closure even if the
+                        // resolver has since been withdrawn.
+                        let resolved = if let Some(resolve) = &self.profile_resolver {
+                            let Some(model) = entry.model.as_deref() else {
+                                return extension_error(
+                                    nxa_extensions::control::ControlError::Forbidden,
+                                );
+                            };
+                            let Some(resolved) = resolve(&view, profile, model).filter(|value| {
+                                value.identity().as_str() == profile
+                                    && value.model() == model
+                                    && view.models.iter().any(|allowed| allowed == model)
+                            }) else {
+                                return extension_error(
+                                    nxa_extensions::control::ControlError::Forbidden,
+                                );
+                            };
+                            Some(resolved)
+                        } else {
+                            None
+                        };
+                        let queue_scope = Some(ExtensionQueueScope {
+                            token: grant.to_owned(),
+                            installation: installation.to_owned(),
+                            session: (*session).to_owned(),
+                            profile: resolved,
+                            operation_scope: nxa_extensions::control::OperationScope {
+                                principal: view.principal.clone(),
+                                installation: installation.to_owned(),
+                                generation: view.generation,
+                            },
+                            operation_id,
+                        });
                         let safe = match mode {
                             0 => serde_json::json!({
                                 "input": input,
