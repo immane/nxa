@@ -183,7 +183,9 @@ The transport-neutral prototype lives in the `nxa-extensions` crate
 adapter is isolated in `nxa-server::server::extension` and is enabled only by
 the trusted host API `Server::set_extension_control`; no CLI flag installs it.
 `nxa-headless` keeps its separate v1 stdio profile and never installs this
-control plane.
+control plane. Scoped HTTP session creation, restoration and inspection
+report the effective `execution` backend and local permission mode. These
+descriptive fields cannot select a mode or relax the grant's read-only limit.
 It implements the following operation matrix; each feature is advertised only
 when included in the grant:
 
@@ -289,7 +291,8 @@ process-local. A durable receipt can still prevent redispatch and support a
 separately authorized status lookup after the binding has disappeared.
 
 **Independent observation (26E).** Request discovery with
-`X-NXA-Observation: independent-v1` (the default response stays closed).
+`X-NXA-Observation: independent-v1`. Discovery omits `independent_observation`
+without this selector and reports `false` when `run.observe` is absent.
 When discovery reports
 `independent_observation:true`, a `run.observe` holder may add
 `X-NXA-Observation: independent-v1` to the existing scoped SSE GET.
@@ -308,7 +311,9 @@ snapshot. Each stream has the [projection bounds](#8-scoped-observation-engine-e
 The additional `run.lifecycle.v1` grant enables `model.started`,
 `model.finished`, `model.retrying`, `model.discarded` (opaque `turn` only),
 `tool.started`, `tool.finished`, `task.delivered`, `run.steered` (empty
-detail) on this stream. It does not replace `run.observe`. Never expose
+detail) on this stream. All eight are nonterminal; see the separate
+[independent event fixtures](../../extensions/protocol/fixtures/independent-v1.json).
+This grant does not replace `run.observe`. Never expose
 prompt text, reasoning, arguments, tool output or approval tokens.
 Terminal errors are generic; operator diagnostics stay on the operator
 stream. These additional kinds are specific to the negotiated HTTP stream,
@@ -317,7 +322,9 @@ opt into the extended stream. `task.delivered` describes an actual host
 handoff; observing it cannot enable delegation or command views.
 
 Scoped runs and dependent children recheck authority at dispatch and
-request cooperative cancellation on loss. Admission and request accounting
+request cooperative cancellation on loss. Authority withdrawal settles as
+`refused` when no terminal has already been decided; an explicit operator
+cancellation still takes precedence. Admission and request accounting
 remain available to the operator. A model response arriving after revocation
 is refused before ingestion, even if it reports successful completion. For
 already dispatched tools retain effect evidence and withhold result text.
@@ -677,10 +684,10 @@ reconnect engine for the proposed shared fan-out. E23 publishes the
 `Projection` allowlist and contiguous cursor through the scoped `GET
 .../runs/{r}/events` SSE route over the existing session receiver; legacy
 one-consumer SSE remains unchanged and a session still has at most one
-attached event stream. The multi-subscriber fan-out remains transport-neutral
+attached legacy event stream. The multi-subscriber fan-out remains transport-neutral
 until a shared host owns its reader.
 
-- **Projection fields and cursors:** authenticated runtime events are filtered
+- **Default projection fields and cursors:** authenticated runtime events are filtered
   to allowlisted observations only: `run.started` (request/run correlation),
   `usage.updated` (input/output/cache counters and provisional/final finality,
   preserving unknown nulls), `context.reduced` (method and count/byte bounds),

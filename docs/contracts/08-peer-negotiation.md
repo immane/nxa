@@ -72,6 +72,19 @@ undispatched work. A new connection negotiates afresh, including after
 restore. Do not replay uncertain effects; reconcile through the trusted
 [receipt owner](07-extension-control.md#5-experimental-scoped-adapter-opt-in-memory-default-optional-durable-receipts).
 
+For an authenticated host transport, `ExtensionControl::issue_connection`
+returns a process-local `ConnectionGrant`. Keep that owner with the transport,
+not in a map indexed by peer-supplied IDs. Give workers scoped handles and
+recheck the destination owner's `check_session` before sending observations.
+For a mutation on a bound session, use `begin_operation` with the normalized
+request and check `check_delivery` with the original operation ID before
+delivery. A fresh lease with the same session name cannot replay the prior
+instance's response. Reconnect inspection uses a separately authorized
+`ScopedSession::read_receipt`, never live response replay.
+Revocation or dropping the owner invalidates outstanding handles and pending
+admissions. The correlation ID cannot authenticate a request. This host API
+does not install a transport or change the scoped HTTP v1 bearer contract.
+
 ## Authority across participants
 
 The engine records an internal authority context at admission, including
@@ -193,6 +206,12 @@ resolving the name again at queue start or dispatch.
 Recheck mutable authority on use. Instructions and Skills require separate
 attributed contributions; text, role names and model output confer no rights.
 
+For a parent with a scoped authority check or frozen run constraints, direct
+host child admissions share a per-parent ceiling equal to the configured
+per-run tool-call limit. Completed children still count. This bounds both
+retained results and concurrent children without introducing a waiting
+queue. Each child also inherits the run limits and remaining deadline.
+
 ### Decision
 
 Apply the first matching row. Only the operator selects the approval policy.
@@ -260,6 +279,9 @@ new publication. Its trusted bounded channel reports publication and final
 release, including reclamation. A change in `lost_notices()` requires
 reconciliation; a missing notice does not prove a failed operation. Never
 forward this host-wide channel or raw callbacks to an extension.
+`SessionLifecycle::with_reports` offers a separate best-effort host channel
+for gate resolutions, including accepted suggestions and refusal diagnostics.
+Dropped reports do not affect publication notices or gate decisions.
 
 Run hook IDs are unique across the frozen submission registry. Child entry
 and result review run on the child's own deadline and cancellation token
@@ -269,11 +291,16 @@ succeeds. Approval entry runs before a manual notice or delegated request;
 decision review precedes dispatch and permit consumption. A reviewed manual
 decision cannot populate a reusable grant. `HookReview` identifies model
 validation/failure, turn disposition, approval disposition, tool status and
-effect evidence, or successful child output awaiting delivery. Failed and
-cancelled tasks have no deliverable text and never wait for result review.
+effect evidence, or a successful child outcome awaiting delivery. The
+outcome carries no child text; a review hook is not a context read grant.
+Failed and cancelled tasks have no deliverable text and never wait for
+result review.
 `with_hook_reports` provides best-effort bounded suggestions and gate
 diagnostics to the trusted host. Escalation is supported only at tool and
-mutation gates with an existing approval route. Observe `ToolFinished` and
+mutation gates with an existing approval route. `BeforeFileMutation` is
+conservative: it also gates process and unclassified calls that could write
+files. A gate is not evidence of checkpoint capture; only the tracked
+mutation port can acknowledge that. Observe `ToolFinished` and
 `RunFinished` for cleanup accounting; neither waits for an observer or
 proves that a quarantined worker has exited.
 
@@ -292,7 +319,8 @@ instructions, then descending priority and admission order. Limit the
 store to 64 entries, 64 KiB and 24,000 estimated tokens including framing;
 recheck the assembled request against the actual remaining byte and
 estimated token budgets including output reserve. Charge the data label,
-item key, separators and calibrated framing. Skip a non-fitting optional
+item key, separators, conditional user marker and calibrated item framing.
+Skip a non-fitting optional
 entry without discarding earlier entries; consider later smaller entries.
 Never change an opaque continuation or summary request. The request-start
 estimate describes the prepared input before worker admission. Usage
