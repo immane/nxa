@@ -2735,6 +2735,26 @@ impl Runtime {
                 "side question is invalid",
             ));
         }
+        if !self.authorized() || (self.authority.is_some() && self.shared.policy.is_unrestricted())
+        {
+            return Err(runtime_error(
+                ErrorCategory::PermissionDenied,
+                "execution domain cannot enforce the caller's authority",
+            ));
+        }
+        // A side question bypasses the run loop, so it cannot satisfy
+        // required model gates. Refuse instead of silently skipping them.
+        if self.hooks.iter().any(|hook| {
+            matches!(
+                hook.registration.point(),
+                HookPoint::BeforeModelRequest | HookPoint::AfterModelResponse
+            )
+        }) {
+            return Err(runtime_error(
+                ErrorCategory::UnsupportedCapability,
+                "side questions cannot satisfy model gates",
+            ));
+        }
         if self
             .shared
             .side_question_active
@@ -2804,13 +2824,39 @@ impl Runtime {
         let provider = Arc::clone(self.provider());
         let mut limits = self.shared.limits;
         limits.max_tool_output_bytes = limits.max_tool_output_bytes.min(OUTPUT_BYTES);
+        let authority = self.authority.clone();
+        let watchdog = authority.clone().map(|authority| {
+            let token = token.clone();
+            tokio::spawn(async move {
+                loop {
+                    if !authority() {
+                        token.cancel();
+                        return;
+                    }
+                    tokio::time::sleep(APPROVAL_REVOCATION_CHECK).await;
+                }
+            })
+        });
+        let worker_authority = authority.clone();
         let worker = tokio::task::spawn_blocking(move || {
             let _guard = guard;
+            if worker_authority.as_ref().is_some_and(|check| !check()) {
+                return Err(runtime_error(
+                    ErrorCategory::PermissionDenied,
+                    "side question authority withdrawn",
+                ));
+            }
             let events = provider.stream(&request, &provider_context);
             provider_context.check_active()?;
             crate::protocol::validate_batch(&events, &limits)?;
             let mut answer = String::new();
             for event in events {
+                if worker_authority.as_ref().is_some_and(|check| !check()) {
+                    return Err(runtime_error(
+                        ErrorCategory::PermissionDenied,
+                        "side question authority withdrawn",
+                    ));
+                }
                 match event {
                     ProviderEvent::TextDelta { text, .. } => answer.push_str(&text),
                     ProviderEvent::TurnFinished(done)
@@ -2828,7 +2874,17 @@ impl Runtime {
                 "side question did not produce a text answer",
             ))
         });
-        match tokio::time::timeout(timeout, worker).await {
+        let outcome = tokio::time::timeout(timeout, worker).await;
+        if let Some(watchdog) = watchdog {
+            watchdog.abort();
+        }
+        if authority.as_ref().is_some_and(|check| !check()) {
+            return Err(runtime_error(
+                ErrorCategory::PermissionDenied,
+                "side question authority withdrawn",
+            ));
+        }
+        match outcome {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(runtime_error(
                 ErrorCategory::Internal,
@@ -12475,6 +12531,122 @@ mod cov_runtime_private {
             assert_eq!(active.conversation, [accepted]);
             assert_eq!(active.turns_used, 0);
             assert!(state.history.is_empty());
+        });
+    }
+
+    #[test]
+    fn side_question_enforces_authority_and_refuses_model_gates() {
+        struct GuardedAsideProvider {
+            calls: Arc<AtomicUsize>,
+            revoke: Option<Arc<AtomicBool>>,
+        }
+        impl ProviderPort for GuardedAsideProvider {
+            fn capabilities(&self) -> ProviderCapabilities {
+                NoopProvider.capabilities()
+            }
+
+            fn stream(&self, _: &ModelRequest, _: &ProviderContext) -> Vec<ProviderEvent> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if let Some(live) = &self.revoke {
+                    live.store(false, Ordering::SeqCst);
+                }
+                vec![
+                    ProviderEvent::TextDelta {
+                        item_key: "item".into(),
+                        text: "an aside".into(),
+                    },
+                    ProviderEvent::TurnFinished(
+                        nxa_core::TurnFinished::try_new(
+                            nxa_core::FinishReason::Stop,
+                            Usage::new(Some(2), None, nxa_core::UsageFinality::Final),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                ]
+            }
+        }
+        let config = || RuntimeConfig {
+            limits: Limits::m0_test(),
+            policy: Policy::m0_test(),
+            has_approval_handler: false,
+        };
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let session = SessionId::new("sess-aside-gates").unwrap();
+        executor.block_on(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let live = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&live);
+            let (runtime, _) = Runtime::new(
+                config(),
+                Arc::new(GuardedAsideProvider {
+                    calls: Arc::clone(&calls),
+                    revoke: None,
+                }),
+                Vec::new(),
+            );
+            let runtime = runtime.with_authority(move || flag.load(Ordering::SeqCst));
+            let error = runtime.side_question(&session, "why?").await.unwrap_err();
+            assert_eq!(error.category(), ErrorCategory::PermissionDenied);
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+            let calls = Arc::new(AtomicUsize::new(0));
+            let live = Arc::new(AtomicBool::new(true));
+            let flag = Arc::clone(&live);
+            let (runtime, _) = Runtime::new(
+                config(),
+                Arc::new(GuardedAsideProvider {
+                    calls: Arc::clone(&calls),
+                    revoke: Some(Arc::clone(&live)),
+                }),
+                Vec::new(),
+            );
+            let runtime = runtime.with_authority(move || flag.load(Ordering::SeqCst));
+            let error = runtime.side_question(&session, "why?").await.unwrap_err();
+            assert_eq!(error.category(), ErrorCategory::PermissionDenied);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (runtime, _) = Runtime::new(
+                config(),
+                Arc::new(GuardedAsideProvider {
+                    calls: Arc::clone(&calls),
+                    revoke: None,
+                }),
+                Vec::new(),
+            );
+            let runtime = runtime.with_authority(|| true);
+            let (answer, _) = runtime.side_question(&session, "why?").await.unwrap();
+            assert_eq!(answer, "an aside");
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (runtime, _) = Runtime::new(
+                config(),
+                Arc::new(GuardedAsideProvider {
+                    calls: Arc::clone(&calls),
+                    revoke: None,
+                }),
+                Vec::new(),
+            );
+            let hook = RunHook {
+                registration: nxa_core::hooks::HookRegistration::with_default_timeout(
+                    "model-gate",
+                    HookPoint::BeforeModelRequest,
+                    true,
+                )
+                .unwrap(),
+                invoke: Arc::new(|_, _, _, _| {
+                    Box::pin(async { Ok(nxa_core::hooks::HookOutcome::Continue) })
+                }),
+            };
+            let runtime = runtime.with_run_hooks(vec![hook]).unwrap();
+            let error = runtime.side_question(&session, "why?").await.unwrap_err();
+            assert_eq!(error.category(), ErrorCategory::UnsupportedCapability);
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
         });
     }
 

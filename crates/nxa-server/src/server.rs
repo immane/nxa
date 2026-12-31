@@ -338,6 +338,15 @@ pub type ProfileResolver = dyn Fn(
 /// a scoped context source or decision provider) onto each new session.
 pub type RuntimeComposer = dyn Fn(&SessionId, Runtime) -> Runtime + Send + Sync;
 
+fn host_api_error(message: &'static str) -> nxa_core::AgentError {
+    nxa_core::AgentError::new(
+        nxa_core::ErrorCategory::InvalidInput,
+        message,
+        nxa_core::RetryGuidance::DoNotRetry,
+    )
+    .expect("static host API diagnostic is valid")
+}
+
 type SessionInbox = PromptInbox<ExtensionQueueScope>;
 
 fn inbox_input_json(input: &InboxInput, id: &RequestId) -> Value {
@@ -757,11 +766,12 @@ pub struct Server {
     lifecycle: Option<Arc<SessionLifecycle>>,
     profile_resolver: Option<Arc<ProfileResolver>>,
     runtime_composer: Option<Arc<RuntimeComposer>>,
+    host_backend: Option<String>,
     host_tools: Vec<(
         Arc<dyn nxa_core::ToolPort + Send + Sync>,
         nxa_core::ToolAccess,
     )>,
-    host_providers: HashMap<String, Arc<dyn ProviderPort + Send + Sync>>,
+    host_providers: HashMap<String, (Vec<String>, Arc<dyn ProviderPort + Send + Sync>)>,
     #[cfg(test)]
     extension_before_dispatch: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
@@ -1013,6 +1023,7 @@ impl Server {
             lifecycle: None,
             profile_resolver: None,
             runtime_composer: None,
+            host_backend: None,
             host_tools: Vec::new(),
             host_providers: HashMap::new(),
             #[cfg(test)]
@@ -1239,6 +1250,11 @@ impl Server {
                 );
             }
         }
+        if matches!(mode, ToolsMode::Disabled) && !self.host_tools.is_empty() {
+            return Err(host_api_error(
+                "configured host tools require enabled tools",
+            ));
+        }
         self.tools_mode = mode;
         #[cfg(unix)]
         {
@@ -1407,31 +1423,60 @@ impl Server {
     }
 
     /// Installs trusted external tool/backend ports with host-assigned access
-    /// categories. They join the built-in session tool assembly without being
-    /// discoverable from configuration, workspace files or Plugin v2.
-    pub fn set_host_tools(&mut self, tools: Vec<nxa_core::ToolRegistration>) {
+    /// categories and a bounded host backend label reported in execution
+    /// metadata. They join enabled tool assemblies without being discoverable
+    /// from configuration, workspace files or Plugin v2.
+    pub fn set_host_tools(
+        &mut self,
+        backend: impl Into<String>,
+        tools: Vec<nxa_core::ToolRegistration>,
+    ) -> Result<(), nxa_core::AgentError> {
+        let backend = backend.into();
+        if backend.is_empty()
+            || backend.len() > 64
+            || !backend
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        {
+            return Err(host_api_error("host backend label is invalid"));
+        }
+        if !tools.is_empty() && matches!(self.tools_mode, ToolsMode::Disabled) {
+            return Err(host_api_error("host tools require enabled tools"));
+        }
+        self.host_backend = if tools.is_empty() {
+            None
+        } else {
+            Some(backend)
+        };
         self.host_tools = tools.into_iter().map(|tool| tool.into_parts()).collect();
+        Ok(())
     }
 
-    /// Installs a trusted external provider port under an explicit host-only
-    /// identifier. It cannot use the reserved `@` namespace or collide with a
-    /// configured provider.
+    /// Installs a trusted external provider port bound to explicit model IDs
+    /// under a host-only identifier. It cannot use the reserved `@` namespace
+    /// or collide with a configured provider in either registration order.
     pub fn set_host_provider(
         &mut self,
         id: impl Into<String>,
+        models: Vec<String>,
         provider: Arc<dyn ProviderPort + Send + Sync>,
     ) -> Result<(), nxa_core::AgentError> {
         let id = id.into();
-        let invalid = |message| {
-            nxa_core::AgentError::new(
-                nxa_core::ErrorCategory::InvalidInput,
-                message,
-                nxa_core::RetryGuidance::DoNotRetry,
-            )
-            .expect("static host diagnostic is valid")
-        };
         if id.is_empty() || id.starts_with('@') || id.len() > 128 {
-            return Err(invalid("host provider id is invalid"));
+            return Err(host_api_error("host provider id is invalid"));
+        }
+        if models.is_empty() || models.len() > 64 {
+            return Err(host_api_error("host provider model list is invalid"));
+        }
+        let mut unique = std::collections::BTreeSet::new();
+        for model in &models {
+            if model.is_empty()
+                || model.len() > 128
+                || model.chars().any(char::is_control)
+                || !unique.insert(model.clone())
+            {
+                return Err(host_api_error("host provider model list is invalid"));
+            }
         }
         if self
             .config
@@ -1440,13 +1485,44 @@ impl Server {
             .provider(&id)
             .is_some()
         {
-            return Err(invalid("host provider id conflicts with configuration"));
+            return Err(host_api_error(
+                "host provider id conflicts with configuration",
+            ));
         }
         if !provider.capabilities().text {
-            return Err(invalid("host provider must support text output"));
+            return Err(host_api_error("host provider must support text output"));
         }
-        self.host_providers.insert(id, provider);
+        self.host_providers.insert(id, (models, provider));
         Ok(())
+    }
+
+    fn host_provider(
+        &self,
+        id: &str,
+        model: Option<&str>,
+    ) -> Result<Option<Arc<dyn ProviderPort + Send + Sync>>, SessionError> {
+        let Some((models, provider)) = self.host_providers.get(id) else {
+            return Ok(None);
+        };
+        if self
+            .config
+            .lock()
+            .expect("config lockable")
+            .provider(id)
+            .is_some()
+        {
+            return Err(SessionError::new(
+                409,
+                "host provider id conflicts with configuration",
+            ));
+        }
+        if !model.is_some_and(|model| models.iter().any(|allowed| allowed == model)) {
+            return Err(SessionError::new(
+                400,
+                "host provider model binding is invalid",
+            ));
+        }
+        Ok(Some(provider.clone()))
     }
 
     /// Opt into deterministic, unbound sessions for integration tests.
@@ -1745,7 +1821,10 @@ impl Server {
         // checked against what this session actually dispatches to.
         let bound_provider = provider.map(str::to_owned);
         let bound_model = model.map(str::to_owned);
-        let host_provider = provider.and_then(|id| self.host_providers.get(id).cloned());
+        let host_provider = provider
+            .map(|id| self.host_provider(id, model))
+            .transpose()?
+            .flatten();
         let provider = match (provider, host_provider.clone()) {
             #[cfg(any(test, feature = "testing"))]
             (None, _) if self.scripted => None,
@@ -2184,6 +2263,12 @@ impl Server {
         ),
         SessionError,
     > {
+        if self.host_providers.contains_key(id) {
+            return Err(SessionError::new(
+                409,
+                "host provider id conflicts with configuration",
+            ));
+        }
         if id == nxa_config::presets::FREE.id && self.auth_token.is_none() {
             return Err(SessionError::new(
                 403,
@@ -2499,6 +2584,8 @@ impl Server {
                 let required = !public
                     && (self.auth_token.is_some()
                         || !matches!(self.tools_mode, ToolsMode::Disabled)
+                        || !self.host_tools.is_empty()
+                        || !self.host_providers.is_empty()
                         || !self
                             .config
                             .lock()
@@ -2847,11 +2934,23 @@ impl Server {
                 response
             }),
             Route::SideQuestion { session } => self.with_session(session, |entry| {
+                if entry.extension_owner.is_some() {
+                    return Some(error_response(
+                        403,
+                        "side questions are unavailable for extension-owned sessions",
+                    ));
+                }
                 let Some(provider) = entry.provider.as_deref() else {
                     return Some(error_response(409, "side questions need a configured model"));
                 };
+                let host_provider = match self.host_provider(provider, entry.model.as_deref()) {
+                    Ok(provider) => provider,
+                    Err(error) => {
+                        return Some(error_response(error.status(), error.message()));
+                    }
+                };
                 let provider_port: Arc<dyn ProviderPort + Send + Sync> =
-                    if let Some(host) = self.host_providers.get(provider).cloned() {
+                    if let Some(host) = host_provider {
                         host
                     } else {
                         let (adapter, _) =
@@ -2887,7 +2986,9 @@ impl Server {
                         Err(error) => {
                             let status = match error.category() {
                                 nxa_core::ErrorCategory::InvalidInput => 400,
-                                nxa_core::ErrorCategory::ResourceLimit => 409,
+                                nxa_core::ErrorCategory::PermissionDenied => 403,
+                                nxa_core::ErrorCategory::ResourceLimit
+                                | nxa_core::ErrorCategory::UnsupportedCapability => 409,
                                 _ => 503,
                             };
                             json_response(
@@ -3748,7 +3849,7 @@ impl Server {
     // Freeze the report with the backend, even if the embedding host later
     // changes its default for new sessions.
     fn execution_report(&self) -> Value {
-        let (backend, mode) = match &self.tools_mode {
+        let (builtin, mode) = match &self.tools_mode {
             ToolsMode::Disabled => ("none", None),
             ToolsMode::RealFiles { .. } => ("local", Some("strict")),
             ToolsMode::Development { .. } => ("local", Some("development")),
@@ -3757,6 +3858,7 @@ impl Server {
             #[allow(unreachable_patterns)]
             _ => ("container", None),
         };
+        let backend = self.host_backend.as_deref().unwrap_or(builtin);
         serde_json::json!({"backend":backend, "permission_mode":mode})
     }
 
@@ -4364,6 +4466,9 @@ impl Server {
         add_default: bool,
     ) -> Response {
         let provider_id = profile.id.as_str();
+        if self.host_providers.contains_key(provider_id) {
+            return error_response(409, "provider id conflicts with host provider");
+        }
         let edit = |fresh: &mut UserConfig| -> Result<Option<String>, ConfigError> {
             if add_default {
                 fresh.add_provider(profile.clone())?;
@@ -5571,10 +5676,18 @@ impl Server {
         }
         // IDs remain bound to the session; resolve their current settings for
         // this run without replacing the runtime or any of its session state.
-        let host_provider = session
-            .provider
-            .as_deref()
-            .and_then(|id| self.host_providers.get(id).cloned());
+        let host_provider = match session.provider.as_deref() {
+            None => None,
+            Some(id) => match self.host_provider(id, session.model.as_deref()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    if !queue_if_busy {
+                        inbox.paused = Some(error.message);
+                    }
+                    return error_response(error.status(), error.message());
+                }
+            },
+        };
         let selection = if host_provider.is_some() {
             None
         } else {
@@ -8988,7 +9101,17 @@ mod tests {
             r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         )
         .expect("tool spec");
+        let tool = || ToolRegistration::read(Arc::new(HostProbeTool { spec: spec.clone() }));
         let (mut server, _runtime) = server_with_gated_config();
+        assert!(server.set_host_tools("host-backend", vec![tool()]).is_err());
+        server
+            .set_tools_mode(ToolsMode::Development {
+                root: std::env::temp_dir(),
+            })
+            .unwrap();
+        server
+            .set_host_tools("host-backend", vec![tool()])
+            .expect("host tools install when tools are enabled");
         let calls = Arc::new(AtomicUsize::new(0));
         let hook_calls = Arc::clone(&calls);
         server.set_runtime_composer(Arc::new(move |session, runtime| {
@@ -8996,19 +9119,42 @@ mod tests {
             hook_calls.fetch_add(1, Ordering::SeqCst);
             runtime
         }));
-        server.set_host_tools(vec![ToolRegistration::read(Arc::new(HostProbeTool {
-            spec,
-        }))]);
         let provider: Arc<dyn ProviderPort + Send + Sync> =
             Arc::new(FakeProvider::new(vec![nxa_fakes::stop_turn("unused")]));
         assert!(
             server
-                .set_host_provider("host-provider", provider.clone())
+                .set_host_provider("host-provider", Vec::new(), provider.clone())
+                .is_err()
+        );
+        assert!(
+            server
+                .set_host_provider(
+                    "host-provider",
+                    vec!["m".into(), "m".into()],
+                    provider.clone()
+                )
+                .is_err()
+        );
+        assert!(
+            server
+                .set_host_provider("host-provider", vec!["m".into()], provider.clone())
                 .is_ok()
         );
-        assert!(server.set_host_provider("gated", provider.clone()).is_err());
-        assert!(server.set_host_provider("@free", provider.clone()).is_err());
-        assert!(server.set_host_provider("", provider).is_err());
+        assert!(
+            server
+                .set_host_provider("gated", vec!["m".into()], provider.clone())
+                .is_err()
+        );
+        assert!(
+            server
+                .set_host_provider("@free", vec!["m".into()], provider.clone())
+                .is_err()
+        );
+        assert!(
+            server
+                .set_host_provider("", vec!["m".into()], provider)
+                .is_err()
+        );
         let assembly = server
             .session_assembly(None)
             .unwrap_or_else(|error| panic!("assembly: {}", error.message()));
@@ -9019,7 +9165,24 @@ mod tests {
                 .any(|tool| tool.port().describe().id().name() == "host_probe"),
             "trusted host tool must join session assembly"
         );
+        assert_eq!(server.execution_report()["backend"], "host-backend");
         let session = SessionId::new("host-composed-session").unwrap();
+        assert_eq!(
+            server
+                .build_session(
+                    session.clone(),
+                    Some("host-provider"),
+                    Some("other"),
+                    None,
+                    false,
+                    false,
+                    None,
+                    false,
+                )
+                .unwrap_err()
+                .status(),
+            400
+        );
         server
             .build_session(
                 session,
@@ -9033,10 +9196,120 @@ mod tests {
             )
             .unwrap_or_else(|error| panic!("host provider session builds: {}", error.message()));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let entry = server
+            .session("host-composed-session")
+            .expect("host session published");
+        assert_eq!(entry.provider.as_deref(), Some("host-provider"));
+        assert_eq!(entry.model.as_deref(), Some("m"));
+        assert_eq!(entry.execution["backend"], "host-backend");
+        assert!(server.set_tools_mode(ToolsMode::Disabled).is_err());
+    }
+
+    #[test]
+    fn host_provider_requires_authentication_predicate() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut server = Server::new(runtime.handle().clone());
+        let provider: Arc<dyn ProviderPort + Send + Sync> =
+            Arc::new(FakeProvider::new(vec![nxa_fakes::stop_turn("unused")]));
+        server
+            .set_host_provider("host-provider", vec!["m".into()], provider)
+            .unwrap();
+        let server = Arc::new(server);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = {
+            let server = Arc::clone(&server);
+            std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                server.handle_connection(stream);
+            })
+        };
+        let body = r#"{"provider":"host-provider","model":"m"}"#;
+        let mut client = TcpStream::connect(address).unwrap();
+        write!(
+            client,
+            "POST /sessions HTTP/1.1\r\nhost: {address}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut wire = String::new();
+        client.read_to_string(&mut wire).unwrap();
+        worker.join().unwrap();
+        assert!(wire.starts_with("HTTP/1.1 503"), "{wire}");
+        assert!(
+            wire.contains("server authentication is not configured"),
+            "{wire}"
+        );
+    }
+
+    #[test]
+    fn host_provider_namespace_is_disjoint_from_configuration_edits() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut server = Server::scripted_for_tests(runtime.handle().clone());
+        server.set_config(UserConfig::default_config(), None);
+        let provider: Arc<dyn ProviderPort + Send + Sync> =
+            Arc::new(FakeProvider::new(vec![nxa_fakes::stop_turn("unused")]));
+        server
+            .set_host_provider("shared-host", vec!["m".into()], provider.clone())
+            .unwrap();
+        let profile = ProviderProfile::new(
+            "shared-host",
+            "Shared",
+            AdapterKind::Direct,
+            None,
+            CredentialRef::env_var("NXA_SERVER_HOST_COLLISION_ABSENT_B71D").unwrap(),
+            "m",
+        )
+        .unwrap();
+        {
+            let mut config = server.config.lock().unwrap();
+            let response = server.save_provider(&mut config, profile.clone(), None, false);
+            assert_eq!(response.status, 409);
+        }
+        let mut colliding = UserConfig::default_config();
+        colliding.add_provider(profile).unwrap();
+        server.set_config(colliding, None);
         assert!(
             server
-                .session("host-composed-session")
-                .is_some_and(|entry| entry.provider.as_deref() == Some("host-provider"))
+                .set_host_provider("shared-host", vec!["m".into()], provider)
+                .is_err()
+        );
+        let error = match server.select_provider("shared-host", Some("m")) {
+            Ok(_) => panic!("colliding configured provider must be rejected"),
+            Err(error) => error,
+        };
+        assert_eq!(error.status(), 409);
+        assert_eq!(
+            error.message(),
+            "host provider id conflicts with configuration"
+        );
+        let error = server
+            .build_session(
+                SessionId::new("host-config-collision").unwrap(),
+                Some("shared-host"),
+                Some("m"),
+                None,
+                false,
+                false,
+                None,
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(error.status(), 409);
+        assert_eq!(
+            error.message(),
+            "host provider id conflicts with configuration"
         );
     }
 
