@@ -786,6 +786,12 @@ impl SessionBinding {
 mod tests {
     use super::*;
     use nxa_core::{ApprovedScope, CallId, NormalizedArgs, RunId, ToolId, TurnId};
+    #[cfg(unix)]
+    use std::collections::HashMap;
+    #[cfg(unix)]
+    use std::path::PathBuf;
+    #[cfg(unix)]
+    use std::process::{Child, Command, Stdio};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -931,6 +937,158 @@ mod tests {
             network_controlled: true,
             control_authority_separated: true,
             read_only_enforced: true,
+        }
+    }
+
+    #[cfg(unix)]
+    fn local_failure(message: &str) -> ToolOutcome {
+        ToolOutcome::new(
+            ExecutionStatus::Failed,
+            EffectState::Unknown,
+            Evidence::Uncertain,
+            message,
+            false,
+        )
+        .expect("local failure outcome builds")
+    }
+
+    #[cfg(unix)]
+    struct LocalBackend {
+        descriptor: ExecutionBackendDescriptor,
+        workspace: PathBuf,
+        children: Mutex<HashMap<ProcessId, Child>>,
+        next_process: AtomicUsize,
+        workspace_calls: AtomicUsize,
+        process_calls: AtomicUsize,
+        stop_calls: AtomicUsize,
+        cleanup_calls: AtomicUsize,
+        reaped: AtomicUsize,
+    }
+
+    #[cfg(unix)]
+    impl LocalBackend {
+        fn new(descriptor: ExecutionBackendDescriptor, workspace: PathBuf) -> Self {
+            Self {
+                descriptor,
+                workspace,
+                children: Mutex::new(HashMap::new()),
+                next_process: AtomicUsize::new(0),
+                workspace_calls: AtomicUsize::new(0),
+                process_calls: AtomicUsize::new(0),
+                stop_calls: AtomicUsize::new(0),
+                cleanup_calls: AtomicUsize::new(0),
+                reaped: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for LocalBackend {
+        fn drop(&mut self) {
+            // An assertion may fail while the test child is still running.
+            for (_, mut child) in self
+                .children
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner())
+                .drain()
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            let _ = std::fs::remove_dir_all(&self.workspace);
+        }
+    }
+
+    #[cfg(unix)]
+    impl ExecutionBackend for LocalBackend {
+        fn descriptor(&self) -> ExecutionBackendDescriptor {
+            self.descriptor.clone()
+        }
+
+        fn dispatch_workspace(
+            &self,
+            _session: &SessionId,
+            _call: &ToolCall,
+            _context: &ToolContext,
+        ) -> ToolOutcome {
+            self.workspace_calls.fetch_add(1, Ordering::SeqCst);
+            let path = self.workspace.join("probe.txt");
+            if std::fs::write(&path, b"trusted-local-workspace").is_err() {
+                return local_failure("local workspace write failed");
+            }
+            match std::fs::read_to_string(&path) {
+                Ok(text) => outcome(&format!("workspace file: {text}")),
+                Err(_) => local_failure("local workspace read failed"),
+            }
+        }
+
+        fn dispatch_process(
+            &self,
+            _session: &SessionId,
+            _call: &ToolCall,
+            _context: &ToolContext,
+        ) -> ProcessDispatch {
+            self.process_calls.fetch_add(1, Ordering::SeqCst);
+            let child = match Command::new("/bin/sleep")
+                .arg("30")
+                .env_clear()
+                .current_dir(&self.workspace)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(child) => child,
+                Err(_) => {
+                    return ProcessDispatch {
+                        outcome: local_failure("local child process failed to start"),
+                        process: None,
+                    };
+                }
+            };
+            let index = self.next_process.fetch_add(1, Ordering::SeqCst) + 1;
+            let process = ProcessId::new(format!("local-child-{index}")).expect("process id");
+            let pid = child.id();
+            self.children
+                .lock()
+                .expect("children lock")
+                .insert(process.clone(), child);
+            ProcessDispatch {
+                outcome: outcome(&format!("local child {pid} started")),
+                process: Some(process),
+            }
+        }
+
+        fn stop_process(&self, _session: &SessionId, process: &ProcessId) -> ToolOutcome {
+            self.stop_calls.fetch_add(1, Ordering::SeqCst);
+            let Some(mut child) = self.children.lock().expect("children lock").remove(process)
+            else {
+                return local_failure("local child process is unknown");
+            };
+            let _ = child.kill();
+            if child.wait().is_ok() {
+                self.reaped.fetch_add(1, Ordering::SeqCst);
+                outcome("local child stopped and reaped")
+            } else {
+                local_failure("local child could not be reaped")
+            }
+        }
+
+        fn cleanup(&self, _session: &SessionId) -> ToolOutcome {
+            self.cleanup_calls.fetch_add(1, Ordering::SeqCst);
+            {
+                let mut children = self.children.lock().expect("children lock");
+                for (_, mut child) in children.drain() {
+                    let _ = child.kill();
+                    if child.wait().is_ok() {
+                        self.reaped.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            }
+            if std::fs::remove_dir_all(&self.workspace).is_err() && self.workspace.exists() {
+                return local_failure("local workspace cleanup failed");
+            }
+            outcome("local workspace and child resources cleaned")
         }
     }
 
@@ -1273,5 +1431,133 @@ mod tests {
             ),
             Err(ExecutionDomainError::AuthorityLost)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_backend_pins_workspace_child_and_never_falls_back_after_loss() {
+        let workspace = std::env::temp_dir().join(format!(
+            "nxa-execution-domain-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir(&workspace).expect("fresh workspace");
+        let local = Arc::new(LocalBackend::new(
+            descriptor(
+                "local-exec",
+                BackendKind::External,
+                IsolationCapabilities::default(),
+            ),
+            workspace.clone(),
+        ));
+        let fallback = Arc::new(FakeBackend::new(descriptor(
+            "fallback",
+            BackendKind::Local(LocalPermission::Development),
+            IsolationCapabilities::default(),
+        )));
+        let registry = ExecutionDomainRegistry::new();
+        registry
+            .register_backend(local.clone())
+            .expect("local backend");
+        registry
+            .register_backend(fallback.clone())
+            .expect("fallback backend");
+        let connection = ConnectionId::new("conn-local").expect("connection");
+        let local_id = ExecutionBackendId::new("local-exec").expect("id");
+        let fallback_id = ExecutionBackendId::new("fallback").expect("id");
+        registry
+            .set_connection_default(connection.clone(), &fallback_id)
+            .expect("fallback default");
+        let session = SessionId::new("session-local").expect("session");
+        let binding = registry
+            .bind_session(session.clone(), &local_id)
+            .expect("binding");
+        assert_eq!(binding.backend_id(), &local_id);
+        assert_eq!(binding.report().backend, BackendKind::External);
+        assert_eq!(binding.report().backend_id.as_ref(), Some(&local_id));
+        assert_eq!(
+            registry.connection_default(&connection),
+            Some(fallback_id.clone())
+        );
+
+        let ctx = context(Some(&session), 64);
+        let requirements = IsolationRequirements::default();
+        let workspace_outcome = binding
+            .dispatch_workspace(
+                &call("local_workspace"),
+                &ctx,
+                WorkAuthority::Operator,
+                requirements,
+            )
+            .expect("workspace dispatch");
+        assert_eq!(workspace_outcome.status(), ExecutionStatus::Succeeded);
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("probe.txt")).expect("real workspace file"),
+            "trusted-local-workspace"
+        );
+        assert_eq!(local.workspace_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fallback.workspace_calls.load(Ordering::SeqCst), 0);
+
+        let process = binding
+            .dispatch_process(
+                &call("local_process"),
+                &ctx,
+                WorkAuthority::Operator,
+                requirements,
+            )
+            .expect("process dispatch");
+        assert_eq!(process.outcome.status(), ExecutionStatus::Succeeded);
+        let handle = process.handle.expect("process handle");
+        assert_eq!(handle.session(), &session);
+        assert_eq!(handle.backend_id(), &local_id);
+        assert_eq!(local.process_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            local.children.lock().expect("children lock").len(),
+            1,
+            "bounded local child is still tracked while running"
+        );
+        assert_eq!(fallback.process_calls.load(Ordering::SeqCst), 0);
+
+        assert!(registry.mark_backend_lost(&local_id));
+        assert_eq!(
+            binding.dispatch_workspace(
+                &call("local_workspace"),
+                &ctx,
+                WorkAuthority::Operator,
+                requirements,
+            ),
+            Err(ExecutionDomainError::BackendUnavailable)
+        );
+        assert_eq!(
+            binding
+                .dispatch_process(
+                    &call("local_process"),
+                    &ctx,
+                    WorkAuthority::Operator,
+                    requirements,
+                )
+                .map(|_| ()),
+            Err(ExecutionDomainError::BackendUnavailable)
+        );
+        assert_eq!(local.workspace_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(local.process_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fallback.workspace_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fallback.process_calls.load(Ordering::SeqCst), 0);
+
+        let stopped = binding.stop_process(&handle).expect("stop after loss");
+        assert_eq!(stopped.status(), ExecutionStatus::Succeeded);
+        assert_eq!(local.stop_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(local.reaped.load(Ordering::SeqCst), 1);
+        assert!(local.children.lock().expect("children lock").is_empty());
+        assert_eq!(fallback.stop_calls.load(Ordering::SeqCst), 0);
+
+        let cleaned = binding.cleanup();
+        assert_eq!(cleaned.status(), ExecutionStatus::Succeeded);
+        assert_eq!(local.cleanup_calls.load(Ordering::SeqCst), 1);
+        assert!(!workspace.exists(), "cleanup removes the real workspace");
+        assert_eq!(fallback.cleanup_calls.load(Ordering::SeqCst), 0);
     }
 }
