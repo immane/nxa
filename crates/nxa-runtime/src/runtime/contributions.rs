@@ -50,7 +50,8 @@ pub(super) fn project(
         let window = u64::from(window.tokens());
         window.saturating_sub(settings.output_reserve_tokens(window))
     });
-    let before = estimator.estimate(&request);
+    let raw = estimator.raw_estimate(&request);
+    let before = estimator.estimate_from_raw(raw);
     let tokens = ceiling.saturating_sub(before).min(24000);
     let frames = source.select(session, request.run(), bytes, tokens);
     if frames.is_empty() || frames.len() > 64 {
@@ -58,22 +59,67 @@ pub(super) fn project(
     }
     let mut instructions = String::new();
     let mut data = String::new();
-    let mut remaining = bytes;
+    // A source exceeding its hard transport bound is malformed. Within
+    // that bound, skip individual frames that cannot fit after rendering.
+    if frames.iter().any(|frame| match frame {
+        ContextFrame::TrustedInstruction(text) | ContextFrame::Data(text) => text.len() > 65536,
+    }) {
+        return request;
+    }
+    let limit = before.saturating_add(tokens).min(ceiling);
+    let base = request.instructions();
+    let mut added_bytes = 0;
+    let mut data_present = false;
     for frame in frames {
-        let (target, text) = match frame {
-            ContextFrame::TrustedInstruction(text) => (&mut instructions, text),
-            ContextFrame::Data(text) => (&mut data, text),
+        let (target, text, overhead, is_data) = match frame {
+            ContextFrame::TrustedInstruction(text) => {
+                let first = instructions.is_empty() && base.agent().is_empty();
+                let separator =
+                    usize::from(base.agent().is_empty() && !base.environment().is_empty()) * 2;
+                if base.payload_bytes() + instructions.len() + text.len() + 1 + separator
+                    > nxa_core::MAX_INSTRUCTIONS_BYTES
+                {
+                    continue;
+                }
+                let note =
+                    first && base.environment().is_empty() && !request.context_note().is_empty();
+                (
+                    &mut instructions,
+                    text,
+                    if first && (separator != 0 || note) {
+                        2
+                    } else {
+                        0
+                    },
+                    false,
+                )
+            }
+            ContextFrame::Data(text) => {
+                if request.conversation().len() >= nxa_core::MAX_CONVERSATION_ITEMS {
+                    continue;
+                }
+                let overhead = if data_present {
+                    0
+                } else {
+                    nxa_context::contribution_overhead_bytes()
+                };
+                (&mut data, text, overhead, true)
+            }
         };
-        let Some(left) = remaining.checked_sub(text.len().saturating_add(1)) else {
-            return request;
-        };
-        remaining = left;
+        let next = added_bytes + overhead + text.len() + 1;
+        // Round the delta up independently (at most one extra raw token).
+        if next > bytes
+            || estimator.estimate_with_contributions(raw, next, data_present || is_data) > limit
+        {
+            continue;
+        }
+        added_bytes = next;
+        data_present |= is_data;
         target.push('\n');
         target.push_str(&text);
     }
     let mut candidate = request.clone();
     if !instructions.is_empty() {
-        let base = request.instructions();
         let Ok(merged) = ModelInstructions::new(
             format!("{}{instructions}", base.agent()),
             base.environment(),
@@ -95,7 +141,7 @@ pub(super) fn project(
         };
         candidate = updated;
     }
-    if estimator.estimate(&candidate) > before.saturating_add(tokens).min(ceiling) {
+    if estimator.estimate(&candidate) > limit {
         return request;
     }
     candidate
@@ -106,6 +152,43 @@ mod tests {
     use super::*;
 
     struct Source(usize);
+
+    struct MixedSource;
+
+    impl ContextSource for MixedSource {
+        fn select(&self, _: &SessionId, _: &RunId, _: usize, _: u64) -> Vec<ContextFrame> {
+            vec![
+                ContextFrame::TrustedInstruction("keep".into()),
+                ContextFrame::Data("x".repeat(60_000)),
+                ContextFrame::Data("smaller".into()),
+            ]
+        }
+    }
+
+    #[test]
+    fn calibrated_limit_skips_only_the_frame_that_would_overflow() {
+        let active = super::super::cov_runtime_private::context_run();
+        let request = ModelRequest::new(
+            active.run.clone(),
+            TurnId::new("turn").unwrap(),
+            "default",
+            Vec::new(),
+            None,
+            4096,
+        )
+        .unwrap()
+        .with_conversation(active.conversation.clone())
+        .unwrap();
+        let estimator = TokenEstimator::default();
+        let before = estimator.estimate(&request);
+        let projected = project(&active.session, estimator, request, &MixedSource);
+        assert_eq!(projected.instructions().agent(), "\nkeep");
+        assert!(estimator.estimate(&projected) <= before + 24_000);
+        let expected =
+            nxa_context::conversation_with_contributions(&active.conversation, "\nsmaller")
+                .unwrap();
+        assert_eq!(projected.conversation(), expected);
+    }
 
     impl ContextSource for Source {
         fn select(&self, _: &SessionId, _: &RunId, _: usize, _: u64) -> Vec<ContextFrame> {

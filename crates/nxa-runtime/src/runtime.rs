@@ -3334,9 +3334,13 @@ impl Runtime {
                 .clone()
                 .filter(|_| !summary_call && request.continuation().is_none())
                 .map(|source| (self.shared.clone(), source));
+            // Started describes the prepared request. The worker selects fresh
+            // contributions per attempt, so usage must use its actual input.
+            let projected_raw = source.as_ref().map(|_| Arc::new(AtomicU64::new(0)));
+            let worker_raw = projected_raw.clone();
             let authority = self.authority.clone();
             let mut handle = tokio::task::spawn_blocking(move || {
-                if let Some((shared, source)) = source {
+                if let (Some((shared, source)), Some(worker_raw)) = (source, worker_raw) {
                     let state = shared.state.blocking_lock();
                     let Some(active) = state.active.as_ref().filter(|a| {
                         &a.run == worker_request.run() && !a.cancelled && a.terminal.is_none()
@@ -3361,6 +3365,7 @@ impl Runtime {
                         worker_request,
                         source.as_ref(),
                     );
+                    worker_raw.store(estimator.raw_estimate(&worker_request), Ordering::Relaxed);
                 }
                 if let Err(error) = worker_context.check_active() {
                     return vec![ProviderEvent::Failed(error)];
@@ -3475,12 +3480,25 @@ impl Runtime {
                         ..
                     } = &started_payload
                     {
+                        let projected = projected_raw
+                            .as_ref()
+                            .map(|raw| raw.load(Ordering::Relaxed))
+                            .filter(|raw| *raw != 0);
+                        if let Some(raw) = projected {
+                            let mut state = self.shared.state.lock().await;
+                            let Some(active) =
+                                state.active.as_mut().filter(|active| &active.run == run)
+                            else {
+                                return Err(Terminal::cancelled());
+                            };
+                            active.input_estimate = raw;
+                        }
                         context_compaction::record_provider_usage_telemetry(
                             &self.shared,
                             run,
                             started_turn,
                             *purpose,
-                            *raw_estimated_input_tokens,
+                            projected.or(*raw_estimated_input_tokens),
                             *estimate_scale_millis,
                             &events,
                         );
