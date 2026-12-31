@@ -45,6 +45,28 @@ same-revision comparison against the historical 26E–G 1,483,634 B result,
 does not remove or disable the Container feature in source, and does not
 settle 26L extraction or 26M freeze decisions.
 
+## Task 26E–26I — current implementation measurement (not final freeze)
+
+Built from `HEAD 7bbc6aed` with the working-tree `--measurement-no-container`
+default (`FEATURES=session-tasks-internal`) and the existing uncommitted TUI
+render change. The local Command Line Tools `swiftc` could not rebuild the
+launcher because duplicate `SwiftBridging` module maps were present, so the
+unchanged launcher binary from the `3c6fa165` measurement was reused;
+`packaging/macos/NXA/main.swift`, `Info.plist` and `scripts/config.sh` are
+unchanged across that range. The Rust payload was freshly built.
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Signed `Contents/Resources/nxa` | 4,359,488 | `b6e131cfbccae37398fc3b60fcbf6bd2a36c669df4e8675e7a05f3b1dbabb7bf` |
+| Repacked signed DMG | 1,422,850 | `9b533c83726c14303f352582e79df7884ca3fc2cf8b4c1476182a15181f407d2` |
+
+The current image is 51,710 B below the strict 1,474,560 B gate and 2,850 B
+above the 1,420,000 B planning target. `scripts/check-macos-dmg.sh` passed
+(mounted install, strict signatures, CLI/PTY offline workflows, core coding
+workflow). This is implementation evidence under the temporary no-Container
+packaging default, not a controlled release comparison, and does not settle
+Task 26L/26M or the final Core/Server-minimal versus Full variant decision.
+
 ## Task 26D — Candidate 3 joint review
 
 macOS arm64, wire revision 2. Built an archive of `2915cb22` with the 26D
