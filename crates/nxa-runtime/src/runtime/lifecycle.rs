@@ -56,8 +56,9 @@ impl Runtime {
         self
     }
 
-    /// Freeze the registry on this submission handle. Cleanup uses the event
-    /// sink; a peer cannot delay resource release by withholding a reply.
+    /// Freeze the registry on this submission handle. Cleanup hooks are
+    /// accepted but run on detached bounded tasks; a peer cannot delay
+    /// resource release or terminal delivery by withholding a reply.
     pub fn with_run_hooks(mut self, hooks: Vec<RunHook>) -> Result<Self, AgentError> {
         for (index, hook) in hooks.iter().enumerate() {
             let point = hook.registration.point();

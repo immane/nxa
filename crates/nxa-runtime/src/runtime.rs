@@ -6577,6 +6577,8 @@ impl Runtime {
                             .filter(|error| error.category() == ErrorCategory::Cancelled)
                     }),
             )
+        } else if let Some(selected) = active.terminal {
+            (selected, active.terminal_error.clone())
         } else {
             (outcome, error)
         };
@@ -10189,6 +10191,59 @@ mod tests {
                 format!("{} cleanup", report.point.as_str())
             );
         }
+    }
+
+    #[tokio::test]
+    async fn authority_withdrawal_during_entry_gate_preserves_refusal() {
+        use nxa_core::hooks::{HookOutcome, HookRegistration};
+
+        let live = Arc::new(AtomicBool::new(true));
+        let gate_live = Arc::clone(&live);
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let gate_entered = Arc::clone(&entered);
+        let (runtime, _streams) = Runtime::new(
+            RuntimeConfig {
+                limits: Limits::m0_test(),
+                policy: Policy::m0_test(),
+                has_approval_handler: false,
+            },
+            Arc::new(FakeProvider::new(vec![FakeProvider::stop_turn("unused")])),
+            Vec::new(),
+        );
+        let scoped = runtime
+            .clone()
+            .with_authority(move || gate_live.load(Ordering::SeqCst))
+            .with_run_hooks(vec![RunHook {
+                registration: HookRegistration::new("hold-run", HookPoint::BeforeRun, false, 5_000)
+                    .unwrap(),
+                invoke: Arc::new(move |_, _, _, _| {
+                    let entered = Arc::clone(&gate_entered);
+                    Box::pin(async move {
+                        entered.notify_one();
+                        std::future::pending::<Result<HookOutcome, nxa_core::hooks::HookFailure>>()
+                            .await
+                    })
+                }),
+            }])
+            .unwrap();
+        let command = SubmitCommand::new(
+            RequestId::new("req-withdraw-gate").unwrap(),
+            SessionId::new("sess-withdraw-gate").unwrap(),
+            "hold",
+            "test-profile",
+        )
+        .unwrap();
+        let submitted = scoped.submit(command).await;
+        assert_eq!(submitted.reply(), CommandReply::Accepted);
+        let run = submitted.run().cloned().expect("run id");
+        tokio::time::timeout(Duration::from_secs(2), entered.notified())
+            .await
+            .expect("entry gate reached");
+        live.store(false, Ordering::SeqCst);
+        let outcome = tokio::time::timeout(Duration::from_secs(2), runtime.wait_for_terminal(&run))
+            .await
+            .expect("authority withdrawal settles the pending gate");
+        assert_eq!(outcome, Some(RunOutcome::Refused));
     }
 
     #[test]
