@@ -603,6 +603,7 @@ struct ActiveRun {
     last_usage: Option<Usage>,
     published_usage: Option<Usage>,
     force_terminal: Option<RunOutcome>,
+    authority_withdrawn: bool,
     terminal: Option<RunOutcome>,
     terminal_error: Option<AgentError>,
     persistence_error: Option<AgentError>,
@@ -1699,6 +1700,7 @@ impl Runtime {
             last_usage: None,
             published_usage: None,
             force_terminal: None,
+            authority_withdrawn: false,
             terminal: None,
             terminal_error: None,
             persistence_error: None,
@@ -1803,7 +1805,10 @@ impl Runtime {
     async fn withdraw_authority(&self, run: &RunId) {
         let mut state = self.shared.state.lock().await;
         if let Some(active) = state.active.as_mut().filter(|a| &a.run == run) {
-            active.terminal.get_or_insert(RunOutcome::Refused);
+            if active.terminal.is_none() {
+                active.terminal = Some(RunOutcome::Refused);
+                active.authority_withdrawn = true;
+            }
             active.token.cancel();
             active.explorations.cancel_all();
             active.wake.notify_one();
@@ -6577,8 +6582,11 @@ impl Runtime {
                             .filter(|error| error.category() == ErrorCategory::Cancelled)
                     }),
             )
-        } else if let Some(selected) = active.terminal {
-            (selected, active.terminal_error.clone())
+        } else if active.authority_withdrawn {
+            (
+                active.terminal.unwrap_or(RunOutcome::Refused),
+                active.terminal_error.clone(),
+            )
         } else {
             (outcome, error)
         };
@@ -12507,6 +12515,7 @@ mod cov_runtime_private {
             last_usage: None,
             published_usage: None,
             force_terminal: None,
+            authority_withdrawn: false,
             terminal: None,
             terminal_error: None,
             persistence_error: None,
@@ -14483,6 +14492,7 @@ mod cov_runtime_topup_private {
             last_usage: None,
             published_usage: None,
             force_terminal: None,
+            authority_withdrawn: false,
             terminal: None,
             terminal_error: None,
             persistence_error: None,
