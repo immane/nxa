@@ -45,7 +45,8 @@ revision/code state. Logs are local under `dist/26low.pRlpuX/`.
 | Peer v2 contract checker | PASS: 54 cases, 5 negotiation, 9 ready checks | `peer-contract.log` |
 | Mixed legacy Strict tests | server, headless stdio and TUI targeted regressions passed | prior targeted logs |
 | Core Clippy (`-D warnings`, lib + all targets) | passed for extensions/context/runtime/server | `clippy-final-all-targets.log` |
-| Signed DMG mounted checks | `scripts/check-macos-dmg.sh` passed | `final-dmg-check.log` |
+| Signed DMG mounted checks (Full variant) | `scripts/check-macos-dmg.sh` passed | `full-variant-final-check.log` |
+| Core/Server-minimal runtime checks | bare usage, `tui` refusal, `/health` and Web `503` passed | `minimal-tui.log`, `minimal-server-health.out` |
 | Python SDK tests | 21 passed | `final-python-sdk.log` |
 | TypeScript SDK + Goal tests on signed payload | 51 passed, 0 skipped | `final-ts-goal.log` |
 | Signed payload peer isolation check | PASS | `final-check-peer.log` |
@@ -83,17 +84,22 @@ the two test-only closure tuple annotations in
 - Previous temporary no-Container measurement for archive `3c6fa165`:
   signed DMG 1,417,054 B (57,506 B below the 1,474,560 B strict limit);
   historical Container-inclusive 26E–G image was 1,483,634 B (over limit).
-- Current working-tree implementation measurement (`HEAD 7bbc6aed` plus the
-  final Clippy-only test cleanup, existing uncommitted TUI render and
-  temporary packaging default): signed payload 4,359,488 B SHA-256
-  `b6e131cfbccae37398fc3b60fcbf6bd2a36c669df4e8675e7a05f3b1dbabb7bf`;
-  signed DMG 1,422,850 B SHA-256
-  `2eb18ae0590de05e3a270c0d183f052b34b302bb5b84ec209ce3ce6c08ed27a6`,
-  51,710 B below the strict limit and 2,850 B above the 1,420,000 B planning
-  target. Mounted checks passed. Both Rust payload and Swift launcher were
-  freshly built; a temporary VFS overlay worked around the local CLT duplicate
-  `SwiftBridging` module map without changing the SDK or source tree. This
-  does not settle final variant packaging, 26L or 26M.
+- Current two-variant measurement under the temporary no-Container default
+  (`dist/26variants-final.1798725008`), with fresh Rust payload and Swift
+  launcher (temporary VFS overlay for local CLT duplicate `SwiftBridging`):
+  - Full (`tui,web,app,session-tasks-internal`): signed payload 4,359,472 B
+    SHA-256 `b5111ad8b2920b11680751d6b72b90ef3fbac1b92db4130e0d286da724a82d32`;
+    signed DMG 1,422,590 B SHA-256
+    `0145cee90fb85b4bd971766b9518baac761caa39a09edbbec248e282d0b53079`;
+    51,970 B below the strict limit and 2,590 B above the planning target.
+  - Core/Server-minimal (`session-tasks-internal`): signed payload 3,092,640 B
+    SHA-256 `d6579c69e08c73f7edd2bfd99f96f555b8b2415e7e54fa435d17ee923c44cc29`;
+    signed DMG 1,064,022 B SHA-256
+    `9a26abc7d159482bc33950fa8dce557defb24fd0656153076eea02aa58bb78d7`;
+    410,538 B below the strict limit.
+  - `scripts/check-macos-dmg.sh` passed for Full. Minimal binary passed bare
+    usage, explicit `tui` refusal, `/health`, and Web `503` checks.
+  - This does not settle 26L or 26M.
 - The final read-only security review confirmed the response-review-before-
   retry fix (`7bbc6aed`) and reported no remaining blocker in the reviewed
   changes. `cargo clippy --all-targets -- -D warnings` passes for the affected
@@ -104,4 +110,8 @@ the two test-only closure tuple annotations in
   `ConnectionGrant` remain trusted embedder-host APIs, not default CLI/Server
   activation or v1 wire features. This matches Task 26's host-interface scope
   and avoids adding implicit authority paths.
+- Feature-gated surface variants are implemented in `nxa-cli` (`tui`, `web`,
+  `app`; `app` implies `web`), with `nxa-server/web` gating Web assets and
+  explicit `503` UI responses when disabled. The packaging script supports
+  `--variant full|core-minimal` and records the selected feature set.
 - Task 26J–26M and `0.7.0` release work have not started.

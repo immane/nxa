@@ -47,27 +47,30 @@ settle 26L extraction or 26M freeze decisions.
 
 ## Task 26E–26I — current implementation measurement (not final freeze)
 
-Built from `HEAD 7bbc6aed` plus the final Clippy-only test cleanup and
-existing uncommitted TUI render change, with the working-tree
-`--measurement-no-container` default (`FEATURES=session-tasks-internal`).
-Both the Rust payload and the Swift launcher were freshly built. Local
-Command Line Tools had duplicate `SwiftBridging` module maps; a temporary VFS
-overlay mapped the stale duplicate module map to an empty file only for
-`swiftc`, without changing the SDK or source tree.
+Built with the working-tree `--measurement-no-container` default
+(`FEATURES=session-tasks-internal`) and the existing uncommitted TUI render
+change. Both the Rust payload and the Swift launcher were freshly built.
+Local Command Line Tools had duplicate `SwiftBridging` module maps; a
+temporary VFS overlay mapped the stale duplicate module map to an empty file
+only for `swiftc`, without changing the SDK or source tree.
 
-| Artifact | Bytes | SHA-256 |
-| --- | ---: | --- |
-| Signed `Contents/Resources/nxa` | 4,359,488 | `b6e131cfbccae37398fc3b60fcbf6bd2a36c669df4e8675e7a05f3b1dbabb7bf` |
-| Repacked signed DMG | 1,422,850 | `2eb18ae0590de05e3a270c0d183f052b34b302bb5b84ec209ce3ce6c08ed27a6` |
+| Variant | Signed payload | Signed DMG | DMG SHA-256 |
+| --- | ---: | ---: | --- |
+| Full (`tui,web,app,session-tasks-internal`) | 4,359,472 B | 1,422,590 B | `0145cee90fb85b4bd971766b9518baac761caa39a09edbbec248e282d0b53079` |
+| Core/Server-minimal (`session-tasks-internal`) | 3,092,640 B | 1,064,022 B | `9a26abc7d159482bc33950fa8dce557defb24fd0656153076eea02aa58bb78d7` |
 
-The current image is 51,710 B below the strict 1,474,560 B gate and 2,850 B
-above the 1,420,000 B planning target. `scripts/check-macos-dmg.sh` passed
-(mounted install, strict signatures, CLI/PTY offline workflows, core coding
-workflow). `scripts/check-peer.py` passed against the signed payload, and the
-TypeScript SDK/Goal tests passed 51 tests with none skipped. This is
-implementation evidence under the temporary no-Container
-packaging default, not a controlled release comparison, and does not settle
-Task 26L/26M or the final Core/Server-minimal versus Full variant decision.
+Payload SHA-256: Full `b5111ad8b2920b11680751d6b72b90ef3fbac1b92db4130e0d286da724a82d32`;
+Core/Server-minimal `d6579c69e08c73f7edd2bfd99f96f555b8b2415e7e54fa435d17ee923c44cc29`.
+
+Full is 51,970 B below the strict 1,474,560 B gate; Core/Server-minimal is
+410,538 B below it. Full is 2,590 B above the 1,420,000 B planning target.
+`scripts/check-macos-dmg.sh` passed for Full (mounted install, strict
+signatures, CLI/PTY offline workflows, core coding workflow). The minimal
+binary was checked for bare usage, explicit `tui` refusal, live `/health`,
+explicit `503` Web unavailability, and its server log naming API-only mode.
+This is implementation evidence under the temporary no-Container packaging
+default, not a controlled release comparison, and does not settle Task
+26L/26M.
 
 ## Task 26D — Candidate 3 joint review
 
