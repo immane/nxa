@@ -116,8 +116,10 @@ the two test-only closure tuple annotations in
   Plugin v2 and MCP cannot call them; `ConnectionGrant` remains the
   process-local transport-owner boundary documented at
   `docs/contracts/08-peer-negotiation.md#host-composition-and-transport-boundaries-26f26i`.
-  The server host API compiles with `--all-targets` in both default and
-  feature-gated builds.
+  A host-owned synchronous transport can bridge
+  `ConnectionGrant::transport_token()` into the existing scoped HTTP header
+  contract, and dropping the owner revokes it. The server host API compiles
+  with `--all-targets` in both default and feature-gated builds.
 - Feature-gated surface variants are implemented in `nxa-cli` (`tui`, `web`,
   `app`; `app` implies `web`), with `nxa-server/web` gating Web assets and
   explicit `503` UI responses when disabled. The packaging script supports

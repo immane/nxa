@@ -1742,6 +1742,14 @@ impl ConnectionGrant {
         Ok(())
     }
 
+    /// Opaque credential for the host-owned synchronous transport that owns
+    /// this grant. Never hand it to asynchronous workers, logs or a map keyed
+    /// by peer-supplied IDs; dropping this owner revokes it.
+    #[must_use]
+    pub fn transport_token(&self) -> &str {
+        &self.token
+    }
+
     pub fn revoke(&self) -> bool {
         self.control.revoke(&self.token)
     }
@@ -3048,6 +3056,8 @@ mod tests {
             control.discover(owner.connection(), &installation()),
             Err(ControlError::Unauthorized)
         );
+        let transport = owner.transport_token().to_owned();
+        assert!(control.discover(&transport, &installation()).is_ok());
         let lease = owner
             .lease_session(Operation::SessionCreate, "same")
             .unwrap();
@@ -3061,6 +3071,10 @@ mod tests {
         owner.check_session(&work).unwrap();
         assert_eq!(sibling.check_session(&work), Err(ControlError::Forbidden));
         drop(owner);
+        assert_eq!(
+            control.discover(&transport, &installation()),
+            Err(ControlError::Unauthorized)
+        );
         assert!(!lease.owns("same", None));
         assert!(sibling_lease.owns("same", None));
         assert_eq!(reservation.admit(), Err(ControlError::Unauthorized));

@@ -373,10 +373,14 @@ these ports.
 
 `ConnectionGrant` is the process-local host transport-ownership API.
 `transport.check.v1` confers no runtime authority and scoped HTTP v1 retains
-its separate credential contract. A host-owned transport using
-`ConnectionGrant` must authenticate its own connections and must never select
-a handle from peer-supplied connection IDs or bearer secrets. No shipped
-default route infers connection identity or enables runtime operations.
+its separate credential contract. A host-owned synchronous transport may read
+`ConnectionGrant::transport_token` and bridge it into the existing scoped HTTP
+`X-NXA-Grant` header only on the connection it owns; it must authenticate its
+own connections, never persist or log the token, never hand the owner or token
+to asynchronous workers, and never select a handle from peer-supplied
+connection IDs or bearer secrets. Dropping the owner revokes the token. No
+shipped default route infers connection identity or enables runtime
+operations.
 Acceptance of 26F–26I therefore covers these primitives and their host tests
 without adding default CLI flags, implicit activation or a new v1 wire rule.
 
