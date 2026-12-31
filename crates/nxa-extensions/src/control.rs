@@ -3133,7 +3133,21 @@ mod tests {
             control.correlate_queued_run(&scope, "submitted", "run-3"),
             Err(ControlError::Conflict)
         );
+        let OperationReceipt::Reserved(ticket) = owner
+            .begin_operation(&target, "queued-after-revoke", b"input", None)
+            .unwrap()
+        else {
+            panic!("fresh second queue operation");
+        };
+        ticket.finish(Some((202, b"{}".to_vec()))).unwrap();
         assert!(control.revoke(&owner.token));
+        control
+            .correlate_queued_run(&scope, "queued-after-revoke", "run-late")
+            .unwrap();
+        let inspected = control
+            .inspect_operation(&scope, "queued-after-revoke")
+            .unwrap();
+        assert_eq!(inspected.correlation.run.as_deref(), Some("run-late"));
         control
             .correlate_queued_run(&scope, "queued", "run-1")
             .unwrap();
