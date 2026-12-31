@@ -87,18 +87,18 @@ the two test-only closure tuple annotations in
   signed DMG 1,417,054 B (57,506 B below the 1,474,560 B strict limit);
   historical Container-inclusive 26E–G image was 1,483,634 B (over limit).
 - Current two-variant measurement under the temporary no-Container default
-  (`dist/26variants-final.1798725008`), with fresh Rust payload and Swift
+  (`dist/26variants-host.1798728137`), with fresh Rust payload and Swift
   launcher (temporary VFS overlay for local CLT duplicate `SwiftBridging`):
-  - Full (`tui,web,app,session-tasks-internal`): signed payload 4,359,472 B
-    SHA-256 `b5111ad8b2920b11680751d6b72b90ef3fbac1b92db4130e0d286da724a82d32`;
-    signed DMG 1,422,590 B SHA-256
-    `0145cee90fb85b4bd971766b9518baac761caa39a09edbbec248e282d0b53079`;
-    51,970 B below the strict limit and 2,590 B above the planning target.
-  - Core/Server-minimal (`session-tasks-internal`): signed payload 3,092,640 B
-    SHA-256 `d6579c69e08c73f7edd2bfd99f96f555b8b2415e7e54fa435d17ee923c44cc29`;
-    signed DMG 1,022,726 B SHA-256
-    `6593c9908ed07ccf62773c297892ea3b7a760cda0dc252b2d71d790a434f3732`;
-    451,834 B below the strict limit. The packaged launcher is a C trampoline
+  - Full (`tui,web,app,session-tasks-internal`): signed payload 4,359,488 B
+    SHA-256 `d47369bb962562a8340e1578194fe5aaba18267bc75e294650d4552551a6dce3`;
+    signed DMG 1,424,290 B SHA-256
+    `2c9f140dea8371fe96fa40fc39b40fde2b5d31c7fe326d10439ca78215e0828f`;
+    50,270 B below the strict limit and 4,290 B above the planning target.
+  - Core/Server-minimal (`session-tasks-internal`): signed payload 3,092,656 B
+    SHA-256 `4d550376d97d4d99fcc4d4a4604e807b644411065f253cc5b654b8d015b47774`;
+    signed DMG 1,023,530 B SHA-256
+    `15c8704e171b8b67db9cb284000053f8e92e9ff384ebce36cb340db7331164d2`;
+    451,030 B below the strict limit. The packaged launcher is a C trampoline
     linked only to `libSystem` (no AppKit/WebKit); strict codesign and
     hdiutil verification passed, along with bare usage, explicit `tui`
     refusal, `/health`, and Web `503` checks.
