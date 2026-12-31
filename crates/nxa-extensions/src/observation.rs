@@ -945,6 +945,99 @@ mod tests {
     }
 
     #[test]
+    fn independent_v1_lifecycle_fixture_matches_projector_and_omits_from_legacy() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../extensions/protocol/fixtures/independent-v1.json"
+        ))
+        .expect("independent-v1 fixture is JSON");
+        assert_eq!(fixture["version"], 1);
+        assert_eq!(fixture["stream"], "independent-v1");
+        let epoch = fixture["epoch"].as_u64().expect("epoch");
+        assert_eq!(epoch, 7);
+        assert_eq!(fixture["session"], "session-one");
+        assert_eq!(fixture["run"], "run-one");
+        let cases = fixture["cases"].as_array().expect("cases");
+        assert_eq!(cases.len(), 8);
+
+        let mut events: Vec<RunEvent> = lifecycle_sample()
+            .into_iter()
+            .map(|(event, _)| event)
+            .collect();
+        let turn = TurnId::new("turn-one").unwrap();
+        events.push(run_event(
+            8,
+            EventPayload::ModelRequestStarted {
+                turn,
+                purpose: nxa_core::ModelRequestPurpose::Task,
+                estimated_input_tokens: Some(12),
+                raw_estimated_input_tokens: Some(12),
+                estimate_scale_millis: 1,
+                context_window_tokens: Some(4096),
+                context_trigger_percent: 80,
+                context_target_percent: 50,
+                compaction_strategy: nxa_core::ContextCompactionStrategy::Summarize,
+                max_output_tokens: Some(512),
+                projected_tool_outputs: 1,
+            },
+        ));
+
+        let mut opted = Projection::lifecycle(epoch, "session-one", "run-one");
+        let mut legacy = Projection::new(epoch, "session-one", "run-one");
+        let initial = started(0);
+        assert!(matches!(
+            opted.project(epoch, &initial),
+            Ok(ProjectionOutcome::Emitted(_))
+        ));
+        assert!(matches!(
+            legacy.project(epoch, &initial),
+            Ok(ProjectionOutcome::Emitted(_))
+        ));
+        for (index, (event, case)) in events.iter().zip(cases).enumerate() {
+            assert_eq!(
+                case["legacy"], "filtered",
+                "fixture must require legacy omission"
+            );
+            assert_eq!(
+                legacy.project(epoch, event).unwrap(),
+                ProjectionOutcome::Filtered,
+                "legacy projection must omit {}",
+                case["kind"]
+            );
+            let ProjectionOutcome::Emitted(projected) = opted.project(epoch, event).unwrap() else {
+                panic!("independent lifecycle projection omitted {}", case["kind"]);
+            };
+            assert_eq!(projected.kind, case["kind"].as_str().expect("fixture kind"));
+            assert!(!projected.terminal);
+            let actual = projected.to_json();
+            assert_eq!(actual, case["expected"]);
+            assert_eq!(actual["terminal"], false);
+            assert_eq!(actual["cursor"], index as u64 + 1);
+            assert_eq!(actual["source_sequence"], index as u64 + 1);
+            let serialized = serde_json::to_string(&actual).unwrap();
+            assert!(
+                !serialized.to_lowercase().contains("secret"),
+                "{} leaked sensitive data: {serialized}",
+                case["kind"]
+            );
+            for sensitive in case["sensitive"].as_array().expect("sensitive list") {
+                let sensitive = sensitive.as_str().expect("sensitive string");
+                assert!(
+                    !serialized.contains(sensitive),
+                    "{} leaked {sensitive:?}: {serialized}",
+                    case["kind"]
+                );
+            }
+        }
+        let next = usage(9);
+        let ProjectionOutcome::Emitted(legacy_usage) = legacy.project(epoch, &next).unwrap() else {
+            panic!("legacy projection resumes after filtered lifecycle events");
+        };
+        assert_eq!(legacy_usage.kind, "usage.updated");
+        assert_eq!(legacy_usage.cursor, 1);
+        assert_eq!(legacy_usage.source_sequence, 9);
+    }
+
+    #[test]
     fn projection_rejects_conflicting_duplicates_and_source_gaps() {
         let mut filtered = Projection::new(1, "session-one", "run-one");
         assert_eq!(

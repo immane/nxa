@@ -254,6 +254,7 @@ enum ReceiptState {
 struct Receipt {
     // Process-local proof, never reconstructed from a durable session ID.
     live_target: Option<Arc<()>>,
+    live_operation: Option<Operation>,
     operation_id: String,
     digest: [u8; 32],
     created_ms: u64,
@@ -609,6 +610,25 @@ impl ExtensionControl {
     #[must_use]
     pub fn now_ms(&self) -> u64 {
         self.inner.lock().expect("control lockable").now_ms
+    }
+
+    /// Bind a fresh generation to one authenticated host transport. The
+    /// transport owns this handle and must drop it on disconnect. Never
+    /// select a handle by a connection ID supplied in an incoming frame.
+    pub fn issue_connection(
+        self: &Arc<Self>,
+        spec: GrantSpec,
+    ) -> Result<ConnectionGrant, ControlError> {
+        // Keep public correlation IDs outside the hexadecimal bearer namespace.
+        let connection = format!("peer-{}", &random_token()?[..32]);
+        let installation = spec.installation.clone();
+        let token = self.issue(spec)?;
+        Ok(ConnectionGrant {
+            control: self.clone(),
+            connection,
+            installation,
+            token,
+        })
     }
 
     /// Issue an opaque grant token at the current logical clock. Only the
@@ -1139,6 +1159,7 @@ impl ExtensionControl {
                 } else {
                     record.receipts.push(Receipt {
                         live_target,
+                        live_operation: Some(operation),
                         operation_id: operation_id.to_owned(),
                         digest,
                         created_ms: now_ms,
@@ -1188,6 +1209,17 @@ impl ExtensionControl {
         operation: Operation,
         operation_id: &str,
     ) -> Result<(), ControlError> {
+        self.delivery_target(token, installation, operation, operation_id)
+            .map(drop)
+    }
+
+    fn delivery_target(
+        &self,
+        token: &str,
+        installation: &str,
+        operation: Operation,
+        operation_id: &str,
+    ) -> Result<Arc<()>, ControlError> {
         let inner = self.inner.lock().expect("control lockable");
         inner.ensure_available()?;
         let grant = authorize_locked(&inner, token, installation, operation, inner.now_ms)?;
@@ -1210,10 +1242,13 @@ impl ExtensionControl {
             .live_target
             .as_ref()
             .ok_or(ControlError::Forbidden)?;
-        if !grant.session_matches(session, identity) {
+        if receipt.live_operation != Some(operation)
+            || !matches!(receipt.state, ReceiptState::Finished { .. })
+            || !grant.session_matches(session, identity)
+        {
             return Err(ControlError::Forbidden);
         }
-        Ok(())
+        Ok(identity.clone())
     }
 
     fn correlate_operation(
@@ -1469,6 +1504,111 @@ impl ExtensionControl {
             .values()
             .map(|scope| scope.receipts.len())
             .sum()
+    }
+}
+
+/// Process-local transport owner. Neither the public correlation ID nor a
+/// session ID is a credential. Only scoped work, never the owner or its
+/// internal bearer, should be handed to asynchronous workers.
+pub struct ConnectionGrant {
+    control: Arc<ExtensionControl>,
+    connection: String,
+    installation: String,
+    token: String,
+}
+
+impl ConnectionGrant {
+    #[must_use]
+    pub fn connection(&self) -> &str {
+        &self.connection
+    }
+
+    pub fn discover(&self) -> Result<GrantView, ControlError> {
+        self.control.discover(&self.token, &self.installation)
+    }
+
+    pub fn lease_session(
+        &self,
+        operation: Operation,
+        session: &str,
+    ) -> Result<SessionLease, ControlError> {
+        self.control
+            .lease_session(&self.token, &self.installation, operation, session)
+    }
+
+    pub fn authorize_session(
+        &self,
+        operation: Operation,
+        session: &str,
+    ) -> Result<ScopedSession, ControlError> {
+        self.control
+            .authorize_session(&self.token, &self.installation, operation, session)
+    }
+
+    /// Verify a read or observation against the destination transport.
+    pub fn check_session(&self, target: &ScopedSession) -> Result<(), ControlError> {
+        if !Arc::ptr_eq(&self.control, &target.control) || self.token != target.token {
+            return Err(ControlError::Forbidden);
+        }
+        target.recheck()
+    }
+
+    /// Reserve an effect on an already bound session. Recheck the supplied
+    /// scope before dispatch and check delivery even for a replay.
+    pub fn begin_operation(
+        &self,
+        target: &ScopedSession,
+        operation_id: &str,
+        normalized: &[u8],
+        run: Option<String>,
+    ) -> Result<OperationReceipt, ControlError> {
+        self.check_session(target)?;
+        let receipt = self.control.begin_operation_correlated(
+            &self.token,
+            &self.installation,
+            target.operation,
+            operation_id,
+            normalized,
+            OperationCorrelation {
+                session: Some(target.session.clone()),
+                run,
+            },
+        )?;
+        if matches!(receipt, OperationReceipt::Replay { .. }) {
+            self.check_delivery(target, operation_id)?;
+        } else {
+            target.recheck()?;
+        }
+        Ok(receipt)
+    }
+
+    /// An operation response belongs to its original session incarnation.
+    pub fn check_delivery(
+        &self,
+        target: &ScopedSession,
+        operation_id: &str,
+    ) -> Result<(), ControlError> {
+        self.check_session(target)?;
+        let original = self.control.delivery_target(
+            &self.token,
+            &self.installation,
+            target.operation,
+            operation_id,
+        )?;
+        if !Arc::ptr_eq(&original, &target.identity) {
+            return Err(ControlError::Forbidden);
+        }
+        Ok(())
+    }
+
+    pub fn revoke(&self) -> bool {
+        self.control.revoke(&self.token)
+    }
+}
+
+impl Drop for ConnectionGrant {
+    fn drop(&mut self) {
+        self.revoke();
     }
 }
 
@@ -2420,6 +2560,7 @@ fn parse_ledger(value: &Value, reopened: bool) -> Result<Inner, ControlError> {
             }
             receipts.push(Receipt {
                 live_target: None,
+                live_operation: None,
                 operation_id,
                 digest: digest_array,
                 created_ms,
@@ -2752,6 +2893,92 @@ mod tests {
 
     fn installation() -> String {
         "a".repeat(64)
+    }
+
+    #[test]
+    fn connection_owner_is_not_a_bearer_and_disconnect_withdraws_pending_work() {
+        let control = Arc::new(ExtensionControl::new());
+        let owner = control.issue_connection(spec(0)).unwrap();
+        let mut other = spec(0);
+        other.principal = "reviewer".into();
+        let sibling = control.issue_connection(other).unwrap();
+        assert_ne!(owner.connection(), sibling.connection());
+        assert_eq!(
+            control.discover(owner.connection(), &installation()),
+            Err(ControlError::Unauthorized)
+        );
+        let lease = owner
+            .lease_session(Operation::SessionCreate, "same")
+            .unwrap();
+        let sibling_lease = sibling
+            .lease_session(Operation::SessionCreate, "same")
+            .unwrap();
+        let work = owner
+            .authorize_session(Operation::RunSubmit, "same")
+            .unwrap();
+        let mut reservation = control.reserve_run(&work).unwrap();
+        owner.check_session(&work).unwrap();
+        assert_eq!(sibling.check_session(&work), Err(ControlError::Forbidden));
+        drop(owner);
+        assert!(!lease.owns("same", None));
+        assert!(sibling_lease.owns("same", None));
+        assert_eq!(reservation.admit(), Err(ControlError::Unauthorized));
+        assert_eq!(work.recheck(), Err(ControlError::Unauthorized));
+        let mut next = spec(0);
+        next.generation = 2;
+        let replacement = control.issue_connection(next).unwrap();
+        assert_eq!(replacement.discover().unwrap().generation, 2);
+        assert!(
+            replacement
+                .authorize_session(Operation::RunSubmit, "same")
+                .is_err()
+        );
+        assert_eq!(
+            replacement.check_session(&work),
+            Err(ControlError::Forbidden)
+        );
+    }
+
+    #[test]
+    fn connection_receipt_requires_finished_operation_and_original_instance() {
+        let control = Arc::new(ExtensionControl::new());
+        let owner = control.issue_connection(spec(0)).unwrap();
+        let lease = owner
+            .lease_session(Operation::SessionCreate, "session")
+            .unwrap();
+        let target = owner
+            .authorize_session(Operation::RunSubmit, "session")
+            .unwrap();
+        let OperationReceipt::Reserved(ticket) = owner
+            .begin_operation(&target, "submit", b"input", None)
+            .unwrap()
+        else {
+            panic!("fresh operation");
+        };
+        assert_eq!(
+            owner.check_delivery(&target, "submit"),
+            Err(ControlError::Forbidden)
+        );
+        ticket.finish(Some((201, b"ok".to_vec()))).unwrap();
+        owner.check_delivery(&target, "submit").unwrap();
+        let cancel = owner
+            .authorize_session(Operation::RunCancel, "session")
+            .unwrap();
+        assert_eq!(
+            owner.check_delivery(&cancel, "submit"),
+            Err(ControlError::Forbidden)
+        );
+        drop(lease);
+        let _next = owner
+            .lease_session(Operation::SessionCreate, "session")
+            .unwrap();
+        let rebound = owner
+            .authorize_session(Operation::RunSubmit, "session")
+            .unwrap();
+        assert!(matches!(
+            owner.begin_operation(&rebound, "submit", b"input", None),
+            Err(ControlError::Forbidden)
+        ));
     }
 
     #[test]

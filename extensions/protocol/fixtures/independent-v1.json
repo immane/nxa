@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "stream": "independent-v1",
+  "requires": ["run.observe", "run.lifecycle.v1"],
+  "epoch": 7,
+  "session": "session-one",
+  "run": "run-one",
+  "cases": [
+    {
+      "kind": "run.steered",
+      "legacy": "filtered",
+      "sensitive": ["secret-request", "secret steering text"],
+      "expected": {
+        "epoch": 7,
+        "session": "session-one",
+        "run": "run-one",
+        "cursor": 1,
+        "source_sequence": 1,
+        "kind": "run.steered",
+        "terminal": false,
+        "detail": {}
+      }
+    },
+    {
+      "kind": "task.delivered",
+      "legacy": "filtered",
+      "sensitive": ["secret-job", "secret child result"],
+      "expected": {
+        "epoch": 7,
+        "session": "session-one",
+        "run": "run-one",
+        "cursor": 2,
+        "source_sequence": 2,
+        "kind": "task.delivered",
+        "terminal": false,
+        "detail": {}
+      }
+    },
+    {
+      "kind": "model.finished",
+      "legacy": "filtered",
+      "sensitive": [],
+      "expected": {
+        "epoch": 7,
+        "session": "session-one",
+        "run": "run-one",
+        "cursor": 3,
+        "source_sequence": 3,
+        "kind": "model.finished",
+        "terminal": false,
+        "detail": {"turn": "turn-one"}
+      }
+    },
+    {
+      "kind": "model.discarded",
+      "legacy": "filtered",
+      "sensitive": [],
+      "expected": {
+        "epoch": 7,
+        "session": "session-one",
+        "run": "run-one",
+        "cursor": 4,
+        "source_sequence": 4,
+        "kind": "model.discarded",
+        "terminal": false,
+        "detail": {"turn": "turn-one"}
+      }
+    },
+    {
+      "kind": "model.retrying",
+      "legacy": "filtered",
+      "sensitive": [],
+      "expected": {
+        "epoch": 7,
+        "session": "session-one",
+        "run": "run-one",
+        "cursor": 5,
+        "source_sequence": 5,
+        "kind": "model.retrying",
+        "terminal": false,
+        "detail": {"turn": "turn-one"}
+      }
+    },
+    {
+      "kind": "tool.started",
+      "legacy": "filtered",
+      "sensitive": ["call-secret", "secret args preview"],
+      "expected": {
+        "epoch": 7,
+        "session": "session-one",
+        "run": "run-one",
+        "cursor": 6,
+        "source_sequence": 6,
+        "kind": "tool.started",
+        "terminal": false,
+        "detail": {}
+      }
+    },
+    {
+      "kind": "tool.finished",
+      "legacy": "filtered",
+      "sensitive": ["call-secret", "secret tool result"],
+      "expected": {
+        "epoch": 7,
+        "session": "session-one",
+        "run": "run-one",
+        "cursor": 7,
+        "source_sequence": 7,
+        "kind": "tool.finished",
+        "terminal": false,
+        "detail": {}
+      }
+    },
+    {
+      "kind": "model.started",
+      "legacy": "filtered",
+      "sensitive": [],
+      "expected": {
+        "epoch": 7,
+        "session": "session-one",
+        "run": "run-one",
+        "cursor": 8,
+        "source_sequence": 8,
+        "kind": "model.started",
+        "terminal": false,
+        "detail": {"turn": "turn-one"}
+      }
+    }
+  ]
+}
