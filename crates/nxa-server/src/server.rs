@@ -8985,7 +8985,7 @@ mod tests {
         let spec = ToolSpec::new(
             ToolId::new("host_probe", M0_REVISION).expect("tool id"),
             "host-injected probe",
-            "{}",
+            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         )
         .expect("tool spec");
         let (mut server, _runtime) = server_with_gated_config();
