@@ -202,6 +202,9 @@ and fixtures in the contracts before freezing them.
   handles source loss and late subscribers. Opt-in independent SSE uses
   the committed runtime sequence alongside the operator stream. Run hooks
   and dispatch callbacks are under integration; joint validation is pending.
+  Child task gates now report to the frozen parent sink even when admitted
+  through a bare handle (`cf3049a9`). Independent stream withdrawal and
+  safe denial audit coverage remain under review.
 - [ ] **26F — Context.** Provide scoped reads and attributed contributions for
   instructions, documents, memory, references, tool evidence and proposed
   summaries. Enforce revision, expiry, deduplication, trust, priority and
@@ -210,6 +213,9 @@ and fixtures in the contracts before freezing them.
   another provider, a settled decision and revoked read access.
   In progress: host-scoped store, decision references and per-attempt model
   projection implemented; joint validation and revocation review pending.
+  The six-kind host projection and calibrated per-frame budget regressions
+  passed (`e9066395`). The store remains a trusted host integration point;
+  ordinary hook data cannot acquire instruction authority.
 - [ ] **26G — Session, run, agent and task control.** Verify create, list,
   inspect, history, restore, close, fork and safe rewind; submit, queue, steer,
   snapshot and cancel; constrained child creation, inspection, wait and stop.
@@ -225,7 +231,13 @@ and fixtures in the contracts before freezing them.
   ceilings, individual child cancellation, recoverable Unix history branches
   and same-supervisor foreground transfer. Host APIs require an explicit
   binding; the isolated transport check still grants no runtime operations.
-  Combined integration and size validation are pending.
+  The initial [combined size gate](../measurements.md#task-26eg--integrated-size-gate-failed)
+  failed at 1,483,634 B. Record the integrated 26I measurement even if it
+  exceeds the limit. Defer size recovery to the extraction and 26L review;
+  retain Container until public replacement evidence is available.
+  The queued-profile freeze regression passed (`71094f9c`), as did targeted
+  child cancellation without cancelling a sibling (`cf3049a9`). Joint
+  control and settlement review remains open.
 - [ ] **26H — Tools, models and execution.** Exercise dynamic tool discovery,
   registration, invocation, bounded results and removal alongside Plugin v2.
   Verify model discovery, generation, streaming and cancellation, a trusted
@@ -239,6 +251,12 @@ and fixtures in the contracts before freezing them.
   Reject scoped execution in a domain unable to enforce the caller's limits.
   Test same-name tool replacement and a session backend differing from the
   connection default, including backend loss without local fallback.
+  In progress: pinned tool, model and backend registrations, tracked mutation
+  capture/restore ports, shared launch validation and explicit Unix native
+  execution. Host adapters require separate trusted installation.
+  A trusted catalog selection generated through a real Chat Completions
+  adapter against loopback, then refused further requests after withdrawal
+  (`3cd600bd`). Execution backend and trust review remains open.
 - [ ] **26I — Authority and compatibility.** Test issuance, inspection,
   expiry, revocation and reconciliation by the appropriate principal. Bind
   grants to installation, connection, project, session instance, operations
@@ -253,6 +271,14 @@ and fixtures in the contracts before freezing them.
   Revoke the initiator while the decision provider remains authorized.
   Check both sides of the dispatch race, cross-principal session approval
   isolation, and mixed legacy Strict settings across active layers.
+  In progress: worker-side dispatch revalidation, provider cancellation,
+  exact decision-context settlement and independent grant checks. Combined
+  security tests and signed artifact checks remain open.
+  Dispatch and delivery regressions passed at `62221d04`: revocation before
+  run creation refunds quota and retains the refusal; after creation the host
+  retains 201 and run correlation while the caller receives 401. The durable
+  failure test confirms one provider request before a failed receipt commit,
+  interrupted recovery and no retry. Joint authority review remains open.
 
 ## 26J–M: Acceptance and release
 
