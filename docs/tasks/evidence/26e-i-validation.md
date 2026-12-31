@@ -47,6 +47,8 @@ revision/code state. Logs are local under `dist/26low.pRlpuX/`.
 | Core Clippy (`-D warnings`, lib + all targets) | passed for extensions/context/runtime/server | `clippy-final-all-targets.log` |
 | Signed DMG mounted checks (Full variant) | `scripts/check-macos-dmg.sh` passed | `full-variant-final-check.log` |
 | Core/Server-minimal runtime checks | bare usage, `tui` refusal, `/health` and Web `503` passed | `minimal-tui.log`, `minimal-server-health.out` |
+| Default Full feature surface tests | `nxa-server` lib 136, behavior 204, `nxa-cli` behavior 11 passed | `variant-surface-tests.log` |
+| Full / core-minimal compile checks | `cargo check -p nxa-cli` and minimal features both passed | `full-check.log`, `minimal-check-2.log` |
 | Python SDK tests | 21 passed | `final-python-sdk.log` |
 | TypeScript SDK + Goal tests on signed payload | 51 passed, 0 skipped | `final-ts-goal.log` |
 | Signed payload peer isolation check | PASS | `final-check-peer.log` |
