@@ -11804,6 +11804,9 @@ mod cov_live_wiring {
             SessionId::new("sess-display").expect("valid session"),
             config.clone(),
         );
+        // Production keeps the presentation model and shared selection in
+        // sync; attach_live mirrors the presentation model into the binding.
+        front.active_model = Some("ghost".to_owned());
         front.execution_report = Some(ExecutionReport::Unrestricted);
         let selection =
             RunSelection::from_handle(Arc::new(Mutex::new(selection_with(Some("ghost")))));
@@ -11822,6 +11825,7 @@ mod cov_live_wiring {
             SessionId::new("sess-unknown").expect("valid session"),
             config,
         );
+        unknown.active_model = Some("ghost".to_owned());
         unknown.execution_report = None;
         let selection =
             RunSelection::from_handle(Arc::new(Mutex::new(selection_with(Some("ghost")))));

@@ -631,7 +631,7 @@ impl ContributionStore {
         let mut live: Vec<&Contribution> = self
             .entries
             .values()
-            .filter(|entry| entry.expires_at_ms > now_ms && include(*entry))
+            .filter(|entry| entry.expires_at_ms > now_ms && include(entry))
             .collect();
         live.sort_by(|left, right| {
             right

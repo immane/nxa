@@ -2145,6 +2145,7 @@ mod cov_provider_private {
     #[test]
     fn is_cancelled_ors_live_token_and_legacy_snapshot() {
         let inactive = ProviderContext {
+            dependencies: Vec::new(),
             single_attempt: false,
             deadline_elapsed: Duration::ZERO,
             cancelled: false,
@@ -2158,6 +2159,7 @@ mod cov_provider_private {
         );
 
         let snapshot = ProviderContext {
+            dependencies: Vec::new(),
             single_attempt: false,
             deadline_elapsed: Duration::ZERO,
             cancelled: true,
@@ -2170,6 +2172,7 @@ mod cov_provider_private {
         let cancelled_token = CancellationToken::new();
         cancelled_token.cancel();
         let live = ProviderContext {
+            dependencies: Vec::new(),
             single_attempt: false,
             deadline_elapsed: Duration::ZERO,
             cancelled: false,
@@ -2180,6 +2183,7 @@ mod cov_provider_private {
         assert!(live.is_cancelled(), "cancelled live token alone cancels");
 
         let snapshot_over_live = ProviderContext {
+            dependencies: Vec::new(),
             single_attempt: false,
             deadline_elapsed: Duration::ZERO,
             cancelled: true,
@@ -2198,6 +2202,7 @@ mod cov_provider_private {
         let token = CancellationToken::new();
         token.cancel();
         let context = ProviderContext {
+            dependencies: Vec::new(),
             single_attempt: false,
             deadline_elapsed: Duration::ZERO,
             cancelled: false,
@@ -2214,6 +2219,7 @@ mod cov_provider_private {
     #[test]
     fn check_not_cancelled_ignores_private_deadline_state() {
         let context = ProviderContext {
+            dependencies: Vec::new(),
             single_attempt: false,
             deadline_elapsed: Duration::MAX,
             cancelled: false,

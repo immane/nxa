@@ -1214,8 +1214,10 @@ mod tests {
                 .unwrap();
         }
         assert!(!tracker.gaps_truncated());
-        let mut port = FakePort::default();
-        port.apply_effect = Some(EffectState::Unknown);
+        let port = FakePort {
+            apply_effect: Some(EffectState::Unknown),
+            ..FakePort::default()
+        };
         let workspace = std::sync::Arc::new(std::sync::Mutex::new((tracker, port)));
         let (tool, call, context) = tracked_fixture(&workspace);
         let outcome = tool.port().execute(&call, &context);

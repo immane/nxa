@@ -8711,6 +8711,8 @@ mod tests {
             observer: None,
             decision_provider: None,
             hooks: Arc::default(),
+            hook_reports: None,
+            task_hooks: Arc::default(),
             context_source: None,
             constraints: None,
             authority: None,

@@ -110,9 +110,10 @@ impl Server {
                 "exchange_start":record.item().starts_exchange()
             }));
         }
-        if !self.session(session).is_some_and(|live| {
-            Arc::ptr_eq(&live, &entry) && Self::extension_owned(&live, grant)
-        }) {
+        if !self
+            .session(session)
+            .is_some_and(|live| Arc::ptr_eq(&live, &entry) && Self::extension_owned(&live, grant))
+        {
             return extension_error(ControlError::Forbidden);
         }
         if scoped.recheck().is_err() {

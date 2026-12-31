@@ -200,12 +200,8 @@ fn executor() -> tokio::runtime::Runtime {
 }
 
 fn poll_once(future: &mut DecisionFuture) -> std::task::Poll<Option<DispatchPermit>> {
-    struct NoopWake;
-    impl std::task::Wake for NoopWake {
-        fn wake(self: Arc<Self>) {}
-    }
-    let waker = std::task::Waker::from(Arc::new(NoopWake));
-    let mut context = std::task::Context::from_waker(&waker);
+    let waker = std::task::Waker::noop();
+    let mut context = std::task::Context::from_waker(waker);
     std::future::Future::poll(future.as_mut(), &mut context)
 }
 
