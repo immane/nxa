@@ -8634,6 +8634,156 @@ mod tests {
         );
     }
 
+    #[test]
+    fn scoped_restore_replay_returns_before_a_later_gate_denial() {
+        use nxa_core::hooks::{HookFailure, HookOutcome, HookPoint, HookRegistration};
+        use nxa_core::{
+            ModelContextItem, RunId, STORE_FORMAT_REVISION, SessionCheckpoint, SessionStore,
+        };
+        use std::sync::atomic::AtomicBool;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "nxa-server-scoped-replay-{}-{nonce}",
+            std::process::id()
+        ));
+        let session = "sess-scoped-replay";
+        let store_root = directory.join("store");
+        let store = nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap();
+        let mut writer = store.for_project("default").unwrap();
+        writer
+            .initialize_session(
+                &SessionCheckpoint::new(
+                    SessionId::new(session).unwrap(),
+                    STORE_FORMAT_REVISION,
+                    1,
+                    Vec::new(),
+                    WEB_PROFILE,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        writer
+            .append_source_items(
+                &SessionId::new(session).unwrap(),
+                &RunId::new("run-scoped-replay").unwrap(),
+                &[ModelContextItem::user_text("saved task").unwrap()],
+            )
+            .unwrap();
+        drop(writer);
+        drop(store);
+
+        let (mut server, _runtime) = server_with_gated_config();
+        let mut config = UserConfig::default_config();
+        config
+            .add_provider(
+                ProviderProfile::new_with_protocol(
+                    "mock",
+                    "Mock",
+                    AdapterKind::Direct,
+                    nxa_config::ProtocolKind::ChatCompletions,
+                    Some("http://127.0.0.1:1/v1".to_owned()),
+                    CredentialRef::env_var("HOME").expect("credential ref"),
+                    "mock-model",
+                )
+                .expect("provider"),
+            )
+            .expect("provider admits");
+        config
+            .add_model(ModelEntry::new("m", "mock", "mock-model").expect("model"))
+            .expect("model admits");
+        server.set_config(config, None);
+        server
+            .set_tools_mode(ToolsMode::RealFiles {
+                root: directory.clone(),
+            })
+            .unwrap();
+        server.set_session_store(SessionStoreHandle::new(Box::new(
+            nxa_session::DirectorySessionStore::open_unified(&store_root).unwrap(),
+        )));
+        let allowed = Arc::new(AtomicBool::new(true));
+        let hook_allowed = Arc::clone(&allowed);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::clone(&calls);
+        let hook = SessionHook {
+            registration: HookRegistration::new(
+                "restore",
+                HookPoint::BeforeSessionRestore,
+                true,
+                5_000,
+            )
+            .unwrap(),
+            invoke: Arc::new(move |_| {
+                hook_calls.fetch_add(1, Ordering::SeqCst);
+                let allowed = hook_allowed.load(Ordering::SeqCst);
+                Box::pin(async move {
+                    if allowed {
+                        Ok(HookOutcome::Continue)
+                    } else {
+                        Err(HookFailure::Disconnected)
+                    }
+                })
+            }),
+        };
+        server.set_session_lifecycle(Arc::new(
+            SessionLifecycle::new(vec![hook], std::sync::mpsc::sync_channel(2).0).unwrap(),
+        ));
+        let control = Arc::new(nxa_extensions::control::ExtensionControl::new());
+        control.set_now(0).unwrap();
+        let token = control
+            .issue(nxa_extensions::control::GrantSpec {
+                principal: "planner".into(),
+                installation: "a".repeat(64),
+                generation: 1,
+                project: "default".into(),
+                models: vec!["m".into()],
+                operations: std::collections::BTreeSet::from([
+                    nxa_extensions::control::Operation::SessionRestore,
+                ]),
+                max_sessions: 1,
+                max_runs: 1,
+                expires_ms: 50_000,
+            })
+            .unwrap();
+        server.set_extension_control(Arc::clone(&control));
+        let server = Arc::new(server);
+        let request = extension_test_request(
+            "POST",
+            &format!("/extensions/v1/sessions/{session}/restore"),
+            &token,
+            Some("restore-replay"),
+            r#"{"provider":"mock","model":"m"}"#,
+        );
+        let first = server.extension_route(&request, &control);
+        assert_eq!(
+            first.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&first.body)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        allowed.store(false, Ordering::SeqCst);
+        let replay = server.extension_route(&request, &control);
+        assert_eq!(
+            replay.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&replay.body)
+        );
+        assert_eq!(replay.body, first.body);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "replay must return before the fresh-dispatch lifecycle gate"
+        );
+        drop(server);
+        drop(_runtime);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
     /// A JSON submit body naming the given optional selection fields.
     fn submit_body(provider: Option<&str>, model: Option<&str>) -> Value {
         let mut body = serde_json::Map::new();
