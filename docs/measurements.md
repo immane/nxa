@@ -63,7 +63,9 @@ unchanged across that range. The Rust payload was freshly built.
 The current image is 51,710 B below the strict 1,474,560 B gate and 2,850 B
 above the 1,420,000 B planning target. `scripts/check-macos-dmg.sh` passed
 (mounted install, strict signatures, CLI/PTY offline workflows, core coding
-workflow). This is implementation evidence under the temporary no-Container
+workflow). `scripts/check-peer.py` passed against the signed payload, and the
+TypeScript SDK/Goal tests passed 51 tests with none skipped. This is
+implementation evidence under the temporary no-Container
 packaging default, not a controlled release comparison, and does not settle
 Task 26L/26M or the final Core/Server-minimal versus Full variant decision.
 

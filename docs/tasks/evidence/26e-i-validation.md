@@ -46,6 +46,9 @@ revision/code state. Logs are local under `dist/26low.pRlpuX/`.
 | Mixed legacy Strict tests | server, headless stdio and TUI targeted regressions passed | prior targeted logs |
 | Core library Clippy (`-D warnings`) | passed for extensions/context/runtime/server libs | `clippy-final-lib.log` |
 | Signed DMG mounted checks | `scripts/check-macos-dmg.sh` passed | `final-dmg-check.log` |
+| Python SDK tests | 21 passed | `final-python-sdk.log` |
+| TypeScript SDK + Goal tests on signed payload | 51 passed, 0 skipped | `final-ts-goal.log` |
+| Signed payload peer isolation check | PASS | `final-check-peer.log` |
 
 `cargo clippy --all-targets -- -D warnings` still reports two pre-existing
 test-only `type_complexity` warnings in `crates/nxa-extensions/src/decision.rs`
@@ -92,6 +95,9 @@ an explicit final-validation item rather than suppressed.
   prior measurement because local Command Line Tools `swiftc` has duplicate
   `SwiftBridging` module maps; its source and packaging inputs are unchanged.
   This does not settle final variant packaging, 26L or 26M.
+- The final read-only security review confirmed the response-review-before-
+  retry fix (`7bbc6aed`) and reported no remaining blocker in the reviewed
+  changes.
 - Host composition for scoped context/decision primitives, a shipped
   transport using `ConnectionGrant`, and trusted external provider/backend
   installation remain host-API integration risks for final acceptance.
