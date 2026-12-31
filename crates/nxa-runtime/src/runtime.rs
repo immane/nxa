@@ -3616,6 +3616,19 @@ impl Runtime {
                         stream_overflow.load(Ordering::SeqCst),
                     )
                     .await?;
+                    self.review(
+                        run,
+                        HookPoint::AfterModelResponse,
+                        None,
+                        HookReview::Model {
+                            validated: response_validated,
+                            failed: matches!(events.last(), Some(ProviderEvent::Failed(_))),
+                        },
+                    )
+                    .await?;
+                    if !self.authorized() {
+                        return Err(Terminal::refused());
+                    }
                     // Only joined access failures may replay this prepared
                     // request. Task output must be absent; summary text is
                     // private staging and can be discarded without replaying
@@ -3700,19 +3713,6 @@ impl Runtime {
                             apply_control_outcome(active, outcome);
                             continue;
                         }
-                    }
-                    self.review(
-                        run,
-                        HookPoint::AfterModelResponse,
-                        None,
-                        HookReview::Model {
-                            validated: response_validated,
-                            failed: matches!(events.last(), Some(ProviderEvent::Failed(_))),
-                        },
-                    )
-                    .await?;
-                    if !self.authorized() {
-                        return Err(Terminal::refused());
                     }
                     let result = self
                         .ingest_model_batch(run, &turn, events, &mut prefix)
@@ -14716,6 +14716,58 @@ mod cov_runtime_topup_private {
             bed.provider.requests.lock().unwrap().len(),
             1,
             "a summary must not replay an exhausted adapter schedule"
+        );
+    }
+
+    #[test]
+    fn after_model_response_hook_denies_before_summary_retry_schedule() {
+        use nxa_core::hooks::{HookFailure, HookRegistration};
+
+        let failure = vec![ProviderEvent::Failed(
+            AgentError::new(
+                ErrorCategory::Timeout,
+                "summary provider timed out",
+                RetryGuidance::RetryAfterBackoff,
+            )
+            .unwrap(),
+        )];
+        let bed = make_bed(
+            Limits::m0_test(),
+            true,
+            vec![failure, stop_turn("must not run")],
+            None,
+            None,
+        );
+        let hook = RunHook {
+            registration: HookRegistration::with_default_timeout(
+                "deny-after-response",
+                HookPoint::AfterModelResponse,
+                true,
+            )
+            .unwrap(),
+            invoke: Arc::new(|_, _, _, review| {
+                assert!(matches!(review, HookReview::Model { failed: true, .. }));
+                Box::pin(async { Err(HookFailure::Disconnected) })
+            }),
+        };
+        let runtime = bed.runtime.clone().with_run_hooks(vec![hook]).unwrap();
+        let run = run_id("summary-response-hook-denial");
+        test_rt().block_on(async {
+            let mut active = active_for(&run);
+            active.pending_compaction = Some(context_compaction::PendingCompaction::test_chunk(
+                "one historical chunk",
+            ));
+            install(&bed, active).await;
+            let terminal = runtime
+                .on_calling_model(&run)
+                .await
+                .expect_err("required response review must stop the retry");
+            assert_eq!(terminal.outcome, RunOutcome::Refused);
+        });
+        assert_eq!(
+            bed.provider.requests.lock().unwrap().len(),
+            1,
+            "denied response review must prevent a second summary attempt"
         );
     }
 

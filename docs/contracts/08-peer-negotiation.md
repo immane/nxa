@@ -313,7 +313,9 @@ result review.
 diagnostics to the trusted host. When `BeforeModelRequest` or
 `AfterModelResponse` gates are registered, optimized parallel summary-map and
 background summary workers are disabled so every summary request and result
-passes through the same ordered gates as a normal model attempt. Escalation is supported only at tool and
+passes through the same ordered gates as a normal model attempt. The
+`AfterModelResponse` review runs before provider recovery retry selection, so
+a required denial prevents another attempt. Escalation is supported only at tool and
 mutation gates with an existing approval route. `BeforeFileMutation` is
 conservative: it also gates process and unclassified calls that could write
 files. A gate is not evidence of checkpoint capture; only the tracked
