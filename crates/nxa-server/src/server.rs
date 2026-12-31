@@ -320,6 +320,7 @@ struct ExtensionQueueScope {
     installation: String,
     session: String,
     profile: Option<nxa_extensions::profiles::ResolvedProfile>,
+    operation_id: Option<String>,
 }
 
 /// Installed by the operator before serving. Resolve at admission, not when
@@ -5561,6 +5562,17 @@ impl Server {
             );
             *session.last_run.lock().expect("last run lockable") = Some(run.clone());
             if let Some(scope) = extension_scope.as_ref() {
+                if let (Some(operation_id), Some(control)) = (
+                    scope.operation_id.as_deref(),
+                    self.extension_control.as_ref(),
+                ) {
+                    let _ = control.correlate_queued_run(
+                        &scope.token,
+                        &scope.installation,
+                        operation_id,
+                        run.as_str(),
+                    );
+                }
                 let mut runs = session
                     .extension_runs
                     .lock()

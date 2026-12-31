@@ -791,6 +791,109 @@ impl ExtensionControl {
         Err(ControlError::Conflict)
     }
 
+    /// Host-only eventual run correlation for an accepted queued prompt.
+    /// Only a pending queue operation or its finished `202` receipt may gain
+    /// one run identity; a replay with a different run conflicts.
+    pub fn correlate_queued_run(
+        &self,
+        token: &str,
+        installation: &str,
+        operation_id: &str,
+        run: &str,
+    ) -> Result<(), ControlError> {
+        if !valid_id(operation_id) || !valid_id(run) {
+            return Err(ControlError::Invalid);
+        }
+        let update = OperationCorrelation {
+            session: None,
+            run: Some(run.to_owned()),
+        };
+        validate_correlation(&update)?;
+        let mut inner = self.inner.lock().expect("control lockable");
+        inner.ensure_available()?;
+        let now_ms = inner.now_ms;
+        let scope_key =
+            authorize_locked(&inner, token, installation, Operation::QueueAdd, now_ms)?.scope();
+        let other_scope_bytes: usize = inner
+            .scopes
+            .iter()
+            .filter(|(key, _)| **key != scope_key)
+            .map(|(_, scope)| scope.receipt_bytes())
+            .sum();
+        let (merged, scope_base) = {
+            let scope = inner.scopes.get(&scope_key).ok_or(ControlError::Conflict)?;
+            let receipt = scope
+                .receipts
+                .iter()
+                .find(|receipt| receipt.operation_id == operation_id)
+                .ok_or(ControlError::Conflict)?;
+            let eligible = matches!(receipt.state, ReceiptState::Pending)
+                || matches!(receipt.state, ReceiptState::Finished { status: 202, .. });
+            if !eligible
+                || receipt
+                    .live_operation
+                    .is_some_and(|operation| operation != Operation::QueueAdd)
+            {
+                return Err(ControlError::Conflict);
+            }
+            let mut merged = receipt.correlation.clone();
+            merge_correlation(&mut merged, &update)?;
+            (merged, scope.receipt_bytes())
+        };
+        let old_bytes = inner
+            .scopes
+            .get(&scope_key)
+            .and_then(|scope| {
+                scope
+                    .receipts
+                    .iter()
+                    .find(|receipt| receipt.operation_id == operation_id)
+            })
+            .map_or(0, |receipt| {
+                receipt.correlation.session.as_ref().map_or(0, String::len)
+                    + receipt.correlation.run.as_ref().map_or(0, String::len)
+            });
+        let new_bytes = merged.session.as_ref().map_or(0, String::len)
+            + merged.run.as_ref().map_or(0, String::len);
+        let delta = new_bytes.saturating_sub(old_bytes);
+        if scope_base.saturating_add(delta) > MAX_RECEIPT_BYTES
+            || other_scope_bytes
+                .saturating_add(scope_base)
+                .saturating_add(delta)
+                > MAX_LEDGER_BYTES
+        {
+            return Err(ControlError::Limit);
+        }
+        let (prior_correlation, prior_state) = {
+            let scope = inner
+                .scopes
+                .get_mut(&scope_key)
+                .ok_or(ControlError::Conflict)?;
+            let receipt = scope
+                .receipts
+                .iter_mut()
+                .find(|receipt| receipt.operation_id == operation_id)
+                .ok_or(ControlError::Conflict)?;
+            let prior_correlation = receipt.correlation.clone();
+            let prior_state = receipt.state.clone();
+            receipt.correlation = merged;
+            (prior_correlation, prior_state)
+        };
+        if let Err(error) = inner.commit() {
+            if let Some(scope) = inner.scopes.get_mut(&scope_key)
+                && let Some(receipt) = scope
+                    .receipts
+                    .iter_mut()
+                    .find(|receipt| receipt.operation_id == operation_id)
+            {
+                receipt.correlation = prior_correlation;
+                receipt.state = prior_state;
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Host-only reconciliation of one interrupted entry. Reconciliation never
     /// dispatches or re-arms an operation.
     pub fn reconcile_operation(
@@ -2936,6 +3039,61 @@ mod tests {
         assert_eq!(
             replacement.check_session(&work),
             Err(ControlError::Forbidden)
+        );
+    }
+
+    #[test]
+    fn queued_receipt_gains_one_eventual_run_and_rejects_other_operations() {
+        let control = Arc::new(ExtensionControl::new());
+        control.set_now(1_000).unwrap();
+        let mut grant = spec(1_000);
+        grant.operations.insert(Operation::QueueAdd);
+        grant.expires_ms = 50_000;
+        let owner = control.issue_connection(grant).unwrap();
+        let _lease = owner
+            .lease_session(Operation::SessionCreate, "session")
+            .unwrap();
+        let target = owner
+            .authorize_session(Operation::QueueAdd, "session")
+            .unwrap();
+        let OperationReceipt::Reserved(ticket) = owner
+            .begin_operation(&target, "queued", b"input", None)
+            .unwrap()
+        else {
+            panic!("fresh queue operation");
+        };
+        ticket.finish(Some((202, b"{}".to_vec()))).unwrap();
+        control
+            .correlate_queued_run(&owner.token, &installation(), "queued", "run-1")
+            .unwrap();
+        let scope = OperationScope {
+            principal: "planner".into(),
+            installation: installation(),
+            generation: 1,
+        };
+        let inspected = control.inspect_operation(&scope, "queued").unwrap();
+        assert_eq!(inspected.correlation.run.as_deref(), Some("run-1"));
+        control
+            .correlate_queued_run(&owner.token, &installation(), "queued", "run-1")
+            .unwrap();
+        assert_eq!(
+            control.correlate_queued_run(&owner.token, &installation(), "queued", "run-2"),
+            Err(ControlError::Conflict)
+        );
+
+        let submit = owner
+            .authorize_session(Operation::RunSubmit, "session")
+            .unwrap();
+        let OperationReceipt::Reserved(ticket) = owner
+            .begin_operation(&submit, "submitted", b"input", None)
+            .unwrap()
+        else {
+            panic!("fresh submit operation");
+        };
+        ticket.finish(Some((201, b"{}".to_vec()))).unwrap();
+        assert_eq!(
+            control.correlate_queued_run(&owner.token, &installation(), "submitted", "run-3"),
+            Err(ControlError::Conflict)
         );
     }
 

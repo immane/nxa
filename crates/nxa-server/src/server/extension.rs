@@ -47,6 +47,13 @@ pub(super) trait Adapter: Send + Sync {
         stream: &mut TcpStream,
     ) -> Option<Response>;
     fn live(&self, scope: &ExtensionQueueScope) -> bool;
+    fn correlate_queued_run(
+        &self,
+        token: &str,
+        installation: &str,
+        operation_id: &str,
+        run: &str,
+    ) -> Result<(), nxa_extensions::control::ControlError>;
     fn prepare(
         &self,
         scope: &ExtensionQueueScope,
@@ -79,6 +86,22 @@ impl Adapter for Arc<nxa_extensions::control::ExtensionControl> {
             &scope.session,
         )
         .is_ok()
+    }
+
+    fn correlate_queued_run(
+        &self,
+        token: &str,
+        installation: &str,
+        operation_id: &str,
+        run: &str,
+    ) -> Result<(), nxa_extensions::control::ControlError> {
+        nxa_extensions::control::ExtensionControl::correlate_queued_run(
+            self.as_ref(),
+            token,
+            installation,
+            operation_id,
+            run,
+        )
     }
 
     fn prepare(
@@ -1001,6 +1024,9 @@ impl Server {
                     installation: installation.to_owned(),
                     session: (*session).to_owned(),
                     profile: resolved,
+                    operation_id: (mode == 1)
+                        .then(|| request.header("x-nxa-operation").map(str::to_owned))
+                        .flatten(),
                 });
                 if let Some(run) = &steer_run
                     && !Self::extension_run_owned(&entry, run, grant, installation, session)
@@ -1760,6 +1786,7 @@ mod tests {
                 installation: installation.clone(),
                 session: session.clone(),
                 profile: None,
+                operation_id: None,
             },
         ));
         let command = SubmitCommand::new(

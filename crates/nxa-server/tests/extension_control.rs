@@ -1066,6 +1066,25 @@ fn scoped_profile_resolver_freezes_queued_scope_against_later_denial() {
         2,
         "queued run must not re-resolve its frozen profile"
     );
+    let queued_receipt = control
+        .inspect_operation(
+            &OperationScope {
+                principal: "planner".into(),
+                installation: INSTALLATION.into(),
+                generation: 1,
+            },
+            "queue-profile-scope",
+        )
+        .expect("queued receipt");
+    assert_eq!(
+        queued_receipt.state,
+        ReceiptInspection::Finished { status: 202 }
+    );
+    assert_eq!(
+        queued_receipt.correlation.run.as_deref(),
+        Some(queued_run.as_str()),
+        "a queued 202 receipt records its eventually minted run"
+    );
     assert_eq!(
         wait_bearer_finalized(port, session, &queued_run)["outcome"],
         "completed"
