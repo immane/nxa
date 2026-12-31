@@ -320,6 +320,7 @@ struct ExtensionQueueScope {
     installation: String,
     session: String,
     profile: Option<nxa_extensions::profiles::ResolvedProfile>,
+    operation_scope: nxa_extensions::control::OperationScope,
     operation_id: Option<String>,
 }
 
@@ -756,6 +757,8 @@ pub struct Server {
     #[cfg(test)]
     extension_before_submit_finish: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
+    extension_before_insert: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
     extension_after_terminal_consumed: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     stream_before_attach: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -1003,6 +1006,8 @@ impl Server {
             extension_before_dispatch: None,
             #[cfg(test)]
             extension_before_submit_finish: None,
+            #[cfg(test)]
+            extension_before_insert: None,
             #[cfg(test)]
             extension_after_terminal_consumed: None,
             #[cfg(test)]
@@ -1502,9 +1507,10 @@ impl Server {
         project: Option<&str>,
         delegation: bool,
     ) -> Result<String, SessionError> {
-        self.restore_session_owned(id, provider, model, project, delegation, None)
+        self.restore_session_owned(id, provider, model, project, delegation, None, false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn restore_session_owned(
         &self,
         id: &str,
@@ -1513,6 +1519,7 @@ impl Server {
         project: Option<&str>,
         delegation: bool,
         extension_owner: Option<extension::Owner>,
+        lifecycle_checked: bool,
     ) -> Result<String, SessionError> {
         let Some(store) = self.session_store.clone() else {
             return Err(SessionError::new(409, "session persistence is not enabled"));
@@ -1554,8 +1561,10 @@ impl Server {
         }
         // An already-open session returned above without publication. Gate
         // actual restores before reading saved state or replacing an idle
-        // instance, and recheck ownership after the hook.
-        if let Some(lifecycle) = &self.lifecycle {
+        // instance, and recheck ownership after the hook. HTTP routes that
+        // pre-gate before binding lookup pass `lifecycle_checked` so one
+        // restore invokes the hook once.
+        if !lifecycle_checked && let Some(lifecycle) = &self.lifecycle {
             lifecycle.check(&self.handle, &session, true)?;
         }
         extension::check_owner(&extension_owner, &session)?;
@@ -2586,9 +2595,56 @@ impl Server {
                     Ok(delegation) => delegation,
                     Err(response) => return Some(response),
                 };
+                let success = |token: String, project: Option<&str>| {
+                    json_response(
+                        200,
+                        body_json(serde_json::json!({
+                            "session": token,
+                            "execution": self.session(&token).map(|s| s.execution.clone()),
+                            "restored": true,
+                            "project": project,
+                            "delegation": self.session_delegation(&token),
+                            "writable_helpers": self.session_writable_helpers(&token),
+                        })),
+                    )
+                };
+                let open_project = self
+                    .sessions
+                    .lock()
+                    .expect("sessions lockable")
+                    .get(session)
+                    .and_then(|existing| {
+                        (existing.extension_owner.is_none()
+                            && existing.provider.as_deref() == provider
+                            && existing.model.as_deref() == model
+                            && existing.delegation == delegation
+                            && (project.is_none() || project == existing.project.as_deref()))
+                        .then(|| existing.project.clone())
+                    });
+                if let Some(open_project) = open_project {
+                    return Some(
+                        match self.restore_session(
+                            session,
+                            provider,
+                            model,
+                            open_project.as_deref(),
+                            delegation,
+                        ) {
+                            Ok(token) => success(token, open_project.as_deref()),
+                            Err(error) => error_response(error.status(), error.message()),
+                        },
+                    );
+                }
+                let Ok(session_id) = SessionId::new(session) else {
+                    return Some(error_response(400, "invalid session"));
+                };
+                if let Some(lifecycle) = &self.lifecycle
+                    && let Err(error) = lifecycle.check(&self.handle, &session_id, true)
+                {
+                    return Some(error_response(error.status(), error.message()));
+                }
                 let binding = if let Some(store)=self.session_store.as_ref().filter(|s|s.indexed()){
-                    let Ok(id)=SessionId::new(session) else{return Some(error_response(400, "invalid session"))};
-                    match store.saved_identity(&id){
+                    match store.saved_identity(&session_id){
                         Ok(Some((project,_,_))) if project==DEFAULT_PROJECT_ID && self.catalog_root().is_none()=>Some(None),
                         Ok(Some((project,_,_)))=>Some(Some(project)),
                         Ok(None)=>return Some(error_response(404, "saved session was not found")),
@@ -2607,18 +2663,16 @@ impl Server {
                     return Some(error_response(409, "requested project conflicts with the saved project"));
                 }
                 let project = self.session_project(binding.as_ref().map_or(project, |bound| bound.as_deref()));
-                match self.restore_session(session, provider, model, project, delegation) {
-                    Ok(token) => Some(json_response(
-                        200,
-                        body_json(serde_json::json!({
-                            "session": token,
-                            "execution": self.session(&token).map(|s| s.execution.clone()),
-                            "restored": true,
-                            "project": project,
-                            "delegation": self.session_delegation(&token),
-                            "writable_helpers": self.session_writable_helpers(&token),
-                        })),
-                    )),
+                match self.restore_session_owned(
+                    session,
+                    provider,
+                    model,
+                    project,
+                    delegation,
+                    None,
+                    true,
+                ) {
+                    Ok(token) => Some(success(token, project)),
                     Err(error) => Some(error_response(error.status(), error.message())),
                 }
             }
@@ -4831,6 +4885,12 @@ impl Server {
             if !inbox.has_room(command.input.len()) {
                 return Some(error_response(409, INBOX_FULL_MESSAGE));
             }
+            if !self.extension_insertion_authorized(session, extension_scope.as_ref()) {
+                return Some(error_response(
+                    401,
+                    "extension grant no longer authorizes queued work",
+                ));
+            }
             let receipt = {
                 let runtime = session.runtime.lock().expect("runtime lockable");
                 self.handle
@@ -4842,6 +4902,12 @@ impl Server {
                     "the run no longer accepts steering; send again to queue",
                 ));
             };
+            if !self.extension_insertion_authorized(session, extension_scope.as_ref()) {
+                return Some(error_response(
+                    401,
+                    "extension grant no longer authorizes queued work",
+                ));
+            }
             let response = inbox_steering(&id);
             inbox
                 .waiting
@@ -4861,6 +4927,12 @@ impl Server {
         {
             let response = match queue_id {
                 Some(id) => {
+                    if !self.extension_insertion_authorized(session, extension_scope.as_ref()) {
+                        return Some(error_response(
+                            401,
+                            "extension grant no longer authorizes queued work",
+                        ));
+                    }
                     let decision = inbox.push(
                         id.clone(),
                         InboxInput::User(command, skill, allow_helper_edits),
@@ -5034,6 +5106,18 @@ impl Server {
                 .extension_control
                 .as_ref()
                 .is_some_and(|adapter| adapter.live(scope))
+    }
+
+    fn extension_insertion_authorized(
+        &self,
+        session: &Arc<Session>,
+        scope: Option<&ExtensionQueueScope>,
+    ) -> bool {
+        #[cfg(test)]
+        if let Some(gate) = &self.extension_before_insert {
+            gate();
+        }
+        scope.is_none_or(|scope| self.extension_queue_live(session, scope))
     }
 
     #[cfg(all(
@@ -5346,6 +5430,13 @@ impl Server {
             {
                 if snapshot.lifecycle() == nxa_core::RunLifecycle::Active {
                     if queue_if_busy && let Some(id) = queue_id {
+                        if !self.extension_insertion_authorized(session, extension_scope.as_ref()) {
+                            drop(runtime);
+                            return error_response(
+                                401,
+                                "extension grant no longer authorizes queued work",
+                            );
+                        }
                         let decision = inbox.push(id.clone(), input, extension_scope.clone());
                         let response = inbox_decision_response(Some(&id), decision);
                         drop(runtime);
@@ -5525,6 +5616,11 @@ impl Server {
             && reply.reply() == CommandReply::Busy
             && let (Some(id), Some(input @ InboxInput::User(..))) = (&queue_id, &original)
         {
+            if !self.extension_insertion_authorized(session, extension_scope.as_ref()) {
+                drop(run_models);
+                drop(runtime);
+                return error_response(401, "extension grant no longer authorizes queued work");
+            }
             let decision = inbox.push(id.clone(), input.clone(), extension_scope);
             let response = inbox_decision_response(Some(id), decision);
             drop(run_models);
@@ -5565,12 +5661,15 @@ impl Server {
                 if let (Some(operation_id), Some(control)) = (
                     scope.operation_id.as_deref(),
                     self.extension_control.as_ref(),
-                ) {
-                    let _ = control.correlate_queued_run(
-                        &scope.token,
-                        &scope.installation,
-                        operation_id,
-                        run.as_str(),
+                ) && control
+                    .correlate_queued_run(&scope.operation_scope, operation_id, run.as_str())
+                    .is_err()
+                {
+                    // The run is already accepted. Keep the receipt replayable
+                    // without redispatch and report the missing correlation.
+                    logging::event(
+                        "extension.correlation_failed",
+                        format_args!("session={}", session.session.as_str()),
                     );
                 }
                 let mut runs = session
@@ -8420,6 +8519,103 @@ mod tests {
         assert_eq!(resolution.suggestions[0].text(), "release session");
     }
 
+    #[test]
+    fn restore_routes_gate_before_reading_saved_identity() {
+        use nxa_core::hooks::{HookFailure, HookPoint, HookRegistration};
+
+        let (mut server, _runtime) = server_with_gated_config();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::clone(&calls);
+        let hook = SessionHook {
+            registration: HookRegistration::new(
+                "restore",
+                HookPoint::BeforeSessionRestore,
+                true,
+                5_000,
+            )
+            .unwrap(),
+            invoke: Arc::new(move |_| {
+                hook_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Err(HookFailure::Disconnected) })
+            }),
+        };
+        server.set_session_lifecycle(Arc::new(
+            SessionLifecycle::new(vec![hook], std::sync::mpsc::sync_channel(2).0).unwrap(),
+        ));
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let _peer = listener.accept().unwrap().0;
+        let request = Request {
+            method: "POST".into(),
+            path: "/sessions/sess-restore-gate/restore".into(),
+            headers: HashMap::new(),
+            body: b"{}".to_vec(),
+        };
+        let response = Arc::new(server)
+            .route(&request, &mut stream)
+            .expect("restore route response");
+        assert_eq!(response.status, 403);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let (control, token) = {
+            let control = Arc::new(nxa_extensions::control::ExtensionControl::new());
+            control.set_now(0).unwrap();
+            let token = control
+                .issue(nxa_extensions::control::GrantSpec {
+                    principal: "planner".into(),
+                    installation: "a".repeat(64),
+                    generation: 1,
+                    project: "default".into(),
+                    models: vec!["m".into()],
+                    operations: std::collections::BTreeSet::from([
+                        nxa_extensions::control::Operation::SessionRestore,
+                    ]),
+                    max_sessions: 1,
+                    max_runs: 1,
+                    expires_ms: 10_000,
+                })
+                .unwrap();
+            (control, token)
+        };
+        let mut server = Server::scripted_for_tests(_runtime.handle().clone());
+        server.set_config(gated_config(), None);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::clone(&calls);
+        let hook = SessionHook {
+            registration: HookRegistration::new(
+                "restore",
+                HookPoint::BeforeSessionRestore,
+                true,
+                5_000,
+            )
+            .unwrap(),
+            invoke: Arc::new(move |_| {
+                hook_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Err(HookFailure::Disconnected) })
+            }),
+        };
+        server.set_session_lifecycle(Arc::new(
+            SessionLifecycle::new(vec![hook], std::sync::mpsc::sync_channel(2).0).unwrap(),
+        ));
+        server.set_extension_control(Arc::clone(&control));
+        let response = Arc::new(server).extension_route(
+            &extension_test_request(
+                "POST",
+                "/extensions/v1/sessions/sess-restore-gate/restore",
+                &token,
+                Some("restore-gate"),
+                r#"{"provider":"mock","model":"m"}"#,
+            ),
+            &control,
+        );
+        assert_eq!(response.status, 403);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "scoped restore must run the lifecycle gate before saved identity lookup"
+        );
+    }
+
     /// A JSON submit body naming the given optional selection fields.
     fn submit_body(provider: Option<&str>, model: Option<&str>) -> Value {
         let mut body = serde_json::Map::new();
@@ -10581,12 +10777,8 @@ mod tests {
                 .expect("tools");
             server.set_auth_token(&"c".repeat(64)).expect("bearer");
             server.set_extension_control(Arc::clone(&control));
-            let gate_calls = Arc::new(AtomicUsize::new(0));
             let gate_release_wait = Mutex::new(gate_release_wait);
             let gate = Arc::new(move || {
-                if gate_calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                    return;
-                }
                 let _ = gate_entered.send(());
                 gate_release_wait
                     .lock()
@@ -10594,7 +10786,7 @@ mod tests {
                     .recv_timeout(Duration::from_secs(5))
                     .expect("release after revocation");
             });
-            server.extension_before_dispatch = Some(gate);
+            server.extension_before_insert = Some(gate);
             let server = Arc::new(server);
 
             let created = server.extension_route(

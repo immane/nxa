@@ -78,7 +78,10 @@ not in a map indexed by peer-supplied IDs. Give workers scoped handles and
 recheck the destination owner's `check_session` before sending observations.
 For a mutation on a bound session, use `begin_operation` with the normalized
 request and check `check_delivery` with the original operation ID before
-delivery. A fresh lease with the same session name cannot replay the prior
+delivery. Reservation validates the session incarnation and grant under the
+same control lock, so a lost lease cannot leave a never-dispatched receipt
+interrupted. A fresh operation still needs a live scope recheck before its
+effect is dispatched. A fresh lease with the same session name cannot replay the prior
 instance's response. Reconnect inspection uses a separately authorized
 `ScopedSession::read_receipt`, never live response replay.
 Revocation or dropping the owner invalidates outstanding handles and pending
@@ -280,9 +283,11 @@ rejects required data or continuation proposals without a budgeted consumer.
 These host interfaces confer no additional features on `transport.check.v1`.
 
 `SessionLifecycle` gates creation before assembly and restore before reading
-saved state or replacing an idle instance. It also accepts best-effort
-`SessionClose` observation, run only on drop after the session runtime has
-been stopped. An already open session is not a new publication. Its trusted bounded channel reports publication and final
+saved state or replacing an idle instance. Both HTTP restore routes run the
+restore gate before looking up saved-identity project metadata; an already
+open matching session is returned without a new gate hit. It also accepts
+best-effort `SessionClose` observation, run only on drop after the session
+runtime has been stopped. An already open session is not a new publication. Its trusted bounded channel reports publication and final
 release, including reclamation. A change in `lost_notices()` requires
 reconciliation; a missing notice does not prove a failed operation. Never
 forward this host-wide channel or raw callbacks to an extension.

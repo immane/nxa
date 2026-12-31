@@ -49,8 +49,7 @@ pub(super) trait Adapter: Send + Sync {
     fn live(&self, scope: &ExtensionQueueScope) -> bool;
     fn correlate_queued_run(
         &self,
-        token: &str,
-        installation: &str,
+        scope: &nxa_extensions::control::OperationScope,
         operation_id: &str,
         run: &str,
     ) -> Result<(), nxa_extensions::control::ControlError>;
@@ -90,15 +89,13 @@ impl Adapter for Arc<nxa_extensions::control::ExtensionControl> {
 
     fn correlate_queued_run(
         &self,
-        token: &str,
-        installation: &str,
+        scope: &nxa_extensions::control::OperationScope,
         operation_id: &str,
         run: &str,
     ) -> Result<(), nxa_extensions::control::ControlError> {
         nxa_extensions::control::ExtensionControl::correlate_queued_run(
             self.as_ref(),
-            token,
-            installation,
+            scope,
             operation_id,
             run,
         )
@@ -1000,11 +997,11 @@ impl Server {
                 if !Self::extension_owned(&entry, grant) {
                     return extension_error(nxa_extensions::control::ControlError::Forbidden);
                 }
+                let view = match control.authorize(grant, installation, operation) {
+                    Ok(view) => view,
+                    Err(error) => return extension_error(error),
+                };
                 let resolved = if let Some(resolve) = &self.profile_resolver {
-                    let view = match control.authorize(grant, installation, operation) {
-                        Ok(view) => view,
-                        Err(error) => return extension_error(error),
-                    };
                     let Some(model) = entry.model.as_deref() else {
                         return extension_error(nxa_extensions::control::ControlError::Forbidden);
                     };
@@ -1019,14 +1016,43 @@ impl Server {
                 } else {
                     None
                 };
+                let operation_id = (mode == 1)
+                    .then(|| request.header("x-nxa-operation").map(str::to_owned))
+                    .flatten();
+                if mode == 1
+                    && let Some(id) = submission_id.as_ref()
+                    && let Some(operation_id) = operation_id.as_deref()
+                    && entry
+                        .inbox
+                        .lock()
+                        .expect("inbox lockable")
+                        .waiting
+                        .iter()
+                        .any(|waiting| {
+                            &waiting.id == id
+                                && waiting
+                                    .extension_scope
+                                    .as_ref()
+                                    .and_then(|scope| scope.operation_id.as_deref())
+                                    .is_some_and(|existing| existing != operation_id)
+                        })
+                {
+                    return error_response(
+                        409,
+                        "submission identity conflicts with queued operation",
+                    );
+                }
                 let queue_scope = Some(ExtensionQueueScope {
                     token: grant.to_owned(),
                     installation: installation.to_owned(),
                     session: (*session).to_owned(),
                     profile: resolved,
-                    operation_id: (mode == 1)
-                        .then(|| request.header("x-nxa-operation").map(str::to_owned))
-                        .flatten(),
+                    operation_scope: nxa_extensions::control::OperationScope {
+                        principal: view.principal.clone(),
+                        installation: installation.to_owned(),
+                        generation: view.generation,
+                    },
+                    operation_id,
                 });
                 if let Some(run) = &steer_run
                     && !Self::extension_run_owned(&entry, run, grant, installation, session)
@@ -1167,14 +1193,24 @@ impl Server {
                 if !view.models.iter().any(|allowed| allowed == model) {
                     return extension_error(nxa_extensions::control::ControlError::Forbidden);
                 }
+                let session_id = match SessionId::new(*session) {
+                    Ok(id) => id,
+                    Err(_) => {
+                        return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                    }
+                };
+                // Gate before reading saved identity metadata so a denial is
+                // indistinguishable from any other refused restore.
+                if self.lifecycle.as_ref().is_some_and(|lifecycle| {
+                    lifecycle.check(&self.handle, &session_id, true).is_err()
+                }) {
+                    return extension_error(nxa_extensions::control::ControlError::Forbidden);
+                }
                 // Explicit restore is closed to a saved session already bound
                 // to the grant's project; missing bindings fail closed.
                 let bound = if let Some(store) = self.session_store.as_ref().filter(|s| s.indexed())
                 {
-                    let Ok(id) = SessionId::new(*session) else {
-                        return extension_error(nxa_extensions::control::ControlError::Forbidden);
-                    };
-                    match store.saved_identity(&id) {
+                    match store.saved_identity(&session_id) {
                         Ok(row) => row.map(|(project, _, _)| project),
                         Err(_) => return error_response(503, "session index is unavailable"),
                     }
@@ -1233,6 +1269,7 @@ impl Server {
                             Some(&view.project),
                             false,
                             Some(owner(lease)),
+                            true,
                         ) {
                             Ok(_) => json_response(
                                 200,
@@ -1786,6 +1823,11 @@ mod tests {
                 installation: installation.clone(),
                 session: session.clone(),
                 profile: None,
+                operation_scope: nxa_extensions::control::OperationScope {
+                    principal: "planner".into(),
+                    installation: installation.clone(),
+                    generation: 1,
+                },
                 operation_id: None,
             },
         ));

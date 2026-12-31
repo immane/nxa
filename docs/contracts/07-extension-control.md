@@ -215,8 +215,11 @@ GET `/{s}/receipts/{generation}/{operation}` returns only disposition,
 optional status or reconciliation outcome and retained opaque correlation.
 A queued `queue.add` receipt finished with `202` initially has no run; when
 its frozen queue entry later starts and mints a run, the host records that
-single run correlation against the same receipt. A different run conflicts
-and a non-queue receipt rejects the update.
+single run correlation against the same admitted operation scope. The scope
+binding remains usable for this host-only update after later grant
+revocation or expiry, and receipt capacity reserves the pending run slot
+until it is recorded. A different run conflicts and a non-queue receipt
+rejects the update.
 An expired tombstone carries no correlation. Only the last 32 session-bound
 expirations per scope in the live process can establish this status. After
 eviction or restart, return conflict without revealing filter membership;

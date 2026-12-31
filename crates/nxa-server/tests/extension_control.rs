@@ -824,6 +824,19 @@ fn scoped_queue_steer_usage_and_revocation_match_legacy_effects() {
     );
     assert_eq!(status, 202);
     assert_eq!(replay, queued);
+    let (status, alias) = extension_request(
+        port,
+        "POST",
+        &runs,
+        &token,
+        INSTALLATION,
+        Some("queue-op-alias"),
+        Some(queue_body),
+    );
+    assert_eq!(
+        status, 409,
+        "a different operation identity must not alias a queued submission: {alias}"
+    );
     assert_eq!(
         extension_request(
             port,

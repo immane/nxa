@@ -276,6 +276,22 @@ fn receipt_base_bytes(
     operation_id.len() + digest.len() + correlation_bytes(correlation) + 96
 }
 
+fn finished_receipt_bytes(
+    operation_id: &str,
+    digest: &[u8; 32],
+    correlation: &OperationCorrelation,
+    status: u16,
+    body: usize,
+) -> usize {
+    receipt_base_bytes(operation_id, digest, correlation)
+        .saturating_add(body)
+        .saturating_add(if status == 202 && correlation.run.is_none() {
+            RECEIPT_CORRELATION_RESERVE.saturating_sub(correlation_bytes(correlation))
+        } else {
+            0
+        })
+}
+
 fn receipt_bytes_for(
     operation_id: &str,
     digest: &[u8; 32],
@@ -289,7 +305,9 @@ fn receipt_bytes_for(
                 RECEIPT_CORRELATION_RESERVE.saturating_sub(correlation_bytes(correlation)),
             )
             .saturating_add(RECEIPT_RESPONSE_RESERVE),
-        ReceiptState::Finished { body, .. } => base.saturating_add(body.len()),
+        ReceiptState::Finished { status, body } => {
+            finished_receipt_bytes(operation_id, digest, correlation, *status, body.len())
+        }
         ReceiptState::Interrupted | ReceiptState::Reconciled { .. } => base,
     }
 }
@@ -792,12 +810,12 @@ impl ExtensionControl {
     }
 
     /// Host-only eventual run correlation for an accepted queued prompt.
-    /// Only a pending queue operation or its finished `202` receipt may gain
-    /// one run identity; a replay with a different run conflicts.
+    /// The host binds the admitted `OperationScope` while the receipt is
+    /// pending or finished `202`, so revocation or expiry after the runtime
+    /// accepted the run cannot lose its identity. A different run conflicts.
     pub fn correlate_queued_run(
         &self,
-        token: &str,
-        installation: &str,
+        scope: &OperationScope,
         operation_id: &str,
         run: &str,
     ) -> Result<(), ControlError> {
@@ -811,16 +829,14 @@ impl ExtensionControl {
         validate_correlation(&update)?;
         let mut inner = self.inner.lock().expect("control lockable");
         inner.ensure_available()?;
-        let now_ms = inner.now_ms;
-        let scope_key =
-            authorize_locked(&inner, token, installation, Operation::QueueAdd, now_ms)?.scope();
+        let scope_key = scope.clone();
         let other_scope_bytes: usize = inner
             .scopes
             .iter()
             .filter(|(key, _)| **key != scope_key)
             .map(|(_, scope)| scope.receipt_bytes())
             .sum();
-        let (merged, scope_base) = {
+        let merged = {
             let scope = inner.scopes.get(&scope_key).ok_or(ControlError::Conflict)?;
             let receipt = scope
                 .receipts
@@ -838,33 +854,25 @@ impl ExtensionControl {
             }
             let mut merged = receipt.correlation.clone();
             merge_correlation(&mut merged, &update)?;
-            (merged, scope.receipt_bytes())
+            let old_receipt_bytes = receipt.receipt_bytes();
+            let new_receipt_bytes = receipt_bytes_for(
+                &receipt.operation_id,
+                &receipt.digest,
+                &merged,
+                &receipt.state,
+            );
+            let projected_scope = scope
+                .receipt_bytes()
+                .saturating_sub(old_receipt_bytes)
+                .saturating_add(new_receipt_bytes);
+            if projected_scope > MAX_RECEIPT_BYTES
+                || other_scope_bytes.saturating_add(projected_scope) > MAX_LEDGER_BYTES
+            {
+                return Err(ControlError::Limit);
+            }
+            merged
         };
-        let old_bytes = inner
-            .scopes
-            .get(&scope_key)
-            .and_then(|scope| {
-                scope
-                    .receipts
-                    .iter()
-                    .find(|receipt| receipt.operation_id == operation_id)
-            })
-            .map_or(0, |receipt| {
-                receipt.correlation.session.as_ref().map_or(0, String::len)
-                    + receipt.correlation.run.as_ref().map_or(0, String::len)
-            });
-        let new_bytes = merged.session.as_ref().map_or(0, String::len)
-            + merged.run.as_ref().map_or(0, String::len);
-        let delta = new_bytes.saturating_sub(old_bytes);
-        if scope_base.saturating_add(delta) > MAX_RECEIPT_BYTES
-            || other_scope_bytes
-                .saturating_add(scope_base)
-                .saturating_add(delta)
-                > MAX_LEDGER_BYTES
-        {
-            return Err(ControlError::Limit);
-        }
-        let (prior_correlation, prior_state) = {
+        let prior_correlation = {
             let scope = inner
                 .scopes
                 .get_mut(&scope_key)
@@ -875,9 +883,8 @@ impl ExtensionControl {
                 .find(|receipt| receipt.operation_id == operation_id)
                 .ok_or(ControlError::Conflict)?;
             let prior_correlation = receipt.correlation.clone();
-            let prior_state = receipt.state.clone();
             receipt.correlation = merged;
-            (prior_correlation, prior_state)
+            prior_correlation
         };
         if let Err(error) = inner.commit() {
             if let Some(scope) = inner.scopes.get_mut(&scope_key)
@@ -887,7 +894,6 @@ impl ExtensionControl {
                     .find(|receipt| receipt.operation_id == operation_id)
             {
                 receipt.correlation = prior_correlation;
-                receipt.state = prior_state;
             }
             return Err(error);
         }
@@ -1175,6 +1181,28 @@ impl ExtensionControl {
         normalized: &[u8],
         correlation: OperationCorrelation,
     ) -> Result<OperationReceipt, ControlError> {
+        self.begin_operation_correlated_for(
+            token,
+            installation,
+            operation,
+            operation_id,
+            normalized,
+            correlation,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin_operation_correlated_for(
+        self: &Arc<Self>,
+        token: &str,
+        installation: &str,
+        operation: Operation,
+        operation_id: &str,
+        normalized: &[u8],
+        correlation: OperationCorrelation,
+        target: Option<&ScopedSession>,
+    ) -> Result<OperationReceipt, ControlError> {
         if !valid_id(operation_id)
             || normalized.is_empty()
             || normalized.len() > MAX_NORMALIZED_BYTES
@@ -1198,12 +1226,26 @@ impl ExtensionControl {
         let now_ms = inner.now_ms;
         let (scope_key, live_target) = {
             let grant = authorize_locked(&inner, token, installation, operation, now_ms)?;
-            let target = correlation
-                .session
-                .as_ref()
-                .and_then(|id| grant.sessions.get(id))
-                .cloned();
-            (grant.scope(), target)
+            if let Some(target) = target
+                && (!Arc::ptr_eq(&target.control, self)
+                    || target.token != token
+                    || target.installation != installation
+                    || target.operation != operation
+                    || correlation.session.as_deref() != Some(target.session.as_str())
+                    || grant.spec.generation != target.generation
+                    || grant.spec.expires_ms != target.expires_ms
+                    || !grant.session_matches(&target.session, &target.identity))
+            {
+                return Err(ControlError::Forbidden);
+            }
+            let live_target = target.map(|target| target.identity.clone()).or_else(|| {
+                correlation
+                    .session
+                    .as_ref()
+                    .and_then(|id| grant.sessions.get(id))
+                    .cloned()
+            });
+            (grant.scope(), live_target)
         };
         let mut expired_all = inner.expire_all(now_ms);
         let other_scope_bytes: usize = inner
@@ -1493,12 +1535,13 @@ impl ExtensionControl {
                 }
             };
             if let Some((status, body)) = accepted.take() {
-                let finished_bytes = receipt_base_bytes(
+                let finished_bytes = finished_receipt_bytes(
                     &receipt.operation_id,
                     &receipt.digest,
                     &receipt.correlation,
-                )
-                .saturating_add(body.len());
+                    status,
+                    body.len(),
+                );
                 let projected_scope = scope_base
                     .saturating_sub(old_receipt_bytes)
                     .saturating_add(finished_bytes);
@@ -1666,7 +1709,7 @@ impl ConnectionGrant {
         run: Option<String>,
     ) -> Result<OperationReceipt, ControlError> {
         self.check_session(target)?;
-        let receipt = self.control.begin_operation_correlated(
+        let receipt = self.control.begin_operation_correlated_for(
             &self.token,
             &self.installation,
             target.operation,
@@ -1676,11 +1719,10 @@ impl ConnectionGrant {
                 session: Some(target.session.clone()),
                 run,
             },
+            Some(target),
         )?;
         if matches!(receipt, OperationReceipt::Replay { .. }) {
             self.check_delivery(target, operation_id)?;
-        } else {
-            target.recheck()?;
         }
         Ok(receipt)
     }
@@ -3063,21 +3105,21 @@ mod tests {
             panic!("fresh queue operation");
         };
         ticket.finish(Some((202, b"{}".to_vec()))).unwrap();
-        control
-            .correlate_queued_run(&owner.token, &installation(), "queued", "run-1")
-            .unwrap();
         let scope = OperationScope {
             principal: "planner".into(),
             installation: installation(),
             generation: 1,
         };
+        control
+            .correlate_queued_run(&scope, "queued", "run-1")
+            .unwrap();
         let inspected = control.inspect_operation(&scope, "queued").unwrap();
         assert_eq!(inspected.correlation.run.as_deref(), Some("run-1"));
         control
-            .correlate_queued_run(&owner.token, &installation(), "queued", "run-1")
+            .correlate_queued_run(&scope, "queued", "run-1")
             .unwrap();
         assert_eq!(
-            control.correlate_queued_run(&owner.token, &installation(), "queued", "run-2"),
+            control.correlate_queued_run(&scope, "queued", "run-2"),
             Err(ControlError::Conflict)
         );
 
@@ -3092,9 +3134,13 @@ mod tests {
         };
         ticket.finish(Some((201, b"{}".to_vec()))).unwrap();
         assert_eq!(
-            control.correlate_queued_run(&owner.token, &installation(), "submitted", "run-3"),
+            control.correlate_queued_run(&scope, "submitted", "run-3"),
             Err(ControlError::Conflict)
         );
+        assert!(control.revoke(&owner.token));
+        control
+            .correlate_queued_run(&scope, "queued", "run-1")
+            .unwrap();
     }
 
     #[test]
