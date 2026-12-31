@@ -40,6 +40,8 @@ Implementation began from `949188cc`. Local commits since that baseline:
 - `84381b63` restore Container default for release packaging
 - `48dfdaa6` single-model host provider port binding and cancellation-safe side questions
 - `e11522ff` packaged HTML leading-whitespace trim
+- `fa1a74ec` final 26E–26I validation and signed variant gate record
+- `42c768e4` accepted 26E–26I status and preserved variant requirements
 
 ## Validation run locally
 
@@ -51,11 +53,11 @@ revision/code state. Logs are local under `dist/26low.pRlpuX/`.
 | `nxa-extensions` library tests | 101 passed | `final-libs-2.log` |
 | `nxa-context` library tests | 35 passed | `final-libs-2.log` |
 | `nxa-runtime` library tests | 397 passed, 1 ignored | `reviewfix3-runtime-lib.log` |
-| `nxa-server` library tests | 139 passed | `reviewfix3-server-lib.log` |
-| `nxa-server --test behavior` | 204 passed | `reviewfix3-server-behavior.log` |
+| `nxa-server` library tests | 139 passed (also rerun after packaged HTML trim) | `reviewfix3-server-lib.log`, `final-server-lib-after-web.log` |
+| `nxa-server --test behavior` | 204 passed (also rerun after packaged HTML trim) | `reviewfix3-server-behavior.log`, `final-server-behavior-after-web.log` |
 | Peer v2 contract checker | PASS: 54 cases, 5 negotiation, 9 ready checks | `reviewfix-peer-contract.log` |
 | Mixed legacy Strict tests | server, headless stdio and TUI targeted regressions passed | prior targeted logs |
-| Core Clippy (`-D warnings`, lib + all targets) | passed for runtime/server after final review fixes | `reviewfix3-clippy.log` |
+| Core Clippy (`-D warnings`, lib + all targets) | passed for runtime/server after final review fixes; server rerun after packaged HTML trim | `reviewfix3-clippy.log`, `final-clippy-server-after-web.log` |
 | Signed DMG mounted checks (Full default) | `scripts/check-macos-dmg.sh` passed (mounted install, strict signatures, CLI/PTY offline workflows, core coding workflow) | `final2-full-check.log` |
 | Default Full Container-inclusive package gate | signed DMG 1,474,314 B passed strict 1,474,560 B gate | `final2-full-build.log` |
 | Core/Server-minimal runtime checks | strict codesign, `libSystem`-only trampoline, bare usage, `tui` refusal, `/health` 200, Web `503`, and signed DMG verification passed | `final2-minimal-tui.log`, `final2-minimal-health.out` |
