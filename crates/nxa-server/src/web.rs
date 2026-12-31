@@ -22,7 +22,7 @@ pub(crate) fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     match path {
         "/" => Some((
             "text/html; charset=utf-8",
-            include_bytes!("../web/index.html"),
+            include_bytes!(concat!(env!("NXA_WEB_DIR"), "/index.html")),
         )),
         "/assets/app.css" => Some((
             "text/css; charset=utf-8",

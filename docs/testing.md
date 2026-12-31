@@ -527,6 +527,8 @@ local App update:
    repeat with `--measurement-no-container OUT` under the same environment.
    This requires an explicit output directory, writes to
    `OUT/measurement-no-container/` and keeps `session-tasks-internal` enabled.
+   Packaged Web builds also trim leading indentation from `index.html` into
+   build output only; the source asset stays unchanged.
    Run `scripts/check-macos-dmg.sh` on both images. The comparison image is
    for measurement only; it provides no replacement Container backend.
    For the experimental host, use `--measurement-companion OUT` instead.
