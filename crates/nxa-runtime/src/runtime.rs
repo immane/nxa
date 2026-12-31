@@ -522,6 +522,7 @@ const MAX_HISTORY_OMISSION_SESSIONS: usize = 128;
 
 struct ActiveRun {
     task_hooks: Arc<[RunHook]>,
+    task_reports: Option<std::sync::mpsc::SyncSender<HookReport>>,
     authority: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     constraints: Option<Arc<RunConstraints>>,
     observer: Option<EventObserver>,
@@ -1629,6 +1630,7 @@ impl Runtime {
         let reasoning_replay_policy = self.provider().reasoning_replay_policy();
         state.active = Some(ActiveRun {
             task_hooks: self.task_hooks.clone(),
+            task_reports: self.hook_reports.clone(),
             authority: self.authority.clone(),
             constraints: self.constraints.clone(),
             observer: self.observer.clone(),
@@ -2371,7 +2373,7 @@ impl Runtime {
                 "exploration deadline already elapsed",
             ));
         }
-        let (parent_deadline, parent_authority, task_hooks) = state
+        let (parent_deadline, parent_authority, task_hooks, task_reports) = state
             .active
             .as_ref()
             .filter(|active| {
@@ -2392,6 +2394,7 @@ impl Runtime {
                     active.deadline,
                     active.authority.clone(),
                     active.task_hooks.clone(),
+                    active.task_reports.clone(),
                 )
             })
             .ok_or_else(|| {
@@ -2447,6 +2450,7 @@ impl Runtime {
         // Helper admission can use a weak handle without the submitting
         // handle's registry. Only the frozen parent may select task gates.
         child.hooks = task_hooks;
+        child.hook_reports = task_reports;
         let child_session = SessionId::new(format!("explore-{:x}", child.shared.incarnation))
             .expect("generated exploration session ID");
         let command = SubmitCommand::new(job_id.clone(), child_session, brief, "explore")?
@@ -11696,8 +11700,10 @@ mod cov_runtime_private {
                 Arc::new(NoopProvider),
                 Vec::new(),
             );
+            let (reports, received) = std::sync::mpsc::sync_channel(1);
             let submitting = runtime
                 .clone()
+                .with_hook_reports(reports)
                 .with_run_hooks(vec![RunHook {
                     registration: HookRegistration::with_default_timeout(
                         "task-review",
@@ -11713,6 +11719,7 @@ mod cov_runtime_private {
             let parent = RunId::new("parent-review").unwrap();
             let mut active = active_for(&parent);
             active.task_hooks = submitting.task_hooks.clone();
+            active.task_reports = submitting.hook_reports.clone();
             runtime.shared.state.lock().await.active = Some(active);
             let job = RequestId::new("child-review").unwrap();
             let provider = Arc::new(FakeProvider::new(vec![FakeProvider::stop_turn(
@@ -11733,6 +11740,10 @@ mod cov_runtime_private {
             );
             assert_eq!(result.outcome, RunOutcome::Refused);
             assert!(result.text.is_empty());
+            let report = received.try_recv().expect("child gate report");
+            assert_eq!(report.point, point);
+            assert_ne!(report.run, parent);
+            assert_eq!(report.diagnostics.len(), 1);
         }
     }
 
@@ -11945,6 +11956,27 @@ mod cov_runtime_private {
                 runtime.await_exploration(&unrelated, &b).await,
                 crate::ExplorationWait::Unknown
             );
+            assert!(!runtime.stop_exploration(&unrelated, &c));
+            assert!(runtime.stop_exploration(&parent, &c));
+            assert!(!runtime.stop_exploration(&parent, &c));
+            let stopped = runtime.exploration_preview(&parent, &c).await.unwrap();
+            assert_eq!(
+                stopped.status,
+                Some(nxa_core::provider::ChildStatus::Cancelled)
+            );
+            assert!(stopped.text.is_empty());
+            assert_eq!(
+                runtime.await_exploration(&parent, &c).await,
+                crate::ExplorationWait::ParentStopped
+            );
+            assert!(
+                runtime
+                    .exploration_preview(&parent, &a)
+                    .await
+                    .unwrap()
+                    .status
+                    .is_none()
+            );
             release_b.send(()).unwrap();
             let crate::ExplorationWait::Finished(result) =
                 runtime.await_exploration(&parent, &b).await
@@ -11953,6 +11985,7 @@ mod cov_runtime_private {
             };
             assert_eq!(result.outcome, RunOutcome::Completed);
             assert_eq!(result.text, "answer-b");
+            assert!(!runtime.stop_exploration(&parent, &b));
             let preview = runtime.exploration_preview(&parent, &b).await.unwrap();
             assert_eq!(preview.text, result.text);
             assert_eq!(preview.status, Some(result.status()));
@@ -12103,6 +12136,7 @@ mod cov_runtime_private {
     fn active_for(run: &RunId) -> ActiveRun {
         ActiveRun {
             task_hooks: Arc::default(),
+            task_reports: None,
             authority: None,
             constraints: None,
             observer: None,
@@ -14078,6 +14112,7 @@ mod cov_runtime_topup_private {
         let now = StdInstant::now();
         ActiveRun {
             task_hooks: Arc::default(),
+            task_reports: None,
             authority: None,
             constraints: None,
             observer: None,
