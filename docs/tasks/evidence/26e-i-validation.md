@@ -39,21 +39,23 @@ revision/code state. Logs are local under `dist/26low.pRlpuX/`.
 | --- | --- | --- |
 | `nxa-extensions` library tests | 101 passed | `final-libs-2.log` |
 | `nxa-context` library tests | 35 passed | `final-libs-2.log` |
-| `nxa-runtime` library tests | 394 passed, 1 ignored | `final-libs-2.log` |
-| `nxa-server` library tests | 136 passed | `final-libs-2.log` |
-| `nxa-server --test behavior` | 204 passed | `final-behavior.log` |
-| Peer v2 contract checker | PASS: 54 cases, 5 negotiation, 9 ready checks | `peer-contract.log` |
+| `nxa-runtime` library tests | 395 passed, 1 ignored | `final-runtime-lib.log` |
+| `nxa-server` library tests | 139 passed | `final-server-lib.log` |
+| `nxa-server --test behavior` | 204 passed | `reviewfix-server-behavior.log` |
+| Peer v2 contract checker | PASS: 54 cases, 5 negotiation, 9 ready checks | `reviewfix-peer-contract.log` |
 | Mixed legacy Strict tests | server, headless stdio and TUI targeted regressions passed | prior targeted logs |
-| Core Clippy (`-D warnings`, lib + all targets) | passed for extensions/context/runtime/server | `clippy-final-all-targets.log` |
-| Signed DMG mounted checks (Full variant) | `scripts/check-macos-dmg.sh` passed | `full-variant-final-check.log` |
-| Core/Server-minimal runtime checks | bare usage, `tui` refusal, `/health` and Web `503` passed | `minimal-tui.log`, `minimal-server-health.out` |
+| Core Clippy (`-D warnings`, lib + all targets) | passed for runtime/server after review fixes | `reviewfix-clippy.log` |
+| Signed DMG mounted checks (Full no-Container measurement) | `scripts/check-macos-dmg.sh` passed | `reviewfix-full-nocontainer-check.log` |
+| Default Full Container-inclusive package gate | rejected at 1,476,410 B (1,850 B over strict limit; recorded per 26G) | `reviewfix-full-build.log` |
+| Core/Server-minimal runtime checks | strict codesign, `libSystem`-only trampoline, bare usage, `tui` refusal, `/health` 200 and Web `503` passed | `reviewfix-minimal-tui.log`, `reviewfix-minimal-health.out` |
 | Default Full feature surface tests | `nxa-server` lib 136, behavior 204, `nxa-cli` behavior 11 passed | `variant-surface-tests.log` |
 | Full / core-minimal compile checks | `cargo check -p nxa-cli` and minimal features both passed | `full-check.log`, `minimal-check-2.log` |
-| Host installation API regression | `host_composer_provider_and_tools_are_trusted_server_installation_points` passed | `host-api-test-release.log` |
+| Host installation API regressions | composer/provider/tools, authentication predicate, and reverse config collision tests passed | `host-boundary-tests.log` |
+| Side-question authority/model-gate regression | `side_question_enforces_authority_and_refuses_model_gates` passed | `side-question-tests.log` |
 | ConnectionGrant transport token regression | `connection_owner_is_not_a_bearer_and_disconnect_withdraws_pending_work` passed | `connection-transport-token-release.log` |
-| Python SDK tests | 21 passed | `final-python-sdk.log` |
-| TypeScript SDK + Goal tests on signed payload | 51 passed, 0 skipped | `final-ts-goal.log` |
-| Signed payload peer isolation check | PASS | `final-check-peer.log` |
+| Python SDK tests | 21 passed | `reviewfix-python-sdk.log` |
+| TypeScript SDK + Goal tests on signed payload | 51 passed, 0 skipped | `reviewfix-ts-goal.log` |
+| Signed payload peer isolation check | PASS | `reviewfix-check-peer.log` |
 
 `cargo clippy --all-targets -- -D warnings` now also passes after replacing
 the two test-only closure tuple annotations in
@@ -82,47 +84,73 @@ the two test-only closure tuple annotations in
   unresolved run identity, and requires positive `QueueAdd` proof.
 - Cleanup and close hooks run detached and best-effort; pending callbacks do
   not delay terminal delivery, resource release, session drop or notices.
+- Installed host providers bind explicit model IDs; session creation, restore,
+  submit and side questions reject model mismatches and host/config ID
+  collisions in either registration order, and provider edits reject installed
+  host IDs. Installed host providers/tools require bearer authentication; host
+  tools require enabled tools mode, cannot be switched to disabled, and report
+  a bounded host backend label. Side questions recheck live authority before
+  dispatch, during provider work and before delivery, refuse composer-installed
+  model gates, and reject extension-owned sessions.
 
 ## Distribution and remaining acceptance work
 
 - Previous temporary no-Container measurement for archive `3c6fa165`:
   signed DMG 1,417,054 B (57,506 B below the 1,474,560 B strict limit);
   historical Container-inclusive 26E–G image was 1,483,634 B (over limit).
-- Current two-variant measurement under the temporary no-Container default
-  (`dist/26variants-host.1798728137`), with fresh Rust payload and Swift
-  launcher (temporary VFS overlay for local CLT duplicate `SwiftBridging`):
-  - Full (`tui,web,app,session-tasks-internal`): signed payload 4,359,488 B
-    SHA-256 `d47369bb962562a8340e1578194fe5aaba18267bc75e294650d4552551a6dce3`;
-    signed DMG 1,424,290 B SHA-256
-    `2c9f140dea8371fe96fa40fc39b40fde2b5d31c7fe326d10439ca78215e0828f`;
-    50,270 B below the strict limit and 4,290 B above the planning target.
-  - Core/Server-minimal (`session-tasks-internal`): signed payload 3,092,656 B
-    SHA-256 `4d550376d97d4d99fcc4d4a4604e807b644411065f253cc5b654b8d015b47774`;
-    signed DMG 1,023,530 B SHA-256
-    `15c8704e171b8b67db9cb284000053f8e92e9ff384ebce36cb340db7331164d2`;
-    451,030 B below the strict limit. The packaged launcher is a C trampoline
+- Ordinary packaging restored to the Container-inclusive feature set
+  (`container,session-tasks-internal`); no-Container is an explicit
+  measurement-only selector.
+- Current default-variant measurement after the host-boundary review fixes,
+  with fresh Rust payloads and the current Swift launcher where applicable
+  (temporary VFS overlay for local CLT duplicate `SwiftBridging`):
+  - Full (`tui,web,app,container,session-tasks-internal`): signed payload
+    4,524,208 B SHA-256
+    `bea9890714242be58c73995ffb05f04722f917fdb4a140bf85104e8334988e5b`;
+    the packager reported a 1,476,410 B repacked candidate and rejected it at
+    the strict 1,474,560 B gate (1,850 B over), so no candidate DMG/digest was
+    retained. Task 26G records this integrated 26I overage and defers size
+    recovery to 26L; at least 1,851 B must be recovered before the final Full
+    gate can pass while retaining Container.
+  - Core/Server-minimal (`container,session-tasks-internal`): signed payload
+    3,273,792 B SHA-256
+    `dbe8e68c7ce2eb95b38e203903ff30f9d36de254d6c9a1edb692b8404a3c989b`;
+    signed DMG 1,076,454 B SHA-256
+    `949ef031886efb1ce39371170bf9e6db598dbf82e2af3ecab3a017339e6aab0e`;
+    398,106 B below the strict limit. The packaged launcher is a C trampoline
     linked only to `libSystem` (no AppKit/WebKit); strict codesign and
     hdiutil verification passed, along with bare usage, explicit `tui`
-    refusal, `/health`, and Web `503` checks.
-  - `scripts/check-macos-dmg.sh` passed for Full.
+    refusal, `/health` 200, and Web `503` checks.
+  - Measurement-only Full no-Container experiment
+    (`tui,web,app,session-tasks-internal`): signed payload 4,375,936 B
+    SHA-256 `aae4118cb8e4a2c25af690ae122edf63759ea5f2053f58518170672eca699c22`;
+    signed DMG 1,426,030 B SHA-256
+    `c72d031a96777adb0ecfc48f36cde5269123fb7fc764c203b83d4b99b2032fd2`;
+    48,530 B below the strict limit. `scripts/check-macos-dmg.sh` passed.
+    Omitting Container is not replacement evidence, is not a default variant,
+    and does not satisfy the 26G retention requirement.
   - This does not settle 26L or 26M.
 - The final read-only security review confirmed the response-review-before-
   retry fix (`7bbc6aed`) and reported no remaining blocker in the reviewed
   changes. `cargo clippy --all-targets -- -D warnings` passes for the affected
   core crates after the final test-only cleanup.
-- Host composition is now wired through trusted server installation APIs:
+- Host composition is wired through trusted server installation APIs:
   `Server::set_runtime_composer` (context source/decision provider/hooks),
   `Server::set_host_tools` (external trusted ToolPort/backend with explicit
-  access classification) and `Server::set_host_provider` (trusted ProviderPort
-  with reserved-ID/config-collision checks). Ordinary config, workspace,
-  Plugin v2 and MCP cannot call them; `ConnectionGrant` remains the
-  process-local transport-owner boundary documented at
+  access classification, enabled-tools requirement and bounded backend label)
+  and `Server::set_host_provider` (trusted ProviderPort with explicit model-ID
+  allowlist, reserved-ID rejection and config collision checks in both
+  orders). Installed host providers/tools require bearer authentication;
+  creation, restore, submit and side questions reject model/config conflicts.
+  Ordinary config, workspace, Plugin v2 and MCP cannot call them;
+  `ConnectionGrant` remains the process-local transport-owner boundary
+  documented at
   `docs/contracts/08-peer-negotiation.md#host-composition-and-transport-boundaries-26f26i`.
   A host-owned synchronous transport can bridge
   `ConnectionGrant::transport_token()` into the existing scoped HTTP header
-  contract, and dropping the owner revokes it. The server host API compiles
-  with `--all-targets` in both default and feature-gated builds; the host API
-  and transport-token regressions passed in release test binaries.
+  contract, and dropping the owner revokes it. Side questions recheck live
+  runtime authority before dispatch/delivery, refuse composer-installed model
+  gates and reject extension-owned sessions.
 - Feature-gated surface variants are implemented in `nxa-cli` (`tui`, `web`,
   `app`; `app` implies `web`), with `nxa-server/web` gating Web assets and
   explicit `503` UI responses when disabled. The packaging script supports

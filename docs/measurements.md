@@ -45,34 +45,56 @@ same-revision comparison against the historical 26E–G 1,483,634 B result,
 does not remove or disable the Container feature in source, and does not
 settle 26L extraction or 26M freeze decisions.
 
-## Task 26E–26I — current implementation measurement (not final freeze)
+## Task 26E–26I — integrated implementation measurement (not final freeze)
 
-Built with the working-tree `--measurement-no-container` default
-(`FEATURES=session-tasks-internal`) and the existing uncommitted TUI render
-change. Both the Rust payload and the Swift launcher were freshly built.
-Local Command Line Tools had duplicate `SwiftBridging` module maps; a
-temporary VFS overlay mapped the stale duplicate module map to an empty file
-only for `swiftc`, without changing the SDK or source tree.
+Ordinary packaging was restored to the Container-inclusive release feature set
+(`container,session-tasks-internal`); `--measurement-no-container` is now an
+explicit measurement-only selector. This build used the current review-hardened
+working tree (including the existing uncommitted TUI render change), fresh Rust
+payloads, and the current Swift launcher where applicable. Local Command Line
+Tools had duplicate `SwiftBridging` module maps; a temporary VFS overlay mapped
+the stale duplicate module map to an empty file only for `swiftc`, without
+changing the SDK or source tree.
 
-| Variant | Signed payload | Signed DMG | DMG SHA-256 |
-| --- | ---: | ---: | --- |
-| Full (`tui,web,app,session-tasks-internal`) | 4,359,488 B | 1,424,290 B | `2c9f140dea8371fe96fa40fc39b40fde2b5d31c7fe326d10439ca78215e0828f` |
-| Core/Server-minimal (`session-tasks-internal`) | 3,092,656 B | 1,023,530 B | `15c8704e171b8b67db9cb284000053f8e92e9ff384ebce36cb340db7331164d2` |
+Default variant measurements:
 
-Payload SHA-256: Full `d47369bb962562a8340e1578194fe5aaba18267bc75e294650d4552551a6dce3`;
-Core/Server-minimal `4d550376d97d4d99fcc4d4a4604e807b644411065f253cc5b654b8d015b47774`.
+| Variant | Feature set | Signed payload | Repacked DMG |
+| --- | --- | ---: | ---: |
+| Full | `tui,web,app,container,session-tasks-internal` | 4,524,208 B | 1,476,410 B candidate |
+| Core/Server-minimal | `container,session-tasks-internal` | 3,273,792 B | 1,076,454 B |
 
-Full is 50,270 B below the strict 1,474,560 B gate; Core/Server-minimal is
-451,030 B below it. Full is 4,290 B above the 1,420,000 B planning target.
-`scripts/check-macos-dmg.sh` passed for Full (mounted install, strict
-signatures, CLI/PTY offline workflows, core coding workflow). The minimal
-package uses a tiny C trampoline linked only to `libSystem` (no
-AppKit/WebKit); it was checked for bare usage, explicit `tui` refusal, live
-`/health`, explicit `503` Web unavailability, strict code signature and DMG
-verification.
-This is implementation evidence under the temporary no-Container packaging
-default, not a controlled release comparison, and does not settle Task
-26L/26M.
+Signed payload SHA-256: Full
+`bea9890714242be58c73995ffb05f04722f917fdb4a140bf85104e8334988e5b`;
+Core/Server-minimal
+`dbe8e68c7ce2eb95b38e203903ff30f9d36de254d6c9a1edb692b8404a3c989b`.
+Core/Server-minimal DMG SHA-256:
+`949ef031886efb1ce39371170bf9e6db598dbf82e2af3ecab3a017339e6aab0e`.
+
+The Full Container-inclusive candidate is 1,850 B above the strict 1,474,560 B
+gate. The packager rejected and discarded it after reporting 1,476,410 B, so
+no DMG digest or mount result is retained for that candidate. Task 26G requires
+recording the integrated 26I measurement even when it exceeds the limit,
+retaining Container until public replacement evidence is available, and
+deferring size recovery to 26L; at least 1,851 B must be recovered before the
+final Full gate can pass. Core/Server-minimal is 398,106 B below the strict
+gate. Its C trampoline is linked only to `libSystem` (no AppKit/WebKit);
+strict codesign, bare usage, explicit `tui` refusal, live `/health`, explicit
+`503` Web unavailability and DMG verification passed.
+
+Because the Full default candidate is over the strict gate, an explicit
+no-Container Full measurement was also built for comparison only:
+
+| Measurement variant | Feature set | Signed payload | Signed DMG | DMG SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| Full no-Container experiment | `tui,web,app,session-tasks-internal` | 4,375,936 B | 1,426,030 B | `c72d031a96777adb0ecfc48f36cde5269123fb7fc764c203b83d4b99b2032fd2` |
+
+Its payload SHA-256 is
+`aae4118cb8e4a2c25af690ae122edf63759ea5f2053f58518170672eca699c22`.
+It is 48,530 B below the strict gate and passed
+`scripts/check-macos-dmg.sh` (mounted install, strict signatures, CLI/PTY
+offline workflows, core coding workflow). It omits Container without providing
+replacement evidence, so it is not a default variant and does not satisfy the
+26G retention requirement or settle Task 26L/26M.
 
 ## Task 26D — Candidate 3 joint review
 
