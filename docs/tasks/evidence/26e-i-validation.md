@@ -84,19 +84,20 @@ the two test-only closure tuple annotations in
   signed DMG 1,417,054 B (57,506 B below the 1,474,560 B strict limit);
   historical Container-inclusive 26E–G image was 1,483,634 B (over limit).
 - Current working-tree implementation measurement (`HEAD 7bbc6aed` plus the
-  existing uncommitted TUI render and temporary packaging default): signed
-  payload 4,359,488 B SHA-256
+  final Clippy-only test cleanup, existing uncommitted TUI render and
+  temporary packaging default): signed payload 4,359,488 B SHA-256
   `b6e131cfbccae37398fc3b60fcbf6bd2a36c669df4e8675e7a05f3b1dbabb7bf`;
   signed DMG 1,422,850 B SHA-256
-  `9b533c83726c14303f352582e79df7884ca3fc2cf8b4c1476182a15181f407d2`,
+  `2eb18ae0590de05e3a270c0d183f052b34b302bb5b84ec209ce3ce6c08ed27a6`,
   51,710 B below the strict limit and 2,850 B above the 1,420,000 B planning
-  target. Mounted checks passed. The launcher binary was reused from the
-  prior measurement because local Command Line Tools `swiftc` has duplicate
-  `SwiftBridging` module maps; its source and packaging inputs are unchanged.
-  This does not settle final variant packaging, 26L or 26M.
+  target. Mounted checks passed. Both Rust payload and Swift launcher were
+  freshly built; a temporary VFS overlay worked around the local CLT duplicate
+  `SwiftBridging` module map without changing the SDK or source tree. This
+  does not settle final variant packaging, 26L or 26M.
 - The final read-only security review confirmed the response-review-before-
   retry fix (`7bbc6aed`) and reported no remaining blocker in the reviewed
-  changes.
+  changes. `cargo clippy --all-targets -- -D warnings` passes for the affected
+  core crates after the final test-only cleanup.
 - Host composition boundaries are explicitly documented in
   `docs/contracts/08-peer-negotiation.md#host-composition-and-transport-boundaries-26f26i`:
   scoped context/decision primitives, external trusted providers/backends and
