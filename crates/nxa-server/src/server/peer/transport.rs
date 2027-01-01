@@ -562,6 +562,67 @@ mod tests {
         hello["optional"] = json!([]);
         hello["epoch"] = json!(2);
         assert_eq!(negotiate(&hello, &binding), Err("invalid-hello"));
+        assert!(hello.as_object_mut().unwrap().remove("epoch").is_some());
+        hello["revisions"] = json!([1, 3]);
+        assert_eq!(negotiate(&hello, &binding), Err("unsupported-revision"));
+    }
+
+    #[test]
+    fn absent_peer_executable_is_refused() {
+        let missing = std::env::temp_dir().join(format!(
+            "nxa-missing-peer-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(matches!(
+            Channel::open(missing.to_str().unwrap(), binding(), None),
+            Err(FAILED)
+        ));
+    }
+
+    #[test]
+    fn stalled_reader_returns_no_frame_at_deadline() {
+        let (socket, _remote) = UnixStream::pair().unwrap();
+        let mut reader = BufReader::new(Reader {
+            socket,
+            until: Instant::now() + Duration::from_millis(60),
+        });
+        let started = Instant::now();
+        assert!(receive(&mut reader, Instant::now() + Duration::from_millis(60)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn crashing_peer_eof_disconnects_and_wakes_waiters() {
+        let (socket, remote) = UnixStream::pair().unwrap();
+        let mut reader = BufReader::new(Reader {
+            socket: socket.try_clone().unwrap(),
+            until: Instant::now() + WRITE,
+        });
+        let (outbound, _output) = mpsc::sync_channel(8);
+        let peer = Peer {
+            binding: binding(),
+            socket,
+            lifecycle: Mutex::new(()),
+            active: AtomicBool::new(true),
+            revoked: AtomicBool::new(false),
+            revoke: None,
+            next: AtomicU64::new(1),
+            pending: Mutex::new(Vec::new()),
+            outbound,
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        let end = Instant::now() + Duration::from_secs(30);
+        let _waiting = peer
+            .begin("review.result.v1", json!({}), end, Answer::Blocking(tx))
+            .unwrap();
+        drop(remote);
+        peer.read_loop(&mut reader, mpsc::sync_channel(1).0);
+        assert!(!peer.live());
+        assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     #[test]
