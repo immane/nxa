@@ -43,8 +43,9 @@ in [26j-default-candidate.md](tasks/evidence/26j-default-candidate.md). Server
 and Headless explicitly refused `--execution container` in both default builds.
 `sh -n` on the changed shell scripts and all 36 `scripts/test-release.py` cases
 passed. Task 26J is accepted for code/task purposes at `3a54137b`; this changes
-the default package selection without deleting Container support, and 26K–M
-remain open. The medium Unrestricted peer/bearer condition from the final review
+the default package selection without deleting Container support, and 26L–M
+remain open after [26K acceptance](tasks/evidence/26k-external-acceptance.md).
+The medium Unrestricted peer/bearer condition from the final review
 is tracked for 26L/26M in that record.
 
 ## Task 26J — size-aware block placement and shared Server paths

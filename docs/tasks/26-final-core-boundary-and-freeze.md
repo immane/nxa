@@ -366,13 +366,18 @@ and fixtures in the contracts before freezing them.
   final security/permissions review (read-only Claude Opus 5.5, max effort: no
   blocking code defect; evidence conditions C1/C2 closed, medium C3 tracked for
   26L/26M), and accepts 26J for code/task purposes at `3a54137b`. This is local
-  macOS arm64 only; 26K–M remain open. Measurement details:
+  macOS arm64 only; 26L–M remain open. Measurement details:
   [default packages omit Container](../measurements.md#task-26j--default-packages-omit-container).
-- [ ] **26K — External acceptance.** Record command, platform, artifact,
+- [x] **26K — External acceptance.** Record command, platform, artifact,
   result and evidence for each row. If a case needs a core change, rebuild
   and rerun the matrix before freezing.
   Check the largest real per-binding capability offer against the 32 required
   and 32 optional limits without dropping requirements or merging identities.
+  Local macOS arm64 acceptance on the pinned 26J candidate `3a54137b` is
+  recorded in [26k-external-acceptance.md](evidence/26k-external-acceptance.md):
+  all 13 rows and the capability-limit check passed on both variants, with
+  independent read-only review PASS. Carried limitations and 26L/26M remain
+  open.
 
 | External proof | Required observation |
 | --- | --- |
