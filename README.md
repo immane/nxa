@@ -355,9 +355,10 @@ flowchart TB
 <details>
 <summary>Container topology</summary>
 
-Local execution is the default. The macOS and Linux packages include the
-Container backend for projects that explicitly select Docker. The diagram
-shows this integrated path. An [experimental companion](extensions/apps/container/README.md#local-container-backend-companion)
+Local execution is the default. Default 0.7.0 macOS and Linux packages omit
+the Container feature; explicit source builds can still enable `container`, and
+its supported distribution is planned for restoration under Task 29. The
+diagram shows this integrated explicit-build path. An [experimental companion](extensions/apps/container/README.md#local-container-backend-companion)
 requires a matching host build and an explicit backend path. If that backend
 is unavailable, nxa stops rather than running the command locally.
 

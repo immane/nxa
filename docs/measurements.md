@@ -7,6 +7,42 @@ document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
 evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
+## Task 26J — default packages omit Container
+
+On 2027-01-02 the operator approved omitting `container` from the default
+`0.7.0` packages while retaining `session-tasks-internal`, the Container source,
+tests and explicit feature builds. Restoration remains in
+[Task 29](tasks/29-external-feature-parity.md#29b--restore-the-first-party-packages).
+`scripts/package-macos-dmg.sh`, `scripts/package-release.py` and
+`scripts/install.sh` now use the default feature set
+`session-tasks-internal`. The `--measurement-no-container` option remains a
+compatibility alias for the historical output directory layout.
+
+Built both default variants fresh on `becc3318` plus this packaging change in
+`dist/26j-default.atKMP5`, using the existing local Swift VFS overlay,
+esbuild 0.28.2 and `release-package`:
+
+```sh
+OUT=$(mktemp -d dist/26j-default.XXXXXX) # dist/26j-default.atKMP5
+sh scripts/package-macos-dmg.sh --variant full "$OUT"
+sh scripts/package-macos-dmg.sh --variant core-minimal "$OUT"
+```
+
+| Variant | Features | Signed payload | Payload SHA-256 | Repacked DMG | DMG SHA-256 | Strict gate |
+| --- | --- | ---: | --- | ---: | --- | --- |
+| Full | `tui,web,app,session-tasks-internal` | 4,557,568 B | `376487daacc2b2255289664536f012338930bb9a407bc618f25b717f7bb417e7` | 1,442,882 B | `cc0db7eb7c35851991911f7e0c718c23842cf45fdcef7ba45ae8d1e280371274` | Passed; 31,678 B below limit |
+| Core/Server-minimal | `session-tasks-internal` | 3,323,616 B | `4bb5fcf6d46ef4766431d01198652ad7fde4c302fae0726c5fdd29e2307776ac` | 1,045,722 B | `31564588e933a60f0feefae80006be4e49e5faeabffd89b10aa20cc90217005c` | Passed; 428,838 B below limit |
+
+Both images passed `hdiutil verify`. Full passed
+`scripts/check-macos-dmg.sh`, including mount, strict signatures and the
+offline TUI/Server/Headless coding workflows. Both signed payloads passed all
+25 reference host scenarios with `--transfer`, transport, 16 history cases and
+paired variant checks. Server and Headless explicitly refused
+`--execution container` in both default builds. `sh -n` on the changed shell
+scripts and all 36 `scripts/test-release.py` cases passed. This changes the
+default package selection without deleting Container support or closing 26J
+final review, 26K–M.
+
 ## Task 26J — size-aware block placement and shared Server paths
 
 Local macOS arm64 on `80a47833` plus the sixth size trial (fifth skipped).
@@ -29,8 +65,10 @@ Three warm batches of 50 direct `headless --stdio` launches per no-Container
 Full binary gave median spawn-to-ready ranges of 4.25–4.58 ms before and
 4.26–4.45 ms after. This is a local startup sample only.
 
-Default Full still needs **14,835 B** and was discarded before verification.
-The three verified DMG SHA-256 digests are:
+At the time of this trial default packaging still retained Container; Full
+needed **14,835 B** and was discarded before verification. The operator later
+changed the default package selection above. The three verified DMG SHA-256
+digests are:
 
 - Default minimal: `09254500c7980d2bcf093e9dd8cc52cbe0dc3567d9f15b3dd0cb9871ee20d5ee`
 - Full without Container: `6849ca5a72fd1cbd35713666d50c0bfbc7058906fc4560d6bb25265e3ac1a929`

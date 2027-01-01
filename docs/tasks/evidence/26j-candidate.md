@@ -6,6 +6,12 @@ matrix ran against those exact payloads. **The Full DMG strict size gate
 failed**, so 26J.5 acceptance, 26K–M and `0.7.0` remain open. This is not a
 Linux/Windows, mounted-image or release-freeze result.
 
+**Historical note:** This candidate was built when default packages included
+Container. The operator subsequently approved omitting Container from default
+`0.7.0` packages and restoring it through Task 29; fresh default-package
+measurements are in [measurements](../../measurements.md#task-26j--default-packages-omit-container).
+The pinned matrix and failed-gate record below remain historical.
+
 ## Build and artifacts
 
 Built sequentially in a fresh output directory on macOS arm64, 2027-01-01,
@@ -33,8 +39,9 @@ was 1,917,890 B and repacked to 1,630,638 B, which is 156,078 B over the
 `hdiutil verify`, so no Full DMG digest or mount result exists. Minimal stock
 ULMO was 1,421,104 B and repacked to 1,186,266 B; `hdiutil verify` passed.
 
-Size optimization remains deferred by the operator. Do not relax the strict
-gate or substitute the no-Container measurement for the default Full variant.
+Size optimization was deferred by the operator at that checkpoint; the strict
+gate was not relaxed. The later default-package decision and fresh
+measurements are recorded separately.
 
 ## Pinned-binary matrix
 

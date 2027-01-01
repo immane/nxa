@@ -1,5 +1,10 @@
 # Container execution prototypes and gateway checks
 
+Default `0.7.0` release packages and `scripts/install.sh` omit the `container`
+feature while keeping its source and tests. Enable it explicitly for
+development with `--features container`; its supported distribution is planned
+for restoration under Task 29.
+
 ## Server allocation preview
 
 On Unix, `nxa-server --execution container` defaults to Dedicated allocation.

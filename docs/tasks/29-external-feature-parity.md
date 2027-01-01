@@ -76,6 +76,9 @@ Replay the [29A baseline](evidence/29a-baseline.md) captured for
 A retained feature needs a regression check,
 not a second implementation. Restore existing behavior first; new capabilities
 such as agent teams, a marketplace and additional backends have later owners.
+Container is omitted from default `0.7.0` packages as recorded in Task 26;
+restore its supported first-party delivery here while retaining the explicit
+core feature and tests.
 
 | Package or feature | External delivery | Standalone or trusted responsibility |
 | --- | --- | --- |

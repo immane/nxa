@@ -1,7 +1,10 @@
 # 29A baseline evidence
 
 **Source:** `6585d29193254391a862ccc10db1ed6825f1967f` (`0.7.0-beta.0`).
-Captured before any extraction; all 12 candidates remain integrated/retained.
+Captured before any extraction. Current status after the 2027-01-02
+default-package decision: Container is omitted from default packages while its
+source and tests remain integrated for Task 29 restoration; the other 11
+candidates remain integrated/retained.
 Tag `v0.6.1-beta` vs `6585d291`: **no engine source diff**—only
 version/lockfile, docs/i18n, website patch/tests and WebVM version assertions
 differ. Baseline/build provenance/checks:
@@ -17,11 +20,15 @@ identify the subset actually run. Docker cases require cached fixtures.
 [configuration contract](../../contracts/05-configuration.md) for Windows.
 Server loopback-only; real tools/configured
 providers need 64-hex bearer (`--auth-token-env`), never extension/session
-grant. Release builds enable `container,session-tasks-internal`; default Cargo
-lacks both. Unsupported platform/feature fails explicitly.
+grant. Default release packages enable `session-tasks-internal` and omit
+`container`; default Cargo lacks both. Container remains an explicit feature
+build. Unsupported platform/feature fails explicitly.
 
-## 1. Container — retained, integrated
+## 1. Container — omitted from default packages, source retained
 
+- Current packaging: default `0.7.0` macOS/Linux packages and
+  `scripts/install.sh` omit `container`. Explicit feature builds and the
+  companion remain available; supported distribution restoration is Task 29.
 - Entry: Unix TUI/Web/Server/Headless; `--execution container`; Server needs `--tools real` + auth; strict/Windows refuse; Docker `default` context + cached digest images only; experimental.
 - Config/grant: `container_images`; `NXA_CONTAINER_ALLOCATION`, `NXA_CONTAINER_MOUNTS`, `NXA_CONTAINER_PROJECTS`, `NXA_CONTAINER_LIMITS`; companion `NXA_CONTAINER_BACKEND`; project files + `host_exec`; Helpers/tasks unavailable.
 - Observe/fail: Plan read-only; managed sessions use separate Build/Plan pairs, disposable sessions recreate on switch. Uncertain dispatch can quarantine the transport; no blind retry or local fallback. Missing feature/image/backend/auth/workspace or cleanup failure blocks use.

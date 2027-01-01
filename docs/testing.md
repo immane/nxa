@@ -136,19 +136,20 @@ compatibility.
 
 Surface selection is compile-time only in `nxa-cli`: default features are
 `tui`, `web` and `app` (`app` implies `web`); the Core/Server-minimal variant
-builds with `--no-default-features` and release capability features
-`container,session-tasks-internal`. `scripts/package-macos-dmg.sh --variant
-full|core-minimal` builds the selected variant; ordinary packaging retains
-`container,session-tasks-internal`, while `--measurement-no-container` omits
-Container only for a measurement build and places it under the matching
-measurement directory. Disabled TUI/Web entry points must fail explicitly. Full
-uses the Swift AppKit/WebKit launcher; core-minimal uses a small C trampoline
-with no AppKit/WebKit linkage.
+builds with `--no-default-features` and release capability feature
+`session-tasks-internal`. `scripts/package-macos-dmg.sh --variant
+full|core-minimal` builds the selected variant; ordinary packaging omits
+Container and enables `session-tasks-internal`. The
+`--measurement-no-container` option remains as a compatibility alias for the
+matching measurement output directory. Disabled TUI/Web entry points must fail
+explicitly. Full uses the Swift AppKit/WebKit launcher; core-minimal uses a
+small C trampoline with no AppKit/WebKit linkage.
 
 The Linux archive uses the size-focused `release-linux-package` profile but
-keeps the same `.tar.gz` layout and container feature. The Linux archive and
-i686 WebVM package build with esbuild 0.28.2 minifying the embedded Web assets
-by default; the WebVM rootfs keeps the kernel-compatible gzip format (compressed
+keeps the same `.tar.gz` layout and `session-tasks-internal` feature; Container
+is omitted from default packages. The Linux archive and i686 WebVM package
+build with esbuild 0.28.2 minifying the embedded Web assets by default; the
+WebVM rootfs keeps the kernel-compatible gzip format (compressed
 with zopfli) and does not require a kernel rebuild. The Linux workflow installs
 into a path with spaces and runs the CLI and both PTY fixtures against the
 installed `nxa`. With the distribution's `bubblewrap` installed, run
@@ -542,12 +543,14 @@ child left running.
 
 ### Local macOS App build and update rules
 
-The macOS and Linux release scripts and `scripts/install.sh` enable both
-`container` and `session-tasks-internal` by default. Use the packaging scripts
-rather than a plain `cargo build` when validating a release App: a plain build
-omits `session-tasks-internal` unless requested, and omits Web asset
-minification when `NXA_ESBUILD` is unset. These rules must be followed for any
-local App update:
+The macOS and Linux release scripts and `scripts/install.sh` enable
+`session-tasks-internal` by default and omit `container`. Container remains an
+explicit compile-time feature for development and companion builds; its
+supported distribution is restored in Task 29. Use the packaging scripts rather
+than a plain `cargo build` when validating a release App: a plain build omits
+`session-tasks-internal` unless requested, and omits Web asset minification
+when `NXA_ESBUILD` is unset. These rules must be followed for any local App
+update:
 
 1. **Pinned Web minifier.** Set `NXA_ESBUILD` to esbuild 0.28.2 as shown above.
    `crates/nxa-server/build.rs` minifies `app.js`, `app.css`, `i18n.mjs` and
@@ -559,16 +562,15 @@ local App update:
    overwrite an existing `nxa.app` or `nxa-macos-arm64.dmg`. Build with:
    `NXA_ESBUILD=... CARGO_NET_OFFLINE=true sh scripts/package-macos-dmg.sh
    "$PWD/dist/<fresh-name>"`. It builds the `release-package` multicall with
-   `--features container,session-tasks-internal`, signs with 16 KiB pages,
-   repacks the ULMO DMG and enforces the strict `< 1,474,560` byte limit.
-   For the [Task 25A comparison](tasks/25-core-stabilization-and-modularization.md#25a--measure-the-actual-release),
-   repeat with `--measurement-no-container OUT` under the same environment.
-   This requires an explicit output directory, writes to
-   `OUT/measurement-no-container/` and keeps `session-tasks-internal` enabled.
-   Packaged Web builds also trim leading indentation from `index.html` into
-   build output only; the source asset stays unchanged.
-   Run `scripts/check-macos-dmg.sh` on both images. The comparison image is
-   for measurement only; it provides no replacement Container backend.
+   `--features session-tasks-internal`, signs with 16 KiB pages, repacks the
+   ULMO DMG and enforces the strict `< 1,474,560` byte limit.
+   `--measurement-no-container OUT` remains a compatibility alias for the
+   [Task 25A comparison](tasks/25-core-stabilization-and-modularization.md#25a--measure-the-actual-release)
+   output layout: it requires an explicit output directory and writes the same
+   default feature set to `OUT/measurement-no-container/`. Packaged Web builds
+   also trim leading indentation from `index.html` into build output only; the
+   source asset stays unchanged. Run `scripts/check-macos-dmg.sh` on both
+   images. This provides no replacement Container backend.
    For the experimental host, use `--measurement-companion OUT` instead.
    This selects `container-companion,session-tasks-internal` and writes to
    `OUT/measurement-companion/`. Follow the [backend installation steps](../extensions/apps/container/README.md#local-container-backend-companion)

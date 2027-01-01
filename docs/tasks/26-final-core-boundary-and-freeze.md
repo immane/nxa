@@ -56,6 +56,13 @@ Default release variants:
   together, preserving the contract-complete standalone distribution and the
   single multicall binary that avoids duplicate static linking.
 
+**Default packaging decision (2027-01-02):** Both `0.7.0` default packages keep
+`session-tasks-internal` and omit `container`. Container source, tests and
+explicit feature builds remain; its supported distribution is restored in
+Task 29. This is an operator-approved package selection change, not a completed
+external replacement proof; 26M must record the omission, retained standalone
+capabilities and restoration plan in the extraction list.
+
 Rules:
 
 - Task 26 defines only these two default variants. Future independent App, Web
@@ -285,8 +292,9 @@ and fixtures in the contracts before freezing them.
   binding; the isolated transport check still grants no runtime operations.
   The initial [combined size gate](../measurements.md#task-26eg--integrated-size-gate-failed)
   failed at 1,483,634 B. Record the integrated 26I measurement even if it
-  exceeds the limit. Defer size recovery to the extraction and 26L review;
-  retain Container until public replacement evidence is available.
+  exceeds the limit. Defer size recovery to the extraction and 26L review; the
+  later operator decision above omits Container from default packages pending
+  Task 29 restoration.
   The queued-profile freeze regression passed (`71094f9c`), as did targeted
   child cancellation without cancelling a sibling (`cf3049a9`). Joint
   control and settlement review passed.
@@ -352,7 +360,10 @@ and fixtures in the contracts before freezing them.
   [26J.5C signed candidate](evidence/26j-candidate.md) pins both payload digests
   and passes the matrix against them, but the Full DMG strict size gate fails
   (`1,630,638 B` vs `1,474,560 B`) and final joint security review remains
-  open.
+  open. After the default-package decision above, fresh default Full and
+  Core/Server-minimal images pass the strict size gate; see the
+  [default-package measurement](../measurements.md#task-26j--default-packages-omit-container).
+  26J final review and 26K–M remain open.
 - [ ] **26K — External acceptance.** Record command, platform, artifact,
   result and evidence for each row. If a case needs a core change, rebuild
   and rerun the matrix before freezing.

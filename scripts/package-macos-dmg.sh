@@ -2,7 +2,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-FEATURES=container,session-tasks-internal
+FEATURES=session-tasks-internal
 VARIANT=full
 EXPLICIT_VARIANT=0
 MEASUREMENT=
@@ -10,7 +10,7 @@ usage() {
   printf '%s\n' 'Usage: scripts/package-macos-dmg.sh [OPTIONS] [OUT]' \
     '       scripts/package-macos-dmg.sh --variant core-minimal [OPTIONS] OUT' \
     '  --variant full|core-minimal  Select compile-time surface variant (default full).' \
-    '  --measurement-no-container OUT  Build the temporary no-Container measurement.' \
+    '  --measurement-no-container OUT  Write a compatibility copy under measurement-no-container.' \
     '  --measurement-companion OUT     Build the Container companion measurement.' \
     '  Builds an arm64 DMG; requires Python 3, esbuild 0.28.2 and xz with ARM64 BCJ.'
 }
@@ -28,7 +28,6 @@ while [ "$#" -gt 0 ]; do
       ;;
     --measurement-no-container)
       MEASUREMENT=measurement-no-container
-      FEATURES=session-tasks-internal
       shift
       ;;
     --measurement-companion)
@@ -108,7 +107,8 @@ fi
 # reduced both. Recheck these settings on LLVM updates.
 # Match the launcher and Info.plist. Targeting macOS 13 also reduces the
 # compressed size of the bundled multicall executable.
-# The measurement variant changes only the feature set; keep every other input matched.
+# Measurement options select only the output layout or an explicit Container
+# companion feature set; keep every other input matched.
 if [ "$VARIANT" = core-minimal ]; then
   set -- --no-default-features
   PACKAGE_FEATURES=$FEATURES

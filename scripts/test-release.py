@@ -493,6 +493,15 @@ class ReleaseTests(unittest.TestCase):
             tar.extractall(self.root / "extracted", filter="data")
         return next((self.root / "extracted").iterdir())
 
+    def test_default_packages_omit_container_and_keep_session_tasks(self):
+        self.assertEqual(package.FEATURES, "session-tasks-internal")
+        macos = (SCRIPTS / "package-macos-dmg.sh").read_text()
+        self.assertIn("\nFEATURES=session-tasks-internal\n", macos)
+        install = (SCRIPTS / "install.sh").read_text()
+        self.assertIn("nxa-server/session-tasks-internal", install)
+        self.assertNotIn("nxa-server/container", install)
+        self.assertNotIn("nxa-headless/container", install)
+
     def test_linux_esbuild_version_is_pinned(self):
         with patch.object(package, "output", return_value="0.28.2"), \
                 patch.dict(os.environ, {"NXA_ESBUILD": "/opt/esbuild"}):
