@@ -576,7 +576,7 @@ fn canonical_dependencies(
         }
     }
     let mut canonical = dependencies.to_vec();
-    canonical.sort();
+    canonical.sort_unstable();
     for pair in canonical.windows(2) {
         if pair[0].kind == pair[1].kind && pair[0].id == pair[1].id {
             return Err(BindError::InvalidDependency);

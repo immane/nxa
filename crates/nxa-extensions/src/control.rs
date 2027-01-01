@@ -2272,7 +2272,7 @@ impl Inner {
         let mut scopes = Vec::with_capacity(scope_entries.len());
         for (key, record) in scope_entries {
             let mut receipts: Vec<&Receipt> = record.receipts.iter().collect();
-            receipts.sort_by(|left, right| left.operation_id.cmp(&right.operation_id));
+            receipts.sort_unstable_by(|left, right| left.operation_id.cmp(&right.operation_id));
             let operations: Vec<Value> = receipts
                 .into_iter()
                 .map(|receipt| {

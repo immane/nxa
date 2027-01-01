@@ -1661,16 +1661,11 @@ async fn dispatch_request(context: &Context, id: String, op: Option<Op>) {
     if context.pending.contains(&id) {
         send_control(
             context,
-            reply(
+            rejected(
                 &id,
-                CommandReply::Rejected,
-                Some(static_error(
-                    ErrorCategory::InvalidInput,
-                    "duplicate-request",
-                    "request id is already in flight",
-                    RetryGuidance::DoNotRetry,
-                )),
-                None,
+                ErrorCategory::InvalidInput,
+                "duplicate-request",
+                "request id is already in flight",
             ),
         )
         .await;
@@ -1711,16 +1706,11 @@ async fn dispatch_request(context: &Context, id: String, op: Option<Op>) {
         }
         let frame = match op {
             Some(op) => process_op(&shared, &request_id, op).await,
-            None => reply(
+            None => rejected(
                 &request_id,
-                CommandReply::Rejected,
-                Some(static_error(
-                    ErrorCategory::UnsupportedCapability,
-                    "unsupported",
-                    "request operation is not supported",
-                    RetryGuidance::DoNotRetry,
-                )),
-                None,
+                ErrorCategory::UnsupportedCapability,
+                "unsupported",
+                "request operation is not supported",
             ),
         };
         let _ = context_control.send(WriterMsg::Frame(frame)).await;
@@ -1762,10 +1752,9 @@ async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
             text,
         } => steer(shared, id, &session, &run, request, &text).await,
         Op::Cancel(command) => {
-            let Some((session, entry)) = session_for_run(shared, &command.run) else {
+            let Some((_, entry)) = session_for_run(shared, &command.run) else {
                 return stale_reply(id, "run is unknown");
             };
-            let _ = session;
             let response = entry.runtime.cancel(command).await;
             response_reply(id, response, None)
         }
@@ -1823,16 +1812,11 @@ async fn process_op(shared: &Arc<Shared>, id: &str, op: Op) -> Value {
 }
 
 fn task_views_unavailable(id: &str) -> Value {
-    reply(
+    rejected(
         id,
-        CommandReply::Rejected,
-        Some(static_error(
-            ErrorCategory::UnsupportedCapability,
-            TASK_VIEWS_UNAVAILABLE_CODE,
-            TASK_VIEWS_UNAVAILABLE_MESSAGE,
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
+        ErrorCategory::UnsupportedCapability,
+        TASK_VIEWS_UNAVAILABLE_CODE,
+        TASK_VIEWS_UNAVAILABLE_MESSAGE,
     )
 }
 
@@ -1841,16 +1825,11 @@ fn task_views_unavailable(id: &str) -> Value {
     any(target_os = "macos", target_os = "linux")
 ))]
 fn task_request_invalid(id: &str, message: &'static str) -> Value {
-    reply(
+    rejected(
         id,
-        CommandReply::Rejected,
-        Some(static_error(
-            ErrorCategory::InvalidInput,
-            "invalid-task-request",
-            message,
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
+        ErrorCategory::InvalidInput,
+        "invalid-task-request",
+        message,
     )
 }
 
@@ -1908,16 +1887,11 @@ fn skills_preview(shared: &Arc<Shared>, id: &str, skill: &str) -> Value {
                 Some(nxa_wire::encode_skill_preview(&preview)),
             )
         }
-        Err(SkillPreviewError::InvalidId) => reply(
+        Err(SkillPreviewError::InvalidId) => rejected(
             id,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::InvalidInput,
-                "invalid-skill",
-                "skill identity is invalid",
-                RetryGuidance::DoNotRetry,
-            )),
-            None,
+            ErrorCategory::InvalidInput,
+            "invalid-skill",
+            "skill identity is invalid",
         ),
         Err(SkillPreviewError::Unavailable) => reply(
             id,
@@ -1949,16 +1923,11 @@ fn skills_preview(_shared: &Arc<Shared>, id: &str, _skill: &str) -> Value {
 }
 
 fn skills_unavailable(id: &str) -> Value {
-    reply(
+    rejected(
         id,
-        CommandReply::Rejected,
-        Some(static_error(
-            ErrorCategory::StorageFailure,
-            "skills-unavailable",
-            "skills could not be read",
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
+        ErrorCategory::StorageFailure,
+        "skills-unavailable",
+        "skills could not be read",
     )
 }
 
@@ -2204,16 +2173,11 @@ fn task_inspect_error(id: &str, message: &'static str) -> Value {
         | "cursor beyond stream" => task_request_invalid(id, message),
         message if message == TASK_VIEWS_UNAVAILABLE_MESSAGE => task_views_unavailable(id),
         "session closed" | "inactive task scope" => task_views_unavailable(id),
-        _ => reply(
+        _ => rejected(
             id,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::Internal,
-                "task-inspect-failed",
-                "task inspection failed",
-                RetryGuidance::DoNotRetry,
-            )),
-            None,
+            ErrorCategory::Internal,
+            "task-inspect-failed",
+            "task inspection failed",
         ),
     }
 }
@@ -3101,17 +3065,7 @@ impl CreatePlan {
 }
 
 fn create_failure(id: &str, error: CreateFailure) -> Value {
-    reply(
-        id,
-        CommandReply::Rejected,
-        Some(static_error(
-            error.category,
-            "session-create-failed",
-            error.message,
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
-    )
+    rejected(id, error.category, "session-create-failed", error.message)
 }
 
 async fn forward_event(
@@ -3340,16 +3294,11 @@ async fn close_session(shared: &Arc<Shared>, id: &str, session: &SessionId) -> V
         return stale_reply(id, "session is unknown");
     };
     if shared.active.has_session(session) {
-        return reply(
+        return rejected(
             id,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::InvalidInput,
-                "run-active",
-                "session has an active run",
-                RetryGuidance::DoNotRetry,
-            )),
-            None,
+            ErrorCategory::InvalidInput,
+            "run-active",
+            "session has an active run",
         );
     }
     // A successful parent may leave explicit-only children running. No
@@ -3386,16 +3335,11 @@ async fn steer(
     text: &str,
 ) -> Value {
     if text.is_empty() || text.len() > nxa_core::commands::MAX_INPUT_BYTES {
-        return reply(
+        return rejected(
             id,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::InvalidInput,
-                "invalid-steer-request",
-                "steering input is invalid",
-                RetryGuidance::DoNotRetry,
-            )),
-            None,
+            ErrorCategory::InvalidInput,
+            "invalid-steer-request",
+            "steering input is invalid",
         );
     }
     // Ownership is exact: the active run must belong to this live session.
@@ -3435,16 +3379,11 @@ async fn submit(
         #[cfg(any(test, feature = "testing"))]
         (None, _) if shared.scripted_provider => None,
         _ => {
-            return reply(
+            return rejected(
                 id,
-                CommandReply::Rejected,
-                Some(static_error(
-                    ErrorCategory::InvalidInput,
-                    "no-model",
-                    NO_MODEL_MESSAGE,
-                    RetryGuidance::DoNotRetry,
-                )),
-                None,
+                ErrorCategory::InvalidInput,
+                "no-model",
+                NO_MODEL_MESSAGE,
             );
         }
     };
@@ -3453,16 +3392,11 @@ async fn submit(
         Some(skill) => match load_skill(shared, skill) {
             Ok(body) => Some((skill.to_owned(), body)),
             Err(message) => {
-                return reply(
+                return rejected(
                     id,
-                    CommandReply::Rejected,
-                    Some(static_error(
-                        ErrorCategory::InvalidInput,
-                        "skill-unavailable",
-                        message,
-                        RetryGuidance::DoNotRetry,
-                    )),
-                    None,
+                    ErrorCategory::InvalidInput,
+                    "skill-unavailable",
+                    message,
                 );
             }
         },
@@ -3776,16 +3710,11 @@ fn history_status(shared: &Arc<Shared>, id: &str) -> Value {
 }
 
 fn already_open_reply(id: &str) -> Value {
-    reply(
+    rejected(
         id,
-        CommandReply::Rejected,
-        Some(static_error(
-            ErrorCategory::InvalidInput,
-            "already-open",
-            "session is already open",
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
+        ErrorCategory::InvalidInput,
+        "already-open",
+        "session is already open",
     )
 }
 
@@ -3793,16 +3722,11 @@ async fn history_import(shared: &Arc<Shared>, id: &str) -> Value {
     if shared.history.is_none() {
         return history_unavailable(id);
     }
-    reply(
+    rejected(
         id,
-        CommandReply::Rejected,
-        Some(static_error(
-            ErrorCategory::UnsupportedCapability,
-            "migration-required",
-            "unified history does not support legacy import",
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
+        ErrorCategory::UnsupportedCapability,
+        "migration-required",
+        "unified history does not support legacy import",
     )
 }
 
@@ -3819,30 +3743,20 @@ async fn history_delete(shared: &Arc<Shared>, id: &str, target: &SessionId) -> V
 }
 
 fn history_unavailable(id: &str) -> Value {
-    reply(
+    rejected(
         id,
-        CommandReply::Rejected,
-        Some(static_error(
-            ErrorCategory::UnsupportedCapability,
-            "history-unavailable",
-            "history is not enabled",
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
+        ErrorCategory::UnsupportedCapability,
+        "history-unavailable",
+        "history is not enabled",
     )
 }
 
 fn history_failure(id: &str) -> Value {
-    reply(
+    rejected(
         id,
-        CommandReply::Rejected,
-        Some(static_error(
-            ErrorCategory::StorageFailure,
-            "history-unavailable",
-            "history operation failed",
-            RetryGuidance::DoNotRetry,
-        )),
-        None,
+        ErrorCategory::StorageFailure,
+        "history-unavailable",
+        "history operation failed",
     )
 }
 
@@ -3932,6 +3846,26 @@ fn config_reply(
     )
 }
 
+fn config_rejected(
+    id: &str,
+    state: &ConfigState,
+    category: ErrorCategory,
+    code: &'static str,
+    message: &'static str,
+) -> Value {
+    config_reply(
+        id,
+        state,
+        CommandReply::Rejected,
+        Some(static_error(
+            category,
+            code,
+            message,
+            RetryGuidance::DoNotRetry,
+        )),
+    )
+}
+
 fn config_get(shared: &Arc<Shared>, id: &str) -> Value {
     let state = shared.config.lock().expect("configuration lockable");
     config_reply(id, &state, CommandReply::Accepted, None)
@@ -3949,16 +3883,12 @@ fn config_reload(shared: &Arc<Shared>, id: &str) -> Value {
         None => Ok(None),
     };
     let Ok(Some(config)) = loaded else {
-        return config_reply(
+        return config_rejected(
             id,
             &state,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::StorageFailure,
-                "config-reload-failed",
-                "configuration could not be reloaded",
-                RetryGuidance::DoNotRetry,
-            )),
+            ErrorCategory::StorageFailure,
+            "config-reload-failed",
+            "configuration could not be reloaded",
         );
     };
     if config != state.config {
@@ -4022,27 +3952,19 @@ fn config_change_reply(
 ) -> Value {
     match outcome {
         Ok(()) => config_reply(id, state, CommandReply::Accepted, None),
-        Err(ConfigApplyError::UnknownModel) => config_reply(
+        Err(ConfigApplyError::UnknownModel) => config_rejected(
             id,
             state,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::InvalidInput,
-                "unknown-model",
-                "selected model is unknown",
-                RetryGuidance::DoNotRetry,
-            )),
+            ErrorCategory::InvalidInput,
+            "unknown-model",
+            "selected model is unknown",
         ),
-        Err(ConfigApplyError::SaveFailed) => config_reply(
+        Err(ConfigApplyError::SaveFailed) => config_rejected(
             id,
             state,
-            CommandReply::Rejected,
-            Some(static_error(
-                ErrorCategory::StorageFailure,
-                "config-save-failed",
-                "configuration could not be saved",
-                RetryGuidance::DoNotRetry,
-            )),
+            ErrorCategory::StorageFailure,
+            "config-save-failed",
+            "configuration could not be saved",
         ),
     }
 }
@@ -4122,6 +4044,20 @@ fn reply(id: &str, reply: CommandReply, error: Option<WireError>, result: Option
         error,
         result,
     })
+}
+
+fn rejected(id: &str, category: ErrorCategory, code: &'static str, message: &'static str) -> Value {
+    reply(
+        id,
+        CommandReply::Rejected,
+        Some(static_error(
+            category,
+            code,
+            message,
+            RetryGuidance::DoNotRetry,
+        )),
+        None,
+    )
 }
 
 fn static_error(

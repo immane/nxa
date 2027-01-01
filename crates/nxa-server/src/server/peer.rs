@@ -301,8 +301,10 @@ pub(crate) fn install(server: &mut Server, raw: &str) -> Result<Launch, &'static
         runtime
     }));
     let execution = server.execution_report();
-    // Start callback readers before allowing the controller to dispatch.
-    channels.sort_by_key(|(_, owner)| owner.is_some());
+    // At most one controller is allowed. Start it last, preserving callback order.
+    if let Some(index) = channels.iter().position(|(_, owner)| owner.is_some()) {
+        channels[index..].rotate_left(1);
+    }
     for (channel, _) in &mut channels {
         channel.ready(&execution)?;
     }

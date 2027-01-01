@@ -208,11 +208,9 @@ impl Peer {
         });
         drop(pending);
         let guard = Waiting(self, id);
-        self.send(
-            json!({"v":2,"kind":"callback","id":id,"op":op,"challenge":nonce,"body":body}),
-            deadline,
-        )
-        .then_some(guard)
+        let mut frame = json!({"v":2,"kind":"callback","id":id,"op":op,"challenge":nonce});
+        frame["body"] = body;
+        self.send(frame, deadline).then_some(guard)
     }
 
     pub(super) fn call(&self, op: &str, body: Value, timeout: Duration) -> Option<Value> {
@@ -248,7 +246,7 @@ impl Peer {
     fn read_loop(&self, reader: &mut BufReader<Reader>, requests: mpsc::SyncSender<Value>) {
         let mut last = 0;
         while self.live() {
-            let Some(frame) = receive(reader, self.binding.expires) else {
+            let Some(mut frame) = receive(reader, self.binding.expires) else {
                 break;
             };
             let Some(id) = frame["id"].as_u64().filter(|n| (1..=MAX_ID).contains(n)) else {
@@ -272,7 +270,7 @@ impl Peer {
                     if Instant::now() >= call.deadline {
                         continue;
                     }
-                    let body = frame["body"].clone();
+                    let body = frame["body"].take();
                     match call.answer {
                         Answer::Blocking(tx) => {
                             let _ = tx.try_send(body);
@@ -471,8 +469,9 @@ impl Channel {
                             control::dispatch(&server, &ledger, &connection, &owner, &frame);
                         // This binding cannot also own callbacks. Finish delivery
                         // before admitting a later close/restore on this channel.
-                        let reply = json!({"v":2,"kind":"reply","id":frame["id"],
-                            "status":status,"body":body});
+                        let mut reply = json!({"v":2,"kind":"reply","id":frame["id"],
+                            "status":status});
+                        reply["body"] = body;
                         if !connection.live()
                             || owner.discover().is_err()
                             || write_frame(

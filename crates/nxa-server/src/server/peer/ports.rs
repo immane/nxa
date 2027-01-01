@@ -1172,8 +1172,23 @@ fn nullable_u64_field(object: &Map<String, Value>, key: &str) -> Result<Option<u
 }
 
 fn encode_model_request(request: &ModelRequest) -> Value {
-    let enabled_tools: Vec<Value> = request.enabled_tools().iter().map(encode_tool_id).collect();
-    let tool_definitions: Vec<Value> = request
+    let mut payload = json!({
+        "run": request.run().as_str(),
+        "turn": request.turn().as_str(),
+        "session": request.session().map(|session| session.as_str()),
+        "profile": request.profile(),
+        "output_budget_bytes": request.output_budget_bytes() as u64,
+        "max_output_tokens": request.max_output_tokens(),
+        "reasoning_effort": request.reasoning_effort().map(|effort| effort.as_str()),
+        "instructions": {
+            "agent": request.instructions().agent(),
+            "environment": request.instructions().environment(),
+        },
+        "context_note": request.context_note(),
+    });
+    // Move pre-encoded subtrees into the payload instead of serializing them again.
+    payload["enabled_tools"] = request.enabled_tools().iter().map(encode_tool_id).collect();
+    payload["tool_definitions"] = request
         .tool_definitions()
         .iter()
         .map(|spec| {
@@ -1185,31 +1200,15 @@ fn encode_model_request(request: &ModelRequest) -> Value {
             })
         })
         .collect();
-    let conversation: Vec<Value> = request
+    payload["conversation"] = request
         .conversation()
         .iter()
         .map(encode_context_item)
         .collect();
-    json!({
-        "run": request.run().as_str(),
-        "turn": request.turn().as_str(),
-        "session": request.session().map(|session| session.as_str()),
-        "profile": request.profile(),
-        "output_budget_bytes": request.output_budget_bytes() as u64,
-        "max_output_tokens": request.max_output_tokens(),
-        "reasoning_effort": request
-            .reasoning_effort()
-            .map(|effort| effort.as_str()),
-        "enabled_tools": enabled_tools,
-        "tool_definitions": tool_definitions,
-        "instructions": {
-            "agent": request.instructions().agent(),
-            "environment": request.instructions().environment(),
-        },
-        "context_note": request.context_note(),
-        "conversation": conversation,
-        "continuation": request.continuation().map(encode_continuation),
-    })
+    payload["continuation"] = request
+        .continuation()
+        .map_or(Value::Null, encode_continuation);
+    payload
 }
 
 fn encode_context_item(item: &ModelContextItem) -> Value {
@@ -1218,15 +1217,15 @@ fn encode_context_item(item: &ModelContextItem) -> Value {
             json!({"type": "user_text", "text": text.as_str()})
         }
         ModelContextItem::UserImage { text, images } => {
-            let images: Vec<Value> = images
+            let mut item = json!({
+                "type": "user_image",
+                "text": text.as_ref().map(|text| text.as_str()),
+            });
+            item["images"] = images
                 .iter()
                 .map(|image| json!({"mime": image.mime(), "base64": image.base64()}))
                 .collect();
-            json!({
-                "type": "user_image",
-                "text": text.as_ref().map(|text| text.as_str()),
-                "images": images,
-            })
+            item
         }
         ModelContextItem::ChildCompletion(result) => {
             json!({
@@ -1757,6 +1756,24 @@ mod tests {
             .iter()
             .filter_map(|call| call.1.get("action").and_then(Value::as_str))
             .collect()
+    }
+
+    #[test]
+    fn empty_provider_request_preserves_array_and_null_fields() {
+        let request = ModelRequest::new(
+            RunId::new("run-1").unwrap(),
+            TurnId::new("turn-1").unwrap(),
+            "profile-a",
+            Vec::new(),
+            None,
+            1024,
+        )
+        .unwrap();
+        let encoded = encode_model_request(&request);
+        for key in ["enabled_tools", "tool_definitions", "conversation"] {
+            assert_eq!(encoded[key], json!([]));
+        }
+        assert_eq!(encoded.get("continuation"), Some(&Value::Null));
     }
 
     #[test]

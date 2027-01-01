@@ -7,6 +7,35 @@ document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
 evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
+## Task 26J — sorting, peer JSON and final-link tuning
+
+Local macOS arm64 on `2fb920db` plus the third size trial, using the
+[26J.5C build and matrix](tasks/evidence/26j-candidate.md) in
+`dist/26j-round3.ufci8h/final`. Both feature manifests matched the previous
+round byte for byte. Panic unwinding remains enabled.
+
+| Variant | Signed payload | Payload SHA-256 | Repacked DMG | Change vs compact unwind |
+| --- | ---: | --- | ---: | ---: |
+| Full | 4,705,888 B | `317cbe673a6e7bfc409243c6344ea66a348d4fd2e82965872cd8969ef1bcd076` | 1,554,350 B | −6,556 B |
+| Core/Server-minimal | 3,488,336 B | `01730be602472aebf3764cd278bd8021468169d1af6b3029f8e60eb6b7cfdfba` | 1,148,814 B | −5,760 B |
+
+Full measured 1,560,978 B with shared headless rejection paths and moved
+JSON subtrees, then 1,559,126 B after replacing redundant sorts. With
+machine scheduling disabled, inline thresholds 0, 5, 15, 30 and 60 gave
+section-compressed payloads of 1,470,208 / 1,462,564 / 1,480,256 /
+1,512,328 / 1,583,484 B respectively (screening only, not DMGs). The
+packager uses 5 at the final link. Recheck on compiler changes.
+
+Three warm batches of 50 `tools/perf/stdio_ready.py` launches per Full
+binary through the same `exec ... headless` wrapper gave median ranges
+6.38–7.20 ms before and 6.49–6.91 ms after; p95 varied from 8.42–13.66
+and 8.54–12.31 ms respectively. These local samples include wrapper
+overhead and do not measure sustained throughput.
+
+Both signed payloads passed the 25 host scenarios, 16 history cases,
+transport and variant checks. Minimal passed `hdiutil verify`. Full was
+discarded before verification; the strict gate still needs **79,791 B**.
+
 ## Task 26J — compact unwind and short XZ tails
 
 Local macOS arm64, `bedde416` plus shared server responses and the packaging
