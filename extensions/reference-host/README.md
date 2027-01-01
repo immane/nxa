@@ -1,0 +1,96 @@
+# Independent reference host
+
+Minimal out-of-process peer and fixture harness for
+[Task 26J](../../docs/tasks/26-final-core-boundary-and-freeze.md) and the dedicated
+Unix `server --peer-runtime` profile. It uses only the Python standard library:
+no private NXA crate, package manager, production registry, live service or
+network service is required. It is a test host, not the Task 27 production
+host.
+
+## Layout
+
+- `reference_host.py` — standalone executable role process. Core starts one
+  copy per binding with no arguments, a cleared environment, working directory
+  `/` and a private socket pair on stdin/stdout. A sibling
+  `reference-host.json` supplies the role, configured capabilities, expected
+  binding, deterministic behavior and an optional trace file.
+- `fixtures/` — closed JSON fixtures installed into disposable peer
+  directories by the host driver:
+  - `runtime.json` — scoped controller plus composition role: list/create,
+    invalid and replay paths, inspect, submit, observe, snapshot, indexed
+    history/rewind and all five composition callbacks.
+  - `tools.json` — dynamic `tool.invoke.v1` tool with a pending poll and
+    delegated approval.
+  - `tracked-allow.json`, `tracked-deny.json`, `tracked-bad-ack.json` — external
+    provider streaming, approval decision, tracked write
+    (`backend.execute.v1` + `checkpoint.capture.v1`), capture acknowledgement
+    and compare-and-swap restore fixtures.
+  - `transfer.json` — local Development `host_exec` foreground transfer fixture.
+- `host.py` — minimal trusted-side driver. It verifies an optional candidate
+  SHA-256, installs copy-only role executables in `0700` directories outside the
+  disposable project, writes the role configuration, starts the dedicated
+  server, drives authenticated operator HTTP routes and checks traces. It never
+  gives the reference peer an operator token.
+- `tests/test_reference_host.py` — standard-library unit tests that run the
+  installed role executable directly with a fake engine.
+
+## Roles and determinism
+
+`reference_host.py` validates its closed configuration and the `ready` frame,
+verifies the configured epoch/execution and callback binding fields, rejects
+unexpected frames and duplicate JSON keys, and writes only safe summary events
+to its trace. It refuses to start if a configured forbidden environment name is
+present.
+
+The callback roles implement the shapes documented in the
+[peer contract](../../docs/contracts/08-peer-negotiation.md) and the
+[26J evidence](../../docs/tasks/evidence/26j-reference-host.md):
+
+- **Controller** — asserts scoped dispositions, replay equality, conflict
+  handling, receipt status, projected observation/history content, stale head
+  rejection, non-destructive rewind and replay, and an optional final
+  unnegotiated request that Core must reject. It publishes its completion trace
+  before that last probe because Core terminates the binding on rejection.
+- **Composition** — profile constraints, bounded context read/contribute
+  items, trusted Skill instructions and review decisions, with independent
+  principal/installation/epoch binding checks.
+- **Provider** — deterministic stream IDs, incremental pull chunks, optional
+  pending polls, close acknowledgement and expected enabled-tool/profile checks.
+- **Approval** — deterministic allow/deny sequences with optional expected tool
+  and forbidden-body checks.
+- **Tools/backend** — `tool.invoke.v1` and `backend.execute.v1` pull handles,
+  plus an in-memory tracked-file compare-and-swap model for `plan`, `capture`,
+  `apply`, conflict injection, bad-capture acknowledgement and single-use
+  restore. The backend deliberately performs no host filesystem I/O.
+
+All fixture behavior is fixed by the JSON files; no random decisions, network
+calls, workspace reads or environment-dependent behavior are used by the peer.
+The host driver uses a loopback HTTP mock provider only in the `runtime`
+scenario.
+
+## Run
+
+From the repository root, after building the multicall binary:
+
+```sh
+python3 -B -m unittest discover -s extensions/reference-host/tests -p 'test_*.py' -v
+python3 -B extensions/reference-host/host.py target/debug/nxa
+python3 -B extensions/reference-host/host.py target/debug/nxa --transfer
+```
+
+`--digest SHA256` checks the candidate payload on every launch; it is the hook
+for pinning the signed candidate in 26J.5. On macOS, build with
+`cargo build --locked --offline -p nxa-cli --features container,session-tasks-internal`
+before using `--transfer`.
+
+`scripts/check-runtime-peer.py` is a compatibility entry point for the same
+host driver. No default CLI, configuration or workspace file discovers or
+activates this host.
+
+## Limitations
+
+This host covers the runtime adapters implemented through 26J.3. It does not
+claim a signed candidate digest, DMG size, 26K matrix row, Task 27 manifest or
+installation lifecycle, Linux/Windows launch verification, or a production
+durable backend. The external backend fixture simulates compare-and-swap in the
+reference process; persistence across restart is out of scope.
