@@ -254,3 +254,45 @@ fn non_piped_stdio_is_refused() {
     assert_eq!(output.status.code(), Some(3));
     assert!(output.stdout.is_empty());
 }
+
+#[test]
+fn history_requires_exact_operator_binding_and_cannot_extend_the_check_profile() {
+    let installation = "a".repeat(64);
+    let args = [
+        "--peer-history",
+        "operator",
+        &installation,
+        "1",
+        "/unused",
+        "default",
+        "demo",
+        "1",
+    ];
+    for (index, invalid) in [
+        (0, "--peer-stdio"),
+        (1, ""),
+        (2, "not-an-installation"),
+        (3, "0"),
+        (3, "9007199254740992"),
+        (4, "relative"),
+        (7, "0"),
+    ] {
+        let mut bad = args;
+        bad[index] = invalid;
+        let output = Command::new(bin()).args(bad).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{index}");
+        assert!(output.stdout.is_empty());
+    }
+    let output = Command::new(bin())
+        .args(args)
+        .arg("--permission-mode")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let output = run_raw(&transcript(&[hello(&["history.revision.v1"], &[], &[2])]));
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(
+        frames(&output),
+        [json!({"v":2,"kind":"refused","code":"unsupported-capability"})]
+    );
+}

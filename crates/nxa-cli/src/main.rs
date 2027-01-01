@@ -26,6 +26,10 @@ fn usage() {
     #[cfg(unix)]
     println!("  headless --peer-stdio  Check a private peer transport (experimental, no tools)");
     #[cfg(unix)]
+    println!(
+        "  headless --peer-history PRINCIPAL INSTALLATION EPOCH STORE PROJECT SESSION GENERATION  Inspect one saved revision over private pipes"
+    );
+    #[cfg(unix)]
     println!("  config              Run the paired configuration wizard when installed");
 }
 
