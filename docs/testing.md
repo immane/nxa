@@ -83,7 +83,9 @@ operator-revocation scenarios. To check two feature variants, build the
 minimal and Full multicalls and run
 `python3 -B extensions/reference-host/variants.py --minimal PATH --full PATH`.
 The development evidence and row mapping are in
-[tasks/evidence/26j-external-matrix.md](tasks/evidence/26j-external-matrix.md).
+[tasks/evidence/26j-external-matrix.md](tasks/evidence/26j-external-matrix.md);
+the pinned signed-candidate matrix and failed Full size gate are in
+[tasks/evidence/26j-candidate.md](tasks/evidence/26j-candidate.md).
 `python3 -B scripts/check-runtime-peer.py` is a
 compatibility entry point for the same driver. On macOS, build with
 `cargo build --locked --offline -p nxa-cli --features container,session-tasks-internal`

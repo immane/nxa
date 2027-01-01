@@ -1,10 +1,11 @@
 # Task 26J.4 — independent reference host and deterministic fixtures
 
 **Status:** J.4 implementation and development verification on macOS arm64,
-plus the J.5 preparation fixtures recorded below. This is not 26J acceptance,
-a signed candidate measurement or a 26K matrix result. J.5 still pins one
-signed candidate digest, runs the matrix against it and completes joint
-security review; 26J–M and `0.7.0` remain incomplete.
+plus the J.5 preparation fixtures recorded below. [The J.5C signed candidate
+check](26j-candidate.md) records pinned payload digests and the pinned-binary
+matrix; its Full DMG strict gate failed. This is not 26J.5 acceptance or a
+26K matrix result: final joint security review remains open, and `26J–M` and
+`0.7.0` remain incomplete.
 
 ## Delivered
 
@@ -135,30 +136,35 @@ every event to belong to the requested run, matches complete `peer.decision`
 denial records rather than arbitrary substrings, rejects prompt/error/retry/
 unexpected-callback traces, and has negative unit tests for malformed frames,
 wrong-run frames, prompts, incomplete runs and corrupt trace records. A wrong
-digest still fails before every launch; the signed candidate pin is not yet
-recorded.
+digest still fails before every launch. The subsequent
+[J.5C signed candidate](26j-candidate.md) pins both payload digests and reruns
+the matrix; its Full DMG strict gate failed.
 
 ## Limits and remaining work
 
-- No signed payload was pinned or rebuilt for J.4/J.5 preparation. The measured
-  26J.2 Full digest/size and rejected Full strict size gate are unchanged; size
+- At the J.4/J.5 preparation checkpoint, no signed payload had been pinned or
+  rebuilt. The subsequent [J.5C signed candidate](26j-candidate.md) rebuilt
+  both variants and pinned payload digests; its Full DMG strict gate failed at
+  `1,630,638 B` vs `1,474,560 B` (at least 156,079 B must be saved). Size
   optimization remains deferred.
 - The external storage fixture simulates private durable capture, revisions
   and compare-and-swap in the reference process. It is not production storage
   evidence and has no restart/reopen service.
-- The check ran on macOS arm64 with a debug build. Linux and Windows launch
-  behavior, mounted DMG variants and feature-variant matrices remain for
-  26J.5/26K/26L.
+- The J.4/J.5B checks ran on macOS arm64 with debug builds; J.5C reran the
+  matrix on local macOS signed payloads. Linux and Windows launch behavior,
+  mounted DMG variants and release feature-variant matrices remain for
+  26K/26L.
 - Approval timeout, malformed reply, disconnect and operator-triggered
-  revocation while a call is pending are now exercised against the dedicated
+  revocation while a call is pending are exercised against the dedicated
   process and audit log. This preparation introduced a Core operator route
-  (`POST /peer/operator/revoke`) and therefore requires new release artifacts
-  and measurements before any candidate pin. The optional bundled-host proof
-  is a trusted test-launcher path: it stages only a validated explicit bundle
-  host and leaves Core untouched when no host is installed. It is not Task 27
-  host discovery, installation, upgrade/removal, a production registry or a
-  package manager; those remain intentionally absent. Other callback failure
-  modes, stale/incompatible versions and feature variants remain for 26L/26K.
+  (`POST /peer/operator/revoke`); J.5C rebuilt and measured the release
+  artifacts afterward. The optional bundled-host proof is a trusted
+  test-launcher path: it stages only a validated explicit bundle host and
+  leaves Core untouched when no host is installed. It is not Task 27 host
+  discovery, installation, upgrade/removal, a production registry or a package
+  manager; those remain intentionally absent. Other callback failure modes,
+  stale/incompatible versions and feature variants remain for 26L/26K.
   [External matrix preparation](26j-external-matrix.md) records the 26J.5B
-  scenarios on unsigned debug builds without certifying signed artifacts. No
-  26K row is claimed complete.
+  scenarios on unsigned debug builds; [J.5C candidate evidence](26j-candidate.md)
+  records the signed-payload rerun and failed Full gate. No 26K row is claimed
+  complete.

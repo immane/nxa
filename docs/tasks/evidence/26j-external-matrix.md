@@ -1,9 +1,10 @@
 # Task 26J.5B — external matrix preparation
 
-**Status:** unsigned development preparation on macOS arm64. This is not 26J.5
-acceptance, a signed candidate measurement or a 26K row result. No signed
-digest is pinned, no mounted-image or Linux/Windows platform check ran, and
-`26J.5`, `26K`–`26M` and `0.7.0` remain open.
+**Status:** unsigned development preparation on macOS arm64. The subsequent
+[signed candidate check](26j-candidate.md) pinned both variant payload digests
+and reran the 25-scenario matrix against them; its Full DMG strict gate failed.
+This preparation document itself is not 26J.5 acceptance or a 26K row result,
+and `26J.5`, `26K`–`26M` and `0.7.0` remain open.
 
 The independent reference host and its driver now exercise the matrix rows
 through existing public peer, HTTP, plugin, provider and stdio surfaces. Each
@@ -65,14 +66,18 @@ loopback API, explicit disabled surfaces and Full embedded Web UI.
 | Feature variants | `variants.py` against minimal and Full debug builds | Minimal serves CLI help/version/sessions help, explicit `nxa tui: unavailable in this build`, clean headless peer handshake, `/health`, authenticated `/sessions`, and explicit web-unavailable 503 with startup message. Full serves TUI help, headless handshake, API and embedded HTML at `/` with the embedded web startup report. Cargo feature manifest check confirms `app = ["web"]`. Digests and byte counts are recorded separately and differ. These are unsigned debug artifacts; the macOS desktop AppKit launcher is not probed by the multicall debug binary and release variants remain for 26J.5C/26L. |
 | Optional bundled host | Existing `bundled-host`, `no-peer` and `launcher.py` | Explicit canonical trusted-bundle discovery/on-demand staging only; workspace/`PATH` decoys and an unselected workspace bundle are ignored; empty bundle starts Core independently without `--peer-runtime`, peer bindings or traces and completes a loopback model run. See [reference host evidence](26j-reference-host.md). |
 
-## Limits and remaining work
+## Limits and remaining work (pre-candidate preparation)
 
-- These are deterministic local fixtures against an unsigned debug multicall.
-  No signed candidate payload was built, pinned or measured by this slice.
-- Full DMG strict size gate remains failed at the earlier 26J.2 baseline
-  (`1,476,890 B` vs `1,474,560 B`); size optimization remains deferred.
-- Linux, Windows, mounted DMG/FAT images, release feature variants, desktop
-  launcher probes and signing remain for 26J.5C/26K/26L.
+- This B preparation slice used an unsigned debug multicall. The subsequent
+  [J.5C signed candidate](26j-candidate.md) rebuilt both signed payloads,
+  pinned their digests and reran the 25-scenario matrix; its Full DMG strict
+  size gate failed.
+- The J.2 Full DMG gate failed at `1,476,890 B` vs `1,474,560 B`; the J.5C
+  signed Full measurement is `1,630,638 B` vs `1,474,560 B` (at least 156,079 B
+  must be saved). Size optimization remains deferred.
+- Linux, Windows, mounted DMG/FAT images, release feature variants and desktop
+  launcher probes remain for 26K/26L; the J.5C matrix ran on local macOS signed
+  payloads only.
 - The Memory/RAG fixture exercises scoped context retrieval/injection/budget
   and expiry through the reference host; it is not a production vector index,
   embedding service or durable memory store. Its expiry check relies on local

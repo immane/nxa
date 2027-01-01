@@ -7,6 +7,26 @@ document. See [M0 gates](tasks/04-m0-gates.md) for accepted startup and runtime
 evidence, and [GitHub Releases](https://github.com/immane/nxa/releases)
 for current downloads and checksums.
 
+## Task 26J.5C — signed candidate measurement (Full size gate failed)
+
+Local macOS arm64 build on commit `0d3a4a68` using the standard
+Container-inclusive feature sets, the existing Swift VFS overlay, esbuild
+0.28.2, `release-package` LTO profile and the same ARM64 packaging settings
+as 26J.2. Both app bundles passed `codesign --verify --deep --strict`.
+
+| Variant | Features | Signed payload | Payload SHA-256 | Repacked DMG | DMG SHA-256 | Strict gate |
+| --- | --- | ---: | --- | ---: | --- | --- |
+| Full | `tui,web,app,container,session-tasks-internal` | 4,952,208 B | `2a7d2a99f6b96be01fe53e16936519214f8555f14ac4d5cc7c78b0851b13531d` | 1,630,638 B | none (rejected before verification) | **Failed**; 156,078 B over limit; must save at least 156,079 B |
+| Core/Server-minimal | `container,session-tasks-internal` | 3,701,824 B | `189dc8a7bb07716d1c1c86514ac394fc7057db2ffbff246e569fc1777d06a64d` | 1,186,266 B | `3808fa8c11f75b0157ceac2b807a5ac53d6da21edb5dfeb15091fd2a420c0f1b` | Passed; 288,294 B below limit |
+
+Full stock ULMO was 1,917,890 B, repacked to 1,630,638 B and discarded by the
+packager before `hdiutil verify`; no Full DMG digest or mounted result exists.
+Minimal stock ULMO was 1,421,104 B and its DMG passed `hdiutil verify`. Both
+signed payloads passed the pinned-digest 25-scenario reference-host matrix,
+transport check, 16-case history check and feature-variant checks; see
+[candidate evidence](tasks/evidence/26j-candidate.md). Size optimization and
+any decision about the failed Full gate remain open.
+
 ## Task 26J.2 — one-shot saved revision read
 
 Local macOS arm64 build of the [first peer read](tasks/evidence/26j-connection.md)

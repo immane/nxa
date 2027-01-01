@@ -348,9 +348,11 @@ and fixtures in the contracts before freezing them.
   add dedicated live control, callbacks and authenticated operator actions.
   [26J.4 reference host](evidence/26j-reference-host.md) implements the
   independent standard-library peer, deterministic fixtures, host driver and
-  focused unit/process checks on a development build. J.5 still pins one
-  signed candidate digest, runs the external matrix against it and completes
-  joint security review.
+  focused unit/process checks on a development build.
+  [26J.5C signed candidate](evidence/26j-candidate.md) pins both payload digests
+  and passes the matrix against them, but the Full DMG strict size gate fails
+  (`1,630,638 B` vs `1,474,560 B`) and final joint security review remains
+  open.
 - [ ] **26K — External acceptance.** Record command, platform, artifact,
   result and evidence for each row. If a case needs a core change, rebuild
   and rerun the matrix before freezing.
